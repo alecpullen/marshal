@@ -391,7 +391,9 @@ func (s *Server) backlogNotesClose(w http.ResponseWriter, r *http.Request, store
 
 // backlogNotesKeep marks the check's suggestions on up to 500 open review notes
 // refused and leaves the notes open. A refused suggestion is not made again.
-// It takes the close route's body and answer, without a reason.
+// It takes the close route's body and answer, without a reason. Unlike close,
+// nothing is journalled under the request ID: keeping a note is idempotent
+// because a suggestion already judged refused is simply skipped on a repeat.
 func (s *Server) backlogNotesKeep(w http.ResponseWriter, r *http.Request, store *BacklogStore) {
 	if store == nil {
 		backlogWriteError(w, ErrFactoryUnavailable, nil)
@@ -399,10 +401,6 @@ func (s *Server) backlogNotesKeep(w http.ResponseWriter, r *http.Request, store 
 	}
 	var body BacklogNotesClose
 	if !backlogDecode(w, r, &body) {
-		return
-	}
-	if strings.TrimSpace(body.RequestID) == "" {
-		backlogWriteError(w, fmt.Errorf("%w: requestId required", errBacklogInput), nil)
 		return
 	}
 	root := strings.TrimSpace(body.ProjectRoot)

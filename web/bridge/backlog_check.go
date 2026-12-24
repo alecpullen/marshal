@@ -173,7 +173,16 @@ func backlogCheckExcerpt(file string, notes []contract.BacklogNote) string {
 		if b.Len()+len(text) > backlogCheckExcerptLimit {
 			remaining := backlogCheckExcerptLimit - b.Len()
 			if remaining > 0 {
-				b.WriteString(text[:remaining])
+				// Never cut inside a multi-byte rune: walk back to a rune
+				// boundary before keeping the prefix.
+				cut := remaining
+				if cut > len(text) {
+					cut = len(text)
+				}
+				for cut > 0 && !utf8.RuneStart(text[cut]) {
+					cut--
+				}
+				b.WriteString(text[:cut])
 			}
 			break
 		}
@@ -331,6 +340,18 @@ var backlogCheckSpaceRun = regexp.MustCompile(`[ \t]+`)
 // quote matches a line whose indentation differs.
 func backlogCheckFoldSpaces(s string) string {
 	return backlogCheckSpaceRun.ReplaceAllString(s, " ")
+}
+
+// backlogCheckAnswerValid reports whether answer is one of the check's six
+// words.
+func backlogCheckAnswerValid(answer string) bool {
+	switch answer {
+	case backlogCheckAnswerFixed, backlogCheckAnswerOutdated, backlogCheckAnswerDuplicate,
+		backlogCheckAnswerNotWorth, backlogCheckAnswerStill, backlogCheckAnswerUnsure:
+		return true
+	default:
+		return false
+	}
 }
 
 // backlogCheckTrusted reports whether the check may close notes itself: at

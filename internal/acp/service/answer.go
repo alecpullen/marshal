@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 
@@ -22,7 +23,11 @@ func (h *Host) AnswerOnce(ctx context.Context, p acpwire.AnswerOnceParams) (stri
 	if !ok {
 		return "", fmt.Errorf("unknown provider: %s", p.Provider)
 	}
-	client, err := h.client(p.Provider, pc)
+	// Like synthesis, a one-shot chat call still needs a conversation
+	// identifier: OpenCode Zen rejects a chat request without one (HTTP 400
+	// MissingSessionID). Each call gets a fresh identifier, since nothing is
+	// shared between two calls.
+	client, err := h.clientWithSession(p.Provider, pc, "marshal-answer-"+rand.Text())
 	if err != nil {
 		return "", err
 	}

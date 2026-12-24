@@ -271,7 +271,7 @@ func (f *Fleet) runBacklogCheckOnce(ctx context.Context) bool {
 		state.mu.Lock()
 		state.nextProject = (idx + 1) % len(roots)
 		state.mu.Unlock()
-		f.runBacklogCheckBatch(ctx, store, settings, bc, root, mirror, commit, entries, openNotes, batch, now)
+		f.runBacklogCheckBatch(ctx, store, bc, root, mirror, commit, entries, openNotes, batch, now)
 		return true
 	}
 	f.setBacklogCheckWaiting("No review note is due.")
@@ -414,9 +414,11 @@ func (f *Fleet) backlogCheckAnswer(ctx context.Context, p backlogCheckCall) (str
 
 // backlogCheckCallLane runs one model call with a five-minute bound, checking
 // the lane conditions every five seconds and cancelling as soon as one no
-// longer holds. cancelled says the call was cancelled, so it records nothing
-// and does not count against Daily.
-func (f *Fleet) backlogCheckCallLane(ctx context.Context, settings FactoryHostSettings, bc *FactoryBacklogCheck, call backlogCheckCall) (text string, err error, cancelled bool) {
+// longer holds. The host settings are read again on each poll, so a person
+// turning the check off, lowering its daily limit or changing a provider's
+// budget cancels a call already in flight. cancelled says the call was
+// cancelled, so it records nothing and does not count against Daily.
+func (f *Fleet) backlogCheckCallLane(ctx context.Context, call backlogCheckCall) (text string, err error, cancelled bool) {
 	timeout := f.backlogCheckTimeout
 	if timeout <= 0 {
 		timeout = backlogCheckCallTimeout
@@ -446,7 +448,12 @@ func (f *Fleet) backlogCheckCallLane(ctx context.Context, settings FactoryHostSe
 			}
 			return r.text, r.err, false
 		case <-ticker.C:
-			if waiting := f.backlogCheckWaiting(settings, bc, f.now()); waiting != "" {
+			settings, ok := f.backlogCheckHostSettings()
+			if !ok {
+				cancel()
+				return "", nil, true
+			}
+			if waiting := f.backlogCheckWaiting(settings, settings.BacklogCheck, f.now()); waiting != "" {
 				cancel()
 				f.setBacklogCheckWaiting(waiting)
 				return "", nil, true
@@ -460,7 +467,7 @@ func (f *Fleet) backlogCheckCallLane(ctx context.Context, settings FactoryHostSe
 
 // runBacklogCheckBatch answers one batch's notes: the ones needing no model
 // first, then one call for the rest.
-func (f *Fleet) runBacklogCheckBatch(ctx context.Context, store *BacklogStore, settings FactoryHostSettings, bc *FactoryBacklogCheck, root, mirror, commit string, entries []BacklogEntry, openNotes []BacklogNote, batch backlogCheckBatch, now time.Time) {
+func (f *Fleet) runBacklogCheckBatch(ctx context.Context, store *BacklogStore, bc *FactoryBacklogCheck, root, mirror, commit string, entries []BacklogEntry, openNotes []BacklogNote, batch backlogCheckBatch, now time.Time) {
 	provider, _, _ := parseBridgeModelRef(strings.TrimSpace(bc.Model))
 	trusted := backlogCheckTrusted(entries)
 	closesAllowed := bc.Closes && trusted
@@ -544,7 +551,7 @@ func (f *Fleet) runBacklogCheckBatch(ctx context.Context, store *BacklogStore, s
 	}
 	modelBatch := backlogCheckBatch{Path: file, Notes: modelNotes}
 	system, prompt := backlogCheckPrompt(modelBatch, backlogCheckExcerpt(content, modelNotes))
-	reply, err, cancelled := f.backlogCheckCallLane(ctx, settings, bc, backlogCheckCall{
+	reply, err, cancelled := f.backlogCheckCallLane(ctx, backlogCheckCall{
 		Provider: provider, Model: parseModelOnly(bc.Model), Thinking: bc.Thinking,
 		System: system, Prompt: prompt, MaxTokens: 8192,
 	})
@@ -603,13 +610,16 @@ func (s *Server) backlogCheckStatus(w http.ResponseWriter, r *http.Request, stor
 		bc := settings.BacklogCheck
 		now := s.fleet.now()
 		status.On = true
-		status.Closes = bc.Closes
 		status.Waiting = s.fleet.backlogCheckWaiting(settings, bc, now)
 		entries, err := store.List(root)
 		if err != nil {
 			backlogWriteError(w, err, nil)
 			return
 		}
+		// Closes reports whether closing is in effect, not just whether the
+		// switch is on: a check that has not earned trust yet (or has lost it)
+		// is still only suggesting, and B10 asks it to say so.
+		status.Closes = bc.Closes && backlogCheckTrusted(entries)
 		cutoff := now.Add(-24 * time.Hour)
 		for _, entry := range entries {
 			if !backlogIsNote(entry) || entry.Check == nil {

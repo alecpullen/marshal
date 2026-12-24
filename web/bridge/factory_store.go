@@ -1787,9 +1787,15 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 		return err
 	}
 	if bc := v.BacklogCheck; bc != nil {
-		provided, _, ok := parseBridgeModelRef(strings.TrimSpace(bc.Model))
+		if bc.Model != strings.TrimSpace(bc.Model) {
+			return fmt.Errorf("host settings backlog check model %q has surrounding whitespace", bc.Model)
+		}
+		provided, _, ok := parseBridgeModelRef(bc.Model)
 		if !ok {
 			return fmt.Errorf("host settings backlog check model %q is not <provider>/<model>", bc.Model)
+		}
+		if !factoryThinkingValid(bc.Thinking) {
+			return fmt.Errorf("host settings backlog check thinking %q has whitespace", bc.Thinking)
 		}
 		budget, ok := v.ProviderBudgets[provided]
 		if !ok || budget.Kind != contract.FactoryProviderUnlimited {

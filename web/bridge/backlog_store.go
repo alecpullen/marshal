@@ -518,6 +518,20 @@ func (s *BacklogStore) apply(p backlogPayload) error {
 		if e.State != backlogOpen && e.State != backlogDropped {
 			return errBacklogCorrupt
 		}
+		// Replay holds the same invariants RecordCheck writes: the six answer
+		// words, the two judgment words or none, and a dropped note only for
+		// an answer the check may close with.
+		if !backlogCheckAnswerValid(e.Check.Answer) {
+			return errBacklogCorrupt
+		}
+		switch e.Check.Judged {
+		case "", backlogCheckJudgedAgreed, backlogCheckJudgedRefused:
+		default:
+			return errBacklogCorrupt
+		}
+		if e.State == backlogDropped && backlogCheckCloseNote(*e.Check) == "" {
+			return errBacklogCorrupt
+		}
 	default:
 		return errBacklogCorrupt
 	}
@@ -863,6 +877,21 @@ func (s *BacklogStore) RecordCheck(id string, expectedVersion uint64, check Back
 	default:
 		return BacklogEntry{}, fmt.Errorf("backlog check answer %q is not one of fixed, outdated, duplicate, not_worth, still, unsure", check.Answer)
 	}
+	raw, e := json.Marshal(struct {
+		Check BacklogCheck `json:"check"`
+		Close bool         `json:"close"`
+	}{check, close})
+	if e != nil {
+		return BacklogEntry{}, e
+	}
+	// The request ID names the version the caller expected, so an identical
+	// retry replays before the version comparison rather than conflicting with
+	// the entry its own first attempt wrote.
+	requestID := fmt.Sprintf("check:%s@%d", id, expectedVersion)
+	digest := backlogDigest(backlogOpCheck, id, requestID, raw)
+	if replayed, ok, err := s.replayRequest(requestID, id, digest); ok {
+		return replayed, err
+	}
 	old, ok := s.entries[id]
 	if !ok {
 		return BacklogEntry{}, ErrFactoryNotFound
@@ -883,18 +912,6 @@ func (s *BacklogStore) RecordCheck(id string, expectedVersion uint64, check Back
 			entry.State = backlogDropped
 			entry.Note = note
 		}
-	}
-	raw, e := json.Marshal(struct {
-		Check BacklogCheck `json:"check"`
-		Close bool         `json:"close"`
-	}{check, close})
-	if e != nil {
-		return BacklogEntry{}, e
-	}
-	requestID := fmt.Sprintf("check:%s@%d", id, old.Version)
-	digest := backlogDigest(backlogOpCheck, id, requestID, raw)
-	if replayed, ok, err := s.replayRequest(requestID, id, digest); ok {
-		return replayed, err
 	}
 	return s.append(backlogPayload{Operation: backlogOpCheck, RequestID: requestID, Digest: digest, Entry: entry})
 }

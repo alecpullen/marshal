@@ -82,6 +82,38 @@ func TestAnswerOnceSendsNoTools(t *testing.T) {
 	}
 }
 
+func TestAnswerOnceSendsASessionID(t *testing.T) {
+	var gotSession string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSession = r.Header.Get("x-opencode-session")
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunk := map[string]any{
+			"choices": []any{map[string]any{
+				"index": 0,
+				"delta": map[string]any{"content": "ok"},
+			}},
+		}
+		raw, _ := json.Marshal(chunk)
+		_, _ = w.Write([]byte("data: " + string(raw) + "\n\ndata: [DONE]\n\n"))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := config.Default()
+	cfg.Providers = map[string]config.ProviderConfig{
+		"opencode-go": {Type: "openai_compatible", BaseURL: srv.URL + "/v1", APIKey: "sk-test"},
+	}
+	st := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{SessionID: "s1"})
+	h, _ := New(Deps{State: st, Auth: newTestAuth()})
+
+	if _, err := h.AnswerOnce(context.Background(), acpwire.AnswerOnceParams{
+		Provider: "opencode-go", Model: "m", Prompt: "p", MaxTokens: 10,
+	}); err != nil {
+		t.Fatalf("AnswerOnce: %v", err)
+	}
+	if gotSession == "" {
+		t.Fatal("request carried no x-opencode-session header")
+	}
+}
+
 func TestAnswerOnceRefusesAnUnknownProvider(t *testing.T) {
 	h := answerHost(t, "http://127.0.0.1:1")
 	_, err := h.AnswerOnce(context.Background(), acpwire.AnswerOnceParams{

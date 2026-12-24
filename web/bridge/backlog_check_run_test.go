@@ -376,6 +376,73 @@ func TestBacklogCheckBacksOffAfterFailures(t *testing.T) {
 	}
 }
 
+func TestBacklogCheckStopsWhenSwitchedOff(t *testing.T) {
+	fx := newBacklogCheckFixture(t)
+	fx.addNote("n1", "A nit", "web/bridge/a.go", 4, "nit")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	fx.onCall = func(p backlogCheckCall) (string, error) {
+		close(started)
+		<-release
+		return backlogReplyAll(p.Prompt, backlogCheckAnswerFixed, "value := compute()", "gone"), nil
+	}
+	fx.setSettings(&FactoryBacklogCheck{Model: "spare/model", Closes: true}, 2)
+	done := make(chan bool, 1)
+	go func() { done <- fx.fleet.runBacklogCheckOnce(context.Background()) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the check never started its call")
+	}
+	// A person turns the check off while the call is in flight.
+	fx.setSettings(nil, 2)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the check kept running after it was switched off")
+	}
+	entries, err := fx.store.List(fx.root)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries = %+v, %v", entries, err)
+	}
+	if entries[0].Check != nil {
+		t.Fatalf("a call cancelled by the switch recorded an answer: %+v", entries[0].Check)
+	}
+	if entries[0].State != backlogOpen {
+		t.Fatalf("state = %q, want open", entries[0].State)
+	}
+}
+
+func TestBacklogCheckStatusReportsClosingInEffect(t *testing.T) {
+	fx := newBacklogCheckFixture(t)
+	fx.addNote("n1", "A nit", "web/bridge/a.go", 4, "nit")
+	fx.setSettings(&FactoryBacklogCheck{Model: "spare/model", Closes: true}, 2)
+	srv := NewServer(fx.fleet)
+	srv.backlogRoutes(fx.store, nil)
+	read := func() BacklogCheckStatus {
+		t.Helper()
+		r := testRequest(http.MethodGet, "/api/factory/backlog/check?project="+fx.root, nil)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+		var status BacklogCheckStatus
+		if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
+			t.Fatal(err)
+		}
+		return status
+	}
+	if status := read(); status.Closes {
+		t.Fatalf("status = %+v, want closes false until trusted", status)
+	}
+	fx.seedTrust()
+	if status := read(); !status.Closes {
+		t.Fatalf("status = %+v, want closes true once trusted", status)
+	}
+}
+
 func TestBacklogCheckStatusRoute(t *testing.T) {
 	fx := newBacklogCheckFixture(t)
 	fx.addNote("n1", "A nit", "web/bridge/a.go", 4, "nit")

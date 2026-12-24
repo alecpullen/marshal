@@ -32,7 +32,9 @@ void main() {
     String? priority,
     String? effectivePriority,
     String? inheritedFrom,
+    String? route,
   }) => FactoryItemStatus(
+    route: route == null ? null : FactoryProviderPoolRoute(model: route),
     itemID: id,
     cause: cause,
     next: next,
@@ -120,6 +122,22 @@ void main() {
         'links': <Object?>[],
       },
     ],
+  });
+
+  test('a working line ends with the provider the turn runs on', () {
+    final orders = ordersOf([itemWaiting('item-1', waitingOn: 'worker')]);
+    final groups = floorListGroups(
+      orders,
+      {
+        ('strix', 'item-1'): statusOf(
+          waitingOn: 'worker',
+          route: 'openscale.so/deepseek-v4.1-flash',
+        ),
+      },
+      FloorGrouping.waitingOn,
+      now,
+    );
+    expect(groups.single.rows.single.nowLine, endsWith(' \u00B7 Openscale'));
   });
 
   group('waiting on', () {

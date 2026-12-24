@@ -499,10 +499,10 @@ const settingsSections = [
   'environments',
   'connections',
   'models',
+  'inference',
   'agents',
   'secrets',
   'network',
-  'usage',
   'notifications',
   'access',
   'general',
@@ -524,7 +524,10 @@ int sectionIndex(Place place) {
   final names = sectionsOf(place.kind);
   final name = place.section;
   if (names == null || name == null) return 0;
-  final index = names.indexOf(name);
+  // *Usage and audit* became *Inference*: a link a person saved still lands.
+  final index = names.indexOf(
+    place.kind == PlaceKind.settings && name == 'usage' ? 'inference' : name,
+  );
   return index < 0 ? 0 : index;
 }
 

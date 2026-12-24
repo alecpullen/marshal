@@ -127,7 +127,7 @@ Place? translateLegacyHash(String hash) {
   final settings = _settings.firstMatch(route);
   if (settings != null) return _settingsPlace(settings.group(1));
 
-  if (_usage.hasMatch(route)) return _section(PlaceKind.settings, 'usage');
+  if (_usage.hasMatch(route)) return _section(PlaceKind.settings, 'inference');
 
   // `#watches` and `#watches/schedules`.
   if (route == '#watches') return _section(PlaceKind.automations, 'watches');
@@ -162,8 +162,9 @@ Place? translateLegacyHash(String hash) {
     case '#clients':
       return _section(PlaceKind.library, 'mcp');
     case '#disk':
+      return _section(PlaceKind.settings, 'factory');
     case '#activity':
-      return _section(PlaceKind.settings, 'usage');
+      return _section(PlaceKind.settings, 'audit');
   }
   return null;
 }

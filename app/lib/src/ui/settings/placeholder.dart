@@ -19,12 +19,12 @@ String plannedSettingsNote(SettingsSectionKind kind) => switch (kind) {
         'have, and the projects allowed to start one',
   SettingsSectionKind.secrets =>
     'Secret references and where each is used are not available here yet',
+  SettingsSectionKind.inference =>
+    'The providers’ plans, tokens per day and the order work goes to them are '
+        'not available here yet',
   SettingsSectionKind.network =>
     'Egress hosts with their rule and the pending request’s ask are not '
         'available here yet',
-  SettingsSectionKind.usage =>
-    'Cost and tokens by project, role and model, the audit log and disk with '
-        'prune are not available here yet',
   SettingsSectionKind.notifications =>
     'Where Marshal reaches you, and Send a test, are not available here yet',
   SettingsSectionKind.access =>

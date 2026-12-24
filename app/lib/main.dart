@@ -83,6 +83,9 @@ import 'src/model/stack_store.dart';
 import 'src/model/thread_inspector_models.dart';
 import 'src/model/talk_desk.dart';
 import 'src/model/thread_ref.dart' as threads;
+import 'src/model/disk_model.dart';
+import 'src/model/inference_model.dart';
+import 'src/model/order_model.dart';
 import 'src/model/usage_model.dart';
 import 'src/model/watches_model.dart';
 import 'src/model/work_item_model.dart' show retryModelChoices;
@@ -123,7 +126,7 @@ import 'src/ui/settings/network_section.dart';
 import 'src/ui/settings/notifications_section.dart';
 import 'src/ui/settings/secrets_section.dart';
 import 'src/ui/settings/settings_place.dart';
-import 'src/ui/settings/usage_section.dart';
+import 'src/ui/settings/inference_section.dart';
 import 'src/ui/shell/first_run.dart';
 import 'src/ui/scope/services.dart';
 import 'src/ui/scope/studio_scope.dart';
@@ -296,7 +299,7 @@ Future<void> main([List<String> args = const []]) async {
   // that host's place. A browser was served by the daemon it reaches, so the
   // mode row — and the question behind it — is a desktop's alone (D3).
   //
-  // The plan-usage readings the Studio's floor indicator, Settings › Usage and
+  // The plan-usage readings the gauge button, Settings › Inference and
   // Connections read (usage UI design §2.6). One model for the window: it reads
   // every host in the shell's scope on construction, when a host is first
   // listed, and each minute, and a host that is not listed yet answers with the
@@ -306,6 +309,18 @@ Future<void> main([List<String> args = const []]) async {
     clientFor: (name) => _maybeClientFor(hosts, name),
     allHosts: () => [for (final host in hosts.hosts) host.name],
     hostsChanged: hosts,
+  );
+  // What the bar's gauge button and *Inference* show: those readings, the
+  // factory's count of running turns and what each host routes where.
+  final inference = InferenceModel(
+    usage: planUsage,
+    healthFor: factory.healthOf,
+    projectsFor: (host) => [
+      for (final project in store.projects(host: host)) project.root,
+    ],
+    clientFor: (name) => _maybeClientFor(hosts, name),
+    hosts: () => [for (final host in hosts.hosts) host.name],
+    changes: Listenable.merge([factory, store, hosts]),
   );
   // The phone's push adapter, made once: a UnifiedPush distributor reaches
   // the daemon the way a browser's worker does (native apps D4, plan 4 task
@@ -321,6 +336,7 @@ Future<void> main([List<String> args = const []]) async {
     signals: signals,
     memory: memory,
     plans: planUsage,
+    inference: inference,
     urlHosts: urlHosts,
     push: push,
     // The mode row — and the question behind it — is a build that runs
@@ -674,6 +690,7 @@ Future<void> main([List<String> args = const []]) async {
       // Settings draws: one model for the window, read only while a
       // view is open (subscription usage design decision 1).
       plans: planUsage,
+      inference: inference,
       // Answers a plan run's question, for a run opened from a project
       // page's list (F6 decision 12).
       answerRunFor: (host, agentID, answer) =>
@@ -1397,6 +1414,7 @@ class _Sections {
     required this.signals,
     this.memory,
     required this.plans,
+    required this.inference,
     required this.urlHosts,
     required this.mode,
     required this.stopDaemon,
@@ -1433,6 +1451,7 @@ class _Sections {
         trayUnavailable: trayUnavailable,
         push: push,
         plans: plans,
+        inference: inference,
       ),
       dispose: (models) => models.dispose(),
     );
@@ -1493,9 +1512,12 @@ class _Sections {
   final SignalsStore signals;
 
   /// The plan-usage readings every host reported (usage UI design §2.6). One
-  /// model for the window, not one per host: the Floor's indicator, Settings ›
-  /// Usage and Connections all read it, scoped by the shell's host scope.
+  /// model for the window, not one per host: the gauge button, Settings ›
+  /// Inference and Connections all read it, scoped by the shell's host scope.
   final ProviderUsageModel plans;
+
+  /// What the bar's gauge button and *Inference* show, over those readings.
+  final InferenceModel inference;
 
   /// Where this window opens a place, offered by the shell when it mounts.
   ///
@@ -1889,11 +1911,12 @@ class _Sections {
             SecretsSection(model: models.secrets, state: state),
         SettingsSectionKind.network: (state) =>
             NetworkSection(model: models.network, state: state),
-        SettingsSectionKind.usage: (state) => UsageSection(
-          model: models.usage,
-          state: state,
+        SettingsSectionKind.inference: (state) => InferenceSection(
+          model: inference,
+          usage: models.usage,
+          order: models.order,
           host: host,
-          plans: plans,
+          state: state,
         ),
         SettingsSectionKind.notifications: (state) =>
             NotificationsSection(model: models.notifications, state: state),
@@ -1904,6 +1927,7 @@ class _Sections {
           state: state,
           reviewStats: models.reviewStats,
           grants: models.hostGrants,
+          disk: models.disk,
         ),
         SettingsSectionKind.audit: (state) => AuditSection(
           model: models.audit,
@@ -2036,6 +2060,7 @@ class _Settings {
     required this.trayUnavailable,
     required PushAdapter? push,
     required ProviderUsageModel plans,
+    required InferenceModel inference,
   }) : hosts = studioHostsModel(
          store: store,
          registry: registry,
@@ -2049,6 +2074,17 @@ class _Settings {
        secrets = SecretsModel(client),
        network = NetworkModel(client),
        usage = UsageModel(client),
+       disk = DiskModel(client),
+       order = OrderModel(
+         client: client,
+         host: host,
+         projects: () => store.projectsKnown(host)
+             ? [for (final project in store.projects(host: host)) project.root]
+             : null,
+         projectsError: () => store.failure(host),
+         changes: store,
+         onStored: (routing) => inference.adopt(host, routing),
+       ),
        notifications = NotificationsModel(
          client,
          push: push,
@@ -2103,7 +2139,6 @@ class _Settings {
       models,
       secrets,
       network,
-      usage,
       notifications,
       access,
       agents,
@@ -2115,6 +2150,8 @@ class _Settings {
     // The lanes are one setting, not a list of rows, so they load beside the
     // sections rather than in their loop.
     unawaited(factory.load());
+    // The Factory page's disk. The Inference page reads its own on each visit.
+    unawaited(disk.load());
     // The review statistics are a read-only table beside the lanes.
     unawaited(reviewStats.load());
     // The factory work this host's owner grants other homes is its own read
@@ -2135,6 +2172,8 @@ class _Settings {
   final SecretsModel secrets;
   final NetworkModel network;
   final UsageModel usage;
+  final DiskModel disk;
+  final OrderModel order;
   final NotificationsModel notifications;
   final AccessModel access;
   final AgentsModel agents;
@@ -2169,7 +2208,6 @@ class _Settings {
       models,
       secrets,
       network,
-      usage,
       notifications,
       access,
       agents,
@@ -2182,6 +2220,9 @@ class _Settings {
     factory.dispose();
     reviewStats.dispose();
     hostGrants.dispose();
+    usage.dispose();
+    order.dispose();
+    disk.dispose();
   }
 }
 

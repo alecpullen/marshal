@@ -4,7 +4,7 @@ import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/bar_fixed.dart';
 import 'package:marshal_app/src/ui/shell/host_switcher.dart';
-import 'package:marshal_app/src/ui/shell/plan_usage.dart';
+import 'package:marshal_app/src/ui/inference/inference_button.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
 
 import '../../support/screens.dart';
@@ -54,8 +54,8 @@ void main() {
       expect(find.byType(StudioBar), findsOneWidget, reason: name);
       expect(find.byType(TopBar), findsNothing, reason: name);
       expect(search, findsOneWidget, reason: name);
-      expect(find.byType(PlanUsageIndicator), findsOneWidget, reason: name);
-      expect(find.byType(LineMeter), findsOneWidget, reason: name);
+      expect(find.byType(InferenceButton), findsOneWidget, reason: name);
+      expect(find.byType(GaugeButton), findsOneWidget, reason: name);
       expect(newButton, findsOneWidget, reason: name);
       expect(find.byTooltip('New'), findsNothing, reason: name);
       expect(inBar(find.byType(Semantics)), findsWidgets);
@@ -125,7 +125,7 @@ void main() {
     final inside = stops
         .takeWhile((each) => bar.contains(each.center))
         .toList();
-    // The mark, the search, the host, the usage, the tray and New's two parts.
+    // The mark, the search, the host, the gauge, the tray and New's two parts.
     expect(inside, hasLength(7));
     expect([
       for (final each in inside) each.left,

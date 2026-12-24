@@ -10,10 +10,13 @@ enum SettingsSectionKind {
   environments,
   connections,
   models,
+
+  /// The providers' plans and tokens, and the order work goes to them
+  /// (priority routing, "One Inference panel and page").
+  inference,
   agents,
   secrets,
   network,
-  usage,
   notifications,
   access,
   general,
@@ -36,10 +39,10 @@ extension SettingsSectionName on SettingsSectionKind {
     SettingsSectionKind.environments => 'Environments',
     SettingsSectionKind.connections => 'Connections',
     SettingsSectionKind.models => 'Models and routing',
+    SettingsSectionKind.inference => 'Inference',
     SettingsSectionKind.agents => 'External agents',
     SettingsSectionKind.secrets => 'Secrets',
     SettingsSectionKind.network => 'Network',
-    SettingsSectionKind.usage => 'Usage and audit',
     SettingsSectionKind.notifications => 'Notifications',
     SettingsSectionKind.access => 'Access',
     SettingsSectionKind.factory => 'Factory',

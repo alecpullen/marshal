@@ -44,7 +44,7 @@ import '../../model/place_host.dart' show placeHost;
 import '../../model/per_host.dart';
 import '../../model/plan_handoff_model.dart';
 import '../../model/plan_snapshot.dart';
-import '../../model/provider_usage_model.dart';
+import '../../model/inference_model.dart';
 import '../../model/project_model.dart';
 import '../../model/rack_model.dart' show RackSlot;
 import '../../model/queue_model.dart';
@@ -96,6 +96,7 @@ import '../shared/phone_back.dart';
 import '../new_work/project_composer.dart';
 import 'new_project_sheet.dart';
 import 'conversations.dart';
+import '../inference/inference_button.dart';
 import 'bar_fixed.dart';
 import 'frame.dart';
 import 'host_switcher.dart';
@@ -239,7 +240,7 @@ class Shell extends StatefulWidget {
     this.onNavigation,
     this.subagentStore,
     this.childThreadFor,
-    this.planUsage,
+    this.inference,
     this.spendToday,
     this.spendTooltip,
     this.workItems = const [],
@@ -405,8 +406,8 @@ class Shell extends StatefulWidget {
   /// 1). Null leaves a child place drawn as its parent's thread.
   final ChildThreadBuilder? childThreadFor;
 
-  /// The plan usage the bar's tracker reads; null draws none.
-  final ProviderUsageModel? planUsage;
+  /// The providers the bar's gauge button opens; null draws none.
+  final InferenceModel? inference;
 
   /// Today's spend across the hosts in scope ("$4.20 today"), with its cap in
   /// [spendTooltip]; null when nothing was read.
@@ -692,7 +693,7 @@ class _ShellState extends State<Shell> {
         content: TopBarScope(bar: _bar, child: _content()),
       );
     }
-    return Actions(
+    final shell = Actions(
       actions: {
         FocusSearchIntent: CallbackAction<FocusSearchIntent>(
           onInvoke: (_) {
@@ -708,6 +709,19 @@ class _ShellState extends State<Shell> {
         ),
       },
       child: Focus(autofocus: true, child: layout),
+    );
+    final inference = widget.inference;
+    if (inference == null || _wide) return shell;
+    // A phone's pages draw their own headers, so the gauge button reaches
+    // them as *New* does.
+    return GaugeScope(
+      button: (context, large) => InferenceButton(
+        model: inference,
+        large: large,
+        onAllUsage: () => _openInference(0),
+        onOrder: () => _openInference(1),
+      ),
+      child: shell,
     );
   }
 
@@ -1083,11 +1097,21 @@ class _ShellState extends State<Shell> {
     if (open != null) _leave(open);
   }
 
+  /// The *Inference* page, at its Usage tab (0) or its Order tab (1).
+  void _openInference(int tab) {
+    widget.inference?.tab.value = tab;
+    _leave(
+      () => widget.onSelect(
+        const Place(PlaceKind.settings, section: 'inference'),
+      ),
+    );
+  }
+
   Widget _fixedGroup(BuildContext context) {
     final spend = StudioBar.showsSpend(context) ? widget.spendToday : null;
     final newLabel = StudioBar.showsNewLabel(context);
     final key = (
-      widget.planUsage,
+      widget.inference,
       spend,
       widget.spendTooltip,
       _needs,
@@ -1095,11 +1119,17 @@ class _ShellState extends State<Shell> {
       widget.onNewThread != null,
       newStartsAgent(widget.place.kind),
       newLabel,
+      StudioBar.showsWarning(context),
+      StudioBar.showsWarningAndSpend(context),
     );
     if (key != _fixedKey) {
       _fixedKey = key;
       _fixed = BarFixedGroup(
-        usage: widget.planUsage,
+        inference: widget.inference,
+        words: StudioBar.showsWarning(context),
+        both: StudioBar.showsWarningAndSpend(context),
+        onAllUsage: () => _openInference(0),
+        onOrder: () => _openInference(1),
         spend: spend,
         spendTooltip: widget.spendTooltip,
         needsYou: _needs,
@@ -1125,7 +1155,6 @@ class _ShellState extends State<Shell> {
     List<Widget> extras = const [],
     List<Widget> facts = const [],
     List<Widget> actions = const [],
-    TelemetryUsage? usage,
   }) {
     if (MediaQuery.sizeOf(context).width >= Layout.narrow) {
       return Builder(
@@ -1166,7 +1195,6 @@ class _ShellState extends State<Shell> {
       subtitle: subtitle,
       extras: extras,
       facts: facts,
-      usage: usage,
       actions: [...actions, if (choices.isNotEmpty) NewButton(choices)],
     );
   }
@@ -2468,7 +2496,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               notice: activeNotice,
               onDismissNotice: activeNotice == null ? null : _dismissNotice,
               onAttachTui: _copyTuiCommand,
-              planUsage: widget.services.attention.plans,
+              inference: widget.services.attention.inference,
               spendToday: _spendTodayLabel(),
               spendTooltip: _spendTooltip(),
               automationsFor: widget.services.places.automationsFor,
@@ -2519,6 +2547,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 if (host == _scope) return;
                 _scope = host;
                 widget.services.attention.plans?.setHostScope(host ?? '');
+                widget.services.attention.inference?.setHostScope(host ?? '');
                 _rereadReports();
               },
             );
@@ -3813,8 +3842,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   ).spend;
 
   String? _spendTodayLabel() => switch (_spendToday()) {
-    final spend? => '\$${spend.spentUSD.toStringAsFixed(2)} today',
-    null => null,
+    final spend? when spend.spentUSD > 0 =>
+      '\$${spend.spentUSD.toStringAsFixed(2)} today',
+    _ => null,
   };
 
   String? _spendTooltip() {

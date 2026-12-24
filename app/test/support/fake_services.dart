@@ -24,6 +24,7 @@ import 'package:marshal_app/src/model/overview_model.dart'
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/place_host.dart' show OwnerRead;
+import 'package:marshal_app/src/model/inference_model.dart';
 import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
@@ -116,6 +117,7 @@ StudioServices fakeServices({
   void Function(String host, String itemID)? onOpenAuditFor,
   SignalsStore? signals,
   ProviderUsageModel? plans,
+  InferenceModel? inference,
   Density density = Density.reading,
   String? Function(String key)? readPreference,
   void Function(String key, String value)? writePreference,
@@ -157,6 +159,7 @@ StudioServices fakeServices({
       pulls: pulls,
       signals: signals,
       plans: plans,
+      inference: inference,
       answerRunFor: answerRunFor,
       runFor: runFor,
     ),

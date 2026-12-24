@@ -362,6 +362,10 @@ class FleetStore extends ChangeNotifier {
   /// the host yet, which is loading and not a host that is silent.
   bool hasRead(String host) => _read.contains(host);
 
+  /// Whether [host]'s project list has been read at least once, so an empty
+  /// [projects] means the host has none rather than that none has arrived.
+  bool projectsKnown(String host) => _state(host).projectsRead;
+
   /// Whether [host]'s first snapshot is still worth waiting for: none has come
   /// back yet, and the fleet either names [host] or has not finished
   /// discovering its hosts. A host the fleet has listed and does not name is
@@ -432,6 +436,7 @@ class FleetStore extends ChangeNotifier {
       if (_disposed || generation != state.generation) return;
       state
         ..projects = _projectsFrom(projects, state, since)
+        ..projectsRead = true
         ..queue = _queueFrom(inbox.queue, state, since)
         ..models = models.document
         ..modelsAnswered = models.answered
@@ -1238,6 +1243,7 @@ class FleetStore extends ChangeNotifier {
 class _HostState {
   List<AgentStatus> agents = const [];
   List<ProjectStatus> projects = const [];
+  bool projectsRead = false;
   List<InboxItem> queue = const [];
 
   /// The host's session groups, empty until read: every project's sessions

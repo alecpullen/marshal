@@ -7,6 +7,7 @@ import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart';
 import '../../model/floor_seen_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
+import '../../model/inference_model.dart';
 import '../../model/inbox_model.dart';
 import '../../model/marshal_access_model.dart';
 import '../../model/marshal_activity.dart' show MarshalAuditSource;
@@ -117,6 +118,7 @@ class AttentionServices {
     this.pulls,
     this.signals,
     this.plans,
+    this.inference,
     this.answerRunFor,
     this.runFor,
   });
@@ -125,6 +127,10 @@ class AttentionServices {
   final PullsModel? pulls;
   final SignalsStore? signals;
   final ProviderUsageModel? plans;
+
+  /// The providers the bar's gauge button and *Inference* show, over the same
+  /// readings.
+  final InferenceModel? inference;
   final Future<void> Function(String host, String agentID, String answer)?
   answerRunFor;
   final RunModel Function(String host, String agentID)? runFor;

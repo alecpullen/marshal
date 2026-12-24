@@ -15,6 +15,8 @@
 ///   that needs one has found a gap in the kit (§10).
 library;
 
+export 'attention_line.dart';
+
 export 'package:flutter/widgets.dart'
     hide
         Border,
@@ -53,6 +55,8 @@ export 'field.dart';
 export 'finding_row.dart';
 export 'fit_row.dart';
 export 'gate_list.dart';
+export 'gauge_button.dart';
+export 'inference_panel.dart';
 export 'hairline.dart';
 export 'hover_menu.dart';
 export 'icon_btn.dart';
@@ -70,6 +74,7 @@ export 'nav_panel.dart';
 export 'nav_row.dart';
 export 'notice.dart';
 export 'option_list.dart';
+export 'order_list.dart';
 export 'output_block.dart';
 export 'page_bar.dart';
 export 'page_body.dart';
@@ -82,12 +87,15 @@ export 'plans_card.dart';
 export 'pr_card.dart';
 export 'progress_lines.dart';
 export 'property_list.dart';
+export 'provider_block.dart';
 export 'ranked_list.dart';
 export 'row_motion.dart';
 export 'rows.dart';
 export 'running_bar.dart';
 export 'search_button.dart';
+export 'segmented.dart';
 export 'segments.dart';
+export 'share_list.dart';
 export 'sheet.dart';
 export 'spark.dart';
 export 'split_btn.dart';
@@ -106,6 +114,7 @@ export 'talk_row.dart';
 export 'task_card.dart';
 export 'task_graph.dart';
 export 'thread_row.dart';
+export 'toggle.dart';
 export 'time_track.dart';
 export 'tip.dart';
 export 'tool_row.dart';
@@ -113,7 +122,6 @@ export 'top_bar.dart';
 export 'triage_deck.dart';
 export 'tui_attach_btn.dart';
 export 'turn_prompt.dart';
-export 'usage_menu.dart';
 export 'vocabulary.dart';
 export 'why_block.dart';
 export 'work_line.dart';

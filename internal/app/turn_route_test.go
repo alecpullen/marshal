@@ -1,7 +1,12 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -9,6 +14,7 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
+	"marshal/internal/trust"
 )
 
 // turnRouteRuntime builds a Runtime over configured providers whose model
@@ -88,5 +94,173 @@ func TestResolveTurnModelRoutesTheTurnOnItsOwnRoute(t *testing.T) {
 	}
 	if own.Preset.Provider != "p" || own.Preset.Model != "m" {
 		t.Fatalf("session route = %+v, want p/m", own.Preset)
+	}
+}
+
+// startThreadRouteRuntime starts a runtime whose provider records the model
+// every chat request names. Every request fails at once, because these tests
+// inspect the request rather than the turn's outcome.
+func startThreadRouteRuntime(t *testing.T, models map[string]string, opts ...Option) (*Runtime, func() []string) {
+	t.Helper()
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		// Rollover summarizer calls are auxiliary and use the session route;
+		// only the conversation's own requests name the turn's model.
+		summarizing := len(body.Messages) > 0 && strings.HasPrefix(body.Messages[len(body.Messages)-1].Content, "Summarize this conversation")
+		if !summarizing {
+			mu.Lock()
+			seen = append(seen, body.Model)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"test","message":"stop here"}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := config.Default()
+	cfg.Titling.Enabled = false
+	cfg.Skills.Autoload = nil
+	cfg.Providers = map[string]config.ProviderConfig{
+		"mock": {Type: "openai_compatible", BaseURL: srv.URL, APIKey: "test", ToolCalling: true},
+	}
+	cfg.Models.Default = "mock/" + models["default"]
+	if models["thread"] != "" {
+		cfg.Models.Thread = "mock/" + models["thread"]
+	}
+	if models["marshal"] != "" {
+		cfg.Models.Marshal = "mock/" + models["marshal"]
+	}
+	base := []Option{
+		WithWorkingDir(t.TempDir()),
+		WithHomeDir(t.TempDir()),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
+		WithConfigLoader(func(config.LoadOptions) (config.Config, error) { return cfg, nil }),
+	}
+	rt, err := StartRuntime(context.Background(), append(base, opts...)...)
+	if err != nil {
+		t.Fatalf("StartRuntime: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	return rt, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
+}
+
+func TestThreadTurnUsesTheThreadSlot(t *testing.T) {
+	rt, seen := startThreadRouteRuntime(t, map[string]string{
+		"default": "big",
+		"thread":  "thread-model",
+	}, WithThreadRole())
+	if rt.Runner == nil {
+		t.Fatal("runner is nil")
+	}
+	_ = rt.Runner.Run(context.Background(), "fix the parser bug")
+	models := seen()
+	if len(models) == 0 {
+		t.Fatal("provider received no request")
+	}
+	if models[0] != "thread-model" {
+		t.Fatalf("first request model = %q, want thread-model", models[0])
+	}
+}
+
+func TestThreadTurnFallsBackToMarshalThenDefault(t *testing.T) {
+	t.Run("marshal slot", func(t *testing.T) {
+		rt, seen := startThreadRouteRuntime(t, map[string]string{
+			"default": "big",
+			"marshal": "marshal-model",
+		}, WithThreadRole())
+		if rt.Runner == nil {
+			t.Fatal("runner is nil")
+		}
+		_ = rt.Runner.Run(context.Background(), "fix the parser bug")
+		models := seen()
+		if len(models) == 0 || models[0] != "marshal-model" {
+			t.Fatalf("requests = %v, want the first on marshal-model", models)
+		}
+	})
+	t.Run("default slot", func(t *testing.T) {
+		rt, seen := startThreadRouteRuntime(t, map[string]string{
+			"default": "big",
+		}, WithThreadRole())
+		if rt.Runner == nil {
+			t.Fatal("runner is nil")
+		}
+		_ = rt.Runner.Run(context.Background(), "fix the parser bug")
+		models := seen()
+		if len(models) == 0 || models[0] != "big" {
+			t.Fatalf("requests = %v, want the first on big", models)
+		}
+	})
+}
+
+func TestCoordinatorTurnUsesTheMarshalSlot(t *testing.T) {
+	rt, seen := startThreadRouteRuntime(t, map[string]string{
+		"default": "big",
+		"thread":  "thread-model",
+		"marshal": "marshal-model",
+	}, WithCoordinatorRole())
+	if rt.Runner == nil {
+		t.Fatal("runner is nil")
+	}
+	_ = rt.Runner.Run(context.Background(), "fix the parser bug")
+	models := seen()
+	if len(models) == 0 || models[0] != "marshal-model" {
+		t.Fatalf("requests = %v, want the first on marshal-model", models)
+	}
+}
+
+func TestChosenModelOutranksTheThreadSlot(t *testing.T) {
+	rt, seen := startThreadRouteRuntime(t, map[string]string{
+		"default": "big",
+		"thread":  "thread-model",
+	}, WithThreadRole())
+	if rt.Runner == nil {
+		t.Fatal("runner is nil")
+	}
+	rt.State.SetRouteChoice(session.RouteChoice{Model: "mock/chosen"})
+	_ = rt.Runner.Run(context.Background(), "fix the parser bug")
+	models := seen()
+	if len(models) == 0 || models[0] != "chosen" {
+		t.Fatalf("requests = %v, want the first on the chosen model", models)
+	}
+}
+
+func TestProjectSessionStillUsesTheDefaultSlot(t *testing.T) {
+	rt, seen := startThreadRouteRuntime(t, map[string]string{
+		"default": "big",
+		"thread":  "thread-model",
+		"marshal": "marshal-model",
+	})
+	if rt.Runner == nil {
+		t.Fatal("runner is nil")
+	}
+	_ = rt.Runner.Run(context.Background(), "fix the parser bug")
+	models := seen()
+	if len(models) == 0 || models[0] != "big" {
+		t.Fatalf("requests = %v, want the first on the default model", models)
+	}
+}
+
+func TestThreadActiveRouteNamesTheThreadModel(t *testing.T) {
+	rt, _ := startThreadRouteRuntime(t, map[string]string{
+		"default": "big",
+		"thread":  "thread-model",
+	}, WithThreadRole())
+	if got := rt.State.ActiveRoute().Model; got != "thread-model" {
+		t.Fatalf("active route model = %q, want thread-model before the first turn", got)
 	}
 }

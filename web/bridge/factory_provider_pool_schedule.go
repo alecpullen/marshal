@@ -186,23 +186,26 @@ func factoryPoolReservedTurns(items []FactoryItem) map[string]int {
 }
 
 // factoryPoolCapacity is what one provider profile has been observed to allow
-// at this admission: the host's turn cap for it (zero when uncapped), the
-// implementer turns already reserving it, and when a temporary capacity limit
-// on it lifts.
+// at this admission: the host's turn cap for it (zero when uncapped), how many
+// of those turns run at full speed, the implementer turns already reserving
+// it, and when a temporary capacity limit on it lifts.
 type factoryPoolCapacity struct {
-	Turns    int
-	Reserved int
-	Until    time.Time
-	Held     bool
+	Turns     int
+	FullSpeed int
+	Reserved  int
+	Until     time.Time
+	Held      bool
 }
 
-// factorySelectPoolRoute picks the first route of an ordered approved pool
-// whose profile has a reservation free and is not temporarily unavailable.
-// It is pure: the caller states the ordered routes and the capacity it has
-// observed, and nothing here reads the journal or the clock.
-func factorySelectPoolRoute(routes []FactoryProviderPoolRoute, capacity map[string]factoryPoolCapacity, now time.Time) (FactoryProviderPoolRoute, bool) {
-	for _, route := range routes {
-		profile := factoryPoolRouteProfile(route)
+// factorySelectPoolRoute picks the first planned route whose profile has room
+// and is not temporarily unavailable. A planned route marked FullSpeed also
+// needs a full-speed lane free. extra is true when the chosen route was taken
+// beyond the provider's full-speed lanes. It is pure: the caller states the
+// planned routes and the capacity it has observed, and nothing here reads the
+// journal or the clock.
+func factorySelectPoolRoute(planned []factoryPlannedRoute, capacity map[string]factoryPoolCapacity, now time.Time) (route FactoryProviderPoolRoute, extra, ok bool) {
+	for _, plan := range planned {
+		profile := factoryPoolRouteProfile(plan.Route)
 		if profile == "" {
 			continue
 		}
@@ -216,9 +219,12 @@ func factorySelectPoolRoute(routes []FactoryProviderPoolRoute, capacity map[stri
 		if c.Turns > 0 && c.Reserved >= c.Turns {
 			continue
 		}
-		return route, true
+		if plan.FullSpeed && c.FullSpeed > 0 && c.Reserved >= c.FullSpeed {
+			continue
+		}
+		return plan.Route, c.FullSpeed > 0 && c.Reserved >= c.FullSpeed, true
 	}
-	return FactoryProviderPoolRoute{}, false
+	return FactoryProviderPoolRoute{}, false, false
 }
 
 // notePoolWant remembers that the item's implementer turn found no route of
@@ -271,7 +277,12 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 			if _, ok := out[profile]; ok {
 				continue
 			}
-			cap := factoryPoolCapacity{Turns: settings.ProviderBudgets[profile].Turns, Reserved: reserved[profile]}
+			budget := settings.ProviderBudgets[profile]
+			fullSpeed := budget.FullSpeedTurns
+			if fullSpeed == 0 {
+				fullSpeed = budget.Turns
+			}
+			cap := factoryPoolCapacity{Turns: budget.Turns, FullSpeed: fullSpeed, Reserved: reserved[profile]}
 			if until, ok := c.obs.routeCapacityUntil[profile]; ok {
 				cap.Until = until
 			}

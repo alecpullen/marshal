@@ -8577,17 +8577,17 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 				settings = FactoryHostSettings{}
 			}
 			items, now := c.store.List(), c.now()
-			urgentReason := factoryPoolUrgentReason(i, e, items)
-			ordered := factoryOrderPoolRoutes(routes, settings.ProviderBudgets, urgentReason != "", c.factoryMaySpill(settings, now))
-			capacity := c.factoryPoolCapacityFor(ordered, items, settings, now)
-			route, ok := factorySelectPoolRoute(ordered, capacity, now)
+			tier := factoryPoolTier(i, items)
+			planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, settings.WaitForFullSpeed, c.factoryMaySpill(settings, now))
+			capacity := c.factoryPoolCapacityFor(routes, items, settings, now)
+			route, extra, ok := factorySelectPoolRoute(planned, capacity, now)
 			if !ok {
 				c.mu.Unlock()
 				c.notePoolWant(i, e.Kind, e.WorkerRole)
 				return nil
 			}
 			poolRoute = &route
-			poolReason = factoryPoolChoiceReason(route, settings.ProviderBudgets, urgentReason)
+			poolReason = factoryPoolChoiceReason(tier, extra)
 		}
 	}
 	// Reserve before prepared → dispatched. A drain that is installing or draining

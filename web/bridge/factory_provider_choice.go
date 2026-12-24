@@ -1,42 +1,34 @@
 package bridge
 
 import (
-	"fmt"
 	"time"
 
 	"marshal/web/bridge/contract"
 )
 
 // Which provider of its pool an implementer turn runs on (background lanes
-// D1 to D4).
+// D1 to D4, priority routing R1 to R8).
 //
 // A metered provider is fast and spends a quota. An unlimited one is limited
-// only by its lanes. A turn something waits for takes the pool in its
-// approved order; any other turn takes the unlimited routes first, and spends
-// a quota only while there is plenty of it.
+// only by its lanes, though some of those lanes are full speed and more run
+// slower (R3). A turn's priority alone decides its route: high and urgent
+// turns take the pool in its approved order, while normal and low turns
+// prefer a free full-speed unlimited lane, then a metered provider under the
+// spill percentage, then extra slower work on an unlimited provider.
 
 // factoryProviderSpillPercentDefault is the used percentage of a metered
 // provider's fullest window at which ordinary turns stop spilling onto it.
 const factoryProviderSpillPercentDefault = 50
 
-// factoryPoolUrgentReason says why effect e of item i is urgent, or "" when it
-// is not (D2).
-func factoryPoolUrgentReason(i FactoryItem, e FactoryEffect, items []FactoryItem) string {
-	switch tier := factoryEffectivePriorities(items)[i.ID].Effective; tier {
-	case contract.FactoryPriorityUrgent, contract.FactoryPriorityHigh:
-		return tier + " priority"
+// factoryPoolTier is the tier item i's turns run at: its effective priority,
+// and normal when it has none (R1).
+func factoryPoolTier(i FactoryItem, items []FactoryItem) string {
+	if p, ok := factoryEffectivePriorities(items)[i.ID]; ok {
+		if tier := p.tier(); tier != "" {
+			return tier
+		}
 	}
-	counts, _ := factoryBlockedQueuedCounts(items)
-	switch n := counts[i.ID]; {
-	case n == 1:
-		return "1 item waits for this"
-	case n > 1:
-		return fmt.Sprintf("%d items wait for this", n)
-	}
-	if e.Round > 1 {
-		return "it repairs a review or a failed check"
-	}
-	return ""
+	return factoryPriorityTier(i.Priority)
 }
 
 // factoryTakesTier reports whether a budget's provider takes work of tier. A
@@ -59,34 +51,77 @@ func factoryPoolUnlimited(route FactoryProviderPoolRoute, budgets map[string]Fac
 	return budgets[factoryPoolRouteProfile(route)].Kind == contract.FactoryProviderUnlimited
 }
 
-// factoryOrderPoolRoutes is the order a turn tries its approved routes in. An
-// urgent turn, and any turn of a pool with no unlimited route, keeps the
-// approved order. An ordinary turn tries the unlimited routes first and then
-// the metered ones it may spill onto (D2, D3). It never adds a route.
-func factoryOrderPoolRoutes(routes []FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget, urgent bool, maySpill func(profile string) bool) []FactoryProviderPoolRoute {
-	var unlimited, metered []FactoryProviderPoolRoute
+// factoryPlannedRoute is one route a turn may try, in order. FullSpeed is true
+// when it may only be taken while a full-speed lane is free.
+type factoryPlannedRoute struct {
+	Route     FactoryProviderPoolRoute
+	FullSpeed bool
+}
+
+// factoryPlanPoolRoutes is the order a turn of tier tries its approved routes
+// in (R2 to R6). A route may appear twice: once at full speed, and once as
+// extra work. It never adds a route the approval did not freeze.
+//
+// The routes whose provider does not take the tier are dropped first; when
+// that would drop them all, none are dropped, so an item approved before a
+// settings change never waits for ever (R5). High and urgent turns, and a pool
+// with no unlimited provider, try the rest in the pool's order (R2, R6).
+// Normal and low turns try unlimited routes at full speed, then metered
+// providers under the spill percentage, then the unlimited routes as extra
+// slower work, that third step left out when waitForFullSpeed is set (R3, R4).
+func factoryPlanPoolRoutes(routes []FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget, tier string, waitForFullSpeed bool, maySpill func(profile string) bool) []factoryPlannedRoute {
+	kept := make([]FactoryProviderPoolRoute, 0, len(routes))
 	for _, route := range routes {
+		if factoryTakesTier(budgets[factoryPoolRouteProfile(route)], tier) {
+			kept = append(kept, route)
+		}
+	}
+	if len(kept) == 0 {
+		kept = routes
+	}
+	inOrder := make([]factoryPlannedRoute, 0, len(kept))
+	for _, route := range kept {
+		inOrder = append(inOrder, factoryPlannedRoute{Route: route})
+	}
+	canonical := factoryPriorityTier(tier)
+	if canonical != contract.FactoryPriorityNormal && canonical != contract.FactoryPriorityLow {
+		return inOrder
+	}
+	var unlimited, metered []FactoryProviderPoolRoute
+	for _, route := range kept {
 		if factoryPoolUnlimited(route, budgets) {
 			unlimited = append(unlimited, route)
-		} else if maySpill(factoryPoolRouteProfile(route)) {
+		} else {
 			metered = append(metered, route)
 		}
 	}
-	if urgent || len(unlimited) == 0 {
-		return routes
+	if len(unlimited) == 0 {
+		return inOrder
 	}
-	return append(unlimited, metered...)
+	planned := make([]factoryPlannedRoute, 0, len(kept)*2)
+	for _, route := range unlimited {
+		planned = append(planned, factoryPlannedRoute{Route: route, FullSpeed: true})
+	}
+	for _, route := range metered {
+		if maySpill != nil && maySpill(factoryPoolRouteProfile(route)) {
+			planned = append(planned, factoryPlannedRoute{Route: route})
+		}
+	}
+	if !waitForFullSpeed {
+		for _, route := range unlimited {
+			planned = append(planned, factoryPlannedRoute{Route: route})
+		}
+	}
+	return planned
 }
 
-// factoryPoolChoiceReason is the sentence recorded with a chosen route (D4).
-func factoryPoolChoiceReason(route FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget, urgentReason string) string {
-	switch {
-	case urgentReason != "":
-		return urgentReason
-	case factoryPoolUnlimited(route, budgets):
-		return "nothing waits for this"
+// factoryPoolChoiceReason is the sentence recorded with a chosen route (R8):
+// "<tier> priority", and "<tier> priority, on a busy provider" for extra work.
+func factoryPoolChoiceReason(tier string, extra bool) string {
+	if extra {
+		return tier + " priority, on a busy provider"
 	}
-	return "no unlimited lane was free"
+	return tier + " priority"
 }
 
 // factoryMaySpill answers whether an ordinary turn may run on a metered

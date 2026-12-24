@@ -184,7 +184,11 @@ func wireTools(evs []registry.AuditEvent, workdir string) *acpwire.WireTool {
 func wireActive(a *session.ActiveToolCall) *acpwire.WireTool {
 	target := a.Path
 	if target == "" {
-		target = a.Args
+		if strings.HasPrefix(a.Name, "ext.") {
+			target = RunningSubject(*a)
+		} else {
+			target = a.Args
+		}
 	}
 	r := &acpwire.WireRunning{Target: target, StartedAt: ms(a.StartedAt),
 		Subject: RunningSubject(*a), CallID: a.ToolCallID}

@@ -2772,7 +2772,7 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		rt.externalTools = rt.newExternalTools(marshalStudio)
 	}
 	if externalAgent != "" {
-		rt.External = rt.newExternalEngine(externalAgent, state, database, sessionID, runner)
+		rt.External = rt.newExternalEngine(externalAgent, state, database, projectID, sessionID, runner)
 		rt.externalAgent = externalAgent
 	}
 	// The store outlives any one session, so evict what no transcript names
@@ -3541,7 +3541,7 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	// the new runner's. A runtime that runs on Marshal's own agent installs no
 	// engine, and the old one (there is none) stays nil.
 	if externalAgent != "" {
-		rt.External = rt.newExternalEngine(externalAgent, newState, db, sessionID, newRunner)
+		rt.External = rt.newExternalEngine(externalAgent, newState, db, rt.ProjectID, sessionID, newRunner)
 		rt.externalAgent = externalAgent
 	}
 	// A new session shares the runtime's snapshot-warning suppression state,

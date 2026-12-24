@@ -2853,10 +2853,24 @@ func (s *Server) factoryToolRevisionAssess(w http.ResponseWriter, r *http.Reques
 // factoryToolBacklogList returns one project's backlog entries in rank order.
 // It is the only read of an entry a client has: a list is what a planner scans
 // before deciding what to start, so it carries the notes as well as the title.
+// The backlog is what someone wrote; the review notes the factory filed are
+// listed only when the caller asks for them by kind, and the result always says
+// how many open review notes the project holds.
 func (s *Server) factoryToolBacklogList(w http.ResponseWriter, c MCPClient, id json.RawMessage, args json.RawMessage) {
-	var a factoryToolProjectArgs
+	var a factoryToolBacklogListArgs
 	if err := decodeFactoryToolArgs(args, &a); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
+		return
+	}
+	kind := strings.TrimSpace(a.Kind)
+	switch kind {
+	case "", "written":
+		kind = "written"
+	case "notes":
+	default:
+		writeFactoryToolFailure(w, id, factoryToolFailure{
+			Code: factoryCodeInvalidInput, Message: `kind must be "written" or "notes"`,
+		})
 		return
 	}
 	root, store, err := s.factoryToolBacklogScope(c.ID, a.ProjectID)
@@ -2864,16 +2878,31 @@ func (s *Server) factoryToolBacklogList(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
 	}
-	entries, err := store.List(root)
+	all, err := store.List(root)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
+	}
+	openNotes := 0
+	entries := make([]BacklogEntry, 0, len(all))
+	for _, entry := range all {
+		isNote := backlogIsNote(entry)
+		if isNote && entry.State == backlogOpen {
+			openNotes++
+		}
+		if kind == "notes" && !isNote {
+			continue
+		}
+		if kind == "written" && isNote {
+			continue
+		}
+		entries = append(entries, entry)
 	}
 	views := make([]factoryToolBacklogEntry, 0, len(entries))
 	for _, entry := range entries {
 		views = append(views, factoryToolBacklogView(entry))
 	}
-	result := map[string]any{"projectId": a.ProjectID, "entries": views, "total": len(views)}
+	result := map[string]any{"projectId": a.ProjectID, "entries": views, "total": len(views), "notes": openNotes}
 	if len(views) > factoryToolListLimit {
 		// A rank order is what the caller asked for, so the cut is taken from
 		// the top and named: without the total and the marker a client cannot
@@ -5383,6 +5412,14 @@ type factoryToolProjectArgs struct {
 	ProjectID string `json:"projectId"`
 }
 
+// factoryToolBacklogListArgs is the argument shape factory_backlog_list takes:
+// one project, and which list — the written backlog by default, or the review
+// notes the factory filed when asked for by name.
+type factoryToolBacklogListArgs struct {
+	ProjectID string `json:"projectId"`
+	Kind      string `json:"kind"`
+}
+
 type factoryToolItemArgs struct {
 	ProjectID string `json:"projectId"`
 	ItemID    string `json:"itemId"`
@@ -6764,10 +6801,17 @@ func factoryMCPToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        factoryToolBacklogList,
-			"description": "List one project's backlog entries in rank order: work that is not a plan yet. Entries the bridge filed from a review — the nits it did not repair and the findings a person accepted — carry the review tag, a finding link and source kind factory. Requires the backlog capability.",
+			"description": "List one project's backlog entries in rank order: work that is not a plan yet. The backlog is what a person, a thread or another agent wrote. Review notes are findings the factory filed from a review — the nits it did not repair and the findings a person accepted, carrying the review tag, a finding link and source kind factory — and are listed only when asked for with kind notes. The result's notes is the number of open review notes the project holds. Requires the backlog capability.",
 			"inputSchema": map[string]any{
-				"type":                 "object",
-				"properties":           map[string]any{"projectId": projectID},
+				"type": "object",
+				"properties": map[string]any{
+					"projectId": projectID,
+					"kind": map[string]any{
+						"type":        "string",
+						"enum":        []string{"written", "notes"},
+						"description": "Which list: written (the default) is the backlog someone wrote; notes is the review notes the factory filed",
+					},
+				},
 				"required":             []string{"projectId"},
 				"additionalProperties": false,
 			},

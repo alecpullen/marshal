@@ -10,9 +10,14 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
+
+// workerAgentEnvVar is internal/extagent's agentEnvVar: the names of the
+// variables an external agent is given beside its ordinary ones.
+const workerAgentEnvVar = "MARSHAL_AGENT_ENV"
 
 // workerEnvName is what an environment variable name may be: a letter or an
 // underscore, then letters, digits or underscores. A name outside it cannot be
@@ -87,7 +92,12 @@ func (f *Fleet) factoryWorkerEnv(dir string) []string {
 	for _, name := range names {
 		env = append(env, name+"="+settings.WorkerEnv[name])
 	}
-	// The temp root is appended last: os/exec keeps the last value of a
-	// duplicated key, and a worker must keep its own TMPDIR and GOTMPDIR.
-	return append(env, "TMPDIR="+dir, "GOTMPDIR="+dir)
+	// The host's settings and the worker's own temp root reach the worker's
+	// agent through workerAgentEnvVar, sorted and joined by commas. The temp
+	// root is appended last: os/exec keeps the last value of a duplicated key,
+	// and a worker must keep its own TMPDIR and GOTMPDIR.
+	listed := append(slices.Clone(names), "GOTMPDIR")
+	sort.Strings(listed)
+	env = append(env, "TMPDIR="+dir, "GOTMPDIR="+dir)
+	return append(env, workerAgentEnvVar+"="+strings.Join(listed, ","))
 }

@@ -474,6 +474,24 @@ func TestWireRunningCarriesItsRowFields(t *testing.T) {
 	}
 }
 
+func TestARunningExternalCallHasNoRawTarget(t *testing.T) {
+	tree := Project(Build(Snapshot{
+		Items: []session.TranscriptItem{userMsg(1, 0)},
+		Steps: []session.Step{{ID: 7, TurnMsgID: 1, StartedAt: at(1)}},
+		ActiveTools: []session.ActiveToolCall{{Name: "ext.execute", Args: `{"title":"Terminal","command":"go test ./..."}`,
+			StartedAt: at(2), StepID: 7, ToolCallID: "c9"}},
+		Busy: true,
+		Now:  at(3),
+	}), "")
+	r := wireByID(t, tree)["tool:7:c9"].Tool.Running
+	if r == nil {
+		t.Fatal("no running call")
+	}
+	if r.Target != "go test ./..." || r.Subject != "go test ./..." {
+		t.Fatalf("running = %+v, want the command as target and subject", r)
+	}
+}
+
 func TestWireMessageCarriesItsReasoning(t *testing.T) {
 	msg := func(reasoning string) *acpwire.WireMessage {
 		tree := Project(Build(Snapshot{

@@ -1063,6 +1063,10 @@ type FactoryRound struct {
 	// StepCommits is the plan steps the branch's commits name at the end of the
 	// turn.
 	StepCommits []FactoryStepCommit `json:"stepCommits,omitempty"`
+	// FreshRuns are the checks this round already asked a fresh run for. The
+	// same check failing again is the work's own failure, however far the
+	// target branch has moved since.
+	FreshRuns []FactoryCheckKey `json:"freshRuns,omitempty"`
 }
 
 // FactoryOCRCoverage is the bounded coverage of one OCR run: counts and

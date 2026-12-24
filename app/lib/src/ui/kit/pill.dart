@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'motion.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
@@ -74,7 +75,9 @@ class Pill extends StatelessWidget {
         ],
       ),
     );
+    // A chip whose status changes fades in as what it has become.
+    final shown = FadeOnChange(on: status, duration: Motion.base, child: pill);
     final tip = tooltip;
-    return tip == null ? pill : Tip(message: tip, child: pill);
+    return tip == null ? shown : Tip(message: tip, child: shown);
   }
 }

@@ -89,38 +89,55 @@ class PullsPlace extends StatelessWidget {
         if (_isEmpty)
           _empty()
         else
-          for (final group in PullGroup.values) ..._group(context, group),
+          MotionColumn(
+            still: state == StateKind.stale,
+            items: [
+              for (final group in PullGroup.values)
+                if (_in(group).isNotEmpty) _group(context, group),
+            ],
+          ),
       ],
     );
   }
 
-  /// One group under its label and count, or nothing when it has none.
-  List<Widget> _group(BuildContext context, PullGroup group) {
+  /// One group under its label and count.
+  MotionGroup _group(BuildContext context, PullGroup group) {
     final views = _in(group);
-    if (views.isEmpty) return const [];
-    return [
-      Label(labels[group]!, count: views.length),
-      const SizedBox(height: Space.s8),
-      for (final view in views)
-        Padding(
-          padding: const EdgeInsets.only(bottom: Space.s12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              PrCard(
-                pull: pullFactsOf(view, now: now),
-                actions: actionsFor?.call(context, view) ?? const PrActions(),
+    return MotionGroup(
+      group,
+      heading: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Label(labels[group]!, count: views.length),
+          const SizedBox(height: Space.s8),
+        ],
+      ),
+      footer: const SizedBox(height: Space.s8),
+      items: [
+        for (final view in views)
+          MotionRow(
+            (view.host, view.record.id),
+            Padding(
+              padding: const EdgeInsets.only(bottom: Space.s12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  PrCard(
+                    pull: pullFactsOf(view, now: now),
+                    actions:
+                        actionsFor?.call(context, view) ?? const PrActions(),
+                  ),
+                  _DiscussAction(
+                    pull: view,
+                    canDiscuss: canDiscuss,
+                    onDiscuss: onDiscuss,
+                  ),
+                ],
               ),
-              _DiscussAction(
-                pull: view,
-                canDiscuss: canDiscuss,
-                onDiscuss: onDiscuss,
-              ),
-            ],
+            ),
           ),
-        ),
-      const SizedBox(height: Space.s8),
-    ];
+      ],
+    );
   }
 
   Widget _empty() => StateMessage.empty(

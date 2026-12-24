@@ -86,7 +86,54 @@ type BacklogEntryUpdate struct {
 	// stored as empty. A pointer because absent and set to normal are different
 	// edits.
 	Priority *string `json:"priority,omitempty"`
-	State    string  `json:"state,omitempty"` // open | dropped
-	Before   string  `json:"before,omitempty"`
-	After    string  `json:"after,omitempty"`
+	// Note says why the entry is dropped. It is accepted only with State
+	// dropped, at most 500 characters. Reopening an entry clears it.
+	Note   *string `json:"note,omitempty"`
+	State  string  `json:"state,omitempty"` // open | dropped
+	Before string  `json:"before,omitempty"`
+	After  string  `json:"after,omitempty"`
+}
+
+// BacklogNote is one review note: the entry, with what its notes say about
+// where it is and how serious it was. Path and Severity are empty when the
+// notes do not say.
+type BacklogNote struct {
+	Entry    BacklogEntry `json:"entry"`
+	Area     string       `json:"area"`
+	Path     string       `json:"path,omitempty"`
+	Line     int          `json:"line,omitempty"`
+	Severity string       `json:"severity,omitempty"` // nit | should-fix | blocking
+}
+
+// BacklogNoteArea is one area of the code and how many open notes it has.
+type BacklogNoteArea struct {
+	Area      string `json:"area"`
+	Open      int    `json:"open"`
+	ShouldFix int    `json:"shouldFix"`
+}
+
+// BacklogNotes is GET /api/factory/backlog/notes: every area with an open note,
+// most notes first and then by name, and one page of the notes that match the
+// request. Total counts the matches on every page. Next is empty on the last.
+type BacklogNotes struct {
+	Areas []BacklogNoteArea `json:"areas"`
+	Notes []BacklogNote     `json:"notes"`
+	Total int               `json:"total"`
+	Next  string            `json:"next,omitempty"`
+}
+
+// BacklogNotesClose is POST /api/factory/backlog/notes/close: up to 500 open
+// review notes to drop for one reason.
+type BacklogNotesClose struct {
+	RequestID   string   `json:"requestId"`
+	ProjectRoot string   `json:"projectRoot"`
+	IDs         []string `json:"ids"`
+	Reason      string   `json:"reason"`
+}
+
+// BacklogNotesClosed answers it: the notes now dropped, and those left alone
+// because they were not open review notes of the project.
+type BacklogNotesClosed struct {
+	Closed  []string `json:"closed"`
+	Skipped []string `json:"skipped"`
 }

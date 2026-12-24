@@ -534,3 +534,182 @@ func TestBacklogHTTPStartReattachSurfacesDraftSaveFailure(t *testing.T) {
 		t.Fatalf("a failed draft save moved the draft's priority to %q (err %v)", stored.Content.Priority, err)
 	}
 }
+
+// addNote stores one review note through the store, with the factory source the
+// filing pass writes.
+func (e *backlogHTTPEnv) addNote(root, requestID, title, where, severity string) BacklogEntry {
+	e.t.Helper()
+	entry, err := e.store.Create(BacklogEntryCreate{
+		RequestID: requestID, ProjectRoot: root, Title: title,
+		Notes: backlogNoteBody("", where, severity),
+	}, BacklogSource{Kind: backlogSourceFactory})
+	if err != nil {
+		e.t.Fatalf("add note %q: %v", title, err)
+	}
+	return entry
+}
+
+func TestBacklogListByKind(t *testing.T) {
+	env := newBacklogHTTPEnv(t)
+	written := env.add(env.root, "kind-written", "Written entry")
+	note := env.addNote(env.root, "kind-note", "Review note", "web/bridge/x.go:1", "nit")
+
+	list := func(query string) []BacklogEntry {
+		t.Helper()
+		rec := env.do(http.MethodGet, "/api/factory/backlog?project="+env.root+query, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list%s = %d: %s", query, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Entries []BacklogEntry `json:"entries"`
+		}
+		decodeBody(t, rec, &body)
+		return body.Entries
+	}
+
+	// Absent means all, so an older Studio sees what it did.
+	if got := list(""); len(got) != 2 {
+		t.Fatalf("all entries = %v, want both", backlogHTTPTitles(got))
+	}
+	if got := list("&kind=all"); len(got) != 2 {
+		t.Fatalf("all entries = %v, want both", backlogHTTPTitles(got))
+	}
+	if got := list("&kind=written"); len(got) != 1 || got[0].ID != written.ID {
+		t.Fatalf("written entries = %+v, want only the written one", got)
+	}
+	if got := list("&kind=notes"); len(got) != 1 || got[0].ID != note.ID {
+		t.Fatalf("notes = %+v, want only the review note", got)
+	}
+	if rec := env.do(http.MethodGet, "/api/factory/backlog?project="+env.root+"&kind=other", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown kind = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBacklogNotesRouteRefusesAnUnknownProject(t *testing.T) {
+	env := newBacklogHTTPEnv(t)
+	if rec := env.do(http.MethodGet, "/api/factory/backlog/notes?project=/not/registered", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("notes for unregistered root = %d, want 404: %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(http.MethodGet, "/api/factory/backlog/notes", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("notes without project = %d, want 400", rec.Code)
+	}
+	// An explicit limit of zero is not the absent default: it is out of range.
+	if rec := env.do(http.MethodGet, "/api/factory/backlog/notes?project="+env.root+"&limit=0", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("limit=0 = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(http.MethodPost, "/api/factory/backlog/notes/close", BacklogNotesClose{
+		RequestID: "close-unknown", ProjectRoot: "/not/registered", IDs: []string{"x"}, Reason: "no",
+	}); rec.Code != http.StatusNotFound {
+		t.Fatalf("close for unregistered root = %d, want 404: %s", rec.Code, rec.Body.String())
+	}
+
+	// The literal route wins over {id}: a project with a note answers its notes,
+	// not an entry named "notes".
+	env.addNote(env.root, "note-1", "A note", "web/bridge/x.go:1", "nit")
+	rec := env.do(http.MethodGet, "/api/factory/backlog/notes?project="+env.root, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("notes = %d: %s", rec.Code, rec.Body.String())
+	}
+	var page BacklogNotes
+	decodeBody(t, rec, &page)
+	if page.Total != 1 || len(page.Notes) != 1 || page.Notes[0].Entry.Title != "A note" {
+		t.Fatalf("notes page = %+v", page)
+	}
+}
+
+func TestBacklogNotesCloseSkipsWhatItMayNotClose(t *testing.T) {
+	env := newBacklogHTTPEnv(t)
+	open := env.addNote(env.root, "note-open", "Open note", "web/bridge/x.go:1", "nit")
+	other := env.addNote(env.other, "note-other", "Other project's note", "web/bridge/x.go:2", "nit")
+	written := env.add(env.root, "written-1", "Written by a person")
+	dropped := env.addNote(env.root, "note-dropped", "Already dropped", "web/bridge/x.go:3", "nit")
+	if _, err := env.store.Update(dropped.ID, BacklogEntryUpdate{
+		RequestID: "drop-1", ExpectedVersion: dropped.Version, State: backlogDropped,
+	}); err != nil {
+		t.Fatalf("drop the note: %v", err)
+	}
+
+	rec := env.do(http.MethodPost, "/api/factory/backlog/notes/close", BacklogNotesClose{
+		RequestID: "close-1", ProjectRoot: env.root,
+		IDs:    []string{open.ID, other.ID, written.ID, dropped.ID, "no-such-id"},
+		Reason: "Not worth doing",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("close = %d: %s", rec.Code, rec.Body.String())
+	}
+	var answer BacklogNotesClosed
+	decodeBody(t, rec, &answer)
+	if len(answer.Closed) != 1 || answer.Closed[0] != open.ID {
+		t.Fatalf("closed = %v, want only the open note", answer.Closed)
+	}
+	if len(answer.Skipped) != 4 {
+		t.Fatalf("skipped = %v, want the other four", answer.Skipped)
+	}
+
+	closed, err := env.store.Get(open.ID)
+	if err != nil || closed.State != backlogDropped || closed.Note != "Not worth doing" {
+		t.Fatalf("closed note = %+v, %v", closed, err)
+	}
+	if still, err := env.store.Get(other.ID); err != nil || still.State != backlogOpen {
+		t.Fatalf("another project's note was touched: %+v, %v", still, err)
+	}
+	if still, err := env.store.Get(written.ID); err != nil || still.State != backlogOpen {
+		t.Fatalf("a written entry was touched: %+v, %v", still, err)
+	}
+}
+
+func TestBacklogNotesCloseReplays(t *testing.T) {
+	env := newBacklogHTTPEnv(t)
+	first := env.addNote(env.root, "note-1", "First note", "web/bridge/x.go:1", "nit")
+	second := env.addNote(env.root, "note-2", "Second note", "web/bridge/x.go:2", "nit")
+	third := env.addNote(env.root, "note-3", "Third note", "docs/y.md:1", "should-fix")
+
+	body := BacklogNotesClose{
+		RequestID: "close-replay", ProjectRoot: env.root,
+		IDs: []string{first.ID, second.ID}, Reason: "Not worth doing",
+	}
+	var once BacklogNotesClosed
+	rec := env.do(http.MethodPost, "/api/factory/backlog/notes/close", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("close = %d: %s", rec.Code, rec.Body.String())
+	}
+	decodeBody(t, rec, &once)
+	if len(once.Closed) != 2 || len(once.Skipped) != 0 {
+		t.Fatalf("first close = %+v", once)
+	}
+	afterOnce, err := env.store.Get(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The same request replays: both notes count as closed, and nothing new is
+	// written.
+	var again BacklogNotesClosed
+	rec = env.do(http.MethodPost, "/api/factory/backlog/notes/close", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("repeated close = %d: %s", rec.Code, rec.Body.String())
+	}
+	decodeBody(t, rec, &again)
+	if len(again.Closed) != 2 || len(again.Skipped) != 0 {
+		t.Fatalf("repeated close = %+v", again)
+	}
+	if replayed, err := env.store.Get(first.ID); err != nil || replayed.Version != afterOnce.Version {
+		t.Fatalf("replay wrote again: %+v, %v", replayed, err)
+	}
+
+	// A repeat that names one more note finishes the rest: what it closed
+	// before counts as closed, and the new one is dropped.
+	body.IDs = []string{first.ID, second.ID, third.ID}
+	var finished BacklogNotesClosed
+	rec = env.do(http.MethodPost, "/api/factory/backlog/notes/close", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("finishing close = %d: %s", rec.Code, rec.Body.String())
+	}
+	decodeBody(t, rec, &finished)
+	if len(finished.Closed) != 3 || len(finished.Skipped) != 0 {
+		t.Fatalf("finishing close = %+v", finished)
+	}
+	if got, err := env.store.Get(third.ID); err != nil || got.State != backlogDropped {
+		t.Fatalf("third note = %+v, %v", got, err)
+	}
+}

@@ -60,6 +60,11 @@ var inheritedEnv = []string{
 	"XDG_RUNTIME_DIR",
 }
 
+// agentEnvVar names the variables a worker's environment carries for its
+// agent, separated by commas. The bridge sets it (web/bridge/worker_env.go,
+// which cannot import this package); an ordinary session has none.
+const agentEnvVar = "MARSHAL_AGENT_ENV"
+
 // stderrRingBytes is how much of a program's standard error is kept, so a
 // failure can be reported in the program's own words.
 const stderrRingBytes = 8 << 10
@@ -83,6 +88,12 @@ func Environment(cfg config.ExternalAgentConfig, lookup func(string) (string, bo
 	for _, name := range inheritedEnv {
 		inherit(name)
 	}
+	// The host's settings for a factory worker reach its agent through the
+	// names the bridge lists in agentEnvVar. Nothing else is inherited: the
+	// variable itself is not passed, and no MARSHAL_ name may be listed.
+	for _, name := range agentEnvNames(lookup) {
+		inherit(name)
+	}
 	for _, name := range cfg.EnvPass {
 		name = strings.TrimSpace(name)
 		if name == "" {
@@ -103,6 +114,24 @@ func Environment(cfg config.ExternalAgentConfig, lookup func(string) (string, bo
 	}
 	sort.Strings(env)
 	return env
+}
+
+// agentEnvNames is the variables a worker's environment lists for its agent:
+// empty names and MARSHAL_ names are skipped.
+func agentEnvNames(lookup func(string) (string, bool)) []string {
+	list, ok := lookup(agentEnvVar)
+	if !ok || strings.TrimSpace(list) == "" {
+		return nil
+	}
+	var names []string
+	for _, name := range strings.Split(list, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" || strings.HasPrefix(name, "MARSHAL_") {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 // sortedNames answers a map's keys in order, so a built environment does not

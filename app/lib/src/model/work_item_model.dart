@@ -637,6 +637,13 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
       return chosen.isEmpty
           ? 'The factory took its own recommendation'
           : 'The factory took its own recommendation: $chosen';
+    case 'worker_permission':
+      final asked = event.message.trim();
+      return asked.isEmpty
+          ? 'The worker asked for your permission'
+          : 'The worker asked for your permission: $asked';
+    case 'worker_permission_settled':
+      return "The worker's permission request was answered";
     case 'provider_limited':
       return _providerLimitedSentence(
         event.message,

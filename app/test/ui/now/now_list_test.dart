@@ -262,4 +262,82 @@ void main() {
     );
     expect(find.byType(StateMessage), findsOneWidget);
   });
+
+  group('motion', () {
+    NowGroup running(List<String> titles) => NowGroup(NowGroupKind.running, [
+      for (final title in titles) entry(NowGroupKind.running, title),
+    ]);
+    double top(WidgetTester tester, String title) =>
+        tester.getTopLeft(find.text(title)).dy;
+
+    testWidgets('nothing moves on first load', (tester) async {
+      await pump(
+        tester,
+        NowList(
+          groups: [
+            running(['One', 'Two']),
+          ],
+          now: shellNow,
+        ),
+      );
+      final at = top(tester, 'Two');
+      await tester.pump(Motion.base);
+      expect(top(tester, 'Two'), at);
+      expect(find.text('One'), findsOneWidget);
+    });
+
+    testWidgets('an answered row closes up and the next slides to it', (
+      tester,
+    ) async {
+      await pump(
+        tester,
+        NowList(
+          groups: [
+            running(['One', 'Two']),
+          ],
+          now: shellNow,
+        ),
+      );
+      final first = top(tester, 'One');
+      final second = top(tester, 'Two');
+      await pump(
+        tester,
+        NowList(
+          groups: [
+            running(['Two']),
+          ],
+          now: shellNow,
+        ),
+      );
+      await tester.pump(Motion.base ~/ 2);
+      expect(top(tester, 'Two'), inExclusiveRange(first, second));
+      await tester.pump(Motion.base);
+      await tester.pump();
+      expect(find.text('One'), findsNothing);
+      expect(top(tester, 'Two'), first);
+    });
+
+    testWidgets('stale data is redrawn at once', (tester) async {
+      await pump(
+        tester,
+        NowList(
+          groups: [
+            running(['One', 'Two']),
+          ],
+          now: shellNow,
+        ),
+      );
+      await pump(
+        tester,
+        NowList(
+          groups: [
+            running(['Two']),
+          ],
+          now: shellNow,
+          staleAge: '4m',
+        ),
+      );
+      expect(find.text('One'), findsNothing);
+    });
+  });
 }

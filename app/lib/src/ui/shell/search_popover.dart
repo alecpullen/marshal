@@ -222,41 +222,47 @@ class _SearchPopoverState extends State<SearchPopover> {
                 },
                 child: FocusScope(
                   node: _panel,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: e.bg,
-                      border: Border.all(color: e.border, width: Sizes.border),
-                      borderRadius: BorderRadius.circular(Radii.panel),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(Space.s4),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Tabs(
-                            tabs: [
-                              for (final scope in SearchScope.values)
-                                TabItem(scope.label),
-                            ],
-                            index: _scope.index,
-                            onChanged: (i) =>
-                                setState(() => _scope = SearchScope.values[i]),
-                          ),
-                          const SizedBox(height: Space.s8),
-                          if (!blank && hits.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: Space.s8,
-                                vertical: Space.s6,
-                              ),
-                              child: Text(
-                                'Nothing is called “${widget.query.trim()}”',
-                                style: e.small.tint(e.muted),
+                  child: Appear(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: e.bg,
+                        border: Border.all(
+                          color: e.border,
+                          width: Sizes.border,
+                        ),
+                        borderRadius: BorderRadius.circular(Radii.panel),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(Space.s4),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Tabs(
+                              tabs: [
+                                for (final scope in SearchScope.values)
+                                  TabItem(scope.label),
+                              ],
+                              index: _scope.index,
+                              onChanged: (i) => setState(
+                                () => _scope = SearchScope.values[i],
                               ),
                             ),
-                          for (final hit in hits) _Row(hit, onTap: _choose),
-                        ],
+                            const SizedBox(height: Space.s8),
+                            if (!blank && hits.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: Space.s8,
+                                  vertical: Space.s6,
+                                ),
+                                child: Text(
+                                  'Nothing is called “${widget.query.trim()}”',
+                                  style: e.small.tint(e.muted),
+                                ),
+                              ),
+                            for (final hit in hits) _Row(hit, onTap: _choose),
+                          ],
+                        ),
                       ),
                     ),
                   ),

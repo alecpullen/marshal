@@ -942,7 +942,10 @@ void main() {
     expect(find.text('Retire the old bridge'), findsNothing);
 
     await tester.tap(find.text('Earlier'));
+    // The group opens over `Motion.base`. A running thread's dot pulses on,
+    // so the frames are pumped rather than settled.
     await tester.pump();
+    await tester.pump(Motion.base);
 
     await tester.tap(find.text('Retire the old bridge'));
     await tester.pump();

@@ -1379,6 +1379,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		b.WriteString(factoryReviewerNeedsInputPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
+		b.WriteString(factoryStepsReviewSection(item))
 		b.WriteString(factoryReviewOwnChangeSection(effect.ExpectedBase, reviewOwnBase, effect.ExpectedHead))
 		b.WriteString(factoryOCREvidenceSection(item, effect))
 		b.WriteString(factoryReviewerDescriptionSection(item))
@@ -1412,6 +1413,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
 		b.WriteString(factoryImplementerStopsPrompt)
 		b.WriteString(factoryImplementerFactoryStepsPrompt)
+		b.WriteString(factoryImplementerPlanStepsPrompt)
 		b.WriteString(factoryHoldContinueSection(item))
 		b.WriteString(checkoutBehind)
 		if effect.Round > 1 {
@@ -2202,6 +2204,11 @@ const factoryImplementerStopsPrompt = "Settle these yourself; never stop the rou
 // beside the stops rule because both settle a step the worker would otherwise
 // stop or hand back for.
 const factoryImplementerFactoryStepsPrompt = "The factory's own steps: pushing your branch, the delivery pull request's CI runs and its review all happen after you complete, never while you are working. A plan step that reads one of them — waiting for the first CI run of a job you added, checking the checks or the review, confirming the push — is finished by completing this round: do everything that comes before it, then complete and name that step in your report as the factory's to do, so the review can check it. Never hand the round back and never ask for it, because a step the factory has not taken yet cannot be read.\n"
+
+// factoryImplementerPlanStepsPrompt asks the implementer to name each plan step
+// it finishes and to account for every step in its report. It is fixed text, so
+// the prompt's prefix stays the same between steps.
+const factoryImplementerPlanStepsPrompt = "The plan's steps: commit once for each `## Task N` section you finish, and end that commit's message with a line `Plan-step: N`. In your report, say for every task number whether it is done or left. Also write two plain sentences under the heading \"In plain words\": what changed, for someone who has not read the code, and what is left, if anything.\n"
 
 // factoryChoicesOfferPrompt is the half of the choices guidance both roles
 // share: the ways forward are written under the question, one line each, and a

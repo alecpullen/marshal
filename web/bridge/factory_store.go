@@ -922,7 +922,18 @@ func (s *FactoryStore) compact() error {
 	// the filesystem work is done after releasing it.
 	s.mu.Lock()
 	referenced := make(map[string]bool)
-	for _, item := range s.items {
+	referencedPictures := make(map[string]bool)
+	itemIDs := make([]string, 0, len(s.items))
+	for id, item := range s.items {
+		itemIDs = append(itemIDs, id)
+		for _, picture := range item.Draft.Pictures {
+			referencedPictures[picture.SHA256] = true
+		}
+		for _, approval := range item.Approvals {
+			for _, picture := range approval.Pictures {
+				referencedPictures[picture.SHA256] = true
+			}
+		}
 		for _, round := range item.Rounds {
 			if round.CI == nil {
 				continue
@@ -935,10 +946,31 @@ func (s *FactoryStore) compact() error {
 		}
 	}
 	s.mu.Unlock()
+	// A round's record names the screens its shots kept, so those pictures are
+	// referenced too; the records are read after the lock is released.
+	for _, id := range itemIDs {
+		if _, shots, e := factoryReadShots(&s.pictures, id); e == nil {
+			for _, shot := range shots {
+				if shot.Before != "" {
+					referencedPictures[shot.Before] = true
+				}
+				if shot.After != "" {
+					referencedPictures[shot.After] = true
+				}
+			}
+		}
+	}
 	if removed, e := s.blobs.gc(referenced, time.Now()); e != nil {
 		slog.Default().Warn("webbridge: collecting factory log blobs", "dir", s.blobs.dir, "err", e)
 	} else if removed > 0 {
 		slog.Default().Info("webbridge: collected factory log blobs", "dir", s.blobs.dir, "removed", removed)
+	}
+	// Pictures no draft, approval or round record names any more go with the
+	// other stored evidence (pictures P4).
+	if removed, e := s.pictures.gc(referencedPictures, time.Now()); e != nil {
+		slog.Default().Warn("webbridge: collecting factory pictures", "dir", s.pictures.dir, "err", e)
+	} else if removed > 0 {
+		slog.Default().Info("webbridge: collected factory pictures", "dir", s.pictures.dir, "removed", removed)
 	}
 	return nil
 }

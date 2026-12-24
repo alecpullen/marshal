@@ -2245,7 +2245,8 @@ const factoryImplementerVisualPrompt = "If you change anything a person looks at
 	"Run scripts/ui-shots.sh --review with the names of the screens you touched, and open every picture it prints with image.view. " +
 	"Fix anything clipped, overlapping, wrapped badly, empty, mislabelled or unlike the plan, then render and look again. " +
 	"A new screen, or a new state of one, is registered in app/test/support/screens.dart first. " +
-	"Say in your report which screens, states and widths you viewed. If you have no image.view tool, render them anyway and say that nobody has looked at them.\n"
+	"Say in your report which screens, states and widths you viewed. If you have no image.view tool, render them anyway and say that nobody has looked at them. " +
+	"After your final commit, run scripts/ui-shots.sh --compare once against this round's base commit with the names of the screens you touched, so the before and after pictures are left on the work item for the person judging the result.\n"
 
 // factoryChoicesOfferPrompt is the half of the choices guidance both roles
 // share: the ways forward are written under the question, one line each, and a

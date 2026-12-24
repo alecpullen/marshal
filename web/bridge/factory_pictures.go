@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Pictures a plan is built from (pictures P1–P4) and the rendered screens a
@@ -270,4 +273,279 @@ func (a *factoryAPI) factoryStorePictures(resolved *FactoryCreate) error {
 	}
 	resolved.Pictures = pictures
 	return nil
+}
+
+// factoryItemPictures answers the pictures an item shows: the latest approval's
+// when the item is approved, otherwise the draft's own (pictures P5).
+func factoryItemPictures(item FactoryItem) []FactoryPicture {
+	if n := len(item.Approvals); n > 0 {
+		return factoryClonePictures(item.Approvals[n-1].Pictures)
+	}
+	return factoryClonePictures(item.Draft.Pictures)
+}
+
+// factoryItemNamesPicture reports whether the item names sha: in its draft, in
+// any approval, or in its round record's shots (pictures P5). A picture an item
+// does not name is never served through it.
+func factoryItemNamesPicture(pictures *factoryPictureStore, item FactoryItem, sha string) bool {
+	if !factoryDigestPattern.MatchString(sha) {
+		return false
+	}
+	named := func(list []FactoryPicture) bool {
+		for _, p := range list {
+			if p.SHA256 == sha {
+				return true
+			}
+		}
+		return false
+	}
+	if named(item.Draft.Pictures) {
+		return true
+	}
+	for _, ap := range item.Approvals {
+		if named(ap.Pictures) {
+			return true
+		}
+	}
+	if pictures != nil {
+		if _, shots, err := factoryReadShots(pictures, item.ID); err == nil {
+			for _, shot := range shots {
+				if shot.Before == sha || shot.After == sha {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// factoryShotManifestEntry is one entry of .marshal/ui-shots/round.json, the
+// manifest `scripts/ui-shots.sh --compare` writes beside the pictures it
+// rendered: the fields of FactoryShot, with file paths relative to
+// .marshal/ui-shots in place of the digests (pictures P3).
+type factoryShotManifestEntry struct {
+	Screen string `json:"screen"`
+	Case   string `json:"case"`
+	Width  int    `json:"width"`
+	Theme  string `json:"theme"`
+	Before string `json:"before,omitempty"`
+	After  string `json:"after,omitempty"`
+}
+
+// factoryShotPath resolves one path the manifest names under dir (.marshal/ui-shots)
+// and refuses a path that leaves it or traverses a symbolic link. Empty answers
+// empty: a shot has no picture on that side.
+func factoryShotPath(dir, raw string) (string, error) {
+	rel := strings.TrimSpace(raw)
+	if rel == "" {
+		return "", nil
+	}
+	if filepath.IsAbs(rel) || strings.ContainsRune(rel, 0) {
+		return "", fmt.Errorf("shot path %q is outside .marshal/ui-shots", rel)
+	}
+	clean := filepath.Clean(filepath.FromSlash(rel))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("shot path %q is outside .marshal/ui-shots", rel)
+	}
+	cur := dir
+	for _, part := range strings.Split(clean, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("shot path %q is a symbolic link", rel)
+		}
+	}
+	abs := filepath.Join(dir, clean)
+	if abs != dir && !strings.HasPrefix(abs, dir+string(filepath.Separator)) {
+		return "", fmt.Errorf("shot path %q is outside .marshal/ui-shots", rel)
+	}
+	return abs, nil
+}
+
+// factoryCollectShots reads .marshal/ui-shots/round.json and the pictures it
+// names from a finished worker's checkout. It refuses a path outside that
+// directory and a symbolic link, and stops at the limits. No manifest is no
+// pictures, and an error is logged and never fails the round (P6).
+func factoryCollectShots(checkout string, store *factoryPictureStore) ([]FactoryShot, error) {
+	if store == nil || store.dir == "" {
+		return nil, fmt.Errorf("factory: picture store unavailable")
+	}
+	dir := filepath.Join(checkout, ".marshal", "ui-shots")
+	raw, err := os.ReadFile(filepath.Join(dir, "round.json"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var entries []factoryShotManifestEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, fmt.Errorf("reading round.json: %w", err)
+	}
+	shots := make([]FactoryShot, 0, len(entries))
+	totalBytes := 0
+	for _, entry := range entries {
+		if len(shots) >= factoryShotMaxCount {
+			break
+		}
+		shot := FactoryShot{Screen: entry.Screen, Case: entry.Case, Width: entry.Width, Theme: entry.Theme}
+		stop := false
+		for _, side := range []struct {
+			raw  string
+			dest *string
+		}{{entry.Before, &shot.Before}, {entry.After, &shot.After}} {
+			abs, err := factoryShotPath(dir, side.raw)
+			if err != nil {
+				return nil, err
+			}
+			if abs == "" {
+				continue
+			}
+			info, err := os.Lstat(abs)
+			if err != nil {
+				return nil, err
+			}
+			if !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("shot path %q is not a regular file", side.raw)
+			}
+			if totalBytes+int(info.Size()) > factoryShotMaxBytes {
+				stop = true
+				break
+			}
+			data, err := os.ReadFile(abs)
+			if err != nil {
+				return nil, err
+			}
+			sha, err := store.put(data)
+			if err != nil {
+				return nil, err
+			}
+			totalBytes += len(data)
+			*side.dest = sha
+		}
+		if stop {
+			break
+		}
+		shots = append(shots, shot)
+	}
+	return shots, nil
+}
+
+// factoryShotsRecord is what the daemon keeps of one item's latest rendered
+// screens: a small record beside the pictures, keyed by item and round. It is
+// evidence and not state, so it never enters the journal (pictures P4).
+type factoryShotsRecord struct {
+	Round int           `json:"round"`
+	Shots []FactoryShot `json:"shots,omitempty"`
+}
+
+// factoryShotsPath is the record's path: beside the pictures, one file per item.
+func factoryShotsPath(pictures *factoryPictureStore, itemID string) string {
+	return filepath.Join(filepath.Dir(pictures.dir), "shots", itemID+".json")
+}
+
+// factoryWriteShots stores the shots a round left behind, replacing any earlier
+// record: a later round replaces an earlier one's (pictures P4).
+func factoryWriteShots(pictures *factoryPictureStore, itemID string, round int, shots []FactoryShot) error {
+	if pictures == nil || pictures.dir == "" {
+		return fmt.Errorf("factory: picture store unavailable")
+	}
+	path := factoryShotsPath(pictures, itemID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(factoryShotsRecord{Round: round, Shots: shots})
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	fail := func(cause error) error {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return cause
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
+}
+
+// factoryReadShots answers the round and shots the record holds, or 0 and nil
+// when there are none. Round is 0 whenever there are no shots, as the wire says.
+func factoryReadShots(pictures *factoryPictureStore, itemID string) (int, []FactoryShot, error) {
+	if pictures == nil || pictures.dir == "" {
+		return 0, nil, nil
+	}
+	raw, err := os.ReadFile(factoryShotsPath(pictures, itemID))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil, nil
+		}
+		return 0, nil, err
+	}
+	var rec factoryShotsRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return 0, nil, err
+	}
+	if len(rec.Shots) == 0 {
+		return 0, nil, nil
+	}
+	return rec.Round, rec.Shots, nil
+}
+
+// gc removes every stored picture no draft, approval or round record names any
+// more, once it is older than factoryBlobGCMinAge: a picture is written before
+// the append that names it is journalled, so one is never removed while that
+// append is in flight. Stray temporary files are collected at the same age.
+func (s *factoryPictureStore) gc(referenced map[string]bool, now time.Time) (removed int, err error) {
+	if s == nil || s.dir == "" {
+		return 0, nil
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		tmp := strings.HasPrefix(name, ".tmp-")
+		if !tmp && (!factoryDigestPattern.MatchString(name) || referenced[name]) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) < factoryBlobGCMinAge {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
 }

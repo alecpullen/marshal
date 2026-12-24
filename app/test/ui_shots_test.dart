@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -86,11 +87,17 @@ void main() {
     return;
   }
 
+  // One entry per rendered picture, written as manifest.json so the wrapper
+  // can pair a working tree's shots with a base tree's (scripts/ui-shots.sh
+  // --compare). The screen name is the registry's, not the file's slug.
+  final manifest = <Map<String, Object>>[];
+
   for (final (name, caseName, width, brightness, build) in shots) {
     final suffix = nameBrightness
         ? (brightness == Brightness.dark ? '--dark' : '--light')
         : '';
-    final file = File('$dir/${_slug(name)}--$caseName--${width}px$suffix.png');
+    final fileName = '${_slug(name)}--$caseName--${width}px$suffix.png';
+    final file = File('$dir/$fileName');
     final label = nameBrightness
         ? ' at ${width}px ${brightness == Brightness.dark ? 'dark' : 'light'}'
         : ' at ${width}px';
@@ -127,12 +134,21 @@ void main() {
         await file.parent.create(recursive: true);
         await file.writeAsBytes(bytes!.buffer.asUint8List());
       });
+      manifest.add({
+        'screen': name,
+        'case': caseName,
+        'width': width,
+        'theme': brightness == Brightness.dark ? 'dark' : 'light',
+        'file': fileName,
+      });
     });
   }
 
   tearDownAll(() {
     // Printed so a caller — the wrapper, or an agent reading the output —
     // has the paths without guessing the names.
+    final manifestJson = const JsonEncoder.withIndent('  ').convert(manifest);
+    File('$dir/manifest.json').writeAsStringSync('$manifestJson\n');
     stdout.writeln('ui shots in $dir');
   });
 }

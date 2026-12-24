@@ -1582,6 +1582,65 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, 200, answer)
 	})
+	// The pictures an item shows (pictures P5): the approved pictures — or the
+	// draft's before it is approved — and the before and after screens the last
+	// round left on the work item. It is derived on read from the journal and the
+	// round record beside the pictures, never journalled itself.
+	s.mux.HandleFunc("GET /api/factory/items/{id}/pictures", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		item, err := api.Get(id)
+		if err != nil {
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		answer := FactoryPictures{Approved: factoryItemPictures(item), Shots: []FactoryShot{}}
+		if answer.Approved == nil {
+			answer.Approved = []FactoryPicture{}
+		}
+		if round, shots, err := factoryReadShots(&concrete.store.pictures, item.ID); err != nil {
+			slog.Default().Warn("webbridge: reading an item's round pictures", "item", item.ID, "err", err)
+		} else if len(shots) > 0 {
+			answer.Shots, answer.Round = shots, round
+		}
+		writeJSON(w, 200, answer)
+	})
+	// One picture's bytes, served only for a digest this item names (its draft,
+	// any approval, or its round record), with the sniffed type and private
+	// caching: a picture is content-addressed and never changes.
+	s.mux.HandleFunc("GET /api/factory/items/{id}/pictures/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		sha := r.PathValue("sha")
+		item, err := api.Get(id)
+		if err != nil {
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		if !factoryItemNamesPicture(&concrete.store.pictures, item, sha) {
+			factoryWriteError(w, fmt.Errorf("%w: the item names no picture %s", ErrFactoryNotFound, sha), id, 0)
+			return
+		}
+		rc, typ, err := concrete.store.pictures.open(sha)
+		if err != nil {
+			factoryWriteError(w, fmt.Errorf("%w: the picture is unavailable", ErrFactoryNotFound), id, 0)
+			return
+		}
+		defer rc.Close()
+		w.Header().Set("Content-Type", typ)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.Copy(w, rc)
+	})
 	// The item's timeline (floor attention spec D7): the spans of time its own
 	// journal accounts for, and their totals, derived on request. It is served
 	// beside the journal record rather than in it, like the status, so a Studio

@@ -193,6 +193,161 @@ void main() {
       );
     }, skip: skip);
   });
+
+  group('thread cards', () {
+    String seeded(String name) => live!.extra(name);
+
+    /// Rewrites a plan the way the thread's agent does, with its own tool.
+    Future<void> rewrite(String thread, String text) async {
+      final response = await live!.transport.send(
+        Request(
+          method: 'POST',
+          path: '/mcp',
+          headers: {'Authorization': 'Bearer ${seeded('${thread}Token')}'},
+          body: {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': {
+              'name': 'thread_save_document',
+              'arguments': {
+                'document': seeded('${thread}Plan'),
+                'kind': 'plan',
+                'title': 'Accounts',
+                'order': 1,
+                'expected': 2,
+                'text': text,
+              },
+            },
+          },
+        ),
+      );
+      expect(response.ok, isTrue, reason: response.body);
+      expect(response.body, isNot(contains('"isError":true')));
+    }
+
+    Matcher refusal(String code) => throwsA(
+      isA<BridgeFailure>()
+          .having((e) => e.status, 'status', 409)
+          .having((e) => e.message, 'message', code),
+    );
+
+    test('its documents are listed and read, an earlier version too', () async {
+      final id = seeded('startThread');
+
+      final list = await live!.client.threadDocuments(id);
+      expect(list.documents.map((d) => d.title), [
+        'Spec',
+        'Accounts',
+        'Sign-in',
+      ]);
+      final plan = seeded('startPlan');
+      final newest = await live.client.threadDocument(id, plan);
+      expect(newest.document.version, 2);
+      expect(newest.text, contains('under its own name'));
+      final earlier = await live.client.threadDocument(id, plan, version: 1);
+      expect(earlier.text, contains('Store the accounts.'));
+    }, skip: skip);
+
+    test(
+      'start submits and approves, and a second press adds nothing',
+      () async {
+        final id = seeded('startThread');
+        final thread = await live!.client.thread(id);
+        expect(thread.state, ThreadState.threadPlansReady);
+        final card = thread.ready!;
+        final press = ThreadPressRequest(
+          press: ThreadReadyPress.threadPressStart,
+          fingerprint: card.fingerprint,
+        );
+
+        final first = await live.client.pressThreadReady(id, card.id, press);
+        expect(first.ready!.state, ThreadReadyState.threadReadyDone);
+        expect(first.ready!.plans.map((p) => p.started), [true, true]);
+
+        final again = await live.client.pressThreadReady(id, card.id, press);
+        expect(
+          again.ready!.plans.map((p) => p.itemID),
+          first.ready!.plans.map((p) => p.itemID),
+        );
+        // The other press, once one was made.
+        await expectLater(
+          live.client.pressThreadReady(
+            id,
+            card.id,
+            ThreadPressRequest(
+              press: ThreadReadyPress.threadPressDrafts,
+              fingerprint: card.fingerprint,
+            ),
+          ),
+          refusal('pressed'),
+        );
+      },
+      skip: skip,
+    );
+
+    test('a press after a document changed submits nothing', () async {
+      final id = seeded('draftsThread');
+      final card = (await live!.client.thread(id)).ready!;
+      await rewrite('drafts', '## Steps\n\nSomething else entirely.');
+
+      await expectLater(
+        live.client.pressThreadReady(
+          id,
+          card.id,
+          ThreadPressRequest(
+            press: ThreadReadyPress.threadPressDrafts,
+            fingerprint: card.fingerprint,
+          ),
+        ),
+        refusal('changed'),
+      );
+
+      final now = (await live.client.thread(id)).ready!;
+      expect(now.state, ThreadReadyState.threadReadyChanged);
+      expect(now.changed, contains(seeded('draftsPlan')));
+      expect(now.plans.map((p) => p.itemID ?? ''), ['', '']);
+    }, skip: skip);
+
+    test('drafts submits without approving', () async {
+      // A card over the documents as they now are.
+      final id = seeded('talkThread');
+      final card = (await live!.client.thread(id)).ready!;
+
+      final done = await live.client.pressThreadReady(
+        id,
+        card.id,
+        ThreadPressRequest(
+          press: ThreadReadyPress.threadPressDrafts,
+          fingerprint: card.fingerprint,
+        ),
+      );
+
+      expect(done.ready!.state, ThreadReadyState.threadReadyDone);
+      expect(done.ready!.plans.map((p) => p.itemID), everyElement(isNotEmpty));
+      expect(done.ready!.plans.map((p) => p.started ?? false), [false, false]);
+    }, skip: skip);
+
+    test('keep talking puts the card away and nothing is submitted', () async {
+      final id = seeded('draftsThread');
+      final card = (await live!.client.thread(id)).ready!;
+
+      final after = await live.client.closeThreadReady(id, card.id);
+
+      expect(after.ready, isNull);
+      await expectLater(
+        live.client.pressThreadReady(
+          id,
+          card.id,
+          ThreadPressRequest(
+            press: ThreadReadyPress.threadPressDrafts,
+            fingerprint: card.fingerprint,
+          ),
+        ),
+        refusal('closed'),
+      );
+    }, skip: skip);
+  });
 }
 
 Future<void> _eventually(bool Function() done, String what) async {

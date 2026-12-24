@@ -72,6 +72,9 @@ const marshalHomeSegment = 'home';
 /// [marshalNewSegment] is.
 const marshalThreadSegment = 'thread';
 
+/// What follows a thread to name the page of its documents.
+const marshalDocumentsSegment = 'documents';
+
 /// The path segment of the Agents place: `/agents` is the place itself,
 /// `/agents/<host>/<root>` (or `/agents/<root>`, for no named host) a project's
 /// new agent, and `/agents/new` that entry before a project is chosen.
@@ -147,6 +150,7 @@ class Place {
     this.draft,
     this.show,
     this.talk,
+    this.documents = false,
   }) : assert(
          kind != PlaceKind.project || id != null || conversation,
          'a project place names its project, unless it is the conversation '
@@ -227,8 +231,12 @@ class Place {
 
   /// A talk with Marshal (marshal-threads T11): the thread [id] on [host], or
   /// with no [id] one not started yet.
-  const Place.talk({String? host, String? id})
-    : this(PlaceKind.marshal, host: host, talk: id ?? '');
+  const Place.talk({String? host, String? id, bool documents = false})
+    : this(PlaceKind.marshal, host: host, talk: id ?? '', documents: documents);
+
+  /// Whether a talk's place is the page of its documents, which a window
+  /// with no room beside the talk opens them on.
+  final bool documents;
 
   /// The thread a Marshal place shows: its id, empty for one not started, or
   /// null for any other place.
@@ -395,6 +403,7 @@ class Place {
       conversation: conversation,
       draft: draft,
       talk: talk,
+      documents: documents,
       show: kind == PlaceKind.now ? (show ?? this.show) : this.show,
     );
   }
@@ -416,6 +425,7 @@ class Place {
     draft: draft,
     show: show,
     talk: talk,
+    documents: documents,
   );
 
   @override
@@ -428,6 +438,7 @@ class Place {
       other.conversation == conversation &&
       other.draft == draft &&
       other.talk == talk &&
+      other.documents == documents &&
       other.show == show &&
       mapEquals(other.query, query);
 
@@ -441,6 +452,7 @@ class Place {
     draft,
     show,
     talk,
+    documents,
     Object.hashAllUnordered(
       query.entries.map((entry) => Object.hash(entry.key, entry.value)),
     ),
@@ -453,6 +465,7 @@ class Place {
       '${id == null ? '' : ', $id'}'
       '${draft == null ? '' : ', draft $draft'}'
       '${talk == null ? '' : ', thread $talk'}'
+      '${documents ? ', documents' : ''}'
       '${show == null ? '' : ', show $show'}'
       '${section == null ? '' : ', $section'}'
       '${query.isEmpty ? '' : ', $query'})';
@@ -683,8 +696,11 @@ Place _placeOf(List<String> parts) {
       if (parts.length == 1) return const Place.marshal();
       if (parts[1] == marshalThreadSegment) {
         if (parts.length == 2) return const Place.talk();
-        return parts.length == 4
-            ? Place.talk(host: parts[2], id: parts[3])
+        if (parts.length == 4) {
+          return Place.talk(host: parts[2], id: parts[3]);
+        }
+        return parts.length == 5 && parts[4] == marshalDocumentsSegment
+            ? Place.talk(host: parts[2], id: parts[3], documents: true)
             : _unknown;
       }
       if (parts.length == 2) return Place.marshal(id: parts[1]);
@@ -818,7 +834,9 @@ String _marshalPath(Place place) {
     final base = '/$marshalSegment/$marshalThreadSegment';
     final host = place.host;
     if (talk.isEmpty || host == null) return base;
-    return '$base/${Uri.encodeComponent(host)}/${Uri.encodeComponent(talk)}';
+    final path =
+        '$base/${Uri.encodeComponent(host)}/${Uri.encodeComponent(talk)}';
+    return place.documents ? '$path/$marshalDocumentsSegment' : path;
   }
   final draft = place.draft;
   final host = place.host;

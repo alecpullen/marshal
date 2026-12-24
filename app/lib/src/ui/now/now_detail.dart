@@ -353,6 +353,7 @@ class _NowDetailState extends State<NowDetail> {
       inbox.AskKind.completion => 'Completion',
       inbox.AskKind.planChange => 'Plan change',
       inbox.AskKind.budgetPaused => 'Budget',
+      inbox.AskKind.plans => 'Plans ready',
     };
   }
 

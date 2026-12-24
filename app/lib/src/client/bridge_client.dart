@@ -159,6 +159,54 @@ class BridgeClient {
   Future<Thread> createThread(ThreadCreateRequest request) =>
       _objectOf('/api/threads', Thread.fromJson, method: 'POST', body: request);
 
+  /// GET /api/threads/{id}: one thread as it stands now.
+  Future<Thread> thread(String id) =>
+      _objectOf('/api/threads/${Uri.encodeComponent(id)}', Thread.fromJson);
+
+  /// GET /api/threads/{id}/documents: the spec and the plans, in build order.
+  Future<ThreadDocuments> threadDocuments(String id) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}/documents',
+    ThreadDocuments.fromJson,
+  );
+
+  /// GET /api/threads/{id}/documents/{document}: one document's words, the
+  /// newest ones or those of [version].
+  Future<ThreadDocumentText> threadDocument(
+    String id,
+    String document, {
+    int? version,
+  }) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}'
+    '/documents/${Uri.encodeComponent(document)}',
+    ThreadDocumentText.fromJson,
+    query: {if (version != null) 'version': '$version'},
+  );
+
+  /// POST /api/threads/{id}/ready/{card}/press: approves the card's plans,
+  /// which starts work or makes drafts. It answers only for the fingerprint
+  /// of the card as it was shown. One call sends one request: nothing here
+  /// repeats it.
+  Future<Thread> pressThreadReady(
+    String id,
+    String card,
+    ThreadPressRequest request,
+  ) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}'
+    '/ready/${Uri.encodeComponent(card)}/press',
+    Thread.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// POST /api/threads/{id}/ready/{card}/close: puts the card away, so the
+  /// talk goes on.
+  Future<Thread> closeThreadReady(String id, String card) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}'
+    '/ready/${Uri.encodeComponent(card)}/close',
+    Thread.fromJson,
+    method: 'POST',
+  );
+
   /// PATCH /api/threads/{id}: renames a thread.
   Future<Thread> renameThread(String id, String title) => _objectOf(
     '/api/threads/${Uri.encodeComponent(id)}',

@@ -538,6 +538,9 @@ abstract final class Sizes {
   /// visible on a range of hours.
   static const double span = 4;
 
+  /// The most of a composer the comments it will send take.
+  static const double quotes = 120;
+
   /// One segment of a `StageMarker`.
   static const double stageSegment = 14;
   static const double stageSegmentHeight = 4;
@@ -621,6 +624,11 @@ abstract final class Layout {
 
   /// The widest a worker slot grows: a summary line is cut to it.
   static const double rackSlotMax = 240;
+
+  /// The documents beside a talk: their width, and the least they narrow to.
+  /// A page too narrow for that and a talk as wide opens them on their own.
+  static const double documents = 440;
+  static const double documentsMin = 360;
 
   /// Docked Factory Floor station inspector drawer width.
   static const double inspectorFloor = 360;

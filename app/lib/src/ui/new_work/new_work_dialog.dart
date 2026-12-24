@@ -142,7 +142,7 @@ class _NewWorkFormState extends State<NewWorkForm> {
                 for (final kind in NewWorkKind.values)
                   kind.planned
                       ? Tip(
-                          message: 'Planned for F6',
+                          message: 'Not available yet',
                           child: Btn(kind.word, onTap: null),
                         )
                       : model.kind == kind

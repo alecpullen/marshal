@@ -283,9 +283,12 @@ class Transcript extends StatefulWidget {
     this.turnHeader,
     this.turnFooter,
     this.tail,
+    this.restAtTail = false,
+    this.workHeading,
     this.links,
     this.flush = false,
     this.asksFlush = false,
+    this.asksNameHost = true,
     this.running,
     this.factory,
     this.job,
@@ -332,6 +335,9 @@ class Transcript extends StatefulWidget {
   /// Marshal draws it. An agent's transcript sets it in under the row that
   /// raised it.
   final bool asksFlush;
+
+  /// Whether a pinned ask says which host it is on.
+  final bool asksNameHost;
 
   /// Answers an ask where it is pinned.
   final AnswerAsk? onAnswer;
@@ -383,6 +389,19 @@ class Transcript extends StatefulWidget {
 
   /// What is drawn after the last turn, or alone when there is none.
   final Widget? tail;
+
+  /// Whether [tail] is what the transcript opens on: a finished one is then
+  /// put at its end rather than at its last answer.
+  final bool restAtTail;
+
+  /// What a turn's work line says and opens in place of its own words, or
+  /// null to keep them: what a turn of a talk saved. The fold keeps its own
+  /// control.
+  final ({String words, VoidCallback open})? Function(
+    List<String> nodeIds,
+    int? duration,
+  )?
+  workHeading;
 
   /// How links in the agent's prose are found and followed, when the caller
   /// has its own rule. Null follows [home]'s references.
@@ -1087,6 +1106,10 @@ class _TranscriptState extends State<Transcript> {
   /// of a single turn from the top, else the last turn's prompt at the top
   /// edge, when the end would leave it above the window.
   void _restSoon() {
+    if (widget.restAtTail) {
+      _followSoon();
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_controller.hasClients) return;
       final position = _controller.position;
@@ -1339,6 +1362,7 @@ class _TranscriptState extends State<Transcript> {
                                       ask: ask,
                                       now: widget.now,
                                       onAnswer: widget.onAnswer,
+                                      namesHost: widget.asksNameHost,
                                     ),
                                   ?footer,
                                   if (last) ?widget.tail,
@@ -1505,8 +1529,10 @@ class _TranscriptState extends State<Transcript> {
           ),
         );
       case ReadingKind.workLine:
+        final heading = widget.workHeading?.call(item.ids, item.duration);
         return WorkLine(
-          words: item.words,
+          words: heading?.words ?? item.words,
+          lead: heading?.open,
           failed: item.failure,
           open: item.open,
           onTap: () => _disclose(workKey(item.turnId), !item.open),
@@ -1693,6 +1719,7 @@ class _TranscriptState extends State<Transcript> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: Layout.reading),
             child: _PinnedAsk(
+              namesHost: widget.asksNameHost,
               indent: widget.asksFlush ? 0 : Sizes.row,
               ask: ask,
               now: widget.now,
@@ -1935,8 +1962,10 @@ class _PinnedAsk extends StatelessWidget {
     required this.ask,
     this.now,
     this.onAnswer,
+    this.namesHost = true,
   });
 
+  final bool namesHost;
   final double indent;
 
   final model.Ask ask;
@@ -1957,6 +1986,7 @@ class _PinnedAsk extends StatelessWidget {
         placement: AskPlacement.thread,
         now: now ?? DateTime.now(),
         onAnswer: onAnswer,
+        namesHost: namesHost,
       ),
     );
   }

@@ -62,7 +62,7 @@ class ChangesTab extends StatelessWidget {
     ),
     StateKind.planned => const StateMessage.planned(
       name: 'A side-by-side diff',
-      note: 'This phase reads a unified diff only',
+      note: 'Only a unified diff is shown',
     ),
   });
 

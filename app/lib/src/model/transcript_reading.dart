@@ -60,6 +60,7 @@ class ReadingEntry {
     this.lines = const [],
     this.lastTurn = false,
     this.firstTurn = false,
+    this.duration,
   });
 
   final ReadingKind kind;
@@ -95,6 +96,9 @@ class ReadingEntry {
 
   /// Whether the turn is the transcript's last.
   final bool lastTurn;
+
+  /// How long a turn's work took, on its work line.
+  final int? duration;
 
   /// Whether the turn is the transcript's first.
   final bool firstTurn;
@@ -487,6 +491,7 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
       String? failure,
       ActivityGroup? group,
       List<String> lines = const [],
+      int? duration,
     }) => ReadingEntry(
       kind: kind,
       id: id,
@@ -498,6 +503,7 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
       failure: failure,
       group: group,
       lines: lines,
+      duration: duration,
       lastTurn: last,
       firstTurn: index == 0,
     );
@@ -679,6 +685,7 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
             open: open,
             words: turn.workWords,
             failure: turn.failureWords,
+            duration: turn.duration,
           ),
         );
       }

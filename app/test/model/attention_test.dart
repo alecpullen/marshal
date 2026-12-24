@@ -82,6 +82,8 @@ void main() {
       // A proposed plan change stops the item taking the new plan until a
       // person authorizes, rejects or withdraws it (revision visibility D1).
       AskKind.planChange,
+      // Plans waiting for approval start nothing until a person presses (T15).
+      AskKind.plans,
     ];
     // A paused agent's ask is not a block: the work is already stopped, and
     // nothing waits on the answer but the agent's next turn.
@@ -101,12 +103,14 @@ void main() {
     expect({...blocking, ...notBlocking}, AskKind.values.toSet());
   });
 
-  test('answeredInThread is the four factory kinds and nothing else', () {
+  test('answeredInThread is the factory kinds and plans, nothing else', () {
     const threadOnly = [
       AskKind.approvalDraft,
       AskKind.decision,
       AskKind.recovery,
       AskKind.completion,
+      // The card that approves plans is read and pressed in its thread.
+      AskKind.plans,
     ];
     final rest = [
       for (final kind in AskKind.values)
@@ -119,6 +123,6 @@ void main() {
     for (final kind in rest) {
       expect(ask(kind).answeredInThread, isFalse, reason: kind.name);
     }
-    expect(rest, hasLength(AskKind.values.length - 4));
+    expect(rest, hasLength(AskKind.values.length - 5));
   });
 }

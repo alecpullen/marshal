@@ -3,9 +3,8 @@ import '../../model/place.dart';
 import '../../model/thread_ref.dart' as model;
 import '../kit/kit.dart';
 
-/// A place this phase does not build yet, drawn as §7 requires: a disabled
-/// row where it will live, with one line naming the phase that brings it. It
-/// is never drawn as working.
+/// A place that cannot be drawn, as §7 requires: a disabled row where it
+/// will live, with one line saying why. It is never drawn as working.
 ///
 /// Under a [TopBarScope] the bar above it carries its name; with no scope it
 /// draws as it always did.
@@ -33,78 +32,52 @@ Widget plannedPlace(Place place, NavModel nav) {
 /// What a place is called, wherever its name is written.
 String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
 
-/// The name and the phase's promise for [place].
+/// The name of [place], and why it is not on screen.
 (String, String) _about(Place place, NavModel nav) {
   switch (place.kind) {
     case PlaceKind.floor:
-      return ('Work', 'Work opens in the main shell');
+      return ('Work', 'Work opens once a host is connected.');
     case PlaceKind.now:
-      return ('Now', 'Now opens in the main shell');
+      return ('Now', 'Now opens once a host is connected.');
     case PlaceKind.overview:
-      // F2's Overview lands with the next step of this phase.
-      return (
-        'Overview',
-        'The Overview arrives with the next step of this phase',
-      );
+      return ('Overview', 'The overview is not available yet.');
     case PlaceKind.inbox:
-      return (
-        'Needs you',
-        'The Needs you screen arrives with the next step of this phase',
-      );
+      return ('Needs you', 'Needs you opens once a host is connected.');
     case PlaceKind.pulls:
-      return (
-        'Pull requests',
-        'The Pull requests screen is built; it opens once the shell wires the '
-            'per-host bridge',
-      );
+      return ('Pull requests', 'Pull requests open once a host is connected.');
     case PlaceKind.marshal:
       // A place that falls here names no host to read: none is connected.
       return ('Marshal', 'This opens once a host is connected.');
     case PlaceKind.automations:
-      return (
-        'Automations',
-        'The Automations screen is built; it opens once the shell wires the '
-            'per-host bridge',
-      );
+      return ('Automations', 'Automations open once a host is connected.');
     case PlaceKind.library:
-      return (
-        'Library',
-        'The Library screen is built; it opens once the shell wires the '
-            'per-host bridge',
-      );
+      return ('Library', 'The library opens once a host is connected.');
     case PlaceKind.settings:
-      return ('Settings', 'Settings arrive in a later phase');
+      return ('Settings', 'Settings open once a host is connected.');
     case PlaceKind.project:
       final id = place.id ?? '';
       final name = _projectName(id, nav);
       return (
         name,
-        'A project’s own page arrives in F3; its agents are in the sidebar',
+        'This project has no page yet; its agents are in the sidebar.',
       );
     case PlaceKind.chats:
-      return ('Agents', 'Agents opens in the main shell');
+      return ('Agents', 'Agents open once a host is connected.');
     case PlaceKind.more:
-      return ('More', 'More opens in the main shell');
+      return ('More', 'More opens once a host is connected.');
     case PlaceKind.run:
       return (
         place.id ?? 'Plan run',
-        'The run screen is built; it opens once the shell wires the host’s '
-            'bridge',
+        'This run opens once its host is connected.',
       );
     case PlaceKind.thread:
       final thread = _thread(place, nav);
-      // The transcript is built (F3), so a place this screen cannot open is
-      // never a phase's promise. When a hostless link or legacy `#runs/<id>`
-      // names an id no host answers for, the honest line is that nothing
-      // lists it.
+      // A hostless link or legacy `#runs/<id>` can name an id no host
+      // answers for: the honest line is that nothing lists it.
       if (thread == null) {
         return (place.id ?? '', 'No host in this fleet lists that agent');
       }
-      return (
-        thread.title,
-        'The transcript is built; it opens once the shell wires the '
-            'per-host bridge',
-      );
+      return (thread.title, 'This agent opens once its host is connected.');
   }
 }
 

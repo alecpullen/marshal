@@ -247,6 +247,13 @@
     "body": []
   },
   {
+    "method": "closeThreadReady",
+    "http": "POST",
+    "path": "/api/threads/thread-1/ready/card-1/close",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "commands",
     "http": "GET",
     "path": "/api/sessions/session-1/commands",
@@ -1439,6 +1446,16 @@
     "body": []
   },
   {
+    "method": "pressThreadReady",
+    "http": "POST",
+    "path": "/api/threads/thread-1/ready/card-1/press",
+    "query": [],
+    "body": [
+      "fingerprint",
+      "press"
+    ]
+  },
+  {
     "method": "preview",
     "http": "POST",
     "path": "/api/agents/agent-1/preview/3000",
@@ -2529,6 +2546,29 @@
     "method": "testPushDevice",
     "http": "POST",
     "path": "/api/push/subscriptions/device-1/test",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "thread",
+    "http": "GET",
+    "path": "/api/threads/thread-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "threadDocument",
+    "http": "GET",
+    "path": "/api/threads/thread-1/documents/document-1",
+    "query": [
+      "version"
+    ],
+    "body": []
+  },
+  {
+    "method": "threadDocuments",
+    "http": "GET",
+    "path": "/api/threads/thread-1/documents",
     "query": [],
     "body": []
   },

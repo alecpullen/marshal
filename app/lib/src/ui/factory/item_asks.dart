@@ -1855,6 +1855,7 @@ class ItemAskController extends ChangeNotifier {
       case model.AskKind.reviewDraft:
       case model.AskKind.network:
       case model.AskKind.budgetPaused:
+      case model.AskKind.plans:
         return;
     }
   }
@@ -1874,6 +1875,7 @@ class ItemAskController extends ChangeNotifier {
     model.AskKind.reviewDraft => AskKind.review,
     model.AskKind.network => AskKind.network,
     model.AskKind.budgetPaused => AskKind.budgetPaused,
+    model.AskKind.plans => AskKind.decision,
   };
 }
 

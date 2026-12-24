@@ -372,6 +372,10 @@ func serveStudioFixture(t *testing.T) (socket string, seeds studioSeeds) {
 		Socket:    socket,
 	})
 
+	// Threads with documents and their plans ready, one for each press the
+	// suite makes. Enrolling them needs the daemon's identity, set above.
+	seedStudioReadyThreads(t, f, seeds.Extra)
+
 	writeStudioSeeds(t, filepath.Join(dir, studioSeedsName), seeds)
 
 	// A local secrets backend, so a secret write is a real round trip rather

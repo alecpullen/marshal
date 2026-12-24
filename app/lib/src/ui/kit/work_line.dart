@@ -17,7 +17,12 @@ class WorkLine extends StatelessWidget {
     required this.open,
     required this.onTap,
     this.failed,
+    this.lead,
   });
+
+  /// What pressing the line does where it is not opening the fold: the fold
+  /// then has its own control at the end of the line.
+  final VoidCallback? lead;
 
   /// "Worked for 13 min · 4 steps".
   final String words;
@@ -35,6 +40,7 @@ class WorkLine extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final failed = this.failed;
+    if (lead case final lead?) return _leading(e, lead);
     return Padding(
       padding: const EdgeInsets.only(bottom: Space.s8),
       child: Press(
@@ -81,4 +87,69 @@ class WorkLine extends StatelessWidget {
       ),
     );
   }
+
+  Widget _leading(Ember e, VoidCallback lead) => Padding(
+    padding: const EdgeInsets.only(bottom: Space.s8),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border.symmetric(
+          horizontal: BorderSide(color: e.border, width: Sizes.border),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Press(
+              onTap: lead,
+              ringInside: true,
+              builder: (context, state) => ColoredBox(
+                color: state.hovered ? e.hover : e.none,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: Space.s8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Glyphs.chevron_right,
+                        size: Sizes.iconInline,
+                        color: e.faint,
+                      ),
+                      const SizedBox(width: Space.s8),
+                      Expanded(
+                        child: Text(words, style: e.small.tint(e.muted)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: Space.s8),
+          Press(
+            onTap: onTap,
+            semanticLabel: open ? 'Hide the work' : 'Show the work',
+            ringInside: true,
+            builder: (context, state) => ColoredBox(
+              color: state.hovered ? e.hover : e.none,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: Space.s8),
+                child: Text.rich(
+                  TextSpan(
+                    text: open ? 'Hide' : 'Show',
+                    style: e.caption.tint(e.muted),
+                    children: [
+                      if (failed != null)
+                        TextSpan(
+                          text: ' · $failed',
+                          style: e.caption.tint(e.err),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }

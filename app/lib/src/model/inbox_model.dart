@@ -51,6 +51,10 @@ enum AskKind {
   /// A plan change was proposed for the item, and a person authorizes, rejects
   /// or withdraws it (revision visibility D1).
   planChange,
+
+  /// A thread's plans are ready, and are approved on their card in the thread
+  /// (marshal-threads T15, T27). Nothing about it is answered from a list.
+  plans,
 }
 
 /// The blocked request a [AskKind.network] ask answers: who was blocked, from
@@ -304,7 +308,8 @@ class Ask {
     AskKind.pull ||
     AskKind.reviewDraft ||
     AskKind.network ||
-    AskKind.planChange => true,
+    AskKind.planChange ||
+    AskKind.plans => true,
     AskKind.intake || AskKind.completion || AskKind.budgetPaused => false,
   };
 
@@ -316,7 +321,8 @@ class Ask {
     AskKind.approvalDraft ||
     AskKind.decision ||
     AskKind.recovery ||
-    AskKind.completion => true,
+    AskKind.completion ||
+    AskKind.plans => true,
     AskKind.approval ||
     AskKind.question ||
     AskKind.intake ||
@@ -767,6 +773,9 @@ class InboxModel extends ChangeNotifier {
         // carries the item's version (F6 decision 5): the list only shows it,
         // and opening it is the screen's.
         return;
+      case AskKind.plans:
+        // The plans are approved on their card, and never from a list.
+        return;
       case AskKind.planChange:
         // A plan change is answered in the item's own thread: the list opens
         // the item page, where the card is, and posts nothing.
@@ -985,7 +994,9 @@ class InboxModel extends ChangeNotifier {
       case AskKind.completion:
       case AskKind.budgetPaused:
       case AskKind.planChange:
-        // Answered in the item's thread; nothing is posted from the list.
+      case AskKind.plans:
+        // Answered in the item's thread or on the plans card; nothing is
+        // posted from the list.
         return;
     }
   }
@@ -1242,8 +1253,13 @@ class InboxModel extends ChangeNotifier {
       // A thread waiting on a person is an ask like any other (marshal-threads
       // T15), and the same one its transcript pins.
       for (final talk in threads?.entries ?? const <TalkEntry>[]) {
+        if (talk.host != host.name) continue;
         final pending = talk.thread.pending;
-        if (talk.host != host.name || pending == null) continue;
+        if (pending == null) {
+          final ask = _askForPlans(host.name, talk.thread);
+          if (ask != null && seen.add(_key(ask))) asks.add(_withOverlay(ask));
+          continue;
+        }
         final thread = talkRef(host.name, talk.thread);
         final ask = _askForPendingOn(
           host.name,
@@ -1633,6 +1649,32 @@ class InboxModel extends ChangeNotifier {
       project: thread.project,
       scope: AskScope.everyone,
       step: _stepOf(pending),
+    );
+  }
+
+  /// A thread whose plans are ready, or null for any other thread.
+  Ask? _askForPlans(String host, Thread talk) {
+    final session = talk.sessionID ?? '';
+    if (talk.state != ThreadState.threadPlansReady || session.isEmpty) {
+      return null;
+    }
+    final thread = talkRef(host, talk);
+    final card = talk.ready;
+    return Ask(
+      host: host,
+      id: 'plans:${card?.id ?? talk.id}',
+      sessionId: session,
+      kind: AskKind.plans,
+      thread: thread,
+      title: talk.line,
+      body: talk.title,
+      actions: const [
+        AskAction('Review', primary: true, kind: AskActionKind.open),
+      ],
+      since: DateTime.tryParse(card?.createdAt ?? '') ?? thread.lastActive,
+      source: AskSource.fleet,
+      project: '',
+      scope: AskScope.everyone,
     );
   }
 

@@ -1067,6 +1067,9 @@ type FactoryRound struct {
 	// same check failing again is the work's own failure, however far the
 	// target branch has moved since.
 	FreshRuns []FactoryCheckKey `json:"freshRuns,omitempty"`
+	// FreshRunFrom is the head a fresh run was asked for while the head it
+	// makes has not appeared. The head adopted in its place keeps FreshRuns.
+	FreshRunFrom string `json:"freshRunFrom,omitempty"`
 }
 
 // FactoryOCRCoverage is the bounded coverage of one OCR run: counts and
@@ -1407,6 +1410,10 @@ type FactoryOutcome struct {
 	// bridge-internal carrier, never on the wire: the controller copies it onto
 	// the round (design D6).
 	Reruns []FactoryCheckRerun `json:"-"`
+	// FreshRunPending says a fresh run was accepted and its head has not
+	// appeared yet. It is a bridge-internal carrier like Reruns, never on the
+	// wire: the controller copies what it records onto the round.
+	FreshRunPending bool `json:"-"`
 	// Verification is what an acceptance verification effect recorded for the
 	// approved criteria (design D4). It is carried from a completed effect onto
 	// the item, appended last and omitted otherwise, so every other outcome

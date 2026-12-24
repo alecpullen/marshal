@@ -1272,6 +1272,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		MaxDiskMB:     cfg.maxDiskMB,
 		MaxCloneMB:    cfg.maxCloneMB,
 	}, daemonVersion())
+	fleet.UseShortWorkerTmp("/var/tmp")
 
 	// A container agent's config home is the user's own, bound read-only, so
 	// a sign-in made once serves every agent. The fleet's state is always on

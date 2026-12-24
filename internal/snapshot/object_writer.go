@@ -517,15 +517,13 @@ const (
 	verifyBatchMaxObjects = 256
 	verifyBatchMaxBytes   = 64 << 20
 	// incrementalFlushObjects and incrementalFlushBytes bound how much queued
-	// blob work a capture holds back before it publishes it (flushWhenFull). A
-	// capture that is cut short loses at most one such window, and every blob
-	// published before it is kept for the retry. They are far below the
-	// verification limits on purpose: a batch costs one Git process, so
-	// publishing in windows of a few dozen objects adds a handful of processes
-	// to a capture of thousands, in exchange for progress that survives a
-	// timeout.
-	incrementalFlushObjects = 64
-	incrementalFlushBytes   = 8 << 20
+	// blob work a capture holds back before it publishes it (flushWhenFull). The
+	// cost of a window is one Git process and one flush of the whole filesystem,
+	// and that flush waits for other programs' writes too, so on a busy disk it
+	// is most of a first capture. A capture cut short loses at most one window,
+	// and every blob published before it is kept for the retry.
+	incrementalFlushObjects = 512
+	incrementalFlushBytes   = 64 << 20
 )
 
 // newObjectWriter builds a writer for one generation repository.

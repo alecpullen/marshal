@@ -1221,6 +1221,38 @@ func TestInterruptedCaptureKeepsPublishedBlobsForTheRetry(t *testing.T) {
 	}
 }
 
+// TestFirstCaptureFlushesOncePerWindow pins the incremental flush window: a first
+// capture flushes the disk once per window of incrementalFlushObjects, and once
+// more for the remainder, so two full windows plus one object costs three
+// barriers.
+func TestFirstCaptureFlushesOncePerWindow(t *testing.T) {
+	requireGit(t)
+	_, _, _, w, _ := testObjectWriterEnv(t, 64<<20)
+	w.deferGit = true
+	barriers := 0
+	w.barrier = func(path string) error {
+		barriers++
+		return fullBarrier(path)
+	}
+	total := 2*incrementalFlushObjects + 1
+	for i := 0; i < total; i++ {
+		content := fmt.Sprintf("content %d\n", i)
+		if _, err := w.writeBlob(&bytesBlobSource{desc: content, data: []byte(content)}); err != nil {
+			t.Fatalf("writeBlob(%d): %v", i, err)
+		}
+		if err := w.flushWhenFull(); err != nil {
+			t.Fatalf("flushWhenFull(%d): %v", i, err)
+		}
+	}
+	if err := w.flushPending(); err != nil {
+		t.Fatalf("flushPending: %v", err)
+	}
+	if barriers != 3 {
+		t.Fatalf("barriers = %d after %d objects, want 3 (two full windows and the remainder)",
+			barriers, total)
+	}
+}
+
 // countLooseObjects counts the published loose objects of a generation.
 func countLooseObjects(t *testing.T, genDir string) int {
 	t.Helper()

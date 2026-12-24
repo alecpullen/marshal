@@ -27,6 +27,23 @@ const snapshotsDirName = "snapshots"
 // of the session.
 const captureBackoff = 5 * time.Minute
 
+// lockWaitBackoff is how long a workspace is skipped after a capture that
+// failed only because another process held the store lock. Nothing is wrong with
+// the workspace, so it is short: long enough that a run of edits does not wait
+// the full deadline each time, and no longer.
+const lockWaitBackoff = 15 * time.Second
+
+// backoffFor returns how long a capture that failed with reason suppresses the
+// workspace. A wait for the store lock is not a failed snapshot: the workspace
+// is healthy and is tried again shortly, while every other failure keeps the
+// full five-minute pause.
+func backoffFor(reason StoreReason) time.Duration {
+	if reason == ReasonLockTimeout {
+		return lockWaitBackoff
+	}
+	return captureBackoff
+}
+
 // captureSuppression records that capture for one workspace root failed, why,
 // and until when further attempts are suppressed.
 type captureSuppression struct {
@@ -440,7 +457,13 @@ func (m *Manager) noteCaptureFailure(root string, reason StoreReason) {
 	if m.captureSuppressions == nil {
 		m.captureSuppressions = map[string]captureSuppression{}
 	}
-	m.captureSuppressions[key] = captureSuppression{reason: reason, until: m.now().Add(captureBackoff)}
+	until := m.now().Add(backoffFor(reason))
+	if existing, ok := m.captureSuppressions[key]; ok && existing.until.After(until) {
+		// A lock wait never shortens a pause that is already running: the
+		// workspace keeps the longer entry it already had.
+		return
+	}
+	m.captureSuppressions[key] = captureSuppression{reason: reason, until: until}
 }
 
 func (m *Manager) clearCaptureSuppression(root string) {

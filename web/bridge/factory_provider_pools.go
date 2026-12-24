@@ -81,6 +81,19 @@ func factoryValidateProviderBudgets(budgets map[string]FactoryProviderBudget) er
 		if budget.Turns < 0 {
 			return fmt.Errorf("host settings provider budget %q turn limit %d, want a positive limit or absent", name, budget.Turns)
 		}
+		if budget.FullSpeedTurns < 0 || budget.FullSpeedTurns > budget.Turns {
+			return fmt.Errorf("host settings provider budget %q full-speed turns %d, want 0 to its turn limit %d", name, budget.FullSpeedTurns, budget.Turns)
+		}
+		seenPriorities := map[string]bool{}
+		for _, tier := range budget.Priorities {
+			if !factoryPriorityTierValid(tier) {
+				return fmt.Errorf("host settings provider budget %q priority %q, want urgent, high, normal or low", name, tier)
+			}
+			if seenPriorities[tier] {
+				return fmt.Errorf("host settings provider budget %q lists priority %q twice", name, tier)
+			}
+			seenPriorities[tier] = true
+		}
 		if budget.Requests < 0 {
 			return fmt.Errorf("host settings provider budget %q request limit %d, want a positive limit or absent", name, budget.Requests)
 		}
@@ -119,6 +132,39 @@ func factoryValidateProviderBudgets(budgets map[string]FactoryProviderBudget) er
 			continue
 		}
 		seenNamespace[ns] = name
+	}
+	return nil
+}
+
+// factoryPriorityTierValid reports whether tier is one of the four priority
+// tiers, spelled exactly as the vocabulary spells it.
+func factoryPriorityTierValid(tier string) bool {
+	for _, known := range factoryPriorityTiers {
+		if tier == known {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryValidateProviderPoolCoverage refuses a pool in which no route's
+// provider takes some priority tier: every pool must have a provider for each
+// tier, so a turn of any priority has a route when its pool is approved
+// (priority routing R5).
+func factoryValidateProviderPoolCoverage(pools []FactoryProviderPool, budgets map[string]FactoryProviderBudget) error {
+	for _, pool := range pools {
+		for _, tier := range factoryPriorityTiers {
+			covered := false
+			for _, route := range pool.Routes {
+				if factoryTakesTier(budgets[factoryPoolRouteProfile(route)], tier) {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				return fmt.Errorf("host settings provider pool %q has no provider for %s priority", pool.Name, tier)
+			}
+		}
 	}
 	return nil
 }

@@ -39,6 +39,20 @@ func factoryPoolUrgentReason(i FactoryItem, e FactoryEffect, items []FactoryItem
 	return ""
 }
 
+// factoryTakesTier reports whether a budget's provider takes work of tier. A
+// budget that names no tiers takes them all.
+func factoryTakesTier(budget FactoryProviderBudget, tier string) bool {
+	if len(budget.Priorities) == 0 {
+		return true
+	}
+	for _, named := range budget.Priorities {
+		if named == tier {
+			return true
+		}
+	}
+	return false
+}
+
 // factoryPoolUnlimited reports whether a route's provider is limited only by
 // its lanes.
 func factoryPoolUnlimited(route FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget) bool {

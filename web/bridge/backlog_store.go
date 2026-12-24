@@ -116,6 +116,9 @@ const (
 	backlogTagRunes   = 40
 	backlogLinkCount  = 32
 	backlogRefRunes   = 512
+	// backlogNoteRunes bounds the reason a dropped entry carries, in runes so
+	// the limit means what it says in the Studio that shows it.
+	backlogNoteRunes = 500
 )
 
 // errBacklogCorrupt is a journal that cannot be trusted: a bad checksum, schema
@@ -707,6 +710,20 @@ func (s *BacklogStore) Update(id string, u BacklogEntryUpdate) (BacklogEntry, er
 			return BacklogEntry{}, e
 		}
 	}
+	// A reason says why the entry was dropped, so it is accepted only with the
+	// drop itself. It joins the digest when present, so a request that has no
+	// reason — one recorded before reasons existed — still replays.
+	var note *string
+	if u.Note != nil {
+		if u.State != backlogDropped {
+			return BacklogEntry{}, fmt.Errorf("backlog entry note is accepted only with state dropped")
+		}
+		trimmed := strings.TrimSpace(*u.Note)
+		if n := utf8.RuneCountInString(trimmed); n > backlogNoteRunes {
+			return BacklogEntry{}, fmt.Errorf("backlog entry note is %d runes, at most %d allowed", n, backlogNoteRunes)
+		}
+		note = &trimmed
+	}
 	raw, e := json.Marshal(struct {
 		Title    *string        `json:"title,omitempty"`
 		Notes    *string        `json:"notes,omitempty"`
@@ -716,7 +733,8 @@ func (s *BacklogStore) Update(id string, u BacklogEntryUpdate) (BacklogEntry, er
 		Before   string         `json:"before,omitempty"`
 		After    string         `json:"after,omitempty"`
 		Priority *string        `json:"priority,omitempty"`
-	}{u.Title, u.Notes, u.Tags, u.Links, u.State, u.Before, u.After, u.Priority})
+		Note     *string        `json:"note,omitempty"`
+	}{u.Title, u.Notes, u.Tags, u.Links, u.State, u.Before, u.After, u.Priority, note})
 	if e != nil {
 		return BacklogEntry{}, e
 	}
@@ -759,6 +777,15 @@ func (s *BacklogStore) Update(id string, u BacklogEntryUpdate) (BacklogEntry, er
 	}
 	if u.State != "" {
 		entry.State = u.State
+		if entry.State == backlogDropped {
+			if note != nil {
+				entry.Note = *note
+			}
+		} else if old.State == backlogDropped {
+			// Reopening clears the reason the drop carried. A no-op state on an
+			// open entry leaves the note the reconciler wrote.
+			entry.Note = ""
+		}
 	}
 	if u.Before != "" || u.After != "" {
 		rank, e := s.rankForMove(old, u.Before, u.After)

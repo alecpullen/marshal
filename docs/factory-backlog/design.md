@@ -124,6 +124,17 @@ Entries are never retracted automatically. A nit a later repair fixes
 incidentally stays until a person drops it: a later review's silence is not
 proof of a fix.
 
+### 4a. Not filing what a note already says
+
+A review nit that says what an open review note already says about the same
+file is not filed again, and neither is one that matches a note dropped with a
+reason starting "Not worth doing". The comparison is `backlogSameNote`
+(`web/bridge/backlog_notes.go`): the same path, and titles that share at least
+60% of their words, with titles of fewer than three words needing to be equal.
+Only nits are held back; a should-fix, deferred or accepted finding is always
+filed, and what one filing pass files counts for the rest of that pass. This
+amends §4's deduplication rule; see the review-note spec (B1 to B5).
+
 ### 5. Failures
 
 A closed or unavailable store, or a rank with no room below, fails the pass;

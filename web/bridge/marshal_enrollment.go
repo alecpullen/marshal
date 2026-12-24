@@ -65,6 +65,9 @@ var errMarshalEnrollmentRefused = errors.New("marshal enrollment refused")
 type MarshalEnrollmentRequest struct {
 	ProjectRoot string `json:"projectRoot,omitempty"`
 	SessionID   string `json:"sessionId"`
+	// External says an external agent runs this session. It only narrows the
+	// access.
+	External bool `json:"external,omitempty"`
 }
 
 // MarshalEnrollmentResponse is what the daemon answers. State is the one
@@ -87,6 +90,10 @@ type MarshalEnrollmentResponse struct {
 	// round trip.
 	Access MarshalFactoryAccess `json:"access"`
 	Source map[string]string    `json:"source,omitempty"`
+	// External is the binding being limited, as the request asked and the
+	// server accepted: the caller checks it, so an older server that does not
+	// answer it cannot give a session the full access.
+	External bool `json:"external,omitempty"`
 }
 
 // marshalAssociation is one server-owned association between a session and the
@@ -436,6 +443,7 @@ func (s *Server) enrollMarshalSession(req MarshalEnrollmentRequest) (MarshalEnro
 		ItemID:     picked.assoc.itemID,
 		Role:       picked.assoc.role,
 		Generation: generation,
+		External:   req.External,
 	}
 	return s.issueMarshalCredential(binding)
 }
@@ -525,6 +533,7 @@ func (s *Server) issueMarshalCredential(binding MarshalSessionBinding) (MarshalE
 		Role:       binding.Role,
 		Token:      plain,
 		ExpiresAt:  expiresAt.Format(time.RFC3339),
+		External:   binding.External,
 	}
 	// The access the binding carries is the authorizer's own answer, not a
 	// second opinion: a status surface shows exactly what the tools will check.

@@ -101,7 +101,7 @@ func (rt *Runtime) runStudioAttach(ctx context.Context, cred *marshalStudioCrede
 		}
 		attempts++
 		started := time.Now()
-		enrollment, retryable := enrollMarshalStudio(cred.homeDir, cred.projectRoot, cred.sessionID)
+		enrollment, retryable := enrollMarshalStudio(cred.homeDir, cred.projectRoot, cred.sessionID, cred.external)
 		cred.record(enrollment, retryable)
 		if ctx.Err() != nil {
 			// Cancelled while the attempt was in flight: record what it learned

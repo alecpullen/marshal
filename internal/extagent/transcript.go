@@ -54,6 +54,9 @@ type transcript struct {
 	// not one of them is reported to onViolation.
 	limited     bool
 	onViolation func(name string)
+	// marshal reports that this session is given Marshal's tool server, so a
+	// call of one of its tools is shown under its own name.
+	marshal bool
 
 	// mu guards calls, order and the mode fields, which known and agentMode
 	// read from another goroutine. update and finish hold it for the whole of
@@ -132,7 +135,7 @@ func extToolName(kind string) string {
 // displayName is the name a call's row carries: a Marshal tool's own name in a
 // limited session, else the kind's name.
 func (t *transcript) displayName(cs *callState) string {
-	if t.limited && marshalTool(cs.call.Name) {
+	if t.marshal && marshalTool(cs.call.Name) {
 		return marshalToolName(cs.call.Name)
 	}
 	return extToolName(cs.call.Kind)

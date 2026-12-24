@@ -38,7 +38,7 @@ func TestStudioAttachForAThreadSkipsConfiguredServers(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Close() })
 
 	projectRoot := t.TempDir()
-	cred := newMarshalStudioCredential(f.home, projectRoot, "session-thread-attach")
+	cred := newMarshalStudioCredential(f.home, projectRoot, "session-thread-attach", false)
 	cred.enroll()
 	opts, ok := cred.mcpOptions(studioAttachTestState(t))
 	if !ok {

@@ -187,6 +187,14 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 			// lists the tools while the session is being made.
 			deps.Dial = extagent.BeforeDial(deps.Dial, srv.Expect)
 		}
+	} else if tools := rt.externalTools; tools != nil {
+		// An ordinary session keeps its agent's own tools and is given
+		// Marshal's server beside them. The server is never nil: one that
+		// could not start still takes the name.
+		deps.Server = tools.server()
+		// Arm the wait before the process opens its session: the agent lists
+		// the tools while the session is being made.
+		deps.Dial = extagent.BeforeDial(deps.Dial, tools.expect)
 	}
 	return extagent.New(deps)
 }

@@ -358,3 +358,22 @@ func TestToolServerConnected(t *testing.T) {
 		t.Fatalf("Connected after the second list = %v, want nil", err)
 	}
 }
+
+func TestToolServerInstructions(t *testing.T) {
+	srv, path := startServer(t, registry.New())
+	srv.SetInstructions("read the lessons first")
+	c := dialClient(t, path)
+
+	init := resultOf(t, c.request(t, "initialize", map[string]any{"protocolVersion": "2024-11-05"}))
+	if init["instructions"] != "read the lessons first" {
+		t.Fatalf("initialize instructions = %v, want the text set", init["instructions"])
+	}
+
+	// A server with no instructions answers none at all, as it did before.
+	_, plainPath := startServer(t, registry.New())
+	c2 := dialClient(t, plainPath)
+	result := resultOf(t, c2.request(t, "initialize", map[string]any{"protocolVersion": "2024-11-05"}))
+	if _, ok := result["instructions"]; ok {
+		t.Fatalf("initialize instructions = %v, want none", result["instructions"])
+	}
+}

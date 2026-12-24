@@ -851,3 +851,74 @@ func TestFactoryObserveReadsTheTargetCheckForAFailedRound(t *testing.T) {
 		t.Fatalf("target failed checks = %+v, want the round's build check", o.TargetFailed)
 	}
 }
+
+// failedDeliveryRound runs the harness through its first published round and
+// returns the item, whose own check fails.
+func failedDeliveryRound(t *testing.T) (*deliveryHarness, FactoryItem) {
+	t.Helper()
+	h := newDeliveryHarness(t)
+	h.targetFails = true
+	var i FactoryItem
+	for n := 0; n < 80; n++ {
+		i = h.tick()
+		if h.firstHead != "" && len(i.Rounds) > 0 && i.Rounds[0].HeadSHA == h.firstHead {
+			break
+		}
+		if len(i.Effects) > 0 && i.Effects[len(i.Effects)-1].Status == "dispatched" {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if h.firstHead == "" || len(i.Rounds) == 0 || i.Rounds[0].HeadSHA != h.firstHead {
+		t.Fatalf("fixture never published the round head: firstHead=%q rounds=%+v", h.firstHead, i.Rounds)
+	}
+	return h, i
+}
+
+// TestFactoryObserveReadsTheStackBaseForAStackedItem proves a stacked item's
+// failed check is compared with the head of the branch its delivery pull
+// request merges into, not the target branch's head.
+func TestFactoryObserveReadsTheStackBaseForAStackedItem(t *testing.T) {
+	h, i := failedDeliveryRound(t)
+
+	work := filepath.Join(t.TempDir(), "stack")
+	gitText(t, "", "clone", h.bare, work)
+	gitText(t, work, "config", "user.email", "fixture@example.com")
+	gitText(t, work, "config", "user.name", "Fixture")
+	gitText(t, work, "commit", "--allow-empty", "-m", "the branch below")
+	gitText(t, work, "push", "origin", "HEAD:refs/heads/stack-base")
+	stackHead := gitText(t, work, "rev-parse", "HEAD")
+	if stackHead == h.base {
+		t.Fatal("the stack base did not move off main")
+	}
+	i.Stack = &FactoryStack{BaseBranch: "stack-base", Kind: factoryStackNeed, State: factoryStackWaiting}
+
+	o, err := h.effects.Observe(context.Background(), i)
+	if err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	if !o.TargetChecked {
+		t.Fatal("the observation did not ask the stack base branch about the failed check")
+	}
+	if o.TargetCheckHead != stackHead {
+		t.Fatalf("target check head = %q, want the stack base branch's %q", o.TargetCheckHead, stackHead)
+	}
+}
+
+// TestFactoryObserveFallsBackToTheTargetForAMissingStackBase proves a stacked
+// item whose stack base branch the remote does not have is compared with the
+// target branch's head, as an item with no stack is.
+func TestFactoryObserveFallsBackToTheTargetForAMissingStackBase(t *testing.T) {
+	h, i := failedDeliveryRound(t)
+	i.Stack = &FactoryStack{BaseBranch: "no-such-base", Kind: factoryStackNeed, State: factoryStackWaiting}
+
+	o, err := h.effects.Observe(context.Background(), i)
+	if err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	if !o.TargetChecked {
+		t.Fatal("the observation did not fall back to the target branch's head")
+	}
+	if o.TargetCheckHead != h.base {
+		t.Fatalf("target check head = %q, want the target branch's %q", o.TargetCheckHead, h.base)
+	}
+}

@@ -37,6 +37,12 @@ type permits struct {
 
 	auth *policy.Authorizer
 
+	// engine is the policy engine auth evaluates through. A Marshal tool is
+	// judged here directly, without the mode's own preauthorization: the tool
+	// server decides whether the change runs or asks, and permits.approval
+	// answers Auto itself.
+	engine *policy.PolicyEngine
+
 	// mu shows one approval at a time: the session has one approval slot, and
 	// an agent may ask from more than one goroutine.
 	mu sync.Mutex
@@ -55,11 +61,32 @@ func newPermits(state *session.State, now func() time.Time, known func(toolCallI
 	// any of these names and reads a write as a read, which Ask would allow.
 	engine.WithRegistry(permitRegistry())
 	return &permits{
-		state: state,
-		now:   now,
-		known: known,
-		auth:  policy.NewAuthorizer(engine, state.InteractionAuthority()),
+		state:  state,
+		now:    now,
+		known:  known,
+		auth:   policy.NewAuthorizer(engine, state.InteractionAuthority()),
+		engine: engine,
 	}
+}
+
+// marshalVerdict judges one Marshal tool by the session's MCP policy and its
+// rules alone. It does not let the mode preauthorize the change: in Edit an
+// unconfigured tool asks, in Auto permits.approval answers itself, and in Ask
+// a change is refused.
+func (p *permits) marshalVerdict(tool string, args map[string]any) verdict {
+	if p.state.InteractionState().Mode == interaction.ModeAsk {
+		return verdict{decision: policy.DecisionDeny, reason: "this tool requires Act"}
+	}
+	ev, err := p.engine.EvaluateInput(policy.Input{
+		ToolName:      marshalStudioToolPrefix + tool,
+		Args:          args,
+		ActorState:    interaction.State{},
+		WorkspaceRoot: p.state.Workspace().ActiveRoot,
+	})
+	if err != nil {
+		return verdict{decision: policy.DecisionConfirm, reason: "the policy could not be read"}
+	}
+	return verdict{decision: ev.Decision, reason: reasonOf(ev)}
 }
 
 // permitRegistry is the risk table a permission request is judged against. The
@@ -436,21 +463,29 @@ func firstPath(call toolCall) string {
 // permits has no runner and must not reach into another package's unexported
 // wait.
 func (p *permits) approval(ctx context.Context, call toolCall, reason string) (approved, interrupted bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
 	command := strings.TrimSpace(call.Command)
 	if command == "" {
 		command = callTitle(call)
 	}
+	return p.approvalCard(ctx, extToolName(call.Kind), approvalArgs(call), command, string(permitRisk(call.Kind)), call.Diff, reason)
+}
+
+// approvalCard is the approval itself: one card named by name, showing args
+// and command, under the given risk and reason. It is the loop permits runs
+// for the agent's own calls and for a Marshal tool the session's rules leave to
+// the person.
+func (p *permits) approvalCard(ctx context.Context, name, args, command, risk, diff, reason string) (approved, interrupted bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	tc := &session.PendingToolCall{
 		ID:      fmt.Sprintf("ext_%d", p.now().UnixNano()),
-		Name:    extToolName(call.Kind),
-		Args:    approvalArgs(call),
+		Name:    name,
+		Args:    args,
 		Command: command,
-		Risk:    string(permitRisk(call.Kind)),
+		Risk:    risk,
 		Reason:  reason,
-		Diff:    call.Diff,
+		Diff:    diff,
 		// A standing choice would be Marshal's to keep, and the external tool
 		// is not one its rules name.
 		ExactCommandApproval: true,

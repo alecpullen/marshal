@@ -406,7 +406,7 @@ func TestExternalThreadNeedsPermission(t *testing.T) {
 	})
 }
 
-func TestExternalProjectSessionIsUnchanged(t *testing.T) {
+func TestExternalProjectSessionGetsTheServer(t *testing.T) {
 	home := externalHomeWith(t, threadAgentConfig)
 	work := t.TempDir()
 	agent := &extagenttest.Agent{Version: "0.119.2"}
@@ -423,6 +423,12 @@ func TestExternalProjectSessionIsUnchanged(t *testing.T) {
 	if rt.toolServer != nil {
 		t.Fatal("an ordinary session started a thread tool server")
 	}
+	agent.OnSession = func(method string, _ json.RawMessage) error {
+		c := openMCPClient(t, rt.externalTools.srv.Path())
+		defer c.close()
+		c.listTools(t)
+		return nil
+	}
 	if err := runTurn(t, rt, "do it"); err != nil {
 		t.Fatalf("turn: %v", err)
 	}
@@ -436,9 +442,17 @@ func TestExternalProjectSessionIsUnchanged(t *testing.T) {
 			break
 		}
 	}
-	want := map[string]any{"cwd": work, "mcpServers": []any{}}
+	want := map[string]any{
+		"cwd": work,
+		"mcpServers": []any{map[string]any{
+			"name":    "marshal",
+			"command": rt.externalTools.command,
+			"args":    []any{"mcp", "--thread-socket", rt.externalTools.srv.Path()},
+			"env":     []any{},
+		}},
+	}
 	if !reflect.DeepEqual(newParams, want) {
-		t.Fatalf("session/new params = %v, want the ordinary %v", newParams, want)
+		t.Fatalf("session/new params = %v, want Marshal's one server %v", newParams, want)
 	}
 	if _, ok := newParams["_meta"]; ok {
 		t.Fatal("an ordinary session sent limits")

@@ -393,6 +393,76 @@ func TestFactoryFreshRunEffectAsksForAFreshRunNotAReRun(t *testing.T) {
 	}
 }
 
+// TestFactoryStackedFailureIsRerunInPlace proves a stacked item's failed check
+// whose run merged the current head of its stack's base branch is re-run in
+// place, not treated as a stale run on an older base (design D1, D6).
+func TestFactoryStackedFailureIsRerunInPlace(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	i.Stack = &FactoryStack{BaseBranch: "stack-base", Kind: factoryStackNeed, State: factoryStackWaiting}
+	i.PRs[0].BaseRef = "stack-base"
+	obs := staleFailureObservation(i, "stack-head", "stack-head", "7", "https://ci.example/failed/7")
+
+	got, e, err := AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("a stacked item's current failure raised a decision: %+v", got.Decision)
+	}
+	if e == nil || e.Kind != "rerun" {
+		t.Fatalf("a stacked failure on the stack base's head derived %+v, want a re-run in place", e)
+	}
+}
+
+// TestFactoryStackedRepairIsNotAConflict proves a stacked item's repair round
+// for a failure on the current head of its stack base is a repair cause, not a
+// conflict merge (design D1, D6).
+func TestFactoryStackedRepairIsNotAConflict(t *testing.T) {
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i := loopItem()
+	i.Stack = &FactoryStack{BaseBranch: "stack-base", Kind: factoryStackNeed, State: factoryStackWaiting}
+	i.State = "repairing"
+	i.Rounds = []FactoryRound{{
+		Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree",
+		TargetHead: "stack-head",
+		CI: &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{
+			Key: conflictCheck, SHA: "head", Status: "completed", Conclusion: "failure", RunBase: "stack-head", LogTail: "the suite failed",
+		}}},
+	}}
+	i.Effects = []FactoryEffect{{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1}}
+
+	_ = factoryNext(&i, "implement", "implementer", 2, now)
+	causes := i.Rounds[1].Causes
+	if !factoryCausesContain(causes, contract.FactoryRoundCauseCI) || factoryCausesContain(causes, contract.FactoryRoundCauseConflict) {
+		t.Fatalf("causes = %v, want a ci repair and no conflict", causes)
+	}
+}
+
+// TestFactoryRepairPromptNamesTheStackBase proves a stacked item's repair prompt
+// names the branch its work builds on, not the target branch, for the fetch and
+// merge it tells the implementer to run (design D4).
+func TestFactoryRepairPromptNamesTheStackBase(t *testing.T) {
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i := stalePromptItem("old-stack")
+	i.Stack = &FactoryStack{BaseBranch: "stack-base", Kind: factoryStackNeed, State: factoryStackWaiting}
+	i.Rounds[0].TargetHead = "stack-now"
+	e := factoryNext(&i, "implement", "implementer", 2, now)
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "git fetch origin stack-base") {
+		t.Fatalf("the prompt does not tell the implementer to fetch the stack base branch:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "git fetch origin main") {
+		t.Fatalf("a stacked item's prompt told the implementer to fetch main:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "the branch this work builds on") {
+		t.Fatalf("the prompt does not name the branch the work builds on:\n%s", prompt)
+	}
+}
+
 // TestFactoryRepairPromptNamesTheBaseTheRunTested proves design D6's
 // fresh-ci-run prompt rule: a repair sent for a failed check names the base the
 // failing run merged with, and when that is not the target branch's head it

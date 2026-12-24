@@ -114,7 +114,7 @@ func (c *conn) initialize(ctx context.Context) (initializeResult, error) {
 // newSession opens a session in cwd, which it sends absolute, and makes it the
 // session this connection is on. limits, when not nil, narrows the session to
 // Marshal's one MCP server and nothing of the agent's own.
-func (c *conn) newSession(ctx context.Context, cwd string, limits *Limits, kind string) (sessionResult, error) {
+func (c *conn) newSession(ctx context.Context, cwd string, limits *Limits, server *Server, kind string) (sessionResult, error) {
 	dir, err := filepath.Abs(cwd)
 	if err != nil {
 		return sessionResult{}, err
@@ -130,6 +130,8 @@ func (c *conn) newSession(ctx context.Context, cwd string, limits *Limits, kind 
 		if err := limits.sessionParams(kind, params); err != nil {
 			return sessionResult{}, err
 		}
+	} else if server != nil {
+		server.serverParams(params)
 	}
 
 	var result sessionResult
@@ -144,7 +146,7 @@ func (c *conn) newSession(ctx context.Context, cwd string, limits *Limits, kind 
 // it sends while it loads are the session's own history replayed, so they are
 // discarded. limits, when not nil, narrows the session as newSession does: an
 // adapter does not remember them from the session/new that made it.
-func (c *conn) loadSession(ctx context.Context, id, cwd string, limits *Limits, kind string) (sessionResult, error) {
+func (c *conn) loadSession(ctx context.Context, id, cwd string, limits *Limits, server *Server, kind string) (sessionResult, error) {
 	dir, err := filepath.Abs(cwd)
 	if err != nil {
 		return sessionResult{}, err
@@ -158,6 +160,8 @@ func (c *conn) loadSession(ctx context.Context, id, cwd string, limits *Limits, 
 		if err := limits.sessionParams(kind, params); err != nil {
 			return sessionResult{}, err
 		}
+	} else if server != nil {
+		server.serverParams(params)
 	}
 
 	c.setLoading(true)

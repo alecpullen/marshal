@@ -41,7 +41,11 @@ type studioAttachFixture struct {
 	mode        string
 	enrollCalls int
 	attaches    int
+	toolCalls   int
 	tokens      map[string]bool
+	// tools is the tool names tools/list answers; empty answers the fixture's
+	// one default tool.
+	tools []string
 
 	// holdArrived is closed when the first enrollment request is parked, and
 	// holdRelease is what lets it answer: the shape of a worker caught
@@ -61,6 +65,10 @@ const (
 	studioFixtureUnsupported = "unsupported"
 	// studioFixtureAmbiguous offers two candidate projects.
 	studioFixtureAmbiguous = "ambiguous"
+	// studioFixtureNoExternal answers connected with a credential but without
+	// echoing the external flag: an older daemon that would not limit the
+	// access.
+	studioFixtureNoExternal = "no-external"
 )
 
 // studioAttachTool is the one tool the fixture advertises.
@@ -119,6 +127,13 @@ func (f *studioAttachFixture) enrollmentCount() int {
 	return f.enrollCalls
 }
 
+// callCount is how many tools/call requests reached the fixture.
+func (f *studioAttachFixture) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.toolCalls
+}
+
 // attachCount is how many built-in clients completed a handshake.
 func (f *studioAttachFixture) attachCount() int {
 	f.mu.Lock()
@@ -162,6 +177,7 @@ func (f *studioAttachFixture) enroll(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ProjectRoot string `json:"projectRoot"`
 		SessionID   string `json:"sessionId"`
+		External    bool   `json:"external"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
@@ -169,7 +185,7 @@ func (f *studioAttachFixture) enroll(w http.ResponseWriter, r *http.Request) {
 	f.enrollCalls++
 	mode := f.mode
 	token := ""
-	if mode == studioFixtureConnected {
+	if mode == studioFixtureConnected || mode == studioFixtureNoExternal {
 		token = "studio-credential-" + req.SessionID
 		f.tokens[token] = true
 	}
@@ -200,14 +216,18 @@ func (f *studioAttachFixture) enroll(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	answer := map[string]any{
 		"state":      daemon.MarshalStateConnected,
 		"generation": "4242:1700000000000",
 		"projectId":  "proj-attach",
 		"sessionId":  req.SessionID,
 		"token":      token,
 		"expiresAt":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-	})
+	}
+	if req.External && mode != studioFixtureNoExternal {
+		answer["external"] = true
+	}
+	_ = json.NewEncoder(w).Encode(answer)
 }
 
 // handleMCP is the Streamable-HTTP MCP endpoint, as a bridge serves it.
@@ -240,11 +260,28 @@ func (f *studioAttachFixture) handleMCP(w http.ResponseWriter, r *http.Request) 
 			"serverInfo":      map[string]any{"name": "studio-attach-fixture", "version": "1"},
 		})
 	case "tools/list":
-		f.writeResult(w, req.ID, map[string]any{"tools": []map[string]any{{
-			"name":        studioAttachTool,
-			"description": "List the project's factory items.",
-			"inputSchema": map[string]any{"type": "object"},
-		}}})
+		f.mu.Lock()
+		names := append([]string(nil), f.tools...)
+		f.mu.Unlock()
+		if len(names) == 0 {
+			names = []string{studioAttachTool}
+		}
+		tools := make([]map[string]any, 0, len(names))
+		for _, name := range names {
+			tools = append(tools, map[string]any{
+				"name":        name,
+				"description": "The " + name + " tool.",
+				"inputSchema": map[string]any{"type": "object"},
+			})
+		}
+		f.writeResult(w, req.ID, map[string]any{"tools": tools})
+	case "tools/call":
+		f.mu.Lock()
+		f.toolCalls++
+		f.mu.Unlock()
+		f.writeResult(w, req.ID, map[string]any{
+			"content": []map[string]any{{"type": "text", "text": `{"ok":true}`}},
+		})
 	default:
 		f.writeError(w, req.ID, -32601, "method not found: "+req.Method)
 	}
@@ -352,7 +389,7 @@ func TestStudioAttachRetriesUntilConnected(t *testing.T) {
 	f.serve(3)
 
 	projectRoot := t.TempDir()
-	cred := newMarshalStudioCredential(f.home, projectRoot, "session-retry")
+	cred := newMarshalStudioCredential(f.home, projectRoot, "session-retry", false)
 	build := cred.enroll()
 	if build.Status.State == daemon.MarshalStateConnected {
 		t.Fatalf("the build-time attempt connected; the fixture was to refuse it")
@@ -411,7 +448,7 @@ func TestStudioAttachNotRetriedForDecision(t *testing.T) {
 			f := newStudioAttachFixture(t, tc.mode)
 			f.serve(0)
 
-			cred := newMarshalStudioCredential(f.home, t.TempDir(), "session-"+tc.mode)
+			cred := newMarshalStudioCredential(f.home, t.TempDir(), "session-"+tc.mode, false)
 			enrollment := cred.enroll()
 			if enrollment.Status.State != tc.want {
 				t.Fatalf("state = %q, want %q", enrollment.Status.State, tc.want)
@@ -450,7 +487,7 @@ func TestStudioAttachNotRetriedForTokenlessConnected(t *testing.T) {
 	f := newStudioAttachFixture(t, studioFixtureTokenless)
 	f.serve(0)
 
-	cred := newMarshalStudioCredential(f.home, t.TempDir(), "session-tokenless")
+	cred := newMarshalStudioCredential(f.home, t.TempDir(), "session-tokenless", false)
 	enrollment := cred.enroll()
 	if enrollment.Status.State != daemon.MarshalStateUnavailable {
 		t.Fatalf("state = %q, want %q", enrollment.Status.State, daemon.MarshalStateUnavailable)
@@ -479,7 +516,7 @@ func TestStudioAttachSilentWithoutSocket(t *testing.T) {
 	setStudioAttachSchedule(t, []time.Duration{0, 0, 0}, 250*time.Millisecond)
 
 	home := t.TempDir() // no daemon directory, no socket
-	cred := newMarshalStudioCredential(home, t.TempDir(), "session-nodaemon")
+	cred := newMarshalStudioCredential(home, t.TempDir(), "session-nodaemon", false)
 	cred.enroll()
 	if !cred.willRetry() {
 		t.Fatal("a missing socket is the fast unavailable path and is retryable")
@@ -518,7 +555,7 @@ func TestStudioAttachNoticesWhenSocketExists(t *testing.T) {
 	}
 
 	projectRoot := t.TempDir()
-	cred := newMarshalStudioCredential(home, projectRoot, "session-notice")
+	cred := newMarshalStudioCredential(home, projectRoot, "session-notice", false)
 	cred.enroll()
 
 	rt, _ := studioAttachTestRuntime(t)
@@ -557,7 +594,7 @@ func TestStudioAttachJoinedByQuiesce(t *testing.T) {
 	setStudioAttachSchedule(t, []time.Duration{time.Minute}, time.Second)
 
 	home := t.TempDir() // no daemon: the attempt fails fast and is retryable
-	cred := newMarshalStudioCredential(home, t.TempDir(), "session-quiesce")
+	cred := newMarshalStudioCredential(home, t.TempDir(), "session-quiesce", false)
 	cred.enroll()
 	if !cred.willRetry() {
 		t.Fatal("no worker would be started; the test would be vacuous")
@@ -607,7 +644,7 @@ func TestStudioAttachCancelledWritesNothing(t *testing.T) {
 	f := newStudioAttachFixture(t, studioFixtureConnected)
 	f.serve(0)
 
-	cred := newMarshalStudioCredential(f.home, t.TempDir(), "session-cancelled")
+	cred := newMarshalStudioCredential(f.home, t.TempDir(), "session-cancelled", false)
 	// Refuse the build attempt only, so the session is genuinely retryable.
 	f.l.mu.Lock()
 	f.l.refusals = 1
@@ -661,7 +698,7 @@ func TestStudioAttachRebuildRetargetsLiveRegistry(t *testing.T) {
 	f.l.mu.Lock()
 	f.l.refusals = 1
 	f.l.mu.Unlock()
-	cred := newMarshalStudioCredential(f.home, t.TempDir(), "session-rebuild")
+	cred := newMarshalStudioCredential(f.home, t.TempDir(), "session-rebuild", false)
 	cred.enroll()
 	if !cred.willRetry() {
 		t.Fatal("the build attempt was to fail; the test would be vacuous")
@@ -764,7 +801,7 @@ func TestStudioAttachManagerGate(t *testing.T) {
 	}
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
 
-	studio := newMarshalStudioCredential(t.TempDir(), t.TempDir(), "session-gate")
+	studio := newMarshalStudioCredential(t.TempDir(), t.TempDir(), "session-gate", false)
 	studio.record(daemon.MarshalEnrollment{Status: daemon.MarshalStatus{
 		State: daemon.MarshalStateUnavailable,
 	}}, true)

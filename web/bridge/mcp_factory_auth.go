@@ -755,6 +755,11 @@ func (a *factoryMCPAuthorizer) marshalStatusLocked(binding MarshalSessionBinding
 		// the limit is applied last, after every project and session layer.
 		effective = limitThreadAccess(effective)
 	}
+	if binding.External {
+		// An external agent's session is held to what Marshal gives it, and no
+		// project or session setting widens that past the role's limits.
+		effective = limitExternalAccess(effective)
+	}
 	return MarshalConnectionStatus{
 		State:      marshalStateConnected,
 		InstanceID: binding.InstanceID,

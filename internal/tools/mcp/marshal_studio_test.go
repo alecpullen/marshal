@@ -418,7 +418,7 @@ func newStudioTestCredential(t *testing.T, fixture *studioTestFixture, sessionID
 // enroll runs one enrollment through the production client, exactly as
 // enrollMarshalStudio does.
 func (c *studioTestCredential) enroll(ctx context.Context) error {
-	enrollment, err := daemon.NewClient(c.socket).EnrollMarshal(ctx, "/project", c.sessionID)
+	enrollment, err := daemon.NewClient(c.socket).EnrollMarshal(ctx, "/project", c.sessionID, false)
 	c.mu.Lock()
 	c.enrollment = enrollment
 	c.mu.Unlock()
@@ -744,7 +744,7 @@ func TestMarshalStudioToolsOfflineStartup(t *testing.T) {
 	// Nothing listens on this path: the instance is absent.
 	socket := filepath.Join(dir, "absent.sock")
 
-	enrollment, err := daemon.NewClient(socket).EnrollMarshal(context.Background(), "/project", studioTestSessionID)
+	enrollment, err := daemon.NewClient(socket).EnrollMarshal(context.Background(), "/project", studioTestSessionID, false)
 	if err == nil {
 		t.Fatal("enrolling against an absent instance succeeded")
 	}

@@ -70,7 +70,7 @@ def main():
         for x, y in [(17, 7), (16, 9), (15, 11)]
     )
     render(APP / "assets/tray.png", 22, mark(PLAIN + cuts, "black"))
-    render(APP / "web/favicon.png", 16, mark(PLAIN, EMBER))
+    render(APP / "web/icons/marshal-16.png", 16, mark(PLAIN, EMBER))
     # Fit the corners inside Android's 66dp adaptive icon safe circle.
     android_vector(
         "ic_marshal", 108, EMBER,

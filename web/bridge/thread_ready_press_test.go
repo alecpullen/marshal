@@ -164,7 +164,7 @@ func TestThreadPressNeedsWhatWasShown(t *testing.T) {
 			return contract.ThreadPressRequest{Press: contract.ThreadPressDrafts, Fingerprint: "not-the-fingerprint"}
 		}},
 		{"changed settings", []string{"settings"}, func(t *testing.T, fx *threadAccessFixture, rec threadRecord, token, cardID, specID string, planIDs []string) contract.ThreadPressRequest {
-			fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{TargetBranch: "main"}})
+			fx.putSubagentDefaults(t, &FactoryDefaults{ReviewerSubagents: &FactorySubagentOverrides{Model: factoryTestString("prov/other")}})
 			stored, _, _ := fx.threads().store.Ready(rec.ID)
 			return contract.ThreadPressRequest{Press: contract.ThreadPressDrafts, Fingerprint: stored.Card.Fingerprint}
 		}},
@@ -310,6 +310,13 @@ func (f *flakyFactory) FactorySettingsVersion(root string) (string, error) {
 		return reader.FactorySettingsVersion(root)
 	}
 	return "", nil
+}
+
+func (f *flakyFactory) ThreadResolvedFreeze(ctx context.Context, root string, configs []FactoryConfig) ([]factorySubagentFreeze, string, error) {
+	if reader, ok := f.FactoryAPI.(threadResolvedFreezeReader); ok {
+		return reader.ThreadResolvedFreeze(ctx, root, configs)
+	}
+	return nil, "", fmt.Errorf("%w: the factory cannot resolve a project's settings", ErrFactoryUnavailable)
 }
 
 func (f *flakyFactory) SubmitAuthorized(sub factorySubmission, p factoryPrincipal) ([]FactoryItem, error) {
@@ -503,7 +510,7 @@ func TestThreadPressRepeatSeesMovedSettings(t *testing.T) {
 		t.Fatalf("card after refused approval = %+v, want partial", view)
 	}
 	// The project's settings move while the card waits for its repeat.
-	fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{TargetBranch: "main"}})
+	fx.putSubagentDefaults(t, &FactoryDefaults{ReviewerSubagents: &FactorySubagentOverrides{Model: factoryTestString("prov/other")}})
 	resp = doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/press", req, nil)
 	if resp.Code != http.StatusConflict {
 		t.Fatalf("repeat press after settings moved = %d %s, want 409", resp.Code, resp.Body.String())
@@ -896,7 +903,7 @@ func TestThreadCloseAPartialCard(t *testing.T) {
 
 func TestThreadCloseAPartialCardUnderMovedSettings(t *testing.T) {
 	fx, rec, _, cardID, _, _ := makePartialTwoProjectCard(t)
-	fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{TargetBranch: "main"}})
+	fx.putSubagentDefaults(t, &FactoryDefaults{ReviewerSubagents: &FactorySubagentOverrides{Model: factoryTestString("prov/other")}})
 
 	resp, _ := fx.pressCard(t, rec, cardID, contract.ThreadPressStart)
 	if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), "changed") {
@@ -977,5 +984,34 @@ func TestThreadReadyRefusalNamesTheWayOut(t *testing.T) {
 	want := "The person's last press is not finished. They can finish it, or put the rest away, on the card."
 	if msg != want {
 		t.Fatalf("partial refusal = %q, want %q", msg, want)
+	}
+}
+
+func TestAPressAfterAnUnrelatedSettingApproves(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	cardID, _, _, _ := fx.makeTwoPlanCard(t, rec, token)
+
+	// A budget the plans do not use moves the settings file, not the card.
+	fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		Escalation: &FactoryEscalation{Rounds: 3},
+	}})
+	resp, body := fx.pressCard(t, rec, cardID, contract.ThreadPressStart)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("press = %d %s, want 200", resp.Code, resp.Body.String())
+	}
+	ready, _ := body["ready"].(map[string]any)
+	if ready == nil || ready["state"] != "done" {
+		t.Fatalf("card after press = %v, want done", ready)
+	}
+	items := fx.store.List()
+	if len(items) != 2 {
+		t.Fatalf("items = %d, want 2", len(items))
+	}
+	for _, item := range items {
+		if len(item.Approvals) != 1 {
+			t.Fatalf("item %s approvals = %d, want 1", item.ID, len(item.Approvals))
+		}
 	}
 }

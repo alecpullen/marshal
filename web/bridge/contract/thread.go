@@ -7,11 +7,12 @@ import "time"
 type ThreadState string
 
 const (
-	ThreadAsking  ThreadState = "asking"  // the agent waits for an answer or an approval
-	ThreadWorking ThreadState = "working" // a turn runs, or a message waits to be delivered
-	ThreadIdle    ThreadState = "idle"    // nothing runs; the next word is the person's
-	ThreadFailed  ThreadState = "failed"  // the last message or the agent's start failed
-	ThreadClosed  ThreadState = "closed"  // closed for good
+	ThreadAsking     ThreadState = "asking"  // the agent waits for an answer or an approval
+	ThreadPlansReady ThreadState = "ready"   // the agent marked plans as ready; a card waits for the person
+	ThreadWorking    ThreadState = "working" // a turn runs, or a message waits to be delivered
+	ThreadIdle       ThreadState = "idle"    // nothing runs; the next word is the person's
+	ThreadFailed     ThreadState = "failed"  // the last message or the agent's start failed
+	ThreadClosed     ThreadState = "closed"  // closed for good
 )
 
 // Thread is one talk with Marshal about one piece of work.
@@ -44,6 +45,8 @@ type Thread struct {
 	Documents int `json:"documents,omitempty"`
 	// ItemIDs are the drafts this thread made, for display.
 	ItemIDs []string `json:"itemIds,omitempty"`
+	// Ready is the thread's card of plans, absent for a closed card.
+	Ready *ThreadReady `json:"ready,omitempty"`
 }
 
 // ThreadDocumentKind is what a thread document is.
@@ -64,11 +67,14 @@ type ThreadDocument struct {
 	Bytes   int                `json:"bytes"`
 	SHA256  string             `json:"sha256"` // of the text
 	SavedAt time.Time          `json:"savedAt"`
+	// ItemID is the item made from this document, when one was.
+	ItemID string `json:"itemId,omitempty"`
 }
 
 // ThreadDocuments is GET /api/threads/{id}/documents: the spec, then the plans in order.
 type ThreadDocuments struct {
-	Documents []ThreadDocument `json:"documents"`
+	Documents []ThreadDocument  `json:"documents"`
+	Ready     *ThreadReadyState `json:"ready,omitempty"`
 }
 
 // ThreadDocumentText is GET /api/threads/{id}/documents/{document}, with ?version= for an

@@ -139,6 +139,13 @@ func (s *Server) mcpToolCall(w http.ResponseWriter, r *http.Request, c MCPClient
 			writeFactoryToolFailure(w, req.ID, threadToolFailure(err))
 			return
 		}
+		// The plan document a create names belongs to this call only: a failed
+		// or dry-run call must not leave it for the next one.
+		defer func() {
+			if svc, serr := s.threadAvailable(); serr == nil && svc != nil {
+				svc.clearPendingDoc(threadID)
+			}
+		}()
 		if s.threadToolCall(w, req.ID, rec, p.Name, args) {
 			return
 		}

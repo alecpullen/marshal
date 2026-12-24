@@ -1666,6 +1666,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// keeps the edit, so it can be saved against what is there now.
   Future<void> reloadAfterStale() async {
     final edit = _draft;
+    final chosenBefore = _agentChosen;
     _saveState = SaveState.clean;
     _saveError = null;
     notifyListeners();
@@ -1675,6 +1676,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     // a document this page never saw.
     if (edit == null || _stored == null || _error != null) return;
     _draft = edit;
+    // An explicit pick of the plain agent survives the reload's reset, or the
+    // row would fall back to the suggested account while saving the plain one.
+    _agentChosen = chosenBefore;
     _saveState = SaveState.dirty;
     notifyListeners();
   }

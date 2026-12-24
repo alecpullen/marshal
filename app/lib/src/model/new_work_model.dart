@@ -1139,7 +1139,14 @@ class NewWorkModel extends ChangeNotifier {
   void _settleAgentChip() {
     String? chosen = _agentChosen ? _agentChoice : _projectAgent;
     if (!_agentChosen && chosen != null) {
-      chosen = preferredAccount(_agentList, chosen, _person);
+      final preferred = preferredAccount(_agentList, chosen, _person);
+      final entry = _agentList[preferred];
+      // A preferred account this host cannot run is not worth settling on:
+      // keep the project's default (and its unavailable refusal, if that is
+      // what is broken) instead.
+      if (preferred == chosen || (entry != null && _problemOf(entry) == null)) {
+        chosen = preferred;
+      }
     }
     final next = chosen == null ? marshalAgent : _agentValue(chosen);
     if (_choices[agentChip] != next) _optionChoices.clear();

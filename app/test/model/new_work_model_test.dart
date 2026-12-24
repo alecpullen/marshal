@@ -1222,6 +1222,63 @@ void main() {
     model.dispose();
   });
 
+  test('a preferred account with a problem is not settled on', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {
+        'claude': _agent('Claude Agent'),
+        'claude@sam': ExternalAgent(
+          command: 'claude',
+          title: 'Claude Agent (Sam)',
+          plans: false,
+          accountOf: 'claude',
+          person: 'sam@example.com',
+          problem: 'its folder is gone',
+        ),
+      }
+      ..defaultAgent = 'claude'
+      ..person = 'sam@example.com';
+    final model = routes.model();
+    await model.load();
+
+    expect(model.choices['Agent'], 'Claude Agent');
+    await model.start();
+    expect(routes.spawns.single.agent, isNull);
+    model.dispose();
+  });
+
+  test(
+    'an unavailable default keeps its refusal when your account is too',
+    () async {
+      final routes = _Routes()
+        ..isolated = false
+        ..agents = {
+          'claude': _agent('Claude Agent', problem: 'claude is old'),
+          'claude@sam': ExternalAgent(
+            command: 'claude',
+            title: 'Claude Agent (Sam)',
+            plans: false,
+            accountOf: 'claude',
+            person: 'sam@example.com',
+            problem: 'its folder is gone',
+          ),
+        }
+        ..defaultAgent = 'claude'
+        ..person = 'sam@example.com';
+      final model = routes.model();
+      await model.load();
+
+      expect(model.choices['Agent'], 'Claude Agent (unavailable)');
+      await model.start();
+      expect(routes.spawns, isEmpty);
+      expect(
+        model.failure,
+        'claude is not available on local. Choose another agent.',
+      );
+      model.dispose();
+    },
+  );
+
   test('a choice made before is kept', () async {
     final routes = _Routes()
       ..isolated = false

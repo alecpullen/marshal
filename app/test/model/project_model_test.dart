@@ -389,6 +389,30 @@ void main() {
     expect(model.sourceOf(ProjectField.agent), FieldSource.inherited);
   });
 
+  test('an explicit plain-agent choice survives a stale reload', () async {
+    final fixture = Scripted(settings: stored(agent: 'claude'));
+    final model = fixture.model(
+      readAgents: () async => claudeAccounts(),
+      person: () async => 'sam@example.com',
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    model.setAgent('claude');
+    expect(model.draft!.agent, 'claude');
+    expect(model.shownAgent, 'claude');
+
+    await model.reloadAfterStale();
+
+    expect(model.draft!.agent, 'claude');
+    expect(
+      model.shownAgent,
+      'claude',
+      reason:
+          'the reload must not turn the explicit pick back into the '
+          'suggested account',
+    );
+  });
+
   test("a draft's own account is not replaced", () async {
     final fixture = Scripted(settings: stored(agent: 'claude@bob'));
     final model = fixture.model(

@@ -87,6 +87,11 @@ class Host extends ChangeNotifier {
   Future<String>? _daemonIdentity;
   int _identityGeneration = 0;
 
+  /// Bumped on every reach transition after first contact: anything read from
+  /// the endpoint before it (the daemon identity, the caller identity) belongs
+  /// to the host that answered then and is dropped when it changes.
+  int get identityGeneration => _identityGeneration;
+
   /// The stable identity shared by this host's fleet reports. Drop it on a
   /// reach transition after first contact, when the endpoint could be replaced.
   Future<String> daemonIdentity() async {

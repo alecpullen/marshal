@@ -60,9 +60,10 @@ class FleetStore extends ChangeNotifier {
   final _states = <String, _HostState>{};
   final _wiring = <String, _HostWiring>{};
   final _read = <String>{};
-  final _identities = <String, ({Host owner, CallerIdentity value})>{};
+  final _identities =
+      <String, ({Host owner, int generation, CallerIdentity value})>{};
   final _identityReads =
-      <String, ({Host owner, Future<CallerIdentity?> read})>{};
+      <String, ({Host owner, int generation, Future<CallerIdentity?> read})>{};
   bool _sawDiscovery = false;
   bool _disposed = false;
 
@@ -300,17 +301,31 @@ class FleetStore extends ChangeNotifier {
   Future<CallerIdentity?> identity(String host) {
     final owner = _ownerOf(host);
     if (owner == null) return Future.value(null);
+    final generation = owner.identityGeneration;
     final known = _identities[host];
-    if (known != null && identical(known.owner, owner)) {
+    if (known != null &&
+        identical(known.owner, owner) &&
+        known.generation == generation) {
       return Future.value(known.value);
     }
     final pending = _identityReads[host];
-    if (pending != null && identical(pending.owner, owner)) return pending.read;
+    if (pending != null &&
+        identical(pending.owner, owner) &&
+        pending.generation == generation) {
+      return pending.read;
+    }
     late final Future<CallerIdentity?> read;
     read = Future.sync(owner.client.identity)
         .then<CallerIdentity?>((value) {
           if (!_isCurrentOwner(owner)) return null;
-          _identities[host] = (owner: owner, value: value);
+          // The host changed reach while the read was in flight: the answer
+          // was for the endpoint that answered then, so read again.
+          if (owner.identityGeneration != generation) return identity(host);
+          _identities[host] = (
+            owner: owner,
+            generation: generation,
+            value: value,
+          );
           return value;
         }, onError: (Object _) => null)
         .whenComplete(() {
@@ -319,7 +334,7 @@ class FleetStore extends ChangeNotifier {
             _identityReads.remove(host);
           }
         });
-    _identityReads[host] = (owner: owner, read: read);
+    _identityReads[host] = (owner: owner, generation: generation, read: read);
     return read;
   }
 
@@ -1211,6 +1226,8 @@ class FleetStore extends ChangeNotifier {
       state.invalidate();
     }
     _states.clear();
+    _identities.clear();
+    _identityReads.clear();
     super.dispose();
   }
 }

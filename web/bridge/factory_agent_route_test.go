@@ -109,33 +109,74 @@ func TestAnImplementerRouteMayNameAnAgent(t *testing.T) {
 	}
 }
 
-func TestAReviewerRouteMayNotNameAnAgent(t *testing.T) {
+// claudeEntryWithAskMode is claudeEntry with a mode for asking first, which an
+// agent needs to review.
+func claudeEntryWithAskMode() map[string]any {
+	entry := claudeEntry()
+	entry["askMode"] = "ask"
+	return entry
+}
+
+func TestAReviewerRouteMayNameAnAgent(t *testing.T) {
+	api, root := factoryAgentRouteAPI(t, factoryRoutingModelConfig(),
+		externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()}))
+	err := api.factoryValidateRoutes(context.Background(), FactoryConfig{
+		ProjectRoot:        root,
+		ImplementerRouting: json.RawMessage(`{"model":"test/model"}`),
+		ReviewerRouting:    json.RawMessage(`{"agent":"claude","options":{"model":"haiku"}}`),
+	})
+	if err != nil {
+		t.Fatalf("a reviewer agent route was refused: %v", err)
+	}
+}
+
+func TestAFollowUpRouteMayNameAnAgent(t *testing.T) {
+	api, root := factoryAgentRouteAPI(t, factoryRoutingModelConfig(),
+		externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()}))
+	err := api.factoryValidateRoutes(context.Background(), FactoryConfig{
+		ProjectRoot:             root,
+		ImplementerRouting:      json.RawMessage(`{"model":"test/model"}`),
+		ReviewerRouting:         json.RawMessage(`{"model":"test/model"}`),
+		FollowUpReviewerRouting: json.RawMessage(`{"agent":"claude"}`),
+	})
+	if err != nil {
+		t.Fatalf("a follow-up reviewer agent route was refused: %v", err)
+	}
+}
+
+func TestAnAgentThatCannotAskFirstMayNotReview(t *testing.T) {
 	api, root := factoryAgentRouteAPI(t, factoryRoutingModelConfig(),
 		externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
 	valid := json.RawMessage(`{"model":"test/model"}`)
 	agent := json.RawMessage(`{"agent":"claude"}`)
+	want := "Claude Code has no mode for asking first, so it cannot review"
 	for _, tc := range []struct {
 		name string
 		conf FactoryConfig
-		want string
 	}{
 		{
 			name: "reviewer",
 			conf: FactoryConfig{ProjectRoot: root, ImplementerRouting: valid, ReviewerRouting: agent},
-			want: "a reviewer cannot run on an external agent",
 		},
 		{
 			name: "follow-up reviewer",
 			conf: FactoryConfig{ProjectRoot: root, ImplementerRouting: valid, ReviewerRouting: valid, FollowUpReviewerRouting: agent},
-			want: "a follow-up reviewer cannot run on an external agent",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := api.factoryValidateRoutes(context.Background(), tc.conf)
-			if !errors.Is(err, errFactoryConfig) || err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error = %v, want %q", err, tc.want)
+			if !errors.Is(err, errFactoryConfig) || err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %v, want %q", err, want)
 			}
 		})
+	}
+	// The same agent is an implementer, which needs no mode for asking first.
+	if err := api.factoryValidateRoutes(context.Background(), FactoryConfig{
+		ProjectRoot:        root,
+		ImplementerRouting: agent,
+		ReviewerRouting:    valid,
+	}); err != nil {
+		t.Fatalf("an implementer agent route was refused: %v", err)
 	}
 }
 
@@ -309,6 +350,119 @@ func TestReportsAreStructuredOnTheReviewersRoute(t *testing.T) {
 				t.Fatalf("routing = %s, want %s", req.Routing, want)
 			}
 		})
+	}
+}
+
+func TestReportRouteOrder(t *testing.T) {
+	agent := json.RawMessage(`{"agent":"claude"}`)
+	implementerModel := json.RawMessage(`{"model":"test/implementer"}`)
+	reviewerModel := json.RawMessage(`{"model":"test/reviewer"}`)
+	followUpModel := json.RawMessage(`{"model":"test/followup"}`)
+	for _, tc := range []struct {
+		name string
+		conf FactoryConfig
+		want string
+	}{
+		{
+			name: "implementer alone",
+			conf: FactoryConfig{ImplementerRouting: implementerModel},
+			want: `{"model":"test/implementer","role":"implementer"}`,
+		},
+		{
+			name: "reviewer alone",
+			conf: FactoryConfig{ImplementerRouting: agent, ReviewerRouting: reviewerModel},
+			want: `{"model":"test/reviewer","role":"reviewer"}`,
+		},
+		{
+			name: "follow-up alone",
+			conf: FactoryConfig{ImplementerRouting: agent, ReviewerRouting: agent, FollowUpReviewerRouting: followUpModel},
+			want: `{"model":"test/followup","role":"reviewer"}`,
+		},
+		{
+			name: "all three",
+			conf: FactoryConfig{ImplementerRouting: implementerModel, ReviewerRouting: reviewerModel, FollowUpReviewerRouting: followUpModel},
+			want: `{"model":"test/implementer","role":"implementer"}`,
+		},
+		{
+			name: "none",
+			conf: FactoryConfig{ImplementerRouting: agent, ReviewerRouting: agent, FollowUpReviewerRouting: agent},
+			want: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := string(factoryReportRoute(tc.conf))
+			if got != tc.want {
+				t.Fatalf("factoryReportRoute = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAllAgentRoutesNeedADefaultModel(t *testing.T) {
+	noDefault := map[string]any{
+		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
+		"models":    map[string]any{},
+	}
+	api, root := factoryAgentRouteAPI(t, noDefault,
+		externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()}))
+	agent := json.RawMessage(`{"agent":"claude"}`)
+	conf := FactoryConfig{
+		ProjectRoot:             root,
+		ImplementerRouting:      agent,
+		ReviewerRouting:         agent,
+		FollowUpReviewerRouting: agent,
+	}
+	err := api.factoryValidateRoutes(context.Background(), conf)
+	if !errors.Is(err, errFactoryConfig) || err == nil ||
+		!strings.Contains(err.Error(), "a Marshal model is needed to structure the reports; set a default model") {
+		t.Fatalf("error = %v, want the default-model refusal", err)
+	}
+	var refusal *factoryRefusal
+	if !errors.As(err, &refusal) || refusal.Field != "config.reviewerRouting" {
+		t.Fatalf("error = %v, want the refusal under config.reviewerRouting", err)
+	}
+
+	withDefault := map[string]any{
+		"providers": map[string]any{"test": map[string]any{"type": "openai_compatible", "hasKey": true}},
+		"models":    map[string]any{"default": "test/model"},
+	}
+	api, root = factoryAgentRouteAPI(t, withDefault,
+		externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()}))
+	conf.ProjectRoot = root
+	if err := api.factoryValidateRoutes(context.Background(), conf); err != nil {
+		t.Fatalf("all-agent routes with a default model were refused: %v", err)
+	}
+}
+
+func TestSetRouteMovesAReviewerToAnAgent(t *testing.T) {
+	i := loopItem()
+	i.Approvals[0].Config.ImplementerRouting = json.RawMessage(`{"model":"test/implementer"}`)
+	i.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"model":"test/reviewer"}`)
+	p := &factoryPrincipal{ClientID: "studio", Action: "set_route"}
+	if err := factoryApplySetRoute(&i, FactoryCommand{
+		Kind:            "set_route",
+		ReviewerRouting: json.RawMessage(`{"agent":"claude","options":{"model":"haiku","effort":"low"}}`),
+	}, p, time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("set_route: %v", err)
+	}
+	if len(i.Approvals) != 2 {
+		t.Fatalf("approvals = %d, want 2", len(i.Approvals))
+	}
+	if string(i.Approvals[1].Config.ImplementerRouting) != `{"model":"test/implementer"}` {
+		t.Fatalf("implementer route = %s, want it left alone", i.Approvals[1].Config.ImplementerRouting)
+	}
+	var found bool
+	for _, event := range i.History {
+		if event.Kind != "route_changed" {
+			continue
+		}
+		found = true
+		if !strings.Contains(event.Message, "test/reviewer") || !strings.Contains(event.Message, "claude (haiku, low)") {
+			t.Fatalf("event message = %q, want both routes named", event.Message)
+		}
+	}
+	if !found {
+		t.Fatal("no route_changed event was journalled")
 	}
 }
 

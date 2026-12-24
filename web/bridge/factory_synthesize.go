@@ -604,10 +604,7 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 	}
 	if approval, ok := factorySynthApprovalOf(item, effect); ok {
 		req.Plan = factorySynthInput(item.ID, "plan.md", approval.Revision, approval.Plan, factorySynthPlanMaxRunes)
-		req.Routing = factoryWorkerRoute(approval.Config.ImplementerRouting, "implementer")
-		if _, isAgent := factoryAgentRouteOf(approval.Config.ImplementerRouting); isAgent {
-			req.Routing = factoryWorkerRoute(approval.Config.ReviewerRouting, "reviewer")
-		}
+		req.Routing = factoryReportRoute(approval.Config)
 	}
 	if worker.Role == "reviewer" {
 		req.ReviewContext = factorySynthReviewContextOf(item, effect)

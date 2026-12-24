@@ -162,9 +162,6 @@ func factoryWorkerAgent(ctx context.Context, fleet *Fleet, conf FactoryConfig, r
 
 // factoryValidateAgentRoute applies D2 to D4 to one route that names an agent.
 func (a *factoryAPI) factoryValidateAgentRoute(ctx context.Context, role, field string, route json.RawMessage, conf FactoryConfig) error {
-	if role != "implementer" {
-		return factoryConfigRefusal(field, fmt.Sprintf("a %s cannot run on an external agent", role), nil)
-	}
 	if err := factoryAgentRouteShape(route); err != nil {
 		return factoryConfigRefusal(field, err.Error(), nil)
 	}
@@ -183,14 +180,21 @@ func (a *factoryAPI) factoryValidateAgentRoute(ctx context.Context, role, field 
 		}
 		return fmt.Errorf("%w: %v", ErrFactoryUnavailable, err)
 	}
+	title := entry.Title
+	if title == "" {
+		title = parsed.Agent
+	}
+	// A reviewer runs in Ask and is refused changes by Marshal; an agent with
+	// no mode for asking first would never ask (V3).
+	if role == "reviewer" || role == "follow-up reviewer" {
+		if strings.TrimSpace(entry.AskMode) == "" {
+			return factoryConfigRefusal(field, fmt.Sprintf("%s has no mode for asking first, so it cannot review", title), nil)
+		}
+	}
 	if len(entry.Options) == 0 || len(parsed.Options) == 0 {
 		// An entry that has never listed its options accepts any: only what the
 		// agent is known not to offer is refused.
 		return nil
-	}
-	title := entry.Title
-	if title == "" {
-		title = parsed.Agent
 	}
 	ids := make([]string, 0, len(parsed.Options))
 	for id := range parsed.Options {

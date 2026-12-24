@@ -194,9 +194,13 @@ func (f *Fleet) backlogCheckItemWaitsForProvider(provider string) bool {
 		if !ok {
 			continue
 		}
-		for _, route := range factoryApprovedPoolRoutes(item) {
-			if factoryPoolRouteProfile(route) == provider {
-				return true
+		// The provider is left to the item whichever of its turns waits, so
+		// both of its pools count.
+		for _, kind := range []string{"implement", "review"} {
+			for _, route := range factoryApprovedPoolRoutes(item, kind) {
+				if factoryPoolRouteProfile(route) == provider {
+					return true
+				}
 			}
 		}
 	}

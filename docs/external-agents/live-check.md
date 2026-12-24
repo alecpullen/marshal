@@ -164,12 +164,13 @@ The check is `TestLiveClaudeServer` in
 [`internal/extagent/server_live_test.go`](../../internal/extagent/server_live_test.go).
 It runs the real adapter in a temporary repository whose `.mcp.json` names a
 server `marshal` with the tool `trap` and a server `other` with the tool `kept`,
-with Marshal's one `marshal_probe` tool served on a private socket. It asks the
-agent for the names of its tools after `session/new`, after `session/load` in a
-new process, and when `Server.Args` names a socket where nothing listens. It
-asserts that Marshal's tool is listed and `trap` is not after `session/new` and
-`session/load`, and that with a dead socket `trap` is still not listed (the name
-stays taken). Whether `kept` is listed is reported, not asserted: a project's
+with Marshal's one `marshal_probe` tool served on a private socket. It has the
+agent search for these tools and call Marshal's, because Claude loads a server's
+tools only on request, after `session/new`, after `session/load` in a new
+process, and when `Server.Args` names a socket where nothing listens. It asserts
+from the tool calls that Marshal's tool answered and `trap` was not offered after
+`session/new` and `session/load`, and that with a dead socket `trap` is still not
+offered (the name stays taken). Whether `kept` is listed is reported, not asserted: a project's
 servers need the person's own approval in Claude.
 
 It takes the same `MARSHAL_CLAUDE_*` variables as the limited check:

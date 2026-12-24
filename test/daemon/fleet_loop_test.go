@@ -71,7 +71,7 @@ func TestTheFleetOpensAnAgentAndLeavesItRunning(t *testing.T) {
 				}}
 			}
 			// Back on the fleet, the agent is the selected row.
-			if got := fleetSelected(t, model); got != agentID {
+			if got := fleetSelected(t, loadedFleet(t, model)); got != agentID {
 				t.Errorf("the fleet came back with %q selected, want the agent %q", got, agentID)
 			}
 			return launch.ProgramResult{}
@@ -178,4 +178,39 @@ func fleetSelected(t *testing.T, m fleet.Model) string {
 		m = got
 	}
 	return m.Selected()
+}
+
+// loadedFleet is the fleet screen after its client's first read, as the real
+// program shows it. A program runner is handed the screen before it has run, and
+// a session screen that returns at once can get there before that read does, so
+// this runs the screen's own commands until its cursor lands on a row or ten
+// seconds pass.
+func loadedFleet(t *testing.T, m fleet.Model) fleet.Model {
+	t.Helper()
+	msgs := make(chan tea.Msg, 64)
+	run := func(cmd tea.Cmd) {
+		if cmd != nil {
+			go func() { msgs <- cmd() }()
+		}
+	}
+	run(m.Init())
+	deadline := time.After(10 * time.Second)
+	for fleetSelected(t, m) == "" {
+		select {
+		case msg := <-msgs:
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, cmd := range batch {
+					run(cmd)
+				}
+				continue
+			}
+			next, cmd := m.Update(msg)
+			m = next.(fleet.Model)
+			run(cmd)
+		case <-deadline:
+			t.Error("the fleet screen listed no row within ten seconds")
+			return m
+		}
+	}
+	return m
 }

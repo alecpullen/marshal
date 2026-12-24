@@ -40,6 +40,8 @@ class _GalleryState extends State<Gallery> {
 
   static void _noop() {}
 
+  static void _choose(int _) {}
+
   @override
   void dispose() {
     _composer.dispose();
@@ -98,6 +100,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Segments', _segments()),
         ..._section('StageMarker', _stageMarkers()),
         ..._section('ChoiceRow', _choiceRow()),
+        ..._section('OptionList', _optionLists()),
         ..._section('Activity', _activity()),
         ..._section('Lanes', _lanes()),
         ..._section('TaskGraph', _graphs()),
@@ -545,6 +548,84 @@ class _GalleryState extends State<Gallery> {
       description: 'Answer an agent’s question',
       value: 'On, set here',
       choice: Choice.on,
+    ),
+  ];
+
+  List<Widget> _optionLists() => [
+    _narrow(
+      Layout.workList,
+      OptionList(
+        options: const [
+          OptionItem(
+            'Use the existing sign-in',
+            description: 'Keep the token that is already saved.',
+          ),
+          OptionItem(
+            'Add a second sign-in',
+            description: 'Ask for a fresh token the next time it runs.',
+          ),
+        ],
+        chosen: const {0},
+        onChoose: _choose,
+      ),
+    ),
+    _narrow(
+      Layout.workList,
+      OptionList(
+        options: const [
+          OptionItem(
+            'Clone with the saved token',
+            description: 'Read the token already in the keychain.',
+          ),
+          OptionItem(
+            'Clone with a new token',
+            description: 'Prompt for a token before cloning.',
+          ),
+          OptionItem(
+            'Reuse the local checkout',
+            description: 'Skip the clone when the folder is already here.',
+          ),
+        ],
+        chosen: const {0, 2},
+        several: true,
+        onChoose: _choose,
+      ),
+    ),
+    _narrow(
+      320,
+      OptionList(
+        options: const [
+          OptionItem(
+            'Keep the saved token for this host, and ask for a new one only '
+            'when the old one is refused',
+            description:
+                'A saved token that the server rejects is cleared so the next '
+                'run asks for one instead of failing the same way again.',
+          ),
+          OptionItem(
+            'Add a second sign-in',
+            description: 'Ask for a fresh token the next time it runs.',
+          ),
+        ],
+        chosen: const {1},
+        onChoose: _choose,
+      ),
+    ),
+    _narrow(
+      Layout.workList,
+      const OptionList(
+        options: [
+          OptionItem(
+            'Use the existing sign-in',
+            description: 'Keep the token that is already saved.',
+          ),
+          OptionItem(
+            'Add a second sign-in',
+            description: 'Ask for a fresh token the next time it runs.',
+          ),
+        ],
+        chosen: {0},
+      ),
     ),
   ];
 

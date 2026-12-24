@@ -802,6 +802,28 @@ What it must not be used for:
 - A choice among more than three, or a choice that is navigation, which is
   `Tabs`.
 
+### `OptionList` (added for a thread's first use)
+
+What it is: a list of answers a person chooses from — one row each, with the
+answer's label and its description in full, wrapping rather than truncating. A
+chosen row takes the `selected` fill and an `accent` border and its mark fills;
+one choice's mark is round and several choices' square, so colour is never the
+only sign. Each row is a button for assistive technology, naming its label,
+its description and whether it is chosen, and rows of a single choice are
+marked exclusive. Nothing is sent by choosing: the caller decides what a press
+does.
+
+When to use it: an agent's question with offered answers, in Needs you, its
+detail pane and a thread.
+
+What it must not be used for:
+
+- Settings, where the value in force and its source are part of the row: that
+  is a `ChoiceRow` or a `RowItem`.
+- Navigation, which is a `NavRow` or `Rows`.
+- An action that happens at once, which is a `Btn` — the caller may send on a
+  press, but a list of actions is still a row of buttons.
+
 ### `Chart` (added for F7's Usage section)
 
 What it is: a row of vertical bars, each labelled directly underneath with its

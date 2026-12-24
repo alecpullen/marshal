@@ -124,6 +124,78 @@ func TestCallRoundTrip(t *testing.T) {
 	}
 }
 
+// TestAnErrorsDataIsKept checks that a response error's structured payload is
+// kept on *Error, not dropped, and that an absent one stays nil.
+func TestAnErrorsDataIsKept(t *testing.T) {
+	call := func(t *testing.T, frame string) error {
+		t.Helper()
+		f := start(t, Handlers{})
+		errCh := make(chan error, 1)
+		go func() { errCh <- f.conn.Call(context.Background(), "x", nil, nil) }()
+		if req := f.recv(t); rawString(t, req["id"]) != "1" {
+			t.Fatalf("call id = %q, want 1", req["id"])
+		}
+		f.send(t, frame)
+		return <-errCh
+	}
+
+	err := call(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"limit reached","data":{"poolId":"plan","errorKind":"rate_limit"}}}`)
+	var rerr *Error
+	if !errors.As(err, &rerr) {
+		t.Fatalf("err = %T %v, want *Error", err, err)
+	}
+	var data struct {
+		PoolID    string `json:"poolId"`
+		ErrorKind string `json:"errorKind"`
+	}
+	if err := json.Unmarshal(rerr.Data, &data); err != nil {
+		t.Fatalf("rerr.Data = %s, want JSON: %v", rerr.Data, err)
+	}
+	if data.PoolID != "plan" || data.ErrorKind != "rate_limit" {
+		t.Fatalf("rerr.Data = %s, want the error's payload", rerr.Data)
+	}
+
+	plain := call(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"boom"}}`)
+	var plainErr *Error
+	if !errors.As(plain, &plainErr) {
+		t.Fatalf("err = %T %v, want *Error", plain, plain)
+	}
+	if plainErr.Data != nil {
+		t.Fatalf("plain error Data = %s, want nil", plainErr.Data)
+	}
+}
+
+// TestAHandlersDataIsAnswered checks that DataError answers with its code,
+// message and structured payload.
+func TestAHandlersDataIsAnswered(t *testing.T) {
+	const agentID = "marshal-out-3"
+	f := start(t, Handlers{
+		Request: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+			return nil, DataError(-32003, "limit reached", json.RawMessage(`{"errorKind":"rate_limit"}`))
+		},
+	})
+
+	f.send(t, `{"jsonrpc":"2.0","id":"`+agentID+`","method":"session/request_permission","params":{}}`)
+	frame := f.recv(t)
+	if got := rawString(t, frame["id"]); got != agentID {
+		t.Fatalf("answer id = %q, want %q", got, agentID)
+	}
+	var wire struct {
+		Code    int             `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(frame["error"], &wire); err != nil {
+		t.Fatalf("decode answer error: %v", err)
+	}
+	if wire.Code != -32003 || wire.Message != "limit reached" {
+		t.Fatalf("answer error = %d %q, want -32003 %q", wire.Code, wire.Message, "limit reached")
+	}
+	if string(wire.Data) != `{"errorKind":"rate_limit"}` {
+		t.Fatalf("answer error data = %s, want the payload", wire.Data)
+	}
+}
+
 // TestCallReturnsAcpwireErrors checks the error mapping: a -32000 whose data
 // is a coded *acpwire.Error becomes that error, and any other response error
 // becomes an *Error.

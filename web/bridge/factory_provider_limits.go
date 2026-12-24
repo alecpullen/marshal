@@ -62,6 +62,14 @@ const (
 	// provider names is held to, so a "retry after 1 second" does not turn
 	// every worker's park into an immediate resume.
 	factoryProviderRetryAfterMin = 30 * time.Second
+	// factoryAgentPauseSlack is how long after an external agent's reset time
+	// the pause on its account lifts: it can run again a moment after the time
+	// it named.
+	factoryAgentPauseSlack = time.Minute
+	// factoryAgentPauseMax bounds an external agent's pause. The account's own
+	// reset time is honoured even when it is days away, but never beyond eight
+	// days from now.
+	factoryAgentPauseMax = 8 * 24 * time.Hour
 	// factoryEventProviderLimited is the history kind a worker turn the
 	// provider's limit stopped is journalled under.
 	factoryEventProviderLimited = "provider_limited"
@@ -123,8 +131,44 @@ type FactoryProviderLimitedError struct {
 	Provider string
 	// RetryAfter is the wait the provider named, or zero when it named none.
 	RetryAfter time.Duration
+	// Until is when an external agent's account can run again, or zero. It is
+	// the account's own time, so it is not held to factoryProviderPauseMax.
+	Until time.Time
 	// Cause is the error the turn answered with.
 	Cause error
+}
+
+// factoryAgentProvider is the name an external agent is paused under:
+// "agent:claude", or "agent:claude/opus" for one model of it. No provider's
+// configured name holds a colon.
+func factoryAgentProvider(agent, model string) string {
+	if model == "" {
+		return "agent:" + agent
+	}
+	return "agent:" + agent + "/" + model
+}
+
+// factoryRoutePauses are the names a pause of any of which stops the role's
+// route: its provider, or its agent and its agent's model.
+func factoryRoutePauses(i FactoryItem, role string) []string {
+	if len(i.Approvals) == 0 {
+		return nil
+	}
+	route := factoryUnsetRoute(factoryApprovedRoute(i.Approvals[len(i.Approvals)-1].Config, role))
+	if len(route) == 0 {
+		return nil
+	}
+	if agent, ok := factoryAgentRouteOf(route); ok {
+		pauses := []string{factoryAgentProvider(agent.Agent, "")}
+		if model := agent.Options["model"]; model != "" {
+			pauses = append(pauses, factoryAgentProvider(agent.Agent, model))
+		}
+		return pauses
+	}
+	if provider := factoryRouteProvider(i, role); provider != "" {
+		return []string{provider}
+	}
+	return nil
 }
 
 func (e *FactoryProviderLimitedError) Error() string {
@@ -142,6 +186,35 @@ func factoryProviderLimitOf(err error) *FactoryProviderLimitedError {
 	var limited *FactoryProviderLimitedError
 	if errors.As(err, &limited) {
 		return limited
+	}
+	// An external agent reports its account's or service's limit in structured
+	// data rather than in the wording of its message: the turn failure is a
+	// -32000 whose data holds {"agentLimit": …}.
+	var child *childError
+	if errors.As(err, &child) && child.Code == -32000 && len(child.Data) > 0 {
+		var data struct {
+			AgentLimit *struct {
+				Agent    string          `json:"agent"`
+				Model    string          `json:"model"`
+				ResetsAt json.RawMessage `json:"resetsAt"`
+			} `json:"agentLimit"`
+		}
+		if json.Unmarshal(child.Data, &data) == nil && data.AgentLimit != nil && data.AgentLimit.Agent != "" {
+			var until time.Time
+			if len(data.AgentLimit.ResetsAt) > 0 {
+				var raw string
+				if json.Unmarshal(data.AgentLimit.ResetsAt, &raw) == nil {
+					if at, err := time.Parse(time.RFC3339, raw); err == nil {
+						until = at
+					}
+				}
+			}
+			return &FactoryProviderLimitedError{
+				Provider: factoryAgentProvider(data.AgentLimit.Agent, data.AgentLimit.Model),
+				Until:    until,
+				Cause:    err,
+			}
+		}
 	}
 	var rpc *rpcError
 	if !errors.As(err, &rpc) || rpc.Code != -32000 {
@@ -321,6 +394,21 @@ func (c *FactoryController) pauseProvider(itemID string, limited *FactoryProvide
 	if limited.RetryAfter > 0 {
 		wait = min(max(limited.RetryAfter, factoryProviderRetryAfterMin), factoryProviderPauseMax)
 	}
+	if !limited.Until.IsZero() {
+		// An external agent's account named when it can run again. The pause
+		// ends a minute after that time, whether or not the agent is already
+		// paused, but a pause is never shortened; the strikes count as usual.
+		until := factoryAgentPauseUntil(limited.Until, now)
+		if now.Before(p.until) {
+			if until.After(p.until) {
+				p.until = until
+			}
+			return p.until
+		}
+		p.strikes++
+		p.until = until
+		return p.until
+	}
 	if now.Before(p.until) {
 		if wait > 0 && now.Add(wait).After(p.until) {
 			p.until = now.Add(wait)
@@ -342,12 +430,28 @@ func (c *FactoryController) pauseProvider(itemID string, limited *FactoryProvide
 	return p.until
 }
 
+// factoryAgentPauseUntil is when an external agent's pause lifts: one minute
+// after the reset it named, held to eight days from now.
+func factoryAgentPauseUntil(reset time.Time, now time.Time) time.Time {
+	until := reset.Add(factoryAgentPauseSlack)
+	if limit := now.Add(factoryAgentPauseMax); until.After(limit) {
+		until = limit
+	}
+	return until
+}
+
 // factoryProviderReason is the provider's sentence a pause reports: the body
 // the turn failed with, clipped to a line.
 func factoryProviderReason(limited *FactoryProviderLimitedError) string {
 	text := limited.Cause.Error()
 	if m := factoryProviderTurnFailure.FindStringSubmatch(text); m != nil {
 		text = "HTTP " + m[2] + ": " + m[3]
+	}
+	// An external agent's sentence the agent itself wrote sits behind the
+	// JSON-RPC and turn-failure rendering; the pause reports its own words.
+	const agentPrefix = "jsonrpc error -32000: server error: turn failed: "
+	if strings.HasPrefix(text, agentPrefix) {
+		text = strings.TrimPrefix(text, agentPrefix)
 	}
 	text = strings.TrimSpace(strings.SplitN(text, "\n", 2)[0])
 	if len(text) > 300 {
@@ -384,10 +488,17 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 		delete(c.obs.providerItems, i.ID)
 	}
 	if !factoryLaneStarted(i) {
-		if provider := factoryRouteProvider(i, "implementer"); provider != "" {
-			if p := c.obs.providers[provider]; p != nil && now.Before(p.until) {
-				return provider, p.until, true
+		var provider string
+		var until time.Time
+		for _, name := range factoryRoutePauses(i, "implementer") {
+			if p := c.obs.providers[name]; p != nil && now.Before(p.until) {
+				if provider == "" || p.until.After(until) {
+					provider, until = name, p.until
+				}
 			}
+		}
+		if provider != "" {
+			return provider, until, true
 		}
 	}
 	return "", time.Time{}, false

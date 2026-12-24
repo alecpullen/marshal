@@ -46,9 +46,12 @@ follow-up edits cannot collide:
 Subagents cannot see images. The lead does this pass, on real pixels.
 
 ```bash
-scripts/ui-shots.sh "work item" handoff           # name filters
-UI_SHOTS_CASES=all UI_SHOTS_WIDTHS=390,1440 scripts/ui-shots.sh shell
+scripts/ui-shots.sh --review handoff              # every state, both widths, light and dark
+scripts/ui-shots.sh "work item"                   # ready state only, 1440px
 ```
+
+`--review` is the one command a review needs: every state, 390 and 1440, light
+and dark, for the screens named. It refuses to run with no name.
 
 It renders the screens registered in `app/test/support/screens.dart` with
 their fixture data, at real widths, with the bundled Geist fonts, and prints

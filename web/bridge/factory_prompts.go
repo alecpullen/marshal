@@ -793,8 +793,8 @@ const factoryExternalReviewerChecksPrompt = "You may run commands to check a cla
 // delegates to cannot see images, so the reviewer looks itself.
 const (
 	factoryReviewerVisualIntro = "If the change touches anything a person looks at — the Studio's UI under app/, a TUI screen, a rendered page — reading the code is not a review of it. Render it and look before you report:\n" +
-		"- Run scripts/ui-shots.sh with a filter naming the affected screens, and open every PNG it prints with "
-	factoryReviewerVisualAfterShot = ". Look at the ready state, and at the loading, empty, stale, error and unavailable states the screen owes (UI_SHOTS_CASES=all), at a narrow width and a wide one (UI_SHOTS_WIDTHS=390,1440), and in light and dark (UI_SHOTS_BRIGHTNESS). A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding. Render them in this checkout: pictures in another worker's folder cannot be opened.\n" +
+		"- Run scripts/ui-shots.sh --review with the names of the affected screens and open every PNG it prints with "
+	factoryReviewerVisualAfterShot = ". It renders the ready state and the loading, empty, stale, error and unavailable states the screen owes, at 390 and 1440, in light and dark. A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding. Render them in this checkout: pictures in another worker's folder cannot be opened.\n" +
 		"- A screen that fails to render, overflows or clips, overlaps, has unreadable contrast, shows placeholder or raw data, shows numbers or labels that do not match what the plan describes, or lays out nothing like the design it was built from is a blocking finding when the screen is unusable and a should-fix otherwise. Do not grade it a nit because the logic behind it is sound.\n" +
 		"- Passing widget tests, goldens or analysis do not stand in for looking: a golden pins whatever was rendered, including a broken screen. Say in your summary which screens, states and widths you viewed. If you could not render a visible change, say why and report it as a finding; never report it as reviewed.\n"
 	factoryReviewerVisualSelfPrompt = "- Do the looking yourself. A child you delegate to cannot see images.\n"
@@ -1445,6 +1445,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		b.WriteString(factoryImplementerStopsPrompt)
 		b.WriteString(factoryImplementerFactoryStepsPrompt)
 		b.WriteString(factoryImplementerPlanStepsPrompt)
+		b.WriteString(factoryImplementerVisualPrompt)
 		b.WriteString(factoryHoldContinueSection(item))
 		b.WriteString(checkoutBehind)
 		if effect.Round > 1 {
@@ -2244,6 +2245,17 @@ const factoryImplementerFactoryStepsPrompt = "The factory's own steps: pushing y
 // it finishes and to account for every step in its report. It is fixed text, so
 // the prompt's prefix stays the same between steps.
 const factoryImplementerPlanStepsPrompt = "The plan's steps: commit once for each `## Task N` section you finish, and end that commit's message with a line `Plan-step: N`. In your report, say for every task number whether it is done or left. Also write two plain sentences under the heading \"In plain words\": what changed, for someone who has not read the code, and what is left, if anything.\n"
+
+// factoryImplementerVisualPrompt makes looking at a visible change part of
+// building it (screens looked at, L1, L2): a fault its builder can see costs
+// minutes, and the same fault found by a reviewer costs a round. It is fixed
+// text, so the prompt prefix stays cache-stable.
+const factoryImplementerVisualPrompt = "If you change anything a person looks at in the Studio, look at it before you finish. " +
+	"Read .marshal/skills/marshal-building-screens.md first. " +
+	"Run scripts/ui-shots.sh --review with the names of the screens you touched, and open every picture it prints with image.view. " +
+	"Fix anything clipped, overlapping, wrapped badly, empty, mislabelled or unlike the plan, then render and look again. " +
+	"A new screen, or a new state of one, is registered in app/test/support/screens.dart first. " +
+	"Say in your report which screens, states and widths you viewed. If you have no image.view tool, render them anyway and say that nobody has looked at them.\n"
 
 // factoryChoicesOfferPrompt is the half of the choices guidance both roles
 // share: the ways forward are written under the question, one line each, and a

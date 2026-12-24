@@ -546,6 +546,17 @@ class FactoryStore extends ChangeNotifier {
     return _timelines.containsKey(key) && _timelineFailures.containsKey(key);
   }
 
+  /// Reads one item's overview from [host]'s daemon: null when that daemon
+  /// does not serve the route. Nothing is kept here; the item's page holds it
+  /// (`ItemOverviewStore`).
+  Future<FactoryItemOverview?> readOverview(String host, String id) {
+    final owner = _ownerOf(host);
+    if (owner == null) {
+      return Future.error(StateError('The host $host is not known.'));
+    }
+    return owner.client.factoryItemOverview(id);
+  }
+
   /// The last usage read for [id] on [host], or null when none has arrived.
   FactoryItemUsage? usageOf(String host, String id) => _usage[_key(host, id)];
 

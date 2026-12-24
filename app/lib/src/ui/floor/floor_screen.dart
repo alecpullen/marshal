@@ -1192,10 +1192,15 @@ class _FloorScreenState extends State<FloorScreen> {
     final place = scope?.bar(
       title: shown == null ? 'Work' : shown.item.title,
       parentLabel: shown == null ? null : 'Work',
-      onParent: () {
-        setState(() => _detailTarget = null);
-        widget.onCloseOrder?.call();
-      },
+      // The path back closes the page the person opened. In the wide split
+      // the page is drawn first-of-the-group before anyone opens one, so
+      // there is nothing to close and the label is a fact, not a control.
+      onParent: _detailTarget == null
+          ? null
+          : () {
+              setState(() => _detailTarget = null);
+              widget.onCloseOrder?.call();
+            },
       views: _pageViews(),
       actions: _barActions(model),
       // A place's facts say something of the place: with an item open the

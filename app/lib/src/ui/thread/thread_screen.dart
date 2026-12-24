@@ -988,6 +988,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
     if (inspector.width == InspectorWidth.collapsed) {
       inspector.setWidth(InspectorWidth.docked);
     }
+    // Below the medium breakpoint the inspector is a sheet, which the column's
+    // width does not open: the button opens it as the header's Inspect does.
+    if (_inspectorBelowBreakpoint) unawaited(_openInspector());
   }
 
   /// The transcript and the composer: what the thread is for.

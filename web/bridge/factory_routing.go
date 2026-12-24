@@ -788,10 +788,14 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 		return FactoryApproval{}, false, nil
 	}
 	return FactoryApproval{
-		Revision:                 uint64(len(i.Approvals) + 1),
-		Plan:                     last.Plan,
-		Spec:                     last.Spec,
-		PlanHash:                 last.PlanHash,
+		Revision: uint64(len(i.Approvals) + 1),
+		Plan:     last.Plan,
+		Spec:     last.Spec,
+		PlanHash: last.PlanHash,
+		// The pictures are part of what the plan hash binds: a route change
+		// carries them with it, or the hash would name pictures the revision no
+		// longer holds (pictures P1).
+		Pictures:                 factoryClonePictures(last.Pictures),
 		Config:                   factoryCloneConfig(candidate),
 		AcceptanceCriteria:       factoryCloneResolvedCriteria(last.AcceptanceCriteria),
 		AcceptanceCriteriaDigest: last.AcceptanceCriteriaDigest,
@@ -837,9 +841,6 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	// lower or change what was approved.
 	approval.AcceptanceCriteria = factoryCloneResolvedCriteria(previous.AcceptanceCriteria)
 	approval.AcceptanceCriteriaDigest = previous.AcceptanceCriteriaDigest
-	// A route change moves the route, not the pictures the work was approved
-	// with: they ride along verbatim, like the plan and its hash.
-	approval.Pictures = factoryClonePictures(previous.Pictures)
 	approval.RouteOnly = routeOnly
 	i.Approvals = append(i.Approvals, approval)
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "route_changed", Message: factoryRouteChangeMessage(previous.Config, approval.Config)})

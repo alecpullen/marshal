@@ -222,7 +222,12 @@ class WorkItemScreen extends StatefulWidget {
     this.holds,
     this.onRetryCaller,
     this.overview,
+    this.initialTab = 0,
   });
+
+  /// The tab the page opens on: 0 Overview, 2 Changes. The Studio opens it on
+  /// the Overview; a fixture that shows the Pictures part opens on Changes.
+  final int initialTab;
 
   /// What the daemon says of the item for the Overview. Null, or a daemon
   /// without the route, draws the page from the item's record alone.
@@ -572,6 +577,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   @override
   void initState() {
     super.initState();
+    _tab = widget.initialTab;
     _asks.addListener(_typed);
     widget.pictures?.addListener(_picturesChanged);
   }
@@ -682,11 +688,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                   ],
                 ],
                 const SizedBox(height: Space.s16),
-                Tabs(
-                  tabs: _tabItems(item),
-                  index: _tab,
-                  onChanged: _selectTab,
-                ),
+                Tabs(tabs: _tabItems(item), index: _tab, onChanged: _selectTab),
                 const SizedBox(height: Space.s12),
                 if (_tab == 0)
                   _overview(context, item, _main(context, item, asks))
@@ -1022,11 +1024,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               ],
               _header(context, item),
               const SizedBox(height: Space.s16),
-              Tabs(
-                tabs: _tabItems(item),
-                index: _tab,
-                onChanged: _selectTab,
-              ),
+              Tabs(tabs: _tabItems(item), index: _tab, onChanged: _selectTab),
               const SizedBox(height: Space.s12),
               _tab == 0 ? _overview(context, item, main) : _tabContent(context),
             ],

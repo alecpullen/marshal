@@ -795,3 +795,30 @@ func TestFactorySubmissionIDIsStable(t *testing.T) {
 		t.Fatalf("two different calls named one submission %q", a)
 	}
 }
+
+// TestAFactorySubmissionStoresItsPictures: a plan of a submission that sends
+// pictures keeps them, with the bytes in the store by digest, as a single
+// create's do (pictures P1). The plan's canonical bytes are allowed the picture
+// allowance, so a picture-bearing plan is not refused as too large.
+func TestAFactorySubmissionStoresItsPictures(t *testing.T) {
+	s := submissionStore(t)
+	png := testPNG(6)
+	plan := submittedPlan("alpha", "repo", nil, nil)
+	plan.Create.PictureUploads = []FactoryPictureUpload{pictureUpload("shot.png", "a shot", png)}
+	plan.Resolved = plan.Create
+	sub := submissionOf(plan)
+	sub.Principal = factoryPrincipal{ClientID: "client-1", ProjectID: "project-1", Action: "createDraft", RequestID: "req-1"}
+	items, err := s.Submit(sub, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	got := items[0].Draft.Pictures
+	if len(got) != 1 || got[0].Name != "shot.png" || got[0].SHA256 != factoryDigest(png) || got[0].Bytes != len(png) {
+		t.Fatalf("submitted pictures = %+v, want the uploaded picture", got)
+	}
+	rc, typ, err := s.pictures.open(got[0].SHA256)
+	if err != nil || typ != "image/png" {
+		t.Fatalf("the submitted picture is not in the store: %v, %s", err, typ)
+	}
+	_ = rc.Close()
+}

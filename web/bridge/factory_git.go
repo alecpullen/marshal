@@ -650,13 +650,18 @@ func factorySeedInputs(root, itemID string, ap FactoryApproval, pictures *factor
 	// from the picture store (pictures P2). A picture the store cannot supply, or
 	// whose bytes no longer match what was approved, refuses the seed before the
 	// branch is created.
+	//
+	// A host without the home's picture store — a peer host running an item
+	// whose approval carries pictures, which P4 puts out of scope — seeds
+	// without them rather than refusing: a missing picture never stops an item
+	// (pictures P6).
+	if pictures == nil || pictures.dir == "" {
+		return edits, nil
+	}
 	for _, pic := range ap.Pictures {
 		name, err := factoryValidatePictureName(pic.Name)
 		if err != nil {
 			return nil, err
-		}
-		if pictures == nil || pictures.dir == "" {
-			return nil, fmt.Errorf("factory: picture store unavailable")
 		}
 		rc, _, err := pictures.open(pic.SHA256)
 		if err != nil {

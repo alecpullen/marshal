@@ -296,3 +296,49 @@ func TestTheJournalHoldsNoPictureBytes(t *testing.T) {
 		t.Fatalf("the journal does not hold the picture's description and digest")
 	}
 }
+
+// TestAStoredPictureTheStoreDoesNotHoldIsRefused: a client that lists pictures
+// without uploading them, quoting a digest the bridge never stored, is refused
+// rather than journalled; the seed and the picture route would otherwise trust
+// it (pictures P1).
+func TestAStoredPictureTheStoreDoesNotHoldIsRefused(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	req := picturesHandoff(f, "create-quoted")
+	req.Pictures = []FactoryPicture{{
+		Name:   "ghost.png",
+		About:  "a picture nobody uploaded",
+		SHA256: factoryDigest(testPNG(1)),
+		Bytes:  len(testPNG(1)),
+	}}
+	rec := doReq(t, f.srv, "POST", "/api/factory/items", req, f.headers())
+	if rec.Code == 200 {
+		t.Fatalf("a draft naming a picture the store does not hold was accepted: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "pictures[0]") {
+		t.Fatalf("refusal = %s, want it to name the pictures field", rec.Body.String())
+	}
+	if items := f.store.List(); len(items) != 0 {
+		t.Fatalf("the refused draft was journalled: %+v", items)
+	}
+}
+
+// TestTheSeedSkipsPicturesWithoutAStore: a host without the home's picture
+// store (a peer host running an item whose approval carries pictures) seeds
+// without them rather than refusing, because a missing picture never stops an
+// item (pictures P6).
+func TestTheSeedSkipsPicturesWithoutAStore(t *testing.T) {
+	g, item, worker, work, _ := factoryGitFixture(t)
+	g.pictures = nil
+	item.Approvals[0].Pictures = []FactoryPicture{{
+		Name:   "work-item.png",
+		About:  "the work item",
+		SHA256: factoryDigest(testPNG(7)),
+		Bytes:  len(testPNG(7)),
+	}}
+	if _, _, err := g.Seed(context.Background(), item, worker); err != nil {
+		t.Fatalf("the seed refused an item whose host holds no picture store: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(work, ".git")); err != nil {
+		t.Fatalf("the seed did not commit: %v", err)
+	}
+}

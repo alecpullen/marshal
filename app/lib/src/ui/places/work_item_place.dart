@@ -180,6 +180,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     }
     return _pictures;
   }
+
   /// The requests this item's workers are parked on, as asks a person answers
   /// here (factory reliability finding 7).
   ///

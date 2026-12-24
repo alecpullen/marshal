@@ -124,6 +124,7 @@ class ItemPicturesModel extends ChangeNotifier {
   final _requested = <String>{};
   bool _disposed = false;
   bool _reading = false;
+  bool _reread = false;
 
   @override
   void notifyListeners() {
@@ -159,9 +160,15 @@ class ItemPicturesModel extends ChangeNotifier {
   /// Reads the item's pictures again. A 404 is an older daemon and draws
   /// nothing; any other failure is an error the screen offers to retry.
   Future<void> read() async {
-    if (_disposed || _reading) return;
+    if (_disposed) return;
     // A seeded model has no route to read: it keeps what it was given.
     if (_read == null && _client == null) return;
+    if (_reading) {
+      // A read is already in flight: run once more when it lands, so a round
+      // that moved while it was awaiting is not dropped.
+      _reread = true;
+      return;
+    }
     _reading = true;
     kind = ItemPicturesKind.loading;
     failure = null;
@@ -199,6 +206,7 @@ class ItemPicturesModel extends ChangeNotifier {
             ? ItemPicturesKind.none
             : ItemPicturesKind.ready;
       }
+      _prune();
     } catch (error) {
       if (_disposed) return;
       failure = describeFailure(error);
@@ -208,11 +216,26 @@ class ItemPicturesModel extends ChangeNotifier {
     }
     if (_disposed) return;
     notifyListeners();
+    if (_reread) {
+      _reread = false;
+      await read();
+      return;
+    }
     if (kind == ItemPicturesKind.ready) {
       for (final sha in _digests()) {
         unawaited(ensure(sha));
       }
     }
+  }
+
+  /// Drops the bytes, failures and bookkeeping of digests the item no longer
+  /// names, so loaded pictures do not accumulate across rounds.
+  void _prune() {
+    final live = _digests().toSet();
+    _bytes.removeWhere((sha, _) => !live.contains(sha));
+    _failures.removeWhere((sha, _) => !live.contains(sha));
+    _requested.removeWhere((sha) => !live.contains(sha));
+    _loading.removeWhere((sha) => !live.contains(sha));
   }
 
   Future<FactoryPictures?> _fetch() {
@@ -251,6 +274,9 @@ class ItemPicturesModel extends ChangeNotifier {
           ? await read(sha)
           : await client!.factoryItemPicture(itemId, sha);
       if (_disposed) return;
+      // The item may have moved to another round while the bytes were read; a
+      // digest it no longer names is dropped rather than kept for nothing.
+      if (!_digests().contains(sha)) return;
       _bytes[sha] = bytes;
     } catch (error) {
       if (_disposed) return;

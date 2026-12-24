@@ -247,10 +247,35 @@ func factoryNormalizeStoredPictures(pictures []FactoryPicture) error {
 	return nil
 }
 
-// factoryStoredPictures turns validated uploads into the descriptions the
+// factoryStorePictureUploads turns validated uploads into the descriptions the
 // journal stores, putting each picture's bytes in the store by digest. It is
 // the one place a draft's uploads become its stored pictures, so a create and
 // an update cannot disagree.
+func factoryStorePictureUploads(pictures *factoryPictureStore, resolved *FactoryCreate) error {
+	if resolved.PictureUploads == nil {
+		return nil
+	}
+	if pictures == nil || pictures.dir == "" {
+		return fmt.Errorf("%w: picture store unavailable", ErrFactoryUnavailable)
+	}
+	if err := factoryNormalizePictureUploads(resolved.PictureUploads); err != nil {
+		return err
+	}
+	stored := make([]FactoryPicture, 0, len(resolved.PictureUploads))
+	for _, up := range resolved.PictureUploads {
+		sha, err := pictures.put(up.Data)
+		if err != nil {
+			return factoryPictureUploadRefusal(-1, err.Error())
+		}
+		name, _ := factoryValidatePictureName(up.Name)
+		about, _ := factoryValidatePictureAbout(up.About)
+		stored = append(stored, FactoryPicture{Name: name, About: about, SHA256: sha, Bytes: len(up.Data)})
+	}
+	resolved.Pictures = stored
+	return nil
+}
+
+// factoryStorePictures stores the uploads a request sent with a draft.
 func (a *factoryAPI) factoryStorePictures(resolved *FactoryCreate) error {
 	if resolved.PictureUploads == nil {
 		return nil
@@ -258,20 +283,29 @@ func (a *factoryAPI) factoryStorePictures(resolved *FactoryCreate) error {
 	if a.store == nil {
 		return fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}
-	if err := factoryNormalizePictureUploads(resolved.PictureUploads); err != nil {
-		return err
-	}
-	pictures := make([]FactoryPicture, 0, len(resolved.PictureUploads))
-	for _, up := range resolved.PictureUploads {
-		sha, err := a.store.pictures.put(up.Data)
-		if err != nil {
-			return factoryPictureUploadRefusal(-1, err.Error())
+	return factoryStorePictureUploads(&a.store.pictures, resolved)
+}
+
+// factoryVerifyStoredPictures holds a draft's stored pictures to the bytes the
+// store actually holds: a client that quotes a digest the store does not hold,
+// or states a size that is not the picture's, is refused rather than journalled
+// (pictures P1). A draft with no pictures says nothing and is never refused.
+func factoryVerifyStoredPictures(pictures *factoryPictureStore, list []FactoryPicture) error {
+	for n, p := range list {
+		field := fmt.Sprintf("pictures[%d]", n)
+		if pictures == nil || pictures.dir == "" {
+			return factoryInputRefusal(field, "the picture store is unavailable")
 		}
-		name, _ := factoryValidatePictureName(up.Name)
-		about, _ := factoryValidatePictureAbout(up.About)
-		pictures = append(pictures, FactoryPicture{Name: name, About: about, SHA256: sha, Bytes: len(up.Data)})
+		rc, _, err := pictures.open(p.SHA256)
+		if err != nil {
+			return factoryInputRefusal(field, "the picture is not one the bridge holds")
+		}
+		info, err := os.Stat(filepath.Join(pictures.dir, p.SHA256))
+		_ = rc.Close()
+		if err != nil || info.Size() != int64(p.Bytes) {
+			return factoryInputRefusal(field, "the picture size does not match the stored picture")
+		}
 	}
-	resolved.Pictures = pictures
 	return nil
 }
 
@@ -373,7 +407,26 @@ func factoryCollectShots(checkout string, store *factoryPictureStore) ([]Factory
 	if store == nil || store.dir == "" {
 		return nil, fmt.Errorf("factory: picture store unavailable")
 	}
-	dir := filepath.Join(checkout, ".marshal", "ui-shots")
+	// The manifest's directory must be real directories inside the checkout: a
+	// symbolic link at .marshal or ui-shots would let the manifest name any file
+	// the daemon can read. factoryShotPath checks the components below it.
+	parent := filepath.Join(checkout, ".marshal")
+	dir := filepath.Join(parent, "ui-shots")
+	for _, d := range []string{parent, dir} {
+		info, err := os.Lstat(d)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a symbolic link", d)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("%s is not a directory", d)
+		}
+	}
 	raw, err := os.ReadFile(filepath.Join(dir, "round.json"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

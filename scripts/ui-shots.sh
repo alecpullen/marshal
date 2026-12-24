@@ -102,7 +102,10 @@ if [ "$mode" = compare ]; then
     git -C "$root" worktree remove --force "$worktree" >/dev/null 2>&1 || true
     rm -rf "$worktree"
   }
-  trap cleanup EXIT INT TERM HUP
+  trap cleanup EXIT
+  trap 'cleanup; exit 130' INT
+  trap 'cleanup; exit 143' TERM
+  trap 'cleanup; exit 129' HUP
   git -C "$root" worktree add --detach "$worktree" "$base" >/dev/null
   # The base tree may have no pub package config of its own; an offline fetch
   # uses the cache, and a failure only means the base pictures are omitted.
@@ -110,6 +113,11 @@ if [ "$mode" = compare ]; then
   echo "ui shots → $before_dir (base $base)" >&2
   if ! render "$before_dir" "$worktree"; then
     echo "ui shots: could not render the base tree; before pictures are omitted" >&2
+  fi
+
+  if ! find "$after_dir" -name '*.png' -print -quit | grep -q .; then
+    echo "no screenshots written: the filter matched no registered screen" >&2
+    exit 1
   fi
 
   python3 - "$shots_root" <<'PY'

@@ -2884,6 +2884,12 @@ func (s *FactoryStore) appendDraft(req, resolved FactoryCreate, id, hash string,
 	// The journal keeps the request-only source fields out of the draft: what a
 	// draft holds is the text they named and the record of where it came from.
 	draft := factoryStoredDraft(resolved)
+	// A draft's pictures must be pictures the store holds: a client that quotes
+	// a digest the bridge never stored is refused rather than journalled
+	// (pictures P1).
+	if e := factoryVerifyStoredPictures(&s.pictures, draft.Pictures); e != nil {
+		return FactoryItem{}, e
+	}
 	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draft, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: factoryLegacyHostID(resolved.Config.HostID), Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
 	// The drafted tier is copied onto the item: the draft is what the authoring
 	// surface edits, the item is what the scheduler reads, and the two are one
@@ -3181,6 +3187,9 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		// leaves the field out keeps the pictures the draft already carries,
 		// and an empty list removes them (pictures P1).
 		if c.PictureUploads != nil {
+			if e := factoryVerifyStoredPictures(&s.pictures, draft.Pictures); e != nil {
+				return e
+			}
 			i.Draft.Pictures = factoryClonePictures(draft.Pictures)
 		}
 		i.Draft.Config = draft.Config

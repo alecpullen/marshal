@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/client/contract.g.dart' show FactoryPictures, FactoryShot;
+import 'package:marshal_app/src/client/contract.g.dart'
+    show FactoryPictures, FactoryShot;
 import 'package:marshal_app/src/model/item_pictures_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' show WorkItemView;
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
@@ -48,10 +49,24 @@ void main() {
     bool approved = true,
   }) => ItemPicturesModel.seeded(
     approved: approved
-        ? const [ItemPictureView(name: 'mockup.png', about: 'The mockup', sha256: 'a1')]
+        ? const [
+            ItemPictureView(
+              name: 'mockup.png',
+              about: 'The mockup',
+              sha256: 'a1',
+            ),
+          ]
         : const [],
     shots: shots,
-    bytes: {'a1': png, 'b1': png, 'b2': png, 'b3': png, 'b4': png, 'e1': png, 'e2': png},
+    bytes: {
+      'a1': png,
+      'b1': png,
+      'b2': png,
+      'b3': png,
+      'b4': png,
+      'e1': png,
+      'e2': png,
+    },
   );
 
   testWidgets('draws the approved picture, then before and after', (
@@ -59,14 +74,37 @@ void main() {
   ) async {
     final model = modelWith(
       shots: const [
-        ItemShotView(screen: 'work item', caseName: 'ready', width: 390, theme: 'light', before: 'b1', after: 'b2'),
-        ItemShotView(screen: 'work item', caseName: 'ready', width: 1440, theme: 'light', before: 'b3', after: 'b4'),
-        ItemShotView(screen: 'work item', caseName: 'ready', width: 390, theme: 'dark', before: 'b3', after: 'b4'),
+        ItemShotView(
+          screen: 'work item',
+          caseName: 'ready',
+          width: 390,
+          theme: 'light',
+          before: 'b1',
+          after: 'b2',
+        ),
+        ItemShotView(
+          screen: 'work item',
+          caseName: 'ready',
+          width: 1440,
+          theme: 'light',
+          before: 'b3',
+          after: 'b4',
+        ),
+        ItemShotView(
+          screen: 'work item',
+          caseName: 'ready',
+          width: 390,
+          theme: 'dark',
+          before: 'b3',
+          after: 'b4',
+        ),
       ],
     );
     await openChanges(tester, model);
     expect(find.text('Pictures'), findsOneWidget);
-    final pairs = tester.widgetList<PicturePair>(find.byType(PicturePair)).toList();
+    final pairs = tester
+        .widgetList<PicturePair>(find.byType(PicturePair))
+        .toList();
     expect(pairs.length, 3);
     expect(pairs[0].semanticLabel, 'mockup.png, approved picture');
     expect(pairs[1].semanticLabel, 'work item, ready, 390, light');
@@ -77,7 +115,13 @@ void main() {
   testWidgets('a new screen has no before', (tester) async {
     final model = modelWith(
       shots: const [
-        ItemShotView(screen: 'new screen', caseName: 'ready', width: 390, theme: 'light', after: 'b2'),
+        ItemShotView(
+          screen: 'new screen',
+          caseName: 'ready',
+          width: 390,
+          theme: 'light',
+          after: 'b2',
+        ),
       ],
       approved: false,
     );
@@ -103,7 +147,13 @@ void main() {
         return const FactoryPictures(
           approved: [],
           shots: [
-            FactoryShot(screen: 'work item', case_: 'ready', width: 390, theme: 'light', after: 'b2'),
+            FactoryShot(
+              screen: 'work item',
+              case_: 'ready',
+              width: 390,
+              theme: 'light',
+              after: 'b2',
+            ),
           ],
         );
       },
@@ -122,8 +172,22 @@ void main() {
     final model = modelWith(
       approved: false,
       shots: const [
-        ItemShotView(screen: 'work item', caseName: 'ready', width: 390, theme: 'light', before: 'b1', after: 'b2'),
-        ItemShotView(screen: 'work item', caseName: 'empty', width: 390, theme: 'light', before: 'e1', after: 'e2'),
+        ItemShotView(
+          screen: 'work item',
+          caseName: 'ready',
+          width: 390,
+          theme: 'light',
+          before: 'b1',
+          after: 'b2',
+        ),
+        ItemShotView(
+          screen: 'work item',
+          caseName: 'empty',
+          width: 390,
+          theme: 'light',
+          before: 'e1',
+          after: 'e2',
+        ),
       ],
     );
     await openChanges(tester, model);
@@ -136,9 +200,19 @@ void main() {
   });
 
   testWidgets('opens a picture full size', (tester) async {
-    final model = modelWith(approved: false, shots: const [
-      ItemShotView(screen: 'work item', caseName: 'ready', width: 390, theme: 'light', before: 'b1', after: 'b2'),
-    ]);
+    final model = modelWith(
+      approved: false,
+      shots: const [
+        ItemShotView(
+          screen: 'work item',
+          caseName: 'ready',
+          width: 390,
+          theme: 'light',
+          before: 'b1',
+          after: 'b2',
+        ),
+      ],
+    );
     await openChanges(tester, model);
     await tester.tap(find.byType(Image).last);
     await tester.pump();

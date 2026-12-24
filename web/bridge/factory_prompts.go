@@ -1478,6 +1478,11 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		b.WriteString(factoryImplementerFactoryStepsPrompt)
 		b.WriteString(factoryImplementerPlanStepsPrompt)
 		b.WriteString(factoryImplementerVisualPrompt)
+		if effect.ExpectedBase != "" {
+			// The command above takes a base commit; naming it here saves the
+			// worker from guessing which of the item's heads is the round's base.
+			fmt.Fprintf(&b, "The base commit for that --compare is %s.\n", effect.ExpectedBase)
+		}
 		b.WriteString(factoryHoldContinueSection(item))
 		b.WriteString(checkoutBehind)
 		if effect.Round > 1 {

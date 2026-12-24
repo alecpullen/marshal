@@ -65,15 +65,17 @@ class PicturePair extends StatelessWidget {
   Widget build(BuildContext context) {
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
     final before = this.before;
-    final after = _PictureTileView(key: const ValueKey('picture-after'), tile: this.after);
+    final after = _PictureTileView(
+      key: const ValueKey('picture-after'),
+      tile: this.after,
+    );
     if (before == null) {
-      return Semantics(
-        container: true,
-        label: semanticLabel,
-        child: after,
-      );
+      return Semantics(container: true, label: semanticLabel, child: after);
     }
-    final beforeView = _PictureTileView(key: const ValueKey('picture-before'), tile: before);
+    final beforeView = _PictureTileView(
+      key: const ValueKey('picture-before'),
+      tile: before,
+    );
     final body = narrow
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,

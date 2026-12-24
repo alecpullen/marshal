@@ -5443,10 +5443,11 @@ final screens = <ScreenCase>[
   // ready state at 390 and 1440 in the theme in force.
   ScreenCase(
     name: 'work item · pictures',
-    ready: () => _workItemScreen(pictures: _workItemPictures()),
+    ready: () => _workItemScreen(pictures: _workItemPictures(), tab: 2),
     states: {
       for (final kind in requiredStates)
-        kind: () => _workItemScreen(state: kind, pictures: _workItemPictures()),
+        kind: () =>
+            _workItemScreen(state: kind, pictures: _workItemPictures(), tab: 2),
     },
   ),
   // The page with the daemon's overview (work-item-overview): the read's own
@@ -9963,18 +9964,69 @@ Widget _ocrChecksTab({StateKind? state}) => SingleChildScrollView(
 /// pull request merged, so the item reads as a merge waiting on the person
 /// rather than as work still going (factory reliability, finding 3).
 ItemPicturesModel _workItemPictures() {
-  final png = Uint8List.fromList(base64Decode(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
-  ));
+  final png = Uint8List.fromList(
+    base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+    ),
+  );
   return ItemPicturesModel.seeded(
-    approved: const [ItemPictureView(name: 'mockup.png', about: 'The approved mockup', sha256: 'a1')],
-    shots: const [
-      ItemShotView(screen: 'work item', caseName: 'ready', width: 390, theme: 'light', before: 'b1', after: 'b2'),
-      ItemShotView(screen: 'work item', caseName: 'ready', width: 1440, theme: 'light', before: 'b3', after: 'b4'),
-      ItemShotView(screen: 'work item', caseName: 'ready', width: 390, theme: 'dark', before: 'b5', after: 'b6'),
-      ItemShotView(screen: 'work item', caseName: 'empty', width: 390, theme: 'light', before: 'b7', after: 'b8'),
+    approved: const [
+      ItemPictureView(
+        name: 'mockup.png',
+        about: 'The approved mockup',
+        sha256: 'a1',
+      ),
     ],
-    bytes: {'a1': png},
+    shots: const [
+      ItemShotView(
+        screen: 'work item',
+        caseName: 'ready',
+        width: 390,
+        theme: 'light',
+        before: 'b1',
+        after: 'b2',
+      ),
+      ItemShotView(
+        screen: 'work item',
+        caseName: 'ready',
+        width: 1440,
+        theme: 'light',
+        before: 'b3',
+        after: 'b4',
+      ),
+      ItemShotView(
+        screen: 'work item',
+        caseName: 'ready',
+        width: 390,
+        theme: 'dark',
+        before: 'b5',
+        after: 'b6',
+      ),
+      ItemShotView(
+        screen: 'work item',
+        caseName: 'empty',
+        width: 390,
+        theme: 'light',
+        before: 'b7',
+        after: 'b8',
+      ),
+    ],
+    // Every digest the fixture names has real bytes, so no picture tile is
+    // left loading or missing in the shot.
+    bytes: {
+      for (final sha in const [
+        'a1',
+        'b1',
+        'b2',
+        'b3',
+        'b4',
+        'b5',
+        'b6',
+        'b7',
+        'b8',
+      ])
+        sha: png,
+    },
   );
 }
 
@@ -10026,9 +10078,11 @@ Widget _workItemScreen({
   contract.Actor? caller,
   HoldCommands? holds,
   ItemPicturesModel? pictures,
+  int tab = 0,
 }) => WorkItemScreen(
   holds: holds,
   pictures: pictures,
+  initialTab: tab,
   item: wmodel.WorkItemView.of(
     'local',
     _withHold(

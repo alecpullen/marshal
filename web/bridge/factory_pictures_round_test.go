@@ -315,4 +315,38 @@ func TestAPictureIsServedOnlyForItsItem(t *testing.T) {
 	}
 }
 
+// TestCollectShotsRefusesALinkedDirectory: a symbolic link at .marshal or
+// .marshal/ui-shots escapes the checkout even though every component below is
+// checked, so the manifest's directory must be real directories inside it.
+func TestCollectShotsRefusesALinkedDirectory(t *testing.T) {
+	for _, linked := range []string{".marshal", filepath.Join(".marshal", "ui-shots")} {
+		t.Run(linked, func(t *testing.T) {
+			checkout := t.TempDir()
+			store := factoryPictureStore{dir: t.TempDir()}
+			real := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(real, "ui-shots"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(real, "ui-shots", "round.json"), []byte("[]"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if linked == ".marshal" {
+				if err := os.Symlink(real, filepath.Join(checkout, ".marshal")); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			} else {
+				if err := os.MkdirAll(filepath.Join(checkout, ".marshal"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(real, "ui-shots"), filepath.Join(checkout, ".marshal", "ui-shots")); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			}
+			if _, err := factoryCollectShots(checkout, &store); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+				t.Fatalf("a linked %s = %v, want a refusal naming the symbolic link", linked, err)
+			}
+		})
+	}
+}
+
 var _ = httptest.NewRecorder

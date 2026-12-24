@@ -11027,16 +11027,13 @@ class FactoryPictureUpload {
   final String name;
   final String? about;
   /// Data is the file, in base64.
-  final List<int> data;
+  final String data;
 
   factory FactoryPictureUpload.fromJson(Map<String, dynamic> json) {
     return FactoryPictureUpload(
       name: json['name'] as String,
       about: json['about'] as String?,
-      data: _list(
-        json['data'],
-        (value) => (value as num).toInt(),
-      ),
+      data: json['data'] as String,
     );
   }
 

@@ -1102,6 +1102,116 @@ func TestThreadCancelledOpenLeavesNoFailure(t *testing.T) {
 	}
 }
 
+func TestThreadTakesItsTitleWhileAsking(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	reg, current, err := fx.srv.threadEnsure(ctx, rec)
+	if err != nil {
+		t.Fatalf("threadEnsure: %v", err)
+	}
+	parkQuestion(t, reg, current.SessionID, "q-1")
+	fx.ctl.results["session/list"] = listing(map[string]any{
+		"sessionId": current.SessionID,
+		"title":     "Generated title",
+	})
+	fx.srv.threadPass(ctx)
+	got, err := fx.store().Get(rec.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Title != "Generated title" {
+		t.Fatalf("title while asking = %q, want the generated title", got.Title)
+	}
+}
+
+func TestThreadTitleWhileAskingNeverReplacesThePersonsTitle(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	if _, err := fx.store().Update(rec.ID, func(r *threadRecord) bool {
+		r.Title = "The person's title"
+		r.TitleByUser = true
+		return true
+	}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	reg, current, err := fx.srv.threadEnsure(ctx, rec)
+	if err != nil {
+		t.Fatalf("threadEnsure: %v", err)
+	}
+	parkQuestion(t, reg, current.SessionID, "q-1")
+	fx.ctl.results["session/list"] = listing(map[string]any{
+		"sessionId": current.SessionID,
+		"title":     "Generated title",
+	})
+	fx.srv.threadPass(ctx)
+	got, err := fx.store().Get(rec.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Title != "The person's title" {
+		t.Fatalf("title while asking = %q, want the person's title", got.Title)
+	}
+}
+
+func TestThreadTitleIsReadOncePerRequest(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	reg, current, err := fx.srv.threadEnsure(ctx, rec)
+	if err != nil {
+		t.Fatalf("threadEnsure: %v", err)
+	}
+	parkQuestion(t, reg, current.SessionID, "q-1")
+	fx.ctl.results["session/list"] = listing(map[string]any{
+		"sessionId": current.SessionID,
+		"title":     "Generated title",
+	})
+	fx.srv.threadPass(ctx)
+	if got, _ := fx.store().Get(rec.ID); got.Title != "Generated title" {
+		t.Fatalf("title after the first pass = %q, want the generated title", got.Title)
+	}
+	reads := len(fx.ctl.calls("session/list"))
+	for i := 0; i < 3; i++ {
+		fx.advanceNow(11 * time.Second)
+		fx.srv.threadPass(ctx)
+	}
+	if got := len(fx.ctl.calls("session/list")); got != reads {
+		t.Fatalf("session/list reads = %d after repeated passes, want %d", got, reads)
+	}
+}
+
+func TestThreadWithoutATitleYetIsAskedAgain(t *testing.T) {
+	fx := newThreadFixture(t)
+	fx.f.listNow = fx.clockNow
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	reg, current, err := fx.srv.threadEnsure(ctx, rec)
+	if err != nil {
+		t.Fatalf("threadEnsure: %v", err)
+	}
+	parkQuestion(t, reg, current.SessionID, "q-1")
+	fx.ctl.results["session/list"] = listing()
+	fx.srv.threadPass(ctx)
+	if got, _ := fx.store().Get(rec.ID); got.Title != "first" {
+		t.Fatalf("title before a title was generated = %q, want the first line", got.Title)
+	}
+	fx.ctl.results["session/list"] = listing(map[string]any{
+		"sessionId": current.SessionID,
+		"title":     "Generated later",
+	})
+	fx.advanceNow(11 * time.Second)
+	fx.srv.threadPass(ctx)
+	got, err := fx.store().Get(rec.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Title != "Generated later" {
+		t.Fatalf("title after it was generated = %q, want Generated later", got.Title)
+	}
+}
+
 // TestThreadTitleFollowsTheSession pins that the generated title replaces the
 // first line, and never a title the person gave.
 func TestThreadTitleFollowsTheSession(t *testing.T) {

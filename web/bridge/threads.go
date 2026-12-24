@@ -97,6 +97,38 @@ type threadService struct {
 	// document.
 	pendingDocMu sync.Mutex
 	pendingDoc   map[string]string
+
+	// titleReqMu guards titleReq, the pending request ID a thread's generated
+	// title was last taken for while the request waited, so one request is not
+	// read from the session listing at every pass.
+	titleReqMu sync.Mutex
+	titleReq   map[string]string
+}
+
+// titleTakenFor reports whether one thread's generated title was already taken
+// for this pending request ID.
+func (svc *threadService) titleTakenFor(threadID, requestID string) bool {
+	svc.titleReqMu.Lock()
+	defer svc.titleReqMu.Unlock()
+	return svc.titleReq[threadID] == requestID
+}
+
+// markTitleTaken records the request ID a thread's generated title was taken
+// for while it waited.
+func (svc *threadService) markTitleTaken(threadID, requestID string) {
+	svc.titleReqMu.Lock()
+	if svc.titleReq == nil {
+		svc.titleReq = map[string]string{}
+	}
+	svc.titleReq[threadID] = requestID
+	svc.titleReqMu.Unlock()
+}
+
+// forgetTitleRequest drops the remembered request ID for one thread.
+func (svc *threadService) forgetTitleRequest(threadID string) {
+	svc.titleReqMu.Lock()
+	delete(svc.titleReq, threadID)
+	svc.titleReqMu.Unlock()
 }
 
 // setPendingDoc records the plan document a create call is being made from.
@@ -750,17 +782,8 @@ func (s *Server) threadTurnEnded(id, sessionID, requestID string) {
 	}
 	title := ""
 	if rec, gerr := svc.store.Get(id); gerr == nil && !rec.TitleByUser {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		rows, lerr := s.fleet.listRoot(ctx, svc.store.WorkDir(id))
-		cancel()
-		if lerr == nil {
-			for _, row := range rows {
-				if row.SessionID == sessionID && strings.TrimSpace(row.Title) != "" {
-					title = strings.TrimSpace(row.Title)
-					break
-				}
-			}
-		}
+		rec.SessionID = sessionID
+		title = s.threadSessionTitle(context.Background(), svc, rec)
 	}
 	now := svc.now().UTC()
 	changed := false
@@ -789,7 +812,70 @@ func (s *Server) threadTurnEnded(id, sessionID, requestID string) {
 	go s.threadDeliver(context.Background(), id)
 }
 
-// threadPass delivers every waiting message no turn is in the way of.
+// threadSessionTitle reads the generated title of the thread's session from
+// the session listing, within a ten second limit. It answers empty when the
+// person named the thread or no title is known.
+func (s *Server) threadSessionTitle(ctx context.Context, svc *threadService, rec threadRecord) string {
+	if rec.TitleByUser || rec.SessionID == "" || s.fleet == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	rows, err := s.fleet.listRoot(ctx, svc.store.WorkDir(rec.ID))
+	if err != nil {
+		return ""
+	}
+	for _, row := range rows {
+		if row.SessionID == rec.SessionID && strings.TrimSpace(row.Title) != "" {
+			return strings.TrimSpace(row.Title)
+		}
+	}
+	return ""
+}
+
+// threadTakeTitleWhileAsking stores the generated title of a thread whose
+// session is waiting on a pending request. It reads once for each request ID,
+// and a request whose title is not generated yet is asked again on a later
+// pass.
+func (s *Server) threadTakeTitleWhileAsking(ctx context.Context, svc *threadService, rec threadRecord) {
+	if rec.SessionID == "" || rec.TitleByUser {
+		return
+	}
+	reg, ok := s.threadRegistry(rec)
+	if !ok {
+		return
+	}
+	req, ok := reg.PendingRequest(rec.SessionID)
+	if !ok {
+		svc.forgetTitleRequest(rec.ID)
+		return
+	}
+	if svc.titleTakenFor(rec.ID, req.ID) {
+		return
+	}
+	title := s.threadSessionTitle(ctx, svc, rec)
+	if title == "" {
+		return
+	}
+	svc.markTitleTaken(rec.ID, req.ID)
+	changed := false
+	if _, uerr := svc.store.Update(rec.ID, func(r *threadRecord) bool {
+		if r.Closed || r.TitleByUser || r.Title == title {
+			return false
+		}
+		r.Title = title
+		changed = true
+		return true
+	}); uerr != nil {
+		return
+	}
+	if changed {
+		s.threadUpdated()
+	}
+}
+
+// threadPass delivers every waiting message no turn is in the way of, and
+// takes a generated title for a thread waiting on a pending request.
 func (s *Server) threadPass(ctx context.Context) {
 	svc, err := s.threadAvailable()
 	if err != nil {
@@ -805,6 +891,7 @@ func (s *Server) threadPass(ctx context.Context) {
 		if !svc.due(rec.ID, svc.now()) {
 			continue
 		}
+		s.threadTakeTitleWhileAsking(ctx, svc, rec)
 		if _, ok, err := svc.store.Pending(rec.ID); err != nil || !ok {
 			continue
 		}

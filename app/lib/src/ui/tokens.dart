@@ -557,6 +557,10 @@ abstract final class Sizes {
   /// A full-height sheet's drag handle: 40 wide and 5 thick (§5, §9).
   static const double sheetHandleWidth = 40;
   static const double sheetHandleHeight = 5;
+
+  /// The least a narrow composer's pick gives its label — a few letters —
+  /// before the row gives up and wraps its picks instead.
+  static const double pickLabel = 24;
 }
 
 /// §4 — the layout widths.

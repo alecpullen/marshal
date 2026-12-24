@@ -109,10 +109,11 @@ class _NewTalkPageState extends State<NewTalkPage> {
       ),
       if (start.modelName case final model? when joined)
         ComposerPick(
-          label: switch (start.effortName) {
-            null => model,
-            _ when start.effort.isEmpty => '$model · Default',
-            final effort => '$model · $effort',
+          label: model,
+          tail: switch (start.effortName) {
+            null => '',
+            _ when start.effort.isEmpty => ' · Default',
+            final effort => ' · $effort',
           },
           tooltip: 'Model and effort',
           choices: [

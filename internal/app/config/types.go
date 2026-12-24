@@ -1068,6 +1068,18 @@ func SplitExternalAgent(name string) (agent, account string) {
 	return agent, account
 }
 
+// ValidExternalAgentName reports whether name has the shape an agent's name,
+// or one of its accounts, takes.
+func ValidExternalAgentName(name string) bool {
+	return externalAgentName.MatchString(name)
+}
+
+// ExternalAgentAccountPath is the folder Marshal makes for a new account's
+// sign-in: <data dir>/agent-accounts/<agent>/<account>.
+func ExternalAgentAccountPath(home, agent, account string) string {
+	return filepath.Join(DataDir(home), "agent-accounts", agent, account)
+}
+
 // externalAgentName is the accepted shape of an [external_agents.<name>] key.
 var externalAgentName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 

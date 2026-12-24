@@ -7,6 +7,9 @@ import '../kit/kit.dart';
 /// long ago. A result of the open conversation reads "This conversation", one
 /// without a title reads "Untitled conversation", and the session id never
 /// appears. The exact time sits in the tooltip behind the age.
+///
+/// The title yields to the speaker and age when the line is narrow: they stay
+/// visible beside it rather than being ellipsized with it.
 Widget recallMeta(
   BuildContext context,
   RecallRef ref, {
@@ -25,17 +28,22 @@ Widget recallMeta(
     'assistant' => 'Agent',
     _ => ref.role,
   };
-  final parts = <String>[
-    title,
-    who,
-    if (at != null) relativeAge(at, now),
-  ];
-  final text = Text(
-    parts.join(' · '),
-    style: e.caption.tint(e.muted),
-    maxLines: 1,
-    overflow: TextOverflow.ellipsis,
+  final style = e.caption.tint(e.muted);
+  final rest = at != null ? ' · $who · ${relativeAge(at, now)}' : ' · $who';
+  final row = Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Flexible(
+        child: Text(
+          title,
+          style: style,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+      Text(rest, style: style, maxLines: 1, softWrap: false),
+    ],
   );
-  if (at == null) return text;
-  return Tip(message: exactTimeLabel(at), onTapOwned: false, child: text);
+  if (at == null) return row;
+  return Tip(message: exactTimeLabel(at), onTapOwned: false, child: row);
 }

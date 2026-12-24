@@ -58,11 +58,10 @@ void main() {
   test('only the mono roles fall back to box drawing, after symbols', () {
     for (final e in [Ember.dark, Ember.light]) {
       for (final role in ['mono', 'monoSmall']) {
-        expect(
-          e.roles[role]!.fontFamilyFallback,
-          [Ember.symbols, Ember.boxDrawing],
-          reason: '$role must fall back to symbols then box drawing',
-        );
+        expect(e.roles[role]!.fontFamilyFallback, [
+          Ember.symbols,
+          Ember.boxDrawing,
+        ], reason: '$role must fall back to symbols then box drawing');
       }
       for (final MapEntry(key: role, value: style) in e.roles.entries) {
         if (role == 'mono' || role == 'monoSmall') continue;
@@ -123,8 +122,7 @@ void main() {
     expect(
       fallbackMissing,
       isEmpty,
-      reason:
-          '${Ember.boxDrawing} lacks ${_codepointNames(fallbackMissing)}',
+      reason: '${Ember.boxDrawing} lacks ${_codepointNames(fallbackMissing)}',
     );
   });
 
@@ -169,8 +167,7 @@ Map<String, List<String>> _fontAssets(List<dynamic> manifest) {
   final out = <String, List<String>>{};
   for (final family in manifest.cast<Map<String, dynamic>>()) {
     out[family['family'] as String] = [
-      for (final font
-          in (family['fonts'] as List).cast<Map<String, dynamic>>())
+      for (final font in (family['fonts'] as List).cast<Map<String, dynamic>>())
         font['asset'] as String,
     ];
   }
@@ -185,9 +182,10 @@ Set<int> _familyBoxGlyphs(List<String> assets) {
   return out;
 }
 
-List<String> _codepointNames(Iterable<int> cps) =>
-    [for (final cp in cps) 'U+${cp.toRadixString(16).toUpperCase().padLeft(4, '0')}']
-      ..sort();
+List<String> _codepointNames(Iterable<int> cps) => [
+  for (final cp in cps)
+    'U+${cp.toRadixString(16).toUpperCase().padLeft(4, '0')}',
+]..sort();
 
 /// The box-drawing characters (U+2500 to U+259F) a TrueType/OpenType font maps
 /// to a real glyph in its Unicode cmap. A character mapped to glyph 0 or not

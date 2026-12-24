@@ -473,7 +473,6 @@ class _RecallPanelState extends State<RecallPanel> {
       ),
     );
   }
-
 }
 
 /// Shows the Search history panel as a sheet over the thread. It stays open on

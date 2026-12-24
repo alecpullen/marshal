@@ -107,14 +107,12 @@ void main() {
     );
     await _submit(tester, 'daemon reconnect');
     expect(find.textContaining('we daemon reconnect'), findsOneWidget);
-    expect(
-      find.text('Daemon reconnect decision · You · 5m'),
-      findsOneWidget,
-    );
+    expect(find.text('Daemon reconnect decision'), findsOneWidget);
+    expect(find.text(' · You · 5m'), findsOneWidget);
     expect(
       hasTip(
         tester,
-        find.text('Daemon reconnect decision · You · 5m'),
+        find.text('Daemon reconnect decision'),
         '2026-12-21 10:00 UTC',
       ),
       isTrue,
@@ -131,10 +129,34 @@ void main() {
       ),
     );
     await _submit(tester, 'daemon reconnect');
-    expect(
-      find.text('Daemon reconnect decision · You · 5m'),
-      findsOneWidget,
+    expect(find.text('Daemon reconnect decision'), findsOneWidget);
+    expect(find.text(' · You · 5m'), findsOneWidget);
+  });
+
+  testWidgets('a long title keeps the speaker and age in view', (tester) async {
+    await _pump(
+      tester,
+      source: _source(
+        search: (query, cursor) async => RecallResponse(
+          hits: [
+            _hit(
+              3,
+              'daemon reconnect',
+              title:
+                  'A very long conversation title that will not fit on one '
+                  'line at all',
+            ),
+          ],
+          total: 1,
+        ),
+      ),
     );
+    tester.view.physicalSize = const Size(390 * 3, 844 * 3);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await _submit(tester, 'daemon reconnect');
+    expect(find.text(' · You · 5m'), findsOneWidget);
   });
 
   testWidgets('an untitled one says so', (tester) async {
@@ -148,7 +170,8 @@ void main() {
       ),
     );
     await _submit(tester, 'daemon reconnect');
-    expect(find.text('Untitled conversation · You · 5m'), findsOneWidget);
+    expect(find.text('Untitled conversation'), findsOneWidget);
+    expect(find.text(' · You · 5m'), findsOneWidget);
   });
 
   testWidgets('no id is shown', (tester) async {

@@ -492,7 +492,8 @@ void main() {
     );
     await _pump(tester, model);
     await _submit(tester, 'phrase');
-    expect(find.text('Daemon reconnect decision · You · now'), findsOneWidget);
+    expect(find.text('Daemon reconnect decision'), findsOneWidget);
+    expect(find.text(' · You · now'), findsOneWidget);
     expect(find.textContaining('live turn'), findsNothing);
     expect(find.textContaining('s-1'), findsNothing);
   });
@@ -511,7 +512,8 @@ void main() {
     );
     await _pump(tester, model);
     await _submit(tester, 'phrase');
-    expect(find.text('Daemon reconnect decision · You · now'), findsOneWidget);
+    expect(find.text('Daemon reconnect decision'), findsOneWidget);
+    expect(find.text(' · You · now'), findsOneWidget);
   });
 
   testWidgets('an untitled one says so', (tester) async {
@@ -528,7 +530,8 @@ void main() {
     );
     await _pump(tester, model);
     await _submit(tester, 'phrase');
-    expect(find.text('Untitled conversation · You · now'), findsOneWidget);
+    expect(find.text('Untitled conversation'), findsOneWidget);
+    expect(find.text(' · You · now'), findsOneWidget);
   });
 
   testWidgets('no id is shown', (tester) async {

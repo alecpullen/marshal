@@ -108,10 +108,8 @@ void main() {
     final view = ThreadViewState()..draft = '';
     await _pumpThread(tester, view: view, source: _source());
     await _recall(tester, view, 'daemon reconnect');
-    expect(
-      find.text('This conversation · You · 5m'),
-      findsOneWidget,
-    );
+    expect(find.text('This conversation'), findsOneWidget);
+    expect(find.text(' · You · 5m'), findsOneWidget);
     expect(find.textContaining('Daemon reconnect decision'), findsNothing);
     expect(find.textContaining('s-1'), findsNothing);
   });

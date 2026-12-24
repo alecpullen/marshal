@@ -196,7 +196,7 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind, role string) (fact
 	if routes := factoryApprovedPoolRoutes(i, factoryProviderStepKind(kind, stepRole)); len(routes) > 0 {
 		return c.poolProviderHeld(i, routes, kind, seam, float64(percent)/100)
 	}
-	provider := factoryRouteProvider(i, role)
+	provider := factoryRouteProvider(i, stepRole)
 	if provider == "" {
 		return factoryProviderHold{}, false
 	}
@@ -301,8 +301,10 @@ func (c *FactoryController) factoryNextWorkerTurn(i FactoryItem) (string, string
 		kind, role = e.Kind, e.WorkerRole
 		if !factoryProviderTurnSteps[kind] && e.Kind == "park" && factoryProviderTurnSteps[e.ResumeTo] {
 			// A prepared park spends no provider itself; the turn it hands the
-			// item to does.
-			kind = e.ResumeTo
+			// item to does. Its role is re-derived from that destination step,
+			// never the parked worker's: a reviewer park hands off to the
+			// implementer's repair, not to a reviewer turn.
+			kind, role = e.ResumeTo, ""
 		}
 	case !factoryLaneStarted(i):
 		// An item that has not started asks for a spawn first, whatever

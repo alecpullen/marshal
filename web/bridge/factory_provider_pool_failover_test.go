@@ -116,6 +116,56 @@ func TestProviderHeldAllowsPoolOverflow(t *testing.T) {
 	}
 }
 
+// TestAPreparedParkHandsToTheDestinationRolesPinnedRoute pins that a prepared
+// park's hand-off step takes the destination's worker role: a reviewer park
+// handing off to the implementer's repair is held on the implementer's pinned
+// route, never the reviewer's, and a bare review kind with no role resolves the
+// reviewer's pinned route.
+func TestAPreparedParkHandsToTheDestinationRolesPinnedRoute(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)}
+	usage := newPlanUsageStub()
+	c := NewFactoryController(nil, nil, clock.now)
+	c.SetPlanUsage(usage.seam())
+	route := func(model string) json.RawMessage {
+		return json.RawMessage(`{"model":"` + model + `"}`)
+	}
+	item := FactoryItem{
+		ID:    "park-handoff",
+		State: "reviewing",
+		Approvals: []FactoryApproval{{
+			Revision: 1,
+			Config: FactoryConfig{
+				ImplementerRouting: route("beta/model"),
+				ReviewerRouting:    route("alpha/model"),
+			},
+		}},
+		Effects: []FactoryEffect{{
+			ID: "park-review", Kind: "park", Status: "prepared",
+			WorkerRole: "reviewer", ResumeTo: "implement",
+		}},
+	}
+	if kind, role := c.factoryNextWorkerTurn(item); kind != "implement" || role != "implementer" {
+		t.Fatalf("a prepared reviewer park hands the turn to %q/%q, want implement/implementer", kind, role)
+	}
+	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
+	usage.set(reading("beta", "week", 0.10, 40*time.Minute, clock.at))
+	if hold, held := c.providerHeld(item, "implement", ""); held {
+		t.Fatalf("the implementer hand-off was held on the reviewer's pinned provider: %+v", hold)
+	}
+	usage.set(reading("beta", "week", 0.98, 40*time.Minute, clock.at))
+	if hold, held := c.providerHeld(item, "implement", ""); !held || hold.provider != "beta" {
+		t.Fatalf("the implementer hand-off was not held on its own pinned provider: %+v held=%v", hold, held)
+	}
+
+	// A review step arriving with no role resolves the reviewer's pinned route,
+	// not the implementer's.
+	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
+	usage.set(reading("beta", "week", 0.10, 40*time.Minute, clock.at))
+	if hold, held := c.providerHeld(item, "review", ""); !held || hold.provider != "alpha" {
+		t.Fatalf("a review step with no role was not held on the reviewer's pinned provider: %+v held=%v", hold, held)
+	}
+}
+
 // poolFailoverEffects is an effects double whose first implement turn is refused
 // by alpha's usage limit and whose later turns succeed on the route the pool
 // admitted them on.

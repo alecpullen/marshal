@@ -849,6 +849,12 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 		// revision has no reviewer pool and no frozen reviewer routes.
 		candidate.ReviewerPool = ""
 	}
+	if sel.hasImplementer {
+		// An implementer route change moves the implementer off its pool, for
+		// the same reason and symmetrically: the selected route is what the new
+		// revision runs on, never a stale pool beside it.
+		candidate.ImplementerPool = ""
+	}
 	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) &&
 		bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) &&
 		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) {
@@ -866,8 +872,12 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 		Config:                   factoryCloneConfig(candidate),
 		AcceptanceCriteria:       factoryCloneResolvedCriteria(last.AcceptanceCriteria),
 		AcceptanceCriteriaDigest: last.AcceptanceCriteriaDigest,
-		ImplementerPoolRoutes:    factoryClonePoolRoutes(last.ImplementerPoolRoutes),
 		ApprovedAt:               now,
+	}
+	if !sel.hasImplementer {
+		// Moving the reviewer's route leaves the implementer's pool in force; an
+		// implementer route change clears ImplementerPool above and freezes none.
+		approval.ImplementerPoolRoutes = factoryClonePoolRoutes(last.ImplementerPoolRoutes)
 	}
 	if !sel.hasReviewer && !sel.hasFollowUpReviewer {
 		// Moving the implementer's route leaves the reviewer's pool in force; a
@@ -909,10 +919,8 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	approval.ImplementerSubagents = previous.ImplementerSubagents
 	approval.ReviewerSubagents = previous.ReviewerSubagents
 	approval.PrePublish = factoryClonePrePublish(previous.PrePublish)
-	approval.ImplementerPoolRoutes = factoryClonePoolRoutes(previous.ImplementerPoolRoutes)
-	if sel, selErr := factoryRouteSelectionOf(c); selErr == nil && !sel.hasReviewer && !sel.hasFollowUpReviewer {
-		approval.ReviewerPoolRoutes = factoryClonePoolRoutes(previous.ReviewerPoolRoutes)
-	}
+	// The frozen pool routes are carried (or dropped) by factoryRouteApproval,
+	// which every route-change path reaches, so they are cloned there alone.
 	// The approved criteria and their digest describe the work, not the route:
 	// a route-only revision carries them verbatim, so moving a route can never
 	// lower or change what was approved.

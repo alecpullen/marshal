@@ -725,8 +725,9 @@ func TestMovingTheReviewerRouteLeavesThePool(t *testing.T) {
 
 // TestABulkRouteChangeCarriesTheFrozenPools pins that the bulk route change
 // path builds its revision through the same pool rule as set_route: moving the
-// implementer route keeps both frozen pools, and moving the reviewer route
-// clears the reviewer's pool and its routes.
+// implementer route clears the implementer's pool and its routes while keeping
+// the reviewer's frozen pool, and moving the reviewer route clears the
+// reviewer's pool and its routes while keeping the implementer's.
 func TestABulkRouteChangeCarriesTheFrozenPools(t *testing.T) {
 	f := newFactoryPoolFixture(t)
 	c := routeChangeController(t, f)
@@ -756,8 +757,11 @@ func TestABulkRouteChangeCarriesTheFrozenPools(t *testing.T) {
 	if next.Config.ReviewerPool != "pilot" || len(next.ReviewerPoolRoutes) != 2 || next.ReviewerPoolRoutes[0].Model != "alpha/model" {
 		t.Fatalf("moving the implementer route dropped the reviewer pool: %q %+v", next.Config.ReviewerPool, next.ReviewerPoolRoutes)
 	}
-	if len(next.ImplementerPoolRoutes) != 2 || next.ImplementerPoolRoutes[0].Model != "alpha/model" {
-		t.Fatalf("moving the implementer route dropped the implementer pool: %+v", next.ImplementerPoolRoutes)
+	if next.Config.ImplementerPool != "" {
+		t.Fatalf("moving the implementer route left implementerPool = %q, want cleared", next.Config.ImplementerPool)
+	}
+	if len(next.ImplementerPoolRoutes) != 0 {
+		t.Fatalf("moving the implementer route left frozen implementer routes: %+v", next.ImplementerPoolRoutes)
 	}
 
 	reviewed := routeChangeItem(t, f, f.root, "bulk-reviewer", func(a *FactoryApproval, dst *FactoryItem) {

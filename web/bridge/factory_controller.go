@@ -2816,8 +2816,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					return i, nil, fmt.Errorf("factory: no round after reviewer park")
 				}
 				if len(i.Approvals) == 0 {
-					// No approved configuration to derive the next step under.
-					return i, nil, nil
+					return i, nil, fmt.Errorf("factory: no approval after reviewer park")
 				}
 				// The reviewer read this head while its checks were still running,
 				// so the round's evidence is copied here as it is after a publish:

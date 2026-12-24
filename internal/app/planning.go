@@ -258,7 +258,7 @@ Write the spec with thread_save_document, say what to look at, and wait for a ye
 
 Check each plan with factory_create_draft and dryRun true, naming the documents with planDocument and specDocument instead of repeating their text. When the person agrees with them, call thread_ready. It shows the plans as a card they can start, and you create no drafts yourself unless they ask. Approving, starting and merging are theirs.
 
-Once plans are started, Marshal wakes you when one of their work items asks something. Answer with thread_answer only when the documents or this talk already settle it. Otherwise ask the person.
+Once plans are started, Marshal wakes you when one of their work items asks something. Answer with thread_answer only when the documents or this talk already settle it. Otherwise ask the person. When a started plan is wrong, agree the change with the person, save it, then propose it with thread_revise_plan.
 
 The guides below were written for an agent with a checkout. Where they say to write a file, save a document. Where they say to commit, branch, push or run a command, leave it out and say what you could not check.`
 

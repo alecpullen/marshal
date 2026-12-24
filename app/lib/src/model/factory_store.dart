@@ -17,6 +17,8 @@ import 'factory_change.dart';
 import 'factory_hold.dart' show CallerState;
 import 'factory_priority.dart';
 import 'fleet_store.dart' show describeFailure;
+import 'floor_model.dart' show isMergedToday;
+import 'merge_phase.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'plan_progress.dart';
@@ -88,6 +90,7 @@ class FactoryStore extends ChangeNotifier {
     this.idlePoll = const Duration(seconds: 60),
     DateTime Function()? now,
     Future<void> Function(Duration)? wait,
+    this._settleTimer = Timer.new,
   }) : _now = now ?? DateTime.now,
        _wait = wait ?? ((duration) => Future<void>.delayed(duration)) {
     _hosts.addListener(_hostsChanged);
@@ -95,6 +98,131 @@ class FactoryStore extends ChangeNotifier {
   }
 
   final HostRegistry _hosts;
+
+  /// How long a merged item says so where it was, how long its row takes to
+  /// leave, and how long its arrival under Merged today is drawn.
+  static const mergeSettle = Duration(seconds: 2);
+  static const mergeLeave = Duration(milliseconds: 300);
+  static const mergeArrive = Duration(milliseconds: 600);
+
+  /// Merges asked for whose answer has not come back.
+  final _pressed = <(String, String)>{};
+
+  /// Items last seen still to be merged: the ones whose merge, once seen,
+  /// settles rather than appearing under Merged today unannounced.
+  final _unmerged = <(String, String)>{};
+
+  /// Merges just confirmed, at the step each has reached.
+  final _settling = <(String, String), MergePhase>{};
+  final _settleTimers = <(String, String), Timer>{};
+
+  /// Merges already announced, so each is said once.
+  final _announcedMerging = <(String, String)>{};
+
+  /// When a row the list no longer names was last asked about.
+  final _mergeProbed = <String, DateTime>{};
+
+  final _mergeAnnouncements = StreamController<String>.broadcast(sync: true);
+
+  /// What to tell assistive technology about a merge: "Merging <title>" and
+  /// "Merged <title>", once each.
+  Stream<String> get mergeAnnouncements => _mergeAnnouncements.stream;
+
+  /// What the store knows of each merge beyond the item itself, by host and id
+  /// (`merge_phase.dart`).
+  Map<(String, String), MergePhase> get mergePhases {
+    final phases = <(String, String), MergePhase>{};
+    for (final MapEntry(key: host, value: items) in _items.entries) {
+      for (final item in items) {
+        final key = (host, item.id);
+        final settling = _settling[key];
+        if (settling != null) {
+          phases[key] = settling;
+        } else if (_pressed.contains(key) || mergeBatchActive(item)) {
+          phases[key] = mergeWaitsTurn(item, items)
+              ? MergePhase.waiting
+              : MergePhase.merging;
+        }
+      }
+    }
+    return phases;
+  }
+
+  MergePhase? mergePhaseFor(String host, String id) => mergePhases[(host, id)];
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    _trackMerges();
+    super.notifyListeners();
+  }
+
+  /// Notices merges beginning and landing, whichever read brought them.
+  void _trackMerges() {
+    for (final MapEntry(key: host, value: items) in _items.entries) {
+      for (final item in items) {
+        final key = (host, item.id);
+        if (_pressed.contains(key) || mergeBatchActive(item)) {
+          _unmerged.add(key);
+          if (_announcedMerging.add(key)) _announce('Merging', item);
+        } else if (itemIsMerged(item)) {
+          if (_unmerged.remove(key)) _settle(key, item);
+        } else {
+          // A merge that failed, or was refused, can be asked for again.
+          _announcedMerging.remove(key);
+          if (item.state == 'ready') {
+            _unmerged.add(key);
+          } else if (item.state != 'stopping') {
+            _unmerged.remove(key);
+          }
+        }
+      }
+    }
+  }
+
+  void _announce(String word, FactoryItem item) {
+    final title = item.title.trim();
+    _mergeAnnouncements.add('$word ${title.isEmpty ? item.id : title}');
+  }
+
+  /// Holds a just-merged row where it is, then lets it leave and arrive.
+  void _settle((String, String) key, FactoryItem item) {
+    _announcedMerging.remove(key);
+    _announce('Merged', item);
+    void step(MergePhase? phase, Duration after, void Function() then) {
+      _settleTimers[key]?.cancel();
+      _settleTimers[key] = _settleTimer(after, () {
+        if (phase == null) {
+          _settling.remove(key);
+          _settleTimers.remove(key);
+        } else {
+          _settling[key] = phase;
+          then();
+        }
+        notifyListeners();
+      });
+    }
+
+    _settling[key] = MergePhase.merged;
+    step(
+      MergePhase.leaving,
+      mergeSettle,
+      () => step(
+        MergePhase.arrived,
+        mergeLeave,
+        () => step(null, mergeArrive, () {}),
+      ),
+    );
+  }
+
+  /// Whether a row the list has stopped naming is still to be shown: it was
+  /// being merged or about to be, or it merged today. A closed item leaves the
+  /// list, and a merge's row must not vanish with it.
+  bool _keepsForMerge(String host, FactoryItem held) {
+    final key = (host, held.id);
+    if (_settling.containsKey(key) || _unmerged.contains(key)) return true;
+    return held.state == 'closed' && isMergedToday(held, _now());
+  }
 
   /// How often the list is read while an item is live.
   final Duration activePoll;
@@ -104,6 +232,9 @@ class FactoryStore extends ChangeNotifier {
 
   final DateTime Function() _now;
   final Future<void> Function(Duration) _wait;
+
+  /// Times a merged row's steps; a timer, so dispose can cancel them.
+  final Timer Function(Duration, void Function()) _settleTimer;
 
   /// The deadline of the one pending recovery tick, or null when none is
   /// armed. A refresh recomputes it from the read it just finished, so a host
@@ -1211,6 +1342,14 @@ class FactoryStore extends ChangeNotifier {
       if (_open.containsKey(key)) {
         next.add(held);
         if (_openProbed.add(key)) probe.add(held.id);
+      } else if (_keepsForMerge(name, held)) {
+        next.add(held);
+        final asked = _mergeProbed[key];
+        if (held.state != 'closed' &&
+            (asked == null || _now().difference(asked) >= activePoll)) {
+          _mergeProbed[key] = _now();
+          probe.add(held.id);
+        }
       } else {
         _full.remove(key);
       }
@@ -2381,6 +2520,7 @@ class FactoryStore extends ChangeNotifier {
     required String spec,
     required int baseRevision,
     required String baseHash,
+    String reason = '',
     bool autoAssess = true,
     List<FactoryAcceptanceCriterion>? acceptanceCriteria,
   }) => command(
@@ -2393,6 +2533,7 @@ class FactoryStore extends ChangeNotifier {
         'spec': spec,
         'baseRevision': baseRevision,
         'baseHash': baseHash,
+        if (reason.trim().isNotEmpty) 'reason': reason,
         'autoAssess': autoAssess,
         if (acceptanceCriteria != null)
           'acceptanceCriteria': [
@@ -2779,6 +2920,10 @@ class FactoryStore extends ChangeNotifier {
     if (target == null) throw StateError(noMergeTargetNote);
     final active = runActiveOfItem(item!);
     if (active && runChoice.isEmpty) throw StateError(noMergeRunChoiceNote);
+    final key = (host, id);
+    // Said at once, before the bridge answers: nobody can press twice.
+    _pressed.add(key);
+    notifyListeners();
     return command(
       host,
       id,
@@ -2801,7 +2946,10 @@ class FactoryStore extends ChangeNotifier {
           if (active) 'runChoice': runChoice,
         },
       }),
-    );
+    ).whenComplete(() {
+      _pressed.remove(key);
+      notifyListeners();
+    });
   }
 
   /// One command with every field the wire requires, so a screen names only
@@ -3048,6 +3196,10 @@ class FactoryStore extends ChangeNotifier {
     }
     return null;
   }
+
+  /// The client that reaches [host], when the Studio knows it: a model that
+  /// reads a route no other screen names takes it from here (pictures P5).
+  BridgeClient? clientFor(String host) => _ownerOf(host)?.client;
 
   /// Remembers the newest version this host lifetime has reported for [id].
   /// A snapshot and a stream frame both move it; a replayed older frame does
@@ -3300,9 +3452,17 @@ class FactoryStore extends ChangeNotifier {
       return;
     }
     _wanted.remove(key);
+    // A row kept for its merge that turns out to have ended without one goes,
+    // as the list says.
+    final ended =
+        _mergeProbed.containsKey(_key(name, id)) &&
+        !_open.containsKey(_key(name, id)) &&
+        (item.state == 'closed' || item.state == 'discarded') &&
+        !itemIsMerged(item);
+    if (ended) _unmerged.remove((name, id));
     final next = <FactoryItem>[
       for (final each in _items[name] ?? const <FactoryItem>[])
-        each.id == id ? item : each,
+        if (each.id != id) each else if (!ended) item,
     ];
     _items[name] = List.unmodifiable(next);
     _full.add(_key(name, id));
@@ -3564,6 +3724,10 @@ class FactoryStore extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final timer in _settleTimers.values) {
+      timer.cancel();
+    }
+    unawaited(_mergeAnnouncements.close());
     stop();
     // A refresh waiting on a route that never answers must not hold its caller
     // after the store is gone. The reads themselves finish on their own; their

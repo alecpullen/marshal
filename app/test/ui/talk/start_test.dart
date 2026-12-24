@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../support/talk_screens.dart';
@@ -55,5 +56,39 @@ void main() {
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the model note shows at 390 and 1440 with nothing cut off', (
+    tester,
+  ) async {
+    const note =
+        'Ollama is at its limit, so this thread starts on deepseek-chat.';
+    for (final width in [390.0, 1440.0]) {
+      tester.view.physicalSize = Size(width, 844);
+      tester.view.devicePixelRatio = 1;
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: newTalkScreen(
+            models: const ModelSlots(
+              default_: 'deepseek/deepseek-chat',
+              thread: 'ollama/qwen3-coder',
+            ),
+            usage: talkLimitedUsage(),
+          ),
+        ),
+      );
+      await settle(tester);
+
+      final finder = find.text(note);
+      expect(finder, findsOneWidget, reason: 'at $width wide');
+      final rect = tester.getRect(finder);
+      expect(rect.left, greaterThanOrEqualTo(0), reason: 'at $width wide');
+      expect(rect.right, lessThanOrEqualTo(width), reason: 'at $width wide');
+      expect(rect.top, greaterThanOrEqualTo(0), reason: 'at $width wide');
+      expect(rect.bottom, lessThanOrEqualTo(844), reason: 'at $width wide');
+      expect(tester.takeException(), isNull, reason: 'at $width wide');
+    }
+    tester.view.reset();
   });
 }

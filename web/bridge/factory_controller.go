@@ -5245,6 +5245,13 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 		}
 	}
 	c := &FactoryController{store: store, effects: effects, hosts: hosts, hostOrder: order, now: now, execCancels: map[string]context.CancelFunc{}, collectCancels: map[string]*factoryCollector{}, pendingSlots: map[string]struct{}{}, tickWait: factoryTickWaitsDispatched, wake: make(chan struct{}, 1), readyWake: make(chan struct{}, 1), after: time.After, passWatchAfter: time.After, diskSpace: defaultDiskSpace(), capacities: map[string]factoryHostCapacityReport{}, memoryAvailable: factoryMemoryAvailable, hostWaits: map[string]factoryHostWait{}, reach: map[string]factoryHostReach{}}
+	// The seed reads an approved picture's bytes from the store, so the effects'
+	// local host reaches the pictures this store holds (pictures P2).
+	if store != nil {
+		if fx, ok := effects.(*factoryEffects); ok && fx != nil {
+			fx.setPictureStore(&store.pictures)
+		}
+	}
 	if store != nil {
 		c.stuckDir = filepath.Join(store.dir, "..", "stuck-pass")
 	}
@@ -10344,6 +10351,9 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	if err := factoryHoldAdmits(*i, c, p, now); err != nil {
 		return err
 	}
+	if err := factoryThreadCommandAdmits(*i, c, p); err != nil {
+		return err
+	}
 	// A person's decision about the item revokes a merge the batch carries
 	// forward on its own (factory_merge_target.go).
 	factoryCancelCarriedMerge(i, c.Kind, now)
@@ -10376,7 +10386,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
 		criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
-		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot, criteriaDigest), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
+		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHashFor(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot, criteriaDigest, i.Draft.Pictures), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, Pictures: factoryClonePictures(i.Draft.Pictures), ApprovedAt: now}
 		if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 			// The resolved pair this revision freezes rides the same append as
 			// the approval, so a later default change cannot reach it.
@@ -10599,7 +10609,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			}
 			criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
 			criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
-			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHashWithCriteria(r.Plan, r.Spec, r.EditSnapshot, criteriaDigest), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, ApprovedAt: now}
+			a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: r.Plan, Spec: r.Spec, PlanFrom: factoryCloneSource(r.PlanFrom), SpecFrom: factoryCloneSource(r.SpecFrom), PlanHash: factoryApprovalHashFor(r.Plan, r.Spec, r.EditSnapshot, criteriaDigest, r.Pictures), Config: factoryCloneConfig(r.Config), EditSnapshot: factoryCloneSnapshot(r.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, Pictures: factoryClonePictures(r.Pictures), ApprovedAt: now}
 			if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 				a.ImplementerSubagents, a.ReviewerSubagents = *c.ImplementerFreeze, *c.ReviewerFreeze
 			}
@@ -10795,6 +10805,45 @@ func factoryRevisionSavable(i FactoryItem) error {
 	return fmt.Errorf("%w: a plan revision cannot be saved while the item is %s", ErrFactoryConflict, i.State)
 }
 
+// factoryRevisionReason keeps a proposal's reason: trimmed and at most 500
+// characters. It is shown to the person and never part of the candidate hash.
+func factoryRevisionReason(raw string) string {
+	reason := strings.TrimSpace(raw)
+	if runes := []rune(reason); len(runes) > 500 {
+		reason = string(runes[:500])
+	}
+	return reason
+}
+
+// factoryThreadPrincipal reports whether p is a Marshal thread's own principal.
+func factoryThreadPrincipal(p *factoryPrincipal) bool {
+	if p == nil || strings.TrimSpace(p.ThreadID) == "" {
+		return false
+	}
+	return p.ClientID == "thread:"+p.ThreadID
+}
+
+// factoryThreadCommandAdmits keeps a thread's principal to the commands it may
+// run on the factory command path: answering a question and proposing or
+// superseding a plan change of its own item. Authorizing, rejecting and the
+// rest of the revision lifecycle stay the person's, by this path and not only
+// because no tool offers them.
+func factoryThreadCommandAdmits(i FactoryItem, c FactoryCommand, p *factoryPrincipal) error {
+	if !factoryThreadPrincipal(p) {
+		return nil
+	}
+	switch c.Kind {
+	case "answer":
+		return nil
+	case "revision_propose", "revision_supersede":
+		if !threadItemOwnedBy(i, p.ThreadID) {
+			return fmt.Errorf("%w: a thread may only change its own work item", errFactoryDenied)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: a thread cannot %s", errFactoryDenied, c.Kind)
+}
+
 // factoryRevisionProposalAt finds the named proposal and refuses a command
 // written against a different version, so a caller whose view is stale
 // conflicts instead of moving someone else's decision.
@@ -10882,6 +10931,7 @@ func factoryApplyRevisionPropose(i *FactoryItem, c FactoryCommand, p *factoryPri
 		AssessmentState:          "not_requested",
 		CreatedAt:                now,
 		UpdatedAt:                now,
+		Reason:                   factoryRevisionReason(r.Reason),
 	}
 	if autoAssess {
 		// The intent is journalled with the proposal, in the same append: a

@@ -7,6 +7,9 @@
 /// first entry in the registry of screens the enforcement tests pump.
 library;
 
+import 'dart:convert';
+import 'dart:typed_data';
+
 import '../../model/run_model.dart' show RunLane;
 import '../../model/section_model.dart';
 import '../kit/kit.dart';
@@ -89,6 +92,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Pill', _pills()),
         ..._section('Dot', _dots(e)),
         ..._section('RunningBar', _runningBars()),
+        ..._section('RowMotion, Announcer', _rowMotions()),
         ..._section('Label', _labels()),
         ..._section('Tabs', _tabs()),
         ..._section('Segments', _segments()),
@@ -148,6 +152,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('LiveRow', _liveRows()),
         ..._section('Composer', _composers()),
         ..._section('StateMessage', _states()),
+        ..._section('PicturePair', _picturePairs()),
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
         ..._section('UsageMenu', _usageMenus()),
@@ -161,6 +166,42 @@ class _GalleryState extends State<Gallery> {
         ..._section('SectionPage', [_sectionPage()]),
       ],
     );
+  }
+
+  /// `PicturePair`: two captioned pictures, a press opening one full size, and
+  /// its loading, missing and failed states.
+  List<Widget> _picturePairs() {
+    // A 1x1 transparent PNG: the gallery specimen needs real decodable bytes.
+    final png = Uint8List.fromList(
+      base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+      ),
+    );
+    return [
+      PicturePair(
+        before: PictureTile(caption: 'Before', bytes: png),
+        after: PictureTile(caption: 'After', bytes: png),
+        semanticLabel: 'work item, ready, 390, light',
+      ),
+      PicturePair(
+        after: PictureTile(caption: 'After', bytes: png),
+        semanticLabel: 'a new screen, ready, 390, light',
+      ),
+      PicturePair(
+        before: PictureTile(caption: 'Before', missing: true),
+        after: PictureTile(
+          caption: 'After',
+          failure: 'The picture could not be read.',
+          onRetry: _noop,
+        ),
+        semanticLabel: 'work item, error, 1440, dark',
+      ),
+      PicturePair(
+        before: PictureTile(caption: 'Before', loading: true),
+        after: PictureTile(caption: 'After', loading: true),
+        semanticLabel: 'work item, loading, 390, dark',
+      ),
+    ];
   }
 
   /// One section: its label, then its specimens a gap apart.
@@ -395,6 +436,16 @@ class _GalleryState extends State<Gallery> {
   ];
 
   List<Widget> _runningBars() => [_narrow(Layout.reading, const RunningBar())];
+
+  List<Widget> _rowMotions() => [
+    const Announcer(
+      messages: null,
+      child: RowMotion(
+        move: RowMove.rest,
+        child: Text('A row that can move to another group'),
+      ),
+    ),
+  ];
 
   List<Widget> _labels() => [
     const Label('Projects'),

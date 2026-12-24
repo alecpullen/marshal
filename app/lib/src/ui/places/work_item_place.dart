@@ -10,6 +10,7 @@ import '../../model/factory_usage_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart';
 import '../../model/item_overview_store.dart';
+import '../../model/item_pictures_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/parked_transcript_store.dart';
 import '../../model/pulls_model.dart';
@@ -63,7 +64,17 @@ class WorkItemPlace extends StatefulWidget {
     this.desk,
     this.worker,
     this.onWorker,
+    this.planChangeThreadTitle,
+    this.onOpenPlanChangeThread,
   });
+
+  /// The title of a thread that proposed a plan change, by its id, for the
+  /// card the page draws. Null leaves the card naming it "a thread".
+  final String? Function(String threadID)? planChangeThreadTitle;
+
+  /// Opens a proposing thread's screen, for the card the page draws. Null
+  /// leaves the card's name plain text.
+  final void Function(String threadID)? onOpenPlanChangeThread;
 
   /// The worker whose transcript is open, as the place names it. It is read
   /// only with [onWorker].
@@ -167,6 +178,19 @@ class WorkItemPlace extends StatefulWidget {
 }
 
 class _WorkItemPlaceState extends State<WorkItemPlace> {
+  /// The item's pictures, read when its Changes tab opens (pictures P5).
+  ItemPicturesModel? _pictures;
+
+  ItemPicturesModel? _picturesFor(String host, String itemId) {
+    final client = widget.factory.clientFor(host);
+    if (client == null) return _pictures;
+    if (_pictures == null || _pictures!.itemId != itemId) {
+      _pictures?.dispose();
+      _pictures = ItemPicturesModel.withClient(client, itemId: itemId);
+    }
+    return _pictures;
+  }
+
   /// The requests this item's workers are parked on, as asks a person answers
   /// here (factory reliability finding 7).
   ///
@@ -306,6 +330,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     widget.factory.close(widget.thread.host, widget.thread.id);
     widget.factory.removeListener(_factoryChanged);
     widget.pulls?.removeListener(_changed);
+    _pictures?.dispose();
     _backlog?.dispose();
     for (final view in _workerViews.values) {
       view.dispose();
@@ -366,6 +391,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       progress: store.progressOf(host, item.id),
       caller: store.callerOf(host),
       callerState: store.callerStateOf(host),
+      merge: store.mergePhaseFor(host, item.id),
     );
     // Who is asking decides what a held item offers (factory hold D18).
     if (item.hold != null && store.callerStateOf(host) == CallerState.loading) {
@@ -397,6 +423,9 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       askDraft: widget.askDraft,
       desk: widget.desk,
       factory: store,
+      planChangeThreadTitle: widget.planChangeThreadTitle,
+      onOpenPlanChangeThread: widget.onOpenPlanChangeThread,
+      insideThreadID: null,
       center: worker == null
           ? null
           : WorkerPage(
@@ -498,6 +527,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
               host,
               view,
               proposed: view.planChange!.proposed,
+              reason: view.planChange!.reason,
             ),
       // The files this draft was built from, re-read at the refs it recorded
       // (factory-authoring 4 D2). Only a draft with a recorded source offers it,
@@ -550,6 +580,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
             },
       now: widget.now,
       pulls: pulls,
+      pictures: _picturesFor(host, item.id),
       conflict: _error ?? store.conflictOf(host, item.id),
       outcome: store.outcomeOf(host, item.id),
       usage: usage,
@@ -654,6 +685,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     String host,
     WorkItemView view, {
     String? proposed,
+    String reason = '',
   }) async {
     final profiles = await widget.factory.verificationProfiles(
       host,
@@ -675,6 +707,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+          reason: reason,
         );
       },
       submitWithCriteria: (plan, criteria) async {
@@ -685,6 +718,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+          reason: reason,
           acceptanceCriteria: criteria,
         );
       },

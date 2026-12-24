@@ -172,6 +172,9 @@ type floorOrder struct {
 	// WorkerAsk is the request the item's worker agent is parked on when the
 	// queue says the item waits on a person and the item holds no decision.
 	WorkerAsk *contract.FactoryWorkerAsk
+	// MergeWaits says the item's merge is behind another one; floorRows
+	// derives it from the list's own orders.
+	MergeWaits bool
 }
 
 // floorRow is one row of the attention list: a work item, the group it belongs
@@ -243,6 +246,7 @@ func floorRows(orders []floorOrder, statuses map[string]contract.FactoryItemStat
 	}
 	rows := make([]floorRow, 0, len(orders))
 	for _, order := range orders {
+		order.MergeWaits = floorMergeWaits(order, orders)
 		status, known := statuses[order.Item.ID]
 		var statusPtr *contract.FactoryItemStatus
 		if known {
@@ -268,6 +272,12 @@ func floorRows(orders []floorOrder, statuses map[string]contract.FactoryItemStat
 			since, hasSince = mergedAt, true
 		} else {
 			since, hasSince = floorSinceOf(statusPtr)
+		}
+		// A ready row keeps the time it has waited, and so its place, while
+		// its status has moved on to the merge.
+		waitsOnPerson := statusPtr != nil && strings.TrimSpace(statusPtr.WaitingOn) == contract.FactoryWaitingPerson
+		if group == floorWaitReady && !waitsOnPerson && (floorMergeHolds(order) || floorWaitsOnAMerge(statusPtr)) {
+			since, hasSince = floorReadySince(order.Item)
 		}
 		rows = append(rows, floorRow{
 			Order:         order,
@@ -298,6 +308,19 @@ func floorWaitGroupOf(order floorOrder, status *contract.FactoryItemStatus, merg
 	waiting := ""
 	if status != nil {
 		waiting = strings.TrimSpace(status.WaitingOn)
+	}
+	// A merge asked for leaves the item where it was until it has landed.
+	if floorMergeHolds(order) {
+		return floorWaitReady, true
+	}
+	if floorMergeLanded(order.Item) {
+		return floorWaitMerged, finishedRow()
+	}
+	if floorMergeFailed(order.Item) {
+		return floorWaitYou, true
+	}
+	if !merged && floorWaitsOnAMerge(status) && order.WorkerAsk == nil && floorReadyToMerge(order.Item) {
+		return floorWaitReady, true
 	}
 	if waiting == "" {
 		// No status: the thread's own status says who has the move, and the row
@@ -358,10 +381,21 @@ func floorWaitGroupOf(order floorOrder, status *contract.FactoryItemStatus, merg
 }
 
 // floorReadyToMerge reports whether item is ready and nothing but the person's
-// merge is left: no decision to answer and no merge already running. A merge in
-// flight is the bridge's to finish, so it is drawn as the work it is.
+// merge is left: no decision to answer, no merge already running and none that
+// failed.
 func floorReadyToMerge(item contract.FactoryItemSummary) bool {
-	return item.State == "ready" && item.Decision == nil && floorActiveMerge(item) == nil
+	return item.State == "ready" && item.Decision == nil && floorActiveMerge(item) == nil && !floorMergeFailed(item)
+}
+
+// floorWaitsOnAMerge reports whether status is what the bridge says of a ready
+// item whose merge it has begun or finished, when the item itself has not yet
+// said so.
+func floorWaitsOnAMerge(status *contract.FactoryItemStatus) bool {
+	if status == nil {
+		return false
+	}
+	waiting := strings.TrimSpace(status.WaitingOn)
+	return waiting == contract.FactoryWaitingWorker || waiting == contract.FactoryWaitingNone
 }
 
 // floorActiveMerge is the merge batch the bridge is driving, or nil.
@@ -483,6 +517,12 @@ func floorNowLine(order floorOrder, status *contract.FactoryItemStatus, group fl
 	item := order.Item
 	switch group {
 	case floorWaitReady:
+		if floorMergeHolds(order) {
+			if order.MergeWaits {
+				return "Waiting its turn to merge"
+			}
+			return "Merging…"
+		}
 		need, ok := floorUnmergedNeedOf(item)
 		if !ok {
 			return "Ready to merge"
@@ -498,6 +538,9 @@ func floorNowLine(order floorOrder, status *contract.FactoryItemStatus, group fl
 		}
 		return "Ready to merge after " + floorLower(title) + " (" + short + ")"
 	case floorWaitYou:
+		if step, ok := floorStoppedStep(item); ok && floorMergeFailed(item) {
+			return floorStoppedWords(step)
+		}
 		if decision := item.Decision; decision != nil {
 			if question := floorFirstLine(decision.Question); question != "" {
 				return question
@@ -667,6 +710,9 @@ const floorCompleteLabel = "Complete"
 func floorActionOf(order floorOrder, group floorWaitGroup) string {
 	switch group {
 	case floorWaitReady:
+		if floorMergeHolds(order) {
+			return ""
+		}
 		return floorCompleteLabel
 	case floorWaitYou:
 		item := order.Item
@@ -819,10 +865,9 @@ func floorAfterNeeds(rows []floorRow) []floorRow {
 		seen[key] = true
 		if row.Order.Item.Stack != nil {
 			for _, need := range row.Order.Item.Stack.Needs {
-				if need.Merged {
-					continue
-				}
-				if before, ok := byKey[row.Order.Host+"\x00"+need.ItemID]; ok {
+				before, ok := byKey[row.Order.Host+"\x00"+need.ItemID]
+				// A need whose merge the list is still showing is still ahead.
+				if ok && (!need.Merged || floorMergeHolds(before.Order)) {
 					place(before)
 				}
 			}
@@ -1190,6 +1235,15 @@ func floorEndStage(item contract.FactoryItemSummary) floorStage {
 func floorThreadStatusOf(item contract.FactoryItemSummary, held bool, waiting string) floorThreadStatus {
 	stopped := item.State == "stopped"
 	paused := held || floorWaitsOnScheduler(waiting)
+	// A merge asked for or just landed changes nothing until the item closes,
+	// whatever a status read before it says of a person or a worker.
+	if item.Hold == nil && item.State == "ready" && item.Decision == nil &&
+		(floorActiveMerge(item) != nil || floorMergeLanded(item)) {
+		return floorReady
+	}
+	if floorMergeFailed(item) {
+		return floorNeedsYou
+	}
 	if floorWaitsForChecksItself(item) {
 		if paused {
 			return floorIdle
@@ -1200,9 +1254,6 @@ func floorThreadStatusOf(item contract.FactoryItemSummary, held bool, waiting st
 		return floorNeedsYou
 	}
 	if item.State == "ready" {
-		if floorActiveMerge(item) != nil {
-			return floorRunning
-		}
 		return floorReady
 	}
 	if stopped && item.Completion != nil && item.Completion.StopState == "failed" {

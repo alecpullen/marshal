@@ -12,12 +12,14 @@ type Limits struct {
 const (
 	// MinMaxTokens and MaxMaxTokens bound a run's token budget.
 	MinMaxTokens = 50_000
-	MaxMaxTokens = 10_000_000
+	MaxMaxTokens = 40_000_000
 	// MaxConcurrency bounds how many groups a run reads at once.
 	MaxConcurrency = 8
 	// MaxTimeout bounds how long a run may take. The bridge's shadow deadline
-	// sits just above it.
-	MaxTimeout = 30 * time.Minute
+	// sits above it and the longest wait for the host slot.
+	MaxTimeout = 60 * time.Minute
+	// MaxLeaseWait is how long a run waits for the one before it (C1).
+	MaxLeaseWait = 20 * time.Minute
 )
 
 // resolved fills each zero field with its default: 150000, 2 and MaxWallTime.

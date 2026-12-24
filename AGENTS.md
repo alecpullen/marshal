@@ -30,6 +30,7 @@ scripts/test.sh full          # whole suite, uncached
 go test ./internal/app/...    # one package (prefer the narrowest scope)
 go vet ./...
 gofmt -w .
+(cd app && dart format lib test)   # format the Studio's Dart code; CI fails on unformatted code
 scripts/dev-daemon.sh         # rebuild this tree, restart the local daemon, print status
 scripts/dev-daemon.sh --studio  # also rebuild the browser Studio into share/marshal/studio
                               #   --dev-image also refreshes the agent container image from ./marshal
@@ -365,6 +366,8 @@ faults to look for. In short:
 - If the kit lacks a piece, extend the design system first (its §10): the
   document, the kit, the gallery and the goldens together. Never a one-off
   in a screen.
+- Run `dart format lib test` in `app/` before you commit a Dart change, generated files and tests
+  included. CI runs the same command and fails when it would change anything.
 
 These tests hold the line, in `app/test/` (`cd app && flutter test`):
 `design_rules_test.dart`, `tooltips_test.dart`, `states_test.dart`,

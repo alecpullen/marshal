@@ -39,7 +39,9 @@ const (
 )
 
 const (
-	maxSampleItems     = 20
+	// maxSampleItems bounds each coverage sample list. It matches the 40
+	// unread paths the assisted reviewer prompt can list (C5).
+	maxSampleItems     = 40
 	maxSampleTextBytes = 256
 	maxCategoryBytes   = 128
 	maxPathBytes       = 4096

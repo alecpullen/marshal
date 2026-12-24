@@ -511,7 +511,7 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 		if e != nil {
 			return nil, e
 		}
-		canonical, e := factoryCanonical(raw)
+		canonical, e := factoryCanonicalUpTo(raw, factoryCreateBodyLimit)
 		if e != nil {
 			return nil, e
 		}
@@ -556,6 +556,12 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 		resolved := plan.Resolved
 		resolved.RequestID = request
 		resolved.Needs, resolved.NotAlongside = needs, notAlongside
+		// A plan of the call keeps the pictures it sent, stored by digest as a
+		// single create's are (pictures P1). The append that writes the draft
+		// checks the bytes are really in the store.
+		if e := factoryStorePictureUploads(&s.pictures, &resolved); e != nil {
+			return nil, e
+		}
 		if e := factoryNormalize(&resolved); e != nil {
 			return nil, e
 		}

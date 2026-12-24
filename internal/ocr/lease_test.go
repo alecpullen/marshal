@@ -38,6 +38,66 @@ func runLeaseHelper(args []string) int {
 	return 0
 }
 
+func TestWaitLeaseTakesTheSlotWhenItIsFree(t *testing.T) {
+	if !platformSupported() {
+		t.Skip("advisory file locks are unsupported on this platform")
+	}
+	state := filepath.Join(t.TempDir(), "ocr-state")
+	lease, err := WaitLease(context.Background(), state, time.Second)
+	if err != nil {
+		t.Fatalf("WaitLease on a free slot: %v", err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+}
+
+func TestWaitLeaseGivesUpAfterItsWait(t *testing.T) {
+	if !platformSupported() {
+		t.Skip("advisory file locks are unsupported on this platform")
+	}
+	state := filepath.Join(t.TempDir(), "ocr-state")
+	held, err := AcquireLease(context.Background(), state)
+	if err != nil {
+		t.Fatalf("AcquireLease: %v", err)
+	}
+	defer held.Release()
+	const wait = 60 * time.Millisecond
+	start := time.Now()
+	_, err = WaitLease(context.Background(), state, wait)
+	if CodeOf(err) != CodeBusy {
+		t.Fatalf("WaitLease while held = %v (code %q), want %q", err, CodeOf(err), CodeBusy)
+	}
+	if elapsed := time.Since(start); elapsed < wait {
+		t.Fatalf("WaitLease gave up after %s, want at least %s", elapsed, wait)
+	}
+}
+
+func TestWaitLeaseStopsWhenCancelled(t *testing.T) {
+	if !platformSupported() {
+		t.Skip("advisory file locks are unsupported on this platform")
+	}
+	state := filepath.Join(t.TempDir(), "ocr-state")
+	held, err := AcquireLease(context.Background(), state)
+	if err != nil {
+		t.Fatalf("AcquireLease: %v", err)
+	}
+	defer held.Release()
+	ctx, cancel := context.WithCancel(context.Background())
+	start := time.Now()
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+	}()
+	_, err = WaitLease(ctx, state, 5*time.Second)
+	if CodeOf(err) != CodeCancelled {
+		t.Fatalf("cancelled WaitLease = %v (code %q), want %q", err, CodeOf(err), CodeCancelled)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("WaitLease returned %s after cancellation, want prompt", elapsed)
+	}
+}
+
 func TestOCRLease(t *testing.T) {
 	if !platformSupported() {
 		t.Skip("advisory file locks are unsupported on this platform")

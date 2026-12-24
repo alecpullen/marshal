@@ -76,6 +76,7 @@ _Snapshot _snapshot(StudioServices services) {
     needsYouCount: inboxModel.asks.length,
     readyPullCount: services.attention.pulls?.readyCount ?? 0,
     statuses: statuses,
+    merges: services.factory.factory?.mergePhases ?? const {},
     now: store.now,
   );
   final listed = [...floor.allOrders, ...floor.pausedOrders];

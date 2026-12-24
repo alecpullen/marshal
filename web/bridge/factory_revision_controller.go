@@ -494,7 +494,7 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 			Revision:                 active.Revision + 1,
 			Plan:                     p.Plan,
 			Spec:                     p.Spec,
-			PlanHash:                 factoryApprovalHashWithCriteria(p.Plan, p.Spec, active.EditSnapshot, criteriaDigest),
+			PlanHash:                 factoryApprovalHashFor(p.Plan, p.Spec, active.EditSnapshot, criteriaDigest, active.Pictures),
 			Config:                   factoryCloneConfig(active.Config),
 			EditSnapshot:             factoryCloneSnapshot(active.EditSnapshot),
 			ImplementerSubagents:     active.ImplementerSubagents,
@@ -502,6 +502,7 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 			PrePublish:               factoryClonePrePublish(active.PrePublish),
 			AcceptanceCriteria:       criteria,
 			AcceptanceCriteriaDigest: criteriaDigest,
+			Pictures:                 factoryClonePictures(active.Pictures),
 			ApprovedAt:               now,
 		}
 

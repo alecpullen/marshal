@@ -1269,7 +1269,7 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "requestId is required"})
 		return
 	}
-	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.Priority, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria)
+	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, a.Priority, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria, a.PictureUploads)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -1777,7 +1777,7 @@ func (s *Server) factoryToolSubmissionPlan(work *factoryToolSubmissionWork, a fa
 	// The plan's request identity is the call's and its key, so a repeat of the
 	// call names the drafts the first attempt wrote (plan 6, finding 2).
 	req, err := s.factoryToolProposal(a.ProjectID, factorySubmissionPlanRequest(a.RequestID, key),
-		plan.Title, plan.Plan, planSpec, planPriority, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside, plan.AcceptanceCriteria)
+		plan.Title, plan.Plan, planSpec, planPriority, plan.PlanSource, planSpecSource, config, plan.Needs, plan.NotAlongside, plan.AcceptanceCriteria, plan.PictureUploads)
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
@@ -2155,7 +2155,7 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 		}
 		priority = current.Priority
 	}
-	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, priority, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria)
+	req, err := s.factoryToolProposal(a.ProjectID, a.RequestID, a.Title, a.Plan, a.Spec, priority, a.PlanSource, a.SpecSource, a.Config, a.Needs, a.NotAlongside, a.AcceptanceCriteria, a.PictureUploads)
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -4308,7 +4308,7 @@ func (s *Server) factoryToolMutationRoot(projectID string) (string, error) {
 // included: they ride the same FactoryCreate the store checks and writes. The
 // sources are request options the same record carries, so the bridge reads them
 // once, outside the policy lock, exactly as it reads the text.
-func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec, priority string, planSource, specSource *FactorySourceRef, rawConfig json.RawMessage, needs, notAlongside []string, criteria []FactoryAcceptanceCriterion) (FactoryCreate, error) {
+func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec, priority string, planSource, specSource *FactorySourceRef, rawConfig json.RawMessage, needs, notAlongside []string, criteria []FactoryAcceptanceCriterion, pictures []FactoryPictureUpload) (FactoryCreate, error) {
 	root, err := s.factoryToolMutationRoot(projectID)
 	if err != nil {
 		return FactoryCreate{}, err
@@ -4332,6 +4332,7 @@ func (s *Server) factoryToolProposal(projectID, requestID, title, plan, spec, pr
 		PlanSource: planSource, SpecSource: specSource,
 		Needs: needs, NotAlongside: notAlongside,
 		AcceptanceCriteria: criteria,
+		PictureUploads:     pictures,
 	}, nil
 }
 
@@ -5475,6 +5476,9 @@ type factoryToolCreateArgs struct {
 	// D5, D7). It is optional, so a draft that states none is exactly the
 	// request it always was.
 	Priority string `json:"priority"`
+	// PictureUploads are the pictures the draft carries (pictures P1). They are
+	// optional and, as a create's, part of the request it described.
+	PictureUploads []FactoryPictureUpload `json:"pictureUploads,omitempty"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -5521,6 +5525,11 @@ type factoryToolUpdateArgs struct {
 	// omitted priority keeps the draft's current tier, and "normal" resets a
 	// prioritized draft back to normal.
 	Priority *string `json:"priority"`
+	// PictureUploads are the pictures a replacement sends with the draft
+	// (pictures P1). An omitted field keeps the draft's pictures; an empty list
+	// removes them. It is a slice rather than a pointer so JSON's nil and empty
+	// list keep the two apart.
+	PictureUploads []FactoryPictureUpload `json:"pictureUploads,omitempty"`
 }
 
 type factoryToolRankArgs struct {
@@ -5802,6 +5811,9 @@ type factoryToolSubmitPlanArgs struct {
 	// that states none inherits the submission's priority instead, exactly as it
 	// inherits a spec it states neither of.
 	Priority string `json:"priority,omitempty"`
+	// PictureUploads are this plan's pictures (pictures P1), optional like a
+	// create's.
+	PictureUploads []FactoryPictureUpload `json:"pictureUploads,omitempty"`
 }
 
 // factoryToolSubmitApprove is the approval a submission asks for. The authority
@@ -5924,7 +5936,7 @@ func (a factoryToolRevisionClaimArgs) validate() string {
 // enforces on the whole request.
 func decodeFactoryToolArgs(raw json.RawMessage, dst any) error {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || len(trimmed) > factoryRequestLimit {
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || len(trimmed) > factoryCreateBodyLimit {
 		return errFactoryToolInput
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
@@ -6299,6 +6311,20 @@ func factoryMCPToolDefinitions() []map[string]any {
 		"priority": priorityArg,
 		"plan":     map[string]any{"type": "string", "description": "Markdown plan (plan and spec together stay under 1 MiB); give this or planSource, not both"},
 		"spec":     map[string]any{"type": "string", "description": "The design document the plan was written from; give this or specSource, not both"},
+		"pictureUploads": map[string]any{
+			"type":        "array",
+			"description": "Up to six PNG or JPEG pictures the plan is built from, each at most 2 MiB, with a unique file name and a one-line description. On an update, omit to keep the draft's pictures and send an empty list to remove them",
+			"items": map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"name":  map[string]any{"type": "string", "description": "File name: letters, digits, dots and dashes ending in .png, .jpg or .jpeg"},
+					"about": map[string]any{"type": "string", "description": "One line saying what the picture shows"},
+					"data":  map[string]any{"type": "string", "description": "The file, base64-encoded"},
+				},
+				"required": []string{"name", "data"},
+			},
+		},
 		"planSource": map[string]any{
 			"type":                 "object",
 			"description":          "A file in this item's repository to read the plan from, instead of sending it; give this or plan, not both",
@@ -6387,6 +6413,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 			"spec":           draftArgs["spec"],
 			"planSource":     draftArgs["planSource"],
 			"specSource":     draftArgs["specSource"],
+			"pictureUploads": draftArgs["pictureUploads"],
 			"config":         planConfig,
 			"needs":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "An item id from factory_list, or key:<key> for an earlier plan of this submission"},
 			"notAlongside":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "An item id from factory_list, or key:<key> for another plan of this submission"},
@@ -6553,7 +6580,8 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"projectId": projectID, "requestId": requestID,
 					"title": draftArgs["title"], "plan": draftArgs["plan"], "spec": draftArgs["spec"],
 					"planSource": draftArgs["planSource"], "specSource": draftArgs["specSource"],
-					"needs": draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
+					"pictureUploads": draftArgs["pictureUploads"],
+					"needs":          draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],
 					"priority":       draftArgs["priority"],
 					"backlogEntryId": map[string]any{"type": "string", "description": "Opaque backlog entry id from factory_backlog_list; the entry is marked started with this item"},
@@ -6623,6 +6651,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"expectedVersion": expectedVersion,
 					"title":           draftArgs["title"], "plan": draftArgs["plan"], "spec": draftArgs["spec"],
 					"planSource": draftArgs["planSource"], "specSource": draftArgs["specSource"],
+					"pictureUploads": draftArgs["pictureUploads"],
 					"refreshSources": map[string]any{"type": "boolean", "description": "Re-read every file this draft records, at the ref it recorded, and replace the text where the file moved"},
 					"needs":          draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
 					"config":         draftArgs["config"],

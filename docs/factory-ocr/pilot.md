@@ -37,7 +37,8 @@ a verdict, never infers `inputsAccessible` and never starts a repair.
 3. **Check the host prerequisites.** The host must actually be able to run the
    profile (the binary answers `ocr version`, the model is tool-capable, the
    endpoint is reachable), and one active OCR run per host is the pilot's
-   limit — a second request reports busy rather than queuing.
+   limit — a second request waits its turn for up to 20 minutes before
+   reporting busy.
 4. **Turn it on for that project only, in shadow.** In the project's factory
    defaults set Open Code Review to Shadow and choose the profile. The
    defaults page shows the destination origin and model and what leaves the

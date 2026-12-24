@@ -1556,6 +1556,7 @@ func sessionModelRefs(cfg config.Config, dataDir string, active session.RouteInf
 	add(cfg.Models.Fast)
 	add(cfg.Models.Reviewer)
 	add(cfg.Models.Marshal)
+	add(cfg.Models.Thread)
 	for ref := range cfg.Models.Overrides {
 		add(ref)
 	}

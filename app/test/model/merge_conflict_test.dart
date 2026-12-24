@@ -152,7 +152,8 @@ void main() {
         final active = activeMergeOf(item)!;
         expect(active.numbers, [271]);
         expect(active.words, 'Merging #271 and completing (squash)…');
-        expect(statusOfItem(item), ThreadStatus.running);
+        // A merge is not work running: the item stays ready until it lands.
+        expect(statusOfItem(item), ThreadStatus.ready);
 
         final ask = asksOf('local', item).single;
         expect(ask.kind, AskKind.completion);

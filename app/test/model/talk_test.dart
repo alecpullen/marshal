@@ -226,27 +226,181 @@ void main() {
     expect(next.request(const PromptRequest(text: 'hi')).runner, 'claude');
   });
 
-  TalkStartModel slots(ModelSlots models, Map<String, String> kept) =>
-      TalkStartModel(
-        places: const [TalkPlace(host: 'local', name: 'Any project')],
-        routes: (_) => TalkRoutes(
-          models: () async => ModelsConfig(
-            providers: const {},
-            models: models,
-            overrides: const {},
-            discovered: const {},
-            customAgents: const [],
-            budgets: const Budgets(
-              dailyUSD: 0,
-              perAgentUSD: 0,
-              onDailyCap: 'warn',
-              onAgentCap: 'warn',
-            ),
-          ),
+  TalkStartModel slots(
+    ModelSlots models,
+    Map<String, String> kept, {
+    ProviderUsageAnswer? usage,
+  }) => TalkStartModel(
+    places: const [TalkPlace(host: 'local', name: 'Any project')],
+    routes: (_) => TalkRoutes(
+      models: () async => ModelsConfig(
+        providers: const {},
+        models: models,
+        overrides: const {},
+        discovered: const {},
+        customAgents: const [],
+        budgets: const Budgets(
+          dailyUSD: 0,
+          perAgentUSD: 0,
+          onDailyCap: 'warn',
+          onAgentCap: 'warn',
         ),
-        read: (key) => kept[key],
-        write: (key, value) => kept[key] = value,
-      );
+      ),
+      usage: usage == null ? null : () async => usage,
+    ),
+    read: (key) => kept[key],
+    write: (key, value) => kept[key] = value,
+  );
+
+  ProviderUsageAnswer fullOllama({String? resetAt}) => ProviderUsageAnswer(
+    providers: [
+      ProviderUsage(
+        provider: 'ollama',
+        windows: [
+          UsageWindow(label: 'week', used: 1, limited: true, resetAt: resetAt),
+        ],
+      ),
+    ],
+  );
+
+  test('a new thread starts on the thread slot', () async {
+    final model = slots(
+      const ModelSlots(
+        default_: 'local/small',
+        marshal: 'local/large',
+        thread: 'local/thread',
+      ),
+      {},
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    expect(model.modelName, 'thread');
+    expect(model.modelNote, isNull);
+  });
+
+  test('a full provider moves a new thread to the default model', () async {
+    final model = slots(
+      const ModelSlots(
+        default_: 'deepseek/deepseek-chat',
+        thread: 'ollama/qwen3-coder',
+      ),
+      {},
+      usage: fullOllama(),
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    expect(model.modelName, 'deepseek-chat');
+    expect(
+      model.modelNote,
+      'Ollama is at its limit, so this thread starts on deepseek-chat.',
+    );
+  });
+
+  test('the moved model is sent with the first message', () async {
+    final model = slots(
+      const ModelSlots(
+        default_: 'deepseek/deepseek-chat',
+        thread: 'ollama/qwen3-coder',
+      ),
+      {},
+      usage: fullOllama(),
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    final options = model.request(const PromptRequest(text: 'hi')).options;
+    expect(options?['model'], 'deepseek/deepseek-chat');
+  });
+
+  test('a model the person chose stays, with a note', () async {
+    final kept = <String, String>{};
+    final model = slots(
+      const ModelSlots(
+        default_: 'deepseek/deepseek-chat',
+        thread: 'ollama/qwen3-coder',
+      ),
+      kept,
+      usage: fullOllama(
+        resetAt: DateTime.now().add(const Duration(hours: 2)).toIso8601String(),
+      ),
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    model.chooseModel('ollama/qwen3-coder');
+    expect(model.modelName, 'qwen3-coder');
+    expect(model.modelNote, startsWith('Ollama is at its limit until '));
+    expect(
+      model.request(const PromptRequest(text: 'hi')).options?['model'],
+      'ollama/qwen3-coder',
+    );
+
+    // A remembered choice is not replaced either, and its limit note is said
+    // without a time when the reading has none.
+    final remembered = slots(
+      const ModelSlots(
+        default_: 'deepseek/deepseek-chat',
+        thread: 'ollama/qwen3-coder',
+      ),
+      kept,
+      usage: fullOllama(),
+    );
+    addTearDown(remembered.dispose);
+    await remembered.load();
+    expect(remembered.modelName, 'qwen3-coder');
+    expect(remembered.modelNote, 'Ollama is at its limit.');
+  });
+
+  test('both full keeps the first model', () async {
+    final model = slots(
+      const ModelSlots(
+        default_: 'deepseek/deepseek-chat',
+        thread: 'ollama/qwen3-coder',
+      ),
+      {},
+      usage: ProviderUsageAnswer(
+        providers: [
+          ProviderUsage(
+            provider: 'ollama',
+            windows: const [UsageWindow(label: 'week', used: 1, limited: true)],
+          ),
+          ProviderUsage(
+            provider: 'deepseek',
+            windows: const [UsageWindow(label: 'week', used: 1, limited: true)],
+          ),
+        ],
+      ),
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    expect(model.modelName, 'qwen3-coder');
+    expect(model.request(const PromptRequest(text: 'hi')).options, isNull);
+    expect(model.modelNote, 'Ollama is at its limit.');
+  });
+
+  test('a reading that has reset is not a limit', () async {
+    final reset = DateTime.now().subtract(const Duration(minutes: 1));
+    final usage = fullOllama(resetAt: reset.toIso8601String());
+    expect(providerAtLimit(usage, 'ollama', DateTime.now()), isFalse);
+    expect(
+      providerAtLimit(
+        usage,
+        'ollama',
+        reset.subtract(const Duration(minutes: 1)),
+      ),
+      isTrue,
+    );
+    final model = slots(
+      const ModelSlots(
+        default_: 'deepseek/deepseek-chat',
+        thread: 'ollama/qwen3-coder',
+      ),
+      {},
+      usage: usage,
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    expect(model.modelName, 'qwen3-coder');
+    expect(model.modelNote, isNull);
+  });
 
   test('the model chip starts at the Marshal slot', () async {
     final model = slots(

@@ -341,6 +341,11 @@ func (a *factoryAPI) createFrom(p *factoryPrincipal, req FactoryCreate) (Factory
 	if err = a.factoryValidateAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false); err != nil {
 		return FactoryItem{}, err
 	}
+	// The pictures the request sent are stored by digest here, so the journal
+	// keeps only their descriptions (pictures P1).
+	if err = a.factoryStorePictures(&resolved); err != nil {
+		return FactoryItem{}, err
+	}
 	return a.store.CreateResolvedFrom(req, resolved, p, time.Now().UTC())
 }
 
@@ -684,6 +689,11 @@ func (a *factoryAPI) CreateDraftAuthorized(req, resolved FactoryCreate, p factor
 	scoped := p.scoped(req.RequestID)
 	req.RequestID = scoped
 	resolved.RequestID = scoped
+	// The pictures the draft carries are stored by digest before the append, so
+	// the journal keeps only their descriptions (pictures P1).
+	if err := a.factoryStorePictures(&resolved); err != nil {
+		return FactoryItem{}, err
+	}
 	replay := a.priorRequest(scoped)
 	item, err := a.store.CreateAuthorized(req, resolved, p, time.Now().UTC())
 	if err != nil {
@@ -771,6 +781,11 @@ func (a *factoryAPI) ReplaceDraftAuthorized(id string, req, resolved FactoryCrea
 	request := p.scoped(req.RequestID)
 	req.RequestID = request
 	resolved.RequestID = request
+	// A replacement that sends pictures stores their bytes by digest; leaving the
+	// field out keeps the draft's existing pictures (pictures P1).
+	if err := a.factoryStorePictures(&resolved); err != nil {
+		return FactoryItem{}, err
+	}
 	return a.store.ReplaceDraft(id, request, expectedVersion, req, resolved, submission, p, time.Now().UTC())
 }
 
@@ -1539,7 +1554,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 	})
 	s.mux.HandleFunc("POST /api/factory/items", func(w http.ResponseWriter, r *http.Request) {
 		var body FactoryCreate
-		if !factoryDecode(w, r, &body) {
+		// This is the one HTTP route that creates a draft, and a draft may
+		// carry pictures beside its text (pictures P1).
+		if !factoryDecodeLimit(w, r, &body, factoryCreateBodyLimit) {
 			return
 		}
 		// A dry run answers what this call would store and writes nothing
@@ -1598,6 +1615,75 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			}
 		}
 		writeJSON(w, 200, answer)
+	})
+	// The pictures an item shows (pictures P5): the approved pictures — or the
+	// draft's before it is approved — and the before and after screens the last
+	// round left on the work item. It is derived on read from the journal and the
+	// round record beside the pictures, never journalled itself.
+	s.mux.HandleFunc("GET /api/factory/items/{id}/pictures", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		item, err := api.Get(id)
+		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				// The one refusal a client reads as its own stale list, so it
+				// says what it is in the words the route promises.
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		answer := FactoryPictures{Approved: factoryItemPictures(item), Shots: []FactoryShot{}}
+		if answer.Approved == nil {
+			answer.Approved = []FactoryPicture{}
+		}
+		if round, shots, err := factoryReadShots(&concrete.store.pictures, item.ID); err != nil {
+			slog.Default().Warn("webbridge: reading an item's round pictures", "item", item.ID, "err", err)
+		} else if len(shots) > 0 {
+			answer.Shots, answer.Round = shots, round
+		}
+		writeJSON(w, 200, answer)
+	})
+	// One picture's bytes, served only for a digest this item names (its draft,
+	// any approval, or its round record), with the sniffed type and private
+	// caching: a picture is content-addressed and never changes.
+	s.mux.HandleFunc("GET /api/factory/items/{id}/pictures/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		sha := r.PathValue("sha")
+		item, err := api.Get(id)
+		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		if !factoryItemNamesPicture(&concrete.store.pictures, item, sha) {
+			factoryWriteError(w, fmt.Errorf("%w: the item names no picture %s", ErrFactoryNotFound, sha), id, 0)
+			return
+		}
+		rc, typ, err := concrete.store.pictures.open(sha)
+		if err != nil {
+			factoryWriteError(w, fmt.Errorf("%w: the picture is unavailable", ErrFactoryNotFound), id, 0)
+			return
+		}
+		defer rc.Close()
+		w.Header().Set("Content-Type", typ)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.Copy(w, rc)
 	})
 	// The item's timeline (floor attention spec D7): the spans of time its own
 	// journal accounts for, and their totals, derived on request. It is served
@@ -2090,9 +2176,16 @@ func (s *Server) factoryRequireRegisteredProject(w http.ResponseWriter, root str
 }
 
 func factoryDecode(w http.ResponseWriter, r *http.Request, dst any) bool {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, factoryRequestLimit+1))
-	if len(raw) > factoryRequestLimit {
-		factoryWriteError(w, fmt.Errorf("%w: body exceeds 2 MiB", errFactoryTooLarge), "", 0)
+	return factoryDecodeLimit(w, r, dst, factoryRequestLimit)
+}
+
+// factoryDecodeLimit decodes a factory request body under limit. The routes
+// that create or update a draft pass factoryCreateBodyLimit, so the pictures a
+// draft may carry beside its text fit; every other route keeps the request limit.
+func factoryDecodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int) bool {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
+	if len(raw) > limit {
+		factoryWriteError(w, fmt.Errorf("%w: body exceeds %d MiB", errFactoryTooLarge, limit>>20), "", 0)
 		return false
 	}
 	if err != nil {

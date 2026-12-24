@@ -158,6 +158,37 @@ func TestMarshalStoryNeedsYou(t *testing.T) {
 	}
 }
 
+func TestAPlanChangeIsAStoryLine(t *testing.T) {
+	at := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		ev   FactoryEvent
+		kind string
+		text string
+	}{
+		{"approved", FactoryEvent{Kind: "revision_authorized", EffectID: "rev-1", At: at},
+			contract.MarshalStoryPlanChangeApproved, "Plan change approved"},
+		{"declined", FactoryEvent{Kind: "revision_rejected", EffectID: "rev-1", At: at},
+			contract.MarshalStoryPlanChangeDeclined, "Plan change declined"},
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			line, ok := marshalStoryEventLine(row.ev, nil)
+			if !ok {
+				t.Fatalf("%s made no line", row.name)
+			}
+			if line.Kind != row.kind || line.Text != row.text || line.By != contract.MarshalStoryByPerson {
+				t.Fatalf("%s = %+v, want %q by the person", row.name, line, row.text)
+			}
+		})
+	}
+	// A proposal merely withdrawn is not an answer by the person, and makes no
+	// approved or declined line.
+	if line, ok := marshalStoryEventLine(FactoryEvent{Kind: "revision_superseded", EffectID: "rev-1", At: at}, nil); ok {
+		t.Fatalf("superseded made a line: %+v", line)
+	}
+}
+
 func TestMarshalStoryNone(t *testing.T) {
 	at := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
 	draft := FactoryItem{ID: "item-draft", Title: "A draft", State: "draft", Draft: FactoryCreate{Title: "A draft"}}

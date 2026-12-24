@@ -407,6 +407,7 @@ class WorkPlace extends StatelessWidget {
         // knew it so: the rack says why the host's items wait (multi-host
         // factory design H7, H9).
         hostUnreachable: services.factory.factory?.hostUnreachable ?? const {},
+        merges: services.factory.factory?.mergePhases ?? const {},
         itemSignals: {
           for (final entry in items)
             (
@@ -492,6 +493,18 @@ class WorkPlace extends StatelessWidget {
               ? null
               : (host, id) => HoldCommands.of(factory, host, id),
           itemPageFor: itemPageFor,
+          // A plan change a thread proposed names that thread and opens it,
+          // as the item page's and Now's cards do.
+          planChangeThreadTitle: (threadID) =>
+              services.talks?.threads.entry(null, threadID)?.thread.title,
+          onOpenPlanChangeThread: (threadID) {
+            final host =
+                services.talks?.threads.entry(null, threadID)?.host ??
+                floorSelection?.host ??
+                hostFilter ??
+                queueHost;
+            go(Place.talk(host: host, id: threadID));
+          },
           model: floorModel,
           now: store.now,
           seen: services.places.seen,
@@ -524,7 +537,6 @@ class WorkPlace extends StatelessWidget {
             statuses: statuses,
             lanes: queue?.lanes ?? 0,
             held: queue?.held ?? 0,
-            idleSlots: queue?.idleSlots ?? 0,
             lostRecent: lostRecent ?? Duration.zero,
             lostRecentKnown: lostRecent != null,
             signals: [

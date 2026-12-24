@@ -139,10 +139,13 @@ void main() {
       expect(ocr.totalTokens, 150000);
       expect(ocr.clean, isFalse);
       expect(ocr.findings, hasLength(1));
-      expect(ocr.reasonWords, 'not every eligible file was reviewed');
+      expect(
+        ocr.reasonWords,
+        'Read 2 of 4 files before its token budget ran out',
+      );
       expect(
         ocr.summaryWords,
-        contains('not every eligible file was reviewed'),
+        contains('Read 2 of 4 files before its token budget ran out'),
       );
     },
   );
@@ -169,6 +172,19 @@ void main() {
     // The gap OCR leaves is stated, not hidden: partial coverage with a reason.
     expect(ocr.state, OcrRunState.partial);
     expect(ocr.reasonWords, isNotEmpty);
+  });
+
+  test('a waiting run says it is waiting for another automated review', () {
+    final item = itemWith([
+      {
+        ...pilotRoundTwoWire(),
+        'ocrRun': pilotWaitingRunWire(headSha: pilotHeadTwo),
+      },
+    ]);
+    final ocr = WorkItemView.of('local', item).ocr!;
+    expect(ocr.state, OcrRunState.running);
+    expect(ocr.reasonWords, 'Waiting for another automated review');
+    expect(ocr.summaryWords, 'Waiting for another automated review.');
   });
 
   test('a run keyed to the earlier head is stale on this one', () {

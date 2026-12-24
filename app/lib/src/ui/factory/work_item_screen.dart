@@ -7,6 +7,7 @@ import '../../model/factory_store.dart';
 import '../../model/factory_usage_model.dart';
 import '../../model/inbox_model.dart' as model;
 import '../../model/item_overview_store.dart';
+import '../../model/item_pictures_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/nav_model.dart' show projectName;
 import '../../model/parked_transcript_store.dart';
@@ -165,6 +166,7 @@ class WorkItemScreen extends StatefulWidget {
     this.now,
     this.pulls = const [],
     this.changes,
+    this.pictures,
     this.changedFiles,
     this.center,
     this.onBack,
@@ -212,6 +214,9 @@ class WorkItemScreen extends StatefulWidget {
     this.onRejectPlanChange,
     this.onWithdrawPlanChange,
     this.onReproposePlanChange,
+    this.planChangeThreadTitle,
+    this.onOpenPlanChangeThread,
+    this.insideThreadID,
     this.parkedTranscriptFor,
     this.factory,
     this.liveTranscriptFor,
@@ -220,7 +225,12 @@ class WorkItemScreen extends StatefulWidget {
     this.holds,
     this.onRetryCaller,
     this.overview,
+    this.initialTab = 0,
   });
+
+  /// The tab the page opens on: 0 Overview, 2 Changes. The Studio opens it on
+  /// the Overview; a fixture that shows the Pictures part opens on Changes.
+  final int initialTab;
 
   /// What the daemon says of the item for the Overview. Null, or a daemon
   /// without the route, draws the page from the item's record alone.
@@ -272,6 +282,11 @@ class WorkItemScreen extends StatefulWidget {
   /// F4's Changes tab, for the item's branch. Null says the change is not
   /// being read rather than drawing an empty one.
   final Widget? changes;
+
+  /// The pictures the item shows: its approved pictures and the before and
+  /// after screens its last round left behind (pictures P5). Null draws no
+  /// pictures part at all.
+  final ItemPicturesModel? pictures;
 
   /// How many files the item's branch changes, when the host has read them.
   /// Null leaves the Changes tab with no count: the pull requests are not
@@ -473,12 +488,28 @@ class WorkItemScreen extends StatefulWidget {
   /// answered with. Null leaves the offer off.
   final Future<void> Function()? onReproposePlanChange;
 
+  /// The title of a thread that proposed a plan change, by its id. Null leaves
+  /// the card naming it "a thread".
+  final String? Function(String threadID)? planChangeThreadTitle;
+
+  /// Opens a proposing thread's screen. Null leaves the card's name plain text.
+  final void Function(String threadID)? onOpenPlanChangeThread;
+
+  /// The thread this page is, when the item page is drawn as one: a plan
+  /// change proposed by this thread names it without a link, because the person
+  /// is already there.
+  final String? insideThreadID;
+
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
 }
 
 class _WorkItemScreenState extends State<WorkItemScreen> {
   int _tab = 0;
+
+  /// Whether the pictures part shows every state and width, not only the ready
+  /// state at 390 and 1440 in the theme in force.
+  bool _showAllPictures = false;
 
   /// The asks' decisions and what the person has begun on them: the one
   /// builder of an ask's actions, which the page's header and the card both
@@ -548,12 +579,33 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         (widget.conflict != null && widget.conflict != old.conflict) ||
         (widget.outcome != null && widget.outcome != old.outcome);
     if (said && _phone) _showCard();
+    if (old.pictures != widget.pictures) {
+      old.pictures?.removeListener(_picturesChanged);
+      widget.pictures?.addListener(_picturesChanged);
+    }
+    // The item's round moved: its pictures are read again (pictures P5).
+    if (widget.item.roundCount != old.item.roundCount) {
+      widget.pictures?.read();
+    }
   }
 
   @override
   void initState() {
     super.initState();
+    _tab = widget.initialTab;
     _asks.addListener(_typed);
+    widget.pictures?.addListener(_picturesChanged);
+  }
+
+  void _picturesChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// Opens the Changes tab: the pictures part reads the route when it does
+  /// (pictures P5).
+  void _selectTab(int index) {
+    setState(() => _tab = index);
+    if (index == 2) unawaited(widget.pictures?.read());
   }
 
   void _typed() {
@@ -563,6 +615,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   @override
   void dispose() {
     _asks.removeListener(_typed);
+    widget.pictures?.removeListener(_picturesChanged);
     final desk = widget.desk;
     if (desk == null) {
       _asks.dispose();
@@ -650,11 +703,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                   ],
                 ],
                 const SizedBox(height: Space.s16),
-                Tabs(
-                  tabs: _tabItems(item),
-                  index: _tab,
-                  onChanged: (index) => setState(() => _tab = index),
-                ),
+                Tabs(tabs: _tabItems(item), index: _tab, onChanged: _selectTab),
                 const SizedBox(height: Space.s12),
                 if (_tab == 0)
                   _overview(context, item, _main(context, item, asks))
@@ -779,6 +828,21 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           PlanChangeCard(
             change: change,
             now: _now,
+            threadTitle: change.proposedByThreadId == null
+                ? null
+                : widget.planChangeThreadTitle?.call(
+                    change.proposedByThreadId!,
+                  ),
+            insideThread:
+                change.proposedByThreadId != null &&
+                widget.insideThreadID == change.proposedByThreadId,
+            onOpenThread:
+                widget.onOpenPlanChangeThread == null ||
+                    change.proposedByThreadId == null
+                ? null
+                : () => widget.onOpenPlanChangeThread!(
+                    change.proposedByThreadId!,
+                  ),
             itemStopped: item.asks.isNotEmpty || item.decisionKind.isNotEmpty,
             onAuthorize: _refused ? null : widget.onAuthorizePlanChange,
             onReject: _refused ? null : widget.onRejectPlanChange,
@@ -1005,11 +1069,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               ],
               _header(context, item),
               const SizedBox(height: Space.s16),
-              Tabs(
-                tabs: _tabItems(item),
-                index: _tab,
-                onChanged: (index) => setState(() => _tab = index),
-              ),
+              Tabs(tabs: _tabItems(item), index: _tab, onChanged: _selectTab),
               const SizedBox(height: Space.s12),
               _tab == 0 ? _overview(context, item, main) : _tabContent(context),
             ],
@@ -1095,7 +1155,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                           Pill(
                             [
                               word,
-                              if (!discarded) relativeAge(since, _now),
+                              // A merge is seconds long and has no age.
+                              if (!discarded && item.mergePhase == null)
+                                relativeAge(since, _now),
                             ].join(' '),
                             status: status,
                           ),
@@ -1142,7 +1204,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                         tabs: _tabItems(item),
                         index: _tab,
                         spread: true,
-                        onChanged: (index) => setState(() => _tab = index),
+                        onChanged: _selectTab,
                       ),
                     ],
                   ),
@@ -1627,6 +1689,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   String _chip(WorkItemView item, Status status, {required bool discarded}) =>
       discarded
       ? 'Discarded'
+      : item.mergePhase != null
+      ? item.mergePhase!.words
       : item.stoppedByCause
       ? 'Stopped'
       : item.endWord ??
@@ -1693,7 +1757,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   VoidCallback _openPr(BuildContext context, PullView pull) {
     final actions = widget.pullActionsFor?.call(context, pull);
     final onForge = actions?.openOnForge;
-    return onForge ?? () => setState(() => _tab = 2);
+    return onForge ?? () => _selectTab(2);
   }
 
   /// Why a stopped or failed item with a cause stopped (D12), or null for a
@@ -1929,7 +1993,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             what: 'The worker’s transcript',
             stateWord: storedStateWord(record),
             factory: factory,
-            onOpenChanges: (_, _) => setState(() => _tab = 2),
+            onOpenChanges: (_, _) => _selectTab(2),
             live: () => live != null && record != null
                 ? live(
                     workerThreadOf(widget.item.host, record, _now),
@@ -1986,8 +2050,128 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         actionsFor: _pullActions,
         onOpenItem: widget.onOpenItem,
       ),
+      _picturesSection(context),
     ],
   );
+
+  /// The item's Pictures part (pictures P5): the approved pictures, then the
+  /// ready state at 390 and 1440 for each screen in the theme in force, and
+  /// the rest behind *Show every state*. An item with none, or an older
+  /// daemon, draws nothing at all.
+  Widget _picturesSection(BuildContext context) {
+    final model = widget.pictures;
+    if (model == null) return const SizedBox.shrink();
+    return AnimatedBuilder(
+      animation: model,
+      builder: (context, _) => _picturesBody(context, model),
+    );
+  }
+
+  Widget _picturesBody(BuildContext context, ItemPicturesModel model) {
+    switch (model.kind) {
+      case ItemPicturesKind.none:
+        return const SizedBox.shrink();
+      case ItemPicturesKind.loading:
+        return const Padding(
+          padding: EdgeInsets.only(top: Space.s16),
+          child: StateMessage.loading(lines: 3),
+        );
+      case ItemPicturesKind.error:
+        return Padding(
+          padding: const EdgeInsets.only(top: Space.s16),
+          child: StateMessage.error(
+            message: model.failure ?? 'The pictures could not be read.',
+            retry: StateAction(
+              'Try again',
+              onTap: () => unawaited(model.read()),
+            ),
+          ),
+        );
+      case ItemPicturesKind.ready:
+        break;
+    }
+    if (model.approved.isEmpty && model.shots.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final theme = Ember.of(context).isDark ? 'dark' : 'light';
+    final shots = model.shots;
+    final ready = [
+      for (final shot in shots)
+        if (shot.caseName == 'ready' &&
+            (shot.width == 390 || shot.width == 1440) &&
+            shot.theme == theme)
+          shot,
+    ];
+    final shown = _showAllPictures ? shots : ready;
+    final hidden = shots.length - ready.length;
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.s16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Label('Pictures'),
+          const SizedBox(height: Space.s8),
+          for (final picture in model.approved)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Space.s12),
+              child: PicturePair(
+                after: _pictureTile(
+                  model,
+                  picture.sha256,
+                  picture.about.isEmpty ? picture.name : picture.about,
+                ),
+                semanticLabel: '${picture.name}, approved picture',
+              ),
+            ),
+          for (final shot in shown)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Space.s12),
+              child: PicturePair(
+                before: shot.before.isEmpty
+                    ? null
+                    : _pictureTile(model, shot.before, 'Before'),
+                after: _pictureTile(model, shot.after, 'After'),
+                semanticLabel:
+                    '${shot.screen}, ${shot.caseName}, ${shot.width}, ${shot.theme}',
+              ),
+            ),
+          if (!_showAllPictures && hidden > 0)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Btn(
+                'Show every state',
+                onTap: () => setState(() => _showAllPictures = true),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// One picture side from the model's own state: the bytes, the failure with
+  /// a retry, or loading.
+  PictureTile _pictureTile(
+    ItemPicturesModel model,
+    String sha,
+    String caption,
+  ) {
+    if (sha.isEmpty) return PictureTile(caption: caption, missing: true);
+    final bytes = model.bytesOf(sha);
+    if (bytes != null) return PictureTile(caption: caption, bytes: bytes);
+    final failure = model.failureOf(sha);
+    if (failure != null) {
+      return PictureTile(
+        caption: caption,
+        failure: failure,
+        onRetry: () => unawaited(model.retry(sha)),
+      );
+    }
+    return PictureTile(
+      caption: caption,
+      loading: !model.isMissing(sha),
+      missing: model.isMissing(sha),
+    );
+  }
 
   /// The status the header's chip and strip say: the item's own, except that
   /// a plan change waiting for the person is the item needing them whatever

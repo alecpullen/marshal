@@ -192,7 +192,7 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		ds = append(ds, Diagnostic{
 			Severity: SeverityWarning,
 			Path:     "models",
-			Message:  "models.default/fast/reviewer are user-global only; the project config's slot values were ignored",
+			Message:  "models.default/fast/reviewer/marshal/thread are user-global only; the project config's slot values were ignored",
 			Source:   LayerProject.String(),
 		})
 	}
@@ -418,6 +418,7 @@ func Diagnose(cfg Config, layers Layers) []Diagnostic {
 		{"models.fast", cfg.Models.Fast},
 		{"models.reviewer", cfg.Models.Reviewer},
 		{"models.marshal", cfg.Models.Marshal},
+		{"models.thread", cfg.Models.Thread},
 		{"indexing.embedding_model", cfg.Indexing.EmbeddingModel},
 	} {
 		ds = append(ds, directModelDiagnostic(ref.path, ref.value, cfg,

@@ -7,6 +7,7 @@ import 'dag_model.dart';
 import 'factory_hold.dart';
 import 'factory_priority.dart';
 import 'hosts_model.dart' show HostDrain, HostDrainControl;
+import 'merge_phase.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'model_choices.dart' show RouteRole, RouteSpec;
@@ -25,6 +26,7 @@ class FloorOrderSummary {
   const FloorOrderSummary({
     required this.host,
     required this.item,
+    this.merge,
     required this.code,
     required this.projectName,
     required this.stage,
@@ -54,6 +56,11 @@ class FloorOrderSummary {
 
   final String host;
   final FactoryItem item;
+
+  /// What the store knows of the item's merge beyond the item itself
+  /// (`merge_phase.dart`), or null.
+  final MergePhase? merge;
+
   final String code;
   final String projectName;
   final Stage stage;
@@ -756,10 +763,12 @@ List<HealthRow> factoryHealthRows(
   // A paused model provider: its limit holds the turns on it, not the items,
   // so the Floor says which provider, until when and in the provider's words.
   // Only a pause still in force is drawn, so the row goes when the pause lifts.
+  final pausedProviders = <String>{};
   for (final pause in health.providerPauses ?? const <FactoryProviderPause>[]) {
     final until = DateTime.tryParse(pause.until);
     if (until == null || !until.isAfter(now)) continue;
     final reason = providerLimitWords(pause.reason);
+    pausedProviders.add(pause.provider);
     rows.add(
       HealthRow(
         providerDisplayName(pause.provider),
@@ -770,45 +779,21 @@ List<HealthRow> factoryHealthRows(
     );
   }
 
-  // A capped or pooled provider profile: the implementer turns it has
-  // reserved against the cap the operator set, the inference requests in
-  // flight read from the shared slot lease state — never inferred from turns —
-  // and when a temporary capacity wait on its route lifts (factory provider
-  // pools design). The bridge serves only a profile it caps, pools, or has work
-  // reserved on or in flight.
+  // A provider whose turns wait until a known time still has a row. A provider
+  // with work, or with every place taken, adds nothing: work simply goes
+  // elsewhere, and an item that has to wait says so in its own row. A provider
+  // already drawn as paused keeps the pause's row alone.
   for (final pool
       in health.providerPools ?? const <FactoryProviderPoolStatus>[]) {
-    final turns = pool.turns ?? 0;
-    final requests = pool.requests ?? 0;
+    if (pausedProviders.contains(pool.provider)) continue;
     final retry = DateTime.tryParse(pool.retryAt ?? '');
-    final waiting = retry != null && retry.isAfter(now);
-    final parts = <String>[
-      if (turns > 0)
-        '${pool.reserved} of $turns ${turns == 1 ? 'turn' : 'turns'} reserved'
-      else if (pool.reserved > 0)
-        '${pool.reserved} ${pool.reserved == 1 ? 'turn' : 'turns'} reserved',
-      if (requests > 0)
-        pool.inFlightKnown
-            ? '${pool.inFlight} of $requests '
-                  '${requests == 1 ? 'request' : 'requests'} in flight'
-            : 'requests in flight unreadable'
-      else if (pool.inFlightKnown && pool.inFlight > 0)
-        '${pool.inFlight} ${pool.inFlight == 1 ? 'request' : 'requests'} in '
-            'flight',
-      if (waiting) 'Turns wait until ${localClockLabel(retry, now)}',
-    ];
-    if (parts.isEmpty) continue;
-    // A profile whose turns or requests are all used holds the next turn
-    // back: the row says so rather than leaving the person to compare the
-    // counts, and a wait names the time it lifts instead.
-    final full =
-        (turns > 0 && pool.reserved >= turns) ||
-        (requests > 0 && pool.inFlightKnown && pool.inFlight >= requests);
+    if (retry == null || !retry.isAfter(now)) continue;
     rows.add(
       HealthRow(
         providerDisplayName(pool.provider),
-        parts.join(' · '),
-        value: waiting ? 'waiting' : (full ? 'full' : null),
+        'Waiting until ${localClockLabel(retry, now)} before it takes more '
+        'work',
+        value: 'waiting',
       ),
     );
   }
@@ -1247,6 +1232,7 @@ String attentionLine(List<FloorOrderSummary> orders) {
     // it is listed, not as needing the person.
     if (order.item.state == 'stopped' ||
         (order.item.state == 'ready' &&
+            !mergeFailed(order.item) &&
             order.item.decision == null &&
             order.workerAsk == null &&
             order.planChange == null)) {
@@ -1312,6 +1298,7 @@ FloorModel buildFloorModel({
   Map<String, int> hostLanes = const {},
   Map<String, DateTime> hostUnreachable = const {},
   Map<(String, String), List<FactorySignalInfo>> itemSignals = const {},
+  Map<(String, String), MergePhase> merges = const {},
   DateTime? now,
   bool paused = false,
   String pausedBy = '',
@@ -1421,6 +1408,7 @@ FloorModel buildFloorModel({
             : waitOf[entry.item.id],
         itemStatus: statuses[(entry.host, entry.item.id)],
         signals: itemSignals[(entry.host, entry.item.id)] ?? const [],
+        merge: merges[(entry.host, entry.item.id)],
         title: orderTitle,
       );
 
@@ -2102,12 +2090,17 @@ FloorOrderSummary _summarize(
   QueueRow? wait,
   FactoryItemStatus? itemStatus,
   List<FactorySignalInfo> signals = const [],
+  MergePhase? merge,
   required String Function(String) title,
 }) {
-  final stage = stageOf(item);
+  final merging = mergePhaseOf(item, known: merge) != null;
+  // A merge the list is still showing keeps the stage it was asked at.
+  final stage = merging ? Stage.ready : stageOf(item);
   final waiting = wait?.waiting ?? itemStatus?.waitingOn;
   final paused = pauseWords?.trim().isNotEmpty ?? false;
-  final status = statusOfItem(item, held: held || paused, waiting: waiting);
+  final status = merging
+      ? ThreadStatus.ready
+      : statusOfItem(item, held: held || paused, waiting: waiting);
   final dag = buildItemDag(item, held: held || paused, waiting: waiting);
   final doneSteps = dag.nodes
       .where((node) => node.status == ThreadStatus.ready)
@@ -2121,6 +2114,7 @@ FloorOrderSummary _summarize(
   return FloorOrderSummary(
     host: host,
     item: item,
+    merge: merge,
     code: _orderCode(item.id),
     projectName: projectName(item.projectRoot),
     stage: stage,

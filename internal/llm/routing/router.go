@@ -93,9 +93,10 @@ func (r *StaticRouter) Resolve(class string) (Route, error) {
 //
 // The role's slot decides the model: fast roles take [models] fast, reviewer
 // roles take [models] reviewer, the coordinator role takes [models] marshal,
-// everything else takes [models] default, and the dedicated slots fall back to
-// the default slot when their own is empty. A per-run pin (a swarm castlist
-// confirmation or a pipeline dispatch) outranks the slot.
+// a thread takes [models] thread, everything else takes [models] default. A
+// thread falls back to the marshal slot, and every other dedicated slot falls
+// back to the default one, when its own is empty. A per-run pin (a swarm
+// castlist confirmation or a pipeline dispatch) outranks the slot.
 func (r *StaticRouter) ResolveRole(role AgentRole) (Route, error) {
 	if role == RoleEmbedding {
 		// Embedding has its own slot and no chat fallback.
@@ -119,6 +120,14 @@ func (r *StaticRouter) ResolveRole(role AgentRole) (Route, error) {
 			}
 		case SlotMarshal:
 			ref = r.config.MarshalModel
+			if ref == "" {
+				ref = r.config.DefaultModel
+			}
+		case SlotThread:
+			ref = r.config.ThreadModel
+			if ref == "" {
+				ref = r.config.MarshalModel
+			}
 			if ref == "" {
 				ref = r.config.DefaultModel
 			}
@@ -179,7 +188,8 @@ func (r *StaticRouter) ResolveRoleIfBound(role AgentRole) (Route, bool) {
 	}
 	bound := (FastRoles[role] && r.config.FastModel != "") ||
 		(ReviewerRoles[role] && r.config.ReviewerModel != "") ||
-		((role == RoleCoordinator || role == RoleThread) && r.config.MarshalModel != "") ||
+		(role == RoleCoordinator && r.config.MarshalModel != "") ||
+		(role == RoleThread && (r.config.ThreadModel != "" || r.config.MarshalModel != "")) ||
 		(role == RoleImplementer && r.config.DefaultModel != "")
 	if !bound {
 		return Route{}, false

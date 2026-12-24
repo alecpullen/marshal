@@ -108,14 +108,17 @@ type ModelOverridesUpdate struct {
 
 // ModelSlots is the flat slot view: what each slot runs, as a canonical
 // "<provider>/<model>" reference or empty. Fast, Reviewer and Marshal fall back
-// to Default when empty.
+// to Default when empty; Thread falls back to Marshal, then Default.
 type ModelSlots struct {
 	Default  string `json:"default,omitempty"`
 	Fast     string `json:"fast,omitempty"`
 	Reviewer string `json:"reviewer,omitempty"`
 	// Marshal is what a thread with Marshal runs. A daemon older than the field
 	// sends none.
-	Marshal   string `json:"marshal,omitempty"`
+	Marshal string `json:"marshal,omitempty"`
+	// Thread is the model threads a person opens start on; "" follows the
+	// marshal slot, then the default.
+	Thread    string `json:"thread,omitempty"`
 	Embedding string `json:"embedding,omitempty"`
 }
 

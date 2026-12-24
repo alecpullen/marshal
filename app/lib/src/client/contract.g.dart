@@ -26716,13 +26716,14 @@ class ModelOverridesUpdate {
 
 /// ModelSlots is the flat slot view: what each slot runs, as a canonical
 /// "&lt;provider&gt;/&lt;model&gt;" reference or empty. Fast, Reviewer and Marshal fall back
-/// to Default when empty.
+/// to Default when empty; Thread falls back to Marshal, then Default.
 class ModelSlots {
   const ModelSlots({
     this.default_,
     this.fast,
     this.reviewer,
     this.marshal,
+    this.thread,
     this.embedding,
   });
 
@@ -26732,6 +26733,9 @@ class ModelSlots {
   /// Marshal is what a thread with Marshal runs. A daemon older than the field
   /// sends none.
   final String? marshal;
+  /// Thread is the model threads a person opens start on; "" follows the
+  /// marshal slot, then the default.
+  final String? thread;
   final String? embedding;
 
   factory ModelSlots.fromJson(Map<String, dynamic> json) {
@@ -26740,6 +26744,7 @@ class ModelSlots {
       fast: json['fast'] as String?,
       reviewer: json['reviewer'] as String?,
       marshal: json['marshal'] as String?,
+      thread: json['thread'] as String?,
       embedding: json['embedding'] as String?,
     );
   }
@@ -26757,6 +26762,9 @@ class ModelSlots {
     }
     if (marshal != null) {
       json['marshal'] = marshal;
+    }
+    if (thread != null) {
+      json['thread'] = thread;
     }
     if (embedding != null) {
       json['embedding'] = embedding;

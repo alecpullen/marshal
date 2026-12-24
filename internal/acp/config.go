@@ -273,6 +273,7 @@ type modelSlotsWire struct {
 	Fast      string `json:"fast,omitempty"`
 	Reviewer  string `json:"reviewer,omitempty"`
 	Marshal   string `json:"marshal,omitempty"`
+	Thread    string `json:"thread,omitempty"`
 	Embedding string `json:"embedding,omitempty"`
 }
 
@@ -300,7 +301,8 @@ func budgetsToWire(b config.BudgetsConfig) budgetsWire {
 // ConfigGetResult is the config/get result.
 type ConfigGetResult struct {
 	Providers map[string]providerView `json:"providers"`
-	// Models is the flat slot view: default, fast, reviewer and embedding.
+	// Models is the flat slot view: default, fast, reviewer, marshal, thread
+	// and embedding.
 	Models modelSlotsWire `json:"models"`
 	// Overrides is the sparse per-model tuning, keyed by
 	// "<provider>/<model>". A model with no entry runs on the provider
@@ -357,6 +359,7 @@ func (m *ConfigManager) snapshot(cfg config.Config) ConfigGetResult {
 			Fast:      cfg.Models.Fast,
 			Reviewer:  cfg.Models.Reviewer,
 			Marshal:   cfg.Models.Marshal,
+			Thread:    cfg.Models.Thread,
 			Embedding: cfg.Indexing.EmbeddingModel,
 		},
 		Overrides:    map[string]modelOverrideWire{},
@@ -544,16 +547,17 @@ func (m *ConfigManager) SetProviderKey(ctx context.Context, params json.RawMessa
 }
 
 // SetRouting handles config/set_routing. Omitted fields keep their values.
-// The direct-model slots (default, fast, reviewer, marshal, embedding) are the
-// flat surface: an empty string clears an optional slot, and a non-empty one
-// must name a configured provider. The preset-era fields are still accepted
-// until M6.
+// The direct-model slots (default, fast, reviewer, marshal, thread, embedding)
+// are the flat surface: an empty string clears an optional slot, and a
+// non-empty one must name a configured provider. The preset-era fields are
+// still accepted until M6.
 func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
 		Default   *string `json:"default"`
 		Fast      *string `json:"fast"`
 		Reviewer  *string `json:"reviewer"`
 		Marshal   *string `json:"marshal"`
+		Thread    *string `json:"thread"`
 		Embedding *string `json:"embedding"`
 	}
 	if err := decodeParams(params, &p, "config/set_routing"); err != nil {
@@ -609,6 +613,13 @@ func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) 
 		cfg.Models.Marshal = *p.Marshal
 		slotsChanged = true
 	}
+	if p.Thread != nil {
+		if err := validateSlot("thread", *p.Thread); err != nil {
+			return nil, err
+		}
+		cfg.Models.Thread = *p.Thread
+		slotsChanged = true
+	}
 	if p.Embedding != nil {
 		if err := validateSlot("embedding", *p.Embedding); err != nil {
 			return nil, err
@@ -616,7 +627,8 @@ func (m *ConfigManager) SetRouting(ctx context.Context, params json.RawMessage) 
 		cfg.Indexing.EmbeddingModel = *p.Embedding
 		slotsChanged = true
 	}
-	// The slots have their own writer: it owns [models] default/fast/reviewer,
+	// The slots have their own writer: it owns [models]
+	// default/fast/reviewer/marshal/thread,
 	// the sparse override table and [indexing] embedding_model, and the
 	// general section save deliberately leaves the slots alone. A call that
 	// changed both surfaces saves both, the section first so the slot write is

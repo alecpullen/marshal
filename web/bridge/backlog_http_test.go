@@ -593,6 +593,10 @@ func TestBacklogNotesRouteRefusesAnUnknownProject(t *testing.T) {
 	if rec := env.do(http.MethodGet, "/api/factory/backlog/notes", nil); rec.Code != http.StatusBadRequest {
 		t.Fatalf("notes without project = %d, want 400", rec.Code)
 	}
+	// An explicit limit of zero is not the absent default: it is out of range.
+	if rec := env.do(http.MethodGet, "/api/factory/backlog/notes?project="+env.root+"&limit=0", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("limit=0 = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
 	if rec := env.do(http.MethodPost, "/api/factory/backlog/notes/close", BacklogNotesClose{
 		RequestID: "close-unknown", ProjectRoot: "/not/registered", IDs: []string{"x"}, Reason: "no",
 	}); rec.Code != http.StatusNotFound {

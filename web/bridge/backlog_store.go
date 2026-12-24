@@ -781,8 +781,9 @@ func (s *BacklogStore) Update(id string, u BacklogEntryUpdate) (BacklogEntry, er
 			if note != nil {
 				entry.Note = *note
 			}
-		} else {
-			// Reopening clears the reason the drop carried.
+		} else if old.State == backlogDropped {
+			// Reopening clears the reason the drop carried. A no-op state on an
+			// open entry leaves the note the reconciler wrote.
 			entry.Note = ""
 		}
 	}

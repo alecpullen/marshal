@@ -797,6 +797,36 @@ func TestBacklogReopenClearsTheReason(t *testing.T) {
 	}
 }
 
+// A no-op state on an open entry is not a reopen: it keeps the note the
+// reconciler wrote, because only a drop-to-open move clears a reason.
+func TestBacklogNoOpReopenKeepsTheReconcilerNote(t *testing.T) {
+	s, _ := openBacklogStore(t)
+	entry, err := s.Create(backlogTestCreate("create-1", "first"), backlogTestPerson)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	started, err := s.Start(entry.ID, "start-1", 1, BacklogStart{ItemID: "item-1"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	settled, err := s.Settle(entry.ID, BacklogStart{}, backlogOpen, "Its item was closed on 2024-01-01")
+	if err != nil {
+		t.Fatalf("settle: %v (started version %d)", err, started.Version)
+	}
+	if settled.Note == "" {
+		t.Fatal("settle wrote no note")
+	}
+	edited, err := s.Update(entry.ID, BacklogEntryUpdate{
+		RequestID: "edit-1", ExpectedVersion: settled.Version, State: backlogOpen,
+	})
+	if err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if edited.State != backlogOpen || edited.Note != settled.Note {
+		t.Fatalf("edited entry = %+v, want the reconciler note kept", edited)
+	}
+}
+
 func TestBacklogReasonNeedsADrop(t *testing.T) {
 	s, _ := openBacklogStore(t)
 	entry, err := s.Create(backlogTestCreate("create-1", "first"), backlogTestPerson)

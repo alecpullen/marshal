@@ -315,6 +315,12 @@ func (s *Server) backlogNotesList(w http.ResponseWriter, r *http.Request, store 
 			backlogWriteError(w, fmt.Errorf("%w: limit %q is not a number", errBacklogInput, raw), nil)
 			return
 		}
+		// An explicit limit must be in range: zero is not the absent sentinel
+		// here, so it is refused rather than read as the default page.
+		if limit < 1 || limit > backlogNotesMaxLimit {
+			backlogWriteError(w, fmt.Errorf("%w: limit %d is not between 1 and %d", errBacklogInput, limit, backlogNotesMaxLimit), nil)
+			return
+		}
 		q.Limit = limit
 	}
 	entries, err := store.List(root)

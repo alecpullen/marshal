@@ -69,6 +69,11 @@ type threadService struct {
 	locks   map[string]*sync.Mutex
 	retries map[string]*threadRetry
 
+	// items keeps each thread's work items between reads, and itemsSent is the
+	// revision the client was last told about, used only by threadFollowPass.
+	items     threadItemCache
+	itemsSent uint64
+
 	// openingMu guards opening, the threads whose session is being opened
 	// right now, so the enrollment the agent makes during session/new binds to
 	// its own thread while its stored session id is still empty.
@@ -781,6 +786,14 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 		}
 	}
 	view.Ready = s.threadReadyView(rec)
+	items := s.threadItemsFor(rec.ID)
+	if len(items) > 0 {
+		view.Items = make([]contract.ThreadItem, 0, len(items))
+		for _, item := range items {
+			view.Items = append(view.Items, item.view)
+		}
+		view.Done = threadItemsDone(items)
+	}
 	view.State, view.Line = s.threadState(rec)
 	if view.State == contract.ThreadAsking {
 		if reg, ok := s.threadRegistry(rec); ok {
@@ -846,6 +859,9 @@ func (s *Server) threadState(rec threadRecord) (contract.ThreadState, string) {
 			}
 			return contract.ThreadPlansReady, fmt.Sprintf("%d of %d plans submitted", submitted, len(card.Plans))
 		case contract.ThreadReadyDone:
+			if line := threadItemsLine(s.threadItemsFor(rec.ID)); line != "" {
+				return contract.ThreadIdle, line
+			}
 			started := 0
 			for _, plan := range card.Plans {
 				if plan.Started || plan.Problem == threadReadyEditedDraft {
@@ -857,6 +873,9 @@ func (s *Server) threadState(rec threadRecord) (contract.ThreadState, string) {
 			}
 			return contract.ThreadIdle, fmt.Sprintf("Created %d drafts", len(card.Plans))
 		}
+	}
+	if line := threadItemsLine(s.threadItemsFor(rec.ID)); line != "" {
+		return contract.ThreadIdle, line
 	}
 	return contract.ThreadIdle, "Waiting for your reply"
 }
@@ -902,6 +921,7 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("GET /api/threads/{id}", s.threadGet)
 	s.mux.HandleFunc("PATCH /api/threads/{id}", s.threadRename)
 	s.mux.HandleFunc("GET /api/threads/{id}/documents", s.threadDocumentsList)
+	s.mux.HandleFunc("GET /api/threads/{id}/progress", s.threadProgress)
 	s.mux.HandleFunc("GET /api/threads/{id}/documents/{document}", s.threadDocumentGet)
 	s.mux.HandleFunc("POST /api/threads/{id}/messages", s.threadMessage)
 	s.mux.HandleFunc("POST /api/threads/{id}/open", s.threadOpen)

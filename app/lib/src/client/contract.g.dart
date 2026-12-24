@@ -35228,6 +35228,8 @@ class Thread {
     this.documents,
     this.itemIDs,
     this.ready,
+    this.items,
+    this.done,
     this.rawEnums = const {},
   });
 
@@ -35261,6 +35263,10 @@ class Thread {
   final List<String>? itemIDs;
   /// Ready is the thread's card of plans, absent for a closed card.
   final ThreadReady? ready;
+  /// Items are the work items this thread made, oldest first, without discarded ones.
+  final List<ThreadItem>? items;
+  /// Done is true when the thread made at least one item and every one has merged or closed.
+  final bool? done;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -35306,6 +35312,11 @@ class Thread {
         json['ready'],
         ThreadReady.fromJson,
       ),
+      items: _listOrNull(
+        json['items'],
+        (value) => _object(value, ThreadItem.fromJson),
+      ),
+      done: json['done'] as bool?,
       rawEnums: rawEnums,
     );
   }
@@ -35347,6 +35358,101 @@ class Thread {
     if (ready != null) {
       json['ready'] = ready!.toJson();
     }
+    if (items != null) {
+      json['items'] = [
+        for (final value in items!) value.toJson(),
+      ];
+    }
+    if (done != null) {
+      json['done'] = done;
+    }
+    return json;
+  }
+}
+
+/// ThreadItem is one work item a thread made, as it stands now.
+class ThreadItem {
+  const ThreadItem({
+    required this.id,
+    required this.title,
+    required this.state,
+    this.outcome,
+    this.line,
+    this.pullRequest,
+    this.pullRequestURL,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String title;
+  /// State is the factory's state of the item.
+  final String state;
+  /// Outcome is "merged" or "closed" once the item is closed, else "".
+  final String? outcome;
+  /// Line is the newest line of the item's story, "" when it has none.
+  final String? line;
+  final int? pullRequest;
+  final String? pullRequestURL;
+  final String updatedAt;
+
+  factory ThreadItem.fromJson(Map<String, dynamic> json) {
+    return ThreadItem(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      state: json['state'] as String,
+      outcome: json['outcome'] as String?,
+      line: json['line'] as String?,
+      pullRequest: (json['pullRequest'] as num?)?.toInt(),
+      pullRequestURL: json['pullRequestUrl'] as String?,
+      updatedAt: json['updatedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    json['state'] = state;
+    if (outcome != null) {
+      json['outcome'] = outcome;
+    }
+    if (line != null) {
+      json['line'] = line;
+    }
+    if (pullRequest != null) {
+      json['pullRequest'] = pullRequest;
+    }
+    if (pullRequestURL != null) {
+      json['pullRequestUrl'] = pullRequestURL;
+    }
+    json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// ThreadProgress is GET /api/threads/{id}/progress: the story of each of the thread's items,
+/// oldest item first, whatever its age.
+class ThreadProgress {
+  const ThreadProgress({
+    required this.stories,
+  });
+
+  final List<MarshalStory> stories;
+
+  factory ThreadProgress.fromJson(Map<String, dynamic> json) {
+    return ThreadProgress(
+      stories: _list(
+        json['stories'],
+        (value) => _object(value, MarshalStory.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['stories'] = [
+      for (final value in stories) value.toJson(),
+    ];
     return json;
   }
 }

@@ -803,6 +803,51 @@ func TestAnAgentWithoutItsProgramIsNotDialed(t *testing.T) {
 	}
 }
 
+// TestEngineRunsAnAccountWithItsFolder: an account resolves to its own sign-in
+// folder in the environment, under its own title.
+func TestEngineRunsAnAccountWithItsFolder(t *testing.T) {
+	accounts := config.Default()
+	accounts.ExternalAgents = map[string]config.ExternalAgentConfig{
+		"claude": {
+			Label: "Claude Agent", Command: "claude-agent-acp",
+			Program: "claude", ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+			Env: map[string]string{"CLAUDE_CONFIG_DIR": "/home/me/.claude"},
+			Accounts: map[string]config.ExternalAgentAccount{
+				"sam": {Label: "Sam", Dir: "/accounts/sam"},
+			},
+		},
+	}
+	f := newFixtureWith(t, func(d *extagent.Deps) {
+		d.Name = "claude@sam"
+		d.Resolve = func() (config.ExternalAgentConfig, error) {
+			return accounts.ExternalAgent("claude@sam")
+		}
+	})
+
+	if err := f.run("hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	specs := f.dialedSpecs()
+	if len(specs) != 1 {
+		t.Fatalf("%d processes started, want one", len(specs))
+	}
+	if specs[0].Title != "Claude Agent (Sam)" {
+		t.Errorf("title = %q, want Claude Agent (Sam)", specs[0].Title)
+	}
+	found := false
+	for _, entry := range specs[0].Env {
+		if entry == "CLAUDE_CONFIG_DIR=/accounts/sam" {
+			found = true
+		}
+		if entry == "CLAUDE_CONFIG_DIR=/home/me/.claude" {
+			t.Fatalf("the agent's own folder reached the account's process: %q", entry)
+		}
+	}
+	if !found {
+		t.Fatalf("the account's folder is not in the environment: %v", specs[0].Env)
+	}
+}
+
 // TestAnUnconfiguredAgentIsRefused: Resolve's own message is the refusal.
 func TestAnUnconfiguredAgentIsRefused(t *testing.T) {
 	f := newFixture(t)

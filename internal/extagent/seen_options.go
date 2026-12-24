@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"marshal/internal/acpwire"
+	"marshal/internal/app/config"
 )
 
 // seenOptionsMu serialises every SeenOptions read-modify-write within the
@@ -49,6 +50,13 @@ func (s *SeenOptions) Get(name, command string, args []string) []acpwire.AgentOp
 	defer seenOptionsMu.Unlock()
 	file := s.read()
 	entry, ok := file.Entries[name]
+	if !ok {
+		// An account with no remembered options of its own is answered the
+		// agent's own.
+		if agent, _ := config.SplitExternalAgent(name); agent != name {
+			entry, ok = file.Entries[agent]
+		}
+	}
 	if !ok || entry.Command != command || !slices.Equal(entry.Args, args) {
 		return nil
 	}

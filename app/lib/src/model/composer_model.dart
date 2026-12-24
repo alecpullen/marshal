@@ -5,7 +5,6 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -13,6 +12,7 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'place.dart';
+import 'request_id.dart';
 import 'thread_view_state.dart';
 import 'threads_model.dart' show TalkRefusal;
 
@@ -279,7 +279,7 @@ class ComposerModel extends ChangeNotifier {
        _recordSteer = recordSteer,
        _receipt = receipt,
        _recordsSends = recordsSends,
-       _newRequestID = newRequestID ?? _mintRequestID,
+       _newRequestID = newRequestID ?? (() => mintRequestId('send')),
        _commandsRoute = commands,
        _runCommandRoute = runCommand,
        _filesRoute = files,
@@ -501,19 +501,6 @@ class ComposerModel extends ChangeNotifier {
   /// The name of the command [lastResult] belongs to, so a panel can say which
   /// command produced it.
   String? _lastResultCommand;
-
-  static final _random = Random();
-  static int _requestSeq = 0;
-
-  /// A request ID that is unique to this send on this device, without asking
-  /// the bridge for one: the whole point is that the ID exists before the
-  /// first attempt does, so the record survives an answer that never arrives.
-  static String _mintRequestID() {
-    _requestSeq++;
-    final stamp = DateTime.now().microsecondsSinceEpoch;
-    final noise = _random.nextInt(1 << 32).toRadixString(16).padLeft(8, '0');
-    return 'send-$stamp-$_requestSeq-$noise';
-  }
 
   /// Whether a turn is running: a send steers, and Stop is offered.
   bool get running => _running;

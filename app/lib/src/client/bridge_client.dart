@@ -2860,6 +2860,32 @@ class BridgeClient {
         totals: const {},
       );
 
+  /// GET /api/factory/items/{id}/overview: what a work item is for, what is
+  /// happening now and how far it has got, in the daemon's words.
+  ///
+  /// A daemon older than the route answers its mux's plain 404, which reads as
+  /// null: the page then draws from the item's record alone.
+  Future<FactoryItemOverview?> factoryItemOverview(String id) async {
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(path: '/api/factory/items/${Uri.encodeComponent(id)}/overview'),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404 || failure.message == _unknownFactoryItem) {
+        rethrow;
+      }
+      return null;
+    }
+    if (response.status == 404) {
+      final failure = bridgeFailure(404, response.body);
+      if (failure.message == _unknownFactoryItem) throw failure;
+      return null;
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactoryItemOverview.fromJson(_object(response));
+  }
+
   /// GET /api/factory/items/{id}/usage: the item's measured cost, token,
   /// request and duration totals by phase and outcome, plus the journal's CI
   /// wait, pre-push time and repair causes.

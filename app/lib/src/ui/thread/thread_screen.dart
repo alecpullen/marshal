@@ -139,6 +139,7 @@ class ThreadScreen extends StatefulWidget {
     this.onStop,
     this.onNewWork,
     this.onNewWorkFromKeys,
+    this.emptyMessage,
     this.onCopyRow,
     this.selection,
     this.asks = const [],
@@ -211,6 +212,10 @@ class ThreadScreen extends StatefulWidget {
   /// outline ask for. A New button always opens it, because a tap does not
   /// take the keyboard from a composer (`kit/Press`).
   final VoidCallback? onNewWork;
+
+  /// What an empty transcript says when the thread is not one a person starts,
+  /// a factory worker's: the words alone, with no action.
+  final String? emptyMessage;
 
   /// What this thread's own `⌘N` asks for. The shell guards it against a
   /// composer that holds the keyboard (F9 decision 6), so it is a separate
@@ -1020,13 +1025,20 @@ class _ThreadScreenState extends State<ThreadScreen> {
           // empty: the transcript still draws, so its pinned-ask path shows
           // what the Inbox holds. Only a thread with neither says so.
           child: _rowsOf(store).isEmpty && !_hasVisibleAsks
-              ? StateMessage.empty(
-                  message: 'Nothing has happened in this transcript yet.',
-                  action: StateAction(
-                    'Start an agent',
-                    onTap: widget.onNewWork ?? () {},
-                  ),
-                )
+              ? widget.emptyMessage != null
+                    ? Padding(
+                        padding: const EdgeInsets.all(Space.s16),
+                        child: StateMessage.empty(
+                          message: widget.emptyMessage!,
+                        ),
+                      )
+                    : StateMessage.empty(
+                        message: 'Nothing has happened in this transcript yet.',
+                        action: StateAction(
+                          'Start an agent',
+                          onTap: widget.onNewWork ?? () {},
+                        ),
+                      )
               : Transcript(
                   store: store,
                   view: widget.view,
@@ -1335,10 +1347,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
           child: steps.isEmpty
               ? StateMessage.empty(
                   message: 'No steps to outline yet.',
-                  action: StateAction(
-                    'Start an agent',
-                    onTap: widget.onNewWork ?? () {},
-                  ),
+                  action: widget.emptyMessage != null
+                      ? null
+                      : StateAction(
+                          'Start an agent',
+                          onTap: widget.onNewWork ?? () {},
+                        ),
                 )
               : ListView.builder(
                   padding: const EdgeInsets.all(Space.s12),

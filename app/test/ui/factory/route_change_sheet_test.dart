@@ -237,6 +237,32 @@ void main() {
 
     expect(find.text('Change 1 work item'), findsOneWidget);
   });
+
+  testWidgets("the sheet shows an implementer's agent as its route now", (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      RouteChangeSheet(
+        current: const {
+          RouteRole.implementer: RouteSpec(
+            agent: 'claude',
+            options: {'model': 'haiku', 'effort': 'low'},
+          ),
+          RouteRole.reviewer: RouteSpec(model: 'local/qwen3-small'),
+          RouteRole.followUpReviewer: RouteSpec(),
+        },
+        itemCount: 3,
+        models: models,
+        onSubmit: (roles) async => _report(),
+      ),
+      height: 900,
+    );
+
+    expect(find.text('Now: claude (haiku, low)'), findsOneWidget);
+    expect(find.text('Now: local/qwen3-small'), findsOneWidget);
+    expect(find.text('Now: No route: it inherits one'), findsOneWidget);
+  });
 }
 
 /// The outcome a change answers with when a test does not care what it was.

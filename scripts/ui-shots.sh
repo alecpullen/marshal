@@ -31,8 +31,10 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 mode=shots
 base=""
+review=0
 if [ "${1:-}" = "--review" ]; then
   mode=review
+  review=1
   shift
 elif [ "${1:-}" = "--compare" ]; then
   mode=compare
@@ -45,17 +47,29 @@ elif [ "${1:-}" = "--compare" ]; then
   shift 2
 fi
 
-count=$#
-if { [ "$mode" = review ] || [ "$mode" = compare ]; } && [ "$count" -eq 0 ]; then
-  echo "usage: scripts/ui-shots.sh --$mode NAME..." >&2
-  echo "--$mode requires at least one screen name." >&2
-  exit 2
-fi
-
 filter=""
 for arg in "$@"; do
+  if [ "$arg" = "--review" ]; then
+    review=1
+    mode=review
+    continue
+  fi
   filter="${filter:+$filter,}$arg"
 done
+
+# Validate the assembled filter, not the argument count: `--review ""` (or a
+# name list built from an empty shell variable) would otherwise render every
+# screen in every state, the exact outcome the refusal exists to prevent.
+if [ "$review" -eq 1 ] && [ -z "${filter//[[:space:],]/}" ]; then
+  echo "usage: scripts/ui-shots.sh --review NAME..." >&2
+  echo "--review renders every state, both widths and both brightnesses for the named screens; name at least one." >&2
+  exit 2
+fi
+if [ "$mode" = compare ] && [ -z "${filter//[[:space:],]/}" ]; then
+  echo "usage: scripts/ui-shots.sh --compare BASE NAME..." >&2
+  echo "--compare renders the named screens on the working tree and on BASE; name at least one screen." >&2
+  exit 2
+fi
 
 # render DIR TREE runs the Flutter capture in TREE/app, writing to DIR, with
 # --review's cases, widths and brightnesses.

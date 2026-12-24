@@ -329,14 +329,26 @@ Its hands-on run has not been made either, and is rows 14 to 25 of
 
 ### Plan 4 — Factory workers
 
-- `FactoryConfig.ImplementerAgent` and `ReviewerAgent`, omitted when empty so
-  existing journals keep their bytes, plus project defaults and the handoff
-  sheet. An approval freezes the agent's name and its resolved command.
-- `SpawnFactoryWorker` passes the agent. Report parsing, revision checks and the
-  dirty-reviewer refusal are unchanged, because they read the session.
-- Subagent settings cannot bind an external agent's own children. Preflight
-  refuses a snapshot that limits them, as `ErrFactoryUnsupported` does today.
-- The reviewer first, then the implementer, each behind its own live proof.
+Superseded in part by [the external-agent implementer
+spec](../external-agent-implementer/feature-spec.md) (D1, D7). The implementer is
+built; the reviewer is not.
+
+- The agent is an implementer route, not a field of its own (D1):
+  `{"agent": "claude", "options": {"model": "haiku"}}` in `implementerRouting`,
+  set on a work item its draft, a retry or `set_route`, and carried, compared and
+  journalled as any route is. The item names an entry of the user's own config, as
+  a conversation does; nothing freezes the agent's command into the approval. The
+  reviewer and follow-up reviewer routes, project defaults, an escalation fallback
+  and the bulk change refuse an agent (D2, D3).
+- `SpawnFactoryWorker` passes the agent and its options, and the project root its
+  checkout works for. Report parsing, revision checks and the dirty-reviewer
+  refusal are unchanged, because they read the session. The check a start makes
+  runs again at the worker's start (D4), and changing the route starts a new
+  worker (D9).
+- Marshal's subagent settings do not reach an external agent's worker: none are
+  sent to it and its prompt has no delegation section (D7), and preflight does not
+  ask for the snapshot a Marshal worker binds. The reviewer is not built; it stays
+  on a Marshal model, and so does report structuring (D8).
 
 ### Plan 5 — Plan first is a thread
 

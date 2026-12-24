@@ -205,6 +205,12 @@ type sessionParams struct {
 	// effort, option id to value. Honored only when ExternalAgent names one:
 	// a session on Marshal's own agent has no agent options.
 	ExternalAgentOptions map[string]string `json:"externalAgentOptions,omitempty"`
+	// ExternalAgentProject is the absolute root of the project the session
+	// works for, when Cwd is the factory checkout the bridge recorded for that
+	// project. External agents may run in the session when they may run in that
+	// project. Honored by session/new only, and only when ExternalAgent names
+	// one: the session keeps it.
+	ExternalAgentProject string `json:"externalAgentProject,omitempty"`
 	// Policy, when present, sets the new session's approval mode and
 	// pre-approved commands. Honored by session/new only.
 	Policy *PolicyParams `json:"policy,omitempty"`
@@ -550,12 +556,23 @@ func (m *SessionManager) Create(ctx context.Context, params json.RawMessage) (an
 	if len(p.ExternalAgentOptions) > 0 && p.ExternalAgent == "" {
 		return nil, invalidParamsError("externalAgentOptions is only for a session on an external agent")
 	}
+	if p.ExternalAgentProject != "" {
+		if p.ExternalAgent == "" {
+			return nil, invalidParamsError("externalAgentProject is only for a session on an external agent")
+		}
+		if !filepath.IsAbs(p.ExternalAgentProject) {
+			return nil, invalidParamsError("externalAgentProject must be an absolute path")
+		}
+	}
 	if p.ExternalAgent != "" {
 		// The runtime checks the name against the config before any session
 		// row exists, so a refused start leaves nothing behind.
 		extra = append(extra, app.WithExternalAgent(p.ExternalAgent))
 		if len(p.ExternalAgentOptions) > 0 {
 			extra = append(extra, app.WithExternalAgentOptions(p.ExternalAgentOptions))
+		}
+		if p.ExternalAgentProject != "" {
+			extra = append(extra, app.WithExternalAgentProject(p.ExternalAgentProject))
 		}
 	}
 	rt, err := m.startRuntime(ctx, p, extra...)

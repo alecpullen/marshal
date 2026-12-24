@@ -899,6 +899,13 @@
     "body": []
   },
   {
+    "method": "factoryItemOverview",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/overview",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "factoryItemPicture",
     "http": "GET",
     "path": "/api/factory/items/item-1/pictures/sha-1",

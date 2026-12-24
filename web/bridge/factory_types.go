@@ -120,6 +120,10 @@ type (
 	FactoryCI = contract.FactoryCI
 	// FactoryReport is contract.FactoryReport.
 	FactoryReport = contract.FactoryReport
+	// FactoryStepReport is contract.FactoryStepReport.
+	FactoryStepReport = contract.FactoryStepReport
+	// FactoryStepCommit is contract.FactoryStepCommit.
+	FactoryStepCommit = contract.FactoryStepCommit
 	// FindingAnswer is contract.FindingAnswer: a repeat review's answer about
 	// one earlier finding.
 	FindingAnswer = contract.FindingAnswer

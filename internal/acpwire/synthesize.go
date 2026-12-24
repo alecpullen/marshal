@@ -54,6 +54,9 @@ type SynthesizeReportParams struct {
 	TaskTitle string `json:"taskTitle,omitempty"`
 	// Plan is the round's plan excerpt, already truncated by the caller.
 	Plan string `json:"plan,omitempty"`
+	// PlanSteps is the plan's steps, for an implementer's report. The plan text
+	// beside it is cut short, so this is the only full list.
+	PlanSteps []SynthesizePlanStep `json:"planSteps,omitempty"`
 	// FinalMessage is the worker's turn-final message. Empty is allowed when
 	// RecentAssistantMessages carries the turn instead.
 	FinalMessage string `json:"finalMessage"`
@@ -82,6 +85,19 @@ type SynthesizeReportParams struct {
 	// reviewer prompt quoted. The synthesizer may name only these ids, and the
 	// field is absent on every other review.
 	OCRContext *SynthesizeOCRContext `json:"ocrContext,omitempty"`
+}
+
+// SynthesizePlanStep is one step of the plan an implementer's report accounts
+// for: the N of the plan's `## Task N` heading and its title.
+type SynthesizePlanStep struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+}
+
+// SynthesizeStepReport is what an implementer's report says of one plan step.
+type SynthesizeStepReport struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
 }
 
 // SynthesizeOCRContext is what an assisted reviewer synthesis is told about
@@ -195,6 +211,10 @@ type SynthesizeReportResult struct {
 	// wrote beside the whole-change narration of a later round. It is omitted
 	// when the turn wrote none (round 1, a review, a partial or a question).
 	RoundNote string `json:"roundNote,omitempty"`
+	// PlainSummary is what changed and what is left, in two plain sentences.
+	PlainSummary string `json:"plainSummary,omitempty"`
+	// Steps is what the report says of each plan step, by number, each once.
+	Steps []SynthesizeStepReport `json:"steps,omitempty"`
 	// Model and Attempts are diagnostics: which model answered, and how many
 	// attempts the bounded repair retry took.
 	Model    string `json:"model,omitempty"`

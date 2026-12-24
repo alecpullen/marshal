@@ -171,6 +171,10 @@ type options struct {
 	// effort for a new session on an external agent
 	// (WithExternalAgentOptions): option id to value.
 	externalAgentOptions map[string]string
+	// externalAgentProject is the project root an external agent's new session
+	// works for (WithExternalAgentProject). Honored only when externalAgent
+	// names one.
+	externalAgentProject string
 	// externalDial starts an external agent's process. Nil is
 	// extagent.StartProcess; tests supply a scripted agent over a pipe.
 	externalDial extagent.Dial

@@ -417,8 +417,15 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 			}
 		}
 	}
+	// A freshly resumed implementer whose approved route names an external
+	// agent runs on that agent: the same check runs again before a slot is
+	// taken, and no subagent snapshot is bound (D4, D7).
+	workerAgent, onAgent, err := factoryWorkerAgent(ctx, f, approval.Config, previous.Role)
+	if err != nil {
+		return FactoryWorker{}, err
+	}
 	var snapshot *FactorySubagentSettings
-	if subagents != (FactorySubagentSettings{}) {
+	if !onAgent && subagents != (FactorySubagentSettings{}) {
 		if !f.factorySubagentSettingsSupported(ctx) {
 			return FactoryWorker{}, fmt.Errorf("%w: the runtime cannot confirm the approved %s subagent settings", ErrFactoryUncertain, previous.Role)
 		}
@@ -517,6 +524,36 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		params["ocrWorker"] = map[string]any{
 			"project": ocrWorker.Project,
 			"worker":  ocrWorker.Worker,
+		}
+	}
+	if workerAgent != nil {
+		// A runtime that does not advertise the capability would silently run
+		// Marshal's own agent instead of the one the approval names, as spawn
+		// refuses it.
+		if !rt.caps["externalAgents"] {
+			return FactoryWorker{}, fmt.Errorf("%w: This daemon's marshal cannot run external agents yet.", ErrFactoryUnsupported)
+		}
+		params["externalAgent"] = workerAgent.Agent
+		if len(workerAgent.Options) > 0 {
+			params["externalAgentOptions"] = workerAgent.Options
+		}
+		// The record was written at spawn; rewriting it here keeps a retained
+		// checkout paired with its project after a state directory was swept
+		// or the worker was recovered on a fresh one.
+		if err := recordAgentProject(f.stateDir, a.ID, a.Project, workerAgent.Project); err != nil {
+			return FactoryWorker{}, err
+		}
+		params["externalAgentProject"] = workerAgent.Project
+	}
+	if previous.Role == "implementer" {
+		// The record names the agent the fresh session runs on: the agent's
+		// name and title, or both "" for a model route.
+		if workerAgent != nil {
+			a.ExternalAgent = workerAgent.Agent
+			a.ExternalAgentTitle = workerAgent.Title
+		} else {
+			a.ExternalAgent = ""
+			a.ExternalAgentTitle = ""
 		}
 	}
 	raw, err := rt.child.Request(ctx, "session/new", params)

@@ -403,6 +403,38 @@ holds, so a browser cannot permit a directory nobody added.
 A turn in a project that is not allowed is refused before anything starts, with
 `marshal agents allow <project root>` in the message.
 
+## Building with one in the factory
+
+The factory can build a work item on an external agent: the implementer route
+names one instead of a model.
+
+```json
+{"agent": "claude", "options": {"model": "haiku", "effort": "low"}}
+```
+
+`agent` is an entry of your own `[external_agents]` table, as a conversation
+names one, and `options` are the agent's own first options for the worker's
+session (option id to value). A route names an agent or a model, never both.
+It is set per work item: in a draft's `config.implementerRouting`, on a retry,
+or with `set_route` (`factory_act`). A project's factory defaults, an escalation
+fallback route and the bulk change that re-points every item in flight refuse an
+agent, and so do the reviewer and follow-up reviewer routes.
+
+The project must be trusted or allowed for external agents (see above), and the
+item must run natively on this machine; an agent is refused in a workspace, and
+an option the agent has listed and does not offer is refused by name. The same
+check runs again when the worker starts, because a permission can be withdrawn
+in between. A worker runs in a checkout under the daemon's state directory: its
+session is told which project it works for, and the project's permission is what
+lets the agent run there, so nobody is asked to allow the checkout.
+
+What does not change: the reviewer and the structuring of a report run on
+Marshal models. Marshal's subagent settings do not apply to an external agent's
+worker: none are sent to it, and its prompt has no delegation section. An agent
+that asks before commands waits for a person to answer its requests unless the
+item has Auto on. A change to the agent or its options starts a new worker, as a
+route change already does.
+
 ## What answering its requests does and does not protect
 
 The agent is kept in a mode where it asks, and Marshal decides, from the

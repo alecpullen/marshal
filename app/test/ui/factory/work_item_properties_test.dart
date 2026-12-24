@@ -155,9 +155,6 @@ void main() {
         width: 250,
         child: WorkItemProperties(
           properties: [Property('Rounds', '1 of 3 used')],
-          activity: [
-            ActivityEntry(who: 'You', text: 'the draft was created', at: null),
-          ],
         ),
       ),
       width: 400,
@@ -166,34 +163,6 @@ void main() {
 
     expect(find.text('Needed by'), findsNothing);
     expect(find.text('Needs'), findsNothing);
-  });
-
-  testWidgets('five activity lines at most', (tester) async {
-    await pumpKit(
-      tester,
-      SizedBox(
-        width: 250,
-        child: WorkItemProperties(
-          properties: const [Property('Rounds', '1 of 3 used')],
-          now: now,
-          activity: [
-            for (var i = 1; i <= 8; i++)
-              ActivityEntry(
-                who: 'You',
-                text: 'entry $i',
-                at: DateTime.utc(2026, 12, 12, 11, i),
-              ),
-          ],
-        ),
-      ),
-      width: 400,
-      height: 1400,
-    );
-
-    expect(find.text('entry 1'), findsOneWidget);
-    expect(find.text('entry 5'), findsOneWidget);
-    expect(find.text('entry 6'), findsNothing);
-    expect(find.text('entry 8'), findsNothing);
   });
 
   testWidgets('below narrow the column follows the main one', (tester) async {

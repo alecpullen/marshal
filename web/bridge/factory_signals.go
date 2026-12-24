@@ -380,6 +380,11 @@ func factoryEffectModel(item FactoryItem, e FactoryEffect) string {
 	if role == "reviewer" {
 		route = factoryReviewerRouteFor(item, approval.Revision, 0, approval.Config)
 	}
+	if agent, ok := factoryAgentRouteOf(route); ok {
+		// An implementer on an external agent names no Marshal model: its
+		// label is what repeated failures are counted against.
+		return agent.label()
+	}
 	return factoryServiceRouteModel(route, role)
 }
 

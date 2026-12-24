@@ -1,11 +1,13 @@
 import '../../model/age.dart';
-import '../../model/floor_list_model.dart' show floorNowLine, floorWaitGroupOf;
+import '../../model/floor_list_model.dart'
+    show FloorWaitGroup, floorNowLine, floorWaitGroupOf;
 import '../../model/floor_model.dart' show FloorOrderSummary;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
 import '../../model/thread_ref.dart' show ThreadKind;
 import '../../model/thread_progress.dart' show ThreadItem;
-import '../../model/work_item_model.dart' show Stage, lastActiveOfItem;
+import '../../model/work_item_model.dart'
+    show Stage, isStoppedByCause, lastActiveOfItem;
 import '../factory/hold_sheets.dart' show HoldCommands;
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../floor/floor_wait.dart' show waitStatus, waitWord;
@@ -105,37 +107,57 @@ class TalkWork {
   );
 }
 
+/// Which of the four things a narrow row counts an item stands at, or that it
+/// has finished.
+enum _Stand { done, waitingOnYou, ready, running, queued }
+
+/// The group's stand for the narrow row: checks run, a stopped item waits on
+/// the person, and everything not yet merged is one of the four.
+_Stand _standOf(FloorWaitGroup group, {required bool stopped}) {
+  if (stopped) return _Stand.waitingOnYou;
+  return switch (group) {
+    FloorWaitGroup.merged => _Stand.done,
+    FloorWaitGroup.you => _Stand.waitingOnYou,
+    FloorWaitGroup.ready => _Stand.ready,
+    FloorWaitGroup.working || FloorWaitGroup.checks => _Stand.running,
+    FloorWaitGroup.queued ||
+    FloorWaitGroup.held ||
+    FloorWaitGroup.paused => _Stand.queued,
+  };
+}
+
 /// Where one of a thread's items stands, in the Work page's words.
-({Status status, String word, String line}) _standing(
+({Status status, String word, String line, _Stand? stand}) _standing(
   TalkWork? work,
   String host,
   ThreadItem item,
 ) {
   final outcome = item.outcome ?? '';
   final order = work?.orderOf(host, item.id);
+  final status = order == null || work == null
+      ? null
+      : work.statuses[(host, item.id)];
   final group = order == null || work == null
       ? null
-      : floorWaitGroupOf(
-          order,
-          status: work.statuses[(host, item.id)],
-          now: work.now,
-        );
+      : floorWaitGroupOf(order, status: status, now: work.now);
   if (outcome.isNotEmpty) {
     final word = outcome == 'merged' ? 'Merged' : 'Closed';
     return (
       status: outcome == 'merged' ? Status.ready : Status.idle,
       word: word,
       line: word,
+      stand: _Stand.done,
     );
   }
   final said = (item.line ?? '').trim();
   if (order == null || work == null || group == null) {
-    return (status: Status.idle, word: said, line: said);
+    return (status: Status.idle, word: said, line: said, stand: null);
   }
   return (
     status: waitStatus(group),
     word: waitWord(group),
-    line: floorNowLine(order, work.statuses[(host, item.id)], work.now),
+    line: floorNowLine(order, status, work.now),
+    stand: _standOf(group, stopped: isStoppedByCause(order.item, status)),
   );
 }
 
@@ -143,18 +165,29 @@ class TalkWork {
 String talkItemCount(List<ThreadItem> items) =>
     items.length == 1 ? '1 work item' : '${items.length} work items';
 
-/// The thread's items in one line: how many, and how many stand where.
+/// The thread's items in one short line for a narrow row: how many, and how
+/// many stand at the first of these that any does — waiting on you, ready to
+/// merge, running, queued. "all done" when every one has merged or closed.
 String talkItemsWords(TalkWork? work, String host, List<ThreadItem> items) {
-  final counts = <String, int>{};
+  final count = talkItemCount(items);
+  if (work == null || items.isEmpty) return count;
+  final counts = <_Stand, int>{};
   for (final item in items) {
-    final word = _standing(work, host, item).word;
-    if (word.isNotEmpty) counts[word] = (counts[word] ?? 0) + 1;
+    final stand = _standing(work, host, item).stand;
+    if (stand != null) counts[stand] = (counts[stand] ?? 0) + 1;
   }
-  return [
-    talkItemCount(items),
-    for (final MapEntry(key: word, value: count) in counts.entries)
-      '$word $count',
-  ].join(' · ');
+  if (counts.isEmpty) return count;
+  if (counts[_Stand.done] == items.length) return '$count · all done';
+  for (final (stand, words) in const [
+    (_Stand.waitingOnYou, 'waiting on you'),
+    (_Stand.ready, 'ready to merge'),
+    (_Stand.running, 'running'),
+    (_Stand.queued, 'queued'),
+  ]) {
+    final n = counts[stand];
+    if (n != null && n > 0) return '$count · $n $words';
+  }
+  return count;
 }
 
 /// The thread's work items as Work draws them, each a link to its page.
@@ -176,7 +209,8 @@ class TalkItemList extends StatelessWidget {
   Widget build(BuildContext context) {
     final rows = <Widget>[];
     for (final item in items) {
-      final (:status, :word, :line) = _standing(work, host, item);
+      final standing = _standing(work, host, item);
+      final (:status, :word, :line, stand: _) = standing;
       final order = work?.orderOf(host, item.id);
       final stage = order == null ? -1 : Stage.values.indexOf(order.stage);
       final at = order == null

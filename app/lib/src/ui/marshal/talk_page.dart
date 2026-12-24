@@ -391,7 +391,8 @@ class _TalkPageState extends State<TalkPage> {
 
   void _release() {
     _store
-      ?..stop()
+      ?..removeListener(_storeChanged)
+      ..stop()
       ..dispose();
     _composer?.dispose();
     _options?.dispose();
@@ -400,6 +401,12 @@ class _TalkPageState extends State<TalkPage> {
     _composer = null;
     _options = null;
     _view = null;
+  }
+
+  /// A store's status changed: what the page draws in place of an empty
+  /// transcript depends on it.
+  void _storeChanged() {
+    if (mounted) setState(() {});
   }
 
   /// Builds what reads the thread's session once it has one, and follows the
@@ -424,7 +431,9 @@ class _TalkPageState extends State<TalkPage> {
       final store =
           widget.storeFor?.call(session) ??
           widget.desk.storeFor(host, thread.id, session);
-      _store = store..start();
+      _store = store;
+      store.addListener(_storeChanged);
+      store.start();
       _options = widget.desk.optionsFor(host, session);
       unawaited(_options!.refresh());
     } else if (_running != running) {
@@ -858,12 +867,49 @@ class _TalkPageState extends State<TalkPage> {
     final progress = _progress;
     final lines = progress?.lines ?? const <ProgressEntry>[];
 
+    final status = store?.status;
+    // A transcript that could not be read says why wherever it is drawn: in
+    // place of an empty page, or above the composer when what is held stays
+    // (P7 decisions 6–7).
+    final storeReason = switch (status) {
+      StackStatus.error => store!.failure ?? 'This thread could not be opened.',
+      StackStatus.gone => 'This agent was closed while idle.',
+      _ => null,
+    };
+    final unsupported = status == StackStatus.unsupported;
+    final held = store != null && store.roots.isNotEmpty;
     final note = [
       if (thread.done ?? false) 'Every work item has merged or closed.',
       if (thread.restartedAt != null)
         'This thread was started again, and its earlier turns are gone.',
-      if (thread.state == ThreadState.threadFailed) thread.line,
+      if (thread.state == ThreadState.threadFailed &&
+          thread.line != storeReason)
+        thread.line,
     ];
+    final opening =
+        store != null && store.status == StackStatus.loading && !held;
+    // What stands in place of the rows when the transcript has none to draw:
+    // the reason a failed open gives, or the first read still running. The
+    // thread's card and asks are still drawn under it, so a plans approval
+    // or a pending ask does not vanish with the transcript.
+    final empty = store == null
+        ? null
+        : !held && storeReason != null
+        ? StateMessage.error(
+            message: storeReason,
+            retry: StateAction(
+              status == StackStatus.gone ? 'Reopen' : 'Try again',
+              onTap: () => unawaited(store.reopen()),
+            ),
+          )
+        : !held && unsupported
+        ? const StateMessage.unreadable(
+            what: 'This transcript',
+            reason: 'This agent has no transcript to read.',
+          )
+        : opening
+        ? const StateMessage.loading()
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -887,7 +933,11 @@ class _TalkPageState extends State<TalkPage> {
                     card: card,
                     waiting: waiting,
                   ),
-                  restAtTail: card != null || waiting.isNotEmpty,
+                  empty: empty,
+                  // A reason drawn in place of the rows leads the list, so
+                  // nothing rests it out of view at the end of a tall tail.
+                  restAtTail:
+                      empty == null && (card != null || waiting.isNotEmpty),
                   workHeading: (ids, duration) => _saved(ids, duration, beside),
                   store: store,
                   view: view,
@@ -921,6 +971,21 @@ class _TalkPageState extends State<TalkPage> {
                   ],
                   for (final line in note) ...[
                     Text(line, style: e.small.tint(e.muted)),
+                    const SizedBox(height: Space.s8),
+                  ],
+                  if (held && storeReason != null) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(storeReason, style: e.small.tint(e.err)),
+                        ),
+                        const SizedBox(width: Space.s8),
+                        Btn(
+                          status == StackStatus.gone ? 'Reopen' : 'Try again',
+                          onTap: () => unawaited(store.reopen()),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: Space.s8),
                   ],
                   if (progress?.loading ?? false) ...[

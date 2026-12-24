@@ -7,6 +7,7 @@ import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'attention.dart';
 import 'fleet_store.dart';
+import 'merge_phase.dart';
 import 'nav_model.dart' show projectName;
 import 'thread_ref.dart';
 import 'threads_model.dart';
@@ -1406,7 +1407,12 @@ class InboxModel extends ChangeNotifier {
     // A held item's questions stay on its page, and nobody is asked for them in
     // a list (factory hold D8).
     if (item.hold != null) return const [];
-    final ready = isListedReady(item, status);
+    // A ready item's finish is on its row, and a merge in flight or landed
+    // asks nothing.
+    final ready =
+        isListedReady(item, status) ||
+        mergeBatchActive(item) ||
+        mergeLanded(item);
     final asks = [
       for (final ask in asksOf(host, item, items: items, status: status))
         // A paused item waits for nobody, and a ready one is listed under

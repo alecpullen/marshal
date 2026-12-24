@@ -236,6 +236,8 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `ChoiceRow` | A setting that inherits, is on or is off | Its name, what it does, the value in force and where that value comes from, then Inherit / On / Off as plain buttons. The current choice is the one the value names; choosing it again changes nothing. Never a two-state toggle for a value that can inherit |
 | `Dot` | A status dot | The five statuses only; tooltip names the status |
 | `RunningBar` | A 2px (`Space.s2`) sweeping activity bar (`kit/running_bar.dart`) | Drawn in `active` exclusively on `Status.running` cards/nodes/rows; stops on reduced motion |
+| `RowMotion` | A list row moving to another group (`kit/row_motion.dart`) | Leaving, it fades and closes up at `Motion.emphasized`; arriving, it opens and fades in the same way. At rest it draws its child unchanged. Under Reduce Motion nothing moves |
+| `Announcer` | Words for assistive technology alone (`kit/announcer.dart`) | One above every screen, fed by the model; each message is said once, politely |
 | `Label` | A section label, sentence case | Optional count and one trailing link |
 | `Tabs` | Underlined text tabs | Views of one object. Never used for navigation between objects. `spread` spaces them across the width, `Space.s8` apart at least, so a phone's five stay on one row. `oneLine` is for tabs at the head of a column: they sit `Space.s12` apart and, where that is still too wide, are drawn smaller and whole rather than wrapped or cut. A tab may have a tooltip, and with one focused the left and right arrows go to the one beside it |
 | `Segments` | Progress as steps | Done is `ok`, current is the status colour, pending is `border` |
@@ -674,8 +676,16 @@ rebuilds never reaches it:
   | The detail pane changes item | Crossfade, `fast` |
   | The deck advances | The card slides out and the next rises from the lip, `emphasized` |
   | An answer is sent | The button shows *sending*, then the row leaves |
+  | A merge lands | The row says *Merged* where it is for two seconds, then leaves (`RowMotion`, `emphasized`) and arrives under *Merged today* |
 
   Under Reduce Motion (`MediaQuery.disableAnimationsOf`), `Motion.of` returns `Duration.zero`, so every one of these becomes an immediate change with the same end state; the three running-work cues stop immediately too. A `SwipeRow`'s revealed action snaps with `Motion.base` and `Motion.curve`; under Reduce Motion a drag of any length opens it with no slide.
+- **A merge never moves a row by itself.** From the press until the merge is
+  confirmed the item stays in *Ready to merge*, in its place, and no *needs
+  you* count includes it. The row says *Merging…*, or *Waiting its turn to
+  merge* behind another, and its merge buttons are gone. A merge that fails or
+  raises a decision moves to *Needs you* with its reason. The rule is
+  `model/merge_phase.dart`, and every list, count and page reads it.
+  *Merging* and *Merged* are announced once each.
 - **Selection.** Conversation text can be selected and copied, including
   while it streams.
 - **Pointer.** Anything clickable shows the pointer cursor and a hover fill.
@@ -1086,6 +1096,13 @@ The Overview says where an item's time went and who did what
   phase of work, so the bar leaves it out and the screen names it apart.
 - **`WorkerLine`** is not a `WorkRow`, which is about a work item, nor a row of
   `Rows`, which has no status mark.
+
+### A row that moves (added for merging)
+
+A merged item leaves *Ready to merge* for *Merged today*. `RowMotion` is the one
+piece that draws it, so the list closes up smoothly instead of jumping, and
+`Announcer` says it once however many places draw the item. Neither chooses
+when: the factory store times the steps.
 
 ## 11. Enforcement
 

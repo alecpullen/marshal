@@ -2402,181 +2402,187 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return StudioScope(
       services: widget.services,
-      child: AnimatedBuilder(
-        animation: Listenable.merge([
-          widget.services.fleet.store,
-          widget.services.attention.inbox,
-          // A talk's address is known for one only once its list is read.
-          if (widget.services.talks case final talks?) talks.threads,
-          if (widget.services.factory.factory != null)
-            widget.services.factory.factory!,
-          if (widget.services.attention.pulls != null)
-            widget.services.attention.pulls!,
-          // Each host's daemon update is read and answered on the model, so the
-          // Floor's restart row is drawn from what the host said last rather
-          // than from what it said when the screen was built (fast restart, R8).
-          if (widget.services.factory.drainUpdates != null)
-            widget.services.factory.drainUpdates!,
-          // Now's moved marks are latched on the seen model without Work
-          // having been opened (W3), so Now redraws when a mark appears or
-          // clears.
-          if (widget.services.places.seen != null) widget.services.places.seen!,
-        ]),
-        builder: (context, _) {
-          final store = widget.services.fleet.store;
-          final place = _place;
-          // One number for the sidebar's badge and the phone's tab.
-          final needsYou = _needsYou();
-          final nav = buildNavModel(
-            place,
-            store,
-            pullsReady: widget.services.attention.pulls?.readyCount ?? 0,
-            factory: widget.services.factory.factory,
-            needsYou: needsYou,
-          );
-          final activeNotice = _tuiNotice ?? _notice;
-          final itemPage = _isItemPage(place);
-          // An old link to a work item's thread is Work with that item (W6).
-          if (itemPage && !_phone) _moveToWork(place);
-          _phoneTabs.visit(place, workItem: itemPage);
-          final shell = Shell(
-            projectFilter: _floorProjectFilter,
-            onProjectFilter: _filterProject,
-            hostLanes: _phone ? const {} : _hostLanes(store.hosts),
-            tabs: _phoneTabs,
-            itemPage: itemPage,
-            needsYou: needsYou,
-            missingItem: switch (place.floorItem) {
-              final item? => _threadOn(item.host, item.id) == null,
-              null => false,
-            },
-            nav: nav,
-            hosts: store.hosts,
-            place: place,
-            state: place.kind == PlaceKind.floor ? null : _state(store),
-            content: (navigation) => _content(place, nav, navigation),
-            onSelect: _go,
-            onRetry: _reread,
-            now: store.now,
-            unsaved: _unsaved,
-            notice: activeNotice,
-            onDismissNotice: activeNotice == null ? null : _dismissNotice,
-            onAttachTui: _copyTuiCommand,
-            planUsage: widget.services.attention.plans,
-            spendToday: _spendTodayLabel(),
-            spendTooltip: _spendTooltip(),
-            automationsFor: widget.services.places.automationsFor,
-            libraryFor: widget.services.places.libraryFor,
-            settingsFor: widget.services.places.settingsFor,
-            // The way out this screen offers the sections it hands the shell to
-            // build (durable restart, plan 6 task 2).
-            onNavigation: widget.services.places.onNavigation,
-            signals: widget.services.attention.signals,
-            subagentStore: widget.services.fleet.subagentStore,
-            childThreadFor: widget.services.fleet.childThreadFor,
-            onAddProject: widget.services.compose.newProjectFor == null
-                ? null
-                : () => unawaited(_openNewProject(context)),
-            // The place-level New (F9 B3): the narrow app bar and the sidebar
-            // start work the way the page headers do, through the same
-            // resolution `⌘N` uses — but unguarded, because a tap does not take
-            // the keyboard from a composer and a button that asked the key path
-            // would do nothing while one held it.
-            onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
-            onNewThread: widget.services.talks == null ? null : _newThread,
-            onNewWorkItem: _canNewWorkItem
-                ? (navigation) => unawaited(
-                    _openNewWorkItemSheet(navigation, selected: _openOrder()),
-                  )
-                : null,
-            // A project row is a project *selection*, so it opens the project's
-            // conversation (agent-first Studio, task 2); a board link — the
-            // Overview's row, `/project/<id>` — keeps opening the board.
-            onOpenProject: widget.services.compose.newWorkFor == null
-                ? null
-                : _openProject,
-            // The bar's search finds both places and work from every page: the
-            // composition root hands it the store's items and workers, and a
-            // work-item result opens the Floor's own inspector.
-            workItems: _searchOrders(),
-            workers: _searchWorkers(),
-            onOpenWorkItem: _showFloorItem,
-            paletteDesk: _paletteDesk,
-            onLeaveSettings: _leaveSettings,
-            searchFocus: _searchFocus,
-            // A narrowed scope re-reads the fleet's figures for the hosts it now
-            // names, so a total never adds up a host it stopped showing
-            // (remote-studio F06).
-            onHostScope: (host) {
-              if (host == _scope) return;
-              _scope = host;
-              widget.services.attention.plans?.setHostScope(host ?? '');
-              _rereadReports();
-            },
-          );
-          // Android's back gesture goes back inside the Studio before it leaves
-          // the app (native apps 3, task 2): an open Floor item, then Settings,
-          // then any place that is not the Floor, and — with nothing behind —
-          // the gesture is the platform's, so it closes the app. A browser's
-          // Back already walks the places its address wrote, so this answers on
-          // Android alone and elsewhere `canPop` is always true.
-          final back = _backAction();
-          return PopScope(
-            canPop: back == null,
-            onPopInvokedWithResult: (didPop, _) {
-              if (didPop) return;
-              unawaited(_back());
-            },
-            child: Shortcuts(
-              shortcuts: shellShortcuts,
-              child: Actions(
-                actions: {
-                  NewWorkIntent: CallbackAction<NewWorkIntent>(
-                    onInvoke: (_) {
-                      _newWorkFromKeys();
-                      return null;
-                    },
-                  ),
-                  // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
-                  // composer are text rather than navigation, exactly as `⌘N` is
-                  // (f9-parity decision 6). One guard, one spelling.
-                  GoNowIntent: CallbackAction<GoNowIntent>(
-                    onInvoke: (_) {
-                      if (_editingText()) return null;
-                      _go(const Place.now());
-                      return null;
-                    },
-                  ),
-                  GoFloorIntent: CallbackAction<GoFloorIntent>(
-                    onInvoke: (_) {
-                      if (_editingText()) return null;
-                      _go(const Place.floor());
-                      return null;
-                    },
-                  ),
-                  GoInboxIntent: CallbackAction<GoInboxIntent>(
-                    onInvoke: (_) {
-                      if (_editingText()) return null;
-                      _go(Place.now(show: 'needs'));
-                      return null;
-                    },
-                  ),
-                  GoPullsIntent: CallbackAction<GoPullsIntent>(
-                    onInvoke: (_) {
-                      if (_editingText()) return null;
-                      _go(const Place(PlaceKind.pulls));
-                      return null;
-                    },
-                  ),
-                  // `⌘K` and the shell's autofocus moved into `Shell` itself,
-                  // beside the sidebar search field they move the keyboard to,
-                  // so this map carries the place keys alone.
-                },
-                child: shell,
+      child: Announcer(
+        messages: widget.services.factory.factory?.mergeAnnouncements,
+        child: AnimatedBuilder(
+          animation: Listenable.merge([
+            widget.services.fleet.store,
+            widget.services.attention.inbox,
+            // A talk's address is known for one only once its list is read.
+            if (widget.services.talks case final talks?) talks.threads,
+            if (widget.services.factory.factory != null)
+              widget.services.factory.factory!,
+            if (widget.services.attention.pulls != null)
+              widget.services.attention.pulls!,
+            // Each host's daemon update is read and answered on the model, so the
+            // Floor's restart row is drawn from what the host said last rather
+            // than from what it said when the screen was built (fast restart, R8).
+            if (widget.services.factory.drainUpdates != null)
+              widget.services.factory.drainUpdates!,
+            // Now's moved marks are latched on the seen model without Work
+            // having been opened (W3), so Now redraws when a mark appears or
+            // clears.
+            if (widget.services.places.seen != null)
+              widget.services.places.seen!,
+          ]),
+          builder: (context, _) {
+            final store = widget.services.fleet.store;
+            final place = _place;
+            // One number for the sidebar's badge and the phone's tab.
+            final needsYou = _needsYou();
+            final nav = buildNavModel(
+              place,
+              store,
+              pullsReady: widget.services.attention.pulls?.readyCount ?? 0,
+              factory: widget.services.factory.factory,
+              needsYou: needsYou,
+            );
+            final activeNotice = _tuiNotice ?? _notice;
+            final itemPage = _isItemPage(place);
+            // An old link to a work item's thread is Work with that item (W6).
+            if (itemPage && !_phone) _moveToWork(place);
+            _phoneTabs.visit(place, workItem: itemPage);
+            final shell = Shell(
+              projectFilter: _floorProjectFilter,
+              onProjectFilter: _filterProject,
+              hostLanes: _phone ? const {} : _hostLanes(store.hosts),
+              tabs: _phoneTabs,
+              itemPage: itemPage,
+              needsYou: needsYou,
+              missingItem: switch (place.floorItem) {
+                final item? => _threadOn(item.host, item.id) == null,
+                null => false,
+              },
+              nav: nav,
+              hosts: store.hosts,
+              place: place,
+              state: place.kind == PlaceKind.floor ? null : _state(store),
+              content: (navigation) => _content(place, nav, navigation),
+              onSelect: _go,
+              onRetry: _reread,
+              now: store.now,
+              unsaved: _unsaved,
+              notice: activeNotice,
+              onDismissNotice: activeNotice == null ? null : _dismissNotice,
+              onAttachTui: _copyTuiCommand,
+              planUsage: widget.services.attention.plans,
+              spendToday: _spendTodayLabel(),
+              spendTooltip: _spendTooltip(),
+              automationsFor: widget.services.places.automationsFor,
+              libraryFor: widget.services.places.libraryFor,
+              settingsFor: widget.services.places.settingsFor,
+              // The way out this screen offers the sections it hands the shell to
+              // build (durable restart, plan 6 task 2).
+              onNavigation: widget.services.places.onNavigation,
+              signals: widget.services.attention.signals,
+              subagentStore: widget.services.fleet.subagentStore,
+              childThreadFor: widget.services.fleet.childThreadFor,
+              onAddProject: widget.services.compose.newProjectFor == null
+                  ? null
+                  : () => unawaited(_openNewProject(context)),
+              // The place-level New (F9 B3): the narrow app bar and the sidebar
+              // start work the way the page headers do, through the same
+              // resolution `⌘N` uses — but unguarded, because a tap does not take
+              // the keyboard from a composer and a button that asked the key path
+              // would do nothing while one held it.
+              onNew: widget.services.compose.newWorkFor == null
+                  ? null
+                  : _newWork,
+              onNewThread: widget.services.talks == null ? null : _newThread,
+              onNewWorkItem: _canNewWorkItem
+                  ? (navigation) => unawaited(
+                      _openNewWorkItemSheet(navigation, selected: _openOrder()),
+                    )
+                  : null,
+              // A project row is a project *selection*, so it opens the project's
+              // conversation (agent-first Studio, task 2); a board link — the
+              // Overview's row, `/project/<id>` — keeps opening the board.
+              onOpenProject: widget.services.compose.newWorkFor == null
+                  ? null
+                  : _openProject,
+              // The bar's search finds both places and work from every page: the
+              // composition root hands it the store's items and workers, and a
+              // work-item result opens the Floor's own inspector.
+              workItems: _searchOrders(),
+              workers: _searchWorkers(),
+              onOpenWorkItem: _showFloorItem,
+              paletteDesk: _paletteDesk,
+              onLeaveSettings: _leaveSettings,
+              searchFocus: _searchFocus,
+              // A narrowed scope re-reads the fleet's figures for the hosts it now
+              // names, so a total never adds up a host it stopped showing
+              // (remote-studio F06).
+              onHostScope: (host) {
+                if (host == _scope) return;
+                _scope = host;
+                widget.services.attention.plans?.setHostScope(host ?? '');
+                _rereadReports();
+              },
+            );
+            // Android's back gesture goes back inside the Studio before it leaves
+            // the app (native apps 3, task 2): an open Floor item, then Settings,
+            // then any place that is not the Floor, and — with nothing behind —
+            // the gesture is the platform's, so it closes the app. A browser's
+            // Back already walks the places its address wrote, so this answers on
+            // Android alone and elsewhere `canPop` is always true.
+            final back = _backAction();
+            return PopScope(
+              canPop: back == null,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop) return;
+                unawaited(_back());
+              },
+              child: Shortcuts(
+                shortcuts: shellShortcuts,
+                child: Actions(
+                  actions: {
+                    NewWorkIntent: CallbackAction<NewWorkIntent>(
+                      onInvoke: (_) {
+                        _newWorkFromKeys();
+                        return null;
+                      },
+                    ),
+                    // A text field keeps its own keys, so `⌘1/⌘2/⌘3` typed into a
+                    // composer are text rather than navigation, exactly as `⌘N` is
+                    // (f9-parity decision 6). One guard, one spelling.
+                    GoNowIntent: CallbackAction<GoNowIntent>(
+                      onInvoke: (_) {
+                        if (_editingText()) return null;
+                        _go(const Place.now());
+                        return null;
+                      },
+                    ),
+                    GoFloorIntent: CallbackAction<GoFloorIntent>(
+                      onInvoke: (_) {
+                        if (_editingText()) return null;
+                        _go(const Place.floor());
+                        return null;
+                      },
+                    ),
+                    GoInboxIntent: CallbackAction<GoInboxIntent>(
+                      onInvoke: (_) {
+                        if (_editingText()) return null;
+                        _go(Place.now(show: 'needs'));
+                        return null;
+                      },
+                    ),
+                    GoPullsIntent: CallbackAction<GoPullsIntent>(
+                      onInvoke: (_) {
+                        if (_editingText()) return null;
+                        _go(const Place(PlaceKind.pulls));
+                        return null;
+                      },
+                    ),
+                    // `⌘K` and the shell's autofocus moved into `Shell` itself,
+                    // beside the sidebar search field they move the keyboard to,
+                    // so this map carries the place keys alone.
+                  },
+                  child: shell,
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -2734,6 +2740,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     hosts: const [],
     needsYouCount: 0,
     readyPullCount: 0,
+    merges: widget.services.factory.factory?.mergePhases ?? const {},
     now: widget.services.fleet.store.now,
   ).allOrders;
 
@@ -3756,6 +3763,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       needsYouCount: inbox.asks.length,
       readyPullCount: widget.services.attention.pulls?.readyCount ?? 0,
       statuses: statuses,
+      merges: factory?.mergePhases ?? const {},
       itemSignals: {
         for (final entry in items)
           (entry.host, entry.item.id):
@@ -4733,6 +4741,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
           item,
           held: factory?.isHeld(widget.host, item.id) ?? false,
           hold: factory?.holdOf(widget.host, item.id),
+          merge: factory?.mergePhaseFor(widget.host, item.id),
           whole: factory?.isFull(widget.host, item.id) ?? false,
         ),
     ];

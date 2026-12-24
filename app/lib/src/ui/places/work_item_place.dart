@@ -366,6 +366,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       progress: store.progressOf(host, item.id),
       caller: store.callerOf(host),
       callerState: store.callerStateOf(host),
+      merge: store.mergePhaseFor(host, item.id),
     );
     // Who is asking decides what a held item offers (factory hold D18).
     if (item.hold != null && store.callerStateOf(host) == CallerState.loading) {

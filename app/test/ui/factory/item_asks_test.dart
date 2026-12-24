@@ -2015,15 +2015,8 @@ void main() {
     expect(find.text('Merging #271 and completing (squash)…'), findsOneWidget);
     expect(find.text('Merging…'), findsOneWidget);
     for (final label in const ['Complete', 'Merge and complete', 'Reopen']) {
-      final btn = tester.widget<Btn>(find.widgetWithText(Btn, label));
-      expect(btn.onTap, isNull, reason: '$label is disabled while merging');
-      expect(
-        hasTip(tester, find.widgetWithText(Btn, label), mergeActiveNote),
-        isTrue,
-      );
-      await tester.tap(find.text(label));
+      expect(find.text(label), findsNothing, reason: '$label gives way');
     }
-    await tester.pump();
     expect(calls, 0);
   });
 

@@ -368,8 +368,9 @@ class _NowListState extends State<NowList> {
                   ),
                 for (final (index, group) in groups.indexed) ...[
                   if (index > 0) const SizedBox(height: Space.s20),
-                  KeyedSubtree(
+                  RowMotion(
                     key: _keys[group.kind],
+                    move: groupMoveOf(group),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -530,42 +531,45 @@ class _NowListState extends State<NowList> {
     final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
     return KeyedSubtree(
       key: rowKey,
-      child: LayoutBuilder(
-        builder: (context, constraints) => WorkRow(
-          status: status,
-          title: entry.title,
-          sentence: parts.sentence,
-          tail: parts.tail,
-          warning: parts.warning,
-          stage: stage == null
-              ? null
-              : StageMarker(
-                  stages: entry.stages,
-                  current: stage,
-                  status: status,
-                  tooltip: tooltip,
-                ),
-          where: entry.where,
-          age: since == null ? '' : relativeAge(since, widget.now),
-          actions: widget.actionsFor?.call(context, entry) ?? const [],
-          menu:
-              WorkRow.fitsMenu(
-                context,
-                constraints.maxWidth,
-                constraints.maxWidth < Layout.narrow
-                    ? WorkRowForm.narrow
-                    : WorkRowForm.wide,
-              )
-              ? widget.menuFor?.call(context, entry)
-              : null,
-          selected: selected,
-          onTap: () {
-            _focus.requestFocus();
-            widget.onSelect?.call(entry);
-          },
-          form: constraints.maxWidth < Layout.narrow
-              ? WorkRowForm.narrow
-              : WorkRowForm.wide,
+      child: RowMotion(
+        move: rowMoveOf(entry.merge),
+        child: LayoutBuilder(
+          builder: (context, constraints) => WorkRow(
+            status: status,
+            title: entry.title,
+            sentence: parts.sentence,
+            tail: parts.tail,
+            warning: parts.warning,
+            stage: stage == null
+                ? null
+                : StageMarker(
+                    stages: entry.stages,
+                    current: stage,
+                    status: status,
+                    tooltip: tooltip,
+                  ),
+            where: entry.where,
+            age: since == null ? '' : relativeAge(since, widget.now),
+            actions: widget.actionsFor?.call(context, entry) ?? const [],
+            menu:
+                WorkRow.fitsMenu(
+                  context,
+                  constraints.maxWidth,
+                  constraints.maxWidth < Layout.narrow
+                      ? WorkRowForm.narrow
+                      : WorkRowForm.wide,
+                )
+                ? widget.menuFor?.call(context, entry)
+                : null,
+            selected: selected,
+            onTap: () {
+              _focus.requestFocus();
+              widget.onSelect?.call(entry);
+            },
+            form: constraints.maxWidth < Layout.narrow
+                ? WorkRowForm.narrow
+                : WorkRowForm.wide,
+          ),
         ),
       ),
     );

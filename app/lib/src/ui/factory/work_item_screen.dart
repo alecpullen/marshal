@@ -1095,7 +1095,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                           Pill(
                             [
                               word,
-                              if (!discarded) relativeAge(since, _now),
+                              // A merge is seconds long and has no age.
+                              if (!discarded && item.mergePhase == null)
+                                relativeAge(since, _now),
                             ].join(' '),
                             status: status,
                           ),
@@ -1627,6 +1629,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   String _chip(WorkItemView item, Status status, {required bool discarded}) =>
       discarded
       ? 'Discarded'
+      : item.mergePhase != null
+      ? item.mergePhase!.words
       : item.stoppedByCause
       ? 'Stopped'
       : item.endWord ??

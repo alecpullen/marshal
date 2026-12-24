@@ -616,7 +616,7 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 	}
 	if approval, ok := factorySynthApprovalOf(item, effect); ok {
 		req.Plan = factorySynthInput(item.ID, "plan.md", approval.Revision, approval.Plan, factorySynthPlanMaxRunes)
-		req.Routing = factoryReportRoute(approval.Config)
+		req.Routing = factoryReportRouteWithPool(approval.Config, approval.ImplementerPoolRoutes)
 		if effect.Kind == "implement" {
 			for _, step := range factoryPlanSteps(approval.Plan) {
 				req.PlanSteps = append(req.PlanSteps, factorySynthPlanStep{Number: step.Number, Title: step.Title})

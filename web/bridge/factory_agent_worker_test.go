@@ -364,6 +364,32 @@ func TestAFactoryReviewerStartsOnItsAgent(t *testing.T) {
 	}
 }
 
+// TestAReviewerWhoseAgentLostItsAskModeIsRefusedAtTheStart pins V2 and V3 at the
+// start: an agent whose entry no longer names a mode for asking first is
+// refused before the worker starts, rather than letting the engine refuse the
+// Ask turn after a slot and a runtime were taken.
+func TestAReviewerWhoseAgentLostItsAskModeIsRefusedAtTheStart(t *testing.T) {
+	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
+	approval := fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
+	approval.Config.ReviewerRouting = json.RawMessage(`{"agent":"claude"}`)
+	it := fx.item("item-1", approval)
+
+	_, err := fx.f.SpawnFactoryWorker(context.Background(), it, "reviewer", "spawn-1")
+	if !errors.Is(err, ErrFactoryUnsupported) || err == nil ||
+		!strings.Contains(err.Error(), "has no mode for asking first, so it cannot review") {
+		t.Fatalf("reviewer spawn err = %v, want the ask-mode refusal at the start", err)
+	}
+	if n, _ := fx.f.slots.stats(); n != 0 {
+		t.Fatalf("a refused reviewer took %d slot(s)", n)
+	}
+	fx.mu.Lock()
+	runtimes := len(fx.runtimes)
+	fx.mu.Unlock()
+	if runtimes != 0 {
+		t.Fatalf("a refused reviewer started %d runtime(s)", runtimes)
+	}
+}
+
 func TestAnExternalReviewerKeepsItsAutomatedReviewBinding(t *testing.T) {
 	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()}))
 	approval := fx.approval(FactorySubagentSettings{}, FactorySubagentSettings{})

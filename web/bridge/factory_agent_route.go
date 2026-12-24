@@ -162,6 +162,13 @@ func factoryWorkerAgent(ctx context.Context, fleet *Fleet, conf FactoryConfig, r
 	if title == "" {
 		title = agent.Agent
 	}
+	// A reviewer runs in Ask and is refused changes by Marshal; an agent with
+	// no mode for asking first would never ask (V3). The check runs again here,
+	// at the start, because the entry's ask mode may have been cleared between
+	// approval and spawn (or between a park and a fresh resume).
+	if role == "reviewer" && strings.TrimSpace(entry.AskMode) == "" {
+		return nil, true, fmt.Errorf("%w: %s has no mode for asking first, so it cannot review", ErrFactoryUnsupported, title)
+	}
 	return &factoryImplementerAgent{
 		Agent:   agent.Agent,
 		Title:   title,

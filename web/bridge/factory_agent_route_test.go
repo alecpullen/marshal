@@ -434,6 +434,55 @@ func TestAllAgentRoutesNeedADefaultModel(t *testing.T) {
 	}
 }
 
+// TestAPoolRouteStructuresTheReports pins V7 when the implementer's route is a
+// selected pool: the pool's routes stand for the implementer's, so the first of
+// them that names a model structures the report, and an all-agent item with a
+// pool selected is refused only when the host names no default model either.
+func TestAPoolRouteStructuresTheReports(t *testing.T) {
+	agent := json.RawMessage(`{"agent":"claude"}`)
+	conf := FactoryConfig{
+		ImplementerRouting: agent,
+		ReviewerRouting:    agent,
+	}
+	got := string(factoryReportRouteWithPool(conf, []FactoryProviderPoolRoute{{Model: "test/alpha", Thinking: "high"}}))
+	if want := `{"model":"test/alpha","thinking":"high","role":"implementer"}`; got != want {
+		t.Fatalf("factoryReportRouteWithPool = %q, want %q", got, want)
+	}
+
+	f := newFactoryPoolFixture(t)
+	api, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("factory API is %T, not *factoryAPI", f.api)
+	}
+	f.agent.results["config/external_agents"] = externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()})
+	poolConf := FactoryConfig{
+		ProjectRoot:             f.root,
+		ImplementerPool:         "pilot",
+		ReviewerRouting:         agent,
+		FollowUpReviewerRouting: agent,
+	}
+	if err := api.factoryValidateRoutes(context.Background(), poolConf); err != nil {
+		t.Fatalf("a pool whose routes name models structures the reports, but the config was refused: %v", err)
+	}
+
+	// The pool's routes are Marshal models, so the pool itself structures the
+	// reports and an all-agent item on it needs no default model: the route
+	// factorySynthRequest sends is the pool's first route, not the host's slots.
+	noDefault := factoryPoolModelConfig()
+	noDefault["models"] = map[string]any{}
+	f.agent.results["config/get"] = noDefault
+	if err := api.factoryValidateRoutes(context.Background(), poolConf); err != nil {
+		t.Fatalf("an all-agent item on a pool of models was refused: %v", err)
+	}
+	got = string(factoryReportRouteWithPool(poolConf, []FactoryProviderPoolRoute{
+		{Model: "alpha/model", Thinking: "high"},
+		{Model: "beta/model"},
+	}))
+	if want := `{"model":"alpha/model","thinking":"high","role":"implementer"}`; got != want {
+		t.Fatalf("report route = %q, want the pool's first route %q", got, want)
+	}
+}
+
 func TestSetRouteMovesAReviewerToAnAgent(t *testing.T) {
 	i := loopItem()
 	i.Approvals[0].Config.ImplementerRouting = json.RawMessage(`{"model":"test/implementer"}`)

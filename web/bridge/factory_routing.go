@@ -774,16 +774,22 @@ func factoryRouteSetSelectionOf(s contract.FactoryRouteSet) (factoryRouteSelecti
 }
 
 // factoryRouteApplied replaces the named routes in a configuration. A route
-// the selection does not name is left byte for byte alone.
+// the selection does not name is left byte for byte alone. Naming a role's
+// route also clears that role's pool: the selected route is what the revision
+// runs on, never a stale pool beside it, so a candidate carrying both (which
+// factoryValidateRoutes refuses) is never validated.
 func factoryRouteApplied(conf FactoryConfig, sel factoryRouteSelection) FactoryConfig {
 	if sel.hasImplementer {
 		conf.ImplementerRouting = sel.implementer
+		conf.ImplementerPool = ""
 	}
 	if sel.hasReviewer {
 		conf.ReviewerRouting = sel.reviewer
+		conf.ReviewerPool = ""
 	}
 	if sel.hasFollowUpReviewer {
 		conf.FollowUpReviewerRouting = sel.followUpReviewer
+		conf.ReviewerPool = ""
 	}
 	return conf
 }
@@ -843,18 +849,9 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 		return FactoryApproval{}, false, fmt.Errorf("%w: no approved configuration to change", errFactoryConfig)
 	}
 	last := i.Approvals[len(i.Approvals)-1]
+	// factoryRouteApplied clears the moved role's pool, so the new revision
+	// never carries a pool beside the route that replaced it.
 	candidate := factoryRouteApplied(last.Config, sel)
-	if sel.hasReviewer || sel.hasFollowUpReviewer {
-		// A reviewer route change moves the reviewer off its pool: the new
-		// revision has no reviewer pool and no frozen reviewer routes.
-		candidate.ReviewerPool = ""
-	}
-	if sel.hasImplementer {
-		// An implementer route change moves the implementer off its pool, for
-		// the same reason and symmetrically: the selected route is what the new
-		// revision runs on, never a stale pool beside it.
-		candidate.ImplementerPool = ""
-	}
 	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) &&
 		bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) &&
 		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) {

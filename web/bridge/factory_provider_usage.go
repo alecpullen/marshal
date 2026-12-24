@@ -143,13 +143,15 @@ type factoryProviderHold struct {
 }
 
 // factoryProviderStepKind is the pooled turn kind a step of kind runs on: a
-// review is the reviewer's, an implement is the implementer's, and a spawn or
-// resume is the turn of the worker it starts, read from the step's own role
-// (falling back to factoryStepRole when the caller gave none).
+// review is the reviewer's, an implement or describe is the implementer's, and
+// a spawn or resume is the turn of the worker it starts, read from the step's
+// own role (falling back to factoryStepRole when the caller gave none).
 func factoryProviderStepKind(kind, role string) string {
 	switch kind {
 	case "review", "implement":
 		return kind
+	case "describe":
+		return "implement"
 	case "spawn", "resume":
 		if role == "" {
 			role = factoryStepRole(kind)

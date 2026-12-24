@@ -723,6 +723,30 @@ func TestMovingTheReviewerRouteLeavesThePool(t *testing.T) {
 	}
 }
 
+// TestMovingTheImplementerRouteOnAPooledItemIsAccepted pins that the candidate
+// set_route and route-only retry validate has the implementer pool cleared
+// when the implementer route moves, so a pooled item can be moved off its pool
+// by its own route controls instead of being refused for naming both a pool
+// and a routing.
+func TestMovingTheImplementerRouteOnAPooledItemIsAccepted(t *testing.T) {
+	item := loopItem()
+	item.Approvals[0].Config.ImplementerPool = "pilot"
+	item.Approvals[0].ImplementerPoolRoutes = schedulePoolRoutes()
+	candidate, named, err := factoryRouteCandidate(item, FactoryCommand{
+		Kind:               "set_route",
+		ImplementerRouting: json.RawMessage(`{"model":"test/other"}`),
+	})
+	if err != nil || !named {
+		t.Fatalf("route candidate: named=%v err=%v", named, err)
+	}
+	if candidate.ImplementerPool != "" {
+		t.Fatalf("implementerPool = %q, want cleared in the candidate", candidate.ImplementerPool)
+	}
+	if len(candidate.ImplementerRouting) == 0 {
+		t.Fatal("the candidate carries no implementer route")
+	}
+}
+
 // TestABulkRouteChangeCarriesTheFrozenPools pins that the bulk route change
 // path builds its revision through the same pool rule as set_route: moving the
 // implementer route clears the implementer's pool and its routes while keeping

@@ -116,6 +116,40 @@ func TestProviderHeldAllowsPoolOverflow(t *testing.T) {
 	}
 }
 
+// TestADescribeStepUsesTheImplementerPool pins that a describe turn draws its
+// plan hold and paused wait from the implementer's pool, as an implement turn
+// does: describing runs as the implementer, and a pooled approval carries no
+// pinned implementer route to fall back to.
+func TestADescribeStepUsesTheImplementerPool(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)}
+	usage := newPlanUsageStub()
+	c := NewFactoryController(nil, nil, clock.now)
+	c.SetPlanUsage(usage.seam())
+
+	item := FactoryItem{
+		ID:    "describing",
+		State: "implementing",
+		Approvals: []FactoryApproval{{
+			Revision:              1,
+			Config:                FactoryConfig{ImplementerPool: "pilot"},
+			ImplementerPoolRoutes: schedulePoolRoutes(),
+		}},
+		Effects: []FactoryEffect{{
+			ID: "describe-1", Kind: "describe", Status: "prepared", WorkerRole: "implementer",
+		}},
+	}
+	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
+	usage.set(reading("beta", "week", 0.98, 40*time.Minute, clock.at))
+	if hold, held := c.providerHeld(item, "describe", "implementer"); !held {
+		t.Fatal("a describe step on a pooled item is not held while every pool route is full")
+	} else if hold.step != "describe" {
+		t.Fatalf("describe hold step = %q, want describe", hold.step)
+	}
+	if wait, ok := c.providerLimitWait(item); !ok || wait.step != "describe" {
+		t.Fatalf("a describe step on a pooled item is not waiting on its full pool: %+v ok=%v", wait, ok)
+	}
+}
+
 // TestAPreparedParkHandsToTheDestinationRolesPinnedRoute pins that a prepared
 // park's hand-off step takes the destination's worker role: a reviewer park
 // handing off to the implementer's repair is held on the implementer's pinned

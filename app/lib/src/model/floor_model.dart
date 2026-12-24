@@ -756,10 +756,12 @@ List<HealthRow> factoryHealthRows(
   // A paused model provider: its limit holds the turns on it, not the items,
   // so the Floor says which provider, until when and in the provider's words.
   // Only a pause still in force is drawn, so the row goes when the pause lifts.
+  final pausedProviders = <String>{};
   for (final pause in health.providerPauses ?? const <FactoryProviderPause>[]) {
     final until = DateTime.tryParse(pause.until);
     if (until == null || !until.isAfter(now)) continue;
     final reason = providerLimitWords(pause.reason);
+    pausedProviders.add(pause.provider);
     rows.add(
       HealthRow(
         providerDisplayName(pause.provider),
@@ -770,45 +772,21 @@ List<HealthRow> factoryHealthRows(
     );
   }
 
-  // A capped or pooled provider profile: the implementer turns it has
-  // reserved against the cap the operator set, the inference requests in
-  // flight read from the shared slot lease state — never inferred from turns —
-  // and when a temporary capacity wait on its route lifts (factory provider
-  // pools design). The bridge serves only a profile it caps, pools, or has work
-  // reserved on or in flight.
+  // A provider whose turns wait until a known time still has a row. A provider
+  // with work, or with every place taken, adds nothing: work simply goes
+  // elsewhere, and an item that has to wait says so in its own row. A provider
+  // already drawn as paused keeps the pause's row alone.
   for (final pool
       in health.providerPools ?? const <FactoryProviderPoolStatus>[]) {
-    final turns = pool.turns ?? 0;
-    final requests = pool.requests ?? 0;
+    if (pausedProviders.contains(pool.provider)) continue;
     final retry = DateTime.tryParse(pool.retryAt ?? '');
-    final waiting = retry != null && retry.isAfter(now);
-    final parts = <String>[
-      if (turns > 0)
-        '${pool.reserved} of $turns ${turns == 1 ? 'turn' : 'turns'} reserved'
-      else if (pool.reserved > 0)
-        '${pool.reserved} ${pool.reserved == 1 ? 'turn' : 'turns'} reserved',
-      if (requests > 0)
-        pool.inFlightKnown
-            ? '${pool.inFlight} of $requests '
-                  '${requests == 1 ? 'request' : 'requests'} in flight'
-            : 'requests in flight unreadable'
-      else if (pool.inFlightKnown && pool.inFlight > 0)
-        '${pool.inFlight} ${pool.inFlight == 1 ? 'request' : 'requests'} in '
-            'flight',
-      if (waiting) 'Turns wait until ${localClockLabel(retry, now)}',
-    ];
-    if (parts.isEmpty) continue;
-    // A profile whose turns or requests are all used holds the next turn
-    // back: the row says so rather than leaving the person to compare the
-    // counts, and a wait names the time it lifts instead.
-    final full =
-        (turns > 0 && pool.reserved >= turns) ||
-        (requests > 0 && pool.inFlightKnown && pool.inFlight >= requests);
+    if (retry == null || !retry.isAfter(now)) continue;
     rows.add(
       HealthRow(
         providerDisplayName(pool.provider),
-        parts.join(' · '),
-        value: waiting ? 'waiting' : (full ? 'full' : null),
+        'Waiting until ${localClockLabel(retry, now)} before it takes more '
+        'work',
+        value: 'waiting',
       ),
     );
   }

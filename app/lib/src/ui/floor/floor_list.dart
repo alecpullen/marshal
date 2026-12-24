@@ -979,9 +979,9 @@ class _FloorListView extends StatelessWidget {
   }
 }
 
-/// The Floor's one health line (D9): whether the factory is running, the lanes
-/// in use, how many items' current span is lost and — once a timeline has been
-/// read — how much recent time was lost.
+/// The Floor's one health line (D9): whether the factory is running, when
+/// every lane is busy, how many items' current span is lost and — once a
+/// timeline has been read — how much recent time was lost.
 ///
 /// The screen draws it, not the list, so it is present in every state the Floor
 /// can be in: an empty floor and a floor whose read failed both still say what
@@ -1007,16 +1007,11 @@ class FloorHealthBar extends StatelessWidget {
             Text(word, style: e.small.tint(status.color(e))),
           ],
         ),
-      if (health.lanes > 0)
+      // Lanes are named only when all of them are busy: a free lane is not a
+      // fact worth a place on the line (Q4).
+      if (health.lanes > 0 && health.lanesBusy >= health.lanes)
         Text(
-          'Lanes ${health.lanesBusy} of ${health.lanes}',
-          style: e.monoSmall.tint(e.muted),
-        ),
-      // Capacity with nothing eligible to run on it: the person can see a slot
-      // is sitting idle rather than guessing why the floor has not moved (D3).
-      if (health.idleSlots > 0)
-        Text(
-          'Idle slots: ${health.idleSlots}',
+          'All ${health.lanes} lanes busy',
           style: e.monoSmall.tint(e.muted),
         ),
       // Nothing lost is not a fact worth a place on the line.

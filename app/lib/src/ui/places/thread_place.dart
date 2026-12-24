@@ -454,6 +454,7 @@ class ThreadPlace extends StatefulWidget {
     this.onOpen,
     this.onNewWork,
     this.onNewWorkFromKeys,
+    this.emptyMessage,
     this.asks = const [],
     this.onAnswer,
     this.now,
@@ -551,6 +552,10 @@ class ThreadPlace extends StatefulWidget {
   /// project: the thread's empty transcript and outline ask for it. Null
   /// leaves those actions without a dialog.
   final VoidCallback? onNewWork;
+
+  /// What an empty transcript says for a thread a person does not start, as
+  /// [ThreadScreen.emptyMessage].
+  final String? emptyMessage;
 
   /// What this thread's own `⌘N` asks for: the same dialog, behind the
   /// shell's guard against a composer that holds the keyboard (F9 decision 6).
@@ -987,6 +992,7 @@ class ThreadPlaceState extends State<ThreadPlace> {
           : () => _sendBack(context),
       onNewWork: widget.onNewWork,
       onNewWorkFromKeys: widget.onNewWorkFromKeys,
+      emptyMessage: widget.emptyMessage,
       // The panel beside the transcript, when a host built one (F9
       // decision 4). Null leaves the screen as it was before F9.
       inspector: _inspector?.state,

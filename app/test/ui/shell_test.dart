@@ -2938,7 +2938,7 @@ void main() {
       },
     );
 
-    testWidgets('a worker that is running keeps its session read', (
+    testWidgets('a worker the route calls running opens its live one', (
       tester,
     ) async {
       final sessionReads = <String>[];
@@ -2948,8 +2948,9 @@ void main() {
         sessionReads: sessionReads,
         parkedTranscriptFor: (host, agentId) {
           asked++;
-          return ParkedTranscriptStore.preset(
-            status: ParkedTranscriptStatus.loading,
+          return ParkedTranscriptStore(
+            () async =>
+                FactoryWorkerTranscript(agentID: agentId, state: 'live'),
           );
         },
       );
@@ -2961,10 +2962,14 @@ void main() {
         ),
       );
       await tester.pump();
+      await tester.pump();
 
-      expect(find.byType(Transcript), findsOneWidget);
+      expect(find.byType(Transcript), findsNothing);
+      expect(find.text('Starting'), findsOneWidget);
+      expect(find.text('Start an agent'), findsNothing);
       expect(find.text('Parked · not live'), findsNothing);
-      expect(asked, 0);
+      expect(find.text('Copy TUI cmd'), findsOneWidget);
+      expect(asked, 1);
       expect(sessionReads, isNotEmpty);
     });
 
@@ -3007,7 +3012,7 @@ void main() {
         await tester.pump();
 
         expect(asked, 1);
-        expect(find.byType(Transcript), findsOneWidget);
+        expect(find.text('This worker has not said anything.'), findsOneWidget);
         expect(find.text('Parked · not live'), findsNothing);
         expect(sessionReads, isNotEmpty);
       },

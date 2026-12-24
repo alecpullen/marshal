@@ -34,7 +34,17 @@ class ParkedTranscriptBody extends StatefulWidget {
     this.factory,
     this.onOpenChanges,
     this.home,
+    this.view,
+    this.stateWord = 'Parked',
   });
+
+  /// The reading position this body shares with the live conversation, so a
+  /// worker that starts or parks keeps the person's place. Null gives the
+  /// body its own.
+  final ThreadViewState? view;
+
+  /// What the item records about the worker: Parked, Finished, Failed.
+  final String stateWord;
 
   /// Where the worker's references are read, as [Transcript.home].
   final ({String host, String? project})? home;
@@ -69,8 +79,8 @@ class ParkedTranscriptBody extends StatefulWidget {
 }
 
 class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
-  late final ThreadViewState _view = ThreadViewState()
-    ..density = widget.density;
+  late final ThreadViewState _view =
+      widget.view ?? (ThreadViewState()..density = widget.density);
 
   @override
   void initState() {
@@ -83,7 +93,7 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
 
   @override
   void dispose() {
-    _view.dispose();
+    if (widget.view == null) _view.dispose();
     super.dispose();
   }
 
@@ -111,7 +121,9 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
             padded,
             StateMessage.unreadable(
               what: widget.what,
-              reason: '${store.reason} The worker is parked, not live.',
+              reason: widget.stateWord == 'Parked'
+                  ? '${store.reason} The worker is parked, not live.'
+                  : '${store.reason} The worker is not running.',
               action: StateAction('Try again', onTap: store.load),
             ),
           ),
@@ -122,9 +134,11 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
           ParkedTranscriptStatus.empty => _message(
             padded,
             StateMessage.empty(
-              message:
-                  'This worker was parked before it said anything, so there '
-                  'is no transcript to show.',
+              message: widget.stateWord == 'Parked'
+                  ? 'This worker was parked before it said anything, so '
+                        'there is no transcript to show.'
+                  : 'This worker saved nothing it said, so there is no '
+                        'transcript to show.',
               action: StateAction('Read again', onTap: store.load),
             ),
           ),
@@ -155,8 +169,8 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
           child: Row(
             children: [
               if (unreachable == null)
-                const Pill(
-                  'Parked · not live',
+                Pill(
+                  '${widget.stateWord} · not live',
                   tooltip:
                       'This worker is not running. This is the transcript '
                       'it last saved.',

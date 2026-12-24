@@ -11843,6 +11843,8 @@ class FactoryReport {
     this.findingAnswers,
     this.ocrDispositions,
     this.findingResponses,
+    this.plainSummary,
+    this.steps,
   });
 
   final String operationID;
@@ -11910,6 +11912,10 @@ class FactoryReport {
   /// report did not mention the id. It is omitted when empty and appended
   /// last, so a report journalled before it existed keeps its bytes.
   final List<FindingResponse>? findingResponses;
+  /// PlainSummary is what changed and what is left, in two plain sentences.
+  final String? plainSummary;
+  /// Steps is what the report says of each plan step, by number, each once.
+  final List<FactoryStepReport>? steps;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -11954,6 +11960,11 @@ class FactoryReport {
       findingResponses: _listOrNull(
         json['findingResponses'],
         (value) => _object(value, FindingResponse.fromJson),
+      ),
+      plainSummary: json['plainSummary'] as String?,
+      steps: _listOrNull(
+        json['steps'],
+        (value) => _object(value, FactoryStepReport.fromJson),
       ),
     );
   }
@@ -12006,6 +12017,66 @@ class FactoryReport {
         for (final value in findingResponses!) value.toJson(),
       ];
     }
+    if (plainSummary != null) {
+      json['plainSummary'] = plainSummary;
+    }
+    if (steps != null) {
+      json['steps'] = [
+        for (final value in steps!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// FactoryStepReport is what an implementer's report says of one plan step.
+class FactoryStepReport {
+  const FactoryStepReport({
+    required this.number,
+    required this.state,
+  });
+
+  /// Number is the N of the plan's `## Task N` heading.
+  final int number;
+  /// State is "done" or "left".
+  final String state;
+
+  factory FactoryStepReport.fromJson(Map<String, dynamic> json) {
+    return FactoryStepReport(
+      number: (json['number'] as num).toInt(),
+      state: json['state'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['number'] = number;
+    json['state'] = state;
+    return json;
+  }
+}
+
+/// FactoryStepCommit is the first commit that named a plan step, and when it was made.
+class FactoryStepCommit {
+  const FactoryStepCommit({
+    required this.number,
+    required this.at,
+  });
+
+  final int number;
+  final String at;
+
+  factory FactoryStepCommit.fromJson(Map<String, dynamic> json) {
+    return FactoryStepCommit(
+      number: (json['number'] as num).toInt(),
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['number'] = number;
+    json['at'] = at;
     return json;
   }
 }
@@ -12338,6 +12409,7 @@ class FactoryRound {
     this.targetWait,
     this.ocrRun,
     this.targetHead,
+    this.stepCommits,
   });
 
   final int number;
@@ -12398,6 +12470,9 @@ class FactoryRound {
   /// D6, fresh-ci-run). It is omitted when no read was made, so a round
   /// journalled before it existed replays unchanged.
   final String? targetHead;
+  /// StepCommits is the plan steps the branch's commits name at the end of the
+  /// turn.
+  final List<FactoryStepCommit>? stepCommits;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -12451,6 +12526,10 @@ class FactoryRound {
         FactoryOCRRun.fromJson,
       ),
       targetHead: json['targetHead'] as String?,
+      stepCommits: _listOrNull(
+        json['stepCommits'],
+        (value) => _object(value, FactoryStepCommit.fromJson),
+      ),
     );
   }
 
@@ -12497,6 +12576,11 @@ class FactoryRound {
     }
     if (targetHead != null) {
       json['targetHead'] = targetHead;
+    }
+    if (stepCommits != null) {
+      json['stepCommits'] = [
+        for (final value in stepCommits!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -13548,6 +13632,7 @@ class FactoryOutcome {
     this.delegated,
     this.changedPaths,
     this.verification,
+    this.stepCommits,
   });
 
   final String effectID;
@@ -13594,6 +13679,8 @@ class FactoryOutcome {
   /// the item, appended last and omitted otherwise, so every other outcome
   /// keeps the bytes it always wrote.
   final List<FactoryCriterionEvidence>? verification;
+  /// StepCommits is the plan steps the branch's commits name at the end of the turn.
+  final List<FactoryStepCommit>? stepCommits;
 
   factory FactoryOutcome.fromJson(Map<String, dynamic> json) {
     return FactoryOutcome(
@@ -13637,6 +13724,10 @@ class FactoryOutcome {
         json['verification'],
         (value) => _object(value, FactoryCriterionEvidence.fromJson),
       ),
+      stepCommits: _listOrNull(
+        json['stepCommits'],
+        (value) => _object(value, FactoryStepCommit.fromJson),
+      ),
     );
   }
 
@@ -13670,6 +13761,11 @@ class FactoryOutcome {
     if (verification != null) {
       json['verification'] = [
         for (final value in verification!) value.toJson(),
+      ];
+    }
+    if (stepCommits != null) {
+      json['stepCommits'] = [
+        for (final value in stepCommits!) value.toJson(),
       ];
     }
     return json;
@@ -16471,26 +16567,38 @@ class FactoryVerificationProfileView {
   }
 }
 
-/// FactoryEffectiveRoute is one route in the canonical {model, thinking} shape,
-/// resolved from whatever shape it was stored in. ResolvedFrom is "profile" when
-/// the stored route was the preset era's profile and the model came from the
-/// project's configuration rather than from the route itself.
+/// FactoryEffectiveRoute is one route in the canonical shape, resolved from
+/// whatever shape it was stored in: {model, thinking} for a Marshal model, or
+/// {agent, options} for an external agent (Model is "" then). ResolvedFrom is
+/// "profile" when the stored route was the preset era's profile and the model
+/// came from the project's configuration rather than from the route itself.
 class FactoryEffectiveRoute {
   const FactoryEffectiveRoute({
     required this.model,
     this.thinking,
     this.resolvedFrom,
+    this.agent,
+    this.options,
   });
 
   final String model;
   final String? thinking;
   final String? resolvedFrom;
+  /// Agent is the external agent the route names, and Options its options.
+  /// Model is "" when Agent is set.
+  final String? agent;
+  final Map<String, String>? options;
 
   factory FactoryEffectiveRoute.fromJson(Map<String, dynamic> json) {
     return FactoryEffectiveRoute(
       model: json['model'] as String,
       thinking: json['thinking'] as String?,
       resolvedFrom: json['resolvedFrom'] as String?,
+      agent: json['agent'] as String?,
+      options: _mapOrNull(
+        json['options'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -16502,6 +16610,12 @@ class FactoryEffectiveRoute {
     }
     if (resolvedFrom != null) {
       json['resolvedFrom'] = resolvedFrom;
+    }
+    if (agent != null) {
+      json['agent'] = agent;
+    }
+    if (options != null) {
+      json['options'] = options!;
     }
     return json;
   }
@@ -19148,6 +19262,288 @@ class FactoryHoldCommand {
     if (stopStep != null) {
       json['stopStep'] = stopStep;
     }
+    return json;
+  }
+}
+
+/// FactoryItemOverview is GET /api/factory/items/{id}/overview: what a work item is for, what is
+/// happening now and how far it has got, in the daemon's words. It is worked out on each read.
+class FactoryItemOverview {
+  const FactoryItemOverview({
+    required this.itemID,
+    this.goal,
+    required this.now,
+    this.changed,
+    required this.steps,
+    required this.rounds,
+    required this.workers,
+  });
+
+  final String itemID;
+  /// Goal is the plan's own goal as Markdown, at most 400 characters, or empty.
+  final String? goal;
+  final FactoryOverviewNow now;
+  final FactoryOverviewChanged? changed;
+  /// Steps is in plan order, Rounds and Workers newest first.
+  final List<FactoryOverviewStep> steps;
+  final List<FactoryOverviewRound> rounds;
+  final List<FactoryOverviewWorker> workers;
+
+  factory FactoryItemOverview.fromJson(Map<String, dynamic> json) {
+    return FactoryItemOverview(
+      itemID: json['itemId'] as String,
+      goal: json['goal'] as String?,
+      now: _object(
+        json['now'],
+        FactoryOverviewNow.fromJson,
+      ),
+      changed: _objectOrNull(
+        json['changed'],
+        FactoryOverviewChanged.fromJson,
+      ),
+      steps: _list(
+        json['steps'],
+        (value) => _object(value, FactoryOverviewStep.fromJson),
+      ),
+      rounds: _list(
+        json['rounds'],
+        (value) => _object(value, FactoryOverviewRound.fromJson),
+      ),
+      workers: _list(
+        json['workers'],
+        (value) => _object(value, FactoryOverviewWorker.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    if (goal != null) {
+      json['goal'] = goal;
+    }
+    json['now'] = now.toJson();
+    if (changed != null) {
+      json['changed'] = changed!.toJson();
+    }
+    json['steps'] = [
+      for (final value in steps) value.toJson(),
+    ];
+    json['rounds'] = [
+      for (final value in rounds) value.toJson(),
+    ];
+    json['workers'] = [
+      for (final value in workers) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryOverviewNow is the one thing happening now.
+class FactoryOverviewNow {
+  const FactoryOverviewNow({
+    required this.kind,
+    required this.title,
+    this.detail,
+    required this.since,
+  });
+
+  /// Kind is person, ready, working, waiting or over.
+  final String kind;
+  final String title;
+  final String? detail;
+  /// Since is when it began, or zero when the records do not say.
+  final String since;
+
+  factory FactoryOverviewNow.fromJson(Map<String, dynamic> json) {
+    return FactoryOverviewNow(
+      kind: json['kind'] as String,
+      title: json['title'] as String,
+      detail: json['detail'] as String?,
+      since: json['since'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    json['title'] = title;
+    if (detail != null) {
+      json['detail'] = detail;
+    }
+    json['since'] = since;
+    return json;
+  }
+}
+
+/// FactoryOverviewChanged is the newest report's account of the change, and its round.
+class FactoryOverviewChanged {
+  const FactoryOverviewChanged({
+    required this.text,
+    required this.round,
+  });
+
+  final String text;
+  final int round;
+
+  factory FactoryOverviewChanged.fromJson(Map<String, dynamic> json) {
+    return FactoryOverviewChanged(
+      text: json['text'] as String,
+      round: (json['round'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['text'] = text;
+    json['round'] = round;
+    return json;
+  }
+}
+
+/// FactoryOverviewStep is one plan step.
+class FactoryOverviewStep {
+  const FactoryOverviewStep({
+    required this.number,
+    required this.title,
+    required this.state,
+    this.seconds,
+  });
+
+  final int number;
+  final String title;
+  /// State is done, doing, pending, left or unconfirmed.
+  final String state;
+  /// Seconds is how long the step took, or 0 when that is not known.
+  final int? seconds;
+
+  factory FactoryOverviewStep.fromJson(Map<String, dynamic> json) {
+    return FactoryOverviewStep(
+      number: (json['number'] as num).toInt(),
+      title: json['title'] as String,
+      state: json['state'] as String,
+      seconds: (json['seconds'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['number'] = number;
+    json['title'] = title;
+    json['state'] = state;
+    if (seconds != null) {
+      json['seconds'] = seconds;
+    }
+    return json;
+  }
+}
+
+/// FactoryOverviewRound is one round's time and what came of it.
+class FactoryOverviewRound {
+  const FactoryOverviewRound({
+    required this.number,
+    required this.startedAt,
+    required this.endedAt,
+    this.phase,
+    required this.buildSeconds,
+    required this.checksSeconds,
+    required this.reviewSeconds,
+    required this.personSeconds,
+    this.line,
+  });
+
+  final int number;
+  final String startedAt;
+  /// EndedAt is zero while the round runs.
+  final String endedAt;
+  /// Phase is build, checks, review or person while the round runs, else empty.
+  final String? phase;
+  final int buildSeconds;
+  final int checksSeconds;
+  final int reviewSeconds;
+  final int personSeconds;
+  final String? line;
+
+  factory FactoryOverviewRound.fromJson(Map<String, dynamic> json) {
+    return FactoryOverviewRound(
+      number: (json['number'] as num).toInt(),
+      startedAt: json['startedAt'] as String,
+      endedAt: json['endedAt'] as String,
+      phase: json['phase'] as String?,
+      buildSeconds: (json['buildSeconds'] as num).toInt(),
+      checksSeconds: (json['checksSeconds'] as num).toInt(),
+      reviewSeconds: (json['reviewSeconds'] as num).toInt(),
+      personSeconds: (json['personSeconds'] as num).toInt(),
+      line: json['line'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['number'] = number;
+    json['startedAt'] = startedAt;
+    json['endedAt'] = endedAt;
+    if (phase != null) {
+      json['phase'] = phase;
+    }
+    json['buildSeconds'] = buildSeconds;
+    json['checksSeconds'] = checksSeconds;
+    json['reviewSeconds'] = reviewSeconds;
+    json['personSeconds'] = personSeconds;
+    if (line != null) {
+      json['line'] = line;
+    }
+    return json;
+  }
+}
+
+/// FactoryOverviewWorker is one worker's part. A worker that did several rounds is one row.
+class FactoryOverviewWorker {
+  const FactoryOverviewWorker({
+    required this.agentID,
+    this.sessionID,
+    required this.role,
+    this.round,
+    required this.state,
+    required this.line,
+    required this.seconds,
+  });
+
+  final String agentID;
+  final String? sessionID;
+  final String role;
+  /// Round is the newest round it took part in, or 0 before its first turn.
+  final int? round;
+  /// State is working, waiting or finished.
+  final String state;
+  final String line;
+  final int seconds;
+
+  factory FactoryOverviewWorker.fromJson(Map<String, dynamic> json) {
+    return FactoryOverviewWorker(
+      agentID: json['agentId'] as String,
+      sessionID: json['sessionId'] as String?,
+      role: json['role'] as String,
+      round: (json['round'] as num?)?.toInt(),
+      state: json['state'] as String,
+      line: json['line'] as String,
+      seconds: (json['seconds'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['agentId'] = agentID;
+    if (sessionID != null) {
+      json['sessionId'] = sessionID;
+    }
+    json['role'] = role;
+    if (round != null) {
+      json['round'] = round;
+    }
+    json['state'] = state;
+    json['line'] = line;
+    json['seconds'] = seconds;
     return json;
   }
 }

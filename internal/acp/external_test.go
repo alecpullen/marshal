@@ -447,6 +447,42 @@ func TestSessionNewRefusesAnUnknownExternalAgent(t *testing.T) {
 	}
 }
 
+func TestSessionNewRefusesAnAgentProjectWithoutAnAgent(t *testing.T) {
+	p := newExternalProject(t)
+	h := p.serve(t, false)
+
+	_, err := h.createSession(t, map[string]any{"externalAgentProject": p.work})
+	var coded *rpc.Error
+	if !errors.As(err, &coded) {
+		t.Fatalf("session/new error = %v, want a coded refusal", err)
+	}
+	if coded.Code != invalidParams {
+		t.Fatalf("session/new error code = %d, want %d (invalid params); error = %v", coded.Code, invalidParams, err)
+	}
+	if got := h.host.manager.All(); len(got) != 0 {
+		t.Fatalf("a refused session/new left %d session(s) running", len(got))
+	}
+}
+
+func TestSessionNewRefusesARelativeAgentProject(t *testing.T) {
+	p := newExternalProject(t)
+	h := p.serve(t, false)
+
+	params := externalSession()
+	params["externalAgentProject"] = "relative/project"
+	_, err := h.createSession(t, params)
+	var coded *rpc.Error
+	if !errors.As(err, &coded) {
+		t.Fatalf("session/new error = %v, want a coded refusal", err)
+	}
+	if coded.Code != invalidParams {
+		t.Fatalf("session/new error code = %d, want %d (invalid params); error = %v", coded.Code, invalidParams, err)
+	}
+	if got := h.host.manager.All(); len(got) != 0 {
+		t.Fatalf("a refused session/new left %d session(s) running", len(got))
+	}
+}
+
 // TestAnExternalTurnStreamsToTheClient: an ordinary client sees the agent's
 // own text in the turn's session/update frames.
 func TestAnExternalTurnStreamsToTheClient(t *testing.T) {

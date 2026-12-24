@@ -200,6 +200,9 @@ var factoryReadSurfaces = map[string]factorySurface{
 	"GET /api/factory/items/{id}/progress": {
 		StudioOnly: "the live progress line of a worker's checkout for the Studio's item view; a client reads the same facts from factory_status and factory_activity",
 	},
+	"GET /api/factory/items/{id}/overview": {
+		StudioOnly: "the Studio's Overview of one item in the daemon's words; a client reads the same facts from factory_get, factory_status and factory_timeline",
+	},
 	"GET /api/factory/working-drafts": {
 		StudioOnly: "working drafts are the Studio's local editor state for a draft not yet created; a client creates one with factory_create_draft",
 	},

@@ -386,6 +386,110 @@ func (s *Server) threadAnswer(ctx context.Context, rec threadRecord, itemID, dec
 	return err
 }
 
+// threadReports reports whether a thread is already telling the person about this change of an
+// item, so Factory watch leaves it out.
+func (s *Server) threadReports(item FactoryItem) bool {
+	if s == nil || s.threads == nil || s.threads.store == nil || len(item.History) == 0 {
+		return false
+	}
+	provenance := item.History[0].Provenance
+	if provenance == nil || strings.TrimSpace(provenance.ThreadID) == "" {
+		return false
+	}
+	rec, err := s.threads.store.Get(provenance.ThreadID)
+	if err != nil || !threadFollows(rec) {
+		return false
+	}
+	switch item.State {
+	case "ready", "closed":
+		return true
+	case "needs_input":
+		return item.Decision != nil && threadWakes(item.Decision)
+	}
+	return false
+}
+
+// threadHandBack is one question whose thread cannot take it.
+type threadHandBack struct {
+	threadID   string
+	decisionID string
+	notable    marshalNotable
+}
+
+// threadHandBacks lists the open questions of threads that cannot look after them and were not
+// handed back before.
+func (s *Server) threadHandBacks() []threadHandBack {
+	if s == nil || s.factory == nil || s.threads == nil || s.threads.store == nil {
+		return nil
+	}
+	svc := s.threads
+	out := make([]threadHandBack, 0)
+	for _, item := range s.factory.List() {
+		if item.Decision == nil || !threadWakes(item.Decision) || len(item.History) == 0 {
+			continue
+		}
+		provenance := item.History[0].Provenance
+		if provenance == nil || strings.TrimSpace(provenance.ThreadID) == "" {
+			continue
+		}
+		threadID := provenance.ThreadID
+		// A thread with items cannot be deleted; an item whose thread is not in
+		// the store has nowhere to record the hand-back, so it is skipped.
+		rec, err := svc.store.Get(threadID)
+		if err != nil {
+			continue
+		}
+		if threadFollows(rec) {
+			continue
+		}
+		follow, err := svc.store.Follow(threadID)
+		if err != nil {
+			continue
+		}
+		if _, done := follow.HandedBack[item.Decision.ID]; done {
+			continue
+		}
+		out = append(out, threadHandBack{
+			threadID:   threadID,
+			decisionID: item.Decision.ID,
+			notable: marshalNotable{
+				ItemID: item.ID,
+				Title:  strings.TrimSpace(item.Title),
+				To:     item.State,
+				Detail: "its thread could not take its question",
+			},
+		})
+	}
+	return out
+}
+
+// threadMarkHandedBack records them as given to Factory watch. A failure is logged.
+func (s *Server) threadMarkHandedBack(list []threadHandBack) {
+	if len(list) == 0 {
+		return
+	}
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return
+	}
+	stamp := svc.now().UTC()
+	for _, handBack := range list {
+		if err := svc.store.UpdateFollow(handBack.threadID, func(r *threadFollowRecord) bool {
+			if r.HandedBack == nil {
+				r.HandedBack = map[string]time.Time{}
+			}
+			if _, ok := r.HandedBack[handBack.decisionID]; ok {
+				return false
+			}
+			r.HandedBack[handBack.decisionID] = stamp
+			return true
+		}); err != nil {
+			slog.Default().Warn("webbridge: a thread question could not be marked handed back",
+				"thread", handBack.threadID, "decision", handBack.decisionID, "err", err)
+		}
+	}
+}
+
 // threadAnswerToolDefinition is the thread_answer tool's definition.
 func threadAnswerToolDefinition() map[string]any {
 	return map[string]any{

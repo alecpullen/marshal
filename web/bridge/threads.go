@@ -103,6 +103,9 @@ type threadService struct {
 	// read from the session listing at every pass.
 	titleReqMu sync.Mutex
 	titleReq   map[string]string
+
+	// sources keeps the clean copies of projects that threads read.
+	sources *threadSources
 }
 
 // titleTakenFor reports whether one thread's generated title was already taken
@@ -177,6 +180,7 @@ func newThreadService(fleet *Fleet, stateDir string, now func() time.Time) *thre
 		return svc
 	}
 	svc.store = store
+	svc.sources = newThreadSources(fleet)
 	return svc
 }
 
@@ -480,6 +484,18 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	}
 	additional := s.projectRootsForSession(projectIDs)
 	runner := strings.TrimSpace(current.Runner)
+	// A Marshal thread reads clean copies of its projects' code, prepared
+	// after the serving early return so a running agent's folders never change
+	// under it. A thread on an outside agent keeps the project folders: the
+	// person's permission for that agent names them.
+	if runner == "" && svc.sources != nil && len(additional) > 0 {
+		mapped := make([]string, len(additional))
+		for i, root := range additional {
+			projectID, _ := s.fleet.ws.ProjectID(root)
+			mapped[i] = svc.sources.rootFor(ctx, projectID, root)
+		}
+		additional = mapped
+	}
 	// openNew opens a new session on the thread's child. A thread run by an
 	// external agent sends the agent and its first options on session/new,
 	// after checking the child advertises the capability, as Fleet's spawn
@@ -496,6 +512,8 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	if current.SessionID != "" {
 		err := pc.reg.ResumeWithAdditionalDirectories(ctx, AgentPath(workDir), current.SessionID, additional)
 		if err == nil {
+			current = s.threadStoreSources(svc, current, additional)
+			s.pruneThreadSources(svc)
 			updated := s.applyThreadOptions(ctx, pc.reg, current)
 			return pc.reg, updated, nil
 		}
@@ -509,6 +527,7 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		now := svc.now().UTC()
 		updated, uerr := svc.store.Update(current.ID, func(r *threadRecord) bool {
 			r.SessionID = replacement
+			r.Sources = append([]string(nil), additional...)
 			r.RestartedAt = &now
 			r.NoticeRequestID = ""
 			r.NoticeText = ""
@@ -521,6 +540,7 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		if uerr != nil {
 			return nil, current, uerr
 		}
+		s.pruneThreadSources(svc)
 		slog.Default().Warn("webbridge: thread session was unknown, opened a replacement",
 			"thread", current.ID, "session", current.SessionID, "replacement", replacement)
 		updated = s.applyThreadOptions(ctx, pc.reg, updated)
@@ -532,6 +552,7 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	}
 	updated, uerr := svc.store.Update(current.ID, func(r *threadRecord) bool {
 		r.SessionID = sessionID
+		r.Sources = append([]string(nil), additional...)
 		if runner != "" {
 			// A thread on an external agent sent its first options on
 			// session/new: plan 1's SetAgentOption step has nothing left to do.
@@ -542,8 +563,55 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	if uerr != nil {
 		return nil, current, uerr
 	}
+	s.pruneThreadSources(svc)
 	updated = s.applyThreadOptions(ctx, pc.reg, updated)
 	return pc.reg, updated, nil
+}
+
+// threadStoreSources records the folders the thread's session is open on, so a
+// copy still being read is not pruned.
+func (s *Server) threadStoreSources(svc *threadService, rec threadRecord, sources []string) threadRecord {
+	same := len(rec.Sources) == len(sources)
+	if same {
+		for i := range sources {
+			if rec.Sources[i] != sources[i] {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		return rec
+	}
+	updated, err := svc.store.Update(rec.ID, func(r *threadRecord) bool {
+		r.Sources = append([]string(nil), sources...)
+		return true
+	})
+	if err != nil {
+		slog.Default().Warn("webbridge: thread sources could not be recorded", "thread", rec.ID, "err", err)
+		return rec
+	}
+	return updated
+}
+
+// pruneThreadSources removes old copies no open thread still reads. A failure
+// is logged by prune and never fails the thread.
+func (s *Server) pruneThreadSources(svc *threadService) {
+	if svc == nil || svc.sources == nil {
+		return
+	}
+	keep := map[string]bool{}
+	for _, rec := range svc.store.List() {
+		if rec.Closed {
+			continue
+		}
+		for _, source := range rec.Sources {
+			if source != "" {
+				keep[source] = true
+			}
+		}
+	}
+	svc.sources.prune(keep)
 }
 
 // threadChildRunsExternalAgents reports whether a thread's child advertised

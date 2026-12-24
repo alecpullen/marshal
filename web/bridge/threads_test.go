@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -1252,5 +1253,283 @@ func TestThreadTitleFollowsTheSession(t *testing.T) {
 	current, _ := fx.store().Get(rec.ID)
 	if current.Title != "The person's title" {
 		t.Fatalf("title after the session generated another = %q, want the person's title", current.Title)
+	}
+}
+
+// addThreadRepo registers one project root as a git project whose intake names
+// a bare origin, and clones the project folder at the origin's first commit.
+func (fx *threadFixture) addThreadRepo(t *testing.T, root, repoID string) (origin, work string) {
+	t.Helper()
+	origin = newBareRepoFixture(t)
+	work = t.TempDir()
+	mustGit(t, "", "clone", origin, work)
+	mustGit(t, work, "config", "user.email", "test@example.com")
+	mustGit(t, work, "config", "user.name", "Test")
+	mustGit(t, "", "clone", origin, root)
+	if err := fx.ws.PutRepo(Repo{ID: repoID, URL: origin, Branch: "main", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatalf("PutRepo: %v", err)
+	}
+	if err := fx.ws.PutProjectSettings(root, ProjectSettings{
+		Intake: ProjectIntake{RepoID: repoID},
+	}); err != nil {
+		t.Fatalf("PutProjectSettings: %v", err)
+	}
+	return origin, work
+}
+
+func pushThreadCommit(t *testing.T, work, name string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(work, name), []byte("code\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, work, "add", name)
+	mustGit(t, work, "commit", "-m", "add "+name)
+	mustGit(t, work, "push", "origin", "main")
+	return gitOut(t, work, "rev-parse", "HEAD")
+}
+
+func additionalDirsOf(t *testing.T, params string) []string {
+	t.Helper()
+	body := paramsOf(t, params)
+	raw, _ := body["additionalDirectories"].([]any)
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func threadChildCalls(t *testing.T, fx *threadFixture, workDir, method string) []string {
+	t.Helper()
+	fx.mu.Lock()
+	child := fx.children[filepath.Clean(workDir)]
+	fx.mu.Unlock()
+	if child == nil {
+		return nil
+	}
+	return child.calls(method)
+}
+
+func TestThreadSessionOpensOnTheCleanCopy(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	_, work := fx.addThreadRepo(t, fx.rootA, "repo-a")
+	head := pushThreadCommit(t, work, "current.txt")
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the thread session", func() bool {
+		return len(threadChildCalls(t, fx, workDir, "session/new")) > 0
+	})
+	dirs := additionalDirsOf(t, threadChildCalls(t, fx, workDir, "session/new")[0])
+	if len(dirs) != 1 {
+		t.Fatalf("additionalDirectories = %v, want one clean copy", dirs)
+	}
+	if dirs[0] == fx.rootA {
+		t.Fatalf("additionalDirectories = %v, want a clean copy, not the project folder", dirs)
+	}
+	if !strings.Contains(dirs[0], head) {
+		t.Fatalf("copy path %q, want it under commit %s", dirs[0], head)
+	}
+	if filepath.Base(dirs[0]) != filepath.Base(fx.rootA) {
+		t.Fatalf("copy folder = %q, want %q", filepath.Base(dirs[0]), filepath.Base(fx.rootA))
+	}
+	if data, err := os.ReadFile(filepath.Join(dirs[0], "current.txt")); err != nil || string(data) != "code\n" {
+		t.Fatalf("the copy lacks the current commit's file: %q, %v", data, err)
+	}
+}
+
+func TestThreadResumeReadsTheLatestCommit(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	_, work := fx.addThreadRepo(t, fx.rootA, "repo-a")
+	head1 := pushThreadCommit(t, work, "first.txt")
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first session", func() bool {
+		return len(threadChildCalls(t, fx, workDir, "session/new")) > 0
+	})
+	firstDirs := additionalDirsOf(t, threadChildCalls(t, fx, workDir, "session/new")[0])
+	if len(firstDirs) != 1 || !strings.Contains(firstDirs[0], head1) {
+		t.Fatalf("first additionalDirectories = %v, want the copy of %s", firstDirs, head1)
+	}
+	pc := fx.f.projectChild(workDir)
+	pc.stop()
+	fx.f.forgetProjectChild(pc)
+
+	head2 := pushThreadCommit(t, work, "second.txt")
+	restarted := NewServer(fx.f, noCoordinatorWorker{})
+	restarted.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
+	svc, err := restarted.threadAvailable()
+	if err != nil {
+		t.Fatalf("threads unavailable: %v", err)
+	}
+	if err := svc.store.PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending: %v", err)
+	}
+	restarted.threadPass(ctx)
+	waitFor(t, 5*time.Second, "the resumed session", func() bool {
+		return len(threadChildCalls(t, fx, workDir, "session/resume")) > 0
+	})
+	resumeDirs := additionalDirsOf(t, threadChildCalls(t, fx, workDir, "session/resume")[0])
+	if len(resumeDirs) != 1 {
+		t.Fatalf("resume additionalDirectories = %v, want one copy", resumeDirs)
+	}
+	if !strings.Contains(resumeDirs[0], head2) {
+		t.Fatalf("resumed copy = %q, want the new commit %s", resumeDirs[0], head2)
+	}
+	if resumeDirs[0] == firstDirs[0] {
+		t.Fatalf("resume reused %q, want the newer commit's copy", resumeDirs[0])
+	}
+	if data, err := os.ReadFile(filepath.Join(resumeDirs[0], "second.txt")); err != nil || string(data) != "code\n" {
+		t.Fatalf("the resumed copy lacks the new commit's file: %q, %v", data, err)
+	}
+}
+
+func TestThreadOnAnOutsideAgentKeepsTheProjectsFolder(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	_, work := fx.addThreadRepo(t, fx.rootA, "repo-a")
+	pushThreadCommit(t, work, "current.txt")
+	// The thread child must advertise that it can run external agents.
+	orig := fx.f.newProjectChild
+	fx.f.newProjectChild = func(root, socket string) (*Child, error) {
+		child, err := orig(root, socket)
+		if err == nil {
+			fx.mu.Lock()
+			fake := fx.children[filepath.Clean(root)]
+			fx.mu.Unlock()
+			if fake != nil {
+				fake.fakeAgent.caps = map[string]any{"externalAgents": map[string]any{}}
+			}
+		}
+		return child, err
+	}
+	rec, _, err := fx.store().Create(contract.ThreadCreateRequest{
+		ProjectID: fx.projectA,
+		Runner:    "claude",
+		Message:   contract.PromptRequest{RequestID: "req-1", Text: "first"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the thread session", func() bool {
+		return len(threadChildCalls(t, fx, workDir, "session/new")) > 0
+	})
+	dirs := additionalDirsOf(t, threadChildCalls(t, fx, workDir, "session/new")[0])
+	if len(dirs) != 1 || dirs[0] != fx.rootA {
+		t.Fatalf("additionalDirectories = %v, want the project's own folder %q", dirs, fx.rootA)
+	}
+}
+
+func TestThreadStartsWhenNoCopyCanBeMade(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	origin, work := fx.addThreadRepo(t, fx.rootA, "repo-a")
+	pushThreadCommit(t, work, "current.txt")
+	if err := os.RemoveAll(origin); err != nil {
+		t.Fatal(err)
+	}
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the thread session", func() bool {
+		return len(threadChildCalls(t, fx, workDir, "session/new")) > 0
+	})
+	dirs := additionalDirsOf(t, threadChildCalls(t, fx, workDir, "session/new")[0])
+	if len(dirs) != 1 || dirs[0] != fx.rootA {
+		t.Fatalf("additionalDirectories = %v, want the project's folder %q", dirs, fx.rootA)
+	}
+}
+
+func TestRunningThreadKeepsItsFolders(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	_, work := fx.addThreadRepo(t, fx.rootA, "repo-a")
+	head1 := pushThreadCommit(t, work, "first.txt")
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec.ID)
+	workDir := fx.workDir(rec.ID)
+	waitFor(t, 5*time.Second, "the first session", func() bool {
+		return len(threadChildCalls(t, fx, workDir, "session/new")) > 0
+	})
+	firstDirs := additionalDirsOf(t, threadChildCalls(t, fx, workDir, "session/new")[0])
+	if len(firstDirs) != 1 || !strings.Contains(firstDirs[0], head1) {
+		t.Fatalf("first additionalDirectories = %v, want the copy of %s", firstDirs, head1)
+	}
+	head2 := pushThreadCommit(t, work, "second.txt")
+	fx.advanceNow(time.Minute)
+	if err := fx.store().PutPending(rec.ID, contract.PromptRequest{RequestID: "req-2", Text: "second"}); err != nil {
+		t.Fatalf("PutPending: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec.ID)
+	waitFor(t, 5*time.Second, "the second prompt", func() bool {
+		return len(threadChildCalls(t, fx, workDir, "session/prompt")) == 2
+	})
+	if got := len(threadChildCalls(t, fx, workDir, "session/new")); got != 1 {
+		t.Fatalf("session/new calls = %d, want the live session's one open", got)
+	}
+	projectSources := filepath.Join(fx.f.stateDir, filepath.FromSlash(threadSourcesSubpath), fx.projectA)
+	entries, err := os.ReadDir(projectSources)
+	if err != nil {
+		t.Fatalf("read thread sources: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == head2 {
+			t.Fatalf("a second message to a live thread prepared a new copy for %s", head2)
+		}
+	}
+}
+
+func TestClosedThreadsCopyIsPruned(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	_, work := fx.addThreadRepo(t, fx.rootA, "repo-a")
+	head1 := pushThreadCommit(t, work, "first.txt")
+	rec1 := fx.createThread(fx.projectA, "first", "req-1")
+	fx.srv.threadDeliver(ctx, rec1.ID)
+	workDir1 := fx.workDir(rec1.ID)
+	waitFor(t, 5*time.Second, "the first session", func() bool {
+		return len(threadChildCalls(t, fx, workDir1, "session/new")) > 0
+	})
+	dirs1 := additionalDirsOf(t, threadChildCalls(t, fx, workDir1, "session/new")[0])
+	if len(dirs1) != 1 {
+		t.Fatalf("first additionalDirectories = %v", dirs1)
+	}
+	copy1 := dirs1[0]
+	old := fx.now.Add(-48 * time.Hour)
+	if err := os.Chtimes(filepath.Dir(copy1), old, old); err != nil {
+		t.Fatalf("age the first copy: %v", err)
+	}
+	if _, err := fx.store().Update(rec1.ID, func(r *threadRecord) bool {
+		r.Closed = true
+		return true
+	}); err != nil {
+		t.Fatalf("close thread: %v", err)
+	}
+
+	pushThreadCommit(t, work, "second.txt")
+	rec2, _, err := fx.store().Create(contract.ThreadCreateRequest{
+		ProjectID: fx.projectA,
+		Message:   contract.PromptRequest{RequestID: "req-2", Text: "second thread"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Create second: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, rec2.ID)
+	workDir2 := fx.workDir(rec2.ID)
+	waitFor(t, 5*time.Second, "the second session", func() bool {
+		return len(threadChildCalls(t, fx, workDir2, "session/new")) > 0
+	})
+	if _, err := os.Stat(copy1); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the closed thread's copy %s was not pruned (%v)", copy1, err)
+	}
+	if _, err := os.Stat(filepath.Join(fx.f.stateDir, filepath.FromSlash(threadSourcesSubpath), fx.projectA, head1)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the closed thread's commit folder was not pruned (%v)", err)
 	}
 }

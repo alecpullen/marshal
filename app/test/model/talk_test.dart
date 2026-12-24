@@ -447,7 +447,7 @@ void main() {
     expect(options?['model'], isNull);
   });
 
-  test('review notes are not offered as backlog entries', () async {
+  test('review notes and closed entries are not counted', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(
         name: 'local',
@@ -477,10 +477,7 @@ void main() {
     await model.load();
     await settle();
 
-    expect(
-      [for (final fill in model.backlog) fill.name],
-      ['Written by a person'],
-    );
+    expect(model.backlogCount, 1);
     expect(
       bridge.requests.where((r) => r.uri.contains('/api/factory/backlog')),
       isNotEmpty,

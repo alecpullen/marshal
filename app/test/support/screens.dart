@@ -75,6 +75,7 @@ import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
 import 'package:marshal_app/src/client/preference_store.dart';
 import 'package:marshal_app/src/client/url_hosts.dart' show UrlHost, UrlHosts;
 import 'package:marshal_app/src/model/attention.dart';
+import 'package:marshal_app/src/model/backlog_picker_model.dart';
 import 'package:marshal_app/src/model/bots_model.dart';
 import 'package:marshal_app/src/model/clients_model.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
@@ -271,6 +272,7 @@ import 'overview_fixtures.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
 import 'reading_fixtures.dart';
+import 'backlog_fixtures.dart';
 import 'talk_items.dart';
 import 'talk_screens.dart';
 
@@ -4514,6 +4516,16 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'backlog picker',
+    ready: () => backlogPickerScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => backlogPickerScreen(state: kind),
+      StateKind.unauthorized: () =>
+          backlogPickerScreen(state: StateKind.unauthorized),
+    },
+  ),
+  ScreenCase(
     name: 'threads · new',
     ready: () => newTalkScreen(),
     states: {
@@ -7997,6 +8009,27 @@ final screens = <ScreenCase>[
 /// loop pumps them at every width, scale and phone shape, which is what keeps
 /// a layout regression in a band this small from passing quietly.
 final views = <ScreenCase>[
+  ScreenCase(
+    name: 'backlog picker · an area',
+    ready: () =>
+        backlogPickerScreen(view: BacklogView.area, chosen: 6, expanded: 'n-1'),
+    states: const {},
+  ),
+  ScreenCase(
+    name: 'backlog picker · a search',
+    ready: () => backlogPickerScreen(query: 'timeout', expanded: 'n-2'),
+    states: const {},
+  ),
+  ScreenCase(
+    name: 'backlog picker · nothing written',
+    ready: () => backlogPickerScreen(nothingWritten: true),
+    states: const {},
+  ),
+  ScreenCase(
+    name: 'backlog picker · smaller areas',
+    ready: () => backlogPickerScreen(view: BacklogView.smallerAreas),
+    states: const {},
+  ),
   ScreenCase(name: 'first run', ready: _firstRunScreen, states: const {}),
   ScreenCase(
     name: 'command result',

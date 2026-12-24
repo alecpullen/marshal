@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/agent_options_model.dart';
+import '../../model/backlog_picks.dart';
 import '../../model/composer_model.dart';
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/marshal_watch_model.dart' show MarshalWatchModel;
@@ -24,6 +25,8 @@ import '../shared/item_link.dart';
 import '../shared/start_frame.dart';
 import '../thread/thread_composer.dart';
 import '../thread/transcript.dart';
+import 'backlog_picked.dart';
+import 'backlog_picker.dart';
 import 'talk_documents.dart';
 import 'talk_items.dart';
 import 'talk_list.dart';
@@ -51,15 +54,45 @@ class _NewTalkPageState extends State<NewTalkPage> {
   late final TalkStartModel _start = widget.desk.start();
   late final ComposerModel _composer = widget.desk.blank;
 
+  BacklogPicks get _picked => widget.desk.picks;
+
   @override
   void initState() {
     super.initState();
     widget.desk.onStarted = _started;
+    _picked.addListener(_word);
+    _start.addListener(_word);
+    _word();
+  }
+
+  /// Puts the chosen backlog entries' wording in the box of the project they
+  /// were chosen for.
+  void _word() {
+    final place = _start.place;
+    if (place != null) _picked.word(widget.desk.draft, place.key);
+  }
+
+  /// Opens the backlog of [place] and takes what the person adds.
+  Future<void> _pickBacklog(TalkPlace place) async {
+    final model = widget.desk.backlogPicker(place.host, place.root, place.key);
+    final chosen = await showBacklogPicker(
+      context,
+      model,
+      host: place.host,
+      onOpenItem: widget.onOpen == null
+          ? null
+          : (id) => widget.onOpen!(itemLink(context, place.host, id)),
+    );
+    model.dispose();
+    if (chosen != null) _picked.set(place.key, chosen);
+    unawaited(_start.reloadFills());
   }
 
   /// Only while this page is up: a person who has left is not pulled back.
   @override
   void dispose() {
+    _picked.removeListener(_word);
+    _start.removeListener(_word);
     if (widget.desk.onStarted == _started) widget.desk.onStarted = null;
     super.dispose();
   }
@@ -163,14 +196,17 @@ class _NewTalkPageState extends State<NewTalkPage> {
     final state = widget.state;
     final host = _start.place?.host ?? '';
     return ListenableBuilder(
-      listenable: Listenable.merge([_start, widget.desk.draft]),
+      listenable: Listenable.merge([_start, widget.desk.draft, _picked]),
       builder: (context, _) {
         final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
         final attach = [
           ..._fills(_start.recipes, 'Recipe'),
           ..._fills(_start.issues, 'Issue'),
         ];
-        final backlog = _start.backlog;
+        final project = _start.place;
+        final key = project?.key ?? '';
+        final picked = _picked.of(key);
+        final written = _start.backlogCount;
         return StartFrame(
           title: 'New thread',
           heading: 'What should we build?',
@@ -209,6 +245,15 @@ class _NewTalkPageState extends State<NewTalkPage> {
             picks: _picks(compact),
             note: _start.modelNote,
             attachChoices: attach,
+            referenceSlot: picked.isEmpty
+                ? null
+                : BacklogPicked(
+                    picks: picked,
+                    onRemove: (id) => _picked.remove(key, id),
+                    onRemoveAll: () => _picked.set(key, const []),
+                  ),
+            referenceBlock: () => backlogBlock(_picked.of(key)),
+            onReferenceSent: () => _picked.sent(key),
           ),
           below: [
             Btn(
@@ -234,13 +279,12 @@ class _NewTalkPageState extends State<NewTalkPage> {
               anchor: (context, toggle) =>
                   Btn('I have a plan already', onTap: toggle),
             ),
-            if (backlog.isNotEmpty)
-              Menu(
-                choices: _fills(backlog, 'From the backlog'),
-                anchor: (context, toggle) => Btn(
-                  'Pick from the backlog · ${backlog.length}',
-                  onTap: toggle,
-                ),
+            if (project != null && project.root.isNotEmpty)
+              Btn(
+                written > 0
+                    ? 'Pick from the backlog · $written'
+                    : 'Pick from the backlog',
+                onTap: () => unawaited(_pickBacklog(project)),
               ),
           ],
         );

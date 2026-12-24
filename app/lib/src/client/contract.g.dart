@@ -2404,6 +2404,7 @@ class BacklogNote {
     this.path,
     this.line,
     this.severity,
+    this.also,
   });
 
   final BacklogEntry entry;
@@ -2412,6 +2413,9 @@ class BacklogNote {
   final int? line;
   /// nit | should-fix | blocking
   final String? severity;
+  /// Also names the other notes that say the same about the same file, when
+  /// the request asked for them to be collapsed into this one.
+  final List<String>? also;
 
   factory BacklogNote.fromJson(Map<String, dynamic> json) {
     return BacklogNote(
@@ -2423,6 +2427,10 @@ class BacklogNote {
       path: json['path'] as String?,
       line: (json['line'] as num?)?.toInt(),
       severity: json['severity'] as String?,
+      also: _listOrNull(
+        json['also'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -2439,6 +2447,9 @@ class BacklogNote {
     if (severity != null) {
       json['severity'] = severity;
     }
+    if (also != null) {
+      json['also'] = also!;
+    }
     return json;
   }
 }
@@ -2449,17 +2460,22 @@ class BacklogNoteArea {
     required this.area,
     required this.open,
     required this.shouldFix,
+    this.files,
   });
 
   final String area;
   final int open;
   final int shouldFix;
+  /// Files is how many files the open notes are about. A note that names no
+  /// file counts as none.
+  final int? files;
 
   factory BacklogNoteArea.fromJson(Map<String, dynamic> json) {
     return BacklogNoteArea(
       area: json['area'] as String,
       open: (json['open'] as num).toInt(),
       shouldFix: (json['shouldFix'] as num).toInt(),
+      files: (json['files'] as num?)?.toInt(),
     );
   }
 
@@ -2468,6 +2484,37 @@ class BacklogNoteArea {
     json['area'] = area;
     json['open'] = open;
     json['shouldFix'] = shouldFix;
+    if (files != null) {
+      json['files'] = files;
+    }
+    return json;
+  }
+}
+
+/// BacklogNoteFile is one file of a request grouped by file, and how many of
+/// its rows match the request across every page.
+class BacklogNoteFile {
+  const BacklogNoteFile({
+    this.path,
+    required this.rows,
+  });
+
+  final String? path;
+  final int rows;
+
+  factory BacklogNoteFile.fromJson(Map<String, dynamic> json) {
+    return BacklogNoteFile(
+      path: json['path'] as String?,
+      rows: (json['rows'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (path != null) {
+      json['path'] = path;
+    }
+    json['rows'] = rows;
     return json;
   }
 }
@@ -2481,12 +2528,16 @@ class BacklogNotes {
     required this.notes,
     required this.total,
     this.next,
+    this.files,
   });
 
   final List<BacklogNoteArea> areas;
   final List<BacklogNote> notes;
   final int total;
   final String? next;
+  /// Files is filled when the request groups by file: one entry for each file
+  /// that has a row on this page.
+  final List<BacklogNoteFile>? files;
 
   factory BacklogNotes.fromJson(Map<String, dynamic> json) {
     return BacklogNotes(
@@ -2500,6 +2551,10 @@ class BacklogNotes {
       ),
       total: (json['total'] as num).toInt(),
       next: json['next'] as String?,
+      files: _listOrNull(
+        json['files'],
+        (value) => _object(value, BacklogNoteFile.fromJson),
+      ),
     );
   }
 
@@ -2514,6 +2569,11 @@ class BacklogNotes {
     json['total'] = total;
     if (next != null) {
       json['next'] = next;
+    }
+    if (files != null) {
+      json['files'] = [
+        for (final value in files!) value.toJson(),
+      ];
     }
     return json;
   }

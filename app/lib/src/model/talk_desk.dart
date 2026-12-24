@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'agent_options_model.dart';
+import 'backlog_picker_model.dart';
+import 'backlog_picks.dart';
 import 'composer_model.dart';
 import 'fleet_store.dart' show FleetStore;
 import 'nav_model.dart' show projectName;
@@ -145,19 +147,10 @@ class TalkDesk extends ChangeNotifier {
             TalkFill(issue.title, issue.title),
         ];
       },
-      backlog: (root) async => [
-        for (final entry in await client.backlog(root))
-          // The list also holds what was started or dropped, and the review
-          // notes the factory filed; the New thread menu offers only what
-          // someone wrote and left open.
-          if (entry.state == 'open' && entry.source.kind != 'factory')
-            TalkFill(
-              entry.title,
-              (entry.notes ?? '').trim().isEmpty
-                  ? entry.title
-                  : '${entry.title}\n\n${entry.notes}',
-            ),
-      ],
+      backlog: (root) async =>
+          (await client.writtenBacklog(root))
+              .where((entry) => entry.state == 'open')
+              .length,
     );
   }
 
@@ -223,6 +216,22 @@ class TalkDesk extends ChangeNotifier {
     });
     return _draft = view;
   }
+
+  /// The backlog entries chosen for the thread not started.
+  late final BacklogPicks picks = BacklogPicks(
+    read: readPreference,
+    write: writePreference,
+  );
+
+  /// The picker over [root]'s backlog on [host], opened with what the thread
+  /// already holds under [key].
+  BacklogPickerModel backlogPicker(String host, String root, String key) =>
+      BacklogPickerModel(
+        _clientFor(host),
+        projectRoot: root,
+        picked: picks.of(key),
+        onDropped: picks.removeAll,
+      );
 
   /// The box of a thread not started: nothing reaches a daemon until its
   /// first message is sent.

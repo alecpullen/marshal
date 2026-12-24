@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -105,9 +107,9 @@ func TestBacklogNotesPageCountsEveryArea(t *testing.T) {
 	}
 	// The areas count the whole project's open notes, whatever the filter.
 	want := []BacklogNoteArea{
-		{Area: "web/bridge", Open: 2, ShouldFix: 1},
+		{Area: "web/bridge", Open: 2, ShouldFix: 1, Files: 2},
 		{Area: "(no file)", Open: 1, ShouldFix: 0},
-		{Area: "docs", Open: 1, ShouldFix: 0},
+		{Area: "docs", Open: 1, ShouldFix: 0, Files: 1},
 	}
 	if len(page.Areas) != len(want) {
 		t.Fatalf("areas = %+v, want %+v", page.Areas, want)
@@ -249,5 +251,93 @@ func TestBacklogNotesPageLeavesOutWrittenEntries(t *testing.T) {
 	}
 	if len(page.Areas) != 1 || page.Areas[0].Area != "pkg" || page.Areas[0].Open != 1 || page.Areas[0].ShouldFix != 0 {
 		t.Fatalf("areas = %+v, want only the review note counted", page.Areas)
+	}
+}
+
+// sameNotes is three notes saying the same about one file, one saying
+// something else there, and one in another file.
+func sameNotes() []BacklogEntry {
+	at := func(n int) time.Time { return backlogTestTime.Add(time.Duration(n) * time.Minute) }
+	nit := func(id, title, where string, n int) BacklogEntry {
+		return backlogNoteEntry(id, backlogOpen, title, backlogNoteBody("", where, "nit"), at(n))
+	}
+	return []BacklogEntry{
+		nit("a1", "The timeout is hard coded", "web/bridge/attach.go:5", 5),
+		nit("b1", "Name the constant", "web/bridge/watch.go:1", 4),
+		nit("a2", "The timeout is hard coded here", "web/bridge/attach.go:52", 3),
+		nit("a3", "Timeout is hard coded", "web/bridge/attach.go:9", 2),
+		nit("a4", "A dial has no deadline at all", "web/bridge/attach.go:80", 1),
+	}
+}
+
+func TestBacklogNotesPageCollapsesWhatSaysTheSame(t *testing.T) {
+	page, err := backlogNotesPage(sameNotes(), backlogNotesQuery{Collapse: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, note := range page.Notes {
+		got = append(got, note.Entry.ID+":"+strings.Join(note.Also, "+"))
+	}
+	if want := []string{"a1:a2+a3", "b1:", "a4:"}; !slices.Equal(got, want) {
+		t.Fatalf("rows = %v, want %v", got, want)
+	}
+	if page.Total != 3 {
+		t.Fatalf("total = %d, want the rows", page.Total)
+	}
+	// The area still counts every note, and each file once.
+	if len(page.Areas) != 1 || page.Areas[0].Open != 5 || page.Areas[0].Files != 2 {
+		t.Fatalf("areas = %+v", page.Areas)
+	}
+	// A search that only a collapsed note matches keeps the whole row.
+	found, err := backlogNotesPage(sameNotes(), backlogNotesQuery{Collapse: true, Text: "coded here"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found.Notes) != 1 || found.Notes[0].Entry.ID != "a1" || len(found.Notes[0].Also) != 2 {
+		t.Fatalf("search = %+v", found.Notes)
+	}
+	// Without collapse every note is a row, as before.
+	plain, err := backlogNotesPage(sameNotes(), backlogNotesQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Total != 5 || plain.Notes[0].Also != nil || plain.Files != nil {
+		t.Fatalf("plain = %+v", plain)
+	}
+}
+
+func TestBacklogNotesPageGroupsByFile(t *testing.T) {
+	q := backlogNotesQuery{Collapse: true, ByFile: true, Limit: 2}
+	first, err := backlogNotesPage(sameNotes(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := func(page BacklogNotes) (out []string) {
+		for _, note := range page.Notes {
+			out = append(out, note.Entry.ID)
+		}
+		return out
+	}
+	if got := ids(first); !slices.Equal(got, []string{"a1", "a4"}) {
+		t.Fatalf("first page = %v, want attach.go together", got)
+	}
+	if !slices.Equal(first.Files, []BacklogNoteFile{{Path: "web/bridge/attach.go", Rows: 2}}) {
+		t.Fatalf("files = %+v", first.Files)
+	}
+	q.After = first.Next
+	second, err := backlogNotesPage(sameNotes(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(second); !slices.Equal(got, []string{"b1"}) || second.Next != "" {
+		t.Fatalf("second page = %v next %q", got, second.Next)
+	}
+	only, err := backlogNotesPage(sameNotes(), backlogNotesQuery{Path: "web/bridge/watch.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(only); !slices.Equal(got, []string{"b1"}) {
+		t.Fatalf("one file = %v", got)
 	}
 }

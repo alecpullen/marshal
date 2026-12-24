@@ -588,9 +588,11 @@ func factorySynthParams(req factorySynthRequest) (map[string]any, error) {
 
 // factorySynthRequest assembles what the synthesizer is told. The plan is
 // capped, git context grounds an implementer, and earlier findings keep a
-// reviewer's re-reported titles. Routing is always the item's implementer route
-// with the implementer role named, for both roles: synthesis is transcription,
-// and it runs on the tier the work item was approved to run on (decision D2).
+// reviewer's re-reported titles. Routing is the item's implementer route with
+// the implementer role named, for both roles: synthesis is transcription, and
+// it runs on the tier the work item was approved to run on (decision D2).
+// When the implementer route names an external agent there is no Marshal model
+// to run on, so synthesis runs on the approval's reviewer route instead (D8).
 func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryItem, effect FactoryEffect, worker FactoryWorker, turn factoryTurnOutput) factorySynthRequest {
 	req := factorySynthRequest{
 		Role:                    worker.Role,
@@ -603,6 +605,9 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 	if approval, ok := factorySynthApprovalOf(item, effect); ok {
 		req.Plan = factorySynthInput(item.ID, "plan.md", approval.Revision, approval.Plan, factorySynthPlanMaxRunes)
 		req.Routing = factoryWorkerRoute(approval.Config.ImplementerRouting, "implementer")
+		if _, isAgent := factoryAgentRouteOf(approval.Config.ImplementerRouting); isAgent {
+			req.Routing = factoryWorkerRoute(approval.Config.ReviewerRouting, "reviewer")
+		}
 	}
 	if worker.Role == "reviewer" {
 		req.ReviewContext = factorySynthReviewContextOf(item, effect)

@@ -434,11 +434,26 @@ func (f *Fleet) checkSpawnAgent(ctx context.Context, root, agent, workspace stri
 	if workspace == "" {
 		workspace = f.ws.ProjectSettingsFor(root).Workspace
 	}
+	entry, err := f.checkExternalAgent(ctx, root, agent, workspace)
+	if err != nil {
+		return "", err
+	}
+	title := entry.Title
+	if title == "" {
+		title = agent
+	}
+	return title, nil
+}
+
+// checkExternalAgent answers the named agent's entry, or an ErrSpawnAgent
+// refusing it. workspace is the container workspace the start really uses, ""
+// for none: unlike checkSpawnAgent it never reads the project's default.
+func (f *Fleet) checkExternalAgent(ctx context.Context, root, agent, workspace string) (contract.ExternalAgent, error) {
 	raw, callErr := f.controlCall(ctx, "config/external_agents", map[string]any{"root": root}, false)
 	var answer contract.ExternalAgents
 	if callErr == nil {
 		if err := json.Unmarshal(raw, &answer); err != nil {
-			return "", fmt.Errorf("bridge: decode the external agents answer: %w", err)
+			return contract.ExternalAgent{}, fmt.Errorf("bridge: decode the external agents answer: %w", err)
 		}
 	}
 	entry, configured := answer.Agents[agent]
@@ -449,28 +464,28 @@ func (f *Fleet) checkSpawnAgent(ctx context.Context, root, agent, workspace stri
 		title = agent
 	}
 	if workspace != "" {
-		return "", ErrSpawnAgent{Code: contract.SpawnAgentWorkspace,
+		return contract.ExternalAgent{}, ErrSpawnAgent{Code: contract.SpawnAgentWorkspace,
 			Message: title + " runs on this machine only. This project's agents run in a workspace."}
 	}
 	if callErr != nil {
 		var unsupported ErrUnsupported
 		if errors.As(callErr, &unsupported) {
-			return "", ErrSpawnAgent{Code: contract.SpawnAgentUnsupported,
+			return contract.ExternalAgent{}, ErrSpawnAgent{Code: contract.SpawnAgentUnsupported,
 				Message: "This daemon's marshal cannot run external agents yet."}
 		}
-		return "", callErr
+		return contract.ExternalAgent{}, callErr
 	}
 	if !configured {
-		return "", ErrSpawnAgent{Code: contract.SpawnAgentUnknown, Message: agent + " is not configured."}
+		return contract.ExternalAgent{}, ErrSpawnAgent{Code: contract.SpawnAgentUnknown, Message: agent + " is not configured."}
 	}
 	if entry.Problem != "" {
-		return "", ErrSpawnAgent{Code: contract.SpawnAgentUnknown, Message: entry.Problem}
+		return contract.ExternalAgent{}, ErrSpawnAgent{Code: contract.SpawnAgentUnknown, Message: entry.Problem}
 	}
 	if !answer.Allowed {
-		return "", ErrSpawnAgent{Code: contract.SpawnAgentNotAllowed,
+		return contract.ExternalAgent{}, ErrSpawnAgent{Code: contract.SpawnAgentNotAllowed,
 			Message: title + " may not run in " + filepath.Base(root) + " yet."}
 	}
-	return title, nil
+	return entry, nil
 }
 
 // externalAgentParams reads a body as the method's params verbatim, as the

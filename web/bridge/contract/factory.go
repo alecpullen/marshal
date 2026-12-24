@@ -2309,6 +2309,10 @@ type FactoryEffectiveRoute struct {
 	Model        string `json:"model"`
 	Thinking     string `json:"thinking,omitempty"`
 	ResolvedFrom string `json:"resolvedFrom,omitempty"`
+	// Agent is the external agent the route names, and Options its options.
+	// Model is "" when Agent is set.
+	Agent   string            `json:"agent,omitempty"`
+	Options map[string]string `json:"options,omitempty"`
 }
 
 // FactoryEffectiveRouting is an item's two routes in the shape the tools take.

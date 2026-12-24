@@ -16480,17 +16480,28 @@ class FactoryEffectiveRoute {
     required this.model,
     this.thinking,
     this.resolvedFrom,
+    this.agent,
+    this.options,
   });
 
   final String model;
   final String? thinking;
   final String? resolvedFrom;
+  /// Agent is the external agent the route names, and Options its options.
+  /// Model is "" when Agent is set.
+  final String? agent;
+  final Map<String, String>? options;
 
   factory FactoryEffectiveRoute.fromJson(Map<String, dynamic> json) {
     return FactoryEffectiveRoute(
       model: json['model'] as String,
       thinking: json['thinking'] as String?,
       resolvedFrom: json['resolvedFrom'] as String?,
+      agent: json['agent'] as String?,
+      options: _mapOrNull(
+        json['options'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -16502,6 +16513,12 @@ class FactoryEffectiveRoute {
     }
     if (resolvedFrom != null) {
       json['resolvedFrom'] = resolvedFrom;
+    }
+    if (agent != null) {
+      json['agent'] = agent;
+    }
+    if (options != null) {
+      json['options'] = options!;
     }
     return json;
   }

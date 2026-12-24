@@ -857,7 +857,9 @@ class _FloorListView extends StatelessWidget {
           actions: selecting || column
               ? const []
               : (actions.length > 2 ? actions.take(2).toList() : actions),
-          menu: selecting || !WorkRow.fitsMenu(context, constraints.maxWidth, form)
+          menu:
+              selecting ||
+                  !WorkRow.fitsMenu(context, constraints.maxWidth, form)
               ? null
               : menuFor?.call(context, row),
           selected: selecting ? isPicked : isSelected,
@@ -873,11 +875,7 @@ class _FloorListView extends StatelessWidget {
 
   /// A row while several are picked (W4): a check before it, and the reason
   /// its last bulk hold or release failed beneath it.
-  Widget _decorateRow(
-    BuildContext context,
-    FloorListRow row,
-    Widget child,
-  ) {
+  Widget _decorateRow(BuildContext context, FloorListRow row, Widget child) {
     final failure = pickFailure?.call(row);
     if (!selecting && failure == null) return child;
     final e = Ember.of(context);

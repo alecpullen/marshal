@@ -61,7 +61,10 @@ class FloorWaitLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dot = Dot(waitStatus(group), tooltip: waitWord(group, stopped: stopped));
+    final dot = Dot(
+      waitStatus(group),
+      tooltip: waitWord(group, stopped: stopped),
+    );
     if (!showWord) return dot;
     final e = Ember.of(context);
     return Row(

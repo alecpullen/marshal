@@ -343,7 +343,12 @@ class FloorSeenModel extends ChangeNotifier {
 
   /// Latches the moved mark for [order] between [before] and [after],
   /// answering whether the mark changed.
-  bool _latch(String key, FloorOrderSummary order, String before, String after) {
+  bool _latch(
+    String key,
+    FloorOrderSummary order,
+    String before,
+    String after,
+  ) {
     final at = DateTime.tryParse(order.item.updatedAt) ?? _now();
     final words = describeMoved(before, after);
     final tooltip = words.isEmpty

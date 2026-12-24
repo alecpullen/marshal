@@ -298,9 +298,7 @@ void main() {
     expect(find.text('Needs you'), findsNothing);
     expect(
       tester.getTopLeft(find.text('Stopped')).dy,
-      lessThan(
-        tester.getTopLeft(find.text('Restack the capture branch')).dy,
-      ),
+      lessThan(tester.getTopLeft(find.text('Restack the capture branch')).dy),
     );
   });
 

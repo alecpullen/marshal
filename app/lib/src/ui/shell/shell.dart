@@ -2420,8 +2420,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // Now's moved marks are latched on the seen model without Work
           // having been opened (W3), so Now redraws when a mark appears or
           // clears.
-          if (widget.services.places.seen != null)
-            widget.services.places.seen!,
+          if (widget.services.places.seen != null) widget.services.places.seen!,
         ]),
         builder: (context, _) {
           final store = widget.services.fleet.store;

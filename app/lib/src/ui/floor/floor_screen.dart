@@ -74,6 +74,9 @@ class FloorScreen extends StatefulWidget {
     this.itemPageFor,
     this.showQueue = false,
     this.initialQueueView = FloorQueueView.waiting,
+    this.initialPicked,
+    this.initialPickFailures = const {},
+    this.initialPickResult,
     this.showTimeline = false,
     this.groups,
     this.grouping = FloorGrouping.waitingOn,
@@ -222,6 +225,16 @@ class FloorScreen extends StatefulWidget {
   final bool showQueue;
   final FloorQueueView initialQueueView;
 
+  /// The rows a fixture opens with picked, for drawing the several-at-once
+  /// bar and a failed row without a tap (W4). Null opens with selection off.
+  final Set<(String, String)>? initialPicked;
+
+  /// Why each row in [initialPicked] failed, drawn in the row (W4).
+  final Map<(String, String), String> initialPickFailures;
+
+  /// What the last bulk action said, drawn in the bar (W4).
+  final String? initialPickResult;
+
   /// Whether the screen opens on the Timeline rather than the list, as a
   /// fixture that draws that view does.
   final bool showTimeline;
@@ -357,10 +370,12 @@ class FloorScreen extends StatefulWidget {
 class _FloorScreenState extends State<FloorScreen> {
   /// Whether the person is picking several rows to hold or release together
   /// (W4), the rows picked, why any failed and what the last bulk action said.
-  bool _selecting = false;
-  final Set<(String, String)> _picked = {};
-  final Map<(String, String), String> _pickFailures = {};
-  String? _pickResult;
+  late bool _selecting = widget.initialPicked != null;
+  late final Set<(String, String)> _picked = {...?widget.initialPicked};
+  late final Map<(String, String), String> _pickFailures = {
+    ...widget.initialPickFailures,
+  };
+  late String? _pickResult = widget.initialPickResult;
 
   /// Which of the three views (D1) the person is on.
   late FloorView _shownView = widget.showQueue
@@ -2593,8 +2608,6 @@ class _FloorScreenState extends State<FloorScreen> {
     host: model.queueHost,
   );
 
-  /// The attention list, with the worker rack folded into it below
-  /// `Layout.narrow` (D10) and left under it at every other width.
   /// Enters selection with [row] picked: the row's *Select* menu choice (W4).
   void _startSelecting(FloorListRow row) {
     setState(() {
@@ -2651,7 +2664,10 @@ class _FloorScreenState extends State<FloorScreen> {
     for (final row in rows) {
       final commands = holdFor(row.order.host, row.order.item.id);
       if (commands == null) {
-        return (enabled: false, reason: 'Holding is not available for this item');
+        return (
+          enabled: false,
+          reason: 'Holding is not available for this item',
+        );
       }
       final subject = commands.read();
       final hold = subject.hold;
@@ -2672,9 +2688,7 @@ class _FloorScreenState extends State<FloorScreen> {
       if (refused != null) {
         return (
           enabled: false,
-          reason: rows.length > 1
-              ? '${subject.title}: $refused'
-              : refused,
+          reason: rows.length > 1 ? '${subject.title}: $refused' : refused,
         );
       }
     }
@@ -2760,6 +2774,8 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
+  /// The attention list, with the worker rack folded into it below
+  /// `Layout.narrow` (D10) and left under it at every other width.
   Widget _floorList(
     FloorModel model, {
     required bool isWide,
@@ -2803,8 +2819,7 @@ class _FloorScreenState extends State<FloorScreen> {
       selecting: _selecting,
       picked: _picked,
       onPick: _togglePick,
-      pickFailure: (row) =>
-          _pickFailures[(row.order.host, row.order.item.id)],
+      pickFailure: (row) => _pickFailures[(row.order.host, row.order.item.id)],
       selectionBar: _selecting ? _selectionBar(groups) : null,
       groups: groups,
       rowKey: _rowKey,

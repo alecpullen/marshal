@@ -80,47 +80,44 @@ class HoldCommands {
   });
 
   /// The commands of [store]'s item [id] on [host].
-  factory HoldCommands.of(FactoryStore store, String host, String id) =>
-      HoldCommands(
-        host: host,
-        itemID: id,
-        changes: store,
-        prepare: () => store.readCaller(host),
-        read: () {
-          final item = store.byId(host, id);
-          if (item == null) return HoldSubject(title: id);
-          final caller = store.callerOf(host);
-          final status = store.statusOf(host, id);
-          return HoldSubject(
-            title: item.title.trim().isEmpty ? id : item.title.trim(),
-            hold: HoldView.of(
-              item,
-              status,
-              caller: caller,
-              callerState: store.callerStateOf(host),
-            ),
-            canHold:
-                item.hold == null &&
-                (status?.actions?.contains('hold') ?? false),
-            stepRunning: item.effects.any((e) => e.status == 'dispatched'),
-            hasRound: item.rounds.isNotEmpty,
-            namesOff: caller?.kind == 'unidentified',
-          );
-        },
-        hold: ({required reason, until, stopStep = false}) => store.hold(
-          host,
-          id,
-          reason: reason,
-          until: until,
-          stopStep: stopStep,
+  factory HoldCommands.of(
+    FactoryStore store,
+    String host,
+    String id,
+  ) => HoldCommands(
+    host: host,
+    itemID: id,
+    changes: store,
+    prepare: () => store.readCaller(host),
+    read: () {
+      final item = store.byId(host, id);
+      if (item == null) return HoldSubject(title: id);
+      final caller = store.callerOf(host);
+      final status = store.statusOf(host, id);
+      return HoldSubject(
+        title: item.title.trim().isEmpty ? id : item.title.trim(),
+        hold: HoldView.of(
+          item,
+          status,
+          caller: caller,
+          callerState: store.callerStateOf(host),
         ),
-        extend: (holdID, until) =>
-            store.extendHold(host, id, holdID: holdID, until: until),
-        release: (holdID, mode) =>
-            store.releaseHold(host, id, holdID: holdID, mode: mode),
-        takeOver: (holdID, reason) =>
-            store.takeOver(host, id, holdID: holdID, reason: reason),
+        canHold:
+            item.hold == null && (status?.actions?.contains('hold') ?? false),
+        stepRunning: item.effects.any((e) => e.status == 'dispatched'),
+        hasRound: item.rounds.isNotEmpty,
+        namesOff: caller?.kind == 'unidentified',
       );
+    },
+    hold: ({required reason, until, stopStep = false}) =>
+        store.hold(host, id, reason: reason, until: until, stopStep: stopStep),
+    extend: (holdID, until) =>
+        store.extendHold(host, id, holdID: holdID, until: until),
+    release: (holdID, mode) =>
+        store.releaseHold(host, id, holdID: holdID, mode: mode),
+    takeOver: (holdID, reason) =>
+        store.takeOver(host, id, holdID: holdID, reason: reason),
+  );
 
   /// Where the item lives, for a bulk hold or release result (W4). Empty on a
   /// hand-built command that acts on one item.
@@ -200,9 +197,9 @@ Future<List<BulkHoldResult>> showHoldSheet(
     if (prepare != null) unawaited(prepare());
   }
   return Sheet.show<List<BulkHoldResult>>(
-        context,
-        holdSheetFor(ask, commands, now: now),
-      ).then((results) => results ?? const <BulkHoldResult>[]);
+    context,
+    holdSheetFor(ask, commands, now: now),
+  ).then((results) => results ?? const <BulkHoldResult>[]);
 }
 
 /// A hold sheet's body.
@@ -453,8 +450,7 @@ class _HoldFormState extends State<HoldForm> {
             ),
           ],
           HoldAsk.takeOver => [
-            if (subject.hold != null)
-              ..._takingFrom(subject.hold!).map(line),
+            if (subject.hold != null) ..._takingFrom(subject.hold!).map(line),
           ],
         },
         if (widget.ask == HoldAsk.release) ..._modes(e, subjects),
@@ -554,7 +550,7 @@ class _HoldFormState extends State<HoldForm> {
     );
   }
 
-/// What a person sees before taking a hold over (D12).
+  /// What a person sees before taking a hold over (D12).
   List<String> _takingFrom(HoldView hold) {
     final now = widget.now();
     final since = hold.since;
@@ -611,9 +607,7 @@ class _HoldFormState extends State<HoldForm> {
         FactoryReleaseMode.factoryReleaseFinished,
         finishedLabel,
         finishedWords,
-        blocked: hasRound
-            ? null
-            : 'Nothing has been published to finish yet',
+        blocked: hasRound ? null : 'Nothing has been published to finish yet',
       ),
     ];
   }

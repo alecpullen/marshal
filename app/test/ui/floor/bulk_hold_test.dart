@@ -56,10 +56,7 @@ void main() {
     now: now,
   );
 
-  Future<void> pumpFloor(
-    WidgetTester tester,
-    FloorModel model,
-  ) async {
+  Future<void> pumpFloor(WidgetTester tester, FloorModel model) async {
     final statuses = {
       for (final order in model.allOrders)
         (order.host, order.item.id): factoryStatusOf(
@@ -128,18 +125,12 @@ void main() {
 
     final until = now.add(const Duration(hours: 1)).toIso8601String();
     for (final id in const ['wo-1', 'wo-2', 'wo-3']) {
-      expect(
-        fakes[('local', id)]!.calls,
-        ['hold by hand $until'],
-        reason: id,
-      );
+      expect(fakes[('local', id)]!.calls, ['hold by hand $until'], reason: id);
     }
     expect(find.text('Held 3 of 3'), findsOneWidget);
   });
 
-  testWidgets('a mixed selection cannot be held, and says why', (
-    tester,
-  ) async {
+  testWidgets('a mixed selection cannot be held, and says why', (tester) async {
     fake('wo-1', 'First item');
     fake('wo-2', 'Second item', canHold: false);
     await pumpFloor(tester, floorOf(const ['wo-1', 'wo-2']));
@@ -193,12 +184,7 @@ void main() {
 
 /// One item's hold commands in a floor fixture, recording what each sent.
 class _FakeHold {
-  _FakeHold(
-    this.id,
-    this.title, {
-    this.canHold = true,
-    this.refuse = false,
-  });
+  _FakeHold(this.id, this.title, {this.canHold = true, this.refuse = false});
 
   final String id;
   final String title;
@@ -212,11 +198,16 @@ class _FakeHold {
     itemID: id,
     changes: changes,
     read: () => HoldSubject(title: title, canHold: canHold),
-    hold: ({required String reason, DateTime? until, bool stopStep = false}) async {
-      calls.add('hold $reason ${until?.toIso8601String() ?? ''}');
-      if (refuse) throw StateError('the bridge refused $title');
-      return null;
-    },
+    hold:
+        ({
+          required String reason,
+          DateTime? until,
+          bool stopStep = false,
+        }) async {
+          calls.add('hold $reason ${until?.toIso8601String() ?? ''}');
+          if (refuse) throw StateError('the bridge refused $title');
+          return null;
+        },
     extend: (holdID, until) async {
       calls.add('extend $holdID');
       return null;

@@ -123,7 +123,7 @@ class FloorOrderSummary {
 }
 
 /// One item a host listed that this Studio could not decode (self-resolving
-/// stops 8): a row in *Waiting on you*, not a lost floor.
+/// stops 8): a row in *Needs you*, not a lost floor.
 @immutable
 class FloorUnreadableRow {
   const FloorUnreadableRow({

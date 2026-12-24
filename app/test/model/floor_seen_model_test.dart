@@ -474,6 +474,46 @@ void main() {
       expect(seen.movedFor('local', 'item-1'), isNotNull);
     });
 
+    test('notice marks a moved item without stamping it', () {
+      seen.beginLook([_summary(item: factoryItem(updatedAt: base))]);
+      seen.endLook();
+      final stored = store[floorSeenKey];
+      seen.notice([
+        _summary(
+          stage: Stage.checks,
+          item: factoryItem(state: 'checking', updatedAt: base),
+        ),
+      ]);
+      final mark = seen.movedFor('local', 'item-1');
+      expect(mark, isNotNull);
+      expect(mark!.tooltip, contains('Stage: Implement → Checks'));
+      // Now shows what moved without the person having looked: nothing is
+      // written or stamped back.
+      expect(store[floorSeenKey], stored);
+    });
+
+    test('notice does nothing for an unknown item', () {
+      seen.notice([
+        _summary(
+          stage: Stage.checks,
+          item: factoryItem(state: 'checking', updatedAt: base),
+        ),
+      ]);
+      expect(seen.movedFor('local', 'item-1'), isNull);
+      expect(store[floorSeenKey], isNull);
+    });
+
+    test('notice is left alone while a look at Work runs', () {
+      seen.beginLook([_summary(item: factoryItem(updatedAt: base))]);
+      seen.notice([
+        _summary(
+          stage: Stage.checks,
+          item: factoryItem(state: 'checking', updatedAt: base),
+        ),
+      ]);
+      expect(seen.movedFor('local', 'item-1'), isNull);
+    });
+
     test('endLook and beginLook after going behind marks', () {
       seen.beginLook([_summary(item: factoryItem(updatedAt: base))]);
       seen.setForeground(false);

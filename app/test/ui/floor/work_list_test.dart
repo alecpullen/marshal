@@ -202,7 +202,7 @@ void main() {
       ),
       findsNothing,
     );
-    expect(find.text('Waiting on you'), findsOneWidget);
+    expect(find.text('Needs you'), findsOneWidget);
   });
 
   testWidgets('the grouping is three tabs, and one press regroups', (

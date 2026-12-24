@@ -228,7 +228,7 @@ void main() {
         find.text('Should the capture branch keep the old shim?'),
         findsOneWidget,
       );
-      expect(find.text('Waiting on you'), findsOneWidget);
+      expect(find.text('Needs you'), findsOneWidget);
     },
   );
 

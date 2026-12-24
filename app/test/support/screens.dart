@@ -1022,6 +1022,90 @@ Widget _work({
   );
 }
 
+/// Work picking several rows to hold or release together (W4): [which] is
+/// `picked` (three rows picked, *Hold…* offered), `mixed` (one row the factory
+/// does not offer a hold on, so *Hold…* is disabled with its reason) or
+/// `failed` (the one row that failed stays picked with its reason under
+/// *Held 2 of 3*).
+Widget _workSelecting(String which, {StateKind? state}) {
+  final (:asks, :floor, :statuses) = _nowFixture(withQueued: true);
+  final listed = [...floor.allOrders, ...floor.pausedOrders];
+  final picked = switch (which) {
+    'mixed' => {('local', 'wo-checks'), ('local', 'wo-ready')},
+    'failed' => {('local', 'wo-checks')},
+    _ => {
+      ('local', 'wo-checks'),
+      ('local', 'wo-ready'),
+      ('local', 'wo-queued'),
+    },
+  };
+  final failures = which == 'failed'
+      ? {
+          ('local', 'wo-checks'):
+              'the bridge refused Checks station on the assembly line',
+        }
+      : const <(String, String), String>{};
+  final byId = {for (final order in listed) (order.host, order.item.id): order};
+  HoldCommands? holdFor(String host, String id) {
+    final order = byId[(host, id)];
+    if (order == null) return null;
+    return HoldCommands(
+      host: host,
+      itemID: id,
+      changes: ValueNotifier(0),
+      read: () => HoldSubject(
+        title: order.item.title,
+        canHold: !(which == 'mixed' && id == 'wo-ready'),
+      ),
+      hold: ({required reason, until, stopStep = false}) async => null,
+      extend: (_, _) async => null,
+      release: (_, _) async => null,
+      takeOver: (_, _) async => null,
+    );
+  }
+
+  return WorkDesk(
+    orders: listed,
+    statuses: statuses,
+    asks: asks,
+    now: shellNow,
+    holdFor: holdFor,
+    onAnswer: (_, _, {reply, answers}) async {},
+    onSelect: (_, _) {},
+    onOpenFullPage: (_, _) {},
+    modelFor: (_) => 'claude-sonnet-5-5',
+    spendFor: (entry) => entry.id == 'wo-rebase' ? '\$0.84' : '\$0.62',
+    builder: (context, tools) => FloorScreen(
+      model: floor,
+      now: shellNow,
+      state: state,
+      staleAge: state == StateKind.stale ? '4m' : null,
+      groups: floorListGroups(
+        listed,
+        statuses,
+        FloorGrouping.waitingOn,
+        shellNow,
+      ),
+      grouping: FloorGrouping.waitingOn,
+      foldOverrides: const {'paused': false},
+      rowMenu: tools.menu,
+      rowActions: tools.rowActions,
+      allActions: tools.allActions,
+      holdFor: holdFor,
+      initialPicked: picked,
+      initialPickFailures: failures,
+      initialPickResult: which == 'failed' ? 'Held 2 of 3' : null,
+      onRetry: () {},
+      onNewWorkOrder: () {},
+      onSelectOrder: (_, _) {},
+      onSelectProject: (_) {},
+      onSelectHost: (_) {},
+      onGrouping: (_) {},
+      onCloseOrder: () {},
+    ),
+  );
+}
+
 /// One item's page as Work draws it beside the list: the stopped item with
 /// its run's facts, any other with its own title.
 Widget? _workPage(
@@ -4750,6 +4834,22 @@ final screens = <ScreenCase>[
           kind: () => _work(state: kind, grouping: grouping, paused: true),
       },
     ),
+  // Work picking several rows at once (W4): the check before each row and the
+  // bar with the count, the actions and *Done* — a plain pick, a mixed pick
+  // whose *Hold…* is disabled with its reason, and a pick where one row failed.
+  for (final (which, label) in const [
+    ('picked', 'several picked'),
+    ('mixed', 'a mixed pick'),
+    ('failed', 'what failed stays picked'),
+  ])
+    ScreenCase(
+      name: 'work · $label',
+      ready: () => _workSelecting(which),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _workSelecting(which, state: kind),
+      },
+    ),
   // The rows of a work item with their tail and warning, in every
   // combination.
   ScreenCase(
@@ -5474,6 +5574,17 @@ final screens = <ScreenCase>[
           state: () => _heldScreen(held, state: state),
       },
     ),
+  // A held, ready item (W2): the hold's Release… is its page's one main button,
+  // and the finish that is ready beside it is still offered without a primary
+  // of its own.
+  ScreenCase(
+    name: 'work item · held, ready to finish',
+    ready: () => _heldScreen(const _HeldCase()),
+    states: {
+      for (final state in requiredStates)
+        state: () => _heldScreen(const _HeldCase(), state: state),
+    },
+  ),
   // A release onto a rewritten or missing branch is an ordinary question, with
   // both heads named (D11).
   ScreenCase(
@@ -10299,15 +10410,17 @@ Widget _holdSheet(
         );
   return holdSheetFor(
     ask,
-    _holdCommands(
-      () => HoldSubject(
-        title: 'Settings screen',
-        hold: hold,
-        stepRunning: ask == HoldAsk.take,
-        hasRound: true,
-        namesOff: namesOff,
+    [
+      _holdCommands(
+        () => HoldSubject(
+          title: 'Settings screen',
+          hold: hold,
+          stepRunning: ask == HoldAsk.take,
+          hasRound: true,
+          namesOff: namesOff,
+        ),
       ),
-    ),
+    ],
     now: () => shellNow,
     reason: refused.isEmpty ? '' : 'sam is away',
     refused: refused,

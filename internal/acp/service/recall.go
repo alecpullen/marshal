@@ -71,7 +71,31 @@ func SearchProjectRecall(ctx context.Context, database *db.DB, projectID int64, 
 	if len(remaining) > len(page) {
 		result.NextCursor = recall.Cursor(ranked, page)
 	}
+	refs := make([]*acpwire.RecallRef, 0, len(result.Hits))
+	for i := range result.Hits {
+		refs = append(refs, &result.Hits[i].Ref)
+	}
+	recallFillTitles(database, projectID, refs)
 	return result, nil
+}
+
+// recallFillTitles names each ref's conversation from its session row. A
+// failed read leaves the titles empty and does not fail the search.
+func recallFillTitles(database *db.DB, projectID int64, refs []*acpwire.RecallRef) {
+	if database == nil || len(refs) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.SessionID)
+	}
+	titles, err := database.SessionTitles(projectID, ids)
+	if err != nil {
+		return
+	}
+	for _, ref := range refs {
+		ref.Title = titles[ref.SessionID]
+	}
 }
 
 // recallLiveTurns reads the project's eligible live turns that contain phrase.
@@ -171,6 +195,7 @@ func ReadProjectRecallContext(ctx context.Context, database *db.DB, projectID in
 		}
 		resp.MoreBefore = start > 0
 		resp.MoreAfter = index < len(turns)-1
+		recallFillContextTitles(database, projectID, &resp)
 		return resp, nil
 	case "after":
 		end := index + 1 + recall.ChunkSize
@@ -182,6 +207,7 @@ func ReadProjectRecallContext(ctx context.Context, database *db.DB, projectID in
 		}
 		resp.MoreBefore = index > 0
 		resp.MoreAfter = end < len(turns)
+		recallFillContextTitles(database, projectID, &resp)
 		return resp, nil
 	}
 	if index > 0 {
@@ -193,7 +219,19 @@ func ReadProjectRecallContext(ctx context.Context, database *db.DB, projectID in
 	}
 	resp.MoreBefore = index > 1
 	resp.MoreAfter = index+2 < len(turns)
+	recallFillContextTitles(database, projectID, &resp)
 	return resp, nil
+}
+
+// recallFillContextTitles names the context's turns from the sessions table in
+// one read. A failed read leaves the titles empty and does not fail the answer.
+func recallFillContextTitles(database *db.DB, projectID int64, resp *acpwire.RecallContext) {
+	refs := make([]*acpwire.RecallRef, 0, len(resp.Turns)+1)
+	refs = append(refs, &resp.Ref)
+	for i := range resp.Turns {
+		refs = append(refs, &resp.Turns[i].Ref)
+	}
+	recallFillTitles(database, projectID, refs)
 }
 
 // RecallQuote re-resolves every ref and returns the client's existing draft
@@ -226,6 +264,9 @@ func (s *Session) RecallQuote(ctx context.Context, refs []acpwire.RecallRef, exi
 // it. Every lookup is scoped to the project's sessions, so another project's or
 // a deleted source resolves to recall.ErrSourceUnavailable.
 func recallListing(database *db.DB, projectID int64, ref acpwire.RecallRef) ([]recall.Turn, int, error) {
+	// Title is display only: a ref returning from a client may carry an old
+	// or no title, and it never takes part in resolving the turn.
+	ref.Title = ""
 	sessions, err := database.RecallProjectSessionIDs(projectID)
 	if err != nil {
 		return nil, 0, err

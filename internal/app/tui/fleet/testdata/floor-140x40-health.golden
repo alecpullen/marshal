@@ -1,9 +1,9 @@
 ╭─ Floor ────────────────────────────────────────────────────────────────────────── Waiting on─╮╭─ Health ─────────────────────────────────╮
 │ Ready to merge (1)                                                                           ││ scheduler Running                        │
 │ Merge the queue view         ▰▰▰▰▰ Ready to merge                         45m ⏎ Complete     ││ last pass 22:05 · 8m ago                 │
-│ Waiting on you (1)                                                                           ││ lanes     1 of 2                         │
+│ Needs you (1)                                                                                ││ lanes     1 of 2                         │
 │ Draft the queue view         ▰▱▱▱▱ Ship the plan?                          3h ⏎ Review plans ││                                          │
-│ Agents working (1)                                                                           ││ Scheduler                                │
+│ Running (1)                                                                                  ││ Scheduler                                │
 │ Land the queue view          ▰▰▱▱▱ Implementing                        1h 30m                ││ The scheduler has been in one pass since │
 │ Waiting on checks (1)                                                                        ││ 21:43, so no work is being started.      │
 │ Wait on CI                   ▰▰▰▱▱ Waiting for checks to start            20m                ││ 30m ago                                  │

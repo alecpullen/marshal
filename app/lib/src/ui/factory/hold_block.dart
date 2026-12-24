@@ -65,7 +65,7 @@ class HoldBlock extends StatelessWidget {
         onTap: note != null || commands == null
             ? null
             : () => unawaited(
-                showHoldSheet(context, ask, commands, now: () => now),
+                showHoldSheet(context, ask, [commands], now: () => now),
               ),
       );
     }

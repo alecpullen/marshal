@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -133,6 +134,53 @@ func (db *DB) UpdateSessionTitle(sessionID string, title string, manual bool) er
 		return fmt.Errorf("update session title: %w", err)
 	}
 	return nil
+}
+
+// SessionTitles answers the titles of the named sessions of one project. A
+// session with no title, or not in the project, is left out.
+func (db *DB) SessionTitles(projectID int64, ids []string) (map[string]string, error) {
+	titles := make(map[string]string, len(ids))
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return titles, nil
+	}
+	placeholders := make([]string, len(unique))
+	args := make([]any, 0, len(unique)+1)
+	args = append(args, projectID)
+	for i, id := range unique {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	rows, err := db.sqlDB.Query(
+		`SELECT id, COALESCE(title, '') FROM agent_sessions
+		 WHERE project_id = ? AND id IN (`+strings.Join(placeholders, ",")+`)`,
+		args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query session titles: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, title string
+		if err := rows.Scan(&id, &title); err != nil {
+			return nil, fmt.Errorf("scan session title: %w", err)
+		}
+		if strings.TrimSpace(title) != "" {
+			titles[id] = title
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate session titles: %w", err)
+	}
+	return titles, nil
 }
 
 // EndSession sets ended_at and summary on an existing session row.

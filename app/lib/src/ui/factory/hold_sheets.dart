@@ -11,6 +11,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart' show TextStyle;
 
 import '../../model/age.dart';
+import '../../model/bulk_hold.dart';
 import '../../model/factory_hold.dart';
 import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart' show describeFailure;
@@ -42,12 +43,17 @@ class HoldSubject {
     this.stepRunning = false,
     this.hasRound = false,
     this.namesOff = false,
+    this.canHold = true,
   });
 
   final String title;
 
   /// The hold on it, or null when nobody has it.
   final HoldView? hold;
+
+  /// Whether the bridge's status offers a new hold on the item now (W4).
+  /// True when unknown, so a hand-built subject is not refused.
+  final bool canHold;
 
   /// Whether a step is running, which a new hold waits for or stops.
   final bool stepRunning;
@@ -69,44 +75,54 @@ class HoldCommands {
     required this.release,
     required this.takeOver,
     this.prepare,
+    this.host = '',
+    this.itemID = '',
   });
 
   /// The commands of [store]'s item [id] on [host].
-  factory HoldCommands.of(FactoryStore store, String host, String id) =>
-      HoldCommands(
-        changes: store,
-        prepare: () => store.readCaller(host),
-        read: () {
-          final item = store.byId(host, id);
-          if (item == null) return HoldSubject(title: id);
-          final caller = store.callerOf(host);
-          return HoldSubject(
-            title: item.title.trim().isEmpty ? id : item.title.trim(),
-            hold: HoldView.of(
-              item,
-              store.statusOf(host, id),
-              caller: caller,
-              callerState: store.callerStateOf(host),
-            ),
-            stepRunning: item.effects.any((e) => e.status == 'dispatched'),
-            hasRound: item.rounds.isNotEmpty,
-            namesOff: caller?.kind == 'unidentified',
-          );
-        },
-        hold: ({required reason, until, stopStep = false}) => store.hold(
-          host,
-          id,
-          reason: reason,
-          until: until,
-          stopStep: stopStep,
+  factory HoldCommands.of(
+    FactoryStore store,
+    String host,
+    String id,
+  ) => HoldCommands(
+    host: host,
+    itemID: id,
+    changes: store,
+    prepare: () => store.readCaller(host),
+    read: () {
+      final item = store.byId(host, id);
+      if (item == null) return HoldSubject(title: id);
+      final caller = store.callerOf(host);
+      final status = store.statusOf(host, id);
+      return HoldSubject(
+        title: item.title.trim().isEmpty ? id : item.title.trim(),
+        hold: HoldView.of(
+          item,
+          status,
+          caller: caller,
+          callerState: store.callerStateOf(host),
         ),
-        extend: (holdID, until) =>
-            store.extendHold(host, id, holdID: holdID, until: until),
-        release: (holdID, mode) =>
-            store.releaseHold(host, id, holdID: holdID, mode: mode),
-        takeOver: (holdID, reason) =>
-            store.takeOver(host, id, holdID: holdID, reason: reason),
+        canHold:
+            item.hold == null && (status?.actions?.contains('hold') ?? false),
+        stepRunning: item.effects.any((e) => e.status == 'dispatched'),
+        hasRound: item.rounds.isNotEmpty,
+        namesOff: caller?.kind == 'unidentified',
       );
+    },
+    hold: ({required reason, until, stopStep = false}) =>
+        store.hold(host, id, reason: reason, until: until, stopStep: stopStep),
+    extend: (holdID, until) =>
+        store.extendHold(host, id, holdID: holdID, until: until),
+    release: (holdID, mode) =>
+        store.releaseHold(host, id, holdID: holdID, mode: mode),
+    takeOver: (holdID, reason) =>
+        store.takeOver(host, id, holdID: holdID, reason: reason),
+  );
+
+  /// Where the item lives, for a bulk hold or release result (W4). Empty on a
+  /// hand-built command that acts on one item.
+  final String host;
+  final String itemID;
 
   /// What [read] changes with.
   final Listenable changes;
@@ -130,23 +146,35 @@ class HoldCommands {
 /// Which of the four a sheet asks.
 enum HoldAsk { take, extend, release, takeOver }
 
-String holdSheetTitle(HoldAsk ask) => switch (ask) {
-  HoldAsk.take => 'Hold this item?',
-  HoldAsk.extend => 'Extend the hold',
-  HoldAsk.release => 'Release the hold',
-  HoldAsk.takeOver => 'Take over the hold?',
-};
+String holdSheetTitle(HoldAsk ask, {int count = 1}) {
+  if (count <= 1) {
+    return switch (ask) {
+      HoldAsk.take => 'Hold this item?',
+      HoldAsk.extend => 'Extend the hold',
+      HoldAsk.release => 'Release the hold',
+      HoldAsk.takeOver => 'Take over the hold?',
+    };
+  }
+  return switch (ask) {
+    HoldAsk.take => 'Hold $count items?',
+    HoldAsk.extend => 'Extend $count holds',
+    HoldAsk.release => 'Release $count holds',
+    HoldAsk.takeOver => 'Take over $count holds?',
+  };
+}
 
 /// The sheet that asks [ask], built over [commands]: one builder, so the screen
-/// and the gallery open the same sheet.
+/// and the gallery open the same sheet. Several commands are one form acting
+/// on all of them (W4): the heading counts them, and one reason and end time
+/// go to all.
 Sheet holdSheetFor(
   HoldAsk ask,
-  HoldCommands commands, {
+  List<HoldCommands> commands, {
   DateTime Function()? now,
   String reason = '',
   String refused = '',
 }) => Sheet(
-  title: holdSheetTitle(ask),
+  title: holdSheetTitle(ask, count: commands.length),
   child: HoldForm(
     ask: ask,
     commands: commands,
@@ -156,16 +184,22 @@ Sheet holdSheetFor(
   ),
 );
 
-/// Opens the sheet that asks [ask].
-Future<void> showHoldSheet(
+/// Opens the sheet that asks [ask] and answers what became of each item, in
+/// list order. Empty when the person closed the sheet without sending.
+Future<List<BulkHoldResult>> showHoldSheet(
   BuildContext context,
   HoldAsk ask,
-  HoldCommands commands, {
+  List<HoldCommands> commands, {
   DateTime Function()? now,
 }) {
-  final prepare = commands.prepare;
-  if (prepare != null) unawaited(prepare());
-  return Sheet.show<void>(context, holdSheetFor(ask, commands, now: now));
+  for (final each in commands) {
+    final prepare = each.prepare;
+    if (prepare != null) unawaited(prepare());
+  }
+  return Sheet.show<List<BulkHoldResult>>(
+    context,
+    holdSheetFor(ask, commands, now: now),
+  ).then((results) => results ?? const <BulkHoldResult>[]);
 }
 
 /// A hold sheet's body.
@@ -185,7 +219,9 @@ class HoldForm extends StatefulWidget {
   final String refused;
 
   final HoldAsk ask;
-  final HoldCommands commands;
+
+  /// The items this sheet acts on: one, or several together (W4).
+  final List<HoldCommands> commands;
   final DateTime Function() now;
 
   @override
@@ -206,20 +242,30 @@ class _HoldFormState extends State<HoldForm> {
   bool _sending = false;
   late String _refused = widget.refused;
 
-  /// The hold as the sheet opened on it: a change since is said.
-  late final HoldView? _opened = widget.commands.read().hold;
+  /// Each hold as the sheet opened on it: a change since is said.
+  late final List<HoldView?> _opened = [
+    for (final commands in widget.commands) commands.read().hold,
+  ];
 
   @override
   void initState() {
     super.initState();
-    widget.commands.changes.addListener(_changed);
+    for (final changes in {
+      for (final commands in widget.commands) commands.changes,
+    }) {
+      changes.addListener(_changed);
+    }
     // Read now, before anything can move it.
     _opened;
   }
 
   @override
   void dispose() {
-    widget.commands.changes.removeListener(_changed);
+    for (final changes in {
+      for (final commands in widget.commands) commands.changes,
+    }) {
+      changes.removeListener(_changed);
+    }
     _reason.dispose();
     super.dispose();
   }
@@ -233,9 +279,15 @@ class _HoldFormState extends State<HoldForm> {
   bool get _asksReason =>
       widget.ask == HoldAsk.take || widget.ask == HoldAsk.takeOver;
 
-  /// Whether the hold on the item is no longer the one the sheet opened on.
-  bool _moved(HoldView? hold) {
-    final opened = _opened;
+  /// The subjects of every command, in list order.
+  List<HoldSubject> _subjects() => [
+    for (final commands in widget.commands) commands.read(),
+  ];
+
+  /// Whether [hold] on the item at [index] is no longer the one the sheet
+  /// opened on.
+  bool _moved(int index, HoldView? hold) {
+    final opened = index < _opened.length ? _opened[index] : null;
     if (opened == null || hold == null) {
       return (opened == null) != (hold == null);
     }
@@ -252,19 +304,22 @@ class _HoldFormState extends State<HoldForm> {
           widget.ask == HoldAsk.extend && hold.admits('extend_hold'));
 
   /// Why the primary is disabled, or null when the command can be sent.
-  String? _blocked(HoldSubject subject) {
-    final hold = subject.hold;
+  String? _blocked(List<HoldSubject> subjects) {
     if (_sending) return 'Sending\u2026';
-    if (widget.ask == HoldAsk.take) {
-      if (hold != null) return '${hold.holder} already holds this item';
-    } else {
-      if (hold == null) return 'Nobody holds it now';
-      final note = hold.holdNote(switch (widget.ask) {
-        HoldAsk.extend => 'extend_hold',
-        HoldAsk.release => 'release_hold',
-        _ => 'take_over',
-      });
-      if (note != null) return note;
+    for (final subject in subjects) {
+      final hold = subject.hold;
+      if (widget.ask == HoldAsk.take) {
+        if (hold != null) return '${hold.holder} already holds this item';
+        if (!subject.canHold) return 'The factory does not offer a hold now';
+      } else {
+        if (hold == null) return 'Nobody holds it now';
+        final note = hold.holdNote(switch (widget.ask) {
+          HoldAsk.extend => 'extend_hold',
+          HoldAsk.release => 'release_hold',
+          _ => 'take_over',
+        });
+        if (note != null) return note;
+      }
     }
     if (_asksReason && _words.isEmpty) {
       return widget.ask == HoldAsk.take
@@ -278,17 +333,17 @@ class _HoldFormState extends State<HoldForm> {
   }
 
   Future<void> _send() async {
-    final subject = widget.commands.read();
-    if (_blocked(subject) != null) return;
+    final subjects = _subjects();
+    if (_blocked(subjects) != null) return;
     final commands = widget.commands;
     final span = holdDurations[_duration].$2;
     final until = span == null ? null : widget.now().add(span);
-    final id = subject.hold?.id ?? '';
     setState(() {
       _sending = true;
       _refused = '';
     });
-    try {
+    Future<void> act(HoldCommands commands, HoldSubject subject) async {
+      final id = subject.hold?.id ?? '';
       switch (widget.ask) {
         case HoldAsk.take:
           await commands.hold(
@@ -303,22 +358,51 @@ class _HoldFormState extends State<HoldForm> {
         case HoldAsk.takeOver:
           await commands.takeOver(id, _words);
       }
-      if (mounted) Navigator.maybePop(context);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _sending = false;
-        _refused = describeFailure(error);
-      });
     }
+
+    if (commands.length == 1) {
+      try {
+        await act(commands.single, subjects.single);
+        if (mounted) {
+          Navigator.maybePop(context, [
+            (
+              host: commands.single.host,
+              itemID: commands.single.itemID,
+              failure: null,
+            ),
+          ]);
+        }
+      } catch (error) {
+        if (!mounted) return;
+        setState(() {
+          _sending = false;
+          _refused = describeFailure(error);
+        });
+      }
+      return;
+    }
+    // Several: one form, each item answering for itself (W4). A failure does
+    // not stop the rest; the floor keeps the failed rows selected.
+    var next = 0;
+    final results = await holdEach(
+      [
+        for (final commands in commands)
+          (host: commands.host, itemID: commands.itemID),
+      ],
+      (host, itemID) {
+        final index = next++;
+        return act(commands[index], subjects[index]);
+      },
+    );
+    if (mounted) Navigator.maybePop(context, results);
   }
 
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    final subject = widget.commands.read();
-    final hold = subject.hold;
-    final blocked = _blocked(subject);
+    final subjects = _subjects();
+    final subject = subjects.first;
+    final blocked = _blocked(subjects);
     final muted = e.small.tint(e.muted);
     Widget line(String text, [TextStyle? style]) => Padding(
       padding: const EdgeInsets.only(top: Space.s8),
@@ -330,13 +414,24 @@ class _HoldFormState extends State<HoldForm> {
       HoldAsk.release => 'Release',
       HoldAsk.takeOver => 'Take over',
     };
-    final namesOff = subject.namesOff || (hold?.unnamed ?? false);
+    final namesOff = subjects.any(
+      (each) => each.namesOff || (each.hold?.unnamed ?? false),
+    );
+    final admitted = subjects.every((each) => _admitted(each.hold));
+    final changed = [
+      for (var i = 0; i < subjects.length; i++)
+        if (_moved(i, subjects[i].hold)) subjects[i],
+    ].firstOrNull;
+    final anyRunning = subjects.any((each) => each.stepRunning);
     final primary = Btn.primary(label, onTap: blocked == null ? _send : null);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(subject.title, style: e.bodyStrong),
+        Text(
+          subjects.length == 1 ? subject.title : '${subjects.length} items',
+          style: e.bodyStrong,
+        ),
         ...switch (widget.ask) {
           HoldAsk.take => [
             line(
@@ -345,7 +440,8 @@ class _HoldFormState extends State<HoldForm> {
             ),
           ],
           HoldAsk.extend => [
-            if (hold != null) line('Ends: ${hold.untilWords(widget.now())}.'),
+            if (subject.hold != null)
+              line('Ends: ${subject.hold!.untilWords(widget.now())}.'),
           ],
           HoldAsk.release => [
             line(
@@ -354,10 +450,10 @@ class _HoldFormState extends State<HoldForm> {
             ),
           ],
           HoldAsk.takeOver => [
-            if (hold != null) ..._takingFrom(hold).map(line),
+            if (subject.hold != null) ..._takingFrom(subject.hold!).map(line),
           ],
         },
-        if (widget.ask == HoldAsk.release) ..._modes(e, subject),
+        if (widget.ask == HoldAsk.release) ..._modes(e, subjects),
         if (_asksReason) ...[
           const SizedBox(height: Space.s12),
           Field(
@@ -391,7 +487,7 @@ class _HoldFormState extends State<HoldForm> {
             ],
           ),
         ],
-        if (widget.ask == HoldAsk.take && subject.stepRunning) ...[
+        if (widget.ask == HoldAsk.take && anyRunning) ...[
           const SizedBox(height: Space.s12),
           Text('A step is running', style: muted),
           const SizedBox(height: Space.s6),
@@ -416,7 +512,7 @@ class _HoldFormState extends State<HoldForm> {
         if (namesOff) ...[
           // Where the factory does let the command through, everyone is
           // asked to confirm; where it refuses, that is what is said.
-          if (_admitted(hold))
+          if (admitted)
             line(
               'Names are off: anyone here may have taken this hold. Go on '
               'only if it is yours.',
@@ -426,14 +522,15 @@ class _HoldFormState extends State<HoldForm> {
             line(namesOffWords, e.small),
           line(turnNamesOnWords),
         ],
-        if (_moved(hold) && widget.ask != HoldAsk.take)
+        if (changed != null && widget.ask != HoldAsk.take)
           line(
-            'This hold changed while you were deciding. ${holdNowWords(hold?.hold)}',
+            'This hold changed while you were deciding. '
+            '${holdNowWords(changed.hold?.hold)}',
             e.small,
           ),
         if (_refused.isNotEmpty) ...[
           line(_refused, e.small.tint(e.err)),
-          line(holdNowWords(hold?.hold), e.small),
+          line(holdNowWords(subject.hold?.hold), e.small),
         ],
         const SizedBox(height: Space.s16),
         Wrap(
@@ -471,7 +568,8 @@ class _HoldFormState extends State<HoldForm> {
     ];
   }
 
-  List<Widget> _modes(Ember e, HoldSubject subject) {
+  List<Widget> _modes(Ember e, List<HoldSubject> subjects) {
+    final hasRound = subjects.every((each) => each.hasRound);
     Widget option(
       FactoryReleaseMode mode,
       String name,
@@ -509,9 +607,7 @@ class _HoldFormState extends State<HoldForm> {
         FactoryReleaseMode.factoryReleaseFinished,
         finishedLabel,
         finishedWords,
-        blocked: subject.hasRound
-            ? null
-            : 'Nothing has been published to finish yet',
+        blocked: hasRound ? null : 'Nothing has been published to finish yet',
       ),
     ];
   }

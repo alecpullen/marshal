@@ -71,7 +71,15 @@ void main() {
   ) async {
     await pump(tester, leftForPerson: three, state: 'ready');
 
-    expect(find.text(readyToMergeRowName), findsOneWidget);
+    // The header chip now says the group's words too, so the ready row is
+    // found in the property list.
+    expect(
+      find.descendant(
+        of: find.byType(PropertyList),
+        matching: find.text(readyToMergeRowName),
+      ),
+      findsOneWidget,
+    );
     expect(find.text(leftForPersonCountWords(three.length)), findsOneWidget);
   });
 }

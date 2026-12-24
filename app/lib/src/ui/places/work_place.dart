@@ -488,6 +488,9 @@ class WorkPlace extends StatelessWidget {
           rowActions: tools.rowActions,
           allActions: tools.allActions,
           rowMenu: tools.menu,
+          holdFor: factory == null
+              ? null
+              : (host, id) => HoldCommands.of(factory, host, id),
           itemPageFor: itemPageFor,
           model: floorModel,
           now: store.now,

@@ -344,7 +344,7 @@ func (m *ConfigManager) externalAgentView(cfg config.Config, name string, agent 
 	// The catalog fills in what only it knows for a command it names: the keys
 	// Marshal may hold, whether the agent signs in with its own program, and
 	// the program to run. Anything else is its own command.
-	known, knownOK := catalogFor(agent.Command)
+	known, knownOK := extagent.CatalogFor(agent.Command)
 	if knownOK {
 		view.Keys = known.Keys
 		view.OwnSignIn = known.OwnSignIn
@@ -427,19 +427,6 @@ func (m *ConfigManager) detectedAgentViews(cfg config.Config) []detectedAgentVie
 		views = append(views, view)
 	}
 	return views
-}
-
-// catalogFor answers the catalog entry a config's command names, if it names
-// one. The comparison is on the base name, as TakesSecrets' is, so an entry
-// that gives the adapter its absolute path is the same agent.
-func catalogFor(command string) (extagent.Known, bool) {
-	base := filepath.Base(command)
-	for _, known := range extagent.Catalog() {
-		if known.Command == base {
-			return known, true
-		}
-	}
-	return extagent.Known{}, false
 }
 
 // projectAllowed answers D5's rule for root: the user's permission for this

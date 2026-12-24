@@ -75,7 +75,7 @@ func TestAHostFleetOpensAnAgentAndComesBack(t *testing.T) {
 				}}
 			}
 			// Back on the fleet, the agent is the selected row.
-			if got := fleetSelected(t, model); got != agentID {
+			if got := fleetSelected(t, loadedFleet(t, model)); got != agentID {
 				t.Errorf("the fleet came back with %q selected, want the agent %q", got, agentID)
 			}
 			return launch.ProgramResult{}

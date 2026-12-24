@@ -111,6 +111,7 @@ var auditFragments = map[string]auditFragment{
 	"DELETE /api/factory/backlog/{id}":              {Fragment: "removed a finding"},
 	"POST /api/factory/backlog/{id}/start":          {Fragment: "started work from a finding"},
 	"POST /api/factory/backlog/notes/close":         {Fragment: "closed findings"},
+	"POST /api/factory/backlog/notes/keep":          {Fragment: "kept review notes"},
 	"POST /api/factory/working-drafts":              {Fragment: "saved a working draft"},
 	"PUT /api/factory/working-drafts/{id}":          {Fragment: "edited a working draft"},
 	"DELETE /api/factory/working-drafts/{id}":       {Fragment: "removed a working draft"},

@@ -1789,6 +1789,25 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if err := factoryValidateProviderPoolCoverage(v.ProviderPools, v.ProviderBudgets); err != nil {
 		return err
 	}
+	if bc := v.BacklogCheck; bc != nil {
+		if bc.Model != strings.TrimSpace(bc.Model) {
+			return fmt.Errorf("host settings backlog check model %q has surrounding whitespace", bc.Model)
+		}
+		provided, _, ok := parseBridgeModelRef(bc.Model)
+		if !ok {
+			return fmt.Errorf("host settings backlog check model %q is not <provider>/<model>", bc.Model)
+		}
+		if !factoryThinkingValid(bc.Thinking) {
+			return fmt.Errorf("host settings backlog check thinking %q has whitespace", bc.Thinking)
+		}
+		budget, ok := v.ProviderBudgets[provided]
+		if !ok || budget.Kind != contract.FactoryProviderUnlimited {
+			return fmt.Errorf("host settings backlog check model %q is not on an unlimited provider", bc.Model)
+		}
+		if bc.Daily != 0 && (bc.Daily < 1 || bc.Daily > 2000) {
+			return fmt.Errorf("host settings backlog check daily %d, want 1 to 2000", bc.Daily)
+		}
+	}
 	// Absent (0) keeps every slot available for backfill. A negative reserve
 	// is not a count of slots any host could keep free.
 	if v.ReserveSlotsForPriority < 0 {

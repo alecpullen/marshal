@@ -103,6 +103,12 @@ func (s *Server) backlogRoutes(store *BacklogStore, drafts *WorkingDraftStore) {
 	s.mux.HandleFunc("POST /api/factory/backlog/notes/close", func(w http.ResponseWriter, r *http.Request) {
 		s.backlogNotesClose(w, r, store)
 	})
+	s.mux.HandleFunc("POST /api/factory/backlog/notes/keep", func(w http.ResponseWriter, r *http.Request) {
+		s.backlogNotesKeep(w, r, store)
+	})
+	s.mux.HandleFunc("GET /api/factory/backlog/check", func(w http.ResponseWriter, r *http.Request) {
+		s.backlogCheckStatus(w, r, store)
+	})
 	s.mux.HandleFunc("GET /api/factory/backlog/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s.backlogGet(w, r, store)
 	})
@@ -386,6 +392,100 @@ func (s *Server) backlogNotesClose(w http.ResponseWriter, r *http.Request, store
 		}
 	}
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// backlogNotesKeep marks the check's suggestions on up to 500 open review notes
+// refused and leaves the notes open. A refused suggestion is not made again.
+// It takes the close route's body and answer, without a reason. Unlike close,
+// nothing is journalled under the request ID: keeping a note is idempotent
+// because a suggestion already judged refused is simply skipped on a repeat.
+func (s *Server) backlogNotesKeep(w http.ResponseWriter, r *http.Request, store *BacklogStore) {
+	if store == nil {
+		backlogWriteError(w, ErrFactoryUnavailable, nil)
+		return
+	}
+	var body BacklogNotesClose
+	if !backlogDecode(w, r, &body) {
+		return
+	}
+	root := strings.TrimSpace(body.ProjectRoot)
+	if root == "" {
+		backlogWriteError(w, fmt.Errorf("%w: projectRoot required", errBacklogInput), nil)
+		return
+	}
+	if err := s.backlogScope(root); err != nil {
+		backlogWriteError(w, err, nil)
+		return
+	}
+	if len(body.IDs) > backlogNotesCloseLimit {
+		backlogWriteError(w, fmt.Errorf("%w: at most %d notes may be kept at once", errBacklogInput, backlogNotesCloseLimit), nil)
+		return
+	}
+	answer := BacklogNotesClosed{Closed: []string{}, Skipped: []string{}}
+	for _, id := range body.IDs {
+		kept, err := s.backlogNoteKeep(store, root, id)
+		if err != nil {
+			backlogWriteError(w, err, nil)
+			return
+		}
+		if kept {
+			answer.Closed = append(answer.Closed, id)
+		} else {
+			answer.Skipped = append(answer.Skipped, id)
+		}
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// backlogNoteKeep refuses one open review note's suggestion, if it has one, and
+// reports whether it did.
+func (s *Server) backlogNoteKeep(store *BacklogStore, root, id string) (bool, error) {
+	entry, err := store.Get(id)
+	if err != nil {
+		if errors.Is(err, ErrFactoryNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if entry.ProjectRoot != root || !backlogIsNote(entry) || entry.State != backlogOpen {
+		return false, nil
+	}
+	if entry.Check == nil || entry.Check.Judged != "" ||
+		entry.Check.Answer == backlogCheckAnswerStill || entry.Check.Answer == backlogCheckAnswerUnsure {
+		return false, nil
+	}
+	check := *entry.Check
+	check.Judged = backlogCheckJudgedRefused
+	_, err = store.RecordCheck(id, entry.Version, check, false)
+	if errors.Is(err, ErrFactoryConflict) {
+		// The entry moved since it was read: try once more against what it is
+		// now.
+		fresh, e := store.Get(id)
+		if e != nil {
+			if errors.Is(e, ErrFactoryNotFound) {
+				return false, nil
+			}
+			return false, e
+		}
+		if fresh.ProjectRoot != root || !backlogIsNote(fresh) || fresh.State != backlogOpen ||
+			fresh.Check == nil || fresh.Check.Judged != "" ||
+			fresh.Check.Answer == backlogCheckAnswerStill || fresh.Check.Answer == backlogCheckAnswerUnsure {
+			return false, nil
+		}
+		check = *fresh.Check
+		check.Judged = backlogCheckJudgedRefused
+		if _, err = store.RecordCheck(id, fresh.Version, check, false); err != nil {
+			if errors.Is(err, ErrFactoryConflict) {
+				return false, nil
+			}
+			return false, err
+		}
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // backlogNoteClose drops one review note for one close request's reason. It

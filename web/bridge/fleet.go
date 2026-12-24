@@ -311,6 +311,14 @@ type Fleet struct {
 	backlogMu     sync.Mutex
 	backlog       *BacklogStore
 	backlogFollow *backlogReconciler
+	// backlogCheck is the background check of review notes: its daily call
+	// log, failure backoff and project turn. The seams are nil in production
+	// and set by tests.
+	backlogCheckState      backlogCheckRunState
+	backlogCheckTick       time.Duration
+	backlogCheckPoll       time.Duration
+	backlogCheckTimeout    time.Duration
+	backlogCheckAnswerCall func(ctx context.Context, params backlogCheckCall) (string, error)
 	// audit is the security-relevant action log. Nil in tests that do
 	// not opt in; auditf tolerates that.
 	audit *AuditLog

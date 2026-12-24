@@ -2571,6 +2571,20 @@ type FactoryHostSettings struct {
 	// rather than start as extra, slower work on an unlimited provider (priority
 	// routing R4).
 	WaitForFullSpeed bool `json:"waitForFullSpeed,omitempty"`
+
+	// BacklogCheck is the background check of review notes. Absent is off.
+	BacklogCheck *FactoryBacklogCheck `json:"backlogCheck,omitempty"`
+}
+
+// FactoryBacklogCheck turns the background check of review notes on. Model is a
+// "<provider>/<model>" on a provider whose budget is unlimited. Daily is how
+// many calls it may make in 24 hours, 1 to 2000, 200 when absent. Closes lets
+// it close notes itself; without it the check only suggests.
+type FactoryBacklogCheck struct {
+	Model    string `json:"model"`
+	Thinking string `json:"thinking,omitempty"`
+	Daily    int    `json:"daily,omitempty"`
+	Closes   bool   `json:"closes,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical

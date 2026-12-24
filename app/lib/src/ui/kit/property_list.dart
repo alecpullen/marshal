@@ -36,10 +36,15 @@ class PropertyList extends StatelessWidget {
     super.key,
     required this.properties,
     this.labelWidth = Sizes.propertyLabel,
+    this.spread = false,
   });
 
   final List<Property> properties;
   final double labelWidth;
+
+  /// Label at the left and value at the right edge, with no label column: a
+  /// narrow column of short values.
+  final bool spread;
 
   @override
   Widget build(BuildContext context) {
@@ -48,7 +53,7 @@ class PropertyList extends StatelessWidget {
       children: [
         for (var i = 0; i < properties.length; i++) ...[
           if (i > 0) const SizedBox(height: Space.s8),
-          _PropertyRow(properties[i], labelWidth),
+          _PropertyRow(properties[i], labelWidth, spread),
         ],
       ],
     );
@@ -56,10 +61,11 @@ class PropertyList extends StatelessWidget {
 }
 
 class _PropertyRow extends StatelessWidget {
-  const _PropertyRow(this.property, this.labelWidth);
+  const _PropertyRow(this.property, this.labelWidth, this.spread);
 
   final Property property;
   final double labelWidth;
+  final bool spread;
 
   @override
   Widget build(BuildContext context) {
@@ -71,7 +77,11 @@ class _PropertyRow extends StatelessWidget {
     final style = property.onTap == null
         ? base
         : base.copyWith(decoration: TextDecoration.underline);
-    final value = Text(property.value, style: style);
+    final value = Text(
+      property.value,
+      style: style,
+      textAlign: spread ? TextAlign.end : null,
+    );
     final linked = property.onTap != null;
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
     return Row(
@@ -80,7 +90,7 @@ class _PropertyRow extends StatelessWidget {
           : CrossAxisAlignment.start,
       children: [
         SizedBox(
-          width: labelWidth,
+          width: spread ? null : labelWidth,
           child: Text(property.label, style: e.small.tint(e.muted)),
         ),
         const SizedBox(width: Space.s12),
@@ -88,7 +98,9 @@ class _PropertyRow extends StatelessWidget {
           child: !linked
               ? value
               : Align(
-                  alignment: Alignment.centerLeft,
+                  alignment: spread
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
                   heightFactor: 1,
                   child: Press(
                     onTap: property.onTap,

@@ -109,6 +109,8 @@ class _GalleryState extends State<Gallery> {
         ..._section('WorkRow', _workRows()),
         ..._section('LargeTitleScaffold', _largeTitles()),
         ..._section('PlanChecklist', _planChecklists()),
+        ..._section('PhaseBar', _phaseBars()),
+        ..._section('WorkerLine', _workerLines()),
         ..._section('DocumentPanel', _documentPanels()),
         ..._section('PlansCard', _plansCards()),
         ..._section('KitTable', _kitTables()),
@@ -859,6 +861,85 @@ class _GalleryState extends State<Gallery> {
           ),
           PlanStep('Regenerate the Dart contract'),
           PlanStep('Write down what changed'),
+        ],
+      ),
+    ),
+    _narrow(
+      Layout.reading,
+      const PlanChecklist(
+        steps: [
+          PlanStep(
+            'Waking the thread',
+            state: PlanStepState.doing,
+            duration: '4m so far',
+          ),
+          PlanStep('Answering', state: PlanStepState.left),
+          PlanStep('One owner each', state: PlanStepState.unconfirmed),
+        ],
+      ),
+    ),
+    _narrow(
+      Layout.reading,
+      const PlanChecklist(
+        fold: true,
+        total: '53m',
+        steps: [
+          PlanStep('Waking the thread', state: PlanStepState.done),
+          PlanStep('Answering', state: PlanStepState.done),
+        ],
+      ),
+    ),
+  ];
+
+  /// A round's time by phase: finished, running, and with phases to come.
+  List<Widget> _phaseBars() => [
+    for (final (words, open, spans) in const [
+      (
+        'Build 53m \u00B7 Checks under 1m \u00B7 Review 7m',
+        false,
+        [
+          PhaseSpan(Phase.build, 3180),
+          PhaseSpan(Phase.checks, 40),
+          PhaseSpan(Phase.review, 420),
+        ],
+      ),
+      (
+        'Build 10m \u00B7 Checks 1m \u00B7 Review 12m',
+        false,
+        [
+          PhaseSpan(Phase.build, 600),
+          PhaseSpan(Phase.checks, 60),
+          PhaseSpan(Phase.review, 720, running: true),
+        ],
+      ),
+      ('Build 31m', true, [PhaseSpan(Phase.build, 1860, running: true)]),
+    ])
+      _narrow(
+        Layout.reading,
+        PhaseBar(tooltip: words, open: open, spans: spans),
+      ),
+  ];
+
+  /// A work item's workers: one working, one finished and openable.
+  List<Widget> _workerLines() => [
+    _narrow(
+      Layout.reading,
+      Column(
+        children: [
+          const WorkerLine(
+            name: 'Implementer',
+            line: 'Working on step 3',
+            status: Status.running,
+            time: '31m',
+          ),
+          const Hairline(),
+          WorkerLine(
+            name: 'Reviewer, round 1',
+            line: 'Finished \u00B7 sent it back',
+            status: Status.idle,
+            time: '7m',
+            onTap: _noop,
+          ),
         ],
       ),
     ),

@@ -227,6 +227,11 @@ final class Ember {
   /// Border of a verified DAG node or ready-to-ship banner.
   Color get okBorder => ok.withValues(alpha: 0.45);
 
+  /// A round's finished phases in a `PhaseBar`: `ok` at three strengths.
+  Color get phaseBuild => ok.withValues(alpha: 0.85);
+  Color get phaseChecks => ok.withValues(alpha: 0.35);
+  Color get phaseReview => ok.withValues(alpha: 0.6);
+
   /// Subtle dot-grid mark inside DagCanvas only.
   Color get canvasDot => fg.withValues(alpha: isDark ? 0.07 : 0.10);
 
@@ -558,9 +563,10 @@ abstract final class Sizes {
   static const double sheetHandleWidth = 40;
   static const double sheetHandleHeight = 5;
 
-  /// The least a narrow composer's pick gives its label — a few letters —
-  /// before the row gives up and wraps its picks instead.
-  static const double pickLabel = 24;
+  /// The least a narrow composer's pick gives its label — three letters and
+  /// an ellipsis at `small` — before the row gives up and wraps its picks
+  /// instead.
+  static const double pickLabel = 32;
 }
 
 /// §4 — the layout widths.

@@ -375,7 +375,7 @@ class Composer extends StatelessWidget {
     String? effort, {
     required bool narrowTalk,
   }) {
-    final pad = narrowTalk ? Space.s8 : Space.s12;
+    final pad = narrowTalk ? Space.s4 : Space.s12;
     final pickOverhead =
         2 * pad + 2 * Sizes.border + Space.s6 + Sizes.iconInline;
     const pillOverhead =
@@ -766,7 +766,7 @@ class _NarrowLeading extends StatelessWidget {
           : null;
       if (widths == null) {
         return Wrap(
-          spacing: Space.s6,
+          spacing: Space.s8,
           runSpacing: Space.s6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [for (final chip in chips) chip.widget],
@@ -775,7 +775,7 @@ class _NarrowLeading extends StatelessWidget {
       return Row(
         children: [
           for (final (i, chip) in chips.indexed) ...[
-            if (i > 0) const SizedBox(width: Space.s6),
+            if (i > 0) const SizedBox(width: Space.s4),
             SizedBox(width: widths[i], child: chip.widget),
           ],
         ],
@@ -787,7 +787,7 @@ class _NarrowLeading extends StatelessWidget {
   List<double>? _widths(BuildContext context, double room) {
     if (chips.isEmpty) return const [];
     final scaler = MediaQuery.textScalerOf(context);
-    final gaps = Space.s6 * (chips.length - 1);
+    final gaps = Space.s4 * (chips.length - 1);
     final overheads = <double>[];
     final labels = <double>[];
     final floors = <double>[];

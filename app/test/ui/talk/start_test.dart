@@ -44,7 +44,16 @@ void main() {
       final rect = tester.getRect(find.text(label));
       expect(rect.top, lessThan(sendRect.bottom));
       expect(rect.bottom, greaterThan(sendRect.top));
+      // H2: a shortened pick still keeps a few letters, not a single one.
+      expect(rect.width, greaterThanOrEqualTo(Sizes.pickLabel));
     }
+    // The tooltips carry the full name a shortened chip cuts off.
+    expect(find.byTooltip('Project: Any project'), findsOneWidget);
+    expect(find.byTooltip('Who runs it: Marshal'), findsOneWidget);
+    expect(
+      find.byTooltip('Model and effort: qwen3-coder · Default'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,6 +112,25 @@ func TestAnswerOnceSendsASessionID(t *testing.T) {
 	}
 	if gotSession == "" {
 		t.Fatal("request carried no x-opencode-session header")
+	}
+}
+
+func TestAnswerOnceRefusesABlockedRemoteProvider(t *testing.T) {
+	cfg := config.Default()
+	cfg.Providers = map[string]config.ProviderConfig{
+		"remote": {Type: "openai_compatible", BaseURL: "https://api.example.com/v1", APIKey: "sk-test"},
+	}
+	st := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{SessionID: "s1"})
+	h, _ := New(Deps{State: st, Auth: newTestAuth()})
+
+	_, err := h.AnswerOnce(context.Background(), acpwire.AnswerOnceParams{
+		Provider: "remote", Model: "m", Prompt: "p", MaxTokens: 10,
+	})
+	if err == nil {
+		t.Fatal("AnswerOnce sent to a remote provider while remote_providers_allowed is false")
+	}
+	if !strings.Contains(err.Error(), "remote_providers_allowed") {
+		t.Fatalf("error should name the privacy setting, got: %v", err)
 	}
 }
 

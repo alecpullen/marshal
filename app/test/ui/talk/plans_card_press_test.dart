@@ -260,7 +260,9 @@ void main() {
     expect(find.text('Keep talking'), findsOneWidget);
   });
 
-  testWidgets('a changed card says what moved and offers nothing', (t) async {
+  testWidgets('a changed card says what moved and offers only a way out', (
+    t,
+  ) async {
     await pumpThread(
       t,
       TalkScript(thread: _with(ThreadReadyState.threadReadyChanged)),
@@ -270,7 +272,33 @@ void main() {
     expect(find.textContaining('plan 2 (Sign-in)'), findsOneWidget);
     expect(find.text(_start), findsNothing);
     expect(find.text('Submit as drafts'), findsNothing);
-    expect(find.text('Keep talking'), findsNothing);
+    expect(find.text('Keep talking'), findsOneWidget);
+  });
+
+  testWidgets('a changed card can be put away', (t) async {
+    final script = TalkScript(
+      thread: _with(ThreadReadyState.threadReadyChanged),
+    )..after = talkReadyThread(null);
+    await pumpThread(t, script);
+
+    await t.tap(find.text('Keep talking'));
+    await settle(t);
+
+    expect(script.presses, isEmpty);
+    expect(script.sent.single.path, '/api/threads/t-1/ready/card-1/close');
+  });
+
+  testWidgets('a partial card can be put away', (t) async {
+    final script = TalkScript(
+      thread: _with(ThreadReadyState.threadReadyPartial),
+    )..after = talkReadyThread(null);
+    await pumpThread(t, script);
+
+    await t.tap(find.text('Put the rest away'));
+    await settle(t);
+
+    expect(script.presses, isEmpty);
+    expect(script.sent.single.path, '/api/threads/t-1/ready/card-1/close');
   });
 
   testWidgets('a partial card says what is left, and finishes with the same '
@@ -304,6 +332,7 @@ void main() {
 
     expect(find.text('Start the rest'), findsNothing);
     expect(find.textContaining('Work page'), findsOneWidget);
+    expect(find.text('Put the rest away'), findsOneWidget);
   });
 
   testWidgets('a done card says what was made and offers nothing', (t) async {

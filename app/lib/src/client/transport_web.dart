@@ -34,8 +34,12 @@ class WebTransport implements Transport {
   Future<Response> send(Request request) async {
     final response = await _fetch(request);
     await _check(response);
-    final body = await _text(response);
     final type = response.headers.get('content-type');
+    // A picture's bytes are latin1-decoded into Response.body so a binary
+    // answer survives the String the transport contract carries.
+    final body = (type ?? '').startsWith('image/')
+        ? await _binary(response)
+        : await _text(response);
     // The ETag is what a conditional write names back, so a route that answers
     // one has to reach the client: a settings save re-reads on the value that
     // won (web/bridge/projects.go).
@@ -182,6 +186,17 @@ class WebTransport implements Transport {
   Future<String> _text(web.Response response) async {
     try {
       return (await response.text().toDart).toDart;
+    } catch (error) {
+      throw BridgeUnreachable(error);
+    }
+  }
+
+  /// Reads a binary answer's bytes, latin1-decoded so they fit the String the
+  /// transport contract carries.
+  Future<String> _binary(web.Response response) async {
+    try {
+      final view = await response.bytes().toDart;
+      return latin1.decode(view.toDart);
     } catch (error) {
       throw BridgeUnreachable(error);
     }

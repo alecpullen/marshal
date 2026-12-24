@@ -3038,6 +3038,10 @@ class FactoryStore extends ChangeNotifier {
     return null;
   }
 
+  /// The client that reaches [host], when the Studio knows it: a model that
+  /// reads a route no other screen names takes it from here (pictures P5).
+  BridgeClient? clientFor(String host) => _ownerOf(host)?.client;
+
   /// Remembers the newest version this host lifetime has reported for [id].
   /// A snapshot and a stream frame both move it; a replayed older frame does
   /// not ask for another read.

@@ -185,6 +185,16 @@ var factoryReadSurfaces = map[string]factorySurface{
 	// statuses spec D1), so a client asking for one item reads the same set.
 	"GET /api/factory/items/{id}/status": {Tool: factoryToolStatus},
 
+	// The work item's pictures (pictures P5): the Studio's screen shows the
+	// approved pictures and the before and after screens a round left behind.
+	// No client tool reads them; a client submits pictures with a draft.
+	"GET /api/factory/items/{id}/pictures": {
+		StudioOnly: "the work item's Pictures part shows the approved pictures and the screens its last round rendered; a client submits pictures with a draft through factory_create_draft and has no tool for reading them",
+	},
+	"GET /api/factory/items/{id}/pictures/{sha}": {
+		StudioOnly: "one picture's bytes for the work item's Pictures part, served only for a digest the item names; no client tool reads a picture's bytes",
+	},
+
 	// The Studio's own surfaces. Each is about the screen rather than the work:
 	// the settings version a form polls, the host settings it writes, the local
 	// drafts it edits, and the live progress line of a running worker.

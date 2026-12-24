@@ -1065,6 +1065,30 @@ What they must not be used for: `DocumentPanel` for a file or a diff, which are
 `OutputBlock`'s and `DiffView`'s; `PlansCard` for an agent's question or
 approval, which is an `AskCard`.
 
+### `PicturePair` (added for the work item's pictures)
+
+What it is: two captioned pictures, the before and after of a screen a round
+rendered, or one approved picture on its own (pictures P5).
+
+- **Layout.** Side by side from `Layout.narrow` up, one above the other below
+  it. A side with no picture at all is passed as null and left out, which is
+  how a new screen with no before is drawn.
+- **States.** Each side takes a `PictureTile` holding its bytes, or its loading,
+  missing or failed state; a failed side offers *Try again* and a missing side
+  says so rather than drawing an empty frame.
+- **Full size.** A press on a picture opens it alone in a `Sheet`.
+- **Label.** The pair carries one semantic label naming what was rendered: the
+  screen, the state, the width and the theme — "work item, ready, 390, dark".
+
+When to use it: the work item's Pictures part, or any surface showing a
+before-and-after pair of rendered screens.
+
+What it must not be used for:
+
+- Comparing pictures automatically, or annotating differences: the pair only
+  shows them.
+- Two unrelated pictures: a pair says what changed between its two sides.
+
 ## 11. Enforcement
 
 These tests live in `app/test/` and run in CI. Each reads the source or the

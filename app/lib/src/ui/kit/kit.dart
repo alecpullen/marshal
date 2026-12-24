@@ -70,6 +70,7 @@ export 'notice.dart';
 export 'output_block.dart';
 export 'page_bar.dart';
 export 'page_body.dart';
+export 'picture_pair.dart';
 export 'pill.dart';
 export 'plan_checklist.dart';
 export 'plans_card.dart';

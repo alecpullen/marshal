@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:marshal_app/src/ui/factory/hold_sheets.dart';
 import 'package:marshal_app/src/model/factory_hold.dart';
@@ -116,6 +117,7 @@ import 'package:marshal_app/src/model/changes_model.dart';
 import 'package:marshal_app/src/model/files_model.dart';
 import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
+import 'package:marshal_app/src/model/item_pictures_model.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
 import 'package:marshal_app/src/model/project_friction_model.dart';
@@ -5418,6 +5420,16 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // The work item's Pictures part (pictures P5): the approved picture, then the
+  // ready state at 390 and 1440 in the theme in force.
+  ScreenCase(
+    name: 'work item · pictures',
+    ready: () => _workItemScreen(pictures: _workItemPictures()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(state: kind, pictures: _workItemPictures()),
+    },
+  ),
   // A held item's page (factory hold D18): who has it comes first, in each of
   // the ways it can be told.
   for (final (name, held) in const [
@@ -9913,6 +9925,22 @@ Widget _ocrChecksTab({StateKind? state}) => SingleChildScrollView(
 /// [deliveryMerged] is the item its delivery choice is asked on: its delivery
 /// pull request merged, so the item reads as a merge waiting on the person
 /// rather than as work still going (factory reliability, finding 3).
+ItemPicturesModel _workItemPictures() {
+  final png = Uint8List.fromList(base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+  ));
+  return ItemPicturesModel.seeded(
+    approved: const [ItemPictureView(name: 'mockup.png', about: 'The approved mockup', sha256: 'a1')],
+    shots: const [
+      ItemShotView(screen: 'work item', caseName: 'ready', width: 390, theme: 'light', before: 'b1', after: 'b2'),
+      ItemShotView(screen: 'work item', caseName: 'ready', width: 1440, theme: 'light', before: 'b3', after: 'b4'),
+      ItemShotView(screen: 'work item', caseName: 'ready', width: 390, theme: 'dark', before: 'b5', after: 'b6'),
+      ItemShotView(screen: 'work item', caseName: 'empty', width: 390, theme: 'light', before: 'b7', after: 'b8'),
+    ],
+    bytes: {'a1': png},
+  );
+}
+
 Widget _workItemScreen({
   StateKind? state,
   String id = 'item-8',
@@ -9960,8 +9988,10 @@ Widget _workItemScreen({
   List<Map<String, Object?>> history = const [],
   contract.Actor? caller,
   HoldCommands? holds,
+  ItemPicturesModel? pictures,
 }) => WorkItemScreen(
   holds: holds,
+  pictures: pictures,
   item: wmodel.WorkItemView.of(
     'local',
     _withHold(

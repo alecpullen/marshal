@@ -585,7 +585,14 @@ func factorySnapshotPathProblem(p string) string {
 	return ""
 }
 func factoryCanonical(b []byte) ([]byte, error) {
-	if len(b) > factoryCreateBodyLimit {
+	return factoryCanonicalUpTo(b, factoryRequestLimit)
+}
+
+// factoryCanonicalUpTo is factoryCanonical with an explicit size limit: a
+// draft's create or replace identity carries its picture uploads, so those two
+// requests allow what the pictures add (pictures P1).
+func factoryCanonicalUpTo(b []byte, limit int) ([]byte, error) {
+	if len(b) > limit {
 		return nil, fmt.Errorf("request exceeds its body limit")
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
@@ -2803,7 +2810,7 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 	if e != nil {
 		return FactoryItem{}, e
 	}
-	canonical, e := factoryCanonical(raw)
+	canonical, e := factoryCanonicalUpTo(raw, factoryCreateBodyLimit)
 	if e != nil {
 		return FactoryItem{}, e
 	}
@@ -2848,7 +2855,7 @@ func (s *FactoryStore) CreateHandOver(req FactoryCreate, id, requestID string, p
 	if e != nil {
 		return FactoryItem{}, e
 	}
-	canonical, e := factoryCanonical(raw)
+	canonical, e := factoryCanonicalUpTo(raw, factoryCreateBodyLimit)
 	if e != nil {
 		return FactoryItem{}, e
 	}
@@ -2976,7 +2983,7 @@ func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, comm
 	if strings.TrimSpace(requestID) == "" {
 		return FactoryItem{}, fmt.Errorf("requestId required")
 	}
-	b, e := factoryCanonical(command)
+	b, e := factoryCanonicalUpTo(command, factoryCreateBodyLimit)
 	if e != nil {
 		return FactoryItem{}, e
 	}

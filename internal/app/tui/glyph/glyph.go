@@ -61,7 +61,10 @@ const (
 	// double-width and blew the status line's width budget.
 	Web = "◇"
 
-	// Brand is the startup banner mark, and marks a bound preset or the
+	// WelcomeMark is three cells wide and only used in the startup banner.
+	WelcomeMark = "▂▄▆"
+
+	// Brand marks a bound preset or the
 	// currently-selected item in a picker badge.
 	Brand = "●"
 	// Beat marks a settled beat in the transcript: one narrated response and

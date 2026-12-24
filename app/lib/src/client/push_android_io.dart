@@ -136,7 +136,7 @@ class _LocalNotifications implements PushNotifications {
       _initialized ??= _plugin
           .initialize(
             settings: const InitializationSettings(
-              android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+              android: AndroidInitializationSettings('ic_notification'),
             ),
             onDidReceiveNotificationResponse: (response) {
               final tap = _tapOf(response);

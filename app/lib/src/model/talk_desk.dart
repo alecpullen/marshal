@@ -14,6 +14,7 @@ import 'stack_store.dart';
 import 'talk_start_model.dart';
 import 'thread_paper.dart';
 import 'thread_press.dart';
+import 'thread_progress.dart';
 import 'thread_view_state.dart';
 import 'threads_model.dart';
 
@@ -49,6 +50,7 @@ class TalkDesk extends ChangeNotifier {
 
   final _papers = <String, ThreadPaper>{};
   final _presses = <String, ThreadPress>{};
+  final _progress = <String, ThreadProgressModel>{};
 
   TalkStartModel? _start;
   ThreadViewState? _draft;
@@ -315,6 +317,12 @@ class TalkDesk extends ChangeNotifier {
       );
 
   /// The documents of a thread and the comments on them.
+  ThreadProgressModel progressFor(String host, String threadId) =>
+      _progress['$host/$threadId'] ??= ThreadProgressModel(
+        threadId: threadId,
+        clientFor: () => _clientFor(host),
+      );
+
   ThreadPaper paperFor(String host, String threadId) =>
       _papers['$host/$threadId'] ??= ThreadPaper(
         host: host,
@@ -346,6 +354,9 @@ class TalkDesk extends ChangeNotifier {
     super.dispose();
     _disposed = true;
     store.removeListener(_placesMoved);
+    for (final each in _progress.values) {
+      each.dispose();
+    }
     for (final paper in _papers.values) {
       paper.dispose();
     }

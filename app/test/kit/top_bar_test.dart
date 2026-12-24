@@ -435,4 +435,31 @@ void main() {
       );
     },
   );
+
+  testWidgets('beside New, an icon action is on the title row, left of it', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      TopBar(
+        title: 'marshal',
+        subtitle: '/home/u/marshal',
+        compact: true,
+        actions: [
+          IconBtn(Glyphs.ellipsis, tooltip: 'Project actions', onTap: () {}),
+          NewButton(const []),
+        ],
+      ),
+      width: 390,
+    );
+
+    final more = tester.getCenter(find.byTooltip('Project actions'));
+    final plus = tester.getCenter(find.byType(NewButton));
+    expect(more.dy, tester.getCenter(find.text('marshal')).dy);
+    expect(more.dx, lessThan(plus.dx));
+    expect(
+      tester.getCenter(find.text('/home/u/marshal')).dy,
+      greaterThan(more.dy),
+    );
+  });
 }

@@ -74,6 +74,7 @@ export 'pill.dart';
 export 'plan_checklist.dart';
 export 'plans_card.dart';
 export 'pr_card.dart';
+export 'progress_lines.dart';
 export 'property_list.dart';
 export 'ranked_list.dart';
 export 'rows.dart';

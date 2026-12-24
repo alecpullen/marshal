@@ -265,6 +265,15 @@ void main() {
         expect(first.ready!.state, ThreadReadyState.threadReadyDone);
         expect(first.ready!.plans.map((p) => p.started), [true, true]);
 
+        // The thread follows what it made, and each item has its lines.
+        final ids = [for (final plan in first.ready!.plans) plan.itemID];
+        final after = await live.client.thread(id);
+        expect(after.items!.map((i) => i.id), unorderedEquals(ids));
+        expect(after.done ?? false, isFalse);
+        final progress = await live.client.threadProgress(id);
+        expect(progress.stories.map((s) => s.itemID), unorderedEquals(ids));
+        expect(progress.stories.expand((s) => s.lines), isNotEmpty);
+
         final again = await live.client.pressThreadReady(id, card.id, press);
         expect(
           again.ready!.plans.map((p) => p.itemID),

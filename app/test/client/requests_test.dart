@@ -1272,6 +1272,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('openThread', () => c.openThread('thread-1'));
   await r.call('thread', () => c.thread('thread-1'));
   await r.call('threadDocuments', () => c.threadDocuments('thread-1'));
+  await r.call('threadProgress', () => c.threadProgress('thread-1'));
   await r.call(
     'threadDocument',
     () => c.threadDocument('thread-1', 'document-1', version: 1),

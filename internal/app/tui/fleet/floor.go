@@ -719,8 +719,8 @@ func floorByWaitingOn(rows []floorRow) []floorListGroup {
 		title string
 	}{
 		{floorWaitReady, floorReadyGroupKey, "Ready to merge"},
-		{floorWaitYou, floorYouGroupKey, "Waiting on you"},
-		{floorWaitWorking, floorWorkingGroupKey, "Agents working"},
+		{floorWaitYou, floorYouGroupKey, "Needs you"},
+		{floorWaitWorking, floorWorkingGroupKey, "Running"},
 		{floorWaitChecks, floorChecksGroupKey, "Waiting on checks"},
 		{floorWaitQueued, floorQueuedGroupKey, "Queued"},
 		{floorWaitMerged, floorMergedGroupKey, "Merged today"},

@@ -2,10 +2,10 @@
 │ Ready to merge (1)                                             ││ scheduler Running              │
 │ Merge the queue view                                       45m ││ last pass 22:05 · 8m ago       │
 │   ▰▰▰▰▰ Ready to merge                          ⏎ Complete     ││ lanes     1 of 2               │
-│ Waiting on you (1)                                             ││                                │
+│ Needs you (1)                                                  ││                                │
 │ Draft the queue view                                        3h ││ Scheduler                      │
 │   ▰▱▱▱▱ Ship the plan?                          ⏎ Review plans ││ The scheduler has been in one  │
-│ Agents working (1)                                             ││ pass since 21:43, so no work   │
+│ Running (1)                                                    ││ pass since 21:43, so no work   │
 │ Land the queue view                                     1h 30m ││ is being started.              │
 │   ▰▰▱▱▱ Implementing                                           ││ 30m ago                        │
 │ Waiting on checks (1)                                          ││                                │

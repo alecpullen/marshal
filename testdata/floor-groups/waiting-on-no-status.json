@@ -72,12 +72,12 @@
     },
     {
       "key": "you",
-      "title": "Waiting on you",
+      "title": "Needs you",
       "rows": [{ "item": "item-draft", "for": "", "now": "Waits for you", "action": "Review plans" }]
     },
     {
       "key": "working",
-      "title": "Agents working",
+      "title": "Running",
       "rows": [{ "item": "item-running", "for": "", "now": "Implementing" }]
     }
   ]

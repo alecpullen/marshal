@@ -34,7 +34,7 @@ is the whole point of the directory (Floor design D3).
   "groups": [
     {
       "key": "you",
-      "title": "Waiting on you",
+      "title": "Needs you",
       "blockerLine": "...",  // optional
       "mergedLine": "...",   // optional
       "rows": [

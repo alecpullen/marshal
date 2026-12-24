@@ -2,10 +2,10 @@
 │ Ready to merge (1)                                             ││ Ready to merge                 │
 │ Merge the queue view                                       45m ││ Merge the queue view           │
 │   ▰▰▰▰▰ Ready to merge                          ⏎ Complete     ││ #412                           │
-│ Waiting on you (1)                                             ││                                │
+│ Needs you (1)                                                  ││                                │
 │ Draft the queue view                                        3h ││ The work is ready to finish    │
 │   ▰▱▱▱▱ Ship the plan?                          ⏎ Review plans ││ 1 pull request                 │
-│ Agents working (1)                                             ││ [1] Complete                   │
+│ Running (1)                                                    ││ [1] Complete                   │
 │ Land the queue view                                     1h 30m ││ [2] Merge and complete         │
 │   ▰▰▱▱▱ Implementing                                           ││ [3] Reopen                     │
 │ Waiting on checks (1)                                          ││                                │

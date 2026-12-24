@@ -213,7 +213,11 @@ func (a *factoryAPI) factoryDefaultsRequired(settings ProjectSettings, res defau
 		})
 	}
 	unset := func(name string) bool { return res.sources[name] == factorySourceUnset }
-	if unset("implementerRouting") {
+	// An implementer pool fills the implementer side as a route does: a draft
+	// that inherits a default pool needs no route of its own, and telling a
+	// person to add one would give the item its own route, which beats the
+	// pool (priority routing R12).
+	if unset("implementerRouting") && unset("implementerPool") {
 		add("implementerRouting", "explicit implementer model required")
 	}
 	if unset("reviewerRouting") {

@@ -65,9 +65,9 @@ class FactorySettingsModel extends ChangeNotifier {
 
   /// The host settings record as the bridge last answered it. The section
   /// edits the lanes alone, so a save sends this record back with only the
-  /// lanes and per-host lanes replaced: every other host setting — pools,
-  /// budgets, the spill and limit percentages, the disk floor, the checkout
-  /// grace, the worker environment — is kept as it was read.
+  /// lanes and per-host lanes replaced: every other host setting this app
+  /// knows — pools, budgets, the spill and limit percentages, the disk floor,
+  /// the checkout grace, the worker environment — is kept as it was read.
   FactoryHostSettings? _host;
 
   /// The lanes the home stores per host as they were read, and the ones on
@@ -326,7 +326,14 @@ class FactorySettingsModel extends ChangeNotifier {
   /// with only the lanes and per-host lanes replaced, so every other host
   /// setting travels back unchanged.
   FactoryHostSettings _settingsToSave(int lanes) {
-    final base = (_host ?? const FactoryHostSettings(lanes: 1)).toJson();
+    final host = _host;
+    if (host == null) {
+      // Without the record last read there is nothing to send back: a bare
+      // record would replace the stored one and clear every setting the
+      // section does not edit.
+      throw StateError('the host settings were not loaded');
+    }
+    final base = host.toJson();
     base['lanes'] = lanes;
     if (_hostChosen.isEmpty) {
       // A home that stores none per host keeps no entries (multi-host factory

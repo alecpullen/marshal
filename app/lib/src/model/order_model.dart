@@ -137,14 +137,22 @@ class OrderModel extends ChangeNotifier {
   OrderModel({
     required BridgeClient client,
     required this.host,
-    List<String> Function()? projects,
+    List<String>? Function()? projects,
+    String? Function()? projectsError,
+    Listenable? changes,
     this.onStored,
   }) : // Dart has no private named parameter.
        // ignore: prefer_initializing_formals
        _client = client,
        // ignore: prefer_initializing_formals
        _projects = projects,
-       fixed = false;
+       // ignore: prefer_initializing_formals
+       _projectsError = projectsError,
+       // ignore: prefer_initializing_formals
+       _changes = changes,
+       fixed = false {
+    _changes?.addListener(_factsChanged);
+  }
 
   /// A model that only holds what a test or a screen fixture gives it.
   OrderModel.fixture({
@@ -157,6 +165,8 @@ class OrderModel extends ChangeNotifier {
     this.stale = false,
   }) : _client = null,
        _projects = null,
+       _projectsError = null,
+       _changes = null,
        // Dart has no private named parameter.
        // ignore: prefer_initializing_formals
        _routing = routing,
@@ -166,8 +176,20 @@ class OrderModel extends ChangeNotifier {
   final BridgeClient? _client;
   final String host;
 
-  /// The host's projects now, whose defaults name the pools.
-  final List<String> Function()? _projects;
+  /// The host's projects now, whose defaults name the pools, or null while
+  /// the list has not been read.
+  final List<String>? Function()? _projects;
+
+  /// Why the project list could not be read, when it could not.
+  final String? Function()? _projectsError;
+
+  /// Notifies when the project list may have changed.
+  final Listenable? _changes;
+
+  /// The projects the newest read covered, and whether one was ever asked for.
+  String? _readKey;
+  bool _asked = false;
+  int _generation = 0;
   final void Function(InferenceRouting routing)? onStored;
   final bool fixed;
 
@@ -207,28 +229,58 @@ class OrderModel extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  List<String>? _projectsNow() =>
+      _projects == null ? const [] : _projects.call();
+
+  void _factsChanged() {
+    if (!_asked || _disposed) return;
+    final now = _projectsNow();
+    if (now == null || now.join('\n') != _readKey) {
+      // Only a list that differs from the one read, or a failure to be told.
+      if (now != null || _projectsError?.call() != error) unawaited(load());
+    }
+  }
+
+  /// Reads the pools and each project's defaults. Until the host's project
+  /// list is known there is nothing to read them over, so it stays loading.
   Future<void> load() async {
     final client = _client;
     if (client == null) return;
+    _asked = true;
+    final generation = ++_generation;
+    final projects = _projectsNow();
+    if (projects == null) {
+      _readKey = null;
+      _routing = null;
+      error = _projectsError?.call();
+      loading = error == null;
+      _notify();
+      return;
+    }
+    final key = projects.join('\n');
+    // What was read over other projects may name other pools.
+    if (key != _readKey) _routing = null;
+    _readKey = key;
     loading = _routing == null;
+    error = null;
     _notify();
-    final read = await readInferenceRouting(
-      client,
-      _projects?.call() ?? const [],
-    );
-    if (_disposed) return;
+    final read = await readInferenceRouting(client, projects);
+    if (_disposed || generation != _generation) return;
     loading = false;
     if (read.settings == null) {
       error = read.error ?? 'The factory settings could not be read.';
       stale = _routing != null;
     } else {
       _routing = read;
-      error = null;
       stale = false;
-      onStored?.call(read);
+      if (read.unread.isEmpty) onStored?.call(read);
     }
     _notify();
   }
+
+  /// The projects whose defaults could not be read. While there are any, it is
+  /// not known which pools are used, and nothing is saved.
+  List<String> get unread => _routing?.unread ?? const [];
 
   // What the lists show.
 
@@ -256,23 +308,21 @@ class OrderModel extends ChangeNotifier {
     models?.providers[providerOfModel(reference)]?.baseURL ?? '',
   );
 
-  Iterable<String> _poolProviders(bool Function(FactoryProviderBudget b) test) {
+  Iterable<String> _poolProviders(bool unlimited) {
     final out = <String>{};
     for (final pool in [...pools.implementer, ...pools.reviewer]) {
       for (final route in pool.routes) {
         final id = providerOfModel(route.model);
-        final budget = budgets[id];
-        if (budget != null && test(budget)) out.add(id);
+        // A provider with no budget entry is metered.
+        if ((budgets[id]?.kind == 'unlimited') == unlimited) out.add(id);
       }
     }
     return out;
   }
 
   /// The pools' providers with a quota, and those with none.
-  List<String> get metered => [..._poolProviders((b) => b.kind != 'unlimited')];
-  List<String> get unlimited => [
-    ..._poolProviders((b) => b.kind == 'unlimited'),
-  ];
+  List<String> get metered => [..._poolProviders(false)];
+  List<String> get unlimited => [..._poolProviders(true)];
 
   String profileName(String profile) => inferenceProviderName(profile, models);
 
@@ -298,6 +348,12 @@ class OrderModel extends ChangeNotifier {
     for (final route in pools.shown?.routes ?? const [])
       if (_local(route.model)) route.model,
   ];
+
+  /// Whether any pool on the host holds a model on this machine.
+  bool get hasLocalModel => [
+    for (final pool in settings?.providerPools ?? const <FactoryProviderPool>[])
+      ...pool.routes,
+  ].any((r) => _local(r.model));
 
   /// Why "Never review on this machine" cannot be changed, or null when it
   /// can.
@@ -458,6 +514,7 @@ class OrderModel extends ChangeNotifier {
     final held = _routing;
     final state = held?.settings;
     if (client == null || held == null || state == null || saving) return;
+    if (held.unread.isNotEmpty) return;
     saving = true;
     note = null;
     refusal = null;
@@ -492,25 +549,23 @@ class OrderModel extends ChangeNotifier {
     _notify();
   }
 
-  /// The pools written, in words: "Saved to the pool factory."
+  /// What uses the lists, in words.
   String get poolWords {
     final p = pools;
-    final names = <String>{
-      for (final pool in [...p.implementer, ...p.reviewer]) pool.name,
-    };
-    if (names.isEmpty) return '';
-    final list = names.length == 1
-        ? 'the pool ${names.first}'
-        : 'the pools ${names.join(' and ')}';
-    final reviews = p.reviewer.isEmpty
-        ? ' No project names a reviewer pool, so reviews use each project\u2019s '
-              'reviewer model.'
-        : '';
-    return 'These lists are saved to $list.$reviews';
+    if (p.reviewer.isNotEmpty) {
+      return 'Builds and reviews both use this order.';
+    }
+    if (_routing?.namedPools('implementerPool').isEmpty ?? true) {
+      return 'No project names a pool yet, so nothing uses this order until '
+          'one does.';
+    }
+    return 'Only builds use this order. Reviews use each project\u2019s own '
+        'reviewer.';
   }
 
   @override
   void dispose() {
+    _changes?.removeListener(_factsChanged);
     _disposed = true;
     super.dispose();
   }

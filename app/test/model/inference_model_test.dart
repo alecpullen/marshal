@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/inference_model.dart';
 
 import '../support/inference.dart';
@@ -54,6 +55,17 @@ void main() {
     expect(model.pausedLines('local'), [
       'Ollama Cloud is paused until 14:00. Its work is going to Openscale.',
     ]);
+  });
+
+  test('a balance of nothing is not said', () {
+    const provider = InferenceProvider(
+      host: 'local',
+      id: 'p',
+      name: 'P',
+      inUse: true,
+      balances: [UsageBalance(label: 'purchased', remaining: 0)],
+    );
+    expect(provider.notes(now), isEmpty);
   });
 
   test('pools and slots say what is routed', () {

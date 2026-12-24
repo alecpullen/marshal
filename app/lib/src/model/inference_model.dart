@@ -51,12 +51,17 @@ class InferenceRouting {
     this.settings,
     this.models,
     this.defaults = const {},
+    this.unread = const [],
     this.error,
   });
 
   final FactoryHostSettingsState? settings;
   final ModelsConfig? models;
   final Map<String, FactoryDefaultsView> defaults;
+
+  /// The projects whose factory defaults could not be read, so what they
+  /// name is not known.
+  final List<String> unread;
 
   /// Why something could not be read.
   final String? error;
@@ -142,12 +147,15 @@ Future<InferenceRouting> readInferenceRouting(
       read(() => client.factoryDefaults(project))
           .then((view) => (project, view)),
   ];
+  final answers = await Future.wait(views);
   return InferenceRouting(
     settings: await settings,
     models: await models,
-    defaults: {
-      for (final (project, view) in await Future.wait(views)) project: ?view,
-    },
+    defaults: {for (final (project, view) in answers) project: ?view},
+    unread: [
+      for (final (project, view) in answers)
+        if (view == null) project,
+    ],
     error: error,
   );
 }
@@ -266,6 +274,7 @@ class InferenceProvider {
       );
     }
     for (final balance in balances) {
+      if (balance.remaining.abs() < 0.005) continue;
       final code = (balance.currency ?? '').toUpperCase();
       final amount = balance.remaining.toStringAsFixed(2);
       final money = code.isEmpty || code == 'USD'
@@ -497,14 +506,18 @@ class InferenceModel extends ChangeNotifier {
     _routing[host] = InferenceRouting(
       settings: read.settings ?? held?.settings,
       models: read.models ?? held?.models,
-      defaults: read.defaults.isEmpty
-          ? held?.defaults ?? const {}
-          : read.defaults,
+      defaults: {
+        for (final project in projects)
+          project: ?(read.defaults[project] ?? held?.defaults[project]),
+      },
+      unread: read.unread,
       error: read.error,
     );
     // A host that answered nothing is asked again at the next chance.
     if (read.settings == null && read.models == null) _readAt.remove(host);
     notifyListeners();
+    // The projects may have arrived while this read was on its way.
+    if (_projectsChanged(host)) unawaited(refresh());
   }
 
   /// Takes what an edit on the Order tab just stored.

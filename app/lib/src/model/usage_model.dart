@@ -182,12 +182,16 @@ class UsageModel extends ChangeNotifier {
 
   List<UsageDay> get days {
     final series = _dayReport?.series ?? const <UsagePoint>[];
-    final now = _now();
+    // The bridge's days are UTC days, and it sends both ends of the range, so
+    // one more than the window holds.
+    final now = _now().toUtc();
     final today =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-'
         '${now.day.toString().padLeft(2, '0')}';
     return [
-      for (final point in series)
+      for (final point in series.skip(
+        series.length > _window ? series.length - _window : 0,
+      ))
         UsageDay(
           label: _dayLabel(point.key, today),
           date: point.key,

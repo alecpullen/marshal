@@ -330,6 +330,17 @@ class InferenceSection extends StatelessWidget {
             : StateMessage.error(message: error, retry: again),
       ];
     }
+    if (order.unread.isNotEmpty) {
+      return [
+        StateMessage.error(
+          message:
+              'The factory defaults of ${order.unread.join(' and ')} could not '
+              'be read, so it is not known which pools are used. Nothing can '
+              'be changed until they are.',
+          retry: again,
+        ),
+      ];
+    }
     final pools = order.pools;
     if (pools.shown == null) {
       return const [
@@ -407,7 +418,10 @@ class InferenceSection extends StatelessWidget {
       const SizedBox(height: Space.s32),
       const Label('When a provider is busy'),
       const SizedBox(height: Space.s8),
-      Box.flush(child: _rules(context)),
+      if (order.metered.isNotEmpty ||
+          order.unlimited.isNotEmpty ||
+          order.hasLocalModel)
+        Box.flush(child: _rules(context)),
     ];
   }
 
@@ -507,18 +521,21 @@ class InferenceSection extends StatelessWidget {
             ),
           ),
       ],
-      _Rule(
-        title: 'Never review on this machine',
-        detail:
-            order.neverReviewBlocked ?? 'Reviews use the same order without it',
-        control: Toggle(
-          value: order.neverReviewBlocked == null && order.neverReviewsLocally,
-          tooltip: 'Never review on this machine',
-          onChanged: saving || order.neverReviewBlocked != null
-              ? null
-              : (v) => unawaited(order.setNeverReviewLocally(v)),
+      if (order.hasLocalModel)
+        _Rule(
+          title: 'Never review on this machine',
+          detail:
+              order.neverReviewBlocked ??
+              'Reviews use the same order without it',
+          control: Toggle(
+            value:
+                order.neverReviewBlocked == null && order.neverReviewsLocally,
+            tooltip: 'Never review on this machine',
+            onChanged: saving || order.neverReviewBlocked != null
+                ? null
+                : (v) => unawaited(order.setNeverReviewLocally(v)),
+          ),
         ),
-      ),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

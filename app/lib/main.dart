@@ -2061,9 +2061,11 @@ class _Settings {
        order = OrderModel(
          client: client,
          host: host,
-         projects: () => [
-           for (final project in store.projects(host: host)) project.root,
-         ],
+         projects: () => store.projectsKnown(host)
+             ? [for (final project in store.projects(host: host)) project.root]
+             : null,
+         projectsError: () => store.failure(host),
+         changes: store,
          onStored: (routing) => inference.adopt(host, routing),
        ),
        notifications = NotificationsModel(

@@ -214,7 +214,7 @@ UsageReport _report(List<UsagePoint> series) => UsageReport(
 
 UsageModel usageFixture(DateTime now) {
   String day(int back) {
-    final at = now.subtract(Duration(days: back));
+    final at = now.toUtc().subtract(Duration(days: back));
     return '${at.year}-${at.month.toString().padLeft(2, '0')}-'
         '${at.day.toString().padLeft(2, '0')}';
   }
@@ -222,7 +222,9 @@ UsageModel usageFixture(DateTime now) {
   return UsageModel.fixture(
     now: () => now,
     days: _report([
+      // The bridge sends both ends of the range: one day more than it asked.
       for (final (i, tokens) in const [
+        (7, 700000000),
         (6, 900000000),
         (5, 1400000000),
         (4, 1100000000),
@@ -238,5 +240,78 @@ UsageModel usageFixture(DateTime now) {
       UsagePoint(key: 'claude-sonnet-5', costUSD: 52, tokens: 2200000000),
       UsagePoint(key: 'qwen3-coder', costUSD: 0, tokens: 700000000),
     ]),
+  );
+}
+
+/// A real host's settings: no stated order, one budget entry, and nothing on
+/// this machine.
+const realHostSettings = <String, Object?>{
+  'lanes': 2,
+  'providerPools': [
+    {
+      'name': 'by-priority',
+      'routes': [
+        {'model': 'ollama-cloud/deepseek-v4.1-flash:1214', 'thinking': 'low'},
+        {
+          'model': 'openscale.so/deepseek/deepseek-v4.1-flash',
+          'thinking': 'low',
+        },
+      ],
+    },
+    {
+      'name': 'reviews',
+      'routes': [
+        {'model': 'ollama-cloud/deepseek-v4.1-flash:1214'},
+        {
+          'model': 'openscale.so/deepseek/deepseek-v4.1-flash',
+          'thinking': 'low',
+        },
+      ],
+    },
+  ],
+  'providerBudgets': {
+    'openscale.so': {'turns': 6, 'kind': 'unlimited', 'fullSpeedTurns': 2},
+  },
+  'providerSpillPercent': 80,
+};
+
+/// The Order tab over [realHostSettings].
+OrderModel realOrderFixture() {
+  final base = inferenceRouting(
+    settings: FactoryHostSettings.fromJson(realHostSettings),
+  );
+  return orderFixture(
+    routing: InferenceRouting(
+      settings: base.settings,
+      models: ModelsConfig(
+        budgets: inferenceModels.budgets,
+        customAgents: const [],
+        providers: {
+          'ollama-cloud': _provider('https://ollama.example/v1'),
+          'openscale.so': _provider('https://openscale.example/v1'),
+        },
+        models: inferenceModels.models,
+        overrides: const {},
+        discovered: const {},
+      ),
+      defaults: {
+        for (final view in base.defaults.values)
+          '/home/u/marshal': FactoryDefaultsView(
+            required: view.required,
+            repositories: view.repositories,
+            settingsVersion: view.settingsVersion,
+            fields: const {
+              'implementerPool': FactoryDefaultField(
+                value: 'by-priority',
+                source: 'project',
+              ),
+              'reviewerPool': FactoryDefaultField(
+                value: 'reviews',
+                source: 'project',
+              ),
+            },
+          ),
+      },
+    ),
   );
 }

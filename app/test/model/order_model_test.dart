@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
@@ -17,6 +18,13 @@ const _local = 'local/qwen3-coder';
 class _Bridge implements Transport {
   Map<String, dynamic> settings = inferenceSettings.toJson();
   var version = 1;
+
+  /// The pools the project's defaults name, and whether reading them fails.
+  Map<String, String> named = {
+    'implementerPool': 'factory',
+    'reviewerPool': 'reviews',
+  };
+  var defaultsFail = false;
 
   /// The status and words the next write is refused with.
   (int, String)? refuse;
@@ -52,7 +60,14 @@ class _Bridge implements Transport {
       case '/api/models':
         body = inferenceModels.toJson();
       case '/api/factory/defaults':
-        body = inferenceRouting().defaults.values.single.toJson();
+        if (defaultsFail) return const Response(status: 500);
+        body = {
+          ...inferenceRouting().defaults.values.single.toJson(),
+          'fields': {
+            for (final e in named.entries)
+              e.key: {'value': e.value, 'source': 'project'},
+          },
+        };
       default:
         return const Response(status: 404);
     }
@@ -150,6 +165,82 @@ void main() {
     final none = orderFixture(routing: inferenceRouting(reviewerPool: ''));
     addTearDown(none.dispose);
     expect(none.neverReviewBlocked, contains('reviewer model'));
-    expect(none.poolWords, contains('the pool factory'));
+    expect(
+      none.poolWords,
+      'Only builds use this order. Reviews use each project\u2019s own '
+      'reviewer.',
+    );
+    expect(shared.poolWords, 'Builds and reviews both use this order.');
   });
+
+  test(
+    'projects that arrive late are read, and nothing is edited before',
+    () async {
+      List<String>? projects;
+      final changes = ValueNotifier(0);
+      final late = OrderModel(
+        client: BridgeClient(bridge),
+        host: 'local',
+        projects: () => projects,
+        changes: changes,
+      );
+      addTearDown(late.dispose);
+      await late.load();
+      expect(late.loading, isTrue);
+      expect(late.routing, isNull);
+      await late.move('high', 1, 0);
+      expect(bridge.writes, isEmpty);
+
+      projects = ['/home/u/marshal'];
+      changes.value++;
+      await pumpEventQueue();
+      expect(late.pools.choices, isEmpty);
+      expect([for (final p in late.pools.reviewer) p.name], ['reviews']);
+    },
+  );
+
+  test('a failed defaults read is said, and nothing is saved', () async {
+    bridge.defaultsFail = true;
+    await model.load();
+    expect(model.unread, ['/home/u/marshal']);
+    await model.move('high', 1, 0);
+    expect(bridge.writes, isEmpty);
+  });
+
+  test('a host with no pool named offers the choice and writes one', () async {
+    bridge.named = {};
+    await model.load();
+    expect(model.unread, isEmpty);
+    expect(model.pools.choices, ['factory', 'reviews']);
+    await model.move('high', 1, 0);
+    expect(bridge.pool('factory').orders, isNotNull);
+    expect(bridge.pool('reviews').orders, isNull);
+  });
+
+  test(
+    'a real host: Normal is written to both pools and nothing else',
+    () async {
+      bridge
+        ..settings =
+            jsonDecode(jsonEncode(realHostSettings)) as Map<String, dynamic>
+        ..named = {'implementerPool': 'by-priority', 'reviewerPool': 'reviews'};
+      await model.load();
+      expect(model.metered, ['ollama-cloud']);
+      expect(model.spillPercent, 80);
+      await model.move('normal', 1, 0);
+
+      final sent = jsonDecode(
+        jsonEncode(bridge.writes.single.body),
+      ) as Map<String, dynamic>;
+      for (final pool in sent['providerPools'] as List) {
+        expect((pool as Map).remove('orders'), {
+          'normal': [
+            'ollama-cloud/deepseek-v4.1-flash:1214',
+            'openscale.so/deepseek/deepseek-v4.1-flash',
+          ],
+        });
+      }
+      expect(sent, realHostSettings);
+    },
+  );
 }

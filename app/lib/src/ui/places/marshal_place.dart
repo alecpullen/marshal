@@ -1104,6 +1104,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
 
   /// One item's worker, read only: opening it sends the worker nothing.
   Widget _workerDetail(MarshalWorkItem item) {
+    final services = StudioScope.of(context).fleet;
     final worker = item.worker!;
     final alias = item.host.trim().isEmpty ? widget.host : item.host.trim();
     return WorkerDetail(
@@ -1120,6 +1121,23 @@ class _MarshalRegionState extends State<_MarshalRegion> {
       ),
       factory: widget.factory,
       now: widget.now,
+      liveStoreFor: services.threadStore == null
+          ? null
+          : (ref) => services.threadStore!(
+              model.ThreadRef(
+                host: ref.host,
+                id: ref.conversationId,
+                project: ref.projectRoot,
+                title: ref.owner,
+                kind: model.ThreadKind.agent,
+                status: model.ThreadStatus.running,
+                headline: '',
+                lastActive: widget.now ?? DateTime.now(),
+              ),
+            ),
+      parkedStoreFor: services.parkedTranscriptFor == null
+          ? null
+          : (ref) => services.parkedTranscriptFor!(ref.host, ref.agentId),
       onOpenConversation: (worker) => widget.navigation.go(
         Place(PlaceKind.thread, host: worker.host, id: worker.conversationId),
       ),

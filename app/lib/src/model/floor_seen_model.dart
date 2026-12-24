@@ -275,6 +275,10 @@ class FloorSeenModel extends ChangeNotifier {
 
   bool _foreground = true;
 
+  /// Whether a look at Work is running: its beginLook and witness own the
+  /// marks, so [notice] leaves it alone.
+  bool _looking = false;
+
   /// Whether the document is in front: a look only runs while it is.
   bool get foreground => _foreground;
 
@@ -294,6 +298,7 @@ class FloorSeenModel extends ChangeNotifier {
   /// stamped. An item with no stamp is stamped silently.
   void beginLook(List<FloorOrderSummary> orders) {
     if (!_foreground) return;
+    _looking = true;
     var changed = false;
     for (final order in orders) {
       final key = _key(order.host, order.item.id);
@@ -308,23 +313,49 @@ class FloorSeenModel extends ChangeNotifier {
         continue;
       }
       if (old != null && old.snapshot != current) {
-        final at = DateTime.tryParse(order.item.updatedAt) ?? _now();
-        final words = describeMoved(old.snapshot, current);
-        final tooltip = words.isEmpty
-            ? (order.summaryLabel.isEmpty ? 'Updated' : order.summaryLabel)
-            : words.join('\n');
-        final mark = MovedMark(label: _label(at), tooltip: tooltip);
-        if (_marks[key]?.label != mark.label ||
-            _marks[key]?.tooltip != mark.tooltip) {
-          _marks[key] = mark;
-          changed = true;
-        }
+        if (_latch(key, order, old.snapshot, current)) changed = true;
       }
       _stamp(key, current, order.item.updatedAt);
       _latest[key] = order;
     }
     _flush();
     if (changed) notifyListeners();
+  }
+
+  /// Latches a mark for each item whose stored stamp differs from [orders],
+  /// and stamps nothing: Now shows what moved without the person having looked
+  /// (W3). An item with no stamp gets no mark.
+  void notice(List<FloorOrderSummary> orders) {
+    if (!_foreground || _looking) return;
+    var changed = false;
+    for (final order in orders) {
+      final key = _key(order.host, order.item.id);
+      // Opened on a cold mount before any look: the next look stamps it
+      // silently, so it never draws a pill for the change it was opened on.
+      if (_opened.contains(key)) continue;
+      final current = snapshotOf(order);
+      final old = _stamps[key];
+      if (old == null || old.snapshot == current) continue;
+      if (_latch(key, order, old.snapshot, current)) changed = true;
+    }
+    if (changed) notifyListeners();
+  }
+
+  /// Latches the moved mark for [order] between [before] and [after],
+  /// answering whether the mark changed.
+  bool _latch(String key, FloorOrderSummary order, String before, String after) {
+    final at = DateTime.tryParse(order.item.updatedAt) ?? _now();
+    final words = describeMoved(before, after);
+    final tooltip = words.isEmpty
+        ? (order.summaryLabel.isEmpty ? 'Updated' : order.summaryLabel)
+        : words.join('\n');
+    final mark = MovedMark(label: _label(at), tooltip: tooltip);
+    if (_marks[key]?.label == mark.label &&
+        _marks[key]?.tooltip == mark.tooltip) {
+      return false;
+    }
+    _marks[key] = mark;
+    return true;
   }
 
   /// Keeps up while the person is looking: stamps each item silently,
@@ -350,6 +381,7 @@ class FloorSeenModel extends ChangeNotifier {
   /// The look is over — the Floor left, or the window went behind. Marks
   /// stay latched.
   void endLook() {
+    _looking = false;
     _latest.clear();
   }
 

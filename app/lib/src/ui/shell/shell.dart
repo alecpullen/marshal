@@ -16,6 +16,7 @@ import '../../model/factory_store.dart';
 import '../../model/factory_usage_model.dart' show formatUsageMicroUSD;
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
+import '../../model/floor_seen_model.dart' show snapshotOf;
 import '../../model/floor_timeline_model.dart';
 import '../../model/handoff_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
@@ -2414,6 +2415,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           // than from what it said when the screen was built (fast restart, R8).
           if (widget.services.factory.drainUpdates != null)
             widget.services.factory.drainUpdates!,
+          // Now's moved marks are latched on the seen model without Work
+          // having been opened (W3), so Now redraws when a mark appears or
+          // clears.
+          if (widget.services.places.seen != null)
+            widget.services.places.seen!,
         ]),
         builder: (context, _) {
           final store = widget.services.fleet.store;
@@ -3221,6 +3227,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       final inbox = widget.services.attention.inbox;
       final factory = widget.services.factory.factory;
       final (:floor, :statuses) = _nowData();
+      // Now shows what moved whether or not Work was opened since the Studio
+      // started (W3): after the frame, when the orders changed, latch the
+      // marks against the stored stamps without stamping them.
+      _noticeNowMoves(floor.allOrders);
       final overview = buildOverview(
         store,
         inbox,
@@ -3604,6 +3614,28 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       draftFor: _askDraft,
       openItem: (host, id) => navigation.go(itemLink(context, host, id)),
     );
+  }
+
+  /// The orders Now last noticed its moved marks against (W3): a rebuild that
+  /// changed nothing compares them no more, and a changed list notices once.
+  String? _noticedOrders;
+
+  /// Calls [FloorSeenModel.notice] after the frame for Now's orders, once per
+  /// change: it latches marks and notifies, which must not happen during a
+  /// build. A look at Work in progress is left alone by the model.
+  void _noticeNowMoves(List<FloorOrderSummary> orders) {
+    final seen = widget.services.places.seen;
+    if (seen == null) return;
+    final signature = [
+      for (final order in orders)
+        '${order.host}/${order.item.id}:${snapshotOf(order)}',
+    ].join('\n');
+    if (signature == _noticedOrders) return;
+    _noticedOrders = signature;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      seen.notice(orders);
+    });
   }
 
   /// The factory's items and their statuses, as Now draws them.

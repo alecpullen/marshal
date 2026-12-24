@@ -106,6 +106,9 @@ func (s *Server) backlogRoutes(store *BacklogStore, drafts *WorkingDraftStore) {
 	s.mux.HandleFunc("POST /api/factory/backlog/notes/keep", func(w http.ResponseWriter, r *http.Request) {
 		s.backlogNotesKeep(w, r, store)
 	})
+	s.mux.HandleFunc("GET /api/factory/backlog/check", func(w http.ResponseWriter, r *http.Request) {
+		s.backlogCheckStatus(w, r, store)
+	})
 	s.mux.HandleFunc("GET /api/factory/backlog/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s.backlogGet(w, r, store)
 	})

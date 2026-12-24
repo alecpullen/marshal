@@ -132,6 +132,17 @@ func TestThreadSourceReadsTheBranchTheFactoryBuildsFrom(t *testing.T) {
 	}
 }
 
+func TestThreadSourceBranchIsNotShadowedByATag(t *testing.T) {
+	fx := newThreadSourceFixture(t)
+	first := gitOut(t, fx.work, "rev-parse", "HEAD~1")
+	mustGit(t, fx.work, "tag", "main", first)
+	mustGit(t, fx.work, "push", "origin", "refs/tags/main")
+	root := fx.ts.rootFor(context.Background(), fx.projectID, fx.projectRoot)
+	if !strings.Contains(root, fx.secondSHA) {
+		t.Fatalf("copy path = %q, want the branch head %s, not the tag's commit %s", root, fx.secondSHA, first)
+	}
+}
+
 func TestThreadSourceIsReusedForTheSameCommit(t *testing.T) {
 	fx := newThreadSourceFixture(t)
 	ctx := context.Background()

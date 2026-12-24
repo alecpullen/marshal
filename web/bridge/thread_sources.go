@@ -139,7 +139,13 @@ func (ts *threadSources) rootFor(ctx context.Context, projectID, root string) st
 		}
 		branch = strings.TrimSpace(head)
 	}
-	commitOut, err := ts.fleet.git.runCtx(fetchCtx, mirror, Credential{Kind: "none"}, "rev-parse", "--verify", branch+"^{commit}")
+	// A branch is resolved through refs/heads/, so a tag of the same name
+	// cannot stand in for the branch the factory builds from.
+	rev := branch
+	if !plannerCommitPattern.MatchString(branch) {
+		rev = "refs/heads/" + branch
+	}
+	commitOut, err := ts.fleet.git.runCtx(fetchCtx, mirror, Credential{Kind: "none"}, "rev-parse", "--verify", rev+"^{commit}")
 	if err != nil {
 		slog.Default().Warn("webbridge: thread source branch could not be resolved", "project", root, "branch", branch, "output", string(commitOut), "err", err)
 		if existing := ts.newestCopy(projectID, folder); existing != "" {
@@ -167,15 +173,11 @@ func (ts *threadSources) rootFor(ctx context.Context, projectID, root string) st
 		slog.Default().Warn("webbridge: thread source folder could not be created", "project", root, "err", err)
 		return root
 	}
-	parent, err := os.MkdirTemp(filepath.Join(ts.dir, projectID), "."+commit+".")
+	// The temp folder already ends in .tmp, so a process that dies during a
+	// clone leaves a folder the sweep and prune rules recognise as temporary.
+	tmpDir, err := os.MkdirTemp(filepath.Join(ts.dir, projectID), "."+commit+".*.tmp")
 	if err != nil {
 		slog.Default().Warn("webbridge: thread source temp folder could not be created", "project", root, "err", err)
-		return root
-	}
-	tmpDir := parent + ".tmp"
-	if err := os.Rename(parent, tmpDir); err != nil {
-		_ = os.RemoveAll(parent)
-		slog.Default().Warn("webbridge: thread source temp folder could not be named", "project", root, "err", err)
 		return root
 	}
 	clonePath := filepath.Join(tmpDir, folder)

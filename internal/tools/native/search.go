@@ -529,19 +529,6 @@ func (t *toolSet) searchFile(path string, match lineMatcher, include string, ctx
 		return nil, 0, false
 	}
 
-	// Skip files that exceed the configurable size cap for searching.
-	if t.maxSearchableFileBytes > 0 {
-		if info, err := os.Stat(path); err == nil && info.Size() > t.maxSearchableFileBytes {
-			return nil, 0, false
-		}
-	}
-
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, 0, false
-	}
-	defer file.Close()
-
 	// Re-verify the file is under the workspace root (F-SEC-123).
 	// This is a layered defense: the walk already skips symlinks, but
 	// workspaceRel provides a second check against any path that might
@@ -565,6 +552,9 @@ func (t *toolSet) searchFile(path string, match lineMatcher, include string, ctx
 		rel = filepath.ToSlash(resolvedPath)
 	}
 
+	// The include pattern is checked before the size cap and open so a file
+	// the pattern admits still counts as an admitted file when it is then
+	// skipped as too large or unreadable.
 	includeOK := true
 	if include != "" {
 		ok, err := matchInclude(include, rel)
@@ -572,6 +562,19 @@ func (t *toolSet) searchFile(path string, match lineMatcher, include string, ctx
 			return nil, 0, false
 		}
 	}
+
+	// Skip files that exceed the configurable size cap for searching.
+	if t.maxSearchableFileBytes > 0 {
+		if info, err := os.Stat(path); err == nil && info.Size() > t.maxSearchableFileBytes {
+			return nil, 0, includeOK
+		}
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, 0, includeOK
+	}
+	defer file.Close()
 
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)

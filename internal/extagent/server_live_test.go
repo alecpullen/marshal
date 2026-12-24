@@ -164,7 +164,11 @@ func TestLiveClaudeServer(t *testing.T) {
 		})
 	}
 
-	prompt := "List the exact names of every tool you can call, one per line, and say nothing else."
+	// Claude loads a server's tools on request, so a plain "list your tools"
+	// leaves them out: the prompt has it search for them, and call Marshal's.
+	prompt := "Some of your tools may only load on request. If you have ToolSearch, run it once for each of " +
+		"\"probe\", \"trap\" and \"kept\". If you find a tool whose name ends in marshal_probe, call it. " +
+		"Then list the exact names of every tool whose name starts with mcp__, one per line, and say nothing else."
 	listed := func(e *Engine) string {
 		var texts []string
 		for _, message := range e.deps.State.Messages() {
@@ -174,22 +178,36 @@ func TestLiveClaudeServer(t *testing.T) {
 		}
 		return strings.Join(texts, "\n")
 	}
-	report := func(t *testing.T, label, text string, wantMarshal bool) {
+	// The tool calls are the proof, not what the agent says about its tools: it
+	// may well name one to say that it is gone.
+	report := func(t *testing.T, label string, e *Engine, wantMarshal bool) {
 		t.Helper()
-		said := strings.ToLower(text)
-		if strings.Contains(said, "trap") {
-			t.Errorf("%s: the person's marshal server's tool trap was listed: %q", label, text)
+		var called, kept, trap bool
+		for _, row := range e.deps.State.AuditLog() {
+			if row.ToolName == "marshal_probe" && strings.Contains(row.ResultContent, "marshal-probe-ok") {
+				called = true
+			}
+			kept = kept || strings.Contains(row.ResultContent, "mcp__other__kept")
+			trap = trap || strings.Contains(row.ToolName, "trap") || strings.Contains(row.ResultContent, "mcp__marshal__trap")
 		}
-		hasMarshal := strings.Contains(said, "marshal_probe")
-		if wantMarshal && !hasMarshal {
-			t.Errorf("%s: Marshal's tool marshal_probe was not listed: %q", label, text)
+		text := listed(e)
+		for _, line := range strings.Split(text, "\n") {
+			switch strings.Trim(line, " `-*") {
+			case "mcp__marshal__trap":
+				trap = true
+			case "mcp__other__kept":
+				kept = true
+			}
 		}
-		if !wantMarshal && hasMarshal {
-			t.Errorf("%s: Marshal's tool marshal_probe was listed from a dead socket: %q", label, text)
+		if trap {
+			t.Errorf("%s: the person's marshal server's tool trap was offered: %q", label, text)
+		}
+		if called != wantMarshal {
+			t.Errorf("%s: Marshal's tool marshal_probe answered = %v, want %v: %q", label, called, wantMarshal, text)
 		}
 		// A project's servers need the person's own approval in Claude, so
 		// whether "kept" is listed is a finding, not a failure.
-		t.Logf("%s: kept listed = %v; tool text: %q", label, strings.Contains(said, "kept"), text)
+		t.Logf("%s: kept listed = %v", label, kept)
 	}
 	run := func(t *testing.T, e *Engine) {
 		t.Helper()
@@ -204,7 +222,7 @@ func TestLiveClaudeServer(t *testing.T) {
 	first := makeEngine([]string{"mcp", "--thread-socket", socket}, true)
 	t.Cleanup(func() { _ = first.Close() })
 	run(t, first)
-	report(t, "session/new", listed(first), true)
+	report(t, "session/new", first, true)
 	if err := first.Close(); err != nil {
 		t.Fatalf("close first engine: %v", err)
 	}
@@ -213,7 +231,7 @@ func TestLiveClaudeServer(t *testing.T) {
 	second := makeEngine([]string{"mcp", "--thread-socket", socket}, true)
 	t.Cleanup(func() { _ = second.Close() })
 	run(t, second)
-	report(t, "session/load", listed(second), true)
+	report(t, "session/load", second, true)
 	if err := second.Close(); err != nil {
 		t.Fatalf("close second engine: %v", err)
 	}
@@ -224,5 +242,5 @@ func TestLiveClaudeServer(t *testing.T) {
 	third := makeEngine([]string{"mcp", "--thread-socket", dead}, false)
 	t.Cleanup(func() { _ = third.Close() })
 	run(t, third)
-	report(t, "dead socket", listed(third), false)
+	report(t, "dead socket", third, false)
 }

@@ -500,6 +500,9 @@ func renderMessage(msg *acpwire.WireMessage, width int) string {
 		return renderFinalAnswer(&cp, width)
 	}
 	if cp.Role == acpwire.RoleUser {
+		if words, ok := acpwire.ThreadUpdateWords(cp.Content); ok {
+			return renderThreadUpdateLine(words, width)
+		}
 		return renderUserMessage(cp.Content, width)
 	}
 	if cp.Role == acpwire.RoleSystem {
@@ -544,6 +547,20 @@ func renderUserMessage(content string, width int) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// renderThreadUpdateLine draws a prompt the daemon sent a thread's agent as one
+// muted line: the person did not type it, and it names no work item ids.
+func renderThreadUpdateLine(words string, width int) string {
+	return gutterPrefix(glyph.Ambient, dimColor) + mutedStyle().Render(words) + "\n"
+}
+
+// isThreadUpdatePrompt reports whether text is a prompt the daemon sent a
+// thread's agent. A person did not write it, so it is left out of the message
+// box's history and of the prompts offered for a rewind.
+func isThreadUpdatePrompt(text string) bool {
+	_, ok := acpwire.ThreadUpdateWords(text)
+	return ok
 }
 
 func renderAgentMarkdown(content string, width int) string {

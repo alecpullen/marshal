@@ -141,6 +141,36 @@ func questionDecision(id, question string, at time.Time, choices ...string) *Fac
 	return d
 }
 
+func TestTheUpdateCountsItsItems(t *testing.T) {
+	items := func(ids ...string) []threadItem {
+		out := make([]threadItem, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, threadItem{
+				view:     contract.ThreadItem{ID: "item-" + id, Title: "Work " + id},
+				decision: &FactoryDecision{ID: id, Kind: "question", Question: "Which branch?"},
+			})
+		}
+		return out
+	}
+	one := threadUpdatePrompt("thr-upd-1", items("dec-1"))
+	if !strings.Contains(one, "1 of this thread's work items waits on a question.") {
+		t.Fatalf("one item prompt = %q, want the singular count", one)
+	}
+	if strings.Contains(one, "wait on questions") {
+		t.Fatalf("one item prompt is plural: %q", one)
+	}
+	three := threadUpdatePrompt("thr-upd-2", items("dec-1", "dec-2", "dec-3"))
+	if !strings.Contains(three, "3 of this thread's work items wait on questions.") {
+		t.Fatalf("three item prompt = %q, want the plural count", three)
+	}
+	// An item with no decision is not listed and not counted.
+	withNil := append(items("dec-1", "dec-2"), threadItem{view: contract.ThreadItem{ID: "item-none", Title: "Nothing"}})
+	two := threadUpdatePrompt("thr-upd-3", withNil)
+	if !strings.Contains(two, "2 of this thread's work items wait on questions.") {
+		t.Fatalf("prompt with an unlisted item = %q, want only the listed two counted", two)
+	}
+}
+
 func TestThreadWakes(t *testing.T) {
 	cases := []struct {
 		name string

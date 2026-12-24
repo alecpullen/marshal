@@ -2803,6 +2803,55 @@ class _GalleryState extends State<Gallery> {
             onSend: _noop,
           ),
           const SizedBox(height: Space.s16),
+          // The phone's blank box: its three settings and Send in one row,
+          // the picks shortened from the longest with the effort kept. The
+          // composer reads the window's width, so the specimen tells it the
+          // phone's through `MediaQuery`, as the narrow graph does.
+          _narrow(
+            Layout.phone,
+            Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(size: const Size(Layout.phone, Layout.narrow)),
+                child: Composer(
+                  controller: _composer,
+                  hint: 'What do you want to build?',
+                  talk: true,
+                  mode: null,
+                  picks: [
+                    ComposerPick(
+                      label: 'marshal',
+                      tooltip: 'Project',
+                      choices: [
+                        MenuChoice('marshal', 'This project', onSelect: _noop),
+                      ],
+                    ),
+                    ComposerPick(
+                      label: 'Marshal',
+                      tooltip: 'Who runs it',
+                      choices: [
+                        MenuChoice('Marshal', 'On this host', onSelect: _noop),
+                      ],
+                    ),
+                    ComposerPick(
+                      label: 'Claude Sonnet 4.5',
+                      tail: ' · High',
+                      tooltip: 'Model and effort',
+                      choices: [
+                        MenuChoice(
+                          'Claude Sonnet 4.5',
+                          'Most capable',
+                          onSelect: _noop,
+                        ),
+                      ],
+                    ),
+                  ],
+                  onSend: _noop,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: Space.s16),
           Composer(
             controller: _composer,
             hint: 'Reply to the agent…',

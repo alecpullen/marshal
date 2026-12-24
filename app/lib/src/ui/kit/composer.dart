@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart'
@@ -60,11 +62,16 @@ class ComposerPick {
     required this.label,
     required this.tooltip,
     required this.choices,
+    this.tail = '',
   });
 
   final String label;
   final String tooltip;
   final List<MenuChoice> choices;
+
+  /// Words after [label] that never shorten — a joined model and effort pick's
+  /// effort (" · High"). Only [label] is cut when the row is tight.
+  final String tail;
 }
 
 /// The one field a thread is driven from (design-system.md §5): the text, the
@@ -257,35 +264,40 @@ class Composer extends StatelessWidget {
   }
 
   /// A choosing chip of a [talk] box: the value, then the mark that it opens.
-  Widget _pick(Ember e, ComposerPick pick) => Tip(
-    message: pick.tooltip,
-    child: Container(
-      constraints: const BoxConstraints(
-        minHeight: Sizes.control,
-        maxWidth: Layout.sidebar,
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: Space.s12),
-      decoration: BoxDecoration(
-        border: Border.all(color: e.border, width: Sizes.border),
-        borderRadius: BorderRadius.circular(Radii.full),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(
-            child: Text(
-              pick.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: e.small,
-            ),
+  /// [horizontal] is its side padding: a phone tightens it a step so a row of
+  /// picks keeps a few letters of each label.
+  Widget _pick(Ember e, ComposerPick pick, {double horizontal = Space.s12}) =>
+      Tip(
+        message: pick.tooltip,
+        child: Container(
+          constraints: const BoxConstraints(
+            minHeight: Sizes.control,
+            maxWidth: Layout.sidebar,
           ),
-          const SizedBox(width: Space.s6),
-          Icon(Glyphs.chevron_down, size: Sizes.iconInline, color: e.muted),
-        ],
-      ),
-    ),
-  );
+          padding: EdgeInsets.symmetric(horizontal: horizontal),
+          decoration: BoxDecoration(
+            border: Border.all(color: e.border, width: Sizes.border),
+            borderRadius: BorderRadius.circular(Radii.full),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  pick.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: e.small,
+                ),
+              ),
+              if (pick.tail.isNotEmpty)
+                Text(pick.tail, maxLines: 1, softWrap: false, style: e.small),
+              const SizedBox(width: Space.s6),
+              Icon(Glyphs.chevron_down, size: Sizes.iconInline, color: e.muted),
+            ],
+          ),
+        ),
+      );
 
   Widget _quote(Ember e, ComposerQuote quote) => Padding(
     padding: const EdgeInsets.only(bottom: Space.s6),
@@ -350,6 +362,146 @@ class Composer extends StatelessWidget {
     );
   }
 
+  /// The leading chips in the row's order, each with what measuring it takes
+  /// on a narrow window.
+  List<_LeadingChip> _leading(
+    BuildContext context,
+    Ember e,
+    String? mode,
+    String? model,
+    String? effort, {
+    required bool narrowTalk,
+  }) {
+    final pad = narrowTalk ? Space.s4 : Space.s12;
+    final pickOverhead =
+        2 * pad + 2 * Sizes.border + Space.s6 + Sizes.iconInline;
+    const pillOverhead =
+        2 * Space.s8 + 2 * Sizes.border + Sizes.iconInline + Space.s4;
+    return [
+      if (talk)
+        _LeadingChip(
+          widget: _paperclip(),
+          overhead: Sizes.touch,
+          shrinkable: false,
+        ),
+      for (final pick in picks)
+        _LeadingChip(
+          widget: _anchored(
+            context,
+            _pick(e, pick, horizontal: pad),
+            pick.choices,
+            null,
+          ),
+          label: pick.label,
+          tail: pick.tail,
+          style: e.small,
+          overhead: pickOverhead,
+        ),
+      if (mode != null)
+        _LeadingChip(
+          widget: _chip(
+            context,
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: Layout.sidebar),
+              child: Pill.icon(
+                mode,
+                icon: Glyphs.shield,
+                tooltip: 'Permission mode',
+              ),
+            ),
+            onMode,
+          ),
+          label: mode,
+          style: e.caption,
+          overhead: pillOverhead,
+        ),
+      // A talk's model and effort read as its other chips.
+      if (model != null && talk)
+        _LeadingChip(
+          widget: _anchored(
+            context,
+            _pick(
+              e,
+              ComposerPick(
+                label: model,
+                tooltip: modelTooltip,
+                choices: const [],
+              ),
+              horizontal: pad,
+            ),
+            modelChoices,
+            onModel,
+          ),
+          label: model,
+          style: e.small,
+          overhead: pickOverhead,
+        ),
+      if (effort != null && talk)
+        _LeadingChip(
+          widget: _anchored(
+            context,
+            _pick(
+              e,
+              ComposerPick(
+                label: effort,
+                tooltip: effortTooltip,
+                choices: const [],
+              ),
+              horizontal: pad,
+            ),
+            effortChoices,
+            onEffort,
+          ),
+          label: effort,
+          style: e.small,
+          overhead: pickOverhead,
+        ),
+      if (model != null && !talk)
+        _LeadingChip(
+          widget: _anchored(
+            context,
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: Layout.sidebar),
+              child: Pill.icon(
+                model,
+                icon: Glyphs.sparkles,
+                tooltip: modelTooltip,
+                mono: true,
+              ),
+            ),
+            modelChoices,
+            onModel,
+          ),
+          overhead: 0,
+          shrinkable: false,
+        ),
+      if (effort != null && !talk)
+        _LeadingChip(
+          widget: _anchored(
+            context,
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: Layout.sidebar),
+              child: Pill.icon(
+                effort,
+                icon: Glyphs.gauge,
+                tooltip: effortTooltip,
+              ),
+            ),
+            effortChoices,
+            onEffort,
+          ),
+          overhead: 0,
+          shrinkable: false,
+        ),
+      if (!talk)
+        _LeadingChip(
+          widget: _paperclip(),
+          overhead: Sizes.touch,
+          shrinkable: false,
+        ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -385,6 +537,15 @@ class Composer extends StatelessWidget {
     final mode = this.mode;
     final model = this.model;
     final effort = this.effort;
+    final narrowTalk = talk && MediaQuery.sizeOf(context).width < Layout.narrow;
+    final leading = _leading(
+      context,
+      e,
+      mode,
+      model,
+      effort,
+      narrowTalk: narrowTalk,
+    );
     return DecoratedBox(
       decoration: BoxDecoration(
         color: talk ? e.card : null,
@@ -500,94 +661,14 @@ class Composer extends StatelessWidget {
                   : CrossAxisAlignment.center,
               children: [
                 Expanded(
-                  child: Wrap(
-                    spacing: Space.s8,
-                    runSpacing: Space.s6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      if (talk) _paperclip(),
-                      for (final pick in picks)
-                        _anchored(context, _pick(e, pick), pick.choices, null),
-                      if (mode != null)
-                        _chip(
-                          context,
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              maxWidth: Layout.sidebar,
-                            ),
-                            child: Pill.icon(
-                              mode,
-                              icon: Glyphs.shield,
-                              tooltip: 'Permission mode',
-                            ),
-                          ),
-                          onMode,
+                  child: narrowTalk
+                      ? _NarrowLeading(chips: leading)
+                      : Wrap(
+                          spacing: Space.s8,
+                          runSpacing: Space.s6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [for (final chip in leading) chip.widget],
                         ),
-                      // A talk's model and effort read as its other chips.
-                      if (model != null && talk)
-                        _anchored(
-                          context,
-                          _pick(
-                            e,
-                            ComposerPick(
-                              label: model,
-                              tooltip: modelTooltip,
-                              choices: const [],
-                            ),
-                          ),
-                          modelChoices,
-                          onModel,
-                        ),
-                      if (effort != null && talk)
-                        _anchored(
-                          context,
-                          _pick(
-                            e,
-                            ComposerPick(
-                              label: effort,
-                              tooltip: effortTooltip,
-                              choices: const [],
-                            ),
-                          ),
-                          effortChoices,
-                          onEffort,
-                        ),
-                      if (model != null && !talk)
-                        _anchored(
-                          context,
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              maxWidth: Layout.sidebar,
-                            ),
-                            child: Pill.icon(
-                              model,
-                              icon: Glyphs.sparkles,
-                              tooltip: modelTooltip,
-                              mono: true,
-                            ),
-                          ),
-                          modelChoices,
-                          onModel,
-                        ),
-                      if (effort != null && !talk)
-                        _anchored(
-                          context,
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              maxWidth: Layout.sidebar,
-                            ),
-                            child: Pill.icon(
-                              effort,
-                              icon: Glyphs.gauge,
-                              tooltip: effortTooltip,
-                            ),
-                          ),
-                          effortChoices,
-                          onEffort,
-                        ),
-                      if (!talk) _paperclip(),
-                    ],
-                  ),
                 ),
                 const SizedBox(width: Space.s8),
                 Wrap(
@@ -619,5 +700,140 @@ class Composer extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// One leading chip of a narrow talk composer, with what measuring it takes:
+/// the label that shortens, the tail that never does, and the rest of its
+/// width.
+class _LeadingChip {
+  const _LeadingChip({
+    required this.widget,
+    required this.overhead,
+    this.label = '',
+    this.tail = '',
+    this.style,
+    this.shrinkable = true,
+  });
+
+  final Widget widget;
+
+  /// The width besides [label]: padding, border, chevron, an icon, the tail.
+  final double overhead;
+
+  /// The words that shorten with an ellipsis when the row is tight.
+  final String label;
+
+  /// Words after [label] that are never cut — a joined pick's effort.
+  final String tail;
+
+  /// The style [label] and [tail] are drawn in.
+  final TextStyle? style;
+
+  /// Whether [label] may shorten; a paperclip has none.
+  final bool shrinkable;
+}
+
+/// The width [text] draws at, in [style], at the window's text scale.
+double _textWidth(BuildContext context, String text, TextStyle style) {
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+    maxLines: 1,
+  )..layout();
+  return painter.width;
+}
+
+/// A talk composer's leading chips on a narrow window: one Row, each chip's
+/// label shortened from the longest first until the row fits, with every
+/// label kept at least [Sizes.pickLabel] wide. A row that cannot fit even so —
+/// a doubled text size, say — falls back to the same Wrap a wide window draws.
+class _NarrowLeading extends StatelessWidget {
+  const _NarrowLeading({required this.chips});
+
+  final List<_LeadingChip> chips;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final widths = constraints.hasBoundedWidth
+          ? _widths(context, constraints.maxWidth)
+          : null;
+      if (widths == null) {
+        return Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [for (final chip in chips) chip.widget],
+        );
+      }
+      return Row(
+        children: [
+          for (final (i, chip) in chips.indexed) ...[
+            if (i > 0) const SizedBox(width: Space.s4),
+            SizedBox(width: widths[i], child: chip.widget),
+          ],
+        ],
+      );
+    },
+  );
+
+  /// Each chip's width in [room], or null when the row must wrap instead.
+  List<double>? _widths(BuildContext context, double room) {
+    if (chips.isEmpty) return const [];
+    final scaler = MediaQuery.textScalerOf(context);
+    final gaps = Space.s4 * (chips.length - 1);
+    final overheads = <double>[];
+    final labels = <double>[];
+    final floors = <double>[];
+    var fixed = gaps;
+    var floorTotal = 0.0;
+    for (final chip in chips) {
+      final style = chip.style;
+      final double tail = chip.tail.isEmpty || style == null
+          ? 0.0
+          : _textWidth(context, chip.tail, style);
+      final double overhead = chip.overhead + tail;
+      final double natural = chip.shrinkable && style != null
+          ? math.min(
+              _textWidth(context, chip.label, style),
+              math.max(0, Layout.sidebar - overhead),
+            )
+          : 0.0;
+      final double floor = chip.shrinkable
+          ? math.min(natural, scaler.scale(Sizes.pickLabel))
+          : 0.0;
+      overheads.add(overhead);
+      labels.add(natural);
+      floors.add(floor);
+      fixed += overhead;
+      floorTotal += floor;
+    }
+    if (fixed + floorTotal > room) return null;
+    final natural = fixed + labels.fold<double>(0, (sum, w) => sum + w);
+    if (natural <= room) {
+      return [for (var i = 0; i < chips.length; i++) overheads[i] + labels[i]];
+    }
+    // Shrink the longest first until it meets the next, and go on: the cap
+    // every label above it shares, found by bisection.
+    var low = 0.0;
+    var high = labels.fold<double>(0, math.max);
+    for (var i = 0; i < 40; i++) {
+      final cap = (low + high) / 2;
+      var sum = 0.0;
+      for (var j = 0; j < chips.length; j++) {
+        sum += labels[j].clamp(floors[j], math.max(floors[j], cap));
+      }
+      if (fixed + sum <= room) {
+        low = cap;
+      } else {
+        high = cap;
+      }
+    }
+    return [
+      for (var i = 0; i < chips.length; i++)
+        overheads[i] + labels[i].clamp(floors[i], math.max(floors[i], low)),
+    ];
   }
 }

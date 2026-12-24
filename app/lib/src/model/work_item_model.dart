@@ -8,6 +8,7 @@ import 'attention.dart';
 import 'factory_priority.dart';
 import 'inbox_model.dart';
 import 'merge_order.dart';
+import 'merge_phase.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'plan_progress.dart' show PlanTaskStep, planTaskStepsOf;
@@ -264,6 +265,14 @@ ThreadStatus statusOfItem(
   // A held item is someone else's to move: it neither needs the person nor
   // runs, whatever it was doing (factory hold D8).
   if (item.hold != null) return ThreadStatus.idle;
+  // A merge asked for or just landed changes nothing until the item closes,
+  // whatever a status read before it says of a person or a worker.
+  if (item.state == 'ready' &&
+      item.decision == null &&
+      (mergeBatchActive(item) || mergeLanded(item))) {
+    return ThreadStatus.ready;
+  }
+  if (mergeFailed(item)) return ThreadStatus.needsYou;
   if (waitsForChecksItself(item)) {
     return paused ? ThreadStatus.idle : ThreadStatus.running;
   }
@@ -273,11 +282,7 @@ ThreadStatus statusOfItem(
       item.state == 'needs_input') {
     return ThreadStatus.needsYou;
   }
-  if (item.state == 'ready') {
-    return activeMergeOf(item) != null
-        ? ThreadStatus.running
-        : ThreadStatus.ready;
-  }
+  if (item.state == 'ready') return ThreadStatus.ready;
   if (stopped && (item.completion?.stopState == 'failed')) {
     return ThreadStatus.failed;
   }
@@ -291,19 +296,24 @@ ThreadStatus statusOfItem(
   return ThreadStatus.running;
 }
 
-/// Whether the lists show [item] under *Ready to merge*: nothing is left but
-/// the person's merge, which its row there offers. A ready item that holds a
-/// decision, a worker's request or a plan change is waiting on that instead,
-/// and one with a merge running is the bridge's to finish.
+/// Whether the lists show [item] under *Ready to merge* with its merge to
+/// press: nothing is left but the person's merge, which its row there offers. A
+/// ready item that holds a decision, a worker's request or a plan change is
+/// waiting on that instead, as is one whose merge failed, and one with a merge
+/// running or landed has nothing to press (`merge_phase.dart`).
 bool isListedReady(FactoryItem item, FactoryItemStatus? status) {
   if (item.state != 'ready' ||
       item.hold != null ||
       item.decision != null ||
-      activeMergeOf(item) != null) {
+      activeMergeOf(item) != null ||
+      mergeLanded(item) ||
+      mergeFailed(item)) {
     return false;
   }
   return switch ((status?.waitingOn ?? '').trim()) {
-    '' => true,
+    // The bridge says `worker` or `none` of a ready item once its merge has
+    // begun, which can arrive before the item says so.
+    '' || 'worker' || 'none' => true,
     'person' =>
       (status?.asks?.isEmpty ?? true) && status?.pendingRevision == null,
     _ => false,
@@ -1106,9 +1116,6 @@ const completeLabel = 'Complete';
 /// The title of the completion ask while its merge batch is running.
 const mergeActiveAskTitle = 'Merging pull request';
 
-/// The note on disabled completion actions while a merge batch is running.
-const mergeActiveNote = 'A merge is already in progress';
-
 /// The title of the completion ask once its merge failed.
 const mergeFailedAskTitle = 'The merge did not go through';
 
@@ -1897,6 +1904,7 @@ List<Ask> asksOf(
   bool held = false,
   FactoryItemStatus? status,
   DateTime? now,
+  MergePhase? merge,
 }) {
   final asks = <Ask>[];
   final thread = threadOfItem(host, item, held: held);
@@ -2180,7 +2188,9 @@ List<Ask> asksOf(
   final completion = item.completion;
   final open = (completion?.status ?? '') != 'complete';
   if (item.state == 'ready' && open) {
-    final activeMerge = activeMergeOf(item);
+    // A merge asked for has nothing left to press, whether or not the item
+    // says so yet.
+    final merging = mergePhaseOf(item, known: merge);
     // What the merge waits for, in the bridge's own rule: a pull request based
     // on a need's branch merges into that branch, so that need's merge comes
     // first (factoryMergeOrderRefusal, web/bridge/factory_completion_batch.go).
@@ -2198,7 +2208,9 @@ List<Ask> asksOf(
             ? 'The work is ready and merges after ${order.names}'
             : order.retargeting
             ? 'The pull request is moving onto ${order.targetBranch}'
-            : activeMerge != null
+            : merging == MergePhase.waiting
+            ? mergeWaitingWords
+            : merging != null
             ? mergeActiveAskTitle
             : stoppedMergeOf(item) == null
             ? readyAskTitle
@@ -2208,24 +2220,26 @@ List<Ask> asksOf(
           if (order.mergeNote != null) order.mergeNote!,
           if (dependents.isNotEmpty) dependentsNote(dependents),
         ].join('\n'),
-        actions: [
-          // The merge that comes first is one action away, and it is the
-          // card's one primary: completing without merging would leave the
-          // work unlanded, so completion no longer leads (factory reliability
-          // 10). The action names the item it opens, so a list that draws it
-          // (the Inbox) opens that item rather than the ask's own.
-          if (waiting != null)
-            AskAction(
-              openNeedLabel(waiting),
-              primary: true,
-              kind: AskActionKind.open,
-              opens: waiting.id,
-              note: 'Opens the work item whose merge comes first',
-            ),
-          AskAction(completeLabel, primary: waiting == null),
-          AskAction('Merge and complete', note: order.mergeNote),
-          AskAction('Reopen', kind: AskActionKind.reply),
-        ],
+        actions: merging != null
+            ? const []
+            : [
+                // The merge that comes first is one action away, and it is the
+                // card's one primary: completing without merging would leave the
+                // work unlanded, so completion no longer leads (factory reliability
+                // 10). The action names the item it opens, so a list that draws it
+                // (the Inbox) opens that item rather than the ask's own.
+                if (waiting != null)
+                  AskAction(
+                    openNeedLabel(waiting),
+                    primary: true,
+                    kind: AskActionKind.open,
+                    opens: waiting.id,
+                    note: 'Opens the work item whose merge comes first',
+                  ),
+                AskAction(completeLabel, primary: waiting == null),
+                AskAction('Merge and complete', note: order.mergeNote),
+                AskAction('Reopen', kind: AskActionKind.reply),
+              ],
         since: since,
         source: AskSource.factory,
         project: item.projectRoot,
@@ -3300,8 +3314,70 @@ class WorkItemOcr {
   }
 
   /// Why the run is not complete, in plain words, or "" when it carried no
-  /// reason code.
-  String get reasonWords => _ocrReasonWords(reason);
+  /// reason code. The sentence names the counts for a budget stop, so the
+  /// person sees how much of the change was read.
+  String get reasonWords {
+    final code = reason.trim();
+    if (code.isEmpty) return '';
+    switch (code.toLowerCase()) {
+      case 'budget':
+        return _ocrBudgetWords();
+      case 'incomplete_coverage':
+        // The bridge records this for any partial coverage without a wire
+        // reason: a budget stop only when the run itself said it exceeded its
+        // budget, otherwise a neutral wording (waived files, other failures).
+        return budgetExceeded
+            ? _ocrBudgetWords()
+            : 'not every eligible file was reviewed';
+      case 'waiting':
+        return 'Waiting for another automated review';
+      case 'deadline':
+        return 'Took longer than its time limit';
+      case 'not_ancestor':
+        return "The branch's history changed";
+      case 'base_unavailable':
+        return 'Its starting point could not be read';
+      case 'exit_failure':
+      case 'invalid_output':
+      case 'invalid_result':
+      case 'payload_too_large':
+        return 'The review tool failed';
+      case 'cancelled':
+        return 'the work was cancelled';
+      case 'busy':
+        return 'another run was already going on this host';
+      case 'checkout_drift':
+        return 'the checkout moved while it ran';
+      case 'profile_changed':
+        return 'the profile changed since it was approved';
+      case 'profile_mismatch':
+        return 'the run answered for a different profile';
+      case 'profile_denied':
+        return 'the host would not run that profile';
+      case 'unsupported':
+        return 'this host cannot run it';
+      case 'unavailable':
+        return 'the host could not run it';
+      case 'interrupted':
+        return 'the bridge stopped before it finished';
+      case 'truncated':
+        return 'the evidence was truncated';
+      case 'missing_coverage':
+        return 'the run reported no coverage';
+      case 'invalid_coverage':
+      case 'invalid_state':
+        return 'the result could not be read';
+      default:
+        return code;
+    }
+  }
+
+  /// The token-budget stop in words: how much of the change was read.
+  String _ocrBudgetWords() {
+    final read = reviewed + reused;
+    final noun = eligible == 1 ? 'file' : 'files';
+    return 'Read $read of $eligible $noun before its token budget ran out';
+  }
 
   /// Whether the run may read as a clean result: only a complete, current,
   /// untruncated run with coverage of every eligible file and no comments
@@ -3334,7 +3410,8 @@ class WorkItemOcr {
     final many = comments == 1 ? 'comment' : 'comments';
     final why = reasonWords;
     return switch (state) {
-      OcrRunState.running => 'Still running: no evidence yet.',
+      OcrRunState.running =>
+        why.isEmpty ? 'Still running: no evidence yet.' : '$why.',
       OcrRunState.complete =>
         comments > 0
             ? '$comments $many beside the verdict.'
@@ -3356,49 +3433,6 @@ class WorkItemOcr {
   /// covers the range on screen (so the line numbers are the ones the diff
   /// shows) and the finding names a real place.
   bool navigable(WorkItemOcrFinding finding) => !stale && finding.hasLocation;
-}
-
-/// The reason code the bridge recorded, in plain words. A code this build
-/// does not know is stated as it is rather than dropped.
-String _ocrReasonWords(String code) {
-  final trimmed = code.trim();
-  if (trimmed.isEmpty) return '';
-  switch (trimmed) {
-    case 'cancelled':
-      return 'the work was cancelled';
-    case 'deadline':
-      return 'it reached its wall deadline';
-    case 'busy':
-      return 'another run was already going on this host';
-    case 'checkout_drift':
-      return 'the checkout moved while it ran';
-    case 'profile_changed':
-      return 'the profile changed since it was approved';
-    case 'profile_mismatch':
-      return 'the run answered for a different profile';
-    case 'profile_denied':
-      return 'the host would not run that profile';
-    case 'unsupported':
-      return 'this host cannot run it';
-    case 'unavailable':
-      return 'the host could not run it';
-    case 'interrupted':
-      return 'the bridge stopped before it finished';
-    case 'truncated':
-      return 'the evidence was truncated';
-    case 'incomplete_coverage':
-      return 'not every eligible file was reviewed';
-    case 'missing_coverage':
-      return 'the run reported no coverage';
-    case 'invalid_coverage':
-    case 'invalid_state':
-    case 'invalid_result':
-      return 'the result could not be read';
-    case 'payload_too_large':
-      return 'the result was too large to keep';
-    default:
-      return trimmed;
-  }
 }
 
 /// [round]'s shadow OCR evidence, projected for the screen, or null when the
@@ -4205,6 +4239,7 @@ class WorkItemView {
     required this.decisionKind,
     this.decisionReason = '',
     this.stoppedByCause = false,
+    this.mergePhase,
     this.listedReady = false,
     this.questionChoices = const [],
     this.criteria = const [],
@@ -4369,6 +4404,7 @@ class WorkItemView {
     FactoryWorkerProgress? progress,
     Actor? caller,
     CallerState callerState = CallerState.loading,
+    MergePhase? merge,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -4376,6 +4412,7 @@ class WorkItemView {
     final config = approval?.config ?? item.draft.config;
     final round = item.rounds.isEmpty ? null : item.rounds.last;
     final review = round?.review;
+    final mergePhase = mergePhaseOf(item, known: merge);
     return WorkItemView(
       host: host,
       id: item.id,
@@ -4395,7 +4432,10 @@ class WorkItemView {
       title: item.title.trim().isEmpty ? item.id : item.title.trim(),
       state: item.state,
       stage: stageOf(item),
-      status: statusOfItem(item, held: held),
+      mergePhase: mergePhase,
+      status: mergePhase != null
+          ? ThreadStatus.ready
+          : statusOfItem(item, held: held),
       endWord: endStateWord(item, held: held, hold: hold),
       lastActive: lastActiveOfItem(item),
       version: item.version,
@@ -4403,7 +4443,7 @@ class WorkItemView {
       decisionKind: item.decision?.kind ?? '',
       decisionReason: item.decision?.reason ?? '',
       stoppedByCause: isStoppedByCause(item, status),
-      listedReady: isListedReady(item, status),
+      listedReady: mergePhase == null && isListedReady(item, status),
       criteria: _criteriaOf(item, approval, round),
       questionChoices: questionChoicesOf(item),
       workerID: workerIDOf(item),
@@ -4510,7 +4550,14 @@ class WorkItemView {
       blockedQueuedCount: status?.blockedQueuedCount ?? 0,
       canSoftStart: status?.actions?.contains('soft_start') ?? false,
       conflict: conflictOfItem(item),
-      asks: asksOf(host, item, items: items, held: held, status: status),
+      asks: asksOf(
+        host,
+        item,
+        items: items,
+        held: held,
+        status: status,
+        merge: merge,
+      ),
       // The requests this item's workers are parked on, as the bridge's
       // derived status reports them. The page answers one where the item is
       // shown, so it is not also a row in [asks] (factory reliability
@@ -4727,6 +4774,9 @@ class WorkItemView {
 
   /// Whether the lists show this item under *Ready to merge*.
   final bool listedReady;
+
+  /// How far the item's merge has got, or null when none holds it.
+  final MergePhase? mergePhase;
 
   /// The approved acceptance criteria's evidence as the Checks tab draws it
   /// (design D4): stale and current results, each criterion's mode, the

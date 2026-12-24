@@ -73,6 +73,9 @@ FloorItemWidgetBuilder floorItemBuilder({
       required onOpenItem,
       onTogglePin,
       onClose,
+      planChangeThreadTitle,
+      onOpenPlanChangeThread,
+      insideThreadID,
     }) => FloorItemView(
       order: order,
       status: status,
@@ -81,6 +84,9 @@ FloorItemWidgetBuilder floorItemBuilder({
       twoColumns: twoColumns,
       scrollToAsk: scrollToAsk,
       showTitle: showTitle,
+      planChangeThreadTitle: planChangeThreadTitle,
+      onOpenPlanChangeThread: onOpenPlanChangeThread,
+      insideThreadID: insideThreadID,
       itemView: WorkItemView.of(
         order.host,
         order.item,

@@ -92,6 +92,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Pill', _pills()),
         ..._section('Dot', _dots(e)),
         ..._section('RunningBar', _runningBars()),
+        ..._section('RowMotion, Announcer', _rowMotions()),
         ..._section('Label', _labels()),
         ..._section('Tabs', _tabs()),
         ..._section('Segments', _segments()),
@@ -435,6 +436,16 @@ class _GalleryState extends State<Gallery> {
   ];
 
   List<Widget> _runningBars() => [_narrow(Layout.reading, const RunningBar())];
+
+  List<Widget> _rowMotions() => [
+    const Announcer(
+      messages: null,
+      child: RowMotion(
+        move: RowMove.rest,
+        child: Text('A row that can move to another group'),
+      ),
+    ),
+  ];
 
   List<Widget> _labels() => [
     const Label('Projects'),

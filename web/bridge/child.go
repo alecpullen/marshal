@@ -74,6 +74,10 @@ var errRequestCancelled = errors.New("bridge: the child cancelled the request")
 // not import marshal/internal/acpwire.
 const cancelRequestMethod = "$/cancel_request"
 
+// progressMethod is JSON-RPC's $/progress notification, which names one
+// pending request by its id in params.
+const progressMethod = "$/progress"
+
 // rpcError is a JSON-RPC error object returned by the child.
 type rpcError struct {
 	Code    int    `json:"code"`
@@ -220,9 +224,10 @@ type Child struct {
 
 	writeMu sync.Mutex // serializes all writes to the child's stdin
 
-	pendMu  sync.Mutex
-	nextID  int
-	pending map[int]chan requestResult
+	pendMu   sync.Mutex
+	nextID   int
+	pending  map[int]chan requestResult
+	progress map[int]func(json.RawMessage)
 
 	// inbound is each child request in flight, by its id's compact JSON, so a
 	// $/cancel_request can end the one it names. Guarded by inboundMu. The
@@ -464,6 +469,13 @@ func (c *Child) Detach() {
 // response arrives, ctx is done, or the child stops. The returned
 // RawMessage is the response's "result".
 func (c *Child) Request(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return c.RequestWithProgress(ctx, method, params, nil)
+}
+
+// RequestWithProgress is Request with a handler for each $/progress value the
+// child sends for this request. The handler runs on the read goroutine before
+// the following response frame, so a value is delivered before the result.
+func (c *Child) RequestWithProgress(ctx context.Context, method string, params any, progress func(json.RawMessage)) (json.RawMessage, error) {
 	c.pendMu.Lock()
 	if c.pending == nil {
 		c.pendMu.Unlock()
@@ -473,6 +485,12 @@ func (c *Child) Request(ctx context.Context, method string, params any) (json.Ra
 	c.nextID++
 	ch := make(chan requestResult, 1)
 	c.pending[id] = ch
+	if progress != nil {
+		if c.progress == nil {
+			c.progress = make(map[int]func(json.RawMessage))
+		}
+		c.progress[id] = progress
+	}
 	c.pendMu.Unlock()
 
 	req := struct {
@@ -486,6 +504,7 @@ func (c *Child) Request(ctx context.Context, method string, params any) (json.Ra
 	if err != nil {
 		c.pendMu.Lock()
 		delete(c.pending, id)
+		delete(c.progress, id)
 		c.pendMu.Unlock()
 		return nil, err
 	}
@@ -496,6 +515,7 @@ func (c *Child) Request(ctx context.Context, method string, params any) (json.Ra
 	case <-ctx.Done():
 		c.pendMu.Lock()
 		delete(c.pending, id)
+		delete(c.progress, id)
 		c.pendMu.Unlock()
 		// Tell the child to end the request it can no longer answer, so a
 		// cancelled or stopped turn does not keep an agent (or its OCR
@@ -852,6 +872,7 @@ func (c *Child) failPending(err error) {
 	for id, ch := range c.pending {
 		ch <- requestResult{err: err}
 		delete(c.pending, id)
+		delete(c.progress, id)
 	}
 }
 
@@ -947,6 +968,25 @@ func (c *Child) readLoop(r io.Reader) {
 				c.handleCancelRequest(probe["params"])
 				continue
 			}
+			if method == progressMethod && !hasID {
+				// $/progress belongs to one pending request by its id. Deliver
+				// it here, in arrival order before the following response, so
+				// a caller's progress callback sees it before the result.
+				var p struct {
+					ID    json.RawMessage `json:"id"`
+					Value json.RawMessage `json:"value"`
+				}
+				var id int
+				if json.Unmarshal(probe["params"], &p) == nil && json.Unmarshal(p.ID, &id) == nil {
+					c.pendMu.Lock()
+					handler := c.progress[id]
+					c.pendMu.Unlock()
+					if handler != nil {
+						handler(p.Value)
+						continue
+					}
+				}
+			}
 			if hasID && c.OnRequest != nil {
 				// Child-initiated request (e.g. session/request_permission).
 				// Register its cancel func before the handler goroutine
@@ -1000,6 +1040,7 @@ func (c *Child) readLoop(r io.Reader) {
 		if ok {
 			delete(c.pending, id)
 		}
+		delete(c.progress, id)
 		c.pendMu.Unlock()
 		if ok {
 			ch <- res

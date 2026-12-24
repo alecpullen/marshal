@@ -228,6 +228,7 @@ class NowAskDesk {
       hold: status?.held,
       status: status,
       now: _now,
+      merge: order.merge,
     );
   }
 
@@ -275,6 +276,14 @@ class NowAskDesk {
         conflict: config.conflict,
         outcome: config.outcome,
         models: config.models,
+        drawsPlanChange: config.drawsPlanChange,
+        onAuthorizePlanChange: config.onAuthorizePlanChange,
+        onRejectPlanChange: config.onRejectPlanChange,
+        onWithdrawPlanChange: config.onWithdrawPlanChange,
+        onReproposePlanChange: config.onReproposePlanChange,
+        planChangeThreadTitle: config.planChangeThreadTitle,
+        onOpenPlanChangeThread: config.onOpenPlanChangeThread,
+        insideThreadID: config.insideThreadID,
         onApprove: config.onApprove,
         onAnswer: config.onAnswer,
         onRetryWork: config.onRetryWork,
@@ -464,7 +473,9 @@ class NowAskDesk {
   List<AskAction> rowActions(BuildContext context, NowEntry entry) {
     // A held item is its holder's: a row offers nothing on it (factory hold
     // D8), and its page says who has it.
-    if (entry.kind == NowGroupKind.held) return const [];
+    if (entry.kind == NowGroupKind.held || entry.merge != null) {
+      return const [];
+    }
     final controller = controllerFor(entry);
     if (controller != null) {
       final first = controller.item.asks.first;
@@ -540,7 +551,7 @@ class NowAskDesk {
     if (entry.kind == NowGroupKind.held) return const [];
     final hold = _holdTap(context, entry);
     return [
-      ..._askActions(context, entry),
+      if (entry.merge == null) ..._askActions(context, entry),
       if (hold != null) AskAction(holdLabel, onTap: hold),
     ];
   }

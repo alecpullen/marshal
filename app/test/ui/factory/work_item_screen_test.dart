@@ -105,6 +105,9 @@ void main() {
     StateKind? state,
     ParkedTranscriptStore Function(String host, String agentId)?
     parkedTranscriptFor,
+    String? Function(String threadID)? planChangeThreadTitle,
+    void Function(String threadID)? onOpenPlanChangeThread,
+    String? insideThreadID,
   }) => WorkItemScreen(
     item: WorkItemView.of(
       'strix',
@@ -118,6 +121,9 @@ void main() {
     changes: changes,
     pulls: pulls,
     workerAsks: workerAsks,
+    planChangeThreadTitle: planChangeThreadTitle,
+    onOpenPlanChangeThread: onOpenPlanChangeThread,
+    insideThreadID: insideThreadID,
     onSetPriority: onSetPriority,
     onOpenItem: onOpenItem,
     onOpenWorker: onOpenWorker,
@@ -472,6 +478,75 @@ void main() {
       lessThan(tester.getTopLeft(find.byType(PlanChecklist)).dy),
       reason: 'the plan change is decided before the plan is read',
     );
+  });
+
+  testWidgets('a plan change from a thread names and opens the thread', (
+    tester,
+  ) async {
+    final subject = FactoryItem.fromJson({
+      ...item().toJson(),
+      'proposals': [
+        {
+          ...proposal().toJson(),
+          'createdBy': 'thread:t-1',
+          'reason': 'The first plan missed the cache.',
+        },
+      ],
+    });
+    String? opened;
+    await pumpKit(
+      tester,
+      screen(
+        subject,
+        onSetPriority: (_) {},
+        planChangeThreadTitle: (_) => 'Switching accounts',
+        onOpenPlanChangeThread: (id) => opened = id,
+      ),
+      width: 1000,
+      height: 2400,
+    );
+
+    expect(find.text('Proposed by Switching accounts'), findsOneWidget);
+    await tester.tap(find.text('Proposed by Switching accounts'));
+    await tester.pump();
+    expect(opened, 't-1');
+  });
+
+  testWidgets('a stopped item keeps Why it stopped beside a waiting change', (
+    tester,
+  ) async {
+    final subject = FactoryItem.fromJson({
+      ...item(state: 'stopped').toJson(),
+      'proposals': [proposal().toJson()],
+    });
+    final status = FactoryItemStatus(
+      itemID: 'wo-item',
+      retryNeedsRounds: false,
+      unpushed: 0,
+      unpushedKnown: false,
+      observedAt: '',
+      waitingSince: '2026-12-12T12:00:00Z',
+      pendingRevision: FactoryPendingPlanChange.fromJson({
+        'id': 'rev-plan-change',
+        'version': 3,
+        'baseRevision': 1,
+        'baseHash': 'hash-1',
+        'candidateHash': 'candidate-rev-plan-change',
+        'createdBy': 'studio',
+        'createdAt': '2026-12-12T10:10:00Z',
+        'status': 'proposed',
+        'assessmentState': 'unavailable',
+      }),
+    );
+    await pumpKit(
+      tester,
+      screen(subject, status: status, onSetPriority: (_) {}),
+      width: 1000,
+      height: 2400,
+    );
+
+    expect(find.byType(PlanChangeCard), findsOneWidget);
+    expect(find.text('Why it stopped'), findsOneWidget);
   });
 
   testWidgets('the plan checklist marks the stopped step', (tester) async {

@@ -197,8 +197,8 @@ without a shell in the checkout root.
   waits (bounded) for it to be gone, so descendants cannot survive. Overflow is
   reported as `output_limit` with `Truncated` set; timeout as `timeout`;
   cancellation as `cancelled`.
-- One active run per host (process-wide) is enforced; a concurrent call reports
-  `busy` without queuing.
+- One active run per host (process-wide) is enforced; a concurrent call waits
+  its turn for up to 20 minutes, then reports `busy`.
 - The checkout is verified again after the process exits, including non-zero
   exits. A dirty checkout, wrong head or changed merge base makes the result
   unavailable and returns typed codes only.

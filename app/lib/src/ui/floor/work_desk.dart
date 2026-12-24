@@ -159,8 +159,9 @@ class _WorkDeskState extends State<WorkDesk> {
   void _select(NowEntry entry) => widget.onSelect?.call(entry.host, entry.id);
 
   List<AskAction> _rowActions(BuildContext context, FloorListRow row) {
-    // A merged item has nothing left to do from a row.
-    if (row.group == FloorWaitGroup.merged ||
+    // A merged item has nothing left to do from a row, nor one being merged.
+    if (row.merge != null ||
+        row.group == FloorWaitGroup.merged ||
         row.group == FloorWaitGroup.held) {
       return const [];
     }
@@ -179,6 +180,7 @@ class _WorkDeskState extends State<WorkDesk> {
   List<AskAction> _allActions(BuildContext context, FloorListRow row) {
     if (row.group == FloorWaitGroup.merged) return const [];
     _configure();
+    // A row being merged offers no decision, only what holds the item.
     return _desk.allActions(context, _entryOf(row));
   }
 

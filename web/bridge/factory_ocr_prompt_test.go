@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -254,5 +255,77 @@ func TestFactoryOCRMissingEvidenceIsNotAnInput(t *testing.T) {
 	offItem, offEffect := factoryOCRPromptItem(factoryOCRModeOff, &run)
 	if prompt := factoryOCRPromptOf(t, offItem, offEffect); strings.Contains(prompt, sentence) {
 		t.Fatalf("a review with OCR off carries the OCR evidence rule:\n%s", prompt)
+	}
+}
+
+// TestTheReviewerIsToldWhatWasNotRead pins C5: after a partial run the
+// assisted reviewer prompt lists the budget-unread paths, quoted as data, at
+// most 40 and with their count.
+func TestTheReviewerIsToldWhatWasNotRead(t *testing.T) {
+	t.Run("budget-unread paths are listed first", func(t *testing.T) {
+		run := factoryOCRTestKey("review-1")
+		run.State = factoryOCRStatePartial
+		run.ReasonCode = "incomplete_coverage"
+		run.Coverage = &FactoryOCRCoverage{
+			Selected: 12, Completed: 10, Failed: 2,
+			FailedItems: []FactoryOCRFailedItem{
+				{Path: "a.go", Classification: "budget"},
+				{Path: "other.go", Classification: "provider"},
+				{Path: "c.go", Classification: "budget"},
+			},
+		}
+		item, effect := factoryOCRPromptItem(factoryOCRModeAssisted, &run)
+		prompt := factoryOCRPromptOf(t, item, effect)
+		for _, want := range []string{
+			"Not read by the automated review; look at these first:",
+			`- "a.go"`,
+			`- "c.go"`,
+			"(2 unread file(s) in all.)",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("prompt is missing %q:\n%s", want, prompt)
+			}
+		}
+		if strings.Contains(prompt, `- "other.go"`) {
+			t.Fatalf("a non-budget failure was listed as unread:\n%s", prompt)
+		}
+	})
+
+	t.Run("at most 40 paths are listed and the count is kept", func(t *testing.T) {
+		run := factoryOCRTestKey("review-1")
+		run.State = factoryOCRStatePartial
+		run.ReasonCode = "incomplete_coverage"
+		failed := make([]FactoryOCRFailedItem, 0, 45)
+		for n := 0; n < 45; n++ {
+			failed = append(failed, FactoryOCRFailedItem{
+				Path: fmt.Sprintf("dir/f%02d.go", n), Classification: "budget",
+			})
+		}
+		run.Coverage = &FactoryOCRCoverage{Selected: 46, Completed: 1, Failed: 45, FailedItems: failed}
+		item, effect := factoryOCRPromptItem(factoryOCRModeAssisted, &run)
+		prompt := factoryOCRPromptOf(t, item, effect)
+		for _, want := range []string{
+			"Not read by the automated review; look at these first:",
+			`- "dir/f00.go"`,
+			`- "dir/f39.go"`,
+			"(45 unread file(s) in all; 40 listed above.)",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("prompt is missing %q:\n%s", want, prompt)
+			}
+		}
+		if strings.Contains(prompt, `- "dir/f40.go"`) {
+			t.Fatal("the prompt listed more than 40 unread paths")
+		}
+	})
+}
+
+// TestACompleteRunListsNothing pins that a complete run lists no unread paths.
+func TestACompleteRunListsNothing(t *testing.T) {
+	run := factoryOCRTestComplete("review-1")
+	item, effect := factoryOCRPromptItem(factoryOCRModeAssisted, &run)
+	prompt := factoryOCRPromptOf(t, item, effect)
+	if strings.Contains(prompt, "Not read by the automated review") {
+		t.Fatalf("a complete run listed unread files:\n%s", prompt)
 	}
 }

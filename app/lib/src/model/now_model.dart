@@ -8,9 +8,18 @@ import '../client/contract.g.dart';
 import 'factory_hold.dart';
 import 'factory_priority.dart';
 import 'floor_list_model.dart'
-    show floorNowLine, floorWaitGroupOf, FloorWaitGroup, rowPriorityOf;
+    show
+        FloorGrouping,
+        FloorWaitGroup,
+        floorListGroups,
+        floorMergeOf,
+        floorRowMergeOf,
+        floorNowLine,
+        floorWaitGroupOf,
+        rowPriorityOf;
 import 'floor_model.dart' show FloorOrderSummary;
 import 'inbox_model.dart' show Ask;
+import 'merge_phase.dart';
 import 'nav_model.dart' show projectName;
 import 'thread_ref.dart' show ThreadKind;
 import 'work_item_model.dart' show Stage, lastActiveOfItem, roundLineOf;
@@ -41,6 +50,7 @@ class NowEntry {
     this.blocking = false,
     this.item,
     this.priority = const PriorityInfo.normal(),
+    this.merge,
   });
 
   /// The host whose fleet reported it.
@@ -75,6 +85,9 @@ class NowEntry {
   /// That item's priority, as the bridge derived it.
   final PriorityInfo priority;
 
+  /// How far the item's merge has got (`merge_phase.dart`), or null.
+  final MergePhase? merge;
+
   /// The 0-based current stage, or null when not an item.
   final int? stage;
 
@@ -100,6 +113,7 @@ class NowEntry {
     order: order,
     item: item,
     priority: priority,
+    merge: merge,
     stage: stage,
     stages: stages,
     round: round,
@@ -199,7 +213,11 @@ List<NowGroup> nowGroups({
       continue;
     }
 
-    if (cause.isNotEmpty) {
+    final merge = floorMergeOf(order);
+    // A merge asks nothing: its completion ask is not a thing that needs you.
+    if (merge != null) asksForOrder(order);
+
+    if (cause.isNotEmpty && merge == null) {
       final matched = asksForOrder(order);
       stopped.add(
         NowEntry(
@@ -232,6 +250,7 @@ List<NowGroup> nowGroups({
       order: order,
       item: order,
       priority: priorityOf(order),
+      merge: floorRowMergeOf(order),
       stage: stageIndex < 0 ? null : stageIndex,
       round: round,
     );
@@ -284,6 +303,21 @@ List<NowGroup> nowGroups({
 
   // Run longest activity first (newest first).
   running.sort(_compareNewestActivity);
+
+  // Ready to merge reads in Work's order, which a merge does not change.
+  final places = <(String, String), int>{
+    for (final (index, row) in floorListGroups(
+      orders,
+      statuses,
+      FloorGrouping.waitingOn,
+      now,
+    ).expand((group) => group.rows).indexed)
+      (row.order.host, row.order.item.id): index,
+  };
+  ready.sort(
+    (a, b) =>
+        (places[(a.host, a.id)] ?? 0).compareTo(places[(b.host, b.id)] ?? 0),
+  );
 
   // Needs you: blocking first, then oldest wait first.
   needsYou.sort((a, b) {
@@ -433,6 +467,7 @@ NowEntry nowEntryOfOrder(
     since: lastActiveOfItem(order.item),
     ask: ask,
     order: order,
+    merge: floorRowMergeOf(order),
     stage: stageIndex < 0 ? null : stageIndex,
     round: _roundTooltip(order),
   );

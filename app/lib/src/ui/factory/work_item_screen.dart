@@ -214,6 +214,9 @@ class WorkItemScreen extends StatefulWidget {
     this.onRejectPlanChange,
     this.onWithdrawPlanChange,
     this.onReproposePlanChange,
+    this.planChangeThreadTitle,
+    this.onOpenPlanChangeThread,
+    this.insideThreadID,
     this.parkedTranscriptFor,
     this.factory,
     this.liveTranscriptFor,
@@ -484,6 +487,18 @@ class WorkItemScreen extends StatefulWidget {
   /// which is what a proposal written against a revision that has moved is
   /// answered with. Null leaves the offer off.
   final Future<void> Function()? onReproposePlanChange;
+
+  /// The title of a thread that proposed a plan change, by its id. Null leaves
+  /// the card naming it "a thread".
+  final String? Function(String threadID)? planChangeThreadTitle;
+
+  /// Opens a proposing thread's screen. Null leaves the card's name plain text.
+  final void Function(String threadID)? onOpenPlanChangeThread;
+
+  /// The thread this page is, when the item page is drawn as one: a plan
+  /// change proposed by this thread names it without a link, because the person
+  /// is already there.
+  final String? insideThreadID;
 
   @override
   State<WorkItemScreen> createState() => _WorkItemScreenState();
@@ -813,6 +828,21 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           PlanChangeCard(
             change: change,
             now: _now,
+            threadTitle: change.proposedByThreadId == null
+                ? null
+                : widget.planChangeThreadTitle?.call(
+                    change.proposedByThreadId!,
+                  ),
+            insideThread:
+                change.proposedByThreadId != null &&
+                widget.insideThreadID == change.proposedByThreadId,
+            onOpenThread:
+                widget.onOpenPlanChangeThread == null ||
+                    change.proposedByThreadId == null
+                ? null
+                : () => widget.onOpenPlanChangeThread!(
+                    change.proposedByThreadId!,
+                  ),
             itemStopped: item.asks.isNotEmpty || item.decisionKind.isNotEmpty,
             onAuthorize: _refused ? null : widget.onAuthorizePlanChange,
             onReject: _refused ? null : widget.onRejectPlanChange,
@@ -1125,7 +1155,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                           Pill(
                             [
                               word,
-                              if (!discarded) relativeAge(since, _now),
+                              // A merge is seconds long and has no age.
+                              if (!discarded && item.mergePhase == null)
+                                relativeAge(since, _now),
                             ].join(' '),
                             status: status,
                           ),
@@ -1657,6 +1689,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   String _chip(WorkItemView item, Status status, {required bool discarded}) =>
       discarded
       ? 'Discarded'
+      : item.mergePhase != null
+      ? item.mergePhase!.words
       : item.stoppedByCause
       ? 'Stopped'
       : item.endWord ??

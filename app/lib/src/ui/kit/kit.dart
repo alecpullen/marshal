@@ -33,6 +33,7 @@ export 'package:flutter/widgets.dart'
 export '../tokens.dart';
 export 'action_bar.dart';
 export 'activity_row.dart';
+export 'announcer.dart';
 export 'ask_card.dart';
 export 'box.dart';
 export 'brand_mark.dart';
@@ -79,6 +80,7 @@ export 'pr_card.dart';
 export 'progress_lines.dart';
 export 'property_list.dart';
 export 'ranked_list.dart';
+export 'row_motion.dart';
 export 'rows.dart';
 export 'running_bar.dart';
 export 'search_button.dart';

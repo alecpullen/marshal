@@ -43,8 +43,8 @@ timeout_minutes  = 20                               # optional: wall limit of on
 - `max_tokens`, `concurrency` and `timeout_minutes` set how much one run may
   spend: the token budget, how many file groups OCR reads at once, and how many
   minutes it may take. Omitted (or `0`), they default to `150000`, `2` and `10`.
-  Their bounds are `max_tokens` 50000–10000000, `concurrency` 1–8 and
-  `timeout_minutes` 1–30; a value outside them is refused as an invalid
+  Their bounds are `max_tokens` 50000–40000000, `concurrency` 1–8 and
+  `timeout_minutes` 1–60; a value outside them is refused as an invalid
   profile. A budget too small for a change's largest group of files leaves that
   group unread, and the run reports itself partial with no findings from it, so
   raise `max_tokens` when a change has a large group.
@@ -204,13 +204,16 @@ return a JSON-RPC error and never invoke the runner.
 
 ## Host capacity
 
-The pilot allows one active OCR run per host, reported busy without queuing.
+One OCR run is active per host; a second review waits its turn for up to 20
+minutes, then reports `busy` if the slot is still held.
 Every ACP child process of the user (project child and agent child alike)
 shares one OS-backed advisory lock file at `<data dir>/ocr/ocr-host.lock`
 (`~/.local/share/marshal/ocr/ocr-host.lock` by default):
 
-- The lock is nonblocking (an exclusive `flock`/advisory lock); a second claim
-  returns `busy` immediately and invokes no runner.
+- The lock is exclusive (`flock`/advisory lock); another run waits for it,
+  trying again every two seconds until it holds the lock, the 20-minute wait
+  passes (`busy`), or the request is cancelled, and invokes no runner while it
+  waits.
 - The OS releases it automatically when the owning process exits, including an
   abrupt kill — there is no PID file to read or guess.
 - The claim is held through the runner's child-process cleanup and temp-file

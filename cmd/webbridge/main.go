@@ -579,6 +579,20 @@ func envOr(name, def string) string {
 	return def
 }
 
+// workerTmpBaseEnv points the workers' short temp root at another folder. The
+// daemon leaves it unset and uses /var/tmp; the package's tests set it to a
+// temp folder of their own, so a test run never writes into the host's
+// /var/tmp. It is a MARSHAL_ variable rather than WEBBRIDGE_ so a daemon copy
+// a test starts — whose environment drops the WEBBRIDGE_ config variables —
+// keeps the test's folder too.
+const workerTmpBaseEnv = "MARSHAL_WORKER_TMP_BASE"
+
+// workerTmpBase is the folder the workers' short temp roots are made under:
+// /var/tmp, or workerTmpBaseEnv when it is set.
+func workerTmpBase() string {
+	return envOr(workerTmpBaseEnv, "/var/tmp")
+}
+
 // errReexec is run's answer when the daemon is to re-execute itself (decision
 // 2). argv is the arguments the new process is started with — the installed
 // unit's, when they can be used (R9) — and nil keeps the arguments this
@@ -1272,7 +1286,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		MaxDiskMB:     cfg.maxDiskMB,
 		MaxCloneMB:    cfg.maxCloneMB,
 	}, daemonVersion())
-	fleet.UseShortWorkerTmp("/var/tmp")
+	fleet.UseShortWorkerTmp(workerTmpBase())
 
 	// A container agent's config home is the user's own, bound read-only, so
 	// a sign-in made once serves every agent. The fleet's state is always on

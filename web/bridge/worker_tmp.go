@@ -70,7 +70,9 @@ func openWorkerTmpRoot(root string, uid int) error {
 	if owner != uid {
 		return fmt.Errorf("bridge: worker temp root %s is owned by %d, not %d", root, owner, uid)
 	}
-	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+	// Anything but 0700 is wrong: group or other bits let somebody else in,
+	// and a missing owner bit leaves the owner unable to build under it.
+	if perm := fi.Mode().Perm(); perm != 0o700 {
 		if err := os.Chmod(root, 0o700); err != nil {
 			return err
 		}
@@ -261,9 +263,9 @@ func (f *Fleet) workerTmpAgentLive(agentID string) bool {
 	return a.FactoryItemID != "" && !a.FactoryParked
 }
 
-// SweepWorkerTmp reclaims worker temp space now: an orphaned root under
-// <stateDir>/tmp, and a stale, unreferenced go-build directory under the
-// system temp dir (R3).
+// SweepWorkerTmp reclaims worker temp space now: an orphaned root under any of
+// the folders that hold workers' roots — the short one and <stateDir>/tmp —
+// and a stale, unreferenced go-build directory under the system temp dir (R3).
 func (f *Fleet) SweepWorkerTmp() (removed int, bytes int64) {
 	return f.SweepWorkerTmpFor("")
 }

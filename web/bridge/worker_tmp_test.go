@@ -594,6 +594,35 @@ func TestAnOpenTmpRootIsTightened(t *testing.T) {
 	}
 }
 
+// A root the owner cannot enter — mode 0500, which a umask on the owner bits
+// or a chmod leaves behind — is tightened to 0700 too; otherwise every worker
+// would fail to make its own root under it, with no fallback (S2).
+func TestAnUnwritableTmpRootIsTightened(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("owner checks are not available on this system")
+	}
+	root := filepath.Join(t.TempDir(), "marshal-root")
+	if err := os.Mkdir(root, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := openWorkerTmpRoot(root, os.Getuid()); err != nil {
+		t.Fatalf("openWorkerTmpRoot refused a root it can tighten: %v", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("the temp root has mode %o, want 700", perm)
+	}
+	if err := os.Mkdir(filepath.Join(root, "worker"), 0o700); err != nil {
+		t.Fatalf("a worker cannot make its root under the tightened root: %v", err)
+	}
+}
+
 // A fleet that was not told to use a short root keeps the old place under the
 // state directory (S2, S4).
 func TestAFleetKeepsTheOldRootUnlessTold(t *testing.T) {

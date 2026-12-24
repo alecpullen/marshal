@@ -1,0 +1,607 @@
+import 'dart:async';
+
+import '../../model/inference_model.dart';
+import '../../model/order_model.dart';
+import '../../model/usage_model.dart';
+import '../inference/inference_button.dart';
+import '../kit/kit.dart';
+
+/// Settings' *Inference* page (priority routing, "One Inference panel and
+/// page"): *Usage*, what the plans and the tokens came to, and *Order*, which
+/// provider work goes to.
+class InferenceSection extends StatelessWidget {
+  const InferenceSection({
+    super.key,
+    required this.model,
+    required this.usage,
+    required this.order,
+    this.host = '',
+    this.state,
+  });
+
+  final InferenceModel model;
+  final UsageModel usage;
+  final OrderModel order;
+  final String host;
+
+  /// The state the shell knows, when it knows more than the models do.
+  final StateKind? state;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([model, model.tab, usage, order]),
+    builder: (context, _) {
+      final tab = model.tab.value;
+      return PageBody(
+        title: 'Inference',
+        width: PageWidth.list,
+        children: [
+          Tabs(
+            tabs: const [TabItem('Usage'), TabItem('Order')],
+            index: tab,
+            onChanged: (next) => model.tab.value = next,
+          ),
+          const SizedBox(height: Space.s20),
+          ..._content(context, tab),
+        ],
+      );
+    },
+  );
+
+  List<Widget> _content(BuildContext context, int tab) {
+    void retry() {
+      unawaited(tab == 0 ? usage.load() : order.load());
+      unawaited(model.open());
+    }
+
+    final again = StateAction('Try again', onTap: retry);
+    switch (state) {
+      case StateKind.loading:
+        return const [StateMessage.loading(lines: 3)];
+      case StateKind.empty:
+        return [
+          StateMessage.empty(
+            message: 'No provider is set up on this host yet.',
+            action: again,
+          ),
+        ];
+      case StateKind.error:
+        return [
+          StateMessage.error(
+            message:
+                (tab == 0 ? usage.error : order.error) ??
+                'This page could not be read.',
+            retry: again,
+          ),
+        ];
+      case StateKind.unauthorized:
+        return const [StateMessage.unauthorized()];
+      case StateKind.unavailable:
+        return [
+          StateMessage.unavailable(
+            host: host.isEmpty ? 'The daemon' : host,
+            lastSeen: 'a minute',
+            action: again,
+          ),
+        ];
+      case StateKind.planned:
+        return const [
+          StateMessage.planned(
+            name: 'Inference',
+            note: 'This host does not report it yet.',
+          ),
+        ];
+      case StateKind.stale:
+        return [
+          const StateMessage.stale(age: 'a minute'),
+          const SizedBox(height: Space.s16),
+          ...(tab == 0 ? _usage(context) : _order(context)),
+        ];
+      case null:
+        return tab == 0 ? _usage(context) : _order(context);
+    }
+  }
+
+  // Usage.
+
+  List<Widget> _usage(BuildContext context) => [
+    const Label('Plans'),
+    const SizedBox(height: Space.s8),
+    ..._plans(context),
+    const SizedBox(height: Space.s32),
+    ..._tokens(context),
+  ];
+
+  List<Widget> _plans(BuildContext context) {
+    final e = Ember.of(context);
+    final plans = model.usage;
+    final all = model.providersOn(host);
+    final used = [
+      for (final p in all)
+        if (p.inUse) p,
+    ];
+    final unused = [
+      for (final p in all)
+        if (!p.inUse) p,
+    ];
+    if (all.isEmpty) {
+      if (!plans.loaded) return const [StateMessage.loading(lines: 3)];
+      final error = plans.error;
+      return [
+        error != null && error.isNotEmpty
+            ? StateMessage.error(
+                message: error,
+                retry: StateAction(
+                  'Try again',
+                  onTap: () => unawaited(model.open()),
+                ),
+              )
+            : const StateMessage.empty(message: 'No provider is set up yet.'),
+      ];
+    }
+    return [
+      if (plans.stale) ...[
+        StateMessage.stale(age: plans.oldestAge ?? 'a while'),
+        const SizedBox(height: Space.s12),
+      ],
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final two = constraints.maxWidth >= Layout.pageList / 2 + Space.s32;
+          final width = two
+              ? (constraints.maxWidth - Space.s12) / 2
+              : constraints.maxWidth;
+          return Wrap(
+            spacing: Space.s12,
+            runSpacing: Space.s12,
+            children: [
+              for (final p in used)
+                SizedBox(
+                  width: width,
+                  child: Box(
+                    child: ProviderBlock(providerReading(p, model.now)),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+      if (unused.isNotEmpty) ...[
+        const SizedBox(height: Space.s12),
+        Text(
+          'Not in use: ${[for (final p in unused) p.unusedFact.isEmpty ? p.name : '${p.name}, ${p.unusedFact}'].join('; ')}',
+          style: e.small.tint(e.muted),
+        ),
+      ],
+    ];
+  }
+
+  List<Widget> _tokens(BuildContext context) {
+    final e = Ember.of(context);
+    final days = usage.days;
+    final shares = usage.shares;
+    final header = Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: Space.s12,
+      runSpacing: Space.s8,
+      children: [
+        Text('Tokens', style: e.label.tint(e.muted)),
+        Segmented(
+          labels: [for (final days in usageWindows) '$days days'],
+          index: usageWindows.indexOf(usage.window),
+          onChanged: (i) => unawaited(usage.setWindow(usageWindows[i])),
+        ),
+      ],
+    );
+    final error = usage.error;
+    if (usage.loading) {
+      return [
+        header,
+        const SizedBox(height: Space.s8),
+        const StateMessage.loading(lines: 3),
+      ];
+    }
+    if (error != null && days.isEmpty) {
+      return [
+        header,
+        const SizedBox(height: Space.s8),
+        StateMessage.error(
+          message: error,
+          retry: StateAction('Try again', onTap: () => unawaited(usage.load())),
+        ),
+      ];
+    }
+    if (usage.totalTokens == 0) {
+      return [
+        header,
+        const SizedBox(height: Space.s8),
+        StateMessage.empty(
+          message: 'No tokens were used in the last ${usage.window} days.',
+        ),
+      ];
+    }
+    final paid = usage.paidUSD;
+    return [
+      header,
+      const SizedBox(height: Space.s8),
+      if (usage.stale) ...[
+        const StateMessage.stale(age: 'a while'),
+        const SizedBox(height: Space.s12),
+      ],
+      Box(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: Space.s12,
+              children: [
+                Text(
+                  '${spokenTokens(usage.totalTokens)} in ${usage.window} days',
+                  style: e.title,
+                ),
+                if (paid > 0)
+                  Text(
+                    '\$${paid.toStringAsFixed(2)} paid',
+                    style: e.mono.tint(e.muted),
+                  ),
+              ],
+            ),
+            const SizedBox(height: Space.s16),
+            DayChart(
+              days: [
+                for (final day in days)
+                  DayBar(
+                    label: day.label,
+                    value: day.tokens.toDouble(),
+                    words: barTokens(day.tokens),
+                    tip:
+                        '${day.label}, ${day.date}: ${shortTokens(day.tokens)} '
+                        'tokens',
+                    current: day.today,
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: Space.s32),
+      Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: Space.s12,
+        runSpacing: Space.s8,
+        children: [
+          Text('Where they went', style: e.label.tint(e.muted)),
+          Segmented(
+            labels: [for (final (_, label) in usageSplits) label],
+            index: usageSplits.indexWhere((s) => s.$1 == usage.by),
+            onChanged: (i) => unawaited(usage.splitBy(usageSplits[i].$1)),
+          ),
+        ],
+      ),
+      const SizedBox(height: Space.s8),
+      if (shares.isEmpty)
+        const StateMessage.empty(message: 'Nothing is recorded here yet.')
+      else
+        ShareList([
+          for (final share in shares.take(_shareLimit))
+            Share(
+              name: share.name,
+              value: shortTokens(share.tokens),
+              fraction: share.fraction,
+            ),
+        ]),
+      if (shares.length > _shareLimit) ...[
+        const SizedBox(height: Space.s8),
+        Text(
+          'And ${shares.length - _shareLimit} smaller ones.',
+          style: e.small.tint(e.muted),
+        ),
+      ],
+    ];
+  }
+
+  static const _shareLimit = 12;
+
+  // Order.
+
+  List<Widget> _order(BuildContext context) {
+    final e = Ember.of(context);
+    final again = StateAction(
+      'Try again',
+      onTap: () => unawaited(order.load()),
+    );
+    if (order.routing == null) {
+      final error = order.error;
+      return [
+        error == null
+            ? const StateMessage.loading(lines: 3)
+            : StateMessage.error(message: error, retry: again),
+      ];
+    }
+    final pools = order.pools;
+    if (pools.shown == null) {
+      return const [
+        StateMessage.empty(
+          message:
+              'No provider pool is set up on this host. Add one to the host\u2019s '
+              'factory settings and name it in a project\u2019s factory '
+              'defaults, then put it in order here.',
+        ),
+      ];
+    }
+    return [
+      Text(
+        'Work goes to the first provider in its list that has room. Drag to '
+        'change the order.',
+        style: e.body.tint(e.muted),
+      ),
+      const SizedBox(height: Space.s16),
+      if (order.stale) ...[
+        const StateMessage.stale(age: 'a while'),
+        const SizedBox(height: Space.s12),
+      ],
+      if (order.note case final note?) ...[
+        _Message(note),
+        const SizedBox(height: Space.s12),
+      ],
+      if (order.refusal case final refusal?) ...[
+        _Message('Not saved: $refusal', failed: true),
+        const SizedBox(height: Space.s12),
+      ],
+      if (pools.choices.isNotEmpty) ...[
+        Wrap(
+          spacing: Space.s12,
+          runSpacing: Space.s8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text('Pool', style: e.small.tint(e.muted)),
+            Segmented(
+              labels: pools.choices,
+              index: pools.choices.indexOf(pools.shown!.name),
+              onChanged: (i) => order.choosePool(pools.choices[i]),
+            ),
+          ],
+        ),
+        const SizedBox(height: Space.s16),
+      ],
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= Layout.narrow;
+          final lists = [for (final tier in orderTiers) _tier(context, tier)];
+          if (!wide) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (i, list) in lists.indexed) ...[
+                  if (i > 0) const SizedBox(height: Space.s20),
+                  list,
+                ],
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final (i, list) in lists.indexed) ...[
+                if (i > 0) const SizedBox(width: Space.s12),
+                Expanded(child: list),
+              ],
+            ],
+          );
+        },
+      ),
+      const SizedBox(height: Space.s8),
+      Text(order.poolWords, style: e.small.tint(e.muted)),
+      const SizedBox(height: Space.s32),
+      const Label('When a provider is busy'),
+      const SizedBox(height: Space.s8),
+      Box.flush(child: _rules(context)),
+    ];
+  }
+
+  Widget _tier(BuildContext context, String tier) {
+    final e = Ember.of(context);
+    final (name, hint) = switch (tier) {
+      'high' => ('High', 'Work you want soonest'),
+      'normal' => ('Normal', 'Most work'),
+      _ => ('Low', 'No hurry'),
+    };
+    final models = order.order(tier);
+    final busy = order.saving;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(name, style: e.strong),
+        Text(hint, style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s8),
+        OrderList(
+          name: name,
+          items: [
+            for (final model in models)
+              OrderItem(
+                id: model,
+                title: order.providerName(model),
+                detail: modelName(model),
+              ),
+          ],
+          onMove: busy
+              ? null
+              : (from, to) => unawaited(order.move(tier, from, to)),
+          onRemove: busy ? null : (i) => unawaited(order.remove(tier, i)),
+          additions: [
+            if (!busy)
+              for (final model in order.addable(tier))
+                MenuChoice(
+                  order.providerName(model),
+                  modelName(model),
+                  onSelect: () => unawaited(order.add(tier, model)),
+                ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _rules(BuildContext context) {
+    final saving = order.saving;
+    final rows = <Widget>[
+      if (order.metered.isNotEmpty)
+        _Rule(
+          title:
+              'Keep some of ${order.metered.map(order.profileName).join(' and ')} '
+              'for high priority',
+          detail: 'Normal and low work stops using it at this much of the week',
+          control: _pick(
+            tooltip: 'Change the share kept for high priority',
+            value: '${order.spillPercent}%',
+            choices: const [30, 40, 50, 60, 70, 80, 90, 100],
+            words: (v) => '$v%',
+            selected: order.spillPercent,
+            onSelect: saving
+                ? null
+                : (v) => unawaited(order.setSpillPercent(v)),
+          ),
+        ),
+      if (order.unlimited.isNotEmpty) ...[
+        _Rule(
+          title: 'Wait for a full-speed lane',
+          detail: order.waitForFullSpeed
+              ? 'On: work waits for a full-speed lane'
+              : 'Off: work starts anyway, more slowly',
+          control: Toggle(
+            value: order.waitForFullSpeed,
+            tooltip: 'Wait for a full-speed lane',
+            onChanged: saving
+                ? null
+                : (v) => unawaited(order.setWaitForFullSpeed(v)),
+          ),
+        ),
+        for (final profile in order.unlimited)
+          _Rule(
+            title: '${order.profileName(profile)}\u2019s full-speed lanes',
+            detail:
+                'More than this still run, but slower. At most '
+                '${order.turnLimit(profile)}.',
+            control: _pick(
+              tooltip:
+                  'Change the full-speed lanes of ${order.profileName(profile)}',
+              value: '${order.fullSpeedTurns(profile)}',
+              choices: [for (var i = 1; i <= order.turnLimit(profile); i++) i],
+              words: (v) => '$v',
+              selected: order.fullSpeedTurns(profile),
+              onSelect: saving
+                  ? null
+                  : (v) => unawaited(order.setFullSpeedTurns(profile, v)),
+            ),
+          ),
+      ],
+      _Rule(
+        title: 'Never review on this machine',
+        detail:
+            order.neverReviewBlocked ?? 'Reviews use the same order without it',
+        control: Toggle(
+          value: order.neverReviewBlocked == null && order.neverReviewsLocally,
+          tooltip: 'Never review on this machine',
+          onChanged: saving || order.neverReviewBlocked != null
+              ? null
+              : (v) => unawaited(order.setNeverReviewLocally(v)),
+        ),
+      ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, row) in rows.indexed) ...[
+          if (i > 0) const Hairline(),
+          row,
+        ],
+      ],
+    );
+  }
+
+  Widget _pick({
+    required String tooltip,
+    required String value,
+    required List<int> choices,
+    required String Function(int) words,
+    required int selected,
+    required ValueChanged<int>? onSelect,
+  }) => Menu(
+    alignEnd: true,
+    choices: [
+      for (final choice in choices)
+        MenuChoice(
+          words(choice),
+          '',
+          selected: choice == selected,
+          onSelect: onSelect == null ? null : () => onSelect(choice),
+        ),
+    ],
+    anchor: (context, toggle) =>
+        Btn(value, semanticLabel: '$tooltip: $value', onTap: toggle),
+  );
+}
+
+/// One rule: what it does in words, and its control.
+class _Rule extends StatelessWidget {
+  const _Rule({
+    required this.title,
+    required this.detail,
+    required this.control,
+  });
+
+  final String title;
+  final String detail;
+  final Widget control;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.s16,
+        vertical: Space.s12,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: e.bodyStrong),
+                const SizedBox(height: Space.s2),
+                Text(detail, style: e.small.tint(e.muted)),
+              ],
+            ),
+          ),
+          const SizedBox(width: Space.s12),
+          control,
+        ],
+      ),
+    );
+  }
+}
+
+/// What happened to the last change.
+class _Message extends StatelessWidget {
+  const _Message(this.text, {this.failed = false});
+
+  final String text;
+  final bool failed;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Semantics(
+      liveRegion: true,
+      child: Surface(
+        level: SurfaceLevel.surface,
+        tone: failed ? SurfaceTone.failing : SurfaceTone.attention,
+        child: Text(text, style: e.body),
+      ),
+    );
+  }
+}

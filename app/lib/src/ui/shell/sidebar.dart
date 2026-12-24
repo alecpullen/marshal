@@ -584,7 +584,7 @@ class _SidebarState extends State<Sidebar> {
     SettingsSectionKind.agents => Glyphs.person_2,
     SettingsSectionKind.secrets => Glyphs.lock,
     SettingsSectionKind.network => Glyphs.globe,
-    SettingsSectionKind.usage => Glyphs.chart_bar,
+    SettingsSectionKind.inference => Glyphs.gauge,
     SettingsSectionKind.notifications => Glyphs.bell,
     SettingsSectionKind.access => Glyphs.shield,
     SettingsSectionKind.factory => Glyphs.hammer,

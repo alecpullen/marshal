@@ -51,10 +51,6 @@ import 'package:marshal_app/src/client/contract.g.dart'
         NotifyTestState,
         NotifyTestTarget,
         StatusLink,
-        UsagePoint,
-        UsageReport,
-        UsageTotals,
-        AuditEvent,
         DiskStatus,
         WireBand,
         WireBandEntity,
@@ -142,7 +138,6 @@ import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
-import 'package:marshal_app/src/model/usage_model.dart';
 import 'package:marshal_app/src/model/audit_log_model.dart';
 import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
@@ -182,11 +177,17 @@ import 'package:marshal_app/src/ui/settings/environments_section.dart';
 import 'package:marshal_app/src/ui/settings/factory_section.dart';
 import 'package:marshal_app/src/ui/settings/general_section.dart';
 import 'package:marshal_app/src/ui/settings/host_grants_block.dart';
+
+import 'inference.dart';
+
 import 'package:marshal_app/src/ui/settings/hosts_section.dart';
 import 'package:marshal_app/src/ui/settings/models_section.dart';
 import 'package:marshal_app/src/ui/settings/network_section.dart';
 import 'package:marshal_app/src/ui/settings/secrets_section.dart';
-import 'package:marshal_app/src/ui/settings/usage_section.dart';
+import 'package:marshal_app/src/model/disk_model.dart';
+import 'package:marshal_app/src/model/inference_model.dart';
+import 'package:marshal_app/src/ui/inference/inference_button.dart';
+import 'package:marshal_app/src/ui/settings/inference_section.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 import 'package:marshal_app/src/ui/settings/access_section.dart';
 import 'package:marshal_app/src/ui/settings/audit_section.dart';
@@ -1665,7 +1666,9 @@ Widget barPlace(String name, {bool usage = true}) {
     hosts: shellHosts,
     place: place,
     now: shellNow,
-    planUsage: usage ? _plans() : null,
+    inference: usage
+        ? inferenceFixture(shellNow, plans: inferencePlans(shellNow))
+        : null,
     spendToday: r'$4.20 today',
     spendTooltip: r'Daily spend: $4.20 of $20.00',
     onRetry: () {},
@@ -3830,46 +3833,47 @@ ProviderUsageModel _edgePlans({bool stale = true}) =>
       now: () => shellNow,
     );
 
-/// The plan-usage model for one Floor usage state: loading, empty (no provider
-/// reports a window), stale, error, or the host unavailable.
-ProviderUsageModel _floorUsageFixture(StateKind state) => switch (state) {
-  StateKind.loading => ProviderUsageModel.fixture(now: () => shellNow),
-  StateKind.empty => ProviderUsageModel.fixture(
-    hosts: [
-      HostPlanUsage(
-        host: 'local',
-        answer: contract.ProviderUsageAnswer(
-          providers: [contract.ProviderUsage(provider: 'local')],
-        ),
-      ),
-    ],
-    now: () => shellNow,
-  ),
-  StateKind.stale => ProviderUsageModel.fixture(
-    hosts: _planHosts(stale: true),
-    now: () => shellNow,
-  ),
-  StateKind.error => ProviderUsageModel.fixture(
-    hosts: const [
-      HostPlanUsage(
-        host: 'local',
-        answer: null,
-        error: 'the host did not answer',
-      ),
-    ],
-    now: () => shellNow,
-  ),
-  _ => ProviderUsageModel.fixture(
-    hosts: const [
-      HostPlanUsage(
-        host: 'local',
-        answer: null,
-        error: 'Host "local" is not available',
-      ),
-    ],
-    now: () => shellNow,
-  ),
-};
+/// The *Inference* panel on its own, with the readings a case holds.
+Widget _inferencePanel({StateKind? state}) {
+  final model = inferenceFixture(shellNow);
+  final providers = [
+    for (final p in model.providers)
+      if (p.inUse) providerReading(p, shellNow),
+  ];
+  final panel = switch (state) {
+    StateKind.loading => const InferencePanel(loading: true),
+    StateKind.empty => const InferencePanel(),
+    StateKind.stale => InferencePanel(providers: providers, staleAge: '12m'),
+    StateKind.error => InferencePanel(
+      error: 'the host did not answer',
+      onRetry: () {},
+    ),
+    // A host that does not answer, or refuses the page, takes the whole
+    // place with it, so these draw the kit's message in the panel's frame.
+    StateKind.unavailable => const SizedBox(
+      width: Layout.inference,
+      child: Box(child: StateMessage.unavailable(host: 'local')),
+    ),
+    StateKind.unauthorized => const SizedBox(
+      width: Layout.inference,
+      child: Box(child: StateMessage.unauthorized(host: 'local')),
+    ),
+    _ => InferencePanel(
+      providers: providers,
+      unused: const [('Opencode go', '82% of the month')],
+      updated: model.updatedWords,
+      onAllUsage: () {},
+      onOrder: () {},
+    ),
+  };
+  return Align(
+    alignment: Alignment.topRight,
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(Space.s16),
+      child: panel,
+    ),
+  );
+}
 
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
@@ -3885,7 +3889,10 @@ Widget _settings({
   AuditLogModel? auditLog,
   ModelsConfig modelsConfig = _settingsModels,
   FactoryReviewStatsModel? reviewStats,
+  int inferenceTab = 0,
 }) {
+  final inference = inferenceFixture(shellNow, plans: plans);
+  inference.tab.value = inferenceTab;
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
     [
@@ -4053,39 +4060,7 @@ Widget _settings({
     ],
     loaded: const {'go-service': _settingsEnvLoaded},
   );
-  final usage = UsageModel.fixture(
-    report: const UsageReport(
-      range: '7d',
-      totals: UsageTotals(
-        costUSD: 12.4,
-        promptTokens: 820000,
-        completionTokens: 96000,
-        agentHours: 6.5,
-        pRsShipped: 3,
-      ),
-      series: [
-        UsagePoint(key: 'go-service', costUSD: 7.25, tokens: 610000),
-        UsagePoint(key: 'widgets', costUSD: 5.15, tokens: 306000),
-      ],
-    ),
-    audit: const [
-      AuditEvent(ts: '2026-11-17T03:00:00Z', event: 'prune', bytes: 1048576),
-      AuditEvent(ts: '2026-11-17T02:00:00Z', event: 'spawn', agentID: 'a-1'),
-    ],
-    disk: const DiskStatus(
-      repos: 734003200,
-      work: 209715200,
-      total: 943718400,
-      measuredAt: '2026-11-17T04:00:00Z',
-      budgetMB: 4096,
-      factoryLive: 419430400,
-      factoryAwaiting: 104857600,
-      floor: 5368709120,
-      free: 21474836480,
-      freeKnown: true,
-    ),
-    now: () => shellNow,
-  );
+  final usage = usageFixture(shellNow);
   // What changed on this host, from every surface (who-did-what plan 3, task
   // 2): a person approving work over the web listener, the owner adding a host
   // over the socket, an MCP client calling a tool, a project added, and one
@@ -4316,8 +4291,13 @@ Widget _settings({
           SecretsSection(model: secrets, state: state),
       SettingsSectionKind.network: (state) =>
           NetworkSection(model: network, state: state),
-      SettingsSectionKind.usage: (state) =>
-          UsageSection(model: usage, state: state, host: 'local', plans: plans),
+      SettingsSectionKind.inference: (state) => InferenceSection(
+        model: inference,
+        usage: usage,
+        order: orderFixture(),
+        host: 'local',
+        state: state,
+      ),
       SettingsSectionKind.notifications: (state) =>
           NotificationsSection(model: notifications, state: state),
       SettingsSectionKind.access: (state) =>
@@ -4326,6 +4306,7 @@ Widget _settings({
         model: factoryLanes,
         state: state,
         reviewStats: reviewStats,
+        disk: DiskModel.fixture(status: _settingsDisk),
       ),
       SettingsSectionKind.audit: (state) =>
           AuditSection(model: audit, state: state),
@@ -4334,6 +4315,19 @@ Widget _settings({
     },
   );
 }
+
+const _settingsDisk = DiskStatus(
+  repos: 734003200,
+  work: 209715200,
+  total: 943718400,
+  measuredAt: '2026-11-17T04:00:00Z',
+  budgetMB: 4096,
+  factoryLive: 419430400,
+  factoryAwaiting: 104857600,
+  floor: 5368709120,
+  free: 21474836480,
+  freeKnown: true,
+);
 
 /// The source the Settings fixture's designer shows: two layers and a setup
 /// command, so the panel has facts to report.
@@ -5198,26 +5192,22 @@ final screens = <ScreenCase>[
         kind: () => _floorPlanChanges(changes: 2, drafts: 1, state: kind),
     },
   ),
-  // The Floor's plan-usage indicator and popover (usage UI design §2.6): the
-  // indicator shows the fullest window across the hosts in scope, and the
-  // popover lists each provider's windows, resets, ages and errors.
+  // The gauge button's *Inference* panel, open under the bar on a real place,
+  // and the panel on its own in each of its states.
   ScreenCase(
-    name: 'factory floor · plan usage',
-    ready: () => _OpenUsageMenu(child: _floorScreen(usage: _plans())),
+    name: 'inference · panel on the bar',
+    ready: () => _OpenInference(child: barPlace('now')),
     states: {
       for (final kind in requiredStates)
-        kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
+        kind: () => _inferencePanel(state: kind),
     },
   ),
-  // The plan-usage popover the indicator opens (usage UI design §2.6, §3.5),
-  // drawn open on its own: no other case shows it, so a broken popover passed
-  // every state gauntlet while the indicator beside it looked fine.
   ScreenCase(
-    name: 'factory floor · plan usage popover',
-    ready: () => _usageMenuScreen(),
+    name: 'inference · panel',
+    ready: () => _inferencePanel(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _usageMenuScreen(state: kind),
+        kind: () => _inferencePanel(state: kind),
     },
   ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
@@ -7420,10 +7410,10 @@ final screens = <ScreenCase>[
   ),
   ScreenCase(
     name: 'settings · agents',
-    ready: () => _settings(section: 4),
+    ready: () => _settings(section: 5),
     states: {
       for (final kind in requiredStates)
-        kind: () => _settings(section: 4, state: kind),
+        kind: () => _settings(section: 5, state: kind),
     },
   ),
   ScreenCase(
@@ -7469,14 +7459,6 @@ final screens = <ScreenCase>[
     ),
   ScreenCase(
     name: 'settings · secrets',
-    ready: () => _settings(section: 5),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _settings(section: 5, state: kind),
-    },
-  ),
-  ScreenCase(
-    name: 'settings · network',
     ready: () => _settings(section: 6),
     states: {
       for (final kind in requiredStates)
@@ -7484,21 +7466,27 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · usage',
+    name: 'settings · network',
     ready: () => _settings(section: 7),
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 7, state: kind),
     },
   ),
-  // The *Plans* group above the spend chart (decision 3): absent without a
-  // reading, present with one.
   ScreenCase(
-    name: 'settings · usage · plans',
-    ready: () => _settings(section: 7, plans: _plans()),
+    name: 'settings · inference · usage',
+    ready: () => _settings(section: 4),
     states: {
       for (final kind in requiredStates)
-        kind: () => _settings(section: 7, state: kind, plans: _plans()),
+        kind: () => _settings(section: 4, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · order',
+    ready: () => _settings(section: 4, inferenceTab: 1),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 4, state: kind, inferenceTab: 1),
     },
   ),
   ScreenCase(
@@ -13217,8 +13205,8 @@ Widget _workerAskPanel({required bool question}) {
   );
 }
 
-Widget _floorScreen({StateKind? state, ProviderUsageModel? usage}) =>
-    _floorWith(_floorModel(), state: state, usage: usage);
+Widget _floorScreen({StateKind? state}) =>
+    _floorWith(_floorModel(), state: state);
 
 /// A Floor row carrying [count] signals, for the signal-chip fixtures.
 Widget _floorSignals({int count = 1, FloorHealthLine? health}) {
@@ -13485,7 +13473,7 @@ Widget _floorWith(
   bool pinned = false,
   bool itemBuilder = false,
   FloorSeenModel? seen,
-  ProviderUsageModel? usage,
+  InferenceModel? inference,
   bool pauseWired = false,
   List<FloorListGroup>? groups,
   FloorHealthLine? health,
@@ -13494,7 +13482,7 @@ Widget _floorWith(
   model: model,
   now: shellNow,
   seen: seen,
-  usage: usage,
+  inference: inference,
   groups: groups ?? floorGroupsOf(model, shellNow),
   onApproveTogether: onApproveTogether,
   foldOverrides: foldOverrides,
@@ -15193,143 +15181,28 @@ RouteChangeReport _routeChangeReport() => const RouteChangeReport(
   ],
 );
 
-/// The usage popover as the Floor draws it, open under the top bar's right
-/// edge, with rows shaped like the readings [_planHosts] reports.
-Widget _usageMenuScreen({StateKind? state}) {
-  const rows = [
-    UsageMenuRow(
-      provider: 'Ollama Cloud',
-      age: '4m',
-      windows: [
-        UsageMenuWindow(label: '5 hours', fraction: .72, resetAt: '14:00'),
-        UsageMenuWindow(label: 'week', fraction: .31, resetAt: 'Fri'),
-      ],
-    ),
-    UsageMenuRow(
-      provider: 'Ollama Cloud Pro',
-      plan: 'pro',
-      age: '4m',
-      windows: [
-        UsageMenuWindow(label: 'month', fraction: .275, resetAt: 'Jan 10'),
-      ],
-      balances: [
-        UsageMenuBalance(label: 'included', remaining: 72.5, currency: 'USD'),
-        UsageMenuBalance(label: 'purchased', remaining: 25, currency: 'USD'),
-      ],
-    ),
-    UsageMenuRow(
-      provider: 'Chatgpt',
-      plan: 'plus',
-      age: '2m',
-      windows: [
-        UsageMenuWindow(label: '5 hours', fraction: .94, resetAt: '12:41'),
-        UsageMenuWindow(label: 'week', fraction: .5, resetAt: 'Wed'),
-      ],
-    ),
-    UsageMenuRow(
-      provider: 'Claude agent',
-      plan: 'pro',
-      age: '3m',
-      windows: [
-        UsageMenuWindow(label: '5 hours', fraction: .48, resetAt: '16:20'),
-        UsageMenuWindow(label: 'week', fraction: .341, resetAt: 'Sun'),
-      ],
-    ),
-  ];
-  Widget menu(double cap) => switch (state) {
-    StateKind.loading => UsageMenu(
-      rows: const [],
-      loading: true,
-      maxHeight: cap,
-    ),
-    StateKind.empty => UsageMenu(rows: const [], maxHeight: cap),
-    StateKind.stale => UsageMenu(
-      rows: rows,
-      stale: true,
-      staleAge: '12m',
-      maxHeight: cap,
-    ),
-    StateKind.error => UsageMenu(
-      rows: const [],
-      error: 'the host did not answer',
-      onRetry: () {},
-      maxHeight: cap,
-    ),
-    // The two states the popover has no message of its own for: a host that
-    // does not answer or refuses the page takes the whole Floor with it, so
-    // the case draws the kit's message in the popover's frame.
-    StateKind.unavailable => const SizedBox(
-      width: Layout.sidebar,
-      child: Box(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [StateMessage.unavailable(host: 'local')],
-        ),
-      ),
-    ),
-    StateKind.unauthorized => const SizedBox(
-      width: Layout.sidebar,
-      child: Box(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [StateMessage.unauthorized(host: 'local')],
-        ),
-      ),
-    ),
-    _ => UsageMenu(rows: rows, maxHeight: cap),
-  };
-  return LayoutBuilder(
-    builder: (context, box) => Align(
-      alignment: Alignment.topRight,
-      child: Padding(
-        padding: const EdgeInsets.all(Space.s16),
-        // The room under the anchor, as the Floor passes it on.
-        child: menu(box.maxHeight - Space.s16 * 2),
-      ),
-    ),
-  );
-}
-
 /// Opens the first menu anchor below it once the first frame is drawn, so a
 /// case shows a popover open on the real screen, under the real control that
 /// opens it. A popover drawn alone cannot show where it lands or what is
 /// behind it.
-class _OpenUsageMenu extends StatefulWidget {
-  const _OpenUsageMenu({required this.child});
+class _OpenInference extends StatefulWidget {
+  const _OpenInference({required this.child});
 
   final Widget child;
 
   @override
-  State<_OpenUsageMenu> createState() => _OpenUsageMenuState();
+  State<_OpenInference> createState() => _OpenInferenceState();
 }
 
-class _OpenUsageMenuState extends State<_OpenUsageMenu> {
+class _OpenInferenceState extends State<_OpenInference> {
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      bool holdsBolt(Element element) {
-        var found = false;
-        void look(Element e) {
-          if (found) return;
-          final w = e.widget;
-          if (w is RichText && w.text.toPlainText().contains('⚡')) {
-            found = true;
-            return;
-          }
-          e.visitChildren(look);
-        }
-
-        look(element);
-        return found;
-      }
-
       void visit(Element element) {
-        if (element.widget is RawMenuAnchor && holdsBolt(element)) {
-          element.visitChildren(
-            (child) => MenuController.maybeOf(child)?.open(),
-          );
+        if (element.widget is GaugeButton) {
+          (element.widget as GaugeButton).onTap?.call();
           return;
         }
         element.visitChildren(visit);

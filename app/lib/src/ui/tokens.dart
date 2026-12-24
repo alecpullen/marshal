@@ -579,6 +579,9 @@ abstract final class Sizes {
 abstract final class Layout {
   static const double sidebar = 252;
 
+  /// The *Inference* panel under the bar's gauge button.
+  static const double inference = 360;
+
   /// A menu whose explanations are meant to stay on one line.
   static const double menuWide = 304;
 

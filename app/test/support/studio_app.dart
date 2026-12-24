@@ -69,11 +69,12 @@ import 'package:marshal_app/src/ui/settings/network_section.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 import 'package:marshal_app/src/ui/settings/secrets_section.dart';
 import 'package:marshal_app/src/ui/settings/settings_place.dart';
-import 'package:marshal_app/src/ui/settings/usage_section.dart';
+import 'package:marshal_app/src/ui/settings/inference_section.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../model/support.dart';
 import 'fake_services.dart';
+import 'inference.dart';
 import 'pulls.dart';
 
 /// The Studio under the router the app runs it on, as `main.dart` builds it
@@ -400,8 +401,13 @@ class _HostPlaces {
             SecretsSection(model: models.secrets, state: state),
         SettingsSectionKind.network: (state) =>
             NetworkSection(model: models.network, state: state),
-        SettingsSectionKind.usage: (state) =>
-            UsageSection(model: models.usage, state: state, host: host),
+        SettingsSectionKind.inference: (state) => InferenceSection(
+          model: inferenceFixture(fixture.clock.now()),
+          usage: models.usage,
+          order: orderFixture(),
+          host: host,
+          state: state,
+        ),
         SettingsSectionKind.notifications: (state) =>
             NotificationsSection(model: models.notifications, state: state),
         SettingsSectionKind.access: (state) =>

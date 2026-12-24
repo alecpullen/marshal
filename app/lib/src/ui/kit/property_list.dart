@@ -15,6 +15,7 @@ class Property {
     this.mono = false,
     this.onTap,
     this.tone,
+    this.note,
   });
 
   final String label;
@@ -26,6 +27,9 @@ class Property {
 
   /// Colours the value, such as `ok` for "1 of 1 passed".
   final Status? tone;
+
+  /// A second, quieter line under the value: why it is what it is.
+  final String? note;
 }
 
 /// A two-column list of facts (design-system.md §5): the label in `small`
@@ -77,11 +81,28 @@ class _PropertyRow extends StatelessWidget {
     final style = property.onTap == null
         ? base
         : base.copyWith(decoration: TextDecoration.underline);
-    final value = Text(
+    final said = Text(
       property.value,
       style: style,
       textAlign: spread ? TextAlign.end : null,
     );
+    final note = property.note;
+    final value = note == null || note.isEmpty
+        ? said
+        : Column(
+            crossAxisAlignment: spread
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              said,
+              Text(
+                note,
+                style: e.small.tint(e.muted),
+                textAlign: spread ? TextAlign.end : null,
+              ),
+            ],
+          );
     final linked = property.onTap != null;
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
     return Row(

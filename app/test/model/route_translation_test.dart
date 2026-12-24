@@ -109,9 +109,9 @@ void main() {
     ),
     ('#settings/bogus', null),
 
-    // Usage and audit.
-    ('#usage', Place(PlaceKind.settings, section: 'usage')),
-    ('#usage?tab=disk', Place(PlaceKind.settings, section: 'usage')),
+    // The old Usage page is Inference.
+    ('#usage', Place(PlaceKind.settings, section: 'inference')),
+    ('#usage?tab=disk', Place(PlaceKind.settings, section: 'inference')),
 
     // Watches: the list and its schedules.
     ('#watches', Place(PlaceKind.automations, section: 'watches')),
@@ -162,8 +162,8 @@ void main() {
 
     // Where an older page's route moved to (`redirectLegacy`).
     ('#clients', Place(PlaceKind.library, section: 'mcp')),
-    ('#disk', Place(PlaceKind.settings, section: 'usage')),
-    ('#activity', Place(PlaceKind.settings, section: 'usage')),
+    ('#disk', Place(PlaceKind.settings, section: 'factory')),
+    ('#activity', Place(PlaceKind.settings, section: 'audit')),
 
     // Nothing parsed these either.
     ('#bogus', null),

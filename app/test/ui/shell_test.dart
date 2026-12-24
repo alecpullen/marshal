@@ -33,6 +33,7 @@ import 'package:marshal_app/src/ui/thread/transcript.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/nav_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/inference_model.dart';
 import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/route_translation.dart' show StartPlace;
 import 'package:marshal_app/src/model/overview_model.dart'
@@ -754,10 +755,10 @@ void main() {
       'Environments',
       'Connections',
       'Models and routing',
+      'Inference',
       'External agents',
       'Secrets',
       'Network',
-      'Usage and audit',
       'Notifications',
       'Access',
       'General',
@@ -1738,7 +1739,7 @@ void main() {
     expect(find.byTooltip('Add a project'), findsOneWidget);
   });
 
-  testWidgets('the Floor shows plan usage and its popover when tapped', (
+  testWidgets('the gauge names a nearly full provider and opens the panel', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1200, 900);
@@ -1769,6 +1770,16 @@ void main() {
     );
     addTearDown(plans.dispose);
 
+    final inference = InferenceModel(
+      usage: plans,
+      healthFor: (_) => null,
+      projectsFor: (_) => const [],
+      clientFor: (_) => null,
+      hosts: () => const ['local'],
+      now: () => DateTime.utc(2026, 12, 13, 8),
+    );
+    addTearDown(inference.dispose);
+
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
@@ -1777,6 +1788,7 @@ void main() {
             store: fixture.store,
             inbox: asks,
             plans: plans,
+            inference: inference,
           ),
           initialPlace: const Place.floor(),
         ),
@@ -1784,22 +1796,25 @@ void main() {
     );
     await settle(tester);
 
-    expect(find.text('⚡'), findsOneWidget);
-    expect(find.text('40%'), findsOneWidget);
+    // Inside the plan the bar names nobody.
+    expect(find.byType(GaugeButton), findsOneWidget);
+    expect(find.text('Chatgpt 94%'), findsNothing);
 
     // The reading arrives after the place is drawn: no navigation and no other
-    // store's event is needed to see the indicator move.
+    // store's event is needed to see the button say so.
     usage.hot = true;
     await tester.runAsync(() => plans.read());
     await tester.pump();
-    expect(find.text('94%'), findsOneWidget);
+    expect(find.text('Chatgpt 94%'), findsOneWidget);
 
-    // Tapping the indicator opens the popover, listing the providers' windows.
-    await tester.tap(find.text('⚡'));
-    await tester.pump();
+    // Tapping the button opens the panel, listing the providers' windows.
+    await tester.tap(find.byType(GaugeButton));
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
     expect(find.text('Chatgpt'), findsOneWidget);
     expect(find.text('Claude agent'), findsOneWidget);
-    expect(find.text('week'), findsNWidgets(2));
+    expect(find.text('Week'), findsNWidgets(2));
+    expect(find.text('All usage'), findsOneWidget);
+    expect(find.text('Change the order'), findsOneWidget);
   });
 
   testWidgets(

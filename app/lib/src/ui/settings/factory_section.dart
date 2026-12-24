@@ -1,7 +1,9 @@
+import '../../model/disk_model.dart';
 import '../../model/factory_review_stats_model.dart';
 import '../../model/factory_settings_model.dart';
 import '../../model/host_grants_model.dart';
 import '../kit/kit.dart';
+import 'disk_block.dart';
 import 'host_grants_block.dart';
 
 /// Settings' Factory section (F7 decision 7, queue plan 5): how many work items
@@ -22,7 +24,11 @@ class FactorySection extends StatelessWidget {
     this.state,
     this.grants,
     this.reviewStats,
+    this.disk,
   });
+
+  /// The host's disk use and its prune, or null in a build that shows none.
+  final DiskModel? disk;
 
   final FactorySettingsModel model;
 
@@ -51,6 +57,10 @@ class FactorySection extends StatelessWidget {
           if (reviewStats case final reviewStats?) ...[
             const SizedBox(height: Space.s24),
             _reviewStats(context, reviewStats),
+          ],
+          if (disk case final disk?) ...[
+            const SizedBox(height: Space.s24),
+            DiskBlock(model: disk),
           ],
           if (grants case final grants?) ...[
             const SizedBox(height: Space.s24),

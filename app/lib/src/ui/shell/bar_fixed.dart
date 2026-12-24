@@ -1,14 +1,14 @@
-import '../../model/provider_usage_model.dart';
+import '../../model/inference_model.dart';
+import '../inference/inference_button.dart';
 import '../kit/kit.dart';
 import '../shared/new_menu.dart';
-import 'plan_usage.dart';
 
-/// The bar's fixed group, the same on every page: the usage tracker, today's
-/// spend, the needs-you tray with its count, and *New*.
+/// The bar's fixed group, the same on every page: the gauge button with what
+/// it has to say, the needs-you tray with its count, and *New*.
 class BarFixedGroup extends StatelessWidget {
   const BarFixedGroup({
     super.key,
-    required this.usage,
+    required this.inference,
     required this.spend,
     required this.spendTooltip,
     required this.needsYou,
@@ -17,12 +17,17 @@ class BarFixedGroup extends StatelessWidget {
     required this.onNewAgent,
     required this.agentFirst,
     required this.newLabel,
+    this.onAllUsage,
+    this.onOrder,
   });
+
+  final VoidCallback? onAllUsage;
+  final VoidCallback? onOrder;
 
   /// Whether the main part is written out; false where room is short.
   final bool newLabel;
 
-  final ProviderUsageModel? usage;
+  final InferenceModel? inference;
 
   /// "$4.20 today", or null when nothing was read or there is no room.
   final String? spend;
@@ -41,9 +46,14 @@ class BarFixedGroup extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (usage case final usage?) PlanUsageIndicator(usage),
-        if (spend != null) ...[
-          SpendMeter(label: spend, tooltip: spendTooltip),
+        if (inference case final inference?) ...[
+          InferenceButton(
+            model: inference,
+            spend: spend,
+            spendTooltip: spendTooltip,
+            onAllUsage: onAllUsage,
+            onOrder: onOrder,
+          ),
           const SizedBox(width: Space.s12),
         ],
         IconBtn(

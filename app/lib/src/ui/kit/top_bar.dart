@@ -6,41 +6,16 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'btn.dart';
 import 'dot.dart';
+import 'gauge_button.dart';
 import 'hairline.dart';
 import 'icon_btn.dart';
 import 'menu.dart';
 import 'new_button.dart';
 import 'meter.dart';
-import 'press.dart';
 import 'surface.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 import 'page_bar.dart';
-
-/// The plan usage the bar's indicator draws (the unified usage-tracking plan,
-/// design-system.md §10).
-///
-/// It is the kit's own shape rather than the model's, so the kit never imports
-/// `model/`: the caller maps the fullest window across the hosts in scope onto
-/// it. `fraction` is that window's used share and `fault` is true when it is
-/// limited or at 90% or more; tapping it calls [onTap].
-@immutable
-class TelemetryUsage {
-  const TelemetryUsage({
-    required this.fraction,
-    required this.onTap,
-    this.fault = false,
-    this.anchor,
-  });
-
-  final double fraction;
-  final bool fault;
-  final VoidCallback onTap;
-
-  /// Wraps the drawn indicator, so a popover anchors to the indicator itself
-  /// and opens under it, rather than under the whole bar. Null draws it bare.
-  final Widget Function(Widget indicator)? anchor;
-}
 
 /// A compact host status chip a page puts in the top bar's `extras`.
 class HostChip extends StatelessWidget {
@@ -111,7 +86,6 @@ class TopBar extends StatelessWidget {
     this.extras = const [],
     this.facts = const [],
     this.actions = const [],
-    this.usage,
     this.leading,
     this.search,
     this.status,
@@ -130,17 +104,13 @@ class TopBar extends StatelessWidget {
   /// At most one primary `Btn`, and it comes first.
   final List<Widget> actions;
 
-  /// The plan usage indicator beside the spend meter (usage UI design §2.6).
-  /// Null draws none: a host with no reader has no indicator at all.
-  final TelemetryUsage? usage;
-
   /// The shell's chrome: the drawer toggle on the compact bar.
   final Widget? leading;
 
   /// The shell's chrome: the search field (wide) or its icon (compact).
   final Widget? search;
 
-  /// The shell's chrome: the usage indicator (wide), Needs you (compact).
+  /// The shell's chrome: Needs you (compact).
   final Widget? status;
 
   final bool compact;
@@ -160,17 +130,15 @@ class TopBar extends StatelessWidget {
       builder: (context, constraints) {
         final textScaler = MediaQuery.textScalerOf(context);
         // Measured in the text's own units: at twice the size the bar needs
-        // twice the width for the same layout, so the usage meter drops out
-        // (usage UI design §2.6, as the telemetry bar did).
+        // twice the width for the same layout.
         final wideEnough =
             constraints.maxWidth >= Layout.narrow * textScaler.scale(1);
-        final shownUsage = wideEnough ? usage : null;
         // At enlarged text a compact bar that narrow in text units gives its
         // page facts way so the screen's content keeps its room
         // (design-system.md §4, §11): the title and the shell's chrome stay
         // and the actions keep their row.
         final giveWay = !wideEnough && textScaler.scale(1) > 1;
-        if (compact) return _compact(e, shownUsage, giveWay: giveWay);
+        if (compact) return _compact(context, e, giveWay: giveWay);
         return Surface.flush(
           level: SurfaceLevel.surface,
           bordered: false,
@@ -184,7 +152,7 @@ class TopBar extends StatelessWidget {
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: Space.s16),
-                  child: _wide(e, shownUsage),
+                  child: _wide(e),
                 ),
               ),
               const Hairline(),
@@ -198,11 +166,10 @@ class TopBar extends StatelessWidget {
   /// The wide row: the page's header takes the room the rest leaves, as an
   /// `Expanded` would. When the row cannot hold everything — the window is a
   /// little wider than `Layout.narrow` with the panel open, or the text is
-  /// scaled up — the shell's search, then the actions, then the facts and
-  /// then the usage indicator give way in that order, each laid out at its
-  /// own width but drawn not at all, so the title stays and no row overflows.
+  /// scaled up — the shell's search, then the actions and then the facts
+  /// give way in that order, each laid out at its own width but drawn not at all, so the title stays and no row overflows.
   /// The header's own extras give way inside it first (`_SequentialHeader`).
-  Widget _wide(Ember e, TelemetryUsage? usage) {
+  Widget _wide(Ember e) {
     final children = <Widget>[];
     if (leading != null) children.add(leading!);
     final header = children.length;
@@ -233,8 +200,6 @@ class TopBar extends StatelessWidget {
     if (status != null) children.add(status!);
     final factStart = children.length;
     children.addAll(facts);
-    final usageIndex = usage == null ? -1 : children.length;
-    if (usage != null) children.add(_UsageIndicator(usage));
     final actionStart = children.length;
     children.addAll(actions);
     return _WideRow(
@@ -243,7 +208,6 @@ class TopBar extends StatelessWidget {
         if (searchIndex >= 0) searchIndex,
         for (var i = actionStart; i < children.length; i++) i,
         for (var i = factStart; i < factStart + facts.length; i++) i,
-        if (usageIndex >= 0) usageIndex,
       ],
       children: children,
     );
@@ -253,7 +217,8 @@ class TopBar extends StatelessWidget {
   /// the second the page's subtitle, extras, facts and actions when any. At
   /// enlarged text that is too narrow in text units (`giveWay`) the second row
   /// keeps only the actions.
-  Widget _compact(Ember e, TelemetryUsage? usage, {bool giveWay = false}) {
+  Widget _compact(BuildContext context, Ember e, {bool giveWay = false}) {
+    final gauge = GaugeScope.maybeOf(context);
     // New always sits beside the title, at its far end.
     final beside = actions.whereType<NewButton>().toList();
     final rest = [
@@ -263,11 +228,7 @@ class TopBar extends StatelessWidget {
     // Icons alone sit there too, left of New: a row of their own holding one
     // `+` or `⋯` is a control wrapped for nothing. Without New they stay under
     // a title whose page has more to say on that row.
-    final said =
-        subtitle != null ||
-        extras.isNotEmpty ||
-        facts.isNotEmpty ||
-        usage != null;
+    final said = subtitle != null || extras.isNotEmpty || facts.isNotEmpty;
     final inline =
         (beside.isNotEmpty || !said) &&
         rest.every(
@@ -309,6 +270,10 @@ class TopBar extends StatelessWidget {
                     status!,
                   ],
                   if (inline) ...rest,
+                  if (gauge != null) ...[
+                    const SizedBox(width: Space.s6),
+                    gauge.button(context, false),
+                  ],
                   ...beside,
                 ],
               ),
@@ -338,7 +303,6 @@ class TopBar extends StatelessWidget {
                       ),
                     if (!giveWay) ...extras,
                     if (!giveWay) ...facts,
-                    if (usage != null && !giveWay) _UsageIndicator(usage),
                     if (!inline) ...rest,
                   ],
                 ),
@@ -363,7 +327,6 @@ typedef TopBarBuilder = Widget Function({
   List<Widget> extras,
   List<Widget> facts,
   List<Widget> actions,
-  TelemetryUsage? usage,
 });
 
 /// Carries the shell's bar to every page (design-system.md §5): the shell
@@ -413,40 +376,6 @@ class SpendMeter extends StatelessWidget {
         tooltip: tooltip,
       ),
     );
-  }
-}
-
-/// The plan usage indicator: one `Meter` inside the bar, as the spend meter
-/// is. Its label is `⚡`, its value the percentage, and a fault is drawn in
-/// `err`. Tapping it opens the usage popover.
-class _UsageIndicator extends StatelessWidget {
-  const _UsageIndicator(this.usage);
-
-  final TelemetryUsage usage;
-
-  @override
-  Widget build(BuildContext context) {
-    final share = usage.fraction.clamp(0.0, 1.0);
-    final value = '${(share * 100).round()}%';
-    final tooltip =
-        'Plan usage: $value${usage.fault ? ', near the limit' : ''}';
-    final meter = usage.fault
-        ? Meter.fault(
-            label: '⚡',
-            value: value,
-            fraction: share,
-            tooltip: tooltip,
-          )
-        : Meter(label: '⚡', value: value, fraction: share, tooltip: tooltip);
-    final indicator = SizedBox(
-      width: MediaQuery.textScalerOf(context).scale(Space.s32 * 4),
-      child: Press(
-        onTap: usage.onTap,
-        semanticLabel: tooltip,
-        builder: (context, state) => meter,
-      ),
-    );
-    return usage.anchor?.call(indicator) ?? indicator;
   }
 }
 

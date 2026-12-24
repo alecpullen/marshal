@@ -13,7 +13,7 @@ import '../../model/floor_seen_model.dart';
 import '../../model/floor_timeline_model.dart';
 import '../../model/model_choices.dart' show ModelChoice, RouteRole, RouteSpec;
 import '../../model/overview_model.dart' show HostCapacity;
-import '../../model/provider_usage_model.dart';
+import '../../model/inference_model.dart';
 import '../../model/rack_model.dart'
     show RackChildTint, RackSlot, parkedGroupKey, rackFolded, workerRackKey;
 import '../../model/thread_ref.dart';
@@ -24,7 +24,6 @@ import '../kit/kit.dart';
 import '../shared/new_menu.dart';
 import '../shared/phone_back.dart';
 import '../shared/phone_filters_sheet.dart';
-import '../shell/plan_usage.dart';
 import 'floor_item_view.dart';
 import 'floor_list.dart';
 import 'floor_plan_changes.dart';
@@ -111,7 +110,8 @@ class FloorScreen extends StatefulWidget {
     this.onViewChanged,
     this.onQueueViewChanged,
     this.onQueueChainChanged,
-    this.usage,
+    this.inference,
+    this.onOpenInference,
     this.onChangeModels,
     this.models = const [],
     this.readModels,
@@ -129,10 +129,11 @@ class FloorScreen extends StatefulWidget {
   /// Opens a proposing thread's screen. Null leaves the card's name plain text.
   final void Function(String threadID)? onOpenPlanChangeThread;
 
-  /// The shell's plan-usage readings, for the top bar's indicator and the
-  /// popover it opens. Null draws no indicator: a build with no plan reader
-  /// shows none.
-  final ProviderUsageModel? usage;
+  /// The providers, for the line saying one is paused. Null draws none.
+  final InferenceModel? inference;
+
+  /// Opens the *Inference* page at a tab: 0 is Usage.
+  final ValueChanged<int>? onOpenInference;
 
   final FloorModel model;
   final DateTime now;
@@ -405,9 +406,6 @@ class _FloorScreenState extends State<FloorScreen> {
   /// rebuilds a live floor makes, and for as long as the Floor is shown.
   late final _openChildren = <String>{...widget.openChildren};
 
-  /// The usage popover's anchor under the telemetry bar.
-  final _usageMenu = MenuController();
-
   /// The folding choices a person has made here, by group key. Only the groups
   /// they touched are held: every other group keeps taking the default its
   /// width and grouping give it (D10), so a tap never freezes the rest.
@@ -533,22 +531,11 @@ class _FloorScreenState extends State<FloorScreen> {
     // A Floor a link opened on an item opens that item once it is laid out
     // (floor-attention D10). A Floor reached another way opens nothing.
     if (widget.linkedItem != null) _openLinkedItem();
-    widget.usage?.addListener(_usageChanged);
+    widget.inference?.addListener(_inferenceChanged);
   }
 
-  void _usageChanged() {
+  void _inferenceChanged() {
     if (mounted) setState(() {});
-  }
-
-  /// The usage popover opening under the bar (usage UI design §2.6): the
-  /// model reads again when it opens.
-  void _toggleUsageMenu(ProviderUsageModel model) {
-    unawaited(model.read());
-    if (_usageMenu.isOpen) {
-      _usageMenu.close();
-    } else {
-      _usageMenu.open();
-    }
   }
 
   /// The seen model changed: a mark appeared or cleared, or the document
@@ -706,9 +693,9 @@ class _FloorScreenState extends State<FloorScreen> {
       _publishView();
     }
     if (!identical(oldWidget.model, widget.model)) _scheduleLook();
-    if (!identical(oldWidget.usage, widget.usage)) {
-      oldWidget.usage?.removeListener(_usageChanged);
-      widget.usage?.addListener(_usageChanged);
+    if (!identical(oldWidget.inference, widget.inference)) {
+      oldWidget.inference?.removeListener(_inferenceChanged);
+      widget.inference?.addListener(_inferenceChanged);
     }
     if (oldWidget.linkedItem != widget.linkedItem) {
       final link = widget.linkedItem;
@@ -767,7 +754,7 @@ class _FloorScreenState extends State<FloorScreen> {
   void dispose() {
     widget.seen?.removeListener(_onSeen);
     if (_looking) widget.seen?.endLook();
-    widget.usage?.removeListener(_usageChanged);
+    widget.inference?.removeListener(_inferenceChanged);
     _view.dispose();
     _bodyScroll.dispose();
     super.dispose();
@@ -1464,14 +1451,11 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget? _columnFacts(FloorModel model) {
     final e = Ember.of(context);
     final spend = model.spend;
-    final usageModel = widget.usage;
-    final figure = usageModel?.fullest;
     final underBar = _underBar(context);
     final facts = <Widget>[
       FloorHealthBar(health: widget.health),
-      if (!underBar && usageModel != null && figure != null)
-        _usageFact(usageModel, figure.fraction, figure.fault),
-      if (!underBar && spend != null)
+      ..._pausedLines(model),
+      if (!underBar && spend != null && spend.spentUSD > 0)
         Text(
           '\$${spend.spentUSD.toStringAsFixed(2)} today',
           style: e.monoSmall.tint(e.muted),
@@ -1486,33 +1470,6 @@ class _FloorScreenState extends State<FloorScreen> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: facts,
       ),
-    );
-  }
-
-  /// How much of the fullest plan window is used, at a glance, opening the
-  /// windows: the bar's indicator, for a list that has no bar.
-  Widget _usageFact(ProviderUsageModel model, double fraction, bool fault) {
-    final share = fraction.clamp(0.0, 1.0);
-    final value = '${(share * 100).round()}%';
-    final tooltip = 'Plan usage: $value${fault ? ', near the limit' : ''}';
-    void open() => unawaited(_openUsage(model));
-    return SizedBox(
-      width: MediaQuery.textScalerOf(context).scale(Space.s32 * 4),
-      child: fault
-          ? Meter.fault(
-              label: '⚡',
-              value: value,
-              fraction: share,
-              tooltip: tooltip,
-              onTap: open,
-            )
-          : Meter(
-              label: '⚡',
-              value: value,
-              fraction: share,
-              tooltip: tooltip,
-              onTap: open,
-            ),
     );
   }
 
@@ -1620,7 +1577,7 @@ class _FloorScreenState extends State<FloorScreen> {
         child: Row(
           children: [
             Expanded(child: Text(said, style: e.small.tint(e.muted))),
-            if (spend != null)
+            if (spend != null && spend.spentUSD > 0)
               Text(
                 '\$${spend.spentUSD.toStringAsFixed(2)} today',
                 style: e.mono.tint(e.muted),
@@ -1836,8 +1793,35 @@ class _FloorScreenState extends State<FloorScreen> {
   /// The list does not draw it, so it is never missing because no rows exist.
   Widget _healthLine() => Padding(
     padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
-    child: FloorHealthBar(health: widget.health),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FloorHealthBar(health: widget.health),
+        ..._pausedLines(widget.model),
+      ],
+    ),
   );
+
+  /// One line for each provider that is paused, above the list, with the way
+  /// to see it.
+  List<Widget> _pausedLines(FloorModel model) {
+    final inference = widget.inference;
+    if (inference == null) return const [];
+    final open = widget.onOpenInference;
+    return [
+      for (final host in model.hosts)
+        if (widget.hostFilter == null || widget.hostFilter == host.host)
+          for (final line in inference.pausedLines(host.host))
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s4),
+              child: AttentionLine(
+                line,
+                action: 'See',
+                onAction: open == null ? null : () => open(0),
+              ),
+            ),
+    ];
+  }
 
   /// The factory's own troubles, drawn under the telemetry bar (legibility spec
   /// D8): nothing at all when there are no rows, because a healthy factory has
@@ -1960,9 +1944,6 @@ class _FloorScreenState extends State<FloorScreen> {
   /// wide one above it, with the shell's own chrome when the screen is under
   /// a [TopBarScope]. With no scope — the Floor's own widget tests and the
   /// gallery — the screen is the whole window and draws the bar itself.
-  ///
-  /// The plan usage indicator sits beside the spend meter (usage UI design
-  /// §2.6), and tapping it opens its popover under the bar.
   Widget _bar(
     BuildContext context,
     FloorModel model, {
@@ -1996,19 +1977,7 @@ class _FloorScreenState extends State<FloorScreen> {
               : null,
         ),
     ];
-    final usageModel = widget.usage;
-    final figure = usageModel?.fullest;
-    final usage = usageModel == null || figure == null
-        ? null
-        : TelemetryUsage(
-            fraction: figure.fraction,
-            fault: figure.fault,
-            onTap: () => _toggleUsageMenu(usageModel),
-            // The popover anchors to the indicator, not the bar: it opens
-            // under the indicator, at its right edge.
-            anchor: (indicator) => _usageAnchor(usageModel, indicator),
-          );
-    final facts = <Widget>[?_spendMeter(model), ?_filterMenu(model)];
+    final facts = <Widget>[?_filterMenu(model)];
     final actions = <Widget>[if (showPrimaryAction) ?_workOrderAction(model)];
     final scope = TopBarScope.maybeOf(context);
     // Under the shell's one bar, *New* is the bar's, as are the spend and the
@@ -2030,7 +1999,6 @@ class _FloorScreenState extends State<FloorScreen> {
             extras: extras,
             facts: facts,
             actions: actions,
-            usage: usage,
           )
         : TopBar(
             compact: MediaQuery.sizeOf(context).width < Layout.narrow,
@@ -2039,68 +2007,8 @@ class _FloorScreenState extends State<FloorScreen> {
             extras: extras,
             facts: facts,
             actions: actions,
-            usage: usage,
           );
     return bar;
-  }
-
-  /// Anchors the plan-usage popover to the top bar's indicator, and draws it
-  /// under the indicator with its right edge on the indicator's, kept on
-  /// screen (usage UI design §2.6).
-  Widget _usageAnchor(ProviderUsageModel usageModel, Widget indicator) {
-    return RawMenuAnchor(
-      controller: _usageMenu,
-      consumeOutsideTaps: true,
-      overlayBuilder: (context, info) {
-        final below = info.anchorRect.bottomRight + const Offset(0, Space.s4);
-        final left = (below.dx - Layout.sidebar).clamp(
-          0.0,
-          (info.overlaySize.width - Layout.sidebar).clamp(0.0, double.infinity),
-        );
-        return Positioned(
-          left: left,
-          top: below.dy,
-          child: TapRegion(
-            groupId: info.tapRegionGroupId,
-            onTapOutside: (_) => _usageMenu.close(),
-            child: Appear(
-              child: AnimatedBuilder(
-                animation: usageModel,
-                builder: (context, _) => UsageMenu(
-                  maxHeight: (info.overlaySize.height - below.dy - Space.s16)
-                      .clamp(0.0, double.infinity),
-                  rows: planUsageRows(usageModel),
-                  loading: !usageModel.loaded && usageModel.error == null,
-                  error: usageModel.error,
-                  onRetry: () => unawaited(usageModel.read()),
-                  stale: usageModel.stale,
-                  staleAge: usageModel.oldestAge ?? '10m',
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-      builder: (context, controller, child) => indicator,
-    );
-  }
-
-  /// The spend meter the bar carries among its facts, or null when nothing was
-  /// read to draw.
-  Widget? _spendMeter(FloorModel model) {
-    final spend = model.spend;
-    if (spend == null) return null;
-    final spendLabel = '\$${spend.spentUSD.toStringAsFixed(2)}';
-    final spendFraction = spend.capUSD > 0 ? spend.fraction : null;
-    final spendTooltip = spend.capUSD > 0
-        ? 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)} '
-              'of \$${spend.capUSD.toStringAsFixed(2)}'
-        : 'Daily spend: \$${spend.spentUSD.toStringAsFixed(2)}';
-    return SpendMeter(
-      label: spendLabel,
-      fraction: spendFraction,
-      tooltip: spendTooltip,
-    );
   }
 
   /// The top bar's work-order actions: the primary button that starts one,
@@ -2205,26 +2113,6 @@ class _FloorScreenState extends State<FloorScreen> {
         ),
     ];
     return choices;
-  }
-
-  Future<void> _openUsage(ProviderUsageModel model) {
-    unawaited(model.read());
-    return Sheet.showLive<void>(
-      context,
-      listenable: model,
-      build: (context) => Sheet(
-        title: 'Plan usage',
-        child: UsageMenu(
-          maxHeight: MediaQuery.sizeOf(context).height / 2,
-          rows: planUsageRows(model),
-          loading: !model.loaded && model.error == null,
-          error: model.error,
-          onRetry: () => unawaited(model.read()),
-          stale: model.stale,
-          staleAge: model.oldestAge ?? '10m',
-        ),
-      ),
-    );
   }
 
   /// Opens the change-models sheet (factory-model-routes) over the floor's own

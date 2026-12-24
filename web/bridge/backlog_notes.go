@@ -29,6 +29,10 @@ type (
 	BacklogNotesClose = contract.BacklogNotesClose
 	// BacklogNotesClosed is what that request closed and what it skipped.
 	BacklogNotesClosed = contract.BacklogNotesClosed
+	// BacklogCheck is the background check's answer about a review note.
+	BacklogCheck = contract.BacklogCheck
+	// BacklogCheckStatus is the background check's status.
+	BacklogCheckStatus = contract.BacklogCheckStatus
 )
 
 const (

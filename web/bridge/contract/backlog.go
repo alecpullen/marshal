@@ -29,9 +29,26 @@ type BacklogEntry struct {
 	Source    BacklogSource `json:"source"`
 	Started   *BacklogStart `json:"started,omitempty"`
 	Note      string        `json:"note,omitempty"`
+	// Check is the background check's latest answer about a review note.
+	Check     *BacklogCheck `json:"check,omitempty"`
 	Version   uint64        `json:"version"`
 	CreatedAt time.Time     `json:"createdAt"`
 	UpdatedAt time.Time     `json:"updatedAt"`
+}
+
+// BacklogCheck is what the background check found about a review note.
+type BacklogCheck struct {
+	// Answer is fixed, outdated, duplicate, not_worth, still or unsure.
+	Answer string `json:"answer"`
+	Reason string `json:"reason"`
+	// Of is the entry this one repeats, for duplicate.
+	Of     string    `json:"of,omitempty"`
+	Commit string    `json:"commit"`
+	Model  string    `json:"model"`
+	At     time.Time `json:"at"`
+	// Judged is agreed when the note was closed on this answer by a person,
+	// and refused when a person kept or reopened it. Empty is not judged.
+	Judged string `json:"judged,omitempty"`
 }
 
 // BacklogLink is one reference an entry carries. A finding's reference is its
@@ -136,4 +153,17 @@ type BacklogNotesClose struct {
 type BacklogNotesClosed struct {
 	Closed  []string `json:"closed"`
 	Skipped []string `json:"skipped"`
+}
+
+// BacklogCheckStatus is GET /api/factory/backlog/check: whether the check is on
+// and why it is not running, what it did in the last 24 hours, and its open
+// suggestions by answer.
+type BacklogCheckStatus struct {
+	On        bool           `json:"on"`
+	Closes    bool           `json:"closes"`
+	Waiting   string         `json:"waiting,omitempty"`
+	Checked   int            `json:"checked"`
+	Closed    int            `json:"closed"`
+	Unchecked int            `json:"unchecked"`
+	Suggested map[string]int `json:"suggested"`
 }

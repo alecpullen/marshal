@@ -2048,6 +2048,7 @@ class BacklogEntry {
     required this.source,
     this.started,
     this.note,
+    this.check,
     required this.version,
     required this.createdAt,
     required this.updatedAt,
@@ -2070,6 +2071,8 @@ class BacklogEntry {
   final BacklogSource source;
   final BacklogStart? started;
   final String? note;
+  /// Check is the background check's latest answer about a review note.
+  final BacklogCheck? check;
   final int version;
   final String createdAt;
   final String updatedAt;
@@ -2100,6 +2103,10 @@ class BacklogEntry {
         BacklogStart.fromJson,
       ),
       note: json['note'] as String?,
+      check: _objectOrNull(
+        json['check'],
+        BacklogCheck.fromJson,
+      ),
       version: (json['version'] as num).toInt(),
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
@@ -2134,9 +2141,65 @@ class BacklogEntry {
     if (note != null) {
       json['note'] = note;
     }
+    if (check != null) {
+      json['check'] = check!.toJson();
+    }
     json['version'] = version;
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// BacklogCheck is what the background check found about a review note.
+class BacklogCheck {
+  const BacklogCheck({
+    required this.answer,
+    required this.reason,
+    this.of,
+    required this.commit,
+    required this.model,
+    required this.at,
+    this.judged,
+  });
+
+  /// Answer is fixed, outdated, duplicate, not_worth, still or unsure.
+  final String answer;
+  final String reason;
+  /// Of is the entry this one repeats, for duplicate.
+  final String? of;
+  final String commit;
+  final String model;
+  final String at;
+  /// Judged is agreed when the note was closed on this answer by a person,
+  /// and refused when a person kept or reopened it. Empty is not judged.
+  final String? judged;
+
+  factory BacklogCheck.fromJson(Map<String, dynamic> json) {
+    return BacklogCheck(
+      answer: json['answer'] as String,
+      reason: json['reason'] as String,
+      of: json['of'] as String?,
+      commit: json['commit'] as String,
+      model: json['model'] as String,
+      at: json['at'] as String,
+      judged: json['judged'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['answer'] = answer;
+    json['reason'] = reason;
+    if (of != null) {
+      json['of'] = of;
+    }
+    json['commit'] = commit;
+    json['model'] = model;
+    json['at'] = at;
+    if (judged != null) {
+      json['judged'] = judged;
+    }
     return json;
   }
 }
@@ -2584,6 +2647,58 @@ class BacklogNotesClosed {
     final json = <String, dynamic>{};
     json['closed'] = closed;
     json['skipped'] = skipped;
+    return json;
+  }
+}
+
+/// BacklogCheckStatus is GET /api/factory/backlog/check: whether the check is on
+/// and why it is not running, what it did in the last 24 hours, and its open
+/// suggestions by answer.
+class BacklogCheckStatus {
+  const BacklogCheckStatus({
+    required this.on,
+    required this.closes,
+    this.waiting,
+    required this.checked,
+    required this.closed,
+    required this.unchecked,
+    required this.suggested,
+  });
+
+  final bool on;
+  final bool closes;
+  final String? waiting;
+  final int checked;
+  final int closed;
+  final int unchecked;
+  final Map<String, int> suggested;
+
+  factory BacklogCheckStatus.fromJson(Map<String, dynamic> json) {
+    return BacklogCheckStatus(
+      on: json['on'] as bool,
+      closes: json['closes'] as bool,
+      waiting: json['waiting'] as String?,
+      checked: (json['checked'] as num).toInt(),
+      closed: (json['closed'] as num).toInt(),
+      unchecked: (json['unchecked'] as num).toInt(),
+      suggested: _map(
+        json['suggested'],
+        (value) => (value as num).toInt(),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['on'] = on;
+    json['closes'] = closes;
+    if (waiting != null) {
+      json['waiting'] = waiting;
+    }
+    json['checked'] = checked;
+    json['closed'] = closed;
+    json['unchecked'] = unchecked;
+    json['suggested'] = suggested;
     return json;
   }
 }
@@ -17241,6 +17356,7 @@ class FactoryHostSettings {
     this.pausedReason,
     this.providerSpillPercent,
     this.workerEnv,
+    this.backlogCheck,
   });
 
   final int lanes;
@@ -17331,6 +17447,8 @@ class FactoryHostSettings {
   /// and it is omitted when empty, so a host that never wrote it keeps the
   /// bytes it had.
   final Map<String, String>? workerEnv;
+  /// BacklogCheck is the background check of review notes. Absent is off.
+  final FactoryBacklogCheck? backlogCheck;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -17363,6 +17481,10 @@ class FactoryHostSettings {
       workerEnv: _mapOrNull(
         json['workerEnv'],
         (value) => value as String,
+      ),
+      backlogCheck: _objectOrNull(
+        json['backlogCheck'],
+        FactoryBacklogCheck.fromJson,
       ),
     );
   }
@@ -17422,6 +17544,51 @@ class FactoryHostSettings {
     }
     if (workerEnv != null) {
       json['workerEnv'] = workerEnv!;
+    }
+    if (backlogCheck != null) {
+      json['backlogCheck'] = backlogCheck!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryBacklogCheck turns the background check of review notes on. Model is a
+/// "&lt;provider&gt;/&lt;model&gt;" on a provider whose budget is unlimited. Daily is how
+/// many calls it may make in 24 hours, 1 to 2000, 200 when absent. Closes lets
+/// it close notes itself; without it the check only suggests.
+class FactoryBacklogCheck {
+  const FactoryBacklogCheck({
+    required this.model,
+    this.thinking,
+    this.daily,
+    this.closes,
+  });
+
+  final String model;
+  final String? thinking;
+  final int? daily;
+  final bool? closes;
+
+  factory FactoryBacklogCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryBacklogCheck(
+      model: json['model'] as String,
+      thinking: json['thinking'] as String?,
+      daily: (json['daily'] as num?)?.toInt(),
+      closes: json['closes'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    if (daily != null) {
+      json['daily'] = daily;
+    }
+    if (closes != null) {
+      json['closes'] = closes;
     }
     return json;
   }

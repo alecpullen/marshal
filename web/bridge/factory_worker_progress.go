@@ -49,10 +49,23 @@ func factoryTasksDone(subjects []string) []int {
 // the item's base to HEAD there and nothing else: no fetch, no forge call, and
 // no runtime started, so it is safe for a parked worker and a stopped item.
 func (a *factoryAPI) factoryWorkerProgress(ctx context.Context, item FactoryItem) contract.FactoryWorkerProgress {
-	out := contract.FactoryWorkerProgress{ItemID: item.ID}
+	plan, _ := factoryItemPlan(item)
+	steps := factoryPlanSteps(plan)
+	journal := func() (contract.FactoryWorkerProgress, bool) {
+		if !factoryStepJournalKnown(item) {
+			return contract.FactoryWorkerProgress{}, false
+		}
+		return contract.FactoryWorkerProgress{
+			ItemID:    item.ID,
+			Known:     true,
+			TasksDone: factoryDoneStepNumbers(factoryStepStates(item, steps, nil)),
+		}, true
+	}
 	unknown := func(reason string) contract.FactoryWorkerProgress {
-		out.Reason = reason
-		return out
+		if res, ok := journal(); ok {
+			return res
+		}
+		return contract.FactoryWorkerProgress{ItemID: item.ID, Reason: reason}
 	}
 	if a.fleet == nil || a.fleet.git == nil {
 		return unknown("the daemon has no git to read the checkout with")
@@ -81,14 +94,69 @@ func (a *factoryAPI) factoryWorkerProgress(ctx context.Context, item FactoryItem
 	if strings.TrimSpace(item.BaseSHA) == "" {
 		return unknown("the item records no base commit")
 	}
-	ctx, cancel := context.WithTimeout(ctx, factoryProgressTimeout)
-	defer cancel()
-	raw, err := a.fleet.git.runCtx(ctx, dir, Credential{}, "log", "--format=%s", item.BaseSHA+"..HEAD")
+	work, err := a.fleet.git.readFactoryStepWork(ctx, dir, item.BaseSHA, false)
 	if err != nil {
 		return unknown("the checkout's commits could not be read")
 	}
-	out.Known = true
-	out.TasksDone = factoryTasksDone(strings.Split(string(raw), "\n"))
+	out := contract.FactoryWorkerProgress{ItemID: item.ID, Known: true}
+	if len(steps) == 0 {
+		// An item with no plan steps keeps the commit subjects it always read.
+		seen := map[int]bool{}
+		for _, commit := range work.Commits {
+			if !seen[commit.Number] {
+				seen[commit.Number] = true
+				out.TasksDone = append(out.TasksDone, commit.Number)
+			}
+		}
+		sort.Ints(out.TasksDone)
+		return out
+	}
+	inFlight := false
+	for _, e := range item.Effects {
+		if e.Kind == "implement" && factoryTimelineInFlight(e) {
+			inFlight = true
+			break
+		}
+	}
+	var live *factoryStepWork
+	if inFlight {
+		live = &work
+	}
+	out.TasksDone = factoryDoneStepNumbers(factoryStepStates(item, steps, live))
+	return out
+}
+
+// factoryStepJournalKnown reports whether the journal alone says something about
+// the item's plan steps: a round that recorded step commits or a report with
+// steps, or rule 1 holding for the newest round.
+func factoryStepJournalKnown(item FactoryItem) bool {
+	if factoryStepRuleOne(item) {
+		return true
+	}
+	for _, r := range item.Rounds {
+		if len(r.StepCommits) > 0 {
+			return true
+		}
+		if r.Implementation != nil && len(r.Implementation.Steps) > 0 {
+			return true
+		}
+		if r.Review != nil && len(r.Review.Steps) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryDoneStepNumbers is the numbers of the steps factoryStepStates calls
+// done, ascending.
+func factoryDoneStepNumbers(states []contract.FactoryOverviewStep) []int {
+	var out []int
+	for _, step := range states {
+		if step.State == contract.FactoryOverviewStepDone {
+			out = append(out, step.Number)
+		}
+	}
+	sort.Ints(out)
 	return out
 }
 

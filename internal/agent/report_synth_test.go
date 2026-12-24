@@ -1710,3 +1710,64 @@ func TestReviewSynthOCRIsNotAnInput(t *testing.T) {
 		t.Fatal("the implementer synthesis rules carry the reviewer's OCR rule")
 	}
 }
+
+func TestSynthesizeImplementerKeepsStepsAndPlainSummary(t *testing.T) {
+	steps := []acpwire.SynthesizePlanStep{{Number: 1, Title: "One"}, {Number: 2, Title: "Two"}}
+	complete := `{"outcome":"complete","summary":"did it","narration":{"issue":"i","approach":"a"},"plainSummary":"Changed X. Left Y.","steps":[{"number":1,"state":"done"}]}`
+	res, err := synthesizeParse([]byte(complete), acpwire.SynthesizeRoleImplementer, nil, nil, steps...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.PlainSummary != "Changed X. Left Y." || len(res.Steps) != 1 || res.Steps[0] != (acpwire.SynthesizeStepReport{Number: 1, State: "done"}) {
+		t.Fatalf("complete result = %+v", res)
+	}
+	partial := `{"outcome":"partial","summary":"did part","remaining":["rest"],"plainSummary":"Did part. Rest left.","steps":[{"number":2,"state":"left"}]}`
+	res, err = synthesizeParse([]byte(partial), acpwire.SynthesizeRoleImplementer, nil, nil, steps...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.PlainSummary != "Did part. Rest left." || len(res.Steps) != 1 || res.Steps[0] != (acpwire.SynthesizeStepReport{Number: 2, State: "left"}) {
+		t.Fatalf("partial result = %+v", res)
+	}
+}
+
+func TestSynthesizeDropsStepsThatAreNotInTheList(t *testing.T) {
+	steps := []acpwire.SynthesizePlanStep{{Number: 1, Title: "One"}, {Number: 2, Title: "Two"}}
+	raw := `{"outcome":"complete","summary":"did it","narration":{"issue":"i","approach":"a"},"steps":[{"number":9,"state":"done"},{"number":1,"state":"done"},{"number":1,"state":"left"},{"number":2,"state":"maybe"},{"number":2,"state":"left"}]}`
+	res, err := synthesizeParse([]byte(raw), acpwire.SynthesizeRoleImplementer, nil, nil, steps...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []acpwire.SynthesizeStepReport{{Number: 1, State: "done"}, {Number: 2, State: "left"}}
+	if len(res.Steps) != len(want) || res.Steps[0] != want[0] || res.Steps[1] != want[1] {
+		t.Fatalf("steps = %+v, want %+v", res.Steps, want)
+	}
+}
+
+func TestSynthesizeReviewerCarriesNoSteps(t *testing.T) {
+	steps := []acpwire.SynthesizePlanStep{{Number: 1, Title: "One"}}
+	raw := `{"outcome":"complete","summary":"looked","inputsAccessible":true,"findings":[],"plainSummary":"x","steps":[{"number":1,"state":"done"}]}`
+	res, err := synthesizeParse([]byte(raw), acpwire.SynthesizeRoleReviewer, nil, nil, steps...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.PlainSummary != "" || len(res.Steps) != 0 {
+		t.Fatalf("reviewer result carries steps: %+v", res)
+	}
+}
+
+func TestSynthesizeUserPromptListsStepsBeyondThePlanCut(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 400; i++ {
+		b.WriteString("x")
+	}
+	prompt := synthesizeUserPrompt(acpwire.SynthesizeReportParams{
+		Role:         acpwire.SynthesizeRoleImplementer,
+		Plan:         b.String(),
+		PlanSteps:    []acpwire.SynthesizePlanStep{{Number: 1, Title: "One"}, {Number: 12, Title: "Last step"}},
+		FinalMessage: "done",
+	})
+	if !strings.Contains(prompt, "Plan steps:") || !strings.Contains(prompt, "- 12: Last step") {
+		t.Fatalf("prompt does not list the plan steps:\n%s", prompt)
+	}
+}

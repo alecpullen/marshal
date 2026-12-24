@@ -119,9 +119,9 @@ void main() {
 
   testWidgets('search and the limit are said in the sheet', (tester) async {
     await open(tester);
-    await tester.enterText(find.byType(EditableText).last, 'number');
+    await tester.enterText(find.byType(EditableText).last, 'internal');
     await settle(tester);
-    expect(find.text('Review notes · 23'), findsOneWidget);
+    expect(find.text('Review notes · 30'), findsOneWidget);
     for (var i = 0; i < 25; i++) {
       final choose = find.byTooltip('Choose');
       if (choose.evaluate().isEmpty) break;
@@ -129,6 +129,8 @@ void main() {
       await tester.tap(choose.first);
       await tester.pump();
     }
+    expect(find.text('Add 25 notes to the thread'), findsOneWidget);
+    expect(find.textContaining('the most one thread takes'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

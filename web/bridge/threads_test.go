@@ -1533,3 +1533,36 @@ func TestClosedThreadsCopyIsPruned(t *testing.T) {
 		t.Fatalf("the closed thread's commit folder was not pruned (%v)", err)
 	}
 }
+
+// TestThreadAgentStartsAfterTheCopyIsMade: a child with no session is stopped
+// when its idle time runs out, so a copy that takes longer than that must not
+// begin with the child already running.
+func TestThreadAgentStartsAfterTheCopyIsMade(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	_, work := fx.addThreadRepo(t, fx.rootA, "repo-a")
+	pushThreadCommit(t, work, "first.txt")
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	workDir := fx.workDir(rec.ID)
+
+	// Holding the lock a copy is made under is a copy that takes long.
+	sources := fx.srv.threads.sources
+	sources.mu.Lock()
+	delivered := make(chan struct{})
+	go func() {
+		defer close(delivered)
+		fx.srv.threadDeliver(ctx, rec.ID)
+	}()
+	time.Sleep(6 * fx.f.lingerDuration())
+	fx.mu.Lock()
+	early := fx.children[filepath.Clean(workDir)] != nil
+	fx.mu.Unlock()
+	sources.mu.Unlock()
+	<-delivered
+	if early {
+		t.Fatal("the agent was started before the copy was made")
+	}
+	waitFor(t, 5*time.Second, "the thread session", func() bool {
+		return len(threadChildCalls(t, fx, workDir, "session/new")) > 0
+	})
+}

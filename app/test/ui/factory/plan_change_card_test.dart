@@ -19,8 +19,12 @@ void main() {
     String status = 'awaiting_authorization',
     String assessmentState = 'unavailable',
     FactoryRevisionAssessment? assessment,
+    String createdBy = 'studio',
+    String reason = '',
     String approved = '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
     String proposed = '## Task 1\nRead the item.\n## Task 2\nShip it later.\n',
+    String approvedSpec = 'Ship the work item thread.',
+    String proposedSpec = 'Ship the work item thread, by the thread.',
   }) => PlanChangeView(
     id: 'rev-1',
     version: 3,
@@ -30,10 +34,13 @@ void main() {
     status: status,
     assessmentState: assessmentState,
     assessment: assessment,
-    createdBy: 'studio',
+    createdBy: createdBy,
     createdAt: DateTime.utc(2026, 12, 15, 9),
     approved: approved,
     proposed: proposed,
+    approvedSpec: approvedSpec,
+    proposedSpec: proposedSpec,
+    reason: reason,
   );
 
   FactoryRevisionAssessment assessed({
@@ -217,6 +224,109 @@ void main() {
     await tester.tap(find.text('Withdraw'));
     await tester.pumpAndSettle();
     expect(withdrawn, isTrue);
+  });
+
+  testWidgets('the card says why, first', (tester) async {
+    const reason = 'The first plan missed the cache.';
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(reason: reason),
+        now: now,
+        onAuthorize: (_, _) async {},
+      ),
+    );
+    expect(find.text(reason), findsOneWidget);
+    // The reason reads before the change it explains.
+    expect(
+      tester.getTopLeft(find.text(reason)).dy,
+      lessThan(tester.getTopLeft(find.text('Ship it later.')).dy),
+    );
+  });
+
+  testWidgets('the difference shows what changed', (tester) async {
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(
+          approvedSpec: 'Ship the work item thread.',
+          proposedSpec: 'Ship the work item thread, by the thread.',
+        ),
+        now: now,
+      ),
+    );
+    await tester.tap(find.text('Show the difference'));
+    await tester.pumpAndSettle();
+
+    // The plan first, then the specification, each with its changed lines.
+    expect(find.text('The change'), findsOneWidget);
+    expect(find.text('Plan'), findsOneWidget);
+    expect(find.text('Spec'), findsOneWidget);
+    expect(find.text('Approve it.'), findsWidgets);
+    expect(find.text('Ship it later.'), findsWidgets);
+    expect(
+      find.text('Ship the work item thread, by the thread.'),
+      findsWidgets,
+    );
+    expect(
+      tester.getTopLeft(find.text('Plan')).dy,
+      lessThan(tester.getTopLeft(find.text('Spec')).dy),
+    );
+  });
+
+  testWidgets('the difference leaves out a specification that did not change', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(approvedSpec: 'Same spec.', proposedSpec: 'Same spec.'),
+        now: now,
+      ),
+    );
+    await tester.tap(find.text('Show the difference'));
+    await tester.pumpAndSettle();
+    expect(find.text('Plan'), findsOneWidget);
+    expect(find.text('Spec'), findsNothing);
+  });
+
+  testWidgets('a change from elsewhere names its thread and links to it', (
+    tester,
+  ) async {
+    var opened = false;
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(createdBy: 'thread:t-1'),
+        now: now,
+        threadTitle: 'Switching accounts',
+        onOpenThread: () => opened = true,
+      ),
+    );
+    expect(find.text('Proposed by Switching accounts'), findsOneWidget);
+    await tester.tap(find.text('Proposed by Switching accounts'));
+    await tester.pumpAndSettle();
+    expect(opened, isTrue);
+
+    // Inside the thread it proposed it, the name is plain text: the person is
+    // already there.
+    await pumpKit(
+      tester,
+      PlanChangeCard(
+        change: change(createdBy: 'thread:t-1'),
+        now: now,
+        threadTitle: 'Switching accounts',
+        insideThread: true,
+        onOpenThread: () => opened = false,
+      ),
+    );
+    expect(find.text('Proposed by Switching accounts'), findsOneWidget);
+    await tester.tap(
+      find.text('Proposed by Switching accounts'),
+      warnIfMissed: false,
+    );
+    await tester.pumpAndSettle();
+    expect(opened, isTrue);
   });
 
   testWidgets('a stale proposal says so and offers to propose it again', (

@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/floor_list_model.dart'
+    show planChangeWaitingLabel;
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_progress.dart';
 import 'package:marshal_app/src/model/thread_wake.dart';
+import 'package:marshal_app/src/ui/factory/plan_change_card.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/talk_items.dart';
 import 'package:marshal_app/src/ui/marshal/talk_list.dart';
@@ -312,6 +315,94 @@ void main() {
       );
       expect(find.text('Open item'), findsNWidgets(TalkItemAsks.first));
       expect(find.text('Show 4 more waiting on you'), findsOneWidget);
+    });
+
+    testWidgets('a waiting change is a card in its thread', (tester) async {
+      final item = talkPlanChangeItem();
+      final status = talkPendingStatus(item.id);
+      await pump(
+        tester,
+        transport: TalkItemsTransport(),
+        thread: talkItemsThread([talkThreadItem(item)]),
+        items: [item],
+        work: talkWork(
+          [item],
+          statuses: {('local', item.id): status},
+          insideThreadID: 't-1',
+          planChangeThreadTitle: (_) => 'Switching accounts',
+        ),
+      );
+      // One card, the one the item's page draws, inside the thread it waits in.
+      expect(find.byType(PlanChangeCard), findsOneWidget);
+      expect(find.text(planChangeWaitingLabel), findsOneWidget);
+      expect(find.text('The first plan missed the cache.'), findsOneWidget);
+      expect(find.text('Proposed by Switching accounts'), findsOneWidget);
+    });
+
+    testWidgets('approving it there sends one request and clears it from Now', (
+      tester,
+    ) async {
+      var item = talkPlanChangeItem();
+      var status = talkPendingStatus(item.id);
+      final presses = <String>[];
+      late TalkWork work;
+      final transport = TalkItemsTransport();
+
+      await pumpKit(
+        tester,
+        StatefulBuilder(
+          builder: (context, setState) {
+            work = talkWork(
+              [item],
+              statuses: {('local', item.id): status},
+              presses: presses,
+              insideThreadID: 't-1',
+              planChangeThreadTitle: (_) => 'Switching accounts',
+              onPress: (what) {
+                if (!what.startsWith('authorize:${item.id}')) return;
+                setState(() {
+                  item = talkPlanChangeItem(proposalStatus: 'authorized');
+                  status = talkPendingStatus(item.id, pending: false);
+                });
+              },
+            );
+            return Column(
+              children: [
+                Expanded(
+                  child: TalkPage(
+                    desk: TalkItemsDesk(
+                      store: TalkFixtureStore(),
+                      clientFor: (_) => BridgeClient(transport),
+                      threads: talkItemsList(
+                        thread: talkItemsThread([talkThreadItem(item)]),
+                      ),
+                    ),
+                    host: 'local',
+                    id: 't-1',
+                    now: talkNow,
+                    work: work,
+                    onOpen: (_) {},
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+        width: 900,
+        height: 1200,
+      );
+      await settle(tester);
+      expect(find.byType(PlanChangeCard), findsOneWidget);
+
+      await tester.tap(find.text('Authorize'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Authorize').last);
+      await tester.pumpAndSettle();
+
+      expect(presses, ['authorize:${item.id}:amend/wait_safe']);
+      // The change is answered, so neither the thread nor Now has it waiting.
+      expect(find.byType(PlanChangeCard), findsNothing);
+      expect(work.waiting('local', [talkThreadItem(item)]), isEmpty);
     });
 
     testWidgets('a closed thread draws none', (tester) async {

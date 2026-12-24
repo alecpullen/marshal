@@ -2015,15 +2015,8 @@ void main() {
     expect(find.text('Merging #271 and completing (squash)…'), findsOneWidget);
     expect(find.text('Merging…'), findsOneWidget);
     for (final label in const ['Complete', 'Merge and complete', 'Reopen']) {
-      final btn = tester.widget<Btn>(find.widgetWithText(Btn, label));
-      expect(btn.onTap, isNull, reason: '$label is disabled while merging');
-      expect(
-        hasTip(tester, find.widgetWithText(Btn, label), mergeActiveNote),
-        isTrue,
-      );
-      await tester.tap(find.text(label));
+      expect(find.text(label), findsNothing, reason: '$label gives way');
     }
-    await tester.pump();
     expect(calls, 0);
   });
 
@@ -2363,6 +2356,90 @@ void main() {
     await tester.pump();
     expect(reason, 'Superseded by #12');
     expect(closePR, isTrue);
+  });
+
+  testWidgets('a summary item with no proposals keeps its waiting-change ask', (
+    tester,
+  ) async {
+    final summary = factoryItem(
+      id: 'item-1',
+      state: 'implementing',
+      history: [factoryEvent(1, 'created', 'the draft was created')],
+    );
+    final status = FactoryItemStatus(
+      itemID: 'item-1',
+      retryNeedsRounds: false,
+      unpushed: 0,
+      unpushedKnown: false,
+      observedAt: '2026-11-17T12:00:00Z',
+      waitingSince: '2026-11-17T11:00:00Z',
+      pendingRevision: FactoryPendingPlanChange.fromJson({
+        'id': 'rev-plan-change',
+        'version': 3,
+        'baseRevision': 1,
+        'baseHash': 'hash-1',
+        'candidateHash': 'candidate-rev-plan-change',
+        'createdBy': 'thread:t-1',
+        'createdAt': '2026-11-17T11:00:00Z',
+        'status': 'awaiting_authorization',
+      }),
+    );
+    final view = WorkItemView.of('local', summary, status: status, now: now);
+    expect(view.planChange, isNull, reason: 'a summary carries no proposals');
+    await pumpKit(
+      tester,
+      ItemAsks(item: view, now: now, drawsPlanChange: true),
+      width: 900,
+      height: 1200,
+    );
+
+    // No card to draw, so the generic ask stays rather than the change going
+    // unseen (spec G2).
+    expect(find.text('Plan change proposed'), findsOneWidget);
+  });
+
+  testWidgets('re-proposing a stale change keeps its reason', (tester) async {
+    final subject = FactoryItem.fromJson({
+      ...item().toJson(),
+      'proposals': [
+        {
+          'id': 'rev-plan-change',
+          'version': 3,
+          'baseRevision': 1,
+          'baseHash': 'hash-1',
+          'plan': '## Task 1\nRead it.\n',
+          'spec': 'A spec.',
+          'candidateHash': 'candidate-rev',
+          'createdBy': 'thread:t-1',
+          'autoAssess': false,
+          'status': 'proposed',
+          'assessmentState': 'not_requested',
+          'reason': 'The first plan missed the cache.',
+          'createdAt': '2026-11-17T11:00:00Z',
+          'updatedAt': '2026-11-17T11:00:00Z',
+        },
+      ],
+    });
+    final started = (await tester.runAsync(() => start(subject)))!;
+    final view = WorkItemView.of('local', subject, now: now);
+    await pumpKit(tester, const SizedBox.shrink(), width: 400, height: 400);
+    final context = tester.element(find.byType(SizedBox).last);
+    await tester.runAsync(() async {
+      final asks = nowItemAsks(
+        started.store,
+        view,
+        context: context,
+        now: now,
+        command: (action) async {
+          await action();
+        },
+      );
+      await asks.onReproposePlanChange!();
+    });
+
+    final body = lastCommand(started.fixture);
+    final revision = body['revision'] as Map<String, dynamic>;
+    expect(revision['reason'], 'The first plan missed the cache.');
   });
 
   testWidgets('a refused close says why and keeps the reason', (tester) async {

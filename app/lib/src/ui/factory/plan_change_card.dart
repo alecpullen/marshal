@@ -24,7 +24,20 @@ class PlanChangeCard extends StatefulWidget {
     this.onRepropose,
     this.onRetry,
     this.itemStopped = false,
+    this.threadTitle,
+    this.onOpenThread,
+    this.insideThread = false,
   });
+
+  /// The title of the thread that proposed the change, when a thread did.
+  final String? threadTitle;
+
+  /// Opens the thread that proposed the change. Null draws its name as plain
+  /// text, which is what the thread's own card does.
+  final VoidCallback? onOpenThread;
+
+  /// Whether the card is drawn inside the thread that proposed the change.
+  final bool insideThread;
 
   final PlanChangeView change;
 
@@ -87,19 +100,33 @@ class _PlanChangeCardState extends State<PlanChangeCard> {
           kind: AskKind.approval,
           placement: AskPlacement.thread,
           title: planChangeWaitingLabel,
-          // Who proposed the change and when, so the person knows whose
-          // judgement they are overruling and how long it has waited.
-          body: _proposedBy(change),
+          // The reason comes first on the card, before who proposed it and
+          // before the change itself.
+          body: change.reason.isEmpty ? null : change.reason,
           // The changed lines come before the actions: a person deciding a plan
           // change sees what changes before they decide (§5).
           detail: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: _proposedBy(context, change),
+              ),
+              const SizedBox(height: Space.s8),
               DiffView(
                 diff: change.diff,
                 emptyNote:
                     'The proposed plan says what the approved one says, word '
                     'for word.',
+              ),
+              const SizedBox(height: Space.s8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Btn(
+                  'Show the difference',
+                  icon: Glyphs.eye,
+                  onTap: () => _showDifference(context, change),
+                ),
               ),
               const SizedBox(height: Space.s8),
               Text(_assessmentLine(change), style: e.small.tint(e.muted)),
@@ -247,10 +274,36 @@ class _PlanChangeCardState extends State<PlanChangeCard> {
   /// Who proposed the change, in the bridge's own name for them (plan change
   /// review plan, task 2). The time is the card's `waiting` line, which says
   /// how long it has waited and carries the exact moment in its tooltip (§8).
-  String _proposedBy(PlanChangeView change) {
-    final who = change.createdBy.trim().isEmpty ? 'someone' : change.createdBy;
-    return 'Proposed by $who';
+  ///
+  /// A thread is named by its title, and the name opens the thread unless the
+  /// card is drawn inside it: there the person already is in the thread.
+  Widget _proposedBy(BuildContext context, PlanChangeView change) {
+    final e = Ember.of(context);
+    final thread = change.proposedByThreadId;
+    final title = (widget.threadTitle ?? '').trim();
+    final who = thread == null
+        ? (change.createdBy.trim().isEmpty
+              ? 'someone'
+              : change.createdBy.trim())
+        : (title.isEmpty ? 'a thread' : title);
+    final text = 'Proposed by $who';
+    final open = thread != null && !widget.insideThread
+        ? widget.onOpenThread
+        : null;
+    if (open == null) return Text(text, style: e.small.tint(e.muted));
+    return Btn(text, icon: Glyphs.arrow_right, onTap: open);
   }
+
+  /// Opens the whole difference: the plan first, then the specification,
+  /// leaving out whichever did not change.
+  Future<void> _showDifference(BuildContext context, PlanChangeView change) =>
+      Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'The change',
+          child: PlanChangeDifference(change: change),
+        ),
+      );
 
   /// How the assessment ended, in words, or the one line that explains there
   /// is none (revision visibility D3): a host with no planner assesses
@@ -282,6 +335,44 @@ bool looksStale(Object error) {
       (words.contains('no longer active') ||
           words.contains('has moved') ||
           words.contains('authorize a fresh proposal'));
+}
+
+/// The whole difference a plan change proposes: the plan first, then the
+/// specification, leaving out whichever did not change.
+class PlanChangeDifference extends StatelessWidget {
+  const PlanChangeDifference({super.key, required this.change});
+
+  final PlanChangeView change;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final plan = change.diff;
+    final spec = change.specDiff;
+    if (plan.isEmpty && spec.isEmpty) {
+      return Text(
+        'The proposed text says what the approved one says, word for word.',
+        style: e.small.tint(e.muted),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (plan.isNotEmpty) ...[
+          const Label('Plan'),
+          const SizedBox(height: Space.s8),
+          DiffView(diff: plan),
+        ],
+        if (plan.isNotEmpty && spec.isNotEmpty)
+          const SizedBox(height: Space.s16),
+        if (spec.isNotEmpty) ...[
+          const Label('Spec'),
+          const SizedBox(height: Space.s8),
+          DiffView(diff: spec),
+        ],
+      ],
+    );
+  }
 }
 
 /// The routing and the strategy a person chose for an authorization.

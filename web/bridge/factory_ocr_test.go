@@ -14,6 +14,20 @@ import (
 	"marshal/web/bridge/contract"
 )
 
+// TestTheBridgeOutwaitsTheAgent pins the bridge deadline above the longest
+// wait for the host slot and the longest profile run together, so a waiting
+// review is not cut off by the bridge (C1, C3).
+func TestTheBridgeOutwaitsTheAgent(t *testing.T) {
+	const maxLeaseWait = 20 * time.Minute
+	const maxTimeout = 60 * time.Minute
+	if factoryOCRShadowDeadline <= maxLeaseWait+maxTimeout {
+		t.Fatalf("factoryOCRShadowDeadline = %s, want more than %s", factoryOCRShadowDeadline, maxLeaseWait+maxTimeout)
+	}
+	if factoryOCRShadowDeadline != maxLeaseWait+maxTimeout+time.Minute {
+		t.Fatalf("factoryOCRShadowDeadline = %s, want %s", factoryOCRShadowDeadline, maxLeaseWait+maxTimeout+time.Minute)
+	}
+}
+
 // TestFactoryOCREvidenceBound covers the bridge's evidence hardening: finding
 // ids stay unique within 64 bytes after deduplication, findings on cache-reused
 // files are never dropped by a completed-path sample, and prompt evidence
@@ -540,7 +554,7 @@ func TestFactoryOCRRun(t *testing.T) {
 		if _, err := controller.factoryOCRRunStart(item.ID, "review-1", factoryOCRTestKey("review-1")); err != nil {
 			t.Fatalf("start over a cancelled run: %v", err)
 		}
-		if got := roundOCRRun(t, store, item.ID); got == nil || got.State != factoryOCRStateRunning || got.ReasonCode != "" {
+		if got := roundOCRRun(t, store, item.ID); got == nil || got.State != factoryOCRStateRunning || got.ReasonCode != factoryOCRWaitingReason {
 			t.Fatalf("run started over a cancelled one = %+v", got)
 		}
 
@@ -1298,5 +1312,361 @@ func TestFactoryOCRBackgroundShortIsWhole(t *testing.T) {
 	}
 	if strings.Contains(got, "(shortened)") {
 		t.Fatalf("a short background was marked shortened:\n%s", got)
+	}
+}
+
+// TestAWaitingRunSaysSo pins C1 on the item: a run starts saying it is waiting
+// for the host slot, the journal write that follows records that it began, and
+// a restart during the wait recovers as a restart during a run does.
+func TestAWaitingRunSaysSo(t *testing.T) {
+	store, item, controller, _ := factoryOCRRunFixture(t)
+	key := factoryOCRTestKey("review-1")
+	if _, err := controller.factoryOCRRunStart(item.ID, "review-1", key); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	got := roundOCRRun(t, store, item.ID)
+	if got == nil || got.State != factoryOCRStateRunning || got.ReasonCode != factoryOCRWaitingReason {
+		t.Fatalf("started run = %+v, want running with reason %q", got, factoryOCRWaitingReason)
+	}
+	if err := controller.factoryOCRRunBegan(item.ID, "review-1", key); err != nil {
+		t.Fatalf("began: %v", err)
+	}
+	got = roundOCRRun(t, store, item.ID)
+	if got == nil || got.State != factoryOCRStateRunning || got.ReasonCode != "" {
+		t.Fatalf("begun run = %+v, want running with no reason", got)
+	}
+	// A second began changes nothing and leaves the run running.
+	before, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.factoryOCRRunBegan(item.ID, "review-1", key); err != nil {
+		t.Fatalf("second began: %v", err)
+	}
+	after, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Version != before.Version {
+		t.Fatalf("a second began wrote to the journal: %d -> %d", before.Version, after.Version)
+	}
+
+	// A restart during the wait recovers as a restart during a run does:
+	// unavailable, interrupted, and never fabricated as clean.
+	store2, item2, controller2, now2 := factoryOCRRunFixture(t)
+	if _, err := controller2.factoryOCRRunStart(item2.ID, "review-1", key); err != nil {
+		t.Fatalf("start waiting: %v", err)
+	}
+	recoveredWaiting := NewFactoryController(store2, factoryOCRRecoveryEffects{}, func() time.Time { return now2 })
+	if err := recoveredWaiting.Recover(context.Background()); err != nil {
+		t.Fatalf("recover waiting: %v", err)
+	}
+	waiting := roundOCRRun(t, store2, item2.ID)
+
+	store3, item3, controller3, now3 := factoryOCRRunFixture(t)
+	if _, err := controller3.factoryOCRRunStart(item3.ID, "review-1", key); err != nil {
+		t.Fatalf("start running: %v", err)
+	}
+	if err := controller3.factoryOCRRunBegan(item3.ID, "review-1", key); err != nil {
+		t.Fatalf("began running: %v", err)
+	}
+	recoveredRunning := NewFactoryController(store3, factoryOCRRecoveryEffects{}, func() time.Time { return now3 })
+	if err := recoveredRunning.Recover(context.Background()); err != nil {
+		t.Fatalf("recover running: %v", err)
+	}
+	running := roundOCRRun(t, store3, item3.ID)
+
+	if waiting == nil || running == nil {
+		t.Fatalf("recovered runs = %+v / %+v", waiting, running)
+	}
+	if waiting.State != factoryOCRStateUnavailable || waiting.ReasonCode != "interrupted" {
+		t.Fatalf("recovered waiting run = %+v, want unavailable interrupted", waiting)
+	}
+	if waiting.State != running.State || waiting.ReasonCode != running.ReasonCode {
+		t.Fatalf("waiting recovery = %+v, running recovery = %+v, want the same", waiting, running)
+	}
+
+	t.Run("the agent's progress that it began clears the waiting reason", func(t *testing.T) {
+		root, base, head := ocrShadowRepo(t)
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		fx.defaultReviewScript(t)
+		fx.tr.progressValues = map[string]json.RawMessage{
+			"session/ocr_review": json.RawMessage(`{"ocr":"running"}`),
+		}
+		release := make(chan struct{})
+		fx.tr.afterProgress = func(method string) {
+			if method == "session/ocr_review" {
+				<-release
+			}
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := fx.run(context.Background())
+			done <- err
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			item, err := fx.store.Get(fx.item.ID)
+			if err != nil {
+				close(release)
+				t.Fatal(err)
+			}
+			run := item.Rounds[0].OCRRun
+			if run != nil && run.State == factoryOCRStateRunning && run.ReasonCode == "" {
+				break
+			}
+			if time.Now().After(deadline) {
+				close(release)
+				t.Fatalf("the run stayed waiting: %+v", run)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("review: %v", err)
+		}
+	})
+}
+
+// TestALostStartingPointReadsTheWholeChange pins C2: when the previous review
+// head is no longer in the branch's history, the item's whole own change is
+// read instead of the run being marked unavailable. Only a failure to read the
+// item's own base itself still records unavailable.
+func TestALostStartingPointReadsTheWholeChange(t *testing.T) {
+	ctx := context.Background()
+	t.Run("a diverged previous head reads the whole own change", func(t *testing.T) {
+		root, base, previous, head := ocrRangeDivergedRepo(t)
+		round1 := ocrRangeRound(1, 1, base, previous)
+		round1.Review = &FactoryReport{Outcome: "complete", HeadSHA: previous, BaseSHA: base, InputsAccessible: true}
+		round2 := ocrRangeRound(2, 1, base, head)
+		fx := ocrRangeFixture(t, root, base, head,
+			[]FactoryRound{round1, round2},
+			ocrRangeReview(2, 1, base, head), nil)
+		out, err := fx.run(ctx)
+		if err != nil || out.Report == nil {
+			t.Fatalf("review: %+v, %v", out, err)
+		}
+		if p := ocrRangeLastRequest(t, fx); p.Base != base || p.Head != head {
+			t.Fatalf("ocr range = %s..%s, want the whole own change %s..%s", p.Base, p.Head, base, head)
+		}
+		run := fx.ocrRun(t)
+		if run == nil || run.State != factoryOCRStateComplete || run.OCRBaseSHA != "" || run.OCRHeadSHA != "" {
+			t.Fatalf("ocr run = %+v, want the whole own change read", run)
+		}
+	})
+
+	t.Run("a failure to read own is still unavailable", func(t *testing.T) {
+		root, _, head := ocrShadowRepo(t)
+		missing := strings.Repeat("c", 40)
+		round1 := ocrRangeRound(1, 1, missing, missing)
+		round1.Review = &FactoryReport{Outcome: "complete", HeadSHA: missing, BaseSHA: missing, InputsAccessible: true}
+		round2 := ocrRangeRound(2, 1, missing, head)
+		fx := ocrRangeFixture(t, root, missing, head,
+			[]FactoryRound{round1, round2},
+			ocrRangeReview(2, 1, missing, head), nil)
+		if _, err := fx.run(ctx); err != nil {
+			t.Fatalf("review: %v", err)
+		}
+		if n := fx.calls("session/ocr_review"); n != 0 {
+			t.Fatalf("ocr invocations = %d, want 0 when own is unreadable", n)
+		}
+		run := fx.ocrRun(t)
+		if run == nil || run.State != factoryOCRStateUnavailable || run.ReasonCode != "base_unavailable" {
+			t.Fatalf("ocr run = %+v, want unavailable base_unavailable", run)
+		}
+	})
+}
+
+// TestACancelledAncestryCheckIsNotALostStartingPoint pins that a stop or
+// shutdown during the ancestry check leaves the run to recovery instead of
+// journaling a lost starting point.
+func TestACancelledAncestryCheckIsNotALostStartingPoint(t *testing.T) {
+	root, base, head := ocrShadowRepo(t)
+	fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+	now := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
+	current, err := fx.store.Get(fx.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := fx.store.Update(fx.item.ID, "seed-repair", current.Version, json.RawMessage(`{"seed":"repair"}`), func(dst *FactoryItem) error {
+		dst.Rounds = []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, BaseSHA: base, HeadSHA: base,
+				Review: &FactoryReport{Outcome: "complete", HeadSHA: base, BaseSHA: base}},
+			{Number: 2, ApprovalRevision: 1, BaseSHA: base, HeadSHA: head},
+		}
+		dst.Effects[0].Round = 2
+		dst.Effects[0].ExpectedBase = base
+		dst.Effects[0].ExpectedHead = head
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	fx.fleet.git = &gitRunner{exec: func(string, []string, ...string) ([]byte, error) {
+		cancel()
+		return nil, errors.New("git interrupted")
+	}}
+	rt := fx.fleet.runtimes[fx.worker.AgentID]
+	err = fx.workers.factoryOCRShadowPass(ctx, updated, updated.Effects[0], fx.worker, rt)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled ancestry shadow pass = %v, want context.Canceled", err)
+	}
+	after, err := fx.store.Get(fx.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := after.Rounds[1].OCRRun; got != nil {
+		t.Fatalf("a cancelled ancestry check journaled %+v, want nothing", got)
+	}
+}
+
+// TestUnreadFilesWidenTheNextReview pins C4: files left unread for want of
+// budget in the previous automated review make the next one read the whole own
+// change, not only the repair.
+func TestUnreadFilesWidenTheNextReview(t *testing.T) {
+	root, shas := ocrRangeRepo(t, "base", "previous", "head")
+	base, previous, head := shas[0], shas[1], shas[2]
+	round1 := ocrRangeRound(1, 1, base, previous)
+	round1.Review = &FactoryReport{Outcome: "complete", HeadSHA: previous, BaseSHA: base, InputsAccessible: true}
+	prior := factoryOCRTestKey("review-1")
+	prior.BaseSHA = base
+	prior.HeadSHA = previous
+	prior.State = factoryOCRStatePartial
+	prior.ReasonCode = "incomplete_coverage"
+	prior.Coverage = &FactoryOCRCoverage{
+		Selected: 2, Completed: 1, Failed: 1,
+		CompletedPaths: []string{"previous.txt"},
+		FailedItems:    []FactoryOCRFailedItem{{Path: "unread.go", Classification: "budget"}},
+	}
+	round1.OCRRun = &prior
+	round2 := ocrRangeRound(2, 1, base, head)
+	fx := ocrRangeFixture(t, root, base, head,
+		[]FactoryRound{round1, round2},
+		ocrRangeReview(2, 1, base, head), nil)
+	out, err := fx.run(context.Background())
+	if err != nil || out.Report == nil {
+		t.Fatalf("review: %+v, %v", out, err)
+	}
+	if p := ocrRangeLastRequest(t, fx); p.Base != base || p.Head != head {
+		t.Fatalf("ocr range = %s..%s, want the whole own change %s..%s", p.Base, p.Head, base, head)
+	}
+	run := fx.ocrRun(t)
+	if run == nil || run.State != factoryOCRStateComplete || run.OCRBaseSHA != "" || run.OCRHeadSHA != "" {
+		t.Fatalf("ocr run = %+v, want the whole own change read", run)
+	}
+}
+
+// TestUnreadFilesSurviveAnUnavailableRound pins that an unavailable run after
+// an unread review (no coverage recorded) does not lose the unread files: the
+// next review still widens to the whole own change.
+func TestUnreadFilesSurviveAnUnavailableRound(t *testing.T) {
+	item := FactoryItem{Rounds: []FactoryRound{
+		{ApprovalRevision: 1, OCRRun: &FactoryOCRRun{
+			ApprovalRevision: 1,
+			State:            factoryOCRStatePartial,
+			Coverage: &FactoryOCRCoverage{
+				Selected: 2, Completed: 1, Failed: 1,
+				FailedItems: []FactoryOCRFailedItem{{Path: "unread.go", Classification: "budget"}},
+			},
+		}},
+		{ApprovalRevision: 1, OCRRun: &FactoryOCRRun{
+			ApprovalRevision: 1,
+			State:            factoryOCRStateUnavailable,
+			ReasonCode:       "interrupted",
+		}},
+	}}
+	effect := FactoryEffect{ApprovalRevision: 1}
+	got := factoryOCRUnread(item, effect)
+	if len(got) != 1 || got[0] != "unread.go" {
+		t.Fatalf("factoryOCRUnread = %v, want the unread file from the partial run", got)
+	}
+}
+
+// TestACompleteReviewIsStillFollowedByTheRepairOnly pins that an unread-free
+// complete review still narrows the next automated review to the repair.
+func TestACompleteReviewIsStillFollowedByTheRepairOnly(t *testing.T) {
+	root, shas := ocrRangeRepo(t, "base", "previous", "head")
+	base, previous, head := shas[0], shas[1], shas[2]
+	round1 := ocrRangeRound(1, 1, base, previous)
+	round1.Review = &FactoryReport{Outcome: "complete", HeadSHA: previous, BaseSHA: base, InputsAccessible: true}
+	prior := factoryOCRTestComplete("review-1")
+	prior.BaseSHA = base
+	prior.HeadSHA = previous
+	prior.Coverage = &FactoryOCRCoverage{Selected: 1, Completed: 1, CompletedPaths: []string{"previous.txt"}}
+	round1.OCRRun = &prior
+	round2 := ocrRangeRound(2, 1, base, head)
+	fx := ocrRangeFixture(t, root, base, head,
+		[]FactoryRound{round1, round2},
+		ocrRangeReview(2, 1, base, head), nil)
+	out, err := fx.run(context.Background())
+	if err != nil || out.Report == nil {
+		t.Fatalf("review: %+v, %v", out, err)
+	}
+	if p := ocrRangeLastRequest(t, fx); p.Base != previous || p.Head != head {
+		t.Fatalf("ocr range = %s..%s, want the repair %s..%s", p.Base, p.Head, previous, head)
+	}
+	run := fx.ocrRun(t)
+	if run == nil || run.State != factoryOCRStateComplete {
+		t.Fatalf("ocr run = %+v", run)
+	}
+	if run.OCRBaseSHA != previous || run.OCRHeadSHA != head {
+		t.Fatalf("ocr range = %s..%s, want the repair %s..%s", run.OCRBaseSHA, run.OCRHeadSHA, previous, head)
+	}
+}
+
+// TestAnUnreadReviewIsNotRepeatedOnTheSameHead pins that widening after an
+// unread review is recorded once per head: a second review effect on the same
+// head adopts the widened record instead of launching a second paid run.
+func TestAnUnreadReviewIsNotRepeatedOnTheSameHead(t *testing.T) {
+	root, shas := ocrRangeRepo(t, "base", "previous", "head")
+	base, previous, head := shas[0], shas[1], shas[2]
+	round1 := ocrRangeRound(1, 1, base, head)
+	round1.Review = &FactoryReport{Outcome: "complete", HeadSHA: head, BaseSHA: base, InputsAccessible: true}
+	prior := factoryOCRTestKey("review-0")
+	prior.BaseSHA = base
+	prior.HeadSHA = head
+	prior.OCRBaseSHA = previous
+	prior.OCRHeadSHA = head
+	prior.State = factoryOCRStatePartial
+	prior.Coverage = &FactoryOCRCoverage{
+		Selected: 2, Completed: 1, Failed: 1,
+		CompletedPaths: []string{"a.go"},
+		FailedItems:    []FactoryOCRFailedItem{{Path: "unread.go", Classification: "budget"}},
+	}
+	round1.OCRRun = &prior
+	fx := ocrRangeFixture(t, root, base, head,
+		[]FactoryRound{round1},
+		ocrRangeReview(1, 1, base, head), nil)
+	fx.tr.results["session/ocr_review"] = json.RawMessage(`{"state":"partial","runId":"run-2","engineVersion":"0.1.0","provider":"local","model":"qwen3-coder","coverage":{"selected":1,"completed":0,"failed":1,"failedItems":[{"path":"unread.go","classification":"budget","reason":"token budget reached"}]},"findings":[]}`)
+	out, err := fx.run(context.Background())
+	if err != nil || out.Report == nil {
+		t.Fatalf("review: %+v, %v", out, err)
+	}
+	if p := ocrRangeLastRequest(t, fx); p.Base != base || p.Head != head {
+		t.Fatalf("ocr range = %s..%s, want the whole own change %s..%s", p.Base, p.Head, base, head)
+	}
+	if n := fx.calls("session/ocr_review"); n != 1 {
+		t.Fatalf("ocr invocations = %d, want 1", n)
+	}
+	current := fx.latest(t)
+	w := fx.worker
+	updated, err := fx.store.Update(fx.item.ID, "seed-review-2", current.Version, json.RawMessage(`{"seed":"review-2"}`), func(dst *FactoryItem) error {
+		dst.Effects[0].Status = "completed"
+		dst.Effects = append(dst.Effects, FactoryEffect{
+			ID: "review-2", Kind: "review", Status: "dispatched", WorkerRole: "reviewer",
+			Round: 1, ApprovalRevision: 1, ExpectedBase: base, ExpectedHead: head, Worker: &w,
+		})
+		return nil
+	}, time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := fx.fleet.runtimes[fx.worker.AgentID]
+	if err := fx.workers.factoryOCRShadowPass(context.Background(), updated, updated.Effects[len(updated.Effects)-1], fx.worker, rt); err != nil {
+		t.Fatalf("second shadow pass: %v", err)
+	}
+	if n := fx.calls("session/ocr_review"); n != 1 {
+		t.Fatalf("ocr invocations = %d, want 1: the same head reuses the widened record", n)
 	}
 }

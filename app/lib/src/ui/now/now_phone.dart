@@ -290,68 +290,71 @@ class _NowPhoneListState extends State<NowPhoneList> {
   }) {
     final e = Ember.of(context);
     final folded = _collapsed.contains(group.kind);
-    return Column(
+    return RowMotion(
       key: group.kind == NowGroupKind.needsYou ? _needs : null,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Press(
-                onTap: () => setState(
-                  () => folded
-                      ? _collapsed.remove(group.kind)
-                      : _collapsed.add(group.kind),
-                ),
-                builder: (context, state) => Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    Space.s16,
-                    Space.s16,
-                    Space.s8,
-                    Space.s6,
-                  ),
-                  child: Row(
-                    children: [
-                      Text(
-                        nowGroupTitle(group.kind),
-                        style: e.label.tint(nowGroupColour(e, group.kind)),
-                      ),
-                      const SizedBox(width: Space.s6),
-                      Text(
-                        '${group.entries.length}',
-                        style: e.caption.tint(e.muted),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            if (goThrough)
-              Padding(
-                padding: const EdgeInsets.only(right: Space.s16),
+      move: groupMoveOf(group),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
                 child: Press(
-                  onTap: widget.onTriage,
-                  semanticLabel: 'Go through ${widget.triageCount}',
+                  onTap: () => setState(
+                    () => folded
+                        ? _collapsed.remove(group.kind)
+                        : _collapsed.add(group.kind),
+                  ),
                   builder: (context, state) => Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: Space.s4,
-                      vertical: Space.s4,
+                    padding: EdgeInsets.fromLTRB(
+                      Space.s16,
+                      Space.s16,
+                      Space.s8,
+                      Space.s6,
                     ),
-                    child: Text(
-                      'Go through ${widget.triageCount}',
-                      style: e.body.tint(e.accent),
+                    child: Row(
+                      children: [
+                        Text(
+                          nowGroupTitle(group.kind),
+                          style: e.label.tint(nowGroupColour(e, group.kind)),
+                        ),
+                        const SizedBox(width: Space.s6),
+                        Text(
+                          '${group.entries.length}',
+                          style: e.caption.tint(e.muted),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
+              if (goThrough)
+                Padding(
+                  padding: const EdgeInsets.only(right: Space.s16),
+                  child: Press(
+                    onTap: widget.onTriage,
+                    semanticLabel: 'Go through ${widget.triageCount}',
+                    builder: (context, state) => Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Space.s4,
+                        vertical: Space.s4,
+                      ),
+                      child: Text(
+                        'Go through ${widget.triageCount}',
+                        style: e.body.tint(e.accent),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (!folded) ...[
+            const Hairline(),
+            for (final entry in group.entries)
+              _row(context, entry, many: many, hosts: hosts),
           ],
-        ),
-        if (!folded) ...[
-          const Hairline(),
-          for (final entry in group.entries)
-            _row(context, entry, many: many, hosts: hosts),
         ],
-      ],
+      ),
     );
   }
 
@@ -364,26 +367,29 @@ class _NowPhoneListState extends State<NowPhoneList> {
     final project = many ? nowProjectOf(entry) : null;
     final since = entry.since;
     final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
-    return PhoneRow(
+    return RowMotion(
       key: ValueKey(('now-row', entry.host, entry.id)),
-      status: nowStatusOf(entry.kind),
-      title: entry.title,
-      sentence: parts.sentence,
-      tail: parts.tail,
-      warning: parts.warning,
-      where: project == null
-          ? null
-          : hosts
-          ? '$project \u00B7 ${entry.host}'
-          : project,
-      age: since == null ? '' : relativeAge(since, widget.now),
-      // An ask's choices are drawn under it; everything else is a swipe away.
-      pills:
-          entry.kind == NowGroupKind.needsYou ||
-          entry.kind == NowGroupKind.ready,
-      actions: widget.actionsFor(context, entry),
-      allActions: (context) => widget.allActionsFor(context, entry),
-      onOpen: () => widget.onSelect?.call(entry),
+      move: rowMoveOf(entry.merge),
+      child: PhoneRow(
+        status: nowStatusOf(entry.kind),
+        title: entry.title,
+        sentence: parts.sentence,
+        tail: parts.tail,
+        warning: parts.warning,
+        where: project == null
+            ? null
+            : hosts
+            ? '$project \u00B7 ${entry.host}'
+            : project,
+        age: since == null ? '' : relativeAge(since, widget.now),
+        // An ask's choices are drawn under it; everything else is a swipe away.
+        pills:
+            entry.kind == NowGroupKind.needsYou ||
+            entry.kind == NowGroupKind.ready,
+        actions: widget.actionsFor(context, entry),
+        allActions: (context) => widget.allActionsFor(context, entry),
+        onOpen: () => widget.onSelect?.call(entry),
+      ),
     );
   }
 }

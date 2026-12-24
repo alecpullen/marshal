@@ -1,5 +1,5 @@
 {
-  "name": "waiting on you: a worker's ask is answered, a merge in flight is not the person's",
+  "name": "waiting on you: a worker's ask is answered, a merge in flight stays ready to merge",
   "host": "strix",
   "now": "2026-12-12T12:00:00Z",
   "grouping": "waitingOn",
@@ -107,6 +107,13 @@
   },
   "groups": [
     {
+      "key": "ready",
+      "title": "Ready to merge",
+      "rows": [
+        { "item": "item-merging", "for": "1h", "now": "Merging…" }
+      ]
+    },
+    {
       "key": "you",
       "title": "Needs you",
       "rows": [
@@ -115,12 +122,6 @@
           "for": "3h",
           "now": "Waiting for you: Run the migration?",
           "action": "Answer"
-        },
-        {
-          "item": "item-merging",
-          "for": "1h",
-          "now": "Waits for you",
-          "action": "Open"
         }
       ]
     }

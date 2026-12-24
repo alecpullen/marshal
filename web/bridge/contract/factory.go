@@ -2816,6 +2816,9 @@ type FactoryRevisionProposal struct {
 	AcceptanceCriteriaDigest string                               `json:"acceptanceCriteriaDigest,omitempty"`
 	CreatedAt                time.Time                            `json:"createdAt"`
 	UpdatedAt                time.Time                            `json:"updatedAt"`
+	// Reason is why the change is proposed, in one or two plain sentences, ""
+	// when nobody said. It is shown to the person and never part of the hash.
+	Reason string `json:"reason,omitempty"`
 }
 
 // FactoryRevisionCommand is one plan-revision command's structured payload.
@@ -2844,6 +2847,9 @@ type FactoryRevisionCommand struct {
 	// approving a different list.
 	AcceptanceCriteria       []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
 	AcceptanceCriteriaDigest string                       `json:"acceptanceCriteriaDigest,omitempty"`
+	// Reason is why the change is proposed, in one or two plain sentences, ""
+	// when nobody said. It is shown to the person and never part of the hash.
+	Reason string `json:"reason,omitempty"`
 }
 
 // FactoryCompletionCommand is the structured payload of the completion

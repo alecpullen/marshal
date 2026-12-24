@@ -7,6 +7,7 @@ import 'dag_model.dart';
 import 'factory_hold.dart';
 import 'factory_priority.dart';
 import 'hosts_model.dart' show HostDrain, HostDrainControl;
+import 'merge_phase.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
 import 'model_choices.dart' show RouteRole, RouteSpec;
@@ -25,6 +26,7 @@ class FloorOrderSummary {
   const FloorOrderSummary({
     required this.host,
     required this.item,
+    this.merge,
     required this.code,
     required this.projectName,
     required this.stage,
@@ -54,6 +56,11 @@ class FloorOrderSummary {
 
   final String host;
   final FactoryItem item;
+
+  /// What the store knows of the item's merge beyond the item itself
+  /// (`merge_phase.dart`), or null.
+  final MergePhase? merge;
+
   final String code;
   final String projectName;
   final Stage stage;
@@ -1247,6 +1254,7 @@ String attentionLine(List<FloorOrderSummary> orders) {
     // it is listed, not as needing the person.
     if (order.item.state == 'stopped' ||
         (order.item.state == 'ready' &&
+            !mergeFailed(order.item) &&
             order.item.decision == null &&
             order.workerAsk == null &&
             order.planChange == null)) {
@@ -1312,6 +1320,7 @@ FloorModel buildFloorModel({
   Map<String, int> hostLanes = const {},
   Map<String, DateTime> hostUnreachable = const {},
   Map<(String, String), List<FactorySignalInfo>> itemSignals = const {},
+  Map<(String, String), MergePhase> merges = const {},
   DateTime? now,
   bool paused = false,
   String pausedBy = '',
@@ -1421,6 +1430,7 @@ FloorModel buildFloorModel({
             : waitOf[entry.item.id],
         itemStatus: statuses[(entry.host, entry.item.id)],
         signals: itemSignals[(entry.host, entry.item.id)] ?? const [],
+        merge: merges[(entry.host, entry.item.id)],
         title: orderTitle,
       );
 
@@ -2102,12 +2112,17 @@ FloorOrderSummary _summarize(
   QueueRow? wait,
   FactoryItemStatus? itemStatus,
   List<FactorySignalInfo> signals = const [],
+  MergePhase? merge,
   required String Function(String) title,
 }) {
-  final stage = stageOf(item);
+  final merging = mergePhaseOf(item, known: merge) != null;
+  // A merge the list is still showing keeps the stage it was asked at.
+  final stage = merging ? Stage.ready : stageOf(item);
   final waiting = wait?.waiting ?? itemStatus?.waitingOn;
   final paused = pauseWords?.trim().isNotEmpty ?? false;
-  final status = statusOfItem(item, held: held || paused, waiting: waiting);
+  final status = merging
+      ? ThreadStatus.ready
+      : statusOfItem(item, held: held || paused, waiting: waiting);
   final dag = buildItemDag(item, held: held || paused, waiting: waiting);
   final doneSteps = dag.nodes
       .where((node) => node.status == ThreadStatus.ready)
@@ -2121,6 +2136,7 @@ FloorOrderSummary _summarize(
   return FloorOrderSummary(
     host: host,
     item: item,
+    merge: merge,
     code: _orderCode(item.id),
     projectName: projectName(item.projectRoot),
     stage: stage,

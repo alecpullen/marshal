@@ -6272,8 +6272,8 @@ func factoryMCPToolDefinitions() []map[string]any {
 			"thinking": map[string]any{"type": "string", "description": "Thinking level the turn starts at; omit for the model's own default"},
 			"agent":    map[string]any{"type": "string", "description": "An external agent from the user's settings, as a conversation names one"},
 			"options": map[string]any{
-				"type":        "object",
-				"description": "The agent's own first options for the worker's session, option id to value",
+				"type":                 "object",
+				"description":          "The agent's own first options for the worker's session, option id to value",
 				"additionalProperties": map[string]any{"type": "string"},
 			},
 		},

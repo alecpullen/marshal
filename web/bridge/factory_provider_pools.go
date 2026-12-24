@@ -57,6 +57,28 @@ func factoryValidateProviderPools(pools []FactoryProviderPool) error {
 			}
 			routes[key] = true
 		}
+		listed := map[string]bool{}
+		for _, route := range pool.Routes {
+			listed[strings.TrimSpace(route.Model)] = true
+		}
+		for tier, order := range pool.Orders {
+			if !factoryPriorityTierValid(tier) {
+				return fmt.Errorf("host settings provider pool %q order for tier %q, want urgent, high, normal or low", name, tier)
+			}
+			if len(order) == 0 {
+				return fmt.Errorf("host settings provider pool %q order for %s priority is empty", name, tier)
+			}
+			seen := map[string]bool{}
+			for _, model := range order {
+				if !listed[model] {
+					return fmt.Errorf("host settings provider pool %q order for %s priority names model %q, which the pool has no route for", name, tier, model)
+				}
+				if seen[model] {
+					return fmt.Errorf("host settings provider pool %q order for %s priority lists model %q twice", name, tier, model)
+				}
+				seen[model] = true
+			}
+		}
 	}
 	return nil
 }
@@ -154,6 +176,9 @@ func factoryPriorityTierValid(tier string) bool {
 func factoryValidateProviderPoolCoverage(pools []FactoryProviderPool, budgets map[string]FactoryProviderBudget) error {
 	for _, pool := range pools {
 		for _, tier := range factoryPriorityTiers {
+			if len(factoryPoolOrder(pool, tier)) > 0 {
+				continue
+			}
 			covered := false
 			for _, route := range pool.Routes {
 				if factoryTakesTier(budgets[factoryPoolRouteProfile(route)], tier) {
@@ -179,6 +204,49 @@ func factoryClonePoolRoutes(routes []FactoryProviderPoolRoute) []FactoryProvider
 	out := make([]FactoryProviderPoolRoute, len(routes))
 	copy(out, routes)
 	return out
+}
+
+// factoryClonePoolOrders returns a copy of a pool's per-tier orders that shares
+// no map or list with it.
+func factoryClonePoolOrders(orders map[string][]string) map[string][]string {
+	if orders == nil {
+		return nil
+	}
+	out := make(map[string][]string, len(orders))
+	for tier, order := range orders {
+		if order == nil {
+			out[tier] = nil
+			continue
+		}
+		list := make([]string, len(order))
+		copy(list, order)
+		out[tier] = list
+	}
+	return out
+}
+
+// factoryClonePools returns a copy of pools that shares no route list, order
+// map or order list with it.
+func factoryClonePools(pools []FactoryProviderPool) []FactoryProviderPool {
+	if pools == nil {
+		return nil
+	}
+	out := make([]FactoryProviderPool, len(pools))
+	for n, pool := range pools {
+		out[n] = FactoryProviderPool{
+			Name:   pool.Name,
+			Routes: factoryClonePoolRoutes(pool.Routes),
+			Orders: factoryClonePoolOrders(pool.Orders),
+		}
+	}
+	return out
+}
+
+// factoryCloneHostSettings returns settings whose pools share no map or list
+// with the settings given.
+func factoryCloneHostSettings(s FactoryHostSettings) FactoryHostSettings {
+	s.ProviderPools = factoryClonePools(s.ProviderPools)
+	return s
 }
 
 // factoryPoolByName returns the routes of a named host pool, or false when the

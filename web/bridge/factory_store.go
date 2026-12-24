@@ -1845,7 +1845,7 @@ func (s *FactoryStore) hostSettings() (FactoryHostSettings, string, error) {
 		if me != nil {
 			return FactoryHostSettings{}, "", me
 		}
-		return factoryDefaultHostSettings, factoryDigest(b), nil
+		return factoryCloneHostSettings(factoryDefaultHostSettings), factoryDigest(b), nil
 	}
 	if e != nil {
 		return FactoryHostSettings{}, "", e
@@ -1880,6 +1880,7 @@ func (s *FactoryStore) PutHostSettings(v FactoryHostSettings, ifMatch string) (F
 // the written one, so the fields a record names are the write's own and not a
 // prior read another writer could race (who-did-what D8).
 func (s *FactoryStore) putHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, FactoryHostSettings, string, error) {
+	v = factoryCloneHostSettings(v)
 	if v.Lanes < 1 && len(v.HostLanes) == 0 {
 		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
 	}

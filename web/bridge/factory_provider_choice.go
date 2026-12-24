@@ -51,6 +51,21 @@ func factoryPoolUnlimited(route FactoryProviderPoolRoute, budgets map[string]Fac
 	return budgets[factoryPoolRouteProfile(route)].Kind == contract.FactoryProviderUnlimited
 }
 
+// factoryPoolOrder is the order pool states for tier, and nil when it states
+// none. Urgent falls back to high's.
+func factoryPoolOrder(pool FactoryProviderPool, tier string) []string {
+	canonical := factoryPriorityTier(tier)
+	if order := pool.Orders[canonical]; len(order) > 0 {
+		return order
+	}
+	if canonical == contract.FactoryPriorityUrgent {
+		if order := pool.Orders[contract.FactoryPriorityHigh]; len(order) > 0 {
+			return order
+		}
+	}
+	return nil
+}
+
 // factoryPlannedRoute is one route a turn may try, in order. FullSpeed is true
 // when it may only be taken while a full-speed lane is free.
 type factoryPlannedRoute struct {

@@ -2604,6 +2604,12 @@ type FactoryProviderPoolRoute struct {
 type FactoryProviderPool struct {
 	Name   string                     `json:"name"`
 	Routes []FactoryProviderPoolRoute `json:"routes"`
+	// Orders is the order each priority tier tries this pool's models in, by tier
+	// ("urgent", "high", "normal", "low"), as canonical "<provider>/<model>"
+	// references. A model an order leaves out is not used for that tier. A tier
+	// with no order follows the pool's own order and its providers' Priorities
+	// (priority routing R15, R16).
+	Orders map[string][]string `json:"orders,omitempty"`
 }
 
 // FactoryProviderBudget caps one provider profile's factory work. Turns is the

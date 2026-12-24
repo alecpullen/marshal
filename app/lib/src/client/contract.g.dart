@@ -17249,6 +17249,7 @@ class FactoryHostSettings {
     this.pausedReason,
     this.providerSpillPercent,
     this.workerEnv,
+    this.waitForFullSpeed,
   });
 
   final int lanes;
@@ -17339,6 +17340,10 @@ class FactoryHostSettings {
   /// and it is omitted when empty, so a host that never wrote it keeps the
   /// bytes it had.
   final Map<String, String>? workerEnv;
+  /// WaitForFullSpeed makes a normal or low turn wait for a full-speed lane
+  /// rather than start as extra, slower work on an unlimited provider (priority
+  /// routing R4).
+  final bool? waitForFullSpeed;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -17372,6 +17377,7 @@ class FactoryHostSettings {
         json['workerEnv'],
         (value) => value as String,
       ),
+      waitForFullSpeed: json['waitForFullSpeed'] as bool?,
     );
   }
 
@@ -17430,6 +17436,9 @@ class FactoryHostSettings {
     }
     if (workerEnv != null) {
       json['workerEnv'] = workerEnv!;
+    }
+    if (waitForFullSpeed != null) {
+      json['waitForFullSpeed'] = waitForFullSpeed;
     }
     return json;
   }
@@ -17519,6 +17528,8 @@ class FactoryProviderBudget {
     this.capacityErrorCodes,
     this.namespace,
     this.kind,
+    this.fullSpeedTurns,
+    this.priorities,
   });
 
   final int? turns;
@@ -17530,6 +17541,13 @@ class FactoryProviderBudget {
   /// lanes (background lanes D1). Nothing is inferred from the provider's
   /// name.
   final String? kind;
+  /// FullSpeedTurns is how many of Turns this provider runs at full speed. More
+  /// than that may start, up to Turns, and run slower (priority routing R3).
+  /// Absent (0) means all of Turns.
+  final int? fullSpeedTurns;
+  /// Priorities are the priority tiers this provider takes work of. Empty is
+  /// every tier (priority routing R5).
+  final List<String>? priorities;
 
   factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
     return FactoryProviderBudget(
@@ -17541,6 +17559,11 @@ class FactoryProviderBudget {
       ),
       namespace: json['namespace'] as String?,
       kind: json['kind'] as String?,
+      fullSpeedTurns: (json['fullSpeedTurns'] as num?)?.toInt(),
+      priorities: _listOrNull(
+        json['priorities'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -17560,6 +17583,12 @@ class FactoryProviderBudget {
     }
     if (kind != null) {
       json['kind'] = kind;
+    }
+    if (fullSpeedTurns != null) {
+      json['fullSpeedTurns'] = fullSpeedTurns;
+    }
+    if (priorities != null) {
+      json['priorities'] = priorities!;
     }
     return json;
   }
@@ -21178,6 +21207,8 @@ class FactoryProviderPoolStatus {
     required this.inFlight,
     required this.inFlightKnown,
     this.retryAt,
+    this.fullSpeedTurns,
+    this.marshalTurn,
   });
 
   /// Provider is the provider profile's name, as the host settings key it.
@@ -21201,6 +21232,11 @@ class FactoryProviderPoolStatus {
   /// RetryAt is when a temporary capacity wait on its route lifts, or zero
   /// when the route is available now.
   final String? retryAt;
+  /// FullSpeedTurns is the budget's own field, 0 when it states none.
+  final int? fullSpeedTurns;
+  /// MarshalTurn is true while the always-on Marshal thread runs a turn on this
+  /// provider, which takes one of its lanes (priority routing R7).
+  final bool? marshalTurn;
 
   factory FactoryProviderPoolStatus.fromJson(Map<String, dynamic> json) {
     return FactoryProviderPoolStatus(
@@ -21211,6 +21247,8 @@ class FactoryProviderPoolStatus {
       inFlight: (json['inFlight'] as num).toInt(),
       inFlightKnown: json['inFlightKnown'] as bool,
       retryAt: json['retryAt'] as String?,
+      fullSpeedTurns: (json['fullSpeedTurns'] as num?)?.toInt(),
+      marshalTurn: json['marshalTurn'] as bool?,
     );
   }
 
@@ -21228,6 +21266,12 @@ class FactoryProviderPoolStatus {
     json['inFlightKnown'] = inFlightKnown;
     if (retryAt != null) {
       json['retryAt'] = retryAt;
+    }
+    if (fullSpeedTurns != null) {
+      json['fullSpeedTurns'] = fullSpeedTurns;
+    }
+    if (marshalTurn != null) {
+      json['marshalTurn'] = marshalTurn;
     }
     return json;
   }
@@ -29645,6 +29689,7 @@ class FactoryDefaults {
     this.scheduleConcurrency,
     this.autoSettle,
     this.escalation,
+    this.implementerPool,
   });
 
   final String? targetBranch;
@@ -29689,6 +29734,9 @@ class FactoryDefaults {
   /// allowance stop reaches a person. It is optional and omitted when unset,
   /// so an existing settings record keeps its bytes.
   final FactoryEscalation? escalation;
+  /// ImplementerPool names the host provider pool an implementer draws from when
+  /// the handoff states neither a pool nor a route (priority routing R12).
+  final String? implementerPool;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -29727,6 +29775,7 @@ class FactoryDefaults {
         json['escalation'],
         FactoryEscalation.fromJson,
       ),
+      implementerPool: json['implementerPool'] as String?,
     );
   }
 
@@ -29793,6 +29842,9 @@ class FactoryDefaults {
     }
     if (escalation != null) {
       json['escalation'] = escalation!.toJson();
+    }
+    if (implementerPool != null) {
+      json['implementerPool'] = implementerPool;
     }
     return json;
   }

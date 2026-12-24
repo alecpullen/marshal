@@ -66,6 +66,9 @@ type FactoryDefaults struct {
 	// allowance stop reaches a person. It is optional and omitted when unset,
 	// so an existing settings record keeps its bytes.
 	Escalation *FactoryEscalation `json:"escalation,omitempty"`
+	// ImplementerPool names the host provider pool an implementer draws from when
+	// the handoff states neither a pool nor a route (priority routing R12).
+	ImplementerPool string `json:"implementerPool,omitempty"`
 }
 
 // FactoryOCRProfile is one safe OCR profile choice a project's settings read

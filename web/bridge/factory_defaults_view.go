@@ -213,7 +213,11 @@ func (a *factoryAPI) factoryDefaultsRequired(settings ProjectSettings, res defau
 		})
 	}
 	unset := func(name string) bool { return res.sources[name] == factorySourceUnset }
-	if unset("implementerRouting") {
+	// An implementer pool fills the implementer side as a route does: a draft
+	// that inherits a default pool needs no route of its own, and telling a
+	// person to add one would give the item its own route, which beats the
+	// pool (priority routing R12).
+	if unset("implementerRouting") && unset("implementerPool") {
 		add("implementerRouting", "explicit implementer model required")
 	}
 	if unset("reviewerRouting") {
@@ -323,6 +327,7 @@ func factoryDefaultProblems(d *FactoryDefaults) []string {
 		{"ciWaitSeconds", func() *FactoryDefaults { return &FactoryDefaults{CIWaitSeconds: d.CIWaitSeconds} }},
 		{"hostId", func() *FactoryDefaults { return &FactoryDefaults{HostID: d.HostID} }},
 		{"implementerRouting", func() *FactoryDefaults { return &FactoryDefaults{ImplementerRouting: d.ImplementerRouting} }},
+		{"implementerPool", func() *FactoryDefaults { return &FactoryDefaults{ImplementerPool: d.ImplementerPool} }},
 		{"reviewerRouting", func() *FactoryDefaults { return &FactoryDefaults{ReviewerRouting: d.ReviewerRouting} }},
 		{"followUpReviewerRouting", func() *FactoryDefaults { return &FactoryDefaults{FollowUpReviewerRouting: d.FollowUpReviewerRouting} }},
 		{"expectedChecks", func() *FactoryDefaults { return &FactoryDefaults{ExpectedChecks: d.ExpectedChecks} }},

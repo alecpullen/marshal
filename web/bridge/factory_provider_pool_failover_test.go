@@ -27,7 +27,7 @@ func TestPoolRouteSkipsTimedPausedProvider(t *testing.T) {
 	if until := capacity["alpha"].Until; until.IsZero() {
 		t.Fatalf("alpha's capacity after a timed pause is %+v, want its pause until", capacity["alpha"])
 	}
-	route, ok := factorySelectPoolRoute(routes, capacity, clock.now())
+	route, _, ok := factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
 	if !ok || route.Model != "beta/model" {
 		t.Fatalf("selected %+v/%v, want the fallback beta/model while the primary is paused", route, ok)
 	}
@@ -35,7 +35,7 @@ func TestPoolRouteSkipsTimedPausedProvider(t *testing.T) {
 	// Once the pause lifts the primary is eligible again.
 	clock.advance(2*time.Minute + time.Second)
 	capacity = c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), clock.now())
-	route, ok = factorySelectPoolRoute(routes, capacity, clock.now())
+	route, _, ok = factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
 	if !ok || route.Model != "alpha/model" {
 		t.Fatalf("after the pause lifted selected %+v/%v, want the primary alpha/model", route, ok)
 	}
@@ -56,7 +56,7 @@ func TestPoolRouteSkipsPlanUsageHeldProvider(t *testing.T) {
 	if !capacity["alpha"].Held {
 		t.Fatalf("alpha's capacity at 98%% is %+v, want it held", capacity["alpha"])
 	}
-	route, ok := factorySelectPoolRoute(routes, capacity, clock.now())
+	route, _, ok := factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
 	if !ok || route.Model != "beta/model" {
 		t.Fatalf("selected %+v/%v, want the fallback beta/model while the primary is at its plan threshold", route, ok)
 	}
@@ -70,7 +70,7 @@ func TestPoolRouteSkipsPlanUsageHeldProvider(t *testing.T) {
 	if !capacity["alpha"].Held {
 		t.Fatalf("alpha's capacity with no reset is %+v, want it held", capacity["alpha"])
 	}
-	route, ok = factorySelectPoolRoute(routes, capacity, clock.now())
+	route, _, ok = factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
 	if !ok || route.Model != "beta/model" {
 		t.Fatalf("selected %+v/%v, want the fallback while the primary has no reset", route, ok)
 	}
@@ -79,7 +79,7 @@ func TestPoolRouteSkipsPlanUsageHeldProvider(t *testing.T) {
 	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
 	usage.set(reading("beta", "week", 0.98, 40*time.Minute, clock.at))
 	capacity = c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), clock.now())
-	if _, ok := factorySelectPoolRoute(routes, capacity, clock.now()); ok {
+	if _, _, ok := factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now()); ok {
 		t.Fatal("a route was selected while every route of the pool is held")
 	}
 }

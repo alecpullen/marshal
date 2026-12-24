@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -483,7 +484,7 @@ func TestFactoryDefaultsNeverSupplyNonInheritableFields(t *testing.T) {
 	// because a handoff inherits it: it is a project policy the controller
 	// reads at answer time, and factoryMergeDefaults never copies it into a
 	// configuration.
-	want := []string{"TargetBranch", "Workspace", "HostID", "ImplementerRouting", "ReviewerRouting", "ReviewerInstructions", "ExpectedChecks", "MaxRounds", "MaxMerges", "CIPollSeconds", "CIWaitSeconds", "ImplementerSubagents", "ReviewerSubagents", "FollowUpReviewerRouting", "AutoAnswerRecommendation", "OCR", "PrePublishProfile", "ScheduleConcurrency", "AutoSettle", "Escalation"}
+	want := []string{"TargetBranch", "Workspace", "HostID", "ImplementerRouting", "ReviewerRouting", "ReviewerInstructions", "ExpectedChecks", "MaxRounds", "MaxMerges", "CIPollSeconds", "CIWaitSeconds", "ImplementerSubagents", "ReviewerSubagents", "FollowUpReviewerRouting", "AutoAnswerRecommendation", "OCR", "PrePublishProfile", "ScheduleConcurrency", "AutoSettle", "Escalation", "ImplementerPool"}
 	if len(names) != len(want) {
 		t.Fatalf("FactoryDefaults fields = %v, want exactly %v", names, want)
 	}
@@ -610,6 +611,22 @@ func TestFactoryValidateDefaults(t *testing.T) {
 		{
 			name: "explicitly empty check list",
 			d:    &FactoryDefaults{ExpectedChecks: []FactoryCheckKey{}},
+		},
+		{
+			name: "named implementer pool",
+			d:    &FactoryDefaults{ImplementerPool: "pilot"},
+		},
+		{
+			name:    "implementer pool with surrounding white space",
+			d:       &FactoryDefaults{ImplementerPool: " pilot "},
+			wantErr: "implementerPool",
+		},
+		{
+			name: "implementer pool beside a default route",
+			d: &FactoryDefaults{
+				ImplementerPool:    "pilot",
+				ImplementerRouting: json.RawMessage(`{"model":"test/model"}`),
+			},
 		},
 	}
 
@@ -1018,5 +1035,152 @@ func TestFactoryFollowUpReviewerRoutingDefaultsInheritance(t *testing.T) {
 	}
 	if sources["followUpReviewerRouting"] != factorySourceUnset {
 		t.Fatalf("source = %q, want %q", sources["followUpReviewerRouting"], factorySourceUnset)
+	}
+}
+
+// TestADefaultPoolIsInherited pins the implementer's half of R12: a project's
+// factory defaults may name the implementer's pool, and a handoff that states
+// neither a pool nor a route inherits it, leaving its route unset.
+func TestADefaultPoolIsInherited(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	f.putSettings(t, f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		ImplementerPool: "pilot",
+		ReviewerRouting: factoryDefaultsRouting(),
+	}})
+	req := f.handoff("default-pool", f.root)
+	req.Config.TargetBranch = "main"
+	resolved, sources := f.resolveWithSources(t, req)
+	if resolved.ImplementerPool != "pilot" {
+		t.Fatalf("implementerPool = %q, want pilot", resolved.ImplementerPool)
+	}
+	if len(resolved.ImplementerRouting) != 0 {
+		t.Fatalf("implementerRouting = %q, want unset when the default pool is inherited", resolved.ImplementerRouting)
+	}
+	assertFactorySources(t, sources, map[string]string{
+		"implementerPool": factorySourceProjectFactoryDefaults,
+		"reviewerRouting": factorySourceProjectFactoryDefaults,
+		"targetBranch":    factorySourceRequest,
+	})
+
+	item := f.created(t, req)
+	if item.Draft.Config.ImplementerPool != "pilot" {
+		t.Fatalf("draft implementerPool = %q, want pilot", item.Draft.Config.ImplementerPool)
+	}
+	if route := strings.TrimSpace(string(item.Draft.Config.ImplementerRouting)); route != "" && route != "null" {
+		t.Fatalf("a pool draft carried a pinned implementer route: %s", item.Draft.Config.ImplementerRouting)
+	}
+}
+
+// TestAnItemsOwnRouteBeatsTheDefaultPool pins that a route chosen on the item
+// wins over the project's default pool: a named model, an external agent, and a
+// route with an effort only all keep the item's own route and take no pool
+// (priority routing R12).
+func TestAnItemsOwnRouteBeatsTheDefaultPool(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	f.putSettings(t, f.root, ProjectSettings{
+		Routing: json.RawMessage(`{"model":"test/model"}`),
+		FactoryDefaults: &FactoryDefaults{
+			ImplementerPool: "pilot",
+		},
+	})
+	for _, tc := range []struct {
+		name  string
+		route string
+	}{
+		{name: "a named model", route: `{"model":"test/model"}`},
+		{name: "an external agent", route: `{"agent":"claude"}`},
+		{name: "a route with an effort only", route: `{"thinking":"high"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := f.handoff("own-"+strings.ReplaceAll(tc.name, " ", "-"), f.root)
+			req.Config.ImplementerRouting = json.RawMessage(tc.route)
+			resolved, sources := f.resolveWithSources(t, req)
+			if resolved.ImplementerPool != "" {
+				t.Fatalf("implementerPool = %q, want empty when the item states its own route", resolved.ImplementerPool)
+			}
+			if sources["implementerRouting"] != factorySourceRequest {
+				t.Fatalf("implementerRouting source = %q, want request", sources["implementerRouting"])
+			}
+			if sources["implementerPool"] != factorySourceUnset {
+				t.Fatalf("implementerPool source = %q, want unset", sources["implementerPool"])
+			}
+			switch tc.name {
+			case "a named model":
+				if got := strings.TrimSpace(string(resolved.ImplementerRouting)); got != `{"model":"test/model"}` {
+					t.Fatalf("implementerRouting = %s, want the item's named model", got)
+				}
+			case "an external agent":
+				if got := strings.TrimSpace(string(resolved.ImplementerRouting)); got != `{"agent":"claude"}` {
+					t.Fatalf("implementerRouting = %s, want the item's external agent", got)
+				}
+			case "a route with an effort only":
+				var read struct {
+					Model    string `json:"model"`
+					Thinking string `json:"thinking"`
+				}
+				if err := json.Unmarshal(resolved.ImplementerRouting, &read); err != nil {
+					t.Fatalf("decode implementerRouting %s: %v", resolved.ImplementerRouting, err)
+				}
+				if read.Model != "test/model" || read.Thinking != "high" {
+					t.Fatalf("implementerRouting = %+v, want the project's model with the item's effort", read)
+				}
+			}
+		})
+	}
+}
+
+// TestADefaultPoolBeatsADefaultRoute pins that both may be stored and the pool
+// wins: the route is left unset and its source is unset (priority routing R12).
+func TestADefaultPoolBeatsADefaultRoute(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	f.putSettings(t, f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		ImplementerPool:    "pilot",
+		ImplementerRouting: factoryDefaultsRouting(),
+		ReviewerRouting:    factoryDefaultsRouting(),
+	}})
+	resolved, sources := f.resolveWithSources(t, f.handoff("pool-wins", f.root))
+	if resolved.ImplementerPool != "pilot" {
+		t.Fatalf("implementerPool = %q, want pilot", resolved.ImplementerPool)
+	}
+	if route := strings.TrimSpace(string(resolved.ImplementerRouting)); route != "" && route != "null" {
+		t.Fatalf("implementerRouting = %s, want unset when the default pool wins", route)
+	}
+	assertFactorySources(t, sources, map[string]string{
+		"implementerPool": factorySourceProjectFactoryDefaults,
+		"reviewerRouting": factorySourceProjectFactoryDefaults,
+	})
+	if sources["implementerRouting"] != factorySourceUnset {
+		t.Fatalf("implementerRouting source = %q, want unset when the default pool wins", sources["implementerRouting"])
+	}
+}
+
+// TestAMissingDefaultPoolIsRefusedAtApproval pins that a default pool the host
+// no longer defines is refused when the item is approved, as a handoff's own
+// pool is.
+func TestAMissingDefaultPoolIsRefusedAtApproval(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	f.putSettings(t, f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		ImplementerPool: "pilot",
+		ReviewerRouting: factoryDefaultsRouting(),
+	}})
+	req := f.handoff("missing-pool", f.root)
+	req.Config.TargetBranch = "main"
+	item := f.created(t, req)
+	if item.Draft.Config.ImplementerPool != "pilot" {
+		t.Fatalf("draft implementerPool = %q, want pilot", item.Draft.Config.ImplementerPool)
+	}
+
+	// The host drops the pool before the person approves the draft.
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{Lanes: 12}, ""); err != nil {
+		t.Fatalf("drop the host pool: %v", err)
+	}
+	approved := f.approve(t, item.ID, FactoryCommand{
+		RequestID:       "approve-missing-pool",
+		Kind:            "approve",
+		ExpectedVersion: item.Version,
+		SettingsVersion: f.settingsVersion(t),
+	})
+	if approved.Code == http.StatusOK || !strings.Contains(approved.Body.String(), "unknown implementer pool") {
+		t.Fatalf("approval with a missing default pool: status %d, body %s, want a refusal naming the unknown pool", approved.Code, approved.Body.String())
 	}
 }

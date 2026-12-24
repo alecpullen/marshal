@@ -24,6 +24,17 @@ func schedulePoolRoutes() []FactoryProviderPoolRoute {
 	}
 }
 
+// plannedInOrder wraps routes as a planned list that keeps the given order and
+// needs no full-speed lane, which is what a high or urgent turn and a pool with
+// no unlimited provider plan.
+func plannedInOrder(routes []FactoryProviderPoolRoute) []factoryPlannedRoute {
+	out := make([]factoryPlannedRoute, len(routes))
+	for n, route := range routes {
+		out[n] = factoryPlannedRoute{Route: route}
+	}
+	return out
+}
+
 // schedulePoolSettings is the host's pooled OpenScale pilot: twelve lanes,
 // eight reserved primary turns and four overflow turns.
 func schedulePoolSettings() FactoryHostSettings {
@@ -439,20 +450,21 @@ func TestFactoryProviderPoolReservationAccounting(t *testing.T) {
 	// unavailable route for the next one.
 	routes := schedulePoolRoutes()
 	now := time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)
-	route, ok := factorySelectPoolRoute(routes, map[string]factoryPoolCapacity{
+	planned := plannedInOrder(routes)
+	route, _, ok := factorySelectPoolRoute(planned, map[string]factoryPoolCapacity{
 		"alpha": {Turns: 8, Reserved: 8},
 		"beta":  {Turns: 4, Reserved: 1},
 	}, now)
 	if !ok || route.Model != "beta/model" {
 		t.Fatalf("selected %+v %v, want the overflow", route, ok)
 	}
-	if _, ok := factorySelectPoolRoute(routes, map[string]factoryPoolCapacity{
+	if _, _, ok := factorySelectPoolRoute(planned, map[string]factoryPoolCapacity{
 		"alpha": {Turns: 8, Reserved: 0, Until: now.Add(time.Minute)},
 		"beta":  {Turns: 4, Reserved: 4},
 	}, now); ok {
 		t.Fatal("a temporarily unavailable route and a capped one admitted a turn")
 	}
-	if route, ok := factorySelectPoolRoute(routes, map[string]factoryPoolCapacity{
+	if route, _, ok := factorySelectPoolRoute(planned, map[string]factoryPoolCapacity{
 		"alpha": {Turns: 8, Reserved: 2, Until: now.Add(-time.Second)},
 	}, now); !ok || route.Model != "alpha/model" {
 		t.Fatalf("a lifted wait admitted %+v %v, want the primary", route, ok)
@@ -889,23 +901,23 @@ func TestPooledLeafTurnTakesUnlimitedRoute(t *testing.T) {
 	dispatchPoolTurn(t, c, s, fx, item.ID)
 	stored := getItem(t, s, item.ID)
 	e := stored.Effects[len(stored.Effects)-1]
-	if e.Status != "dispatched" || e.PoolRoute == nil || e.PoolRoute.Model != "beta/model" || e.PoolReason != "nothing waits for this" {
-		t.Fatalf("the leaf turn is %s on %+v with reason %q, want it dispatched on beta/model with the ordinary reason", e.Status, e.PoolRoute, e.PoolReason)
+	if e.Status != "dispatched" || e.PoolRoute == nil || e.PoolRoute.Model != "beta/model" || e.PoolReason != "normal priority" {
+		t.Fatalf("the leaf turn is %s on %+v with reason %q, want it dispatched on beta/model with its tier's reason", e.Status, e.PoolRoute, e.PoolReason)
 	}
 	api := &factoryAPI{store: s, controller: c}
 	st, err := api.Status(context.Background(), item.ID)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
-	if st.Route == nil || st.Route.Model != "beta/model" || st.RouteReason != "nothing waits for this" {
-		t.Fatalf("the item's status route is %+v with reason %q, want beta/model and the ordinary reason", st.Route, st.RouteReason)
+	if st.Route == nil || st.Route.Model != "beta/model" || st.RouteReason != "normal priority" {
+		t.Fatalf("the item's status route is %+v with reason %q, want beta/model and its tier's reason", st.Route, st.RouteReason)
 	}
 }
 
-// TestPooledNeededTurnTakesFirstRoute pins the urgent choice: an implementer
-// turn a queued item needs takes the approved pool's first route, metered
-// though it is, and says why (background lanes D2, D4).
-func TestPooledNeededTurnTakesFirstRoute(t *testing.T) {
+// TestPooledNeededByNormalStaysNormal pins that priority alone decides: an
+// item only a normal item needs keeps its normal tier, so its turn runs on the
+// unlimited route and says "normal priority" (priority routing R1, R8).
+func TestPooledNeededByNormalStaysNormal(t *testing.T) {
 	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
 	if err != nil {
 		t.Fatal(err)
@@ -931,16 +943,131 @@ func TestPooledNeededTurnTakesFirstRoute(t *testing.T) {
 	dispatchPoolTurn(t, c, s, fx, item.ID)
 	stored := getItem(t, s, item.ID)
 	e := stored.Effects[len(stored.Effects)-1]
-	if e.PoolRoute == nil || e.PoolRoute.Model != "alpha/model" || e.PoolReason != "1 item waits for this" {
-		t.Fatalf("the needed turn ran on %+v with reason %q, want the approved first route and its urgent reason", e.PoolRoute, e.PoolReason)
+	if e.PoolRoute == nil || e.PoolRoute.Model != "beta/model" || e.PoolReason != "normal priority" {
+		t.Fatalf("the needed turn ran on %+v with reason %q, want the unlimited route and its tier's reason", e.PoolRoute, e.PoolReason)
 	}
 	api := &factoryAPI{store: s, controller: c}
 	st, err := api.Status(context.Background(), item.ID)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
-	if st.Route == nil || st.Route.Model != "alpha/model" || st.RouteReason != "1 item waits for this" {
-		t.Fatalf("the item's status route is %+v with reason %q, want alpha/model and its urgent reason", st.Route, st.RouteReason)
+	if st.Route == nil || st.Route.Model != "beta/model" || st.RouteReason != "normal priority" {
+		t.Fatalf("the item's status route is %+v with reason %q, want beta/model and its tier's reason", st.Route, st.RouteReason)
+	}
+}
+
+// TestARepairRoundKeepsItsTier pins that a repair round no longer makes a
+// turn urgent: a normal item in round 2 still runs on the unlimited route and
+// says "normal priority" (priority routing R1, R8).
+func TestARepairRoundKeepsItsTier(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(choicePoolSettings(4, 4), ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+
+	item := schedulePoolItem(t, s, "repair", schedulePoolRoutes(), clock.now())
+	if _, err := s.Update(item.ID, "repair-round-"+item.ID, item.Version, json.RawMessage(`{"repair":true}`), func(dst *FactoryItem) error {
+		dst.Effects[1].Round = 2
+		return nil
+	}, clock.now()); err != nil {
+		t.Fatalf("make the turn a repair: %v", err)
+	}
+	item = getItem(t, s, item.ID)
+	dispatchPoolTurn(t, c, s, fx, item.ID)
+	stored := getItem(t, s, item.ID)
+	e := stored.Effects[len(stored.Effects)-1]
+	if e.PoolRoute == nil || e.PoolRoute.Model != "beta/model" || e.PoolReason != "normal priority" {
+		t.Fatalf("the repair turn ran on %+v with reason %q, want the unlimited route and its normal tier", e.PoolRoute, e.PoolReason)
+	}
+}
+
+// TestANormalTurnRunsExtraWhenTheQuotaIsHigh pins extra slower work: with the
+// unlimited provider's one full-speed lane held and the metered provider over
+// its spill percentage, a normal turn still runs as extra work on the
+// unlimited provider, up to its top limit, and says so (priority routing R3,
+// R8).
+func TestANormalTurnRunsExtraWhenTheQuotaIsHigh(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	settings := choicePoolSettings(4, 4)
+	settings.ProviderBudgets["beta"] = FactoryProviderBudget{Turns: 4, FullSpeedTurns: 1, Kind: contract.FactoryProviderUnlimited}
+	if _, _, err := s.PutHostSettings(settings, ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+	usage := newPlanUsageStub(reading("alpha", "week", 0.6, time.Hour, clock.now()))
+	c.SetPlanUsage(usage.seam())
+
+	holder := schedulePoolItem(t, s, "holder", schedulePoolRoutes(), clock.now())
+	dispatchPoolTurn(t, c, s, fx, holder.ID)
+	if held := getItem(t, s, holder.ID).Effects[1]; held.PoolRoute == nil || held.PoolRoute.Model != "beta/model" {
+		t.Fatalf("the holder ran on %+v, want the full-speed beta/model", held.PoolRoute)
+	}
+
+	extra := schedulePoolItem(t, s, "extra", schedulePoolRoutes(), clock.now())
+	dispatchPoolTurn(t, c, s, fx, extra.ID)
+	stored := getItem(t, s, extra.ID)
+	e := stored.Effects[len(stored.Effects)-1]
+	if e.Status != "dispatched" || e.PoolRoute == nil || e.PoolRoute.Model != "beta/model" || e.PoolReason != "normal priority, on a busy provider" {
+		t.Fatalf("the normal turn is %s on %+v with reason %q, want extra work on beta/model", e.Status, e.PoolRoute, e.PoolReason)
+	}
+}
+
+// TestAnApprovedPoolNoProviderTakesStillRuns pins the R5 fallback: when a
+// later settings change leaves an approved item with no route whose provider
+// takes its tier, the whole approved list is used rather than waiting for
+// ever.
+func TestAnApprovedPoolNoProviderTakesStillRuns(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	settings := FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{
+			{Name: "pilot", Routes: []FactoryProviderPoolRoute{
+				{Model: "alpha/model"},
+				{Model: "beta/model"},
+				{Model: "gamma/model"},
+			}},
+		},
+		ProviderBudgets: map[string]FactoryProviderBudget{
+			"alpha": {Turns: 4, Kind: contract.FactoryProviderMetered, Priorities: []string{contract.FactoryPriorityUrgent, contract.FactoryPriorityHigh}},
+			"beta":  {Turns: 4, Kind: contract.FactoryProviderUnlimited, Priorities: []string{contract.FactoryPriorityLow}},
+			"gamma": {Turns: 4, Kind: contract.FactoryProviderMetered, Priorities: []string{contract.FactoryPriorityNormal}},
+		},
+	}
+	if _, _, err := s.PutHostSettings(settings, ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+
+	// The approval froze alpha and beta, neither of which takes normal work.
+	routes := []FactoryProviderPoolRoute{{Model: "alpha/model"}, {Model: "beta/model"}}
+	item := schedulePoolItem(t, s, "stale", routes, clock.now())
+	dispatchPoolTurn(t, c, s, fx, item.ID)
+	stored := getItem(t, s, item.ID)
+	e := stored.Effects[len(stored.Effects)-1]
+	if e.Status != "dispatched" || e.PoolRoute == nil || e.PoolRoute.Model != "beta/model" {
+		t.Fatalf("the stale-tier turn is %s on %+v, want it still dispatched on beta/model", e.Status, e.PoolRoute)
 	}
 }
 

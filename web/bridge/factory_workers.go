@@ -16,6 +16,11 @@ import (
 
 type factoryWorkers struct {
 	fleet *Fleet
+	// pictures is the picture store the host running this worker reaches. It is
+	// set beside the git's when the factory's effects are wired to their store;
+	// a host without one (a peer host, which P4 puts out of scope) seeds without
+	// pictures, so the prompt must not name them either (pictures P2, P6).
+	pictures *factoryPictureStore
 	// synthesize turns a finished turn into its canonical FactoryReport. Nil
 	// means the production call (host/synthesize_report on the control
 	// agent); a test states the answer instead of standing up a provider.
@@ -1153,7 +1158,8 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			reviewOwnBase = w.factoryReviewOwnBase(ctx, a.Project, item, effect.ExpectedBase, effect.ExpectedHead)
 		}
 	}
-	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, reviewOwnBase)
+	picturesSeeded := w.pictures != nil && w.pictures.dir != ""
+	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, reviewOwnBase, picturesSeeded)
 	if err != nil {
 		return result, err
 	}

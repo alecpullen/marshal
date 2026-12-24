@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'contract.g.dart';
 import 'event_stream.dart';
@@ -2739,6 +2740,46 @@ class BridgeClient {
       (json) => json,
     );
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
+  }
+
+  /// GET /api/factory/items/{id}/pictures: the approved pictures and the
+  /// before and after screens the last round left on the work item (pictures
+  /// P5). A bridge that does not serve the route answers its mux's plain 404,
+  /// which reads as null: an older daemon draws no pictures. The route's own
+  /// `unknown factory item` stays a failure, so a vanished item says so and
+  /// offers another try instead of reading as "no pictures".
+  Future<FactoryPictures?> factoryItemPictures(String id) async {
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(path: '/api/factory/items/${Uri.encodeComponent(id)}/pictures'),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404 || failure.message == _unknownFactoryItem) {
+        rethrow;
+      }
+      return null;
+    }
+    if (response.status == 404) {
+      final failure = bridgeFailure(404, response.body);
+      if (failure.message == _unknownFactoryItem) throw failure;
+      return null;
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactoryPictures.fromJson(_object(response));
+  }
+
+  /// GET /api/factory/items/{id}/pictures/{sha}: one picture's bytes, only for
+  /// a digest the item names. The transport carries binary bodies latin1-decoded
+  /// so they survive the String the contract uses.
+  Future<Uint8List> factoryItemPicture(String id, String sha) async {
+    final response = await _send(
+      Request(
+        path:
+            '/api/factory/items/${Uri.encodeComponent(id)}/pictures/${Uri.encodeComponent(sha)}',
+      ),
+    );
+    return Uint8List.fromList(latin1.encode(response.body));
   }
 
   /// GET /api/factory/items/{id}/status: what the bridge derives about this

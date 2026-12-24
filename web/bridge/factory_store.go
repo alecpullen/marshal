@@ -170,7 +170,12 @@ type FactoryStore struct {
 	lockPath string
 	// blobs is the content-addressed store of the full CI logs that no longer
 	// fit inline in a stored item. It sits beside the journal's directory.
-	blobs    factoryBlobs
+	blobs factoryBlobs
+	// pictures is the content-addressed store of the pictures a draft carries
+	// and of the rendered screens a round leaves behind (pictures P1–P4). It
+	// sits inside the journal's directory, so a test's temporary store keeps
+	// its own pictures.
+	pictures factoryPictureStore
 	items    map[string]FactoryItem
 	requests map[string]factoryRequestEntry
 	// itemJSON is the stored item's canonical JSON, kept with items, so a
@@ -411,6 +416,42 @@ func factoryApprovalHashWithCriteria(plan, spec string, snap *EditSnapshot, crit
 	return factoryDigest(canonical)
 }
 
+// factoryPicturesDigest is the digest over one approval's pictures, or "" when
+// there are none. It covers the name, description, digest and size of each
+// picture in order, so a changed picture is a changed approval (P1).
+func factoryPicturesDigest(pictures []FactoryPicture) string {
+	if len(pictures) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(pictures)
+	return "sha256:" + factoryDigest(raw)
+}
+
+// factoryApprovalHashFor is factoryApprovalHashWithCriteria for a revision
+// that carries pictures: a distinct, explicitly versioned digest that binds the
+// pictures beside the plan, spec, selection and criteria digest. An approval
+// without pictures keeps exactly the digest it had, so every journal written
+// before pictures existed still validates and replays byte for byte.
+func factoryApprovalHashFor(plan, spec string, snap *EditSnapshot, criteriaDigest string, pictures []FactoryPicture) string {
+	picturesDigest := factoryPicturesDigest(pictures)
+	if picturesDigest == "" {
+		return factoryApprovalHashWithCriteria(plan, spec, snap, criteriaDigest)
+	}
+	snapshotSHA := ""
+	if snap != nil {
+		snapshotSHA = snap.SHA256
+	}
+	canonical, _ := json.Marshal(struct {
+		Version                  int    `json:"version"`
+		Plan                     string `json:"plan"`
+		Spec                     string `json:"spec"`
+		EditSnapshotSHA256       string `json:"editSnapshotSha256"`
+		AcceptanceCriteriaDigest string `json:"acceptanceCriteriaDigest"`
+		PicturesDigest           string `json:"picturesDigest"`
+	}{Version: 4, Plan: plan, Spec: spec, EditSnapshotSHA256: snapshotSHA, AcceptanceCriteriaDigest: criteriaDigest, PicturesDigest: picturesDigest})
+	return factoryDigest(canonical)
+}
+
 // factoryCloneSnapshot returns a snapshot that shares no backing array with s.
 // A draft, an approval and a request body routinely hold the same snapshot in
 // one process, and none of them may mutate another's selection.
@@ -544,8 +585,15 @@ func factorySnapshotPathProblem(p string) string {
 	return ""
 }
 func factoryCanonical(b []byte) ([]byte, error) {
-	if len(b) > factoryRequestLimit {
-		return nil, fmt.Errorf("request exceeds 2 MiB")
+	return factoryCanonicalUpTo(b, factoryRequestLimit)
+}
+
+// factoryCanonicalUpTo is factoryCanonical with an explicit size limit: a
+// draft's create or replace identity carries its picture uploads, so those two
+// requests allow what the pictures add (pictures P1).
+func factoryCanonicalUpTo(b []byte, limit int) ([]byte, error) {
+	if len(b) > limit {
+		return nil, fmt.Errorf("request exceeds its body limit")
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
@@ -583,7 +631,7 @@ func openFactoryStore(dir string, opts factoryStoreOptions) (*FactoryStore, erro
 	if e != nil {
 		return nil, e
 	}
-	s := &FactoryStore{dir: dir, lock: l, lockPath: p, blobs: factoryBlobs{dir: filepath.Join(filepath.Dir(dir), "blobs")}, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, itemSeq: map[string]uint64{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor, now: time.Now, submissionSizes: map[string]int{}}
+	s := &FactoryStore{dir: dir, lock: l, lockPath: p, blobs: factoryBlobs{dir: filepath.Join(filepath.Dir(dir), "blobs")}, pictures: factoryPictureStore{dir: filepath.Join(dir, "pictures")}, items: map[string]FactoryItem{}, requests: map[string]factoryRequestEntry{}, itemSeq: map[string]uint64{}, rename: opts.rename, remove: opts.remove, compactFloor: opts.compactFloor, now: time.Now, submissionSizes: map[string]int{}}
 	if s.rename == nil {
 		s.rename = os.Rename
 	}
@@ -881,7 +929,18 @@ func (s *FactoryStore) compact() error {
 	// the filesystem work is done after releasing it.
 	s.mu.Lock()
 	referenced := make(map[string]bool)
-	for _, item := range s.items {
+	referencedPictures := make(map[string]bool)
+	itemIDs := make([]string, 0, len(s.items))
+	for id, item := range s.items {
+		itemIDs = append(itemIDs, id)
+		for _, picture := range item.Draft.Pictures {
+			referencedPictures[picture.SHA256] = true
+		}
+		for _, approval := range item.Approvals {
+			for _, picture := range approval.Pictures {
+				referencedPictures[picture.SHA256] = true
+			}
+		}
 		for _, round := range item.Rounds {
 			if round.CI == nil {
 				continue
@@ -894,10 +953,31 @@ func (s *FactoryStore) compact() error {
 		}
 	}
 	s.mu.Unlock()
+	// A round's record names the screens its shots kept, so those pictures are
+	// referenced too; the records are read after the lock is released.
+	for _, id := range itemIDs {
+		if _, shots, e := factoryReadShots(&s.pictures, id); e == nil {
+			for _, shot := range shots {
+				if shot.Before != "" {
+					referencedPictures[shot.Before] = true
+				}
+				if shot.After != "" {
+					referencedPictures[shot.After] = true
+				}
+			}
+		}
+	}
 	if removed, e := s.blobs.gc(referenced, time.Now()); e != nil {
 		slog.Default().Warn("webbridge: collecting factory log blobs", "dir", s.blobs.dir, "err", e)
 	} else if removed > 0 {
 		slog.Default().Info("webbridge: collected factory log blobs", "dir", s.blobs.dir, "removed", removed)
+	}
+	// Pictures no draft, approval or round record names any more go with the
+	// other stored evidence (pictures P4).
+	if removed, e := s.pictures.gc(referencedPictures, time.Now()); e != nil {
+		slog.Default().Warn("webbridge: collecting factory pictures", "dir", s.pictures.dir, "err", e)
+	} else if removed > 0 {
+		slog.Default().Info("webbridge: collected factory pictures", "dir", s.pictures.dir, "removed", removed)
 	}
 	return nil
 }
@@ -1988,6 +2068,17 @@ func factoryNormalize(r *FactoryCreate) error {
 	if e := factoryNormalizeAcceptanceCriteria(r.AcceptanceCriteria); e != nil {
 		return e
 	}
+	// A draft's pictures are validated here, before anything is written: up to
+	// six PNG or JPEG uploads within the size limit (pictures P1), and the
+	// stored descriptions a journal replay carries.
+	if e := factoryNormalizePictureUploads(r.PictureUploads); e != nil {
+		return e
+	}
+	if len(r.Pictures) > 0 {
+		if e := factoryNormalizeStoredPictures(r.Pictures); e != nil {
+			return e
+		}
+	}
 	return nil
 }
 
@@ -2283,7 +2374,10 @@ func validateFactoryItem(i FactoryItem) error {
 		if e := factoryValidateResolvedAcceptanceCriteria(a); e != nil {
 			return e
 		}
-		if len(a.Plan)+len(a.Spec) > factoryImportLimit || a.PlanHash != factoryApprovalHashWithCriteria(a.Plan, a.Spec, a.EditSnapshot, a.AcceptanceCriteriaDigest) {
+		if e := factoryNormalizeStoredPictures(a.Pictures); e != nil {
+			return e
+		}
+		if len(a.Plan)+len(a.Spec) > factoryImportLimit || a.PlanHash != factoryApprovalHashFor(a.Plan, a.Spec, a.EditSnapshot, a.AcceptanceCriteriaDigest, a.Pictures) {
 			return fmt.Errorf("invalid approval")
 		}
 		// A frozen subagent cap is validated, never clamped, so a stored value
@@ -2716,7 +2810,7 @@ func (s *FactoryStore) createResolved(req, resolved FactoryCreate, p *factoryPri
 	if e != nil {
 		return FactoryItem{}, e
 	}
-	canonical, e := factoryCanonical(raw)
+	canonical, e := factoryCanonicalUpTo(raw, factoryCreateBodyLimit)
 	if e != nil {
 		return FactoryItem{}, e
 	}
@@ -2761,7 +2855,7 @@ func (s *FactoryStore) CreateHandOver(req FactoryCreate, id, requestID string, p
 	if e != nil {
 		return FactoryItem{}, e
 	}
-	canonical, e := factoryCanonical(raw)
+	canonical, e := factoryCanonicalUpTo(raw, factoryCreateBodyLimit)
 	if e != nil {
 		return FactoryItem{}, e
 	}
@@ -2790,6 +2884,12 @@ func (s *FactoryStore) appendDraft(req, resolved FactoryCreate, id, hash string,
 	// The journal keeps the request-only source fields out of the draft: what a
 	// draft holds is the text they named and the record of where it came from.
 	draft := factoryStoredDraft(resolved)
+	// A draft's pictures must be pictures the store holds: a client that quotes
+	// a digest the bridge never stored is refused rather than journalled
+	// (pictures P1).
+	if e := factoryVerifyStoredPictures(&s.pictures, draft.Pictures); e != nil {
+		return FactoryItem{}, e
+	}
 	i := FactoryItem{ID: id, Title: resolved.Title, State: "draft", Version: 1, Draft: draft, RepoID: resolved.Config.RepoID, ProjectRoot: resolved.Config.ProjectRoot, HostID: factoryLegacyHostID(resolved.Config.HostID), Branch: "marshal/factory/" + id, CreatedAt: now, UpdatedAt: now}
 	// The drafted tier is copied onto the item: the draft is what the authoring
 	// surface edits, the item is what the scheduler reads, and the two are one
@@ -2889,7 +2989,7 @@ func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, comm
 	if strings.TrimSpace(requestID) == "" {
 		return FactoryItem{}, fmt.Errorf("requestId required")
 	}
-	b, e := factoryCanonical(command)
+	b, e := factoryCanonicalUpTo(command, factoryCreateBodyLimit)
 	if e != nil {
 		return FactoryItem{}, e
 	}
@@ -3083,6 +3183,15 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		i.Draft.PlanFrom = draft.PlanFrom
 		i.Draft.SpecFrom = draft.SpecFrom
 		i.Draft.AcceptanceCriteria = factoryCloneAcceptanceCriteria(draft.AcceptanceCriteria)
+		// A replacement that sends pictures replaces the draft's; one that
+		// leaves the field out keeps the pictures the draft already carries,
+		// and an empty list removes them (pictures P1).
+		if c.PictureUploads != nil {
+			if e := factoryVerifyStoredPictures(&s.pictures, draft.Pictures); e != nil {
+				return e
+			}
+			i.Draft.Pictures = factoryClonePictures(draft.Pictures)
+		}
 		i.Draft.Config = draft.Config
 		i.Draft.Needs = factoryEdges(draft.Needs)
 		i.Draft.NotAlongside = factoryEdges(draft.NotAlongside)

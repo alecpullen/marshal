@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:marshal_app/src/ui/factory/hold_sheets.dart';
 import 'package:marshal_app/src/ui/floor/worker_page.dart';
@@ -118,6 +119,7 @@ import 'package:marshal_app/src/model/changes_model.dart';
 import 'package:marshal_app/src/model/files_model.dart';
 import 'package:marshal_app/src/model/inspect_model.dart';
 import 'package:marshal_app/src/model/inspector_state.dart';
+import 'package:marshal_app/src/model/item_pictures_model.dart';
 import 'package:marshal_app/src/model/preview_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
 import 'package:marshal_app/src/model/project_friction_model.dart';
@@ -5701,6 +5703,17 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // The work item's Pictures part (pictures P5): the approved picture, then the
+  // ready state at 390 and 1440 in the theme in force.
+  ScreenCase(
+    name: 'work item · pictures',
+    ready: () => _workItemScreen(pictures: _workItemPictures(), tab: 2),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            _workItemScreen(state: kind, pictures: _workItemPictures(), tab: 2),
+    },
+  ),
   // The page with the daemon's overview (work-item-overview): the read's own
   // loading, stale and error stand in the page; nothing to show and a host
   // that cannot serve the item are the page's.
@@ -10225,6 +10238,73 @@ Widget _ocrChecksTab({StateKind? state}) => SingleChildScrollView(
 /// [deliveryMerged] is the item its delivery choice is asked on: its delivery
 /// pull request merged, so the item reads as a merge waiting on the person
 /// rather than as work still going (factory reliability, finding 3).
+ItemPicturesModel _workItemPictures() {
+  final png = Uint8List.fromList(
+    base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+    ),
+  );
+  return ItemPicturesModel.seeded(
+    approved: const [
+      ItemPictureView(
+        name: 'mockup.png',
+        about: 'The approved mockup',
+        sha256: 'a1',
+      ),
+    ],
+    shots: const [
+      ItemShotView(
+        screen: 'work item',
+        caseName: 'ready',
+        width: 390,
+        theme: 'light',
+        before: 'b1',
+        after: 'b2',
+      ),
+      ItemShotView(
+        screen: 'work item',
+        caseName: 'ready',
+        width: 1440,
+        theme: 'light',
+        before: 'b3',
+        after: 'b4',
+      ),
+      ItemShotView(
+        screen: 'work item',
+        caseName: 'ready',
+        width: 390,
+        theme: 'dark',
+        before: 'b5',
+        after: 'b6',
+      ),
+      ItemShotView(
+        screen: 'work item',
+        caseName: 'empty',
+        width: 390,
+        theme: 'light',
+        before: 'b7',
+        after: 'b8',
+      ),
+    ],
+    // Every digest the fixture names has real bytes, so no picture tile is
+    // left loading or missing in the shot.
+    bytes: {
+      for (final sha in const [
+        'a1',
+        'b1',
+        'b2',
+        'b3',
+        'b4',
+        'b5',
+        'b6',
+        'b7',
+        'b8',
+      ])
+        sha: png,
+    },
+  );
+}
+
 Widget _workItemScreen({
   StateKind? state,
   String id = 'item-8',
@@ -10272,8 +10352,12 @@ Widget _workItemScreen({
   List<Map<String, Object?>> history = const [],
   contract.Actor? caller,
   HoldCommands? holds,
+  ItemPicturesModel? pictures,
+  int tab = 0,
 }) => WorkItemScreen(
   holds: holds,
+  pictures: pictures,
+  initialTab: tab,
   item: wmodel.WorkItemView.of(
     'local',
     _withHold(

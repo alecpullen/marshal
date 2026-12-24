@@ -906,6 +906,20 @@
     "body": []
   },
   {
+    "method": "factoryItemPicture",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/pictures/sha-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryItemPictures",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/pictures",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "factoryItemStatus",
     "http": "GET",
     "path": "/api/factory/items/item-1/status",

@@ -143,14 +143,32 @@ class _HttpsTransport implements Transport {
     throw bridgeFailure(status, body);
   }
 
-  /// Reads a whole answer.
+  /// Reads a whole answer. A picture's bytes are latin1-decoded into
+  /// [Response.body] so a binary answer survives the String the transport
+  /// contract carries; every text route keeps UTF-8.
   Future<Response> _read(HttpClientResponse response) async {
     await _check(response);
-    return Response(
-      status: response.statusCode,
-      headers: _headers(response),
-      body: await _body(response),
-    );
+    final headers = _headers(response);
+    if (!(headers['content-type'] ?? '').startsWith('image/')) {
+      return Response(
+        status: response.statusCode,
+        headers: headers,
+        body: await _body(response),
+      );
+    }
+    try {
+      final bytes = await response.fold<List<int>>(
+        <int>[],
+        (all, chunk) => all..addAll(chunk),
+      );
+      return Response(
+        status: response.statusCode,
+        headers: headers,
+        body: latin1.decode(bytes),
+      );
+    } catch (error) {
+      throw BridgeUnreachable(error);
+    }
   }
 
   /// Reads an answer one line at a time, as its bytes arrive.

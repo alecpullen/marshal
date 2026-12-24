@@ -1173,6 +1173,11 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('factoryHealth', c.factoryHealth);
   await r.call('factoryReviewStats', c.factoryReviewStats);
   await r.call('factoryItem', () => c.factoryItem('item-1'));
+  await r.call('factoryItemPictures', () => c.factoryItemPictures('item-1'));
+  await r.call(
+    'factoryItemPicture',
+    () => c.factoryItemPicture('item-1', 'sha-1'),
+  );
   await r.call('factoryItemStatus', () => c.factoryItemStatus('item-1'));
   await r.call(
     'factoryTimeline',

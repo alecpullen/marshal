@@ -778,7 +778,7 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	resolved := make([]FactoryCreate, len(checked))
 	for at, p := range checked {
 		req, perr := s.factoryToolProposal(p.projectID, rec.ID+":"+p.key, p.title, p.text, specText, "",
-			nil, nil, p.args.Config, p.args.Needs, p.args.NotAlongside, p.args.AcceptanceCriteria)
+			nil, nil, p.args.Config, p.args.Needs, p.args.NotAlongside, p.args.AcceptanceCriteria, nil)
 		if perr != nil {
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(perr)))
 			continue

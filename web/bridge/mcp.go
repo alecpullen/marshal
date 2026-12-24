@@ -152,15 +152,15 @@ func (s *Server) mcpHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body := http.MaxBytesReader(w, r.Body, factoryRequestLimit)
+	// The envelope limit carries a draft's pictures beside its text (pictures
+	// P1); the plan and spec inside it keep their own, smaller, combined limit.
+	body := http.MaxBytesReader(w, r.Body, factoryCreateBodyLimit)
 	var req rpcRequest
 	if err := json.NewDecoder(body).Decode(&req); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			// The envelope limit is the factory request limit; the plan and
-			// spec inside it keep their own, smaller, combined limit.
 			writeRPCStatus(w, http.StatusRequestEntityTooLarge, nil, nil,
-				&rpcError{rpcInvalidRequest, "request exceeds the 2 MiB MCP envelope limit"})
+				&rpcError{rpcInvalidRequest, "request exceeds the MCP envelope limit"})
 			return
 		}
 		writeRPC(w, nil, nil, &rpcError{rpcParseError, "parse error"})

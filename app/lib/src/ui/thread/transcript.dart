@@ -922,8 +922,11 @@ class _TranscriptState extends State<Transcript> {
       _readJob();
     }
     // What a caller draws after a turn arrives without a row of its own, so a
-    // person at the live end is kept there.
-    if (widget.view.following &&
+    // person at the live end is kept there. A reason standing in place of the
+    // rows instead rests at the top, where it can be read above the tail.
+    if (widget.empty != null) {
+      if (old.empty == null) _restSoon();
+    } else if (widget.view.following &&
         (widget.turnFooter != null || widget.tail != null)) {
       _followSoon();
     }

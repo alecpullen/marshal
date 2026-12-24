@@ -1366,4 +1366,98 @@ void main() {
     store.dispose();
     view.dispose();
   });
+
+  testWidgets('a reason in place of the rows is read above a tall tail', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = StackStore.seeded(
+      const StackSnapshot(sessionID: 's-1', rev: 1, roots: [], nodes: []),
+    );
+    final view = ThreadViewState();
+    Widget screen(Widget? empty) => EmberApp(
+      brightness: Brightness.light,
+      home: Transcript(
+        store: store,
+        view: view,
+        running: false,
+        empty: empty,
+        tail: const SizedBox(height: 700, child: Text('A tall tail')),
+        restAtTail: empty == null,
+      ),
+    );
+
+    await tester.pumpWidget(
+      screen(
+        StateMessage.error(
+          message: 'This session belongs to someone else.',
+          retry: StateAction('Try again', onTap: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The reason leads the list and is on screen, not scrolled out above the
+    // tail.
+    final reason = tester.getTopLeft(
+      find.text('This session belongs to someone else.'),
+    );
+    expect(reason.dy, greaterThanOrEqualTo(0));
+    expect(reason.dy, lessThan(400));
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a reason arriving while resting at the tail rests at the top', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = StackStore.seeded(
+      const StackSnapshot(sessionID: 's-1', rev: 1, roots: [], nodes: []),
+    );
+    final view = ThreadViewState();
+    Widget screen(Widget? empty) => EmberApp(
+      brightness: Brightness.light,
+      home: Transcript(
+        store: store,
+        view: view,
+        running: false,
+        empty: empty,
+        tail: const SizedBox(height: 700, child: Text('A tall tail')),
+        restAtTail: empty == null,
+      ),
+    );
+
+    // With no reason the tall tail is what the list rests at.
+    await tester.pumpWidget(screen(null));
+    await tester.pumpAndSettle();
+    expect(find.text('A tall tail'), findsOneWidget);
+    expect(find.text('This session belongs to someone else.'), findsNothing);
+
+    // The reason arrives on the next frame: the list moves back to the top so
+    // the words can be read.
+    await tester.pumpWidget(
+      screen(
+        StateMessage.error(
+          message: 'This session belongs to someone else.',
+          retry: StateAction('Try again', onTap: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final reason = tester.getTopLeft(
+      find.text('This session belongs to someone else.'),
+    );
+    expect(reason.dy, greaterThanOrEqualTo(0));
+    expect(reason.dy, lessThan(400));
+
+    store.dispose();
+    view.dispose();
+  });
 }

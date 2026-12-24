@@ -86,6 +86,12 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   /// Whether "Something else" is open for each question, by question index.
   final _other = <int, bool>{};
 
+  /// The node each question's "Your answer" field takes its keyboard from, by
+  /// question index. Choosing "Something else" puts the keyboard in that
+  /// question's field, which `autofocus` cannot do when another question's
+  /// field already holds it.
+  final _answerFocus = <int, FocusNode>{};
+
   /// The action this ask was last answered with, so a failure's retry posts
   /// the same one rather than guessing.
   model.AskAction? _lastAction;
@@ -143,6 +149,9 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     _reply.dispose();
     for (final controller in _answers.values) {
       controller.dispose();
+    }
+    for (final node in _answerFocus.values) {
+      node.dispose();
     }
     super.dispose();
   }
@@ -416,8 +425,8 @@ class _AnswerableAskState extends State<AnswerableAsk> {
         Field(
           label: 'Your answer',
           controller: _answerFields(index),
+          focusNode: _answerNode(index),
           enabled: !disabled,
-          autofocus: true,
           onChanged: (_) => setState(() {}),
           onSubmitted: (_) {
             if (lone && !question.multi) {
@@ -498,6 +507,14 @@ class _AnswerableAskState extends State<AnswerableAsk> {
         _other[index] = false;
       }
     });
+    if (somethingElse && _otherAt(index)) {
+      // The field has just been built under this question's list: the keyboard
+      // goes to it rather than staying in another question's field.
+      final node = _answerNode(index);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _otherAt(index)) node.requestFocus();
+      });
+    }
     if (lone && !question.multi && !somethingElse) {
       _sendLoneOption(ask, question, row);
     }
@@ -604,6 +621,9 @@ class _AnswerableAskState extends State<AnswerableAsk> {
 
   TextEditingController _answerFields(int index) =>
       _answers.putIfAbsent(index, TextEditingController.new);
+
+  FocusNode _answerNode(int index) =>
+      _answerFocus.putIfAbsent(index, FocusNode.new);
 
   /// Whether every question of [ask] has an answer.
   bool _complete(model.Ask ask) => [

@@ -890,7 +890,10 @@ class _TalkPageState extends State<TalkPage> {
                     waiting: waiting,
                   ),
                   empty: empty,
-                  restAtTail: card != null || waiting.isNotEmpty,
+                  // A reason drawn in place of the rows leads the list, so
+                  // nothing rests it out of view at the end of a tall tail.
+                  restAtTail:
+                      empty == null && (card != null || waiting.isNotEmpty),
                   workHeading: (ids, duration) => _saved(ids, duration, beside),
                   store: store,
                   view: view,

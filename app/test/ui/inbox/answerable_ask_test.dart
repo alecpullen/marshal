@@ -270,6 +270,60 @@ void main() {
       expect(find.text('1 more question'), findsNothing);
     });
 
+    testWidgets('choosing Something else puts the keyboard in that question’s '
+        'field', (tester) async {
+      tester.view.physicalSize = const Size(900, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _card(
+          _twoQuestions(
+            questions: const [
+              model.AskQuestion(
+                text: 'Which branch?',
+                options: [model.AskOption('main'), model.AskOption('next')],
+              ),
+              model.AskQuestion(
+                text: 'Which host?',
+                options: [model.AskOption('here'), model.AskOption('there')],
+              ),
+            ],
+          ),
+          onAnswer: (ask, action, {reply, answers}) {},
+        ),
+      );
+
+      bool focusedIn(WidgetTester tester, Finder field) {
+        final context = FocusManager.instance.primaryFocus?.context;
+        if (context == null) return false;
+        return find
+            .descendant(
+              of: field,
+              matching: find.byElementPredicate(
+                (element) => element == context,
+              ),
+            )
+            .evaluate()
+            .isNotEmpty;
+      }
+
+      // Opening the first question's field puts the keyboard in it.
+      await tester.tap(find.text('Something else').first);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(Field), findsOneWidget);
+      expect(focusedIn(tester, find.byType(Field).first), isTrue);
+
+      // Opening the second question's field moves the keyboard there, rather
+      // than leaving it in the first.
+      await tester.tap(find.text('Something else').last);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(Field), findsNWidgets(2));
+      expect(focusedIn(tester, find.byType(Field).last), isTrue);
+      expect(focusedIn(tester, find.byType(Field).first), isFalse);
+    });
+
     testWidgets('choosing an option sends its description-bearing value', (
       tester,
     ) async {

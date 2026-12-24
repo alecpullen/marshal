@@ -2394,6 +2394,200 @@ class BacklogEntryUpdate {
   }
 }
 
+/// BacklogNote is one review note: the entry, with what its notes say about
+/// where it is and how serious it was. Path and Severity are empty when the
+/// notes do not say.
+class BacklogNote {
+  const BacklogNote({
+    required this.entry,
+    required this.area,
+    this.path,
+    this.line,
+    this.severity,
+  });
+
+  final BacklogEntry entry;
+  final String area;
+  final String? path;
+  final int? line;
+  /// nit | should-fix | blocking
+  final String? severity;
+
+  factory BacklogNote.fromJson(Map<String, dynamic> json) {
+    return BacklogNote(
+      entry: _object(
+        json['entry'],
+        BacklogEntry.fromJson,
+      ),
+      area: json['area'] as String,
+      path: json['path'] as String?,
+      line: (json['line'] as num?)?.toInt(),
+      severity: json['severity'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['entry'] = entry.toJson();
+    json['area'] = area;
+    if (path != null) {
+      json['path'] = path;
+    }
+    if (line != null) {
+      json['line'] = line;
+    }
+    if (severity != null) {
+      json['severity'] = severity;
+    }
+    return json;
+  }
+}
+
+/// BacklogNoteArea is one area of the code and how many open notes it has.
+class BacklogNoteArea {
+  const BacklogNoteArea({
+    required this.area,
+    required this.open,
+    required this.shouldFix,
+  });
+
+  final String area;
+  final int open;
+  final int shouldFix;
+
+  factory BacklogNoteArea.fromJson(Map<String, dynamic> json) {
+    return BacklogNoteArea(
+      area: json['area'] as String,
+      open: (json['open'] as num).toInt(),
+      shouldFix: (json['shouldFix'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['area'] = area;
+    json['open'] = open;
+    json['shouldFix'] = shouldFix;
+    return json;
+  }
+}
+
+/// BacklogNotes is GET /api/factory/backlog/notes: every area with an open note,
+/// most notes first and then by name, and one page of the notes that match the
+/// request. Total counts the matches on every page. Next is empty on the last.
+class BacklogNotes {
+  const BacklogNotes({
+    required this.areas,
+    required this.notes,
+    required this.total,
+    this.next,
+  });
+
+  final List<BacklogNoteArea> areas;
+  final List<BacklogNote> notes;
+  final int total;
+  final String? next;
+
+  factory BacklogNotes.fromJson(Map<String, dynamic> json) {
+    return BacklogNotes(
+      areas: _list(
+        json['areas'],
+        (value) => _object(value, BacklogNoteArea.fromJson),
+      ),
+      notes: _list(
+        json['notes'],
+        (value) => _object(value, BacklogNote.fromJson),
+      ),
+      total: (json['total'] as num).toInt(),
+      next: json['next'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['areas'] = [
+      for (final value in areas) value.toJson(),
+    ];
+    json['notes'] = [
+      for (final value in notes) value.toJson(),
+    ];
+    json['total'] = total;
+    if (next != null) {
+      json['next'] = next;
+    }
+    return json;
+  }
+}
+
+/// BacklogNotesClose is POST /api/factory/backlog/notes/close: up to 500 open
+/// review notes to drop for one reason.
+class BacklogNotesClose {
+  const BacklogNotesClose({
+    required this.requestID,
+    required this.projectRoot,
+    required this.iDs,
+    required this.reason,
+  });
+
+  final String requestID;
+  final String projectRoot;
+  final List<String> iDs;
+  final String reason;
+
+  factory BacklogNotesClose.fromJson(Map<String, dynamic> json) {
+    return BacklogNotesClose(
+      requestID: json['requestId'] as String,
+      projectRoot: json['projectRoot'] as String,
+      iDs: _list(
+        json['ids'],
+        (value) => value as String,
+      ),
+      reason: json['reason'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['projectRoot'] = projectRoot;
+    json['ids'] = iDs;
+    json['reason'] = reason;
+    return json;
+  }
+}
+
+/// BacklogNotesClosed answers it: the notes now dropped, and those left alone
+/// because they were not open review notes of the project.
+class BacklogNotesClosed {
+  const BacklogNotesClosed({
+    required this.closed,
+    required this.skipped,
+  });
+
+  final List<String> closed;
+  final List<String> skipped;
+
+  factory BacklogNotesClosed.fromJson(Map<String, dynamic> json) {
+    return BacklogNotesClosed(
+      closed: _list(
+        json['closed'],
+        (value) => value as String,
+      ),
+      skipped: _list(
+        json['skipped'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['closed'] = closed;
+    json['skipped'] = skipped;
+    return json;
+  }
+}
+
 /// Budgets mirrors the engine's [budgets] section on the wire.
 class Budgets {
   const Budgets({

@@ -22,6 +22,8 @@ class DiskModel extends ChangeNotifier {
   /// A model already holding its reading, for a test or the gallery.
   DiskModel.fixture({DiskStatus? status, this.error})
     : _client = null,
+      // Dart has no private named parameter.
+      // ignore: prefer_initializing_formals
       _status = status,
       loaded = true;
 

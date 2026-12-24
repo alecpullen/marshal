@@ -139,7 +139,10 @@ class OrderModel extends ChangeNotifier {
     required this.host,
     List<String> projects = const [],
     this.onStored,
-  }) : _client = client,
+  }) : // Dart has no private named parameter.
+       // ignore: prefer_initializing_formals
+       _client = client,
+       // ignore: prefer_initializing_formals
        _projects = projects,
        fixed = false;
 

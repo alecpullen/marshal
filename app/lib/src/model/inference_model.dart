@@ -146,8 +146,7 @@ Future<InferenceRouting> readInferenceRouting(
     settings: await settings,
     models: await models,
     defaults: {
-      for (final (project, view) in await Future.wait(views))
-        if (view != null) project: view,
+      for (final (project, view) in await Future.wait(views)) project: ?view,
     },
     error: error,
   );

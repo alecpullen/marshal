@@ -516,10 +516,17 @@ func (s *Server) threadResolvedDigest(ctx context.Context, projectID string, pla
 // resolved digest is compared by it; an older record, or one whose digest
 // cannot be read, is compared by settings version as it always was.
 func (s *Server) threadReadySettingsMoved(stored threadReadyRecord) bool {
+	// The digest reaches the control agent (session/status), the same read
+	// FactorySettingsVersion bounds with factorySettingsRecheckTimeout: a
+	// control session that stopped answering would otherwise hold a thread
+	// read, or a press under the thread's lock, until it recovered. One
+	// deadline covers every project on the card.
+	ctx, cancel := context.WithTimeout(context.Background(), factorySettingsRecheckTimeout)
+	defer cancel()
 	digestPlans := threadReadyDigestSubmissions(stored)
 	for projectID, want := range stored.Settings {
 		if recorded := stored.Resolved[projectID]; recorded != "" {
-			digest, derr := s.threadResolvedDigest(context.Background(), projectID, digestPlans)
+			digest, derr := s.threadResolvedDigest(ctx, projectID, digestPlans)
 			if derr != nil || digest != recorded {
 				return true
 			}

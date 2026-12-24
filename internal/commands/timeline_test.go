@@ -124,6 +124,49 @@ func TestBuildTimelineIgnoresWatchReports(t *testing.T) {
 	}
 }
 
+// A daemon thread-update prompt is stored under RoleUser but was not written
+// by the person: it must not become a timeline station, and /rewind must not
+// offer it as a turn to rewind to.
+func TestBuildTimelineIgnoresThreadUpdates(t *testing.T) {
+	update := "[marshal-thread-update thr-upd-1]\n" +
+		"1 of this thread's work items waits on a question.\n" +
+		"- Wake the thing (item wi-1, decision q-1, kind question)\n"
+	msgs := []session.Message{
+		userMsg(1, 1, "real turn"),
+		{ID: 2, Role: session.RoleUser, Content: update, ContentType: session.ContentTypePlain, CreatedAt: tAt(2)},
+	}
+	got := BuildTimeline(msgs, nil, 2)
+	if len(got) != 1 {
+		t.Fatalf("a thread update is not a user turn, got %+v", got)
+	}
+	if got[0].Prompt != "real turn" {
+		t.Fatalf("the station should be the person's turn, got %q", got[0].Prompt)
+	}
+}
+
+// /rewind rewinds to the last turn the person took: a trailing thread update
+// must not be offered as a turn.
+func TestRewindSkipsThreadUpdates(t *testing.T) {
+	state := newTestState()
+	state.AddMessage(session.RoleUser, "first turn", session.ContentTypePlain)
+	state.AddMessage(session.RoleUser,
+		"[marshal-thread-update thr-upd-1]\n1 of this thread's work items waits on a question.\n"+
+			"- Wake the thing (item wi-1, decision q-1, kind question)\n",
+		session.ContentTypePlain)
+
+	reg := New()
+	toolReg := registry.New()
+	RegisterAll(reg, toolReg)
+	cmd, _ := reg.Lookup("rewind")
+	res := cmd.Handler(state, nil)
+	if !strings.Contains(res.Text, "first turn") {
+		t.Fatalf("rewind should target the person's turn, got %q", res.Text)
+	}
+	if strings.Contains(res.Text, "marshal-thread-update") {
+		t.Fatalf("rewind must not target the thread update, got %q", res.Text)
+	}
+}
+
 func TestTimelineDocHasARowPerTurn(t *testing.T) {
 	state := newTestState()
 	state.AddMessage(session.RoleUser, "first turn", session.ContentTypePlain)

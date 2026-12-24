@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/db"
 	"marshal/internal/export"
@@ -659,10 +658,7 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 				msgs := state.Messages()
 				var turns []session.Message
 				for _, m := range msgs {
-					if m.Role == session.RoleUser && m.ContentType != session.ContentTypeSubagentReport && m.ContentType != session.ContentTypeWatchReport && m.ContentType != session.ContentTypeSteering {
-						if _, isUpdate := acpwire.ThreadUpdateWords(m.Content); isUpdate {
-							continue
-						}
+					if isUserTurn(m) {
 						turns = append(turns, m)
 					}
 				}

@@ -57,10 +57,12 @@ import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/tui_command.dart';
+import '../../model/worker_follow.dart';
 import '../../model/work_item_model.dart'
     show WorkItemView, isHistoricalItem, retryModelChoices, threadOfItem;
 import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
+import '../floor/worker_page.dart';
 import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
 import '../factory/handoff_sheet.dart';
@@ -2580,6 +2582,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     );
   }
 
+  /// Closes the worker open on an item's page. The address is replaced rather
+  /// than added to, so Back does not open the worker again.
+  void _closeWorker() {
+    if (_place.worker == null) return;
+    _go(_place.withWorker(null));
+  }
+
   /// What Android's back gesture does from this place, or null when there is
   /// nothing behind it and the gesture should leave the app.
   ///
@@ -2596,6 +2605,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   VoidCallback? _backAction() {
     if (kIsWeb) return null;
     if (defaultTargetPlatform != TargetPlatform.android) return null;
+    if (_place.worker != null) return _closeWorker;
     // A phone goes back through its tab's pages, then to Now, then out.
     if (_phone) {
       if (!PhoneTabs.isRoot(_place)) {
@@ -2624,6 +2634,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// asked for it: one path, so every entry point clears the notice and sets
   /// the place the same way (f9-parity decision 6).
   void _go(Place next) {
+    // Closing a worker replaces its address, so Back does not open it again.
+    final closing = _place.worker != null && next == _place.withWorker(null);
     _remember(next);
     setState(() {
       // The notice was about the link that opened the screen, not about the
@@ -2647,7 +2659,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       _floorSelection = next.floorItem;
       _floorView = _workViewOf(next) ?? _floorView;
     });
-    _writeAddress(next);
+    _writeAddress(next, replace: closing);
   }
 
   /// The view a Work place names, as the screen's own enum: null when the place
@@ -3463,6 +3475,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       final build = widget.services.fleet.threadStore;
       final thread = _threadRef(place);
       final factory = widget.services.factory.factory;
+      // A factory worker's own address opens its page, which asks where the
+      // worker can be read: a session read of one that is not running is
+      // refused.
+      final worker = place.subagent == null ? _workerAt(place) : null;
+      if (worker != null) return _workerPlace(worker, navigation);
       if (thread != null && thread.kind == model.ThreadKind.planRun) {
         final digest = _runDigests[thread.id];
         final build = widget.services.attention.runFor;
@@ -3492,89 +3509,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         return _workItemPlace(thread, factory, navigation);
       }
       if (build != null && thread != null) {
-        return ThreadPlace(
-          // A child is its own screen inside the parent's place, so the key
-          // names it: opening one builds its stores, and Back returns to the
-          // parent's (agent control, decision 1).
-          key: ValueKey('${thread.host}/${thread.id}/${place.subagent ?? 0}'),
-          thread: thread,
-          buildStore: build,
-          subagent: place.subagent,
-          // The view state is the shell's, by host, thread and child, so Back
-          // to the parent's place restores the position, selection and draft
-          // the person left there (supervision D3).
-          view: _threadView(
-            thread.host,
-            thread.id,
-            place.subagent ?? 0,
-            widget.services.preferences.density,
-          ),
-          // The child the parent kept open beside it, restored when Back
-          // returns to the parent's place (supervision D3).
-          sideChild: place.subagent == null
-              ? _sideChildren['${thread.host}/${thread.id}']
-              : null,
-          onSideChild: (subagent) =>
-              _rememberSideChild(thread.host, thread.id, subagent),
-          childStoreFor: widget.services.fleet.subagentStore,
-          childThreadFor: widget.services.fleet.childThreadFor,
-          // Deleting the conversation, and leaving for its project once it is
-          // gone (agent control, decision 5).
-          deleteSessionFor: widget.services.fleet.deleteSessionFor,
-          onSessionDeleted: (deletedHost, deletedID) =>
-              widget.services.fleet.store.forgetSession(deletedHost, deletedID),
-          onNotice: (words) => setState(() => _notice = words),
-          held: widget.services.fleet.store.holdOf(thread.host, thread.id).held,
-          holdBy: widget.services.fleet.store.holdOf(thread.host, thread.id).by,
-          // The screen decides whether that is Hold or Resume, and hands the
-          // value back: a terminal's hold shows Hold, and pressing it takes the
-          // person's own hold rather than releasing one nobody made (agent
-          // control, decision 6).
-          onHold: (on) => widget.services.fleet.store.setHold(
-            thread.host,
-            thread.id,
-            on: on,
-          ),
-          composerFor: widget.services.compose.composerFor,
-          agentOptionsFor: widget.services.compose.agentOptionsFor,
-          density: widget.services.preferences.density,
-          // The thread's own ⌘N opens the Studio's one dialog, naming the
-          // thread's host and project; the dialog may then move to another
-          // host (spec D10, P8 plan 2 decision 6).
-          shareFor: widget.services.fleet.shareFor,
-          inspectorFor: widget.services.fleet.inspectorFor,
-          // The handoff this thread is the source of (agent-first Studio,
-          // tasks 7-8): what its work was handed to, and the result reported
-          // back here. Null leaves the band off rather than drawing one that
-          // could not be read.
-          sourceHandoffFor: widget.services.factory.sourceHandoffFor,
-          // The plan a planning thread hands off (external agents plan 5,
-          // task 7), and the review it ends in. Null leaves the header's
-          // control faint with the reason, rather than offering a handoff
-          // that could not be carried out.
-          handoffFor: widget.services.factory.handoffFor,
-          planHandoffFor: widget.services.factory.planHandoffFor,
-          onOpen: navigation.go,
-          // The thread's New buttons open the Studio's one dialog; its own ⌘N
-          // does too, but behind the shell's guard against a composer that has
-          // the keyboard (F9 decision 6). The dialog opens on this thread's
-          // host and may move to another (spec D10, P8 plan 2 decision 6).
-          onNewWork: widget.services.compose.newWorkFor == null
-              ? null
-              : _newWork,
-          onNewWorkFromKeys: widget.services.compose.newWorkFor == null
-              ? null
-              : _newWorkFromKeys,
-          asks: [
-            for (final ask in widget.services.attention.inbox.asks)
-              if (ask.thread?.host == thread.host &&
-                  ask.thread?.id == thread.id)
-                ask,
-          ],
-          onAnswer: widget.services.attention.inbox.answer,
-          now: widget.services.fleet.store.now,
-          pulls: widget.services.attention.pulls,
-        );
+        return _threadPlace(place, thread, build, navigation);
       }
       // A link that named a thread and no host — a legacy `/thread/<id>`, or
       // the Svelte Studio's `#planner/<id>` and `#runs/<id>` — can name work
@@ -3636,6 +3571,164 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       if (!mounted) return;
       seen.notice(orders);
     });
+  }
+
+  /// The factory worker a thread's address names, and the host whose daemon
+  /// holds its item; null for any other thread.
+  ({String host, FactoryWorkerRecord record})? _workerAt(Place place) {
+    final factory = widget.services.factory.factory;
+    final id = place.id;
+    if (factory == null || id == null) return null;
+    final named = place.host;
+    for (final host in named != null ? [named] : _namesEveryHost()) {
+      final record = factoryWorkerIn(factory.items(host: host), id);
+      if (record != null) return (host: host, record: record);
+    }
+    return null;
+  }
+
+  /// One worker's page, reached by its own address: Back leads to its item.
+  Widget _workerPlace(
+    ({String host, FactoryWorkerRecord record}) found,
+    PlaceNavigation navigation,
+  ) {
+    final (:host, :record) = found;
+    final item = record.item;
+    final agentID = record.worker.agentID;
+    final build = widget.services.fleet.threadStore;
+    final title = item.title.trim().isEmpty ? item.id : item.title.trim();
+    return Column(
+      key: ValueKey('worker-place/$host/$agentID'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: BackLink(
+            title,
+            onTap: () => navigation.go(itemLink(context, host, item.id)),
+          ),
+        ),
+        Expanded(
+          child: WorkerPage(
+            host: host,
+            id: agentID,
+            view: _threadView(
+              host,
+              agentID,
+              0,
+              widget.services.preferences.density,
+            ),
+            density: widget.services.preferences.density,
+            now: widget.services.fleet.store.now,
+            factory: widget.services.factory.factory,
+            parkedTranscriptFor: widget.services.fleet.parkedTranscriptFor,
+            live: build == null
+                ? null
+                : (thread, view, emptyMessage) => _threadPlace(
+                    Place(PlaceKind.thread, host: thread.host, id: thread.id),
+                    thread,
+                    build,
+                    navigation,
+                    view: view,
+                    emptyMessage: emptyMessage,
+                  ),
+            onOpenChanges: (host, itemID) =>
+                navigation.go(itemLink(context, host, itemID)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// One conversation's screen, with everything the shell gives a thread.
+  Widget _threadPlace(
+    Place place,
+    model.ThreadRef thread,
+    StackStore Function(model.ThreadRef thread) build,
+    PlaceNavigation navigation, {
+    ThreadViewState? view,
+    String? emptyMessage,
+  }) {
+    return ThreadPlace(
+      // A child is its own screen inside the parent's place, so the key
+      // names it: opening one builds its stores, and Back returns to the
+      // parent's (agent control, decision 1).
+      key: ValueKey('${thread.host}/${thread.id}/${place.subagent ?? 0}'),
+      emptyMessage: emptyMessage,
+      thread: thread,
+      buildStore: build,
+      subagent: place.subagent,
+      // The view state is the shell's, by host, thread and child, so Back
+      // to the parent's place restores the position, selection and draft
+      // the person left there (supervision D3).
+      view:
+          view ??
+          _threadView(
+            thread.host,
+            thread.id,
+            place.subagent ?? 0,
+            widget.services.preferences.density,
+          ),
+      // The child the parent kept open beside it, restored when Back
+      // returns to the parent's place (supervision D3).
+      sideChild: place.subagent == null
+          ? _sideChildren['${thread.host}/${thread.id}']
+          : null,
+      onSideChild: (subagent) =>
+          _rememberSideChild(thread.host, thread.id, subagent),
+      childStoreFor: widget.services.fleet.subagentStore,
+      childThreadFor: widget.services.fleet.childThreadFor,
+      // Deleting the conversation, and leaving for its project once it is
+      // gone (agent control, decision 5).
+      deleteSessionFor: widget.services.fleet.deleteSessionFor,
+      onSessionDeleted: (deletedHost, deletedID) =>
+          widget.services.fleet.store.forgetSession(deletedHost, deletedID),
+      onNotice: (words) => setState(() => _notice = words),
+      held: widget.services.fleet.store.holdOf(thread.host, thread.id).held,
+      holdBy: widget.services.fleet.store.holdOf(thread.host, thread.id).by,
+      // The screen decides whether that is Hold or Resume, and hands the
+      // value back: a terminal's hold shows Hold, and pressing it takes the
+      // person's own hold rather than releasing one nobody made (agent
+      // control, decision 6).
+      onHold: (on) =>
+          widget.services.fleet.store.setHold(thread.host, thread.id, on: on),
+      composerFor: widget.services.compose.composerFor,
+      agentOptionsFor: widget.services.compose.agentOptionsFor,
+      density: widget.services.preferences.density,
+      // The thread's own ⌘N opens the Studio's one dialog, naming the
+      // thread's host and project; the dialog may then move to another
+      // host (spec D10, P8 plan 2 decision 6).
+      shareFor: widget.services.fleet.shareFor,
+      inspectorFor: widget.services.fleet.inspectorFor,
+      // The handoff this thread is the source of (agent-first Studio,
+      // tasks 7-8): what its work was handed to, and the result reported
+      // back here. Null leaves the band off rather than drawing one that
+      // could not be read.
+      sourceHandoffFor: widget.services.factory.sourceHandoffFor,
+      // The plan a planning thread hands off (external agents plan 5,
+      // task 7), and the review it ends in. Null leaves the header's
+      // control faint with the reason, rather than offering a handoff
+      // that could not be carried out.
+      handoffFor: widget.services.factory.handoffFor,
+      planHandoffFor: widget.services.factory.planHandoffFor,
+      onOpen: navigation.go,
+      // The thread's New buttons open the Studio's one dialog; its own ⌘N
+      // does too, but behind the shell's guard against a composer that has
+      // the keyboard (F9 decision 6). The dialog opens on this thread's
+      // host and may move to another (spec D10, P8 plan 2 decision 6).
+      onNewWork: widget.services.compose.newWorkFor == null ? null : _newWork,
+      onNewWorkFromKeys: widget.services.compose.newWorkFor == null
+          ? null
+          : _newWorkFromKeys,
+      asks: [
+        for (final ask in widget.services.attention.inbox.asks)
+          if (ask.thread?.host == thread.host && ask.thread?.id == thread.id)
+            ask,
+      ],
+      onAnswer: widget.services.attention.inbox.answer,
+      now: widget.services.fleet.store.now,
+      pulls: widget.services.attention.pulls,
+    );
   }
 
   /// The factory's items and their statuses, as Now draws them.
@@ -3846,11 +3939,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         final queue = _queueFor(thread.host);
         if (queue != null) unawaited(queue.refresh());
       },
-      threadPlaceFor: (worker, threadRef, build, view) => ThreadPlace(
-        key: ValueKey('worker/${worker.sessionID}'),
+      threadPlaceFor: (threadRef, build, view, emptyMessage) => ThreadPlace(
+        key: ValueKey('worker/${threadRef.id}'),
         thread: threadRef,
         buildStore: build,
         view: view,
+        emptyMessage: emptyMessage,
         composerFor: widget.services.compose.composerFor,
         agentOptionsFor: widget.services.compose.agentOptionsFor,
         now: widget.services.fleet.store.now,
@@ -3885,6 +3979,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       onOpenWork: _phone ? null : () => navigation.go(const Place.floor()),
       // The item is in no list once it is discarded, so the page gives way
       // to the Floor and says how many drafts went with it.
+      // The open worker is part of the place, so Back closes it.
+      worker: _place.worker,
+      onWorker: (agentID) => agentID == null
+          ? _closeWorker()
+          : navigation.go(_place.withWorker(agentID)),
       onDiscarded: (count) {
         navigation.go(const Place.floor());
         setState(() {

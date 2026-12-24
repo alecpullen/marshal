@@ -115,6 +115,9 @@ func factoryThinkingValid(thinking string) bool {
 // before direct models names a preset profile instead and is labelled by it; a
 // route that names nothing reads "-".
 func factoryRouteLabel(route json.RawMessage) string {
+	if agent, ok := factoryAgentRouteOf(route); ok {
+		return agent.label()
+	}
 	var read factoryRouteRead
 	if json.Unmarshal(route, &read) != nil {
 		return "-"
@@ -170,10 +173,18 @@ func factoryUnsetRoute(route json.RawMessage) json.RawMessage {
 //
 // A route that is not an object, or absent, or a role the factory does not
 // own, is returned as it is: nothing was approved to name a role in.
+//
+// A route that names an external agent answers nil: its result is Marshal's
+// own model selection, and an external agent's session runs on the agent with
+// no routing of Marshal's. That is what keeps a restored worker's session/load
+// free of an agent route.
 func factoryWorkerRoute(route json.RawMessage, role string) json.RawMessage {
 	route = factoryUnsetRoute(route)
 	if len(route) == 0 || (role != "implementer" && role != "reviewer") {
 		return route
+	}
+	if _, ok := factoryAgentRouteOf(route); ok {
+		return nil
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(route, &fields) != nil || fields == nil {
@@ -268,6 +279,53 @@ func factoryReviewerRouteFor(item FactoryItem, approvalRev uint64, beforeRound i
 	return conf.ReviewerRouting
 }
 
+// factoryReportRoute is the routing a worker's report is structured on (V7):
+// the first of the implementer's (a selected pool's routes, then a pinned
+// implementer route), the reviewer's and the follow-up reviewer's routes that
+// names a Marshal model, with that worker's role named. It is nil when none
+// does, which leaves the host's own slots to answer.
+func factoryReportRoute(conf FactoryConfig) json.RawMessage {
+	return factoryReportRouteWithPool(conf, nil)
+}
+
+// factoryReportRouteWithPool is factoryReportRoute for an approval whose
+// implementer pool froze its routes: the pool stands for the implementer's
+// route, so its first route naming a model structures the report. A
+// configuration that selected a pool carries no pinned implementer route.
+func factoryReportRouteWithPool(conf FactoryConfig, poolRoutes []FactoryProviderPoolRoute) json.RawMessage {
+	for _, route := range poolRoutes {
+		model := strings.TrimSpace(route.Model)
+		if model == "" {
+			continue
+		}
+		if out := factoryWorkerRouteObject(model, strings.TrimSpace(route.Thinking), "implementer"); len(out) > 0 {
+			return out
+		}
+	}
+	for _, candidate := range []struct {
+		role  string
+		route json.RawMessage
+	}{
+		{"implementer", conf.ImplementerRouting},
+		{"reviewer", conf.ReviewerRouting},
+		{"reviewer", factoryUnsetRoute(conf.FollowUpReviewerRouting)},
+	} {
+		if len(candidate.route) == 0 {
+			continue
+		}
+		if _, isAgent := factoryAgentRouteOf(candidate.route); isAgent {
+			continue
+		}
+		if factoryServiceRouteModel(candidate.route, candidate.role) == "" {
+			continue
+		}
+		if route := factoryWorkerRoute(candidate.route, candidate.role); len(route) > 0 {
+			return route
+		}
+	}
+	return nil
+}
+
 // factoryModelConfig is the slice of config/get the route rules read: the
 // configured providers and their credentials, the flat direct-model slots, and
 // the model list each provider was discovered to offer with its thinking
@@ -328,12 +386,22 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		return err
 	}
 	pool := strings.TrimSpace(c.ImplementerPool)
+	var poolRoutes []FactoryProviderPoolRoute
 	if pool != "" {
 		if len(factoryUnsetRoute(c.ImplementerRouting)) != 0 {
 			return factoryConfigRefusal("config.implementerPool", "select either implementerPool or an implementer routing, not both", nil)
 		}
-		if _, err := a.factoryResolvePoolRoutes(modelConfig, pool); err != nil {
+		resolved, err := a.factoryResolvePoolRoutes(modelConfig, pool)
+		if err != nil {
 			return err
+		}
+		poolRoutes = resolved
+	}
+	if c.Escalation != nil {
+		if _, isAgent := factoryAgentRouteOf(factoryUnsetRoute(c.Escalation.ImplementerFallback)); isAgent {
+			// An escalation fallback is a project-wide default: an external
+			// agent is chosen on the work item.
+			return factoryConfigRefusal("config.escalation", "must name a model; an external agent is chosen on the work item", nil)
 		}
 	}
 	for _, spec := range []struct {
@@ -357,6 +425,12 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		if spec.optional && len(route) == 0 {
 			continue
 		}
+		if _, isAgent := factoryAgentRouteOf(route); isAgent {
+			if err := a.factoryValidateAgentRoute(ctx, role, field, route, c); err != nil {
+				return err
+			}
+			continue
+		}
 		var read factoryRouteRead
 		if len(route) == 0 || json.Unmarshal(route, &read) != nil {
 			return factoryConfigRefusal(field, "explicit "+role+" model required", nil)
@@ -376,6 +450,12 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		if err := factoryValidateRouteModel(modelConfig, field, role, model, strings.TrimSpace(read.Thinking), false); err != nil {
 			return err
 		}
+	}
+	// V7: when no route of the item names a Marshal model to structure the
+	// reports on — a selected pool's routes count as the implementer's — the
+	// host's default model is what answers.
+	if len(factoryReportRouteWithPool(c, poolRoutes)) == 0 && strings.TrimSpace(modelConfig.Models.Default) == "" {
+		return factoryConfigRefusal("config.reviewerRouting", "a Marshal model is needed to structure the reports; set a default model", nil)
 	}
 	return nil
 }
@@ -432,6 +512,12 @@ func (a *factoryAPI) factoryValidateRouteSelection(ctx context.Context, sel fact
 	} {
 		if !spec.named {
 			continue
+		}
+		if _, isAgent := factoryAgentRouteOf(spec.route); isAgent {
+			// The bulk change re-points every item in flight at one route; an
+			// external agent is a per-item choice, with its own project and
+			// permission to check.
+			return factoryConfigRefusal(spec.field, "an external agent is set on named items with set_route, not on every item in flight", nil)
 		}
 		if err := a.factoryValidateRoute(ctx, spec.role, spec.field, spec.route, false); err != nil {
 			return err

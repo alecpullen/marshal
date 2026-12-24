@@ -621,3 +621,112 @@ func TestThreadReadyWaitsForTheThreadLock(t *testing.T) {
 		t.Fatal("thread_ready did not finish after the lock was released")
 	}
 }
+
+func TestAnUnrelatedSettingLeavesTheCardOpen(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	cardID, _, _, _ := fx.makeTwoPlanCard(t, rec, token)
+
+	stored, ok, err := fx.threads().store.Ready(rec.ID)
+	if err != nil || !ok || stored.Resolved[fx.projectID] == "" {
+		t.Fatalf("card record = (%+v, %v, %v), want a resolved digest", stored, ok, err)
+	}
+	// A budget the plans do not use moves the settings file.
+	fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		Escalation: &FactoryEscalation{Rounds: 3},
+	}})
+	view := fx.srv.threadReadyView(rec)
+	if view == nil || view.ID != cardID {
+		t.Fatalf("card view = %+v, want %s", view, cardID)
+	}
+	if view.State != contract.ThreadReadyOpen {
+		t.Fatalf("card state = %q, want open (changed = %v)", view.State, view.Changed)
+	}
+	for _, name := range view.Changed {
+		if name == "settings" {
+			t.Fatalf("an unrelated setting named settings as changed: %v", view.Changed)
+		}
+	}
+}
+
+func TestAChangedReviewerChangesTheCard(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	fx.reportSubagents(t, true, true, "", 2, "digest-1")
+	fx.putSubagentDefaults(t, &FactoryDefaults{
+		ReviewerSubagents: &FactorySubagentOverrides{Model: factoryTestString("prov/one")},
+	})
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	fx.makeTwoPlanCard(t, rec, token)
+
+	fx.putSubagentDefaults(t, &FactoryDefaults{
+		ReviewerSubagents: &FactorySubagentOverrides{Model: factoryTestString("prov/two")},
+	})
+	view := fx.srv.threadReadyView(rec)
+	if view == nil || view.State != contract.ThreadReadyChanged {
+		t.Fatalf("card after the reviewer changed = %+v, want changed", view)
+	}
+	namedSettings := false
+	for _, name := range view.Changed {
+		if name == "settings" {
+			namedSettings = true
+		}
+	}
+	if !namedSettings {
+		t.Fatalf("changed = %v, want settings", view.Changed)
+	}
+}
+
+func TestAChangedCheckProfileChangesTheCard(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	catalog := "sha256:catalog-one"
+	fx.agent.handler = func(method string, params json.RawMessage) (any, *rpcError, bool) {
+		if method == "host/verification_profiles" {
+			return verificationProfileResult(fx.root, "sha256:profile-one", catalog), nil, true
+		}
+		return nil, nil, false
+	}
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	fx.makeTwoPlanCard(t, rec, token)
+
+	catalog = "sha256:catalog-two"
+	view := fx.srv.threadReadyView(rec)
+	if view == nil || view.State != contract.ThreadReadyChanged {
+		t.Fatalf("card after the check profile changed = %+v, want changed", view)
+	}
+	namedSettings := false
+	for _, name := range view.Changed {
+		if name == "settings" {
+			namedSettings = true
+		}
+	}
+	if !namedSettings {
+		t.Fatalf("changed = %v, want settings", view.Changed)
+	}
+}
+
+func TestAnOlderCardIsStillComparedByVersion(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	fx.makeTwoPlanCard(t, rec, token)
+
+	stored, _, err := fx.threads().store.Ready(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A card recorded before Resolved existed has none.
+	stored.Resolved = nil
+	if err := fx.threads().store.PutReady(rec.ID, stored); err != nil {
+		t.Fatal(err)
+	}
+	fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		Escalation: &FactoryEscalation{Rounds: 3},
+	}})
+	view := fx.srv.threadReadyView(rec)
+	if view == nil || view.State != contract.ThreadReadyChanged {
+		t.Fatalf("older card after settings moved = %+v, want changed by version", view)
+	}
+}

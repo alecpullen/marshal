@@ -5,7 +5,7 @@ import 'package:marshal_app/src/client/contract.g.dart' hide CheckState;
 import 'package:marshal_app/src/ui/factory/work_item_header.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/model/work_item_model.dart'
-    show WorkItemView, adoptHeadLabel, nowLabel, retryLabel;
+    show WorkItemView, adoptHeadLabel, retryLabel;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../model/support.dart';
@@ -15,6 +15,13 @@ import '../../support/screens.dart'
 
 /// A work item's thread (F6 decisions 4–6): its strip, its activity, and its
 /// five tabs, each read without a bridge.
+Future<void> openActivity(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('More actions'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Activity'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
@@ -230,8 +237,7 @@ void main() {
     await pump(tester, item());
     // The property column's activity says what happened; who acted is one tap
     // away, in the full history (D13).
-    await tester.tap(find.text('All activity'));
-    await tester.pumpAndSettle();
+    await openActivity(tester);
     expect(find.text('You'), findsWidgets);
     expect(find.text('The implementer'), findsWidgets);
     expect(find.text('the implementer started'), findsWidgets);
@@ -416,8 +422,8 @@ void main() {
     expect(find.text('Propose a change'), findsOneWidget);
   });
 
-  testWidgets('latest activity shows five, newest first, and all activity '
-      'opens the rest', (tester) async {
+  testWidgets('the menu\u2019s Activity opens every entry, newest '
+      'first', (tester) async {
     // Eight events, so the page has more than it shows.
     await show(
       tester,
@@ -430,15 +436,9 @@ void main() {
       height: 2400,
     );
 
-    // Five words at most, newest first, in the property column (D13).
-    expect(find.text('entry 8'), findsOneWidget);
-    expect(find.text('entry 4'), findsOneWidget);
-    expect(find.text('entry 3'), findsNothing);
-    expect(find.text('entry 1'), findsNothing);
-
-    await tester.tap(find.text('All activity'));
-    await tester.pump();
-    await tester.pump();
+    // None of it is on the page; the menu opens it.
+    expect(find.text('entry 8'), findsNothing);
+    await openActivity(tester);
     // The sheet is the only place every entry is drawn, in full.
     final inSheet = find.descendant(
       of: find.byType(Sheet),
@@ -448,26 +448,15 @@ void main() {
     expect(tester.widget<ActivityRow>(inSheet.first).text, 'entry 8');
   });
 
-  testWidgets('one history block remains, in the property column', (
-    tester,
-  ) async {
+  testWidgets('the page draws no history block of its own', (tester) async {
     await show(tester, item(), height: 2400);
-    // One history block, in the property column: the page no longer ends
-    // with a second copy of the same list, and its Now rows are gone (D13).
     expect(
       find.byWidgetPredicate(
         (widget) => widget is Label && widget.text == 'Activity',
       ),
-      findsOneWidget,
-    );
-    expect(
-      find.byWidgetPredicate(
-        (widget) => widget is Label && widget.text == nowLabel,
-      ),
       findsNothing,
     );
-    expect(find.byType(ActivityRow), findsNothing);
-    expect(find.text('the implementer started'), findsOneWidget);
+    expect(find.text('the implementer started'), findsNothing);
   });
 
   testWidgets('a typed answer survives polling and a worker drill-in', (

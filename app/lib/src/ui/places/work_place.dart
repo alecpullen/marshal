@@ -20,10 +20,13 @@ import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
+import '../../model/worker_follow.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../factory/hold_sheets.dart';
 import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
+import '../floor/followed_worker.dart';
+import '../floor/worker_page.dart' show storedStateWord;
 import '../floor/work_desk.dart';
 import '../now/now_asks.dart' show NowAskDesk, NowItemAsks;
 import '../floor/parked_transcript_body.dart';
@@ -34,7 +37,7 @@ import '../scope/studio_scope.dart';
 import '../shell/shell.dart' show PlaceNavigation;
 import '../thread/link_scope.dart';
 import '../thread/thread_composer.dart';
-import '../thread/transcript.dart' show Transcript;
+import '../thread/transcript.dart' show Transcript, saidNothing;
 
 /// The shell's state, from what the fleet holds (§7).
 ///
@@ -987,7 +990,13 @@ class WorkPlace extends StatelessWidget {
     // The popup is above the Studio's scope, so what its transcript reads the
     // work item from is handed to it.
     final factory = StudioScope.of(context).factory.factory;
-    Widget liveBody(model.ThreadRef thread) => TranscriptModalBody(
+    Widget liveBody(
+      model.ThreadRef thread, [
+      String? emptyMessage,
+      ThreadViewState? view,
+    ]) => TranscriptModalBody(
+      emptyMessage: emptyMessage,
+      view: view,
       factory: factory,
       thread: thread,
       now: StudioScope.of(context).fleet.store.now,
@@ -1021,74 +1030,138 @@ class WorkPlace extends StatelessWidget {
             ),
     );
     // A factory worker with no running agent has no session the bridge will
-    // read, so its stored transcript is read another way (and starts nothing).
-    // A worker the bridge finds running after all falls back to [liveBody]. A
-    // child's transcript is always the live read of its own stack.
+    // read, so where it is read from is asked of its transcript route, and
+    // asked again as it moves. A child's transcript is always the live read of
+    // its own stack.
     final parkedFor = StudioScope.of(context).fleet.parkedTranscriptFor;
     final worker = _factoryWorkerOn(context, host, id);
-    // A worker the item's record cannot place — no effect read yet — keeps the
-    // session read, as one that is working does.
-    //
     // An unreachable host's worker has no session anything can read now, so it
     // shows the last transcript the home can read and says it is stale
     // (multi-host factory design H9, decision 3).
-    final stored =
-        unreachableHost != null ||
-        (subagentId == null &&
-            worker != null &&
-            (worker.state == WorkerState.parked ||
-                worker.state == WorkerState.finished ||
-                worker.state == WorkerState.failed));
+    final followed =
+        subagentId == null && (worker != null || unreachableHost != null);
+    final density = StudioScope.of(context).preferences.density;
+    final now = StudioScope.of(context).fleet.store.now;
+
+    Sheet sheet(
+      BuildContext sheetContext, {
+      required Status status,
+      required bool attachable,
+      required Widget transcript,
+    }) => buildTranscriptModalSheet(
+      title: modalTitle,
+      subtitle: modalSubtitle,
+      status: status,
+      attach: attachable ? attach : null,
+      onCopyTui: () => copyTui(attach.command),
+      // A child has no place of its own to open full page: the worker's
+      // thread is where that work lives, and the child is a read of it.
+      onOpenFullPage: subagentId != null
+          ? null
+          : () {
+              Navigator.of(context).maybePop();
+              navigation.go(Place(PlaceKind.thread, host: host, id: id));
+            },
+      onClose: () => Navigator.of(context).maybePop(),
+      transcript: LinkScope.carry(context, sheetContext, child: transcript),
+    );
+
+    final agentID = worker?.agentID ?? id;
+    // Built before the sheet: its header reads the route's answer too.
+    final follower = !followed || parkedFor == null
+        ? null
+        : WorkerFollower(
+            host: host,
+            id: agentID,
+            factory: factory,
+            density: density,
+            store: parkedFor(host, agentID),
+          );
     await Sheet.showLive<void>(
       context,
       listenable: Listenable.merge([
         StudioScope.of(context).fleet.store,
         ?factory,
+        ?follower?.store,
       ]),
       build: (sheetContext) {
         final thread = resolve();
-        return buildTranscriptModalSheet(
-          title: modalTitle,
-          subtitle: modalSubtitle,
-          status: _modalStatus(thread.status),
-          attach: attach,
-          onCopyTui: () => copyTui(attach.command),
-          // A child has no place of its own to open full page: the worker's
-          // thread is where that work lives, and the child is a read of it.
-          onOpenFullPage: subagentId != null
-              ? null
-              : () {
-                  Navigator.of(context).maybePop();
-                  navigation.go(Place(PlaceKind.thread, host: host, id: id));
-                },
-          onClose: () => Navigator.of(context).maybePop(),
-          transcript: LinkScope.carry(
-            context,
+        if (!followed) {
+          return sheet(
             sheetContext,
-            child: !stored
-                ? liveBody(thread)
-                : parkedFor == null
-                ? Center(
-                    child: StateMessage.unreadable(
-                      what: 'The saved transcript',
-                      reason: 'This Studio cannot read a parked worker.',
-                    ),
-                  )
-                : ParkedModalTranscript(
-                    build: () => parkedFor(host, worker?.agentID ?? id),
-                    density: StudioScope.of(context).preferences.density,
-                    now: StudioScope.of(context).fleet.store.now,
-                    host: host,
-                    unreachableHost: unreachableHost,
-                    factory: factory,
-                    onOpenChanges: (host, itemID) {
-                      Navigator.of(sheetContext).maybePop();
-                      navigation.go(
-                        Place(PlaceKind.thread, host: host, id: itemID),
-                      );
-                    },
-                    live: () => liveBody(resolve()),
-                  ),
+            status: _modalStatus(thread.status),
+            attachable: true,
+            transcript: liveBody(thread),
+          );
+        }
+        if (follower == null) {
+          // A host that wired no transcript route can still read a worker the
+          // record does not call stopped.
+          final stopped =
+              unreachableHost != null ||
+              worker?.state == WorkerState.parked ||
+              worker?.state == WorkerState.finished ||
+              worker?.state == WorkerState.failed;
+          if (!stopped) {
+            return sheet(
+              sheetContext,
+              status: _modalStatus(thread.status),
+              attachable: true,
+              transcript: liveBody(thread),
+            );
+          }
+          return sheet(
+            sheetContext,
+            status: _modalStatus(thread.status),
+            attachable: false,
+            transcript: Center(
+              child: StateMessage.unreadable(
+                what: 'The saved transcript',
+                reason: 'This Studio cannot read a parked worker.',
+              ),
+            ),
+          );
+        }
+        final store = follower.store;
+        final record = follower.record;
+        final live = store.status == ParkedTranscriptStatus.live;
+        final loading = store.status == ParkedTranscriptStatus.loading;
+        final working =
+            record == null || recordedStateOf(record) == WorkerState.working;
+        var status = _modalStatus(thread.status);
+        if (!live && !loading && status == Status.running) {
+          status = Status.idle;
+        }
+        return sheet(
+          sheetContext,
+          status: status,
+          // The daemon refuses to attach to a worker that is not running, so
+          // no command is offered for one.
+          attachable: live || (working && (unreachableHost != null || loading)),
+          transcript: FollowedWorker(
+            create: () => follower,
+            builder: (followedContext, follower) => ParkedTranscriptBody(
+              store: follower.store,
+              view: follower.view,
+              density: density,
+              now: now,
+              host: host,
+              stateWord: storedStateWord(follower.record),
+              unreachableHost: unreachableHost,
+              factory: factory,
+              onOpenChanges: (host, itemID) {
+                Navigator.of(sheetContext).maybePop();
+                navigation.go(Place(PlaceKind.thread, host: host, id: itemID));
+              },
+              live: () {
+                final record = follower.record;
+                return liveBody(
+                  resolve(),
+                  record == null ? null : workerWaitingWords(record),
+                  follower.view,
+                );
+              },
+            ),
           ),
         );
       },
@@ -1257,61 +1330,6 @@ Status _modalStatus(model.ThreadStatus status) => switch (status) {
   model.ThreadStatus.idle => Status.idle,
 };
 
-/// Owns the read of a parked worker's stored transcript for the life of the
-/// modal.
-class ParkedModalTranscript extends StatefulWidget {
-  const ParkedModalTranscript({
-    super.key,
-    required this.build,
-    required this.density,
-    required this.now,
-    required this.host,
-    required this.live,
-    this.unreachableHost,
-    this.factory,
-    this.onOpenChanges,
-  });
-
-  final FactoryStore? factory;
-  final void Function(String host, String itemID)? onOpenChanges;
-
-  final ParkedTranscriptStore Function() build;
-  final Density density;
-  final DateTime now;
-  final String host;
-  final Widget Function() live;
-
-  /// The host the home cannot reach, when that is why the stored transcript
-  /// is shown: it is the last the home can read, and it is stale (multi-host
-  /// factory design H9, decision 3).
-  final String? unreachableHost;
-
-  @override
-  State<ParkedModalTranscript> createState() => _ParkedModalTranscriptState();
-}
-
-class _ParkedModalTranscriptState extends State<ParkedModalTranscript> {
-  late final ParkedTranscriptStore _store = widget.build();
-
-  @override
-  void dispose() {
-    _store.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => ParkedTranscriptBody(
-    store: _store,
-    density: widget.density,
-    now: widget.now,
-    host: widget.host,
-    live: widget.live,
-    unreachableHost: widget.unreachableHost,
-    factory: widget.factory,
-    onOpenChanges: widget.onOpenChanges,
-  );
-}
-
 class TranscriptModalBody extends StatefulWidget {
   const TranscriptModalBody({
     super.key,
@@ -1322,9 +1340,19 @@ class TranscriptModalBody extends StatefulWidget {
     this.composerFor,
     this.onOpenSubagent,
     this.factory,
+    this.emptyMessage,
+    this.view,
   });
 
   final FactoryStore? factory;
+
+  /// The reading position a followed worker keeps between its saved and live
+  /// views. Null gives the popup its own.
+  final ThreadViewState? view;
+
+  /// What a factory worker that has said nothing is waiting on. Null draws the
+  /// empty transcript as it is.
+  final String? emptyMessage;
 
   final model.ThreadRef thread;
   final DateTime now;
@@ -1344,8 +1372,8 @@ class TranscriptModalBody extends StatefulWidget {
 
 class _TranscriptModalBodyState extends State<TranscriptModalBody> {
   StackStore? _store;
-  late final ThreadViewState _view = ThreadViewState()
-    ..density = widget.density;
+  late final ThreadViewState _view =
+      widget.view ?? (ThreadViewState()..density = widget.density);
   ComposerModel? _composer;
 
   bool get _turnRunning =>
@@ -1379,7 +1407,7 @@ class _TranscriptModalBodyState extends State<TranscriptModalBody> {
     _store
       ?..stop()
       ..dispose();
-    _view.dispose();
+    if (widget.view == null) _view.dispose();
     _composer?.dispose();
     super.dispose();
   }
@@ -1443,14 +1471,24 @@ class _TranscriptModalBodyState extends State<TranscriptModalBody> {
         now: widget.now,
         onOpenTask: _openTask,
         onOpenSubagent: widget.onOpenSubagent,
-        transcript: Transcript(
-          store: store,
-          view: _view,
-          now: widget.now,
-          running: _turnRunning,
-          factory: widget.factory,
-          home: (host: widget.thread.host, project: widget.thread.project),
-        ),
+        transcript: widget.emptyMessage != null && saidNothing(store, _view)
+            ? Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(Space.s16),
+                  child: StateMessage.empty(message: widget.emptyMessage!),
+                ),
+              )
+            : Transcript(
+                store: store,
+                view: _view,
+                now: widget.now,
+                running: _turnRunning,
+                factory: widget.factory,
+                home: (
+                  host: widget.thread.host,
+                  project: widget.thread.project,
+                ),
+              ),
         composer: composer == null
             ? null
             : ThreadComposer(model: composer, view: _view),

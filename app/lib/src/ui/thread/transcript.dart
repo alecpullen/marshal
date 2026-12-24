@@ -265,6 +265,10 @@ bool revealNode(StackStore store, ThreadViewState view, String nodeId) {
 /// It follows the live end while the user is at the end. Scrolling up stops
 /// following and shows one "Jump to live" control carrying the live headline;
 /// returning to the end, or taking that control, resumes (decision 6).
+/// Whether [store] has read its session and it holds nothing to draw.
+bool saidNothing(StackStore store, ThreadViewState view) =>
+    store.status == StackStatus.ready && flattenRows(store, view).isEmpty;
+
 class Transcript extends StatefulWidget {
   const Transcript({
     super.key,

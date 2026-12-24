@@ -47,8 +47,11 @@ void main() {
         ),
       ),
     );
-    expect(tester.widget<Icon>(find.byIcon(Glyphs.checkmark)).color, e.ok);
-    expect(tester.widget<Icon>(find.byIcon(Glyphs.xmark)).color, e.err);
+    expect(
+      tester.widget<Icon>(find.byIcon(Glyphs.checkmark_circle)).color,
+      e.ok,
+    );
+    expect(tester.widget<Icon>(find.byIcon(Glyphs.xmark_circle)).color, e.err);
     expect(tester.widget<Icon>(find.byIcon(Glyphs.circle)).color, e.faint);
     expect(styleOf(tester, 'Done step').color, e.fg);
     expect(styleOf(tester, 'Stopped step').color, e.fg);
@@ -78,6 +81,42 @@ void main() {
       greaterThan(tester.getTopLeft(find.text('Map the routes')).dx),
     );
     expect(find.textContaining('m'), findsOneWidget);
+  });
+
+  testWidgets('a step left or not confirmed says so in words', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 600,
+        child: PlanChecklist(
+          steps: [
+            PlanStep('Left step', state: PlanStepState.left),
+            PlanStep('Unsure step', state: PlanStepState.unconfirmed),
+          ],
+        ),
+      ),
+    );
+    expect(styleOf(tester, 'left').color, e.warn);
+    expect(styleOf(tester, 'not confirmed').color, e.warn);
+  });
+
+  testWidgets('only a plan with every step done folds', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 600,
+        child: PlanChecklist(
+          fold: true,
+          total: '9m',
+          steps: [
+            PlanStep('One', state: PlanStepState.done),
+            PlanStep('Two', state: PlanStepState.doing),
+          ],
+        ),
+      ),
+    );
+    expect(find.text('One'), findsOneWidget);
+    expect(find.text('All 2 steps done'), findsNothing);
   });
 
   testWidgets('hairlines separate the rows', (tester) async {

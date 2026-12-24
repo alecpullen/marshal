@@ -773,6 +773,14 @@ const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but 
 	"For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. " +
 	"Editing the code under review would make your report describe something that is not the pull request.\n"
 
+// factoryExternalReviewerChecksPrompt takes factoryReviewerVerifyPrompt's
+// place for a reviewer on an external agent, which has none of Marshal's tools.
+const factoryExternalReviewerChecksPrompt = "You may run commands to check a claim, but you cannot change the code. " +
+	"Tests, builds and scripts that write only outside the checkout run without asking anyone. Edits, and commands that write into the checkout, are refused: do not retry one, and do not ask to change your mode. " +
+	"The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. " +
+	"For a visible change, scripts/ui-shots.sh renders the affected screens; open the pictures it prints with your own file reader. " +
+	"Editing the code under review would make your report describe something that is not the pull request.\n"
+
 // factoryReviewerVisualPrompt makes looking at a visible change part of the
 // review rather than an option. A review that only read the Dart or the CSS let
 // a Studio screen through that had never been rendered and was plainly broken,
@@ -783,11 +791,25 @@ const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but 
 // It is fixed text, like factoryReviewerVerifyPrompt, so it keeps the review
 // prompt a cache-stable prefix. It is the reviewer's own lane: a child it
 // delegates to cannot see images, so the reviewer looks itself.
-const factoryReviewerVisualPrompt = "If the change touches anything a person looks at — the Studio's UI under app/, a TUI screen, a rendered page — reading the code is not a review of it. Render it and look before you report:\n" +
-	"- Run scripts/ui-shots.sh --review with the names of the affected screens and open every PNG it prints with image.view. It renders the ready state and the loading, empty, stale, error and unavailable states the screen owes, at 390 and 1440, in light and dark. A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding. Render them in this checkout: pictures in another worker's folder cannot be opened.\n" +
-	"- A screen that fails to render, overflows or clips, overlaps, has unreadable contrast, shows placeholder or raw data, shows numbers or labels that do not match what the plan describes, or lays out nothing like the design it was built from is a blocking finding when the screen is unusable and a should-fix otherwise. Do not grade it a nit because the logic behind it is sound.\n" +
-	"- Passing widget tests, goldens or analysis do not stand in for looking: a golden pins whatever was rendered, including a broken screen. Say in your summary which screens, states and widths you viewed. If you could not render a visible change, say why and report it as a finding; never report it as reviewed.\n" +
-	"- Do the looking yourself. A child you delegate to cannot see images.\n"
+const (
+	factoryReviewerVisualIntro = "If the change touches anything a person looks at — the Studio's UI under app/, a TUI screen, a rendered page — reading the code is not a review of it. Render it and look before you report:\n" +
+		"- Run scripts/ui-shots.sh --review with the names of the affected screens and open every PNG it prints with "
+	factoryReviewerVisualAfterShot = ". It renders the ready state and the loading, empty, stale, error and unavailable states the screen owes, at 390 and 1440, in light and dark. A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding. Render them in this checkout: pictures in another worker's folder cannot be opened.\n" +
+		"- A screen that fails to render, overflows or clips, overlaps, has unreadable contrast, shows placeholder or raw data, shows numbers or labels that do not match what the plan describes, or lays out nothing like the design it was built from is a blocking finding when the screen is unusable and a should-fix otherwise. Do not grade it a nit because the logic behind it is sound.\n" +
+		"- Passing widget tests, goldens or analysis do not stand in for looking: a golden pins whatever was rendered, including a broken screen. Say in your summary which screens, states and widths you viewed. If you could not render a visible change, say why and report it as a finding; never report it as reviewed.\n"
+	factoryReviewerVisualSelfPrompt = "- Do the looking yourself. A child you delegate to cannot see images.\n"
+	factoryReviewerVisualPrompt     = factoryReviewerVisualIntro + "image.view" + factoryReviewerVisualAfterShot + factoryReviewerVisualSelfPrompt
+)
+
+// factoryReviewerVisualPromptFor is factoryReviewerVisualPrompt, naming the
+// reader's own picture tool: image.view on Marshal's agent, and the agent's
+// own file reader on an external one, which is told nothing of children.
+func factoryReviewerVisualPromptFor(external bool) string {
+	if !external {
+		return factoryReviewerVisualPrompt
+	}
+	return factoryReviewerVisualIntro + "your own file reader" + factoryReviewerVisualAfterShot
+}
 
 // factoryReviewerScopePrompt is the one sentence that settles which review
 // procedure a factory reviewer follows (design D6). The repository's review
@@ -1371,14 +1393,24 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 	b.WriteString(factorySourcePrompt(item.ID, a.Revision, "Spec", a.SpecFrom))
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
-		b.WriteString(factoryReviewerVerifyPrompt)
-		b.WriteString(factoryReviewerVisualPrompt)
+		_, externalReviewer := factoryAgentRouteOf(factoryReviewerRouteFor(item, a.Revision, 0, a.Config))
+		if externalReviewer {
+			b.WriteString(factoryExternalReviewerChecksPrompt)
+		} else {
+			b.WriteString(factoryReviewerVerifyPrompt)
+		}
+		b.WriteString(factoryReviewerVisualPromptFor(externalReviewer))
 		b.WriteString(factoryReviewerScopePrompt)
-		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
+		if !externalReviewer {
+			// An external agent is told nothing of children: Marshal's
+			// subagent settings never reach it (D7, V5).
+			b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
+		}
 		b.WriteString(factoryReviewSeveritiesPrompt)
 		b.WriteString(factoryReviewerNeedsInputPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))
 		b.WriteString(factoryRepairReviewSection(item, effect))
+		b.WriteString(factoryStepsReviewSection(item))
 		b.WriteString(factoryReviewOwnChangeSection(effect.ExpectedBase, reviewOwnBase, effect.ExpectedHead))
 		b.WriteString(factoryOCREvidenceSection(item, effect))
 		b.WriteString(factoryReviewerDescriptionSection(item))
@@ -1412,6 +1444,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
 		b.WriteString(factoryImplementerStopsPrompt)
 		b.WriteString(factoryImplementerFactoryStepsPrompt)
+		b.WriteString(factoryImplementerPlanStepsPrompt)
 		b.WriteString(factoryImplementerVisualPrompt)
 		b.WriteString(factoryHoldContinueSection(item))
 		b.WriteString(checkoutBehind)
@@ -1426,7 +1459,11 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		} else {
 			b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		}
-		b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
+		if _, isAgent := factoryAgentRouteOf(a.Config.ImplementerRouting); !isAgent {
+			// Marshal's subagent settings do not reach an external agent (D7):
+			// its prompt has no delegation section.
+			b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
+		}
 		if checkoutBehind == "" {
 			// The worker's live read already names both heads when it could not
 			// fast-forward the checkout onto the adopted head; the recorded
@@ -2203,6 +2240,11 @@ const factoryImplementerStopsPrompt = "Settle these yourself; never stop the rou
 // beside the stops rule because both settle a step the worker would otherwise
 // stop or hand back for.
 const factoryImplementerFactoryStepsPrompt = "The factory's own steps: pushing your branch, the delivery pull request's CI runs and its review all happen after you complete, never while you are working. A plan step that reads one of them — waiting for the first CI run of a job you added, checking the checks or the review, confirming the push — is finished by completing this round: do everything that comes before it, then complete and name that step in your report as the factory's to do, so the review can check it. Never hand the round back and never ask for it, because a step the factory has not taken yet cannot be read.\n"
+
+// factoryImplementerPlanStepsPrompt asks the implementer to name each plan step
+// it finishes and to account for every step in its report. It is fixed text, so
+// the prompt's prefix stays the same between steps.
+const factoryImplementerPlanStepsPrompt = "The plan's steps: commit once for each `## Task N` section you finish, and end that commit's message with a line `Plan-step: N`. In your report, say for every task number whether it is done or left. Also write two plain sentences under the heading \"In plain words\": what changed, for someone who has not read the code, and what is left, if anything.\n"
 
 // factoryImplementerVisualPrompt makes looking at a visible change part of
 // building it (screens looked at, L1, L2): a fault its builder can see costs

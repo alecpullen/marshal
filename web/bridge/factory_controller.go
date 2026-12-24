@@ -3501,6 +3501,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// under a newer approval revision, which spawns a fresh reviewer
 				// on the new route instead.
 				kind, role, round = "spawn", "reviewer", 0
+			case w.Parked && len(i.Approvals) > 0 && w.Agent != factoryRouteAgentLabel(factoryReviewerRouteFor(i, i.Approvals[len(i.Approvals)-1].Revision, 0, i.Approvals[len(i.Approvals)-1].Config)):
+				// V8: a review never continues on the wrong agent. A parked
+				// reviewer standing on another agent than the route now names is
+				// replaced rather than resumed.
+				kind, role, round = "spawn", "reviewer", 0
 			case w.Parked:
 				kind, role, round = "resume", "reviewer", 0
 			}
@@ -4802,6 +4807,9 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 				report.HeadSHA = outcome.HeadSHA
 			}
 			r.Implementation = &report
+			if len(outcome.StepCommits) > 0 {
+				r.StepCommits = outcome.StepCommits
+			}
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
 			i.History = append(i.History, FactoryEvent{At: now, Kind: "handed_back", EffectID: e.ID, Message: factoryRemainingMessage(report.Remaining)})
@@ -4835,6 +4843,9 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 		r := &i.Rounds[len(i.Rounds)-1]
 		if e.Kind == "implement" {
 			r.Implementation = outcome.Report
+			if len(outcome.StepCommits) > 0 {
+				r.StepCommits = outcome.StepCommits
+			}
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
 		} else if e.Kind == "describe" {

@@ -417,8 +417,20 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 			}
 		}
 	}
+	// A freshly resumed worker whose approved route names an external agent
+	// runs on that agent: the same check runs again before a slot is taken, and
+	// no subagent snapshot is bound (D4, D7).
+	conf := approval.Config
+	route := conf.ImplementerRouting
+	if previous.Role == "reviewer" {
+		route = factoryReviewerRouteFor(item, approval.Revision, 0, conf)
+	}
+	workerAgent, onAgent, err := factoryWorkerAgent(ctx, f, conf, previous.Role, route)
+	if err != nil {
+		return FactoryWorker{}, err
+	}
 	var snapshot *FactorySubagentSettings
-	if subagents != (FactorySubagentSettings{}) {
+	if !onAgent && subagents != (FactorySubagentSettings{}) {
 		if !f.factorySubagentSettingsSupported(ctx) {
 			return FactoryWorker{}, fmt.Errorf("%w: the runtime cannot confirm the approved %s subagent settings", ErrFactoryUncertain, previous.Role)
 		}
@@ -487,15 +499,14 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	if err != nil {
 		return FactoryWorker{}, err
 	}
-	conf := approval.Config
-	mode, auto, route := "act", conf.ImplementerAuto, conf.ImplementerRouting
+	mode, auto := "act", conf.ImplementerAuto
 	// A recovered reviewer is started exactly as a spawned one is: Ask with the
 	// build-and-test grant, so a recovered reviewer does not lose verify and
 	// start asking the person for Act (design D3). An implementer sends no
 	// verify key, as its spawn sends none.
 	var verify *bool
 	if previous.Role == "reviewer" {
-		mode, auto, route = "ask", false, factoryReviewerRouteFor(item, approval.Revision, 0, conf)
+		mode, auto = "ask", false
 		grant := true
 		verify = &grant
 	}
@@ -504,6 +515,7 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		policy["verify"] = *verify
 	}
 	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": policy}
+	agentLabel := factoryRouteAgentLabel(route)
 	if route = factoryWorkerRoute(route, previous.Role); len(route) > 0 {
 		params["routing"] = route
 	}
@@ -518,6 +530,34 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 			"project": ocrWorker.Project,
 			"worker":  ocrWorker.Worker,
 		}
+	}
+	if workerAgent != nil {
+		// A runtime that does not advertise the capability would silently run
+		// Marshal's own agent instead of the one the approval names, as spawn
+		// refuses it.
+		if !rt.caps["externalAgents"] {
+			return FactoryWorker{}, fmt.Errorf("%w: This daemon's marshal cannot run external agents yet.", ErrFactoryUnsupported)
+		}
+		params["externalAgent"] = workerAgent.Agent
+		if len(workerAgent.Options) > 0 {
+			params["externalAgentOptions"] = workerAgent.Options
+		}
+		// The record was written at spawn; rewriting it here keeps a retained
+		// checkout paired with its project after a state directory was swept
+		// or the worker was recovered on a fresh one.
+		if err := recordAgentProject(f.stateDir, a.ID, a.Project, workerAgent.Project); err != nil {
+			return FactoryWorker{}, err
+		}
+		params["externalAgentProject"] = workerAgent.Project
+	}
+	// The record names the agent the fresh session runs on: the agent's name
+	// and title, or both "" for a model route.
+	if workerAgent != nil {
+		a.ExternalAgent = workerAgent.Agent
+		a.ExternalAgentTitle = workerAgent.Title
+	} else {
+		a.ExternalAgent = ""
+		a.ExternalAgentTitle = ""
 	}
 	raw, err := rt.child.Request(ctx, "session/new", params)
 	if err != nil {
@@ -551,6 +591,7 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	previous.ApprovalRevision = approval.Revision
 	previous.Subagents = subagents
 	previous.Host = factoryWorkerHost(previous)
+	previous.Agent = agentLabel
 	succeeded = true
 	return previous, nil
 }

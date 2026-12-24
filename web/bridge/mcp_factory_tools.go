@@ -6261,6 +6261,23 @@ func factoryMCPToolDefinitions() []map[string]any {
 			"thinking": map[string]any{"type": "string", "description": "Thinking level the turn starts at; omit for the model's own default"},
 		},
 	}
+	// implementerRouting is the draft's implementer route: a model and its
+	// effort, or an external agent from the user's settings and its first
+	// options, never both.
+	implementerRouting := map[string]any{
+		"type":        "object",
+		"description": "The implementer's route: a model and its effort, or an external agent from the user's settings and its first options, never both",
+		"properties": map[string]any{
+			"model":    map[string]any{"type": "string", "description": "A canonical \"<provider>/<model>\" reference"},
+			"thinking": map[string]any{"type": "string", "description": "Thinking level the turn starts at; omit for the model's own default"},
+			"agent":    map[string]any{"type": "string", "description": "An external agent from the user's settings, as a conversation names one"},
+			"options": map[string]any{
+				"type":                 "object",
+				"description":          "The agent's own first options for the worker's session, option id to value",
+				"additionalProperties": map[string]any{"type": "string"},
+			},
+		},
+	}
 	// priorityArg is the closed four-tier vocabulary every queue priority
 	// surface shares (queue priority design D1, D7), so the tiers a schema
 	// admits and the tiers the bridge accepts cannot disagree. An omitted
@@ -6320,9 +6337,9 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"targetBranch":             map[string]any{"type": "string"},
 				"workspace":                map[string]any{"type": "string"},
 				"native":                   map[string]any{"type": "boolean"},
-				"implementerRouting":       routing,
-				"reviewerRouting":          routing,
-				"followUpReviewerRouting":  routing,
+				"implementerRouting":       implementerRouting,
+				"reviewerRouting":          implementerRouting,
+				"followUpReviewerRouting":  implementerRouting,
 				"reviewerInstructions":     map[string]any{"type": "string"},
 				"implementerAuto":          map[string]any{"type": "boolean"},
 				"expectedChecks":           map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"kind": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "appId": map[string]any{"type": "integer"}}, "required": []string{"kind", "name"}}},
@@ -6820,15 +6837,15 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and recorded in the bridge log"},
 					"implementerRouting": map[string]any{
 						"type":        "object",
-						"description": "set_route only: the route new implementer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"}; omit to leave the implementer route as it is",
+						"description": "set_route only: the route new implementer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"} or {\"agent\": \"<name>\", \"options\": {\"model\": \"<value>\"}} for an external agent from the user's settings, never both; omit to leave the implementer route as it is",
 					},
 					"reviewerRouting": map[string]any{
 						"type":        "object",
-						"description": "set_route only: the route new reviewer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"}; omit to leave the reviewer route as it is",
+						"description": "set_route only: the route new reviewer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"} or {\"agent\": \"<name>\", \"options\": {\"model\": \"<value>\"}} for an external agent from the user's settings, never both; omit to leave the reviewer route as it is",
 					},
 					"followUpReviewerRouting": map[string]any{
 						"type":        "object",
-						"description": "set_route only: the route reviewers of later rounds start on; omit to leave it as it is",
+						"description": "set_route only: the route reviewers of later rounds start on, a model or an external agent as reviewerRouting takes; omit to leave it as it is",
 					},
 					"routes": map[string]any{
 						"type":                 "object",

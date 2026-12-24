@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
@@ -208,6 +209,7 @@ class ParkedTranscriptStore extends ChangeNotifier {
 
   ParkedTranscriptStatus _status = ParkedTranscriptStatus.loading;
   StackStore? _stack;
+  String _encoded = '';
   SessionOverview? _overview;
   String _reason = '';
   DateTime? _readAt;
@@ -247,11 +249,22 @@ class ParkedTranscriptStore extends ChangeNotifier {
   DateTime? get readAt => _readAt;
 
   /// Reads the transcript. A read while one is in flight joins it.
-  Future<void> load() {
+  Future<void> load() => _start(quiet: false);
+
+  /// Reads again because the worker may have moved: it started, parked or
+  /// finished. What is drawn stays drawn until the answer says otherwise, and
+  /// a read already in flight is followed by one more.
+  Future<void> reload() {
+    final held = _inflight;
+    if (held == null) return _start(quiet: true);
+    return held.then((_) => _disposed ? null : _start(quiet: true));
+  }
+
+  Future<void> _start({required bool quiet}) {
     final held = _inflight;
     if (held != null) return held;
     late final Future<void> reading;
-    reading = _read().whenComplete(() {
+    reading = _read(quiet: quiet).whenComplete(() {
       if (identical(_inflight, reading)) _inflight = null;
     });
     _inflight = reading;
@@ -271,9 +284,11 @@ class ParkedTranscriptStore extends ChangeNotifier {
     _set(ParkedTranscriptStatus.loading);
   }
 
-  Future<void> _read() async {
+  Future<void> _read({required bool quiet}) async {
     final generation = _generation;
-    if (_stack == null) _set(ParkedTranscriptStatus.loading);
+    if (!quiet && _stack == null && _status != ParkedTranscriptStatus.loading) {
+      _set(ParkedTranscriptStatus.loading);
+    }
     final FactoryWorkerTranscript answer;
     try {
       answer = await _fetch();
@@ -324,12 +339,18 @@ class ParkedTranscriptStore extends ChangeNotifier {
   }
 
   void _adopt(StackSnapshot snapshot, DateTime readAt) {
-    final old = _stack;
-    _stack = StackStore.seeded(snapshot);
-    _overview = null;
+    final encoded = jsonEncode(snapshot.toJson());
     _readAt = readAt;
     _reason = '';
-    old?.dispose();
+    // The same words as before keep the same tree, so the person's place in
+    // it is not disturbed by a re-read.
+    if (_stack == null || encoded != _encoded) {
+      final old = _stack;
+      _stack = StackStore.seeded(snapshot);
+      _overview = null;
+      _encoded = encoded;
+      old?.dispose();
+    }
     _set(
       _hasRows(snapshot)
           ? ParkedTranscriptStatus.ready
@@ -344,6 +365,9 @@ class ParkedTranscriptStore extends ChangeNotifier {
   /// A failed read keeps a transcript already held, marked stale; only a store
   /// that holds nothing reports an error.
   void _failed(String message) {
+    // A live conversation reports its own failures; a missed re-read of the
+    // route does not take it off the screen.
+    if (_status == ParkedTranscriptStatus.live) return;
     if (_stack != null) {
       _reason = message;
       _set(ParkedTranscriptStatus.stale);

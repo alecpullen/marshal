@@ -416,9 +416,10 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 	var sendHeld []marshalNotable
 	firstPass := false
 	kept := false
+	handedBack := false
 	if _, err := store.WatcherApply(func(w *marshalWatcherEdit) (wrote, visible bool) {
 		firstPass = !w.Watcher.FirstPassDone
-		sendHeld, kept, visible = s.coordinatorWatchAdvance(store, changes, health, handBacks, now, w)
+		sendHeld, kept, handedBack, visible = s.coordinatorWatchAdvance(store, changes, health, handBacks, now, w)
 		return kept, visible
 	}); err != nil {
 		// The state the pass advanced was not kept: whatever it decided to
@@ -427,11 +428,10 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 		slog.Default().Warn("webbridge: the watcher's state was not kept", "err", err)
 		return
 	}
-	if !firstPass && kept {
-		// A pass whose state was not kept has told nobody, so the hand-back is
-		// recorded only once the state it was added to is durable. WatcherApply
-		// answers wrote, not visible: a pass that computed the same state again
-		// wrote nothing, and the document on disk still lacks the hand-back.
+	if !firstPass && handedBack {
+		// The hand-back is recorded once the state that carries it is durable,
+		// whether this pass wrote it or the document on disk already held it.
+		// A failed write returns above and records nothing.
 		s.threadMarkHandedBack(handBacks)
 	}
 	if len(sendHeld) == 0 {
@@ -446,7 +446,7 @@ func (s *Server) coordinatorWatchPass(now time.Time) {
 // mutex with the edit it may write. It answers what an update due right now
 // would carry, so the caller sends it only after the write is on disk; a nil
 // answer with a true wrote is a pass that kept its state and told nothing.
-func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes factoryChangesReader, health contract.FactoryHealth, handBacks []threadHandBack, now time.Time, w *marshalWatcherEdit) (sendHeld []marshalNotable, wrote, visibleChanged bool) {
+func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes factoryChangesReader, health contract.FactoryHealth, handBacks []threadHandBack, now time.Time, w *marshalWatcherEdit) (sendHeld []marshalNotable, wrote, handedBack, visibleChanged bool) {
 	state := copyWatcherState(*w.Watcher)
 	visible := *w.Watching
 
@@ -458,7 +458,7 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 		if startSeq, _, err = factoryCursorDecode(state.Cursor); err != nil {
 			// A cursor this bridge cannot decode keeps nothing told: it is
 			// never a reason to read the whole journal and retell it.
-			return nil, false, false
+			return nil, false, false, false
 		}
 	}
 	items, seq, at := changes.ChangedSince(startSeq)
@@ -583,6 +583,7 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 		heldNext = filtered
 	}
 	state.Held = heldNext
+	handedBack = !first && marshalHeldContainsHandBacks(heldNext, handBacks)
 	loud := marshalLoud(heldNext)
 	if loud == 0 {
 		state.FirstHeldAt = time.Time{}
@@ -629,11 +630,11 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 
 	if first {
 		// The first pass never speaks, whatever it read (D5).
-		return nil, wrote, visibleChanged
+		return nil, wrote, false, visibleChanged
 	}
 	if !wrote && state.FirstHeldAt.IsZero() {
 		// Nothing was written and nothing is held; there is nothing to say.
-		return nil, false, false
+		return nil, false, handedBack, false
 	}
 
 	// Whether an update is due is answered here, on the state this pass just
@@ -650,9 +651,31 @@ func (s *Server) coordinatorWatchAdvance(store *marshalWatchStore, changes facto
 		Busy:         busy,
 		Paused:       visible.Paused,
 	}, heldNext, now) {
-		return nil, wrote, visibleChanged
+		return nil, wrote, handedBack, visibleChanged
 	}
-	return heldNext, wrote, visibleChanged
+	return heldNext, wrote, handedBack, visibleChanged
+}
+
+// marshalHeldContainsHandBacks reports whether the holds carry every hand-back
+// the pass was given, as the state this pass leaves (written or already on
+// disk) does.
+func marshalHeldContainsHandBacks(held []marshalNotable, handBacks []threadHandBack) bool {
+	if len(handBacks) == 0 {
+		return false
+	}
+	for _, handBack := range handBacks {
+		found := false
+		for _, h := range held {
+			if h.ItemID == handBack.notable.ItemID && h.Detail == handBack.notable.Detail {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // mergeMarshalNotables merges what one read made with what was already held:

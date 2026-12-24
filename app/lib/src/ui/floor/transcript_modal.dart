@@ -102,7 +102,7 @@ Sheet buildTranscriptModalSheet({
   required String title,
   required String subtitle,
   required Status status,
-  required TuiAttach attach,
+  required TuiAttach? attach,
   required VoidCallback onCopyTui,
   required Widget transcript,
   Widget? composer,
@@ -113,10 +113,9 @@ Sheet buildTranscriptModalSheet({
     title: title,
     maxWidth: Layout.pageList,
     scrollable: false,
-    headerTrailing: _CopyTuiHeaderButton(
-      command: attach.command,
-      onCopyTui: onCopyTui,
-    ),
+    headerTrailing: attach == null
+        ? null
+        : _CopyTuiHeaderButton(command: attach.command, onCopyTui: onCopyTui),
     actions: [
       if (onOpenFullPage != null) Btn('Open full page', onTap: onOpenFullPage),
       if (onClose != null)
@@ -131,7 +130,7 @@ Sheet buildTranscriptModalSheet({
       title: title,
       subtitle: subtitle,
       status: status,
-      note: attach.where,
+      note: attach?.where,
       transcript: transcript,
       composer: composer,
     ),
@@ -194,7 +193,7 @@ class _TranscriptModalContent extends StatelessWidget {
 
   /// Where the copied attach command can be run: the owning host, or a client
   /// whose fleet.toml names the host (F11).
-  final String note;
+  final String? note;
 
   final Widget transcript;
   final Widget? composer;
@@ -244,13 +243,15 @@ class _TranscriptModalContent extends StatelessWidget {
                   const SizedBox(height: Space.s6),
                   RunningBar(tooltip: '$title running'),
                 ],
-                const SizedBox(height: Space.s6),
-                Text(
-                  note,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.small.tint(e.muted),
-                ),
+                if (note case final note?) ...[
+                  const SizedBox(height: Space.s6),
+                  Text(
+                    note,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.small.tint(e.muted),
+                  ),
+                ],
               ],
             ),
           ),

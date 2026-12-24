@@ -1423,7 +1423,14 @@ func New(host acpclient.Host, sess acpclient.Session, opts ...Option) Model {
 	m.histIdx = -1
 	if cfg.History.Enabled {
 		if prompts, err := m.sess.RecentPrompts(m.ctx, promptHistoryLimit); err == nil {
-			m.history = prompts
+			kept := make([]string, 0, len(prompts))
+			for _, prompt := range prompts {
+				if isThreadUpdatePrompt(prompt) {
+					continue
+				}
+				kept = append(kept, prompt)
+			}
+			m.history = kept
 		}
 	}
 
@@ -8175,7 +8182,13 @@ func (m *Model) rewindPickerItems() []picker.Item {
 	if err != nil {
 		return nil
 	}
-	turns := page.Messages
+	turns := make([]acpwire.HistoryMessage, 0, len(page.Messages))
+	for _, msg := range page.Messages {
+		if isThreadUpdatePrompt(msg.Content) {
+			continue
+		}
+		turns = append(turns, msg)
+	}
 	items := make([]picker.Item, 0, len(turns))
 	for i := len(turns) - 1; i >= 0; i-- {
 		badge := ""

@@ -19,7 +19,11 @@ class BarFixedGroup extends StatelessWidget {
     required this.newLabel,
     this.onAllUsage,
     this.onOrder,
+    this.words = true,
   });
+
+  /// Whether the gauge button has room to say its warning.
+  final bool words;
 
   final VoidCallback? onAllUsage;
   final VoidCallback? onOrder;
@@ -50,6 +54,7 @@ class BarFixedGroup extends StatelessWidget {
           InferenceButton(
             model: inference,
             spend: spend,
+            iconOnly: !words,
             spendTooltip: spendTooltip,
             onAllUsage: onAllUsage,
             onOrder: onOrder,

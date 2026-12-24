@@ -24,7 +24,7 @@ class ProviderReading {
     this.lanesBusy = 0,
     this.lanes = 0,
     this.notes = const [],
-    this.error,
+    this.problem,
   });
 
   final String name;
@@ -42,7 +42,7 @@ class ProviderReading {
   final List<String> notes;
 
   /// Why the newest read failed, beside the last good reading.
-  final String? error;
+  final String? problem;
 }
 
 /// One provider's plan in the *Inference* panel and page (design-system.md
@@ -55,7 +55,7 @@ class ProviderBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    final error = reading.error;
+    final problem = reading.problem;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -110,9 +110,9 @@ class ProviderBlock extends StatelessWidget {
           const SizedBox(height: Space.s8),
           Text(note, style: e.small.tint(e.faint)),
         ],
-        if (error != null && error.isNotEmpty) ...[
+        if (problem != null && problem.isNotEmpty) ...[
           const SizedBox(height: Space.s8),
-          Text('The last read failed: $error', style: e.small.tint(e.err)),
+          Text('The last read failed: $problem', style: e.small.tint(e.err)),
         ],
       ],
     );

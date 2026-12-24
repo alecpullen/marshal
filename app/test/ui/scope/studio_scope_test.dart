@@ -103,6 +103,7 @@ void main() {
       'onOpenAuditFor',
       'signals',
       'plans',
+      'inference',
       'density',
       'onResumed',
       'readPreference',

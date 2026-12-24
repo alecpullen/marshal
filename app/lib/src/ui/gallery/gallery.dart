@@ -163,6 +163,13 @@ class _GalleryState extends State<Gallery> {
         ..._section('InferencePanel', _inferencePanels()),
         ..._section('Segmented, Toggle', _controls()),
         ..._section('OrderList', _orderLists()),
+        ..._section('AttentionLine', [
+          AttentionLine(
+            'Ollama is paused until 23:40. Its work is going to Openscale.',
+            action: 'See',
+            onAction: _nothing,
+          ),
+        ]),
         ..._section('ShareList', _shares()),
         ..._section('SuggestionMenu', _suggestions()),
         ..._section('Sheet', [
@@ -2669,9 +2676,20 @@ class _GalleryState extends State<Gallery> {
   List<Widget> _dayCharts() => const [
     DayChart(
       days: [
-        DayBar(label: 'Mon', value: 9, words: '900m'),
-        DayBar(label: 'Tue', value: 14, words: '1.4bn'),
-        DayBar(label: 'Today', value: 6, words: '600m', current: true),
+        DayBar(label: 'Mon', value: 9, words: '900m', tip: 'Mon: 900m tokens'),
+        DayBar(
+          label: 'Tue',
+          value: 14,
+          words: '1.4bn',
+          tip: 'Tue: 1.4bn tokens',
+        ),
+        DayBar(
+          label: 'Today',
+          value: 6,
+          words: '600m',
+          tip: 'Today: 600m tokens',
+          current: true,
+        ),
       ],
     ),
   ];

@@ -210,7 +210,7 @@ class DayBar {
     required this.label,
     required this.value,
     required this.words,
-    this.tip = '',
+    required this.tip,
     this.current = false,
   });
 

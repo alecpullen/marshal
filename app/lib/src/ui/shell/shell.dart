@@ -1119,11 +1119,13 @@ class _ShellState extends State<Shell> {
       widget.onNewThread != null,
       newStartsAgent(widget.place.kind),
       newLabel,
+      StudioBar.showsSpend(context),
     );
     if (key != _fixedKey) {
       _fixedKey = key;
       _fixed = BarFixedGroup(
         inference: widget.inference,
+        words: StudioBar.showsSpend(context),
         onAllUsage: () => _openInference(0),
         onOrder: () => _openInference(1),
         spend: spend,

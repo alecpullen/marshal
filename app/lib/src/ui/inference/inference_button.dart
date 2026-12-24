@@ -29,7 +29,7 @@ ProviderReading providerReading(
   lanes: provider.lanes,
   lanesBusy: provider.working,
   notes: provider.notes(now),
-  error: provider.error,
+  problem: provider.error,
 );
 
 /// The bar's gauge button and the *Inference* panel it opens: a card under the
@@ -41,6 +41,7 @@ class InferenceButton extends StatefulWidget {
     this.spend,
     this.spendTooltip,
     this.large = false,
+    this.iconOnly = false,
     this.onAllUsage,
     this.onOrder,
   });
@@ -53,6 +54,9 @@ class InferenceButton extends StatefulWidget {
 
   /// Drawn in a phone page's large title row.
   final bool large;
+
+  /// No room for the warning's words or the spend.
+  final bool iconOnly;
   final VoidCallback? onAllUsage;
   final VoidCallback? onOrder;
 
@@ -196,6 +200,7 @@ class _InferenceButtonState extends State<InferenceButton> {
           fault: warning?.fault ?? false,
           spend: widget.spend,
           large: widget.large,
+          iconOnly: widget.iconOnly,
           onTap: () => _open(context),
         );
       },

@@ -124,6 +124,11 @@ class FloorList extends StatefulWidget {
     this.menuFor,
     this.onOpenFullPage,
     this.onCloseDetail,
+    this.selecting = false,
+    this.picked = const {},
+    this.onPick,
+    this.pickFailure,
+    this.selectionBar,
   });
 
   /// The list column beside an open page (studio-work-layout W2): narrow rows
@@ -188,6 +193,22 @@ class FloorList extends StatefulWidget {
 
   /// Escape on the list (R7): closes the detail pane.
   final VoidCallback? onCloseDetail;
+
+  /// Whether the person is choosing several rows to hold or release (W4): a
+  /// check sits before each row and a tap picks or unpicks it.
+  final bool selecting;
+
+  /// The host and item id of every picked row.
+  final Set<(String, String)> picked;
+
+  /// Picks or unpicks [row], while [selecting].
+  final void Function(FloorListRow row)? onPick;
+
+  /// Why [row]'s last bulk hold or release failed, shown in the row.
+  final String? Function(FloorListRow row)? pickFailure;
+
+  /// The bar over the list, with the count, the actions and *Done*.
+  final Widget? selectionBar;
 
   /// The grouping's words, on its tab.
   static String groupingWords(FloorGrouping value) => switch (value) {
@@ -383,6 +404,7 @@ class _FloorListState extends State<FloorList> {
               ),
               child: Notice(text: notice),
             ),
+          ?widget.selectionBar,
           _FloorListView(
             groups: widget.groups,
             grouping: widget.grouping,
@@ -407,6 +429,10 @@ class _FloorListState extends State<FloorList> {
             column: widget.column,
             allActionsFor: widget.allActionsFor,
             menuFor: widget.menuFor,
+            selecting: widget.selecting,
+            picked: widget.picked,
+            onPick: widget.onPick,
+            pickFailure: widget.pickFailure,
           ),
         ],
       ),
@@ -433,10 +459,18 @@ class _FloorListView extends StatelessWidget {
     this.phone = false,
     this.column = false,
     this.allActionsFor,
+    this.selecting = false,
+    this.picked = const {},
+    this.onPick,
+    this.pickFailure,
   });
 
   final bool phone;
   final bool column;
+  final bool selecting;
+  final Set<(String, String)> picked;
+  final void Function(FloorListRow row)? onPick;
+  final String? Function(FloorListRow row)? pickFailure;
 
   final List<AskAction> Function(BuildContext context, FloorListRow row)?
   allActionsFor;
@@ -765,63 +799,126 @@ class _FloorListView extends StatelessWidget {
         selected != null &&
         selected!.host == order.host &&
         selected!.id == order.item.id;
+    final isPicked = picked.contains((order.host, order.item.id));
     if (phone) {
       final project = order.projectName.trim();
       final where = [
         if (showProjects && project.isNotEmpty) project,
         if (showHosts && order.host.isNotEmpty) order.host,
       ].join(' \u00B7 ');
-      return PhoneRow(
-        status: status,
-        title: title,
-        sentence: sentence,
-        where: where.isEmpty ? null : where,
-        age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
-        // An ask's choices, and a paused item's two, are drawn under it; the
-        // rest is a swipe away.
-        pills:
-            (row.group == FloorWaitGroup.you && !row.stopped) ||
-            row.group == FloorWaitGroup.ready ||
-            row.group == FloorWaitGroup.paused,
-        actions: actions.length > 2 ? actions.take(2).toList() : actions,
-        allActions: allActionsFor == null
-            ? null
-            : (context) => allActionsFor!(context, row),
-        onOpen: () => onOpen(row),
-        statusTip: waitWord(row.group, stopped: row.stopped),
-        tail: tail,
-        warning: warning,
+      return _decorateRow(
+        context,
+        row,
+        PhoneRow(
+          status: status,
+          title: title,
+          sentence: sentence,
+          where: where.isEmpty ? null : where,
+          age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
+          // An ask's choices, and a paused item's two, are drawn under it; the
+          // rest is a swipe away.
+          pills:
+              !selecting &&
+              ((row.group == FloorWaitGroup.you && !row.stopped) ||
+                  row.group == FloorWaitGroup.ready ||
+                  row.group == FloorWaitGroup.paused),
+          actions: selecting
+              ? const []
+              : (actions.length > 2 ? actions.take(2).toList() : actions),
+          allActions: selecting || allActionsFor == null
+              ? null
+              : (context) => allActionsFor!(context, row),
+          onOpen: selecting ? () => onPick?.call(row) : () => onOpen(row),
+          statusTip: waitWord(row.group, stopped: row.stopped),
+          tail: tail,
+          warning: warning,
+        ),
       );
     }
     final form = column
         ? WorkRowForm.list
         : (narrow ? WorkRowForm.narrow : WorkRowForm.wide);
-    return LayoutBuilder(
-      builder: (context, constraints) => WorkRow(
-        status: status,
-        title: title,
-        sentence: sentence,
-        stage: StageMarker(
-          stages: floorStageLabels.length,
-          current: stage,
+    return _decorateRow(
+      context,
+      row,
+      LayoutBuilder(
+        builder: (context, constraints) => WorkRow(
           status: status,
-          tooltip: stageWordOf(order.stage),
+          title: title,
+          sentence: sentence,
+          stage: StageMarker(
+            stages: floorStageLabels.length,
+            current: stage,
+            status: status,
+            tooltip: stageWordOf(order.stage),
+          ),
+          where: showHosts ? order.host : null,
+          age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
+          actions: selecting || column
+              ? const []
+              : (actions.length > 2 ? actions.take(2).toList() : actions),
+          menu: selecting || !WorkRow.fitsMenu(context, constraints.maxWidth, form)
+              ? null
+              : menuFor?.call(context, row),
+          selected: selecting ? isPicked : isSelected,
+          onTap: selecting ? () => onPick?.call(row) : () => onOpen(row),
+          form: form,
+          statusTip: waitWord(row.group, stopped: row.stopped),
+          tail: tail,
+          warning: warning,
         ),
-        where: showHosts ? order.host : null,
-        age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
-        actions: column
-            ? const []
-            : (actions.length > 2 ? actions.take(2).toList() : actions),
-        menu: WorkRow.fitsMenu(context, constraints.maxWidth, form)
-            ? menuFor?.call(context, row)
-            : null,
-        selected: isSelected,
-        onTap: () => onOpen(row),
-        form: form,
-        statusTip: waitWord(row.group, stopped: row.stopped),
-        tail: tail,
-        warning: warning,
       ),
+    );
+  }
+
+  /// A row while several are picked (W4): a check before it, and the reason
+  /// its last bulk hold or release failed beneath it.
+  Widget _decorateRow(
+    BuildContext context,
+    FloorListRow row,
+    Widget child,
+  ) {
+    final failure = pickFailure?.call(row);
+    if (!selecting && failure == null) return child;
+    final e = Ember.of(context);
+    Widget out = child;
+    if (selecting) {
+      final key = (row.order.host, row.order.item.id);
+      final isPicked = picked.contains(key);
+      final name = row.order.item.title.trim().isEmpty
+          ? row.order.item.id
+          : row.order.item.title.trim();
+      out = Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: Space.s4),
+            child: IconBtn(
+              isPicked ? Glyphs.checkmark_circle_fill : Glyphs.circle,
+              tooltip: isPicked ? 'Unselect $name' : 'Select $name',
+              onTap: onPick == null ? null : () => onPick!(row),
+            ),
+          ),
+          Expanded(child: out),
+        ],
+      );
+    }
+    if (failure == null) return out;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        out,
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            selecting ? Space.s32 : Space.s16,
+            0,
+            Space.s16,
+            Space.s8,
+          ),
+          child: Text(failure, style: e.small.tint(e.err)),
+        ),
+      ],
     );
   }
 

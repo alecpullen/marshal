@@ -1370,7 +1370,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           holdLabel,
           holdTip,
           onSelect: () => unawaited(
-            showHoldSheet(context, HoldAsk.take, holds, now: () => _now),
+            showHoldSheet(context, HoldAsk.take, [holds], now: () => _now),
           ),
         ),
       if (widget.onSoftStart != null && item.canSoftStart)

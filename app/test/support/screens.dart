@@ -10273,15 +10273,17 @@ Widget _holdSheet(
         );
   return holdSheetFor(
     ask,
-    _holdCommands(
-      () => HoldSubject(
-        title: 'Settings screen',
-        hold: hold,
-        stepRunning: ask == HoldAsk.take,
-        hasRound: true,
-        namesOff: namesOff,
+    [
+      _holdCommands(
+        () => HoldSubject(
+          title: 'Settings screen',
+          hold: hold,
+          stepRunning: ask == HoldAsk.take,
+          hasRound: true,
+          namesOff: namesOff,
+        ),
       ),
-    ),
+    ],
     now: () => shellNow,
     reason: refused.isEmpty ? '' : 'sam is away',
     refused: refused,

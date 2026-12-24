@@ -12,7 +12,6 @@ import 'package:marshal_app/src/ui/now/now_list.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
-import '../../support/fake_bridge.dart';
 import '../../support/fake_services.dart';
 
 /// Now's moved marks from the start (W3): an item changed since the last look

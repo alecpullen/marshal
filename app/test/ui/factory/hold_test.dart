@@ -88,7 +88,7 @@ Future<void> _pump(WidgetTester tester, HoldAsk ask, _Commands commands) async {
   await tester.pumpWidget(
     EmberApp(
       brightness: Brightness.light,
-      home: holdSheetFor(ask, commands.commands, now: () => _now),
+      home: holdSheetFor(ask, [commands.commands], now: () => _now),
     ),
   );
 }

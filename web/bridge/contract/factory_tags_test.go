@@ -134,7 +134,7 @@ var factoryJSONTags = map[reflect.Type]map[string]string{
 	reflect.TypeOf(FactoryWorkerAsk{}):                   {"AgentID": "agentId", "Kind": "kind", "Questions": "questions,omitempty", "RequestID": "requestId", "Role": "role,omitempty", "SessionID": "sessionId,omitempty", "Since": "since", "Text": "text,omitempty"},
 	reflect.TypeOf(FactoryWorkerAskQuestion{}):           {"Multi": "multi,omitempty", "Options": "options,omitempty", "Text": "text"},
 	reflect.TypeOf(FactoryWorkerAskOption{}):             {"Description": "description,omitempty", "Label": "label", "Value": "value"},
-	reflect.TypeOf(FactoryWorker{}):                      {"AgentID": "agentId", "ApprovalRevision": "approvalRevision,omitempty", "Host": "host,omitempty", "Parked": "parked", "Retired": "retired,omitempty", "Role": "role", "SessionID": "sessionId", "SpawnEffectID": "spawnEffectId", "Subagents": "subagents,omitempty"},
+	reflect.TypeOf(FactoryWorker{}):                      {"Agent": "agent,omitempty", "AgentID": "agentId", "ApprovalRevision": "approvalRevision,omitempty", "Host": "host,omitempty", "Parked": "parked", "Retired": "retired,omitempty", "Role": "role", "SessionID": "sessionId", "SpawnEffectID": "spawnEffectId", "Subagents": "subagents,omitempty"},
 	reflect.TypeOf(FindingAnswer{}):                      {"Fixed": "fixed", "ID": "id", "Reason": "reason,omitempty", "Verdict": "verdict,omitempty"},
 	reflect.TypeOf(FindingResponse{}):                    {"ID": "id", "Reason": "reason,omitempty", "Status": "status", "Where": "where,omitempty"},
 	reflect.TypeOf(MarshalAccessLayer{}):                 {"Access": "access", "Version": "version"},

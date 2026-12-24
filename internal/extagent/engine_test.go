@@ -294,6 +294,15 @@ func (f *fixture) ask(t *testing.T) { f.setInteraction(t, interaction.ModeAsk) }
 // act puts the session in Act.
 func (f *fixture) act(t *testing.T) { f.setInteraction(t, interaction.ModeAct) }
 
+// verify grants the session the build-and-test grant.
+func (f *fixture) verify(t *testing.T) {
+	t.Helper()
+	on := true
+	if _, err := f.state.ApplyInteraction(interaction.Patch{Verify: &on}); err != nil {
+		t.Fatalf("grant verify: %v", err)
+	}
+}
+
 func (f *fixture) setInteraction(t *testing.T, mode interaction.Mode) {
 	t.Helper()
 	if _, err := f.state.ApplyInteraction(interaction.Patch{Mode: &mode}); err != nil {
@@ -831,6 +840,27 @@ func TestTheModeFollowsTheSession(t *testing.T) {
 
 	if got := modeIDs(t, f.agent); len(got) != 2 || got[0] != "plan" || got[1] != "act" {
 		t.Fatalf("session/set_mode asked for %v, want [plan act]", got)
+	}
+}
+
+// TestAReviewTurnKeepsItsAskMode: an Ask session holding the verify grant
+// still runs the agent in its ask mode, set before the prompt.
+func TestAReviewTurnKeepsItsAskMode(t *testing.T) {
+	f := newFixture(t)
+	f.agent.Modes = []string{"act", "ask"}
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { cfg.ActMode = "act"; cfg.AskMode = "ask" })
+
+	f.ask(t)
+	f.verify(t)
+	if err := f.run("review this"); err != nil {
+		t.Fatalf("the Ask turn: %v", err)
+	}
+
+	if got := modeIDs(t, f.agent); len(got) != 1 || got[0] != "ask" {
+		t.Fatalf("session/set_mode asked for %v, want [ask]", got)
+	}
+	if got := len(calls(f.agent, "session/prompt")); got != 1 {
+		t.Fatalf("%d prompts were sent, want 1", got)
 	}
 }
 

@@ -483,12 +483,12 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 		}
 		ref = item.Rounds[len(item.Rounds)-1].HeadSHA
 	}
-	// An implementer whose approved route names an external agent runs on that
-	// agent: the same check a person's own start makes runs again here, since
-	// a permission can be withdrawn between approval and start (D4). Marshal's
+	// A worker whose approved route names an external agent runs on that agent:
+	// the same check a person's own start makes runs again here, since a
+	// permission can be withdrawn between approval and start (D4). Marshal's
 	// subagent settings bind Marshal's own children and never reach an external
 	// agent (D7), so no snapshot is bound for it.
-	workerAgent, onAgent, err := factoryWorkerAgent(ctx, f, conf, role)
+	workerAgent, onAgent, err := factoryWorkerAgent(ctx, f, conf, role, routing)
 	if err != nil {
 		return FactoryWorker{}, err
 	}
@@ -532,7 +532,7 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 		return FactoryWorker{}, fmt.Errorf("factory: spawned worker has no saved session")
 	}
 	host := factoryItemHost(item)
-	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents, Host: host}, nil
+	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents, Host: host, Agent: factoryRouteAgentLabel(routing)}, nil
 }
 
 // builtOnNeeds answers what a stacked item's reviewer is told it builds on:

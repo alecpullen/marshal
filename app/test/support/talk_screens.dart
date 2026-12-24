@@ -164,10 +164,25 @@ class _Canned implements Transport {
         ).toJson(),
       ),
       '/api/recipes' => '[]',
-      '/api/factory/backlog' =>
-        '{"entries":[{"id":"b-1","project_root":"/home/u/marshal",'
-            '"title":"Dark mode for reports","rank":1,"state":"open",'
-            '"source":"person","revision":1,"created_at":"","updated_at":""}]}',
+      '/api/factory/backlog' => jsonEncode({
+        'entries': [
+          for (final (id, title, state) in const [
+            ('b-1', 'Dark mode for reports', 'open'),
+            ('b-2', 'Already being built', 'started'),
+          ])
+            BacklogEntry(
+              id: id,
+              projectRoot: '/home/u/marshal',
+              title: title,
+              rank: id,
+              state: state,
+              source: const BacklogSource(kind: 'person'),
+              version: 1,
+              createdAt: '2026-11-17T04:00:00Z',
+              updatedAt: '2026-11-17T04:00:00Z',
+            ).toJson(),
+        ],
+      }),
       _ => null,
     };
     return body == null

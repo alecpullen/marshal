@@ -141,12 +141,14 @@ class TalkDesk extends ChangeNotifier {
       },
       backlog: (root) async => [
         for (final entry in await client.backlog(root))
-          TalkFill(
-            entry.title,
-            (entry.notes ?? '').trim().isEmpty
-                ? entry.title
-                : '${entry.title}\n\n${entry.notes}',
-          ),
+          // The list also holds what was started or dropped.
+          if (entry.state == 'open')
+            TalkFill(
+              entry.title,
+              (entry.notes ?? '').trim().isEmpty
+                  ? entry.title
+                  : '${entry.title}\n\n${entry.notes}',
+            ),
       ],
     );
   }

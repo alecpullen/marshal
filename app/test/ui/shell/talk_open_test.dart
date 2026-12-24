@@ -12,6 +12,7 @@ import 'package:marshal_app/src/ui/shell/shell.dart';
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
 import '../../support/fake_services.dart';
+import '../../support/talk_screens.dart';
 
 /// Where the Studio goes for a thread with Marshal.
 void main() {
@@ -125,5 +126,26 @@ void main() {
 
     expect(find.byType(TalkList), findsOneWidget);
     expect(shown(tester), isNull);
+  });
+
+  testWidgets('the backlog start counts only what is still open', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      EmberApp(brightness: Brightness.light, home: newTalkScreen()),
+    );
+    await settle(tester);
+    // Any project has no backlog of its own.
+    if (find.text('Any project').evaluate().isNotEmpty) {
+      await tester.tap(find.text('Any project'));
+      await settle(tester);
+      await tester.tap(find.text('marshal').last);
+      await settle(tester);
+    }
+
+    expect(find.text('Pick from the backlog · 1'), findsOneWidget);
   });
 }

@@ -89,13 +89,26 @@ const (
 const synthesizeImplementerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "leftForPerson", "narration", "roundNote", "findingResponses"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "leftForPerson", "narration", "roundNote", "findingResponses", "plainSummary", "steps"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete", "partial"]},
     "summary": {"type": "string"},
     "question": {"type": "string"},
     "reason": {"type": "string", "description": "Why the turn did not finish; required when outcome is incomplete or needs_input."},
     "roundNote": {"type": "string"},
+    "plainSummary": {"type": "string"},
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number", "state"],
+        "properties": {
+          "number": {"type": "integer"},
+          "state": {"type": "string", "enum": ["done", "left"]}
+        }
+      }
+    },
     "findingResponses": {
       "type": "array",
       "items": {
@@ -296,7 +309,7 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 		}
 
 		raw := out.jsonBytes()
-		res, verr := synthesizeParse(raw, role, params.OCRContext, params.ReviewContext)
+		res, verr := synthesizeParse(raw, role, params.OCRContext, params.ReviewContext, params.PlanSteps...)
 		if verr == nil {
 			res.Attempts = attempt
 			res.Usage = meter.snapshot()
@@ -913,7 +926,7 @@ func synthesizeBalancedObject(text string, start int) (obj []byte, end int) {
 // synthesizeParse unmarshals and normalizes one answer, returning the report or
 // the exact reason it is not usable. The reason is what the repair turn is told
 // and what a caller sees after the retry, so it names the field that is wrong.
-func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext, review *acpwire.SynthesizeReviewContext) (acpwire.SynthesizeReportResult, error) {
+func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext, review *acpwire.SynthesizeReviewContext, planSteps ...acpwire.SynthesizePlanStep) (acpwire.SynthesizeReportResult, error) {
 	var res acpwire.SynthesizeReportResult
 	if len(raw) == 0 {
 		return res, errors.New("the answer carried no JSON object")
@@ -989,7 +1002,39 @@ func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext,
 	}
 	synthesizeDropForeignFields(&res, role, outcome)
 	synthesizeNormalizeChoices(&res, outcome)
+	synthesizeNormalizeStepReport(&res, role, outcome, planSteps)
 	return res, nil
+}
+
+// synthesizeNormalizeStepReport keeps an implementer's plain summary and step
+// report only on a complete or partial implementer outcome, trims the summary
+// to its bound, and drops a step that is not in the request's list, carries
+// another state or repeats a number. A bad entry is never a reason to refuse a
+// report.
+func synthesizeNormalizeStepReport(res *acpwire.SynthesizeReportResult, role, outcome string, planSteps []acpwire.SynthesizePlanStep) {
+	if role != acpwire.SynthesizeRoleImplementer || (outcome != acpwire.SynthesizeOutcomeComplete && outcome != acpwire.SynthesizeOutcomePartial) {
+		res.PlainSummary = ""
+		res.Steps = nil
+		return
+	}
+	res.PlainSummary = synthesizeTruncateRunes(strings.TrimSpace(res.PlainSummary), 500)
+	allowed := make(map[int]bool, len(planSteps))
+	for _, step := range planSteps {
+		allowed[step.Number] = true
+	}
+	seen := map[int]bool{}
+	var kept []acpwire.SynthesizeStepReport
+	for _, step := range res.Steps {
+		if step.Number <= 0 || !allowed[step.Number] || seen[step.Number] {
+			continue
+		}
+		if step.State != "done" && step.State != "left" {
+			continue
+		}
+		seen[step.Number] = true
+		kept = append(kept, acpwire.SynthesizeStepReport{Number: step.Number, State: step.State})
+	}
+	res.Steps = kept
 }
 
 // synthesizeNormalizeRemaining trims a partial report's remaining list and
@@ -1582,6 +1627,8 @@ Rules:
 Rules:
 - Use outcome "complete" only when the turn finished the task. It needs a summary of what changed and a narration: issue (the problem the change solves) and approach (what the change does about it), plus existingBehaviour, alternatives, tradeoffs, choice, verification and limitations wherever the turn shows them.
 - If the turn wrote a separate short note on what this round did and why (a round note, beside the whole-change narration), copy it into roundNote in the turn's own words; otherwise leave roundNote empty. Never invent one for a round that wrote none.
+- If the turn wrote two plain sentences under "In plain words", copy them into plainSummary; otherwise leave it empty.
+- For each step in the list of plan steps, add {"number", "state"} to steps: "done" when the turn says it finished that step, "left" when it says it did not. Leave a step out when the turn does not say. Never decide it from the plan alone.
 - When the turn was sent findings in a repair prompt (each with an id), transcribe its answer for every one into findingResponses: {"id": the id, "status": "fixed", "disputed", "deferred" or "unanswered", "where": what a fixed answer names as the commit or path:line, "reason": why a disputed or deferred answer says so} in the turn's own words. Use status "unanswered" for an id the report does not mention. Leave findingResponses empty when the turn was sent no findings.
 - Use outcome "partial" when the turn handed work back on purpose: it finished part of the plan, committed that work, and said what is left. It needs a non-empty summary of what it finished and a non-empty "remaining" list, one entry per piece of plan work still to do, in the turn's own words. "I stopped at task 2; tasks 2b and 3 remain" is partial. Say what remains as work, not as an apology.
 - Use outcome "incomplete" with a non-empty reason saying why the turn did not finish when the turn did not reach a state it chose: it was cut off, its output stopped mid-sentence or ran out of room, it stopped without saying why, or its output cannot be read. That is a turn with no usable account of itself, and a person has to look at it. The reason is required: an incomplete answer with an empty reason is refused and costs the one repair retry.
@@ -1680,6 +1727,12 @@ func synthesizeUserPrompt(params acpwire.SynthesizeReportParams) string {
 		b.WriteString("For each evidence id write {runId, evidenceId, status, reason, finding}: status is \"confirmed\", \"duplicate\", \"dismissed\" or \"unverified\" with the reviewer's reason; for \"confirmed\" or \"duplicate\" give the 1-based position of the final report finding it maps to as \"finding\", and 0 otherwise. A supplied id with no disposition is recorded as unverified. Keep each finding's own Marshal severity (blocking, should-fix or nit): never map an OCR severity (critical, high, medium, low) onto a finding's severity. Leave ocrDispositions empty when no ids are listed.\n")
 	}
 
+	if len(params.PlanSteps) > 0 {
+		b.WriteString("\nPlan steps:\n")
+		for _, step := range params.PlanSteps {
+			fmt.Fprintf(&b, "- %d: %s\n", step.Number, step.Title)
+		}
+	}
 	if plan := strings.TrimSpace(params.Plan); plan != "" {
 		b.WriteString("\n## The plan this task comes from (excerpt)\n")
 		b.WriteString(plan)

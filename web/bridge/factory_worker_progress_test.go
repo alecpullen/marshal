@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFactoryTasksDoneReadsTheCommitSubjects(t *testing.T) {
@@ -208,5 +209,24 @@ func TestFactoryWorkerProgressRoute(t *testing.T) {
 	s.mux.ServeHTTP(missing, httptest.NewRequest("GET", "/api/factory/items/nope/progress", nil))
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("an item the factory does not hold: %d %s", missing.Code, missing.Body)
+	}
+}
+
+func TestProgressOutlivesTheCheckout(t *testing.T) {
+	f := testFleet(t)
+	api := &factoryAPI{fleet: f}
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	item := FactoryItem{
+		ID: "item-retired", BaseSHA: "base",
+		Approvals: []FactoryApproval{{Revision: 1, Plan: "## Task 1: One\n## Task 2: Two\n"}},
+		Workers:   []FactoryWorker{{AgentID: "impl-gone", Role: "implementer", Retired: true}},
+		Rounds: []FactoryRound{{
+			Number: 1, StartedAt: t0,
+			StepCommits: []FactoryStepCommit{{Number: 1, At: t0.Add(time.Minute)}},
+		}},
+	}
+	got := api.factoryWorkerProgress(t.Context(), item)
+	if !got.Known || !reflect.DeepEqual(got.TasksDone, []int{1}) {
+		t.Fatalf("progress = %+v, want Known=true and TasksDone=[1]", got)
 	}
 }

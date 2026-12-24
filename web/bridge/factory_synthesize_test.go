@@ -1663,3 +1663,31 @@ func TestResolveTurnReportRetriesTransientSynthesis(t *testing.T) {
 		}
 	})
 }
+
+func TestFactorySynthRequestCarriesPlanSteps(t *testing.T) {
+	w := &factoryWorkers{}
+	item := FactoryItem{
+		Title: "ship",
+		Approvals: []FactoryApproval{{
+			Revision: 1,
+			Plan:     "**Goal.** Do it.\n\n## Task 1: One\n\n## Task 2: Two\n",
+		}},
+	}
+	req := w.factorySynthRequest(context.Background(), item, FactoryEffect{ID: "op1", Kind: "implement", ApprovalRevision: 1}, FactoryWorker{Role: "implementer"}, factoryTurnOutput{})
+	if len(req.PlanSteps) != 2 || req.PlanSteps[0].Number != 1 || req.PlanSteps[1].Title != "Two" {
+		t.Fatalf("planSteps = %+v", req.PlanSteps)
+	}
+}
+
+func TestFactoryReportFromAnOlderHostHasNoSteps(t *testing.T) {
+	report, err := factoryReportFromSynthesis(factorySynthResponse{
+		Outcome: "complete", Summary: "did it",
+		Narration: &factorySynthNarration{Issue: "i", Approach: "a"},
+	}, FactoryEffect{ID: "op1", Kind: "implement"}, "implementer", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.PlainSummary != "" || len(report.Steps) != 0 {
+		t.Fatalf("older host report = %+v", report)
+	}
+}

@@ -75,11 +75,12 @@ func factorySynthCapFinal(text string) string {
 // continuationId, baseSha, headSha) are deliberately absent: the bridge stamps
 // them, so the model can neither invent nor copy them from an earlier round.
 type factorySynthRequest struct {
-	Role                    string   `json:"role"`
-	TaskTitle               string   `json:"taskTitle,omitempty"`
-	Plan                    string   `json:"plan,omitempty"`
-	FinalMessage            string   `json:"finalMessage"`
-	RecentAssistantMessages []string `json:"recentAssistantMessages,omitempty"`
+	Role                    string                 `json:"role"`
+	TaskTitle               string                 `json:"taskTitle,omitempty"`
+	Plan                    string                 `json:"plan,omitempty"`
+	PlanSteps               []factorySynthPlanStep `json:"planSteps,omitempty"`
+	FinalMessage            string                 `json:"finalMessage"`
+	RecentAssistantMessages []string               `json:"recentAssistantMessages,omitempty"`
 	// TurnError is why the worker's turn ended other than cleanly — its turn
 	// error or the last stream error kept on the effect — so an incomplete
 	// report can name the transport cause rather than a generic sentence. It is
@@ -95,6 +96,13 @@ type factorySynthRequest struct {
 	// adjudicate (factory OCR D5): the run id and the evidence ids the
 	// reviewer prompt quoted. It is nil for every other review.
 	OCRContext *factorySynthOCRContext `json:"ocrContext,omitempty"`
+}
+
+// factorySynthPlanStep is one step of the plan an implementer's report accounts
+// for: the N of the plan's `## Task N` heading and its title.
+type factorySynthPlanStep struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
 }
 
 // factorySynthOCRContext is what an assisted reviewer synthesis is told about
@@ -181,8 +189,12 @@ type factorySynthResponse struct {
 	// later implementer round's report: a worker that wrote none leaves it
 	// empty, and the bridge never invents one.
 	RoundNote string `json:"roundNote"`
-	Model     string `json:"model"`
-	Attempts  int    `json:"attempts"`
+	// PlainSummary is what changed and what is left, in two plain sentences.
+	PlainSummary string `json:"plainSummary"`
+	// Steps is what the report says of each plan step, by number, each once.
+	Steps    []FactoryStepReport `json:"steps"`
+	Model    string              `json:"model"`
+	Attempts int                 `json:"attempts"`
 	// Usage is what the synthesis call spent; absent from an older host, which
 	// is reported as a gap rather than a zero cost.
 	Usage *factorySynthUsage `json:"usage,omitempty"`
@@ -498,7 +510,7 @@ func (w *factoryWorkers) synthesizeReportOn(ctx context.Context, item FactoryIte
 	} else {
 		required = factoryRepairRequiredIDs(item, effect)
 	}
-	report, err := factoryReportFromSynthesisOCR(res, effect, worker.Role, req.TurnError, req.OCRContext, required...)
+	report, err := factoryReportFromSynthesisOCRWithPlanSteps(res, effect, worker.Role, req.TurnError, req.OCRContext, req.PlanSteps, required...)
 	if err != nil {
 		// The synthesizer answered, and the answer itself is unusable: that
 		// is a semantic report failure, which another turn cannot repair.
@@ -603,6 +615,12 @@ func (w *factoryWorkers) factorySynthRequest(ctx context.Context, item FactoryIt
 	if approval, ok := factorySynthApprovalOf(item, effect); ok {
 		req.Plan = factorySynthInput(item.ID, "plan.md", approval.Revision, approval.Plan, factorySynthPlanMaxRunes)
 		req.Routing = factoryWorkerRoute(approval.Config.ImplementerRouting, "implementer")
+	}
+	if effect.Kind == "implement" {
+		plan, _ := factoryItemPlan(item)
+		for _, step := range factoryPlanSteps(plan) {
+			req.PlanSteps = append(req.PlanSteps, factorySynthPlanStep{Number: step.Number, Title: step.Title})
+		}
 	}
 	if worker.Role == "reviewer" {
 		req.ReviewContext = factorySynthReviewContextOf(item, effect)
@@ -806,6 +824,13 @@ const factoryReviewInputsQuestion = "The reviewer could not read an input it nee
 // incomplete answer is never coerced into a finished one, and a hand-back is
 // never coerced into either.
 func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, role, turnError string, requiredAnswers ...string) (FactoryReport, error) {
+	return factoryReportFromSynthesisWithPlanSteps(res, effect, role, turnError, nil, requiredAnswers...)
+}
+
+// factoryReportFromSynthesisWithPlanSteps is factoryReportFromSynthesis with
+// the plan step list the request carried, so the plain summary and each step's
+// state are kept under the same rules the host applies.
+func factoryReportFromSynthesisWithPlanSteps(res factorySynthResponse, effect FactoryEffect, role, turnError string, planSteps []factorySynthPlanStep, requiredAnswers ...string) (FactoryReport, error) {
 	report := FactoryReport{OperationID: effect.ID, Summary: res.Summary, Question: res.Question, Reason: res.Reason}
 	switch res.Outcome {
 	case "incomplete":
@@ -957,7 +982,39 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 	// finished with: they are what a person still has to do about the work, and
 	// they never make a finished round a question (design D4).
 	report.LeftForPerson = factoryCleanLeftForPerson(res.LeftForPerson)
+	if role == "implementer" && (report.Outcome == "complete" || report.Outcome == "partial") {
+		factoryApplyStepReport(&report, res, planSteps)
+	}
 	return report, nil
+}
+
+// factoryApplyStepReport copies an implementer report's plain summary and step
+// states under the host's rules: the summary is trimmed to 500 runes, and a
+// step is kept only when it is in the request's list, carries done or left, and
+// does not repeat a number.
+func factoryApplyStepReport(report *FactoryReport, res factorySynthResponse, planSteps []factorySynthPlanStep) {
+	summary := strings.TrimSpace(res.PlainSummary)
+	if runes := []rune(summary); len(runes) > 500 {
+		summary = string(runes[:500])
+	}
+	report.PlainSummary = summary
+	allowed := make(map[int]bool, len(planSteps))
+	for _, step := range planSteps {
+		allowed[step.Number] = true
+	}
+	seen := map[int]bool{}
+	var steps []FactoryStepReport
+	for _, step := range res.Steps {
+		if step.Number <= 0 || !allowed[step.Number] || seen[step.Number] {
+			continue
+		}
+		if step.State != "done" && step.State != "left" {
+			continue
+		}
+		seen[step.Number] = true
+		steps = append(steps, FactoryStepReport{Number: step.Number, State: step.State})
+	}
+	report.Steps = steps
 }
 
 // factoryReportFromSynthesisOCR is factoryReportFromSynthesis for a review
@@ -966,7 +1023,13 @@ func factoryReportFromSynthesis(res factorySynthResponse, effect FactoryEffect, 
 // have been validated and retained, so a dropped empty nit never shifts a
 // finding's index, and every finding keeps its own Marshal severity.
 func factoryReportFromSynthesisOCR(res factorySynthResponse, effect FactoryEffect, role, turnError string, ocr *factorySynthOCRContext, requiredAnswers ...string) (FactoryReport, error) {
-	report, err := factoryReportFromSynthesis(res, effect, role, turnError, requiredAnswers...)
+	return factoryReportFromSynthesisOCRWithPlanSteps(res, effect, role, turnError, ocr, nil, requiredAnswers...)
+}
+
+// factoryReportFromSynthesisOCRWithPlanSteps is factoryReportFromSynthesisOCR
+// with the request's plan step list carried through.
+func factoryReportFromSynthesisOCRWithPlanSteps(res factorySynthResponse, effect FactoryEffect, role, turnError string, ocr *factorySynthOCRContext, planSteps []factorySynthPlanStep, requiredAnswers ...string) (FactoryReport, error) {
+	report, err := factoryReportFromSynthesisWithPlanSteps(res, effect, role, turnError, planSteps, requiredAnswers...)
 	if err != nil {
 		return FactoryReport{}, err
 	}

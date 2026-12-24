@@ -12625,6 +12625,7 @@ class FactoryRound {
     this.ocrRun,
     this.targetHead,
     this.stepCommits,
+    this.freshRuns,
   });
 
   final int number;
@@ -12688,6 +12689,10 @@ class FactoryRound {
   /// StepCommits is the plan steps the branch's commits name at the end of the
   /// turn.
   final List<FactoryStepCommit>? stepCommits;
+  /// FreshRuns are the checks this round already asked a fresh run for. The
+  /// same check failing again is the work's own failure, however far the
+  /// target branch has moved since.
+  final List<FactoryCheckKey>? freshRuns;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -12745,6 +12750,10 @@ class FactoryRound {
         json['stepCommits'],
         (value) => _object(value, FactoryStepCommit.fromJson),
       ),
+      freshRuns: _listOrNull(
+        json['freshRuns'],
+        (value) => _object(value, FactoryCheckKey.fromJson),
+      ),
     );
   }
 
@@ -12795,6 +12804,11 @@ class FactoryRound {
     if (stepCommits != null) {
       json['stepCommits'] = [
         for (final value in stepCommits!) value.toJson(),
+      ];
+    }
+    if (freshRuns != null) {
+      json['freshRuns'] = [
+        for (final value in freshRuns!) value.toJson(),
       ];
     }
     return json;

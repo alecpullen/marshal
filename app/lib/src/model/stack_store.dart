@@ -8,6 +8,9 @@ import '../client/contract.g.dart';
 import '../client/event_stream.dart';
 import '../client/transport.dart';
 import 'fleet_store.dart' show describeFailure;
+import 'thread_wake.dart';
+
+export 'thread_wake.dart' show ThreadWake;
 
 // The transcript's wire types as the UI names them. `ui/` reads `model/` and
 // never reaches into `client/` (test/boundary_test.dart), so the types a row
@@ -89,7 +92,7 @@ class StackStore extends ChangeNotifier {
       _openEvents = null,
       opener = null {
     _nodes.addEntries([
-      for (final node in snapshot.nodes) MapEntry(node.id, node),
+      for (final node in snapshot.nodes) MapEntry(node.id, _keep(node)),
     ]);
     _collect(_nodes, snapshot.roots);
     _roots = snapshot.roots;
@@ -352,7 +355,7 @@ class StackStore extends ChangeNotifier {
     _nodes
       ..clear()
       ..addEntries([
-        for (final node in snapshot.nodes) MapEntry(node.id, node),
+        for (final node in snapshot.nodes) MapEntry(node.id, _keep(node)),
       ]);
     _collect(_nodes, snapshot.roots);
     _roots = snapshot.roots;
@@ -449,7 +452,7 @@ class StackStore extends ChangeNotifier {
     }
     final nodes = Map<String, WireNode>.of(_nodes);
     for (final node in patch.upsert ?? const <WireNode>[]) {
-      nodes[node.id] = node;
+      nodes[node.id] = _keep(node);
     }
     for (final id in patch.remove ?? const <String>[]) {
       nodes.remove(id);
@@ -512,6 +515,34 @@ class StackStore extends ChangeNotifier {
     _wasLive = live;
   }
 
+  /// The turns a thread's daemon started, by their prompt's node.
+  final _wakes = <String, ThreadWake>{};
+
+  /// The wake-up the prompt [id] is, or null when it is anything else.
+  ThreadWake? wakeUp(String id) => _wakes[id];
+
+  /// [node] as the store holds it. A wake-up's prompt is replaced by the line
+  /// it is drawn as, so what the daemon told the agent, and the ids in it,
+  /// reach no row, search, copy or inspector.
+  WireNode _keep(WireNode node) {
+    final message = node.message;
+    final wake =
+        message == null ||
+            message.role != 'user' ||
+            message.contentType?.trim().toLowerCase() == 'steering'
+        ? null
+        : ThreadWake.of(message.content);
+    if (wake == null) {
+      _wakes.remove(node.id);
+      return node;
+    }
+    _wakes[node.id] = wake;
+    return WireNode.fromJson({
+      ...node.toJson(),
+      'message': {...message!.toJson(), 'content': wake.words},
+    });
+  }
+
   /// The plain text of one node: what selecting it copies.
   ///
   /// It is the projection the rows draw, never a re-derivation of the tree:
@@ -530,7 +561,7 @@ class StackStore extends ChangeNotifier {
     }
 
     final message = node.message;
-    if (message != null) add(message.content);
+    if (message != null) add(_wakes[nodeId]?.text ?? message.content);
     final step = node.step;
     if (step != null) {
       add(step.headline);

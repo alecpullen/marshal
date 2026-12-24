@@ -264,6 +264,7 @@ import 'marshal_screens.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
 import 'reading_fixtures.dart';
+import 'talk_items.dart';
 import 'talk_screens.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
@@ -4320,6 +4321,30 @@ final screens = <ScreenCase>[
         kind: () => talkPlansScreen(state: kind),
     },
   ),
+  ScreenCase(
+    name: 'threads · items',
+    ready: () => talkItemsScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkItemsScreen(state: kind),
+    },
+  ),
+  // What else a thread's items can look like, each in every state too.
+  for (final (name, screen) in <(String, Widget Function({StateKind? state}))>[
+    ('one item', ({state}) => talkItemsScreen(state: state, count: 1)),
+    ('many items', ({state}) => talkItemsScreen(state: state, count: 12)),
+    ('items done', ({state}) => talkItemsScreen(state: state, done: true)),
+    ('items closed', ({state}) => talkItemsScreen(state: state, closed: true)),
+    ('items unread', ({state}) => talkItemsScreen(state: state, progress: 500)),
+    ('older daemon', ({state}) => talkItemsScreen(state: state, progress: 404)),
+  ])
+    ScreenCase(
+      name: 'threads · $name',
+      ready: screen,
+      states: {
+        for (final kind in requiredStates) kind: () => screen(state: kind),
+      },
+    ),
   // The card's other states: each has a way out, not just the open card.
   ScreenCase(
     name: 'threads · documents · changed card',

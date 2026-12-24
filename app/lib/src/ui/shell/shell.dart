@@ -85,6 +85,7 @@ import '../routing/routes.dart';
 import '../scope/studio_scope.dart';
 import '../sections/unsaved_guard.dart';
 import '../settings/settings_place.dart';
+import '../marshal/talk_items.dart';
 import '../places/talk_place.dart';
 import '../shared/new_menu.dart';
 import '../shared/item_link.dart';
@@ -3203,6 +3204,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         desk: desk,
         navigation: navigation,
         watch: watch,
+        work: _talkWork(navigation),
       );
     }
     if (place.kind == PlaceKind.now ||
@@ -3579,6 +3581,29 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return plannedPlace(place, nav);
     }
     return plannedPlace(place, nav);
+  }
+
+  /// What a thread shows its work items with: what Now draws and answers
+  /// with, the one ask desk included.
+  TalkWork? _talkWork(PlaceNavigation navigation) {
+    final factory = widget.services.factory.factory;
+    if (factory == null) return null;
+    final inbox = widget.services.attention.inbox;
+    final (:floor, :statuses) = _nowData();
+    return TalkWork(
+      desk: _paletteDesk,
+      itemAsksFor: (view, {required command, error}) =>
+          _nowItemAsks(factory, view, command: command, error: error),
+      orders: [...floor.allOrders, ...floor.pausedOrders],
+      statuses: statuses,
+      asks: inbox.asks,
+      now: widget.services.fleet.store.now,
+      onAnswer: (ask, action, {reply, answers}) =>
+          inbox.answer(ask, action, reply: reply, answers: answers),
+      holdFor: (host, id) => HoldCommands.of(factory, host, id),
+      draftFor: _askDraft,
+      openItem: (host, id) => navigation.go(itemLink(context, host, id)),
+    );
   }
 
   /// The factory's items and their statuses, as Now draws them.

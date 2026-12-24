@@ -137,6 +137,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('StepHeader', _stepHeaders()),
         ..._section('TaskCard', _taskCards()),
         ..._section('WorkLine', _workLines()),
+        ..._section('ProgressLines', _progressLines()),
         ..._section('FindingRow', _findingRows()),
         ..._section('ToolRow', _toolRows()),
         ..._section('Narration', _narrations()),
@@ -2462,6 +2463,31 @@ class _GalleryState extends State<Gallery> {
       ),
     ),
   ];
+
+  List<Widget> _progressLines() {
+    const lines = [
+      ProgressLine(time: '13:40', text: 'Approved'),
+      ProgressLine(time: '13:41', name: 'Accounts', text: 'Work started'),
+      ProgressLine(time: '13:58', name: 'Accounts', text: 'Sent to review'),
+      ProgressLine(
+        time: '14:02',
+        name: 'Accounts',
+        text: 'Review sent it back: the thread does not keep its account',
+      ),
+      ProgressLine(time: '14:20', name: 'Sign-in', text: 'Work started'),
+      ProgressLine(time: '14:31', name: 'Sign-in', text: 'Sent to review'),
+    ];
+    return [
+      _narrow(
+        Layout.reading,
+        const ProgressLines(lines: lines, onToggle: _noop),
+      ),
+      _narrow(
+        Layout.reading,
+        const ProgressLines(lines: lines, open: true, onToggle: _noop),
+      ),
+    ];
+  }
 
   List<Widget> _findingRows() => [
     _narrow(

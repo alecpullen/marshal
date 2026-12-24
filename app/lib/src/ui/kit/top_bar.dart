@@ -260,25 +260,21 @@ class TopBar extends StatelessWidget {
       for (final action in actions)
         if (!beside.contains(action)) action,
     ];
-    // Icons alone sit there too: a row of their own holding one `+` is a
-    // control wrapped for nothing.
+    // Icons alone sit there too, left of New: a row of their own holding one
+    // `+` or `⋯` is a control wrapped for nothing. Without New they stay under
+    // a title whose page has more to say on that row.
+    final said =
+        subtitle != null ||
+        extras.isNotEmpty ||
+        facts.isNotEmpty ||
+        usage != null;
     final inline =
-        subtitle == null &&
-        extras.isEmpty &&
-        facts.isEmpty &&
-        usage == null &&
+        (beside.isNotEmpty || !said) &&
         rest.every(
           (action) => action is IconBtn || (action is Menu && action.icon),
         );
-    final second = inline
-        ? false
-        : giveWay
-        ? rest.isNotEmpty
-        : subtitle != null ||
-              extras.isNotEmpty ||
-              facts.isNotEmpty ||
-              usage != null ||
-              rest.isNotEmpty;
+    final left = inline ? const <Widget>[] : rest;
+    final second = giveWay ? left.isNotEmpty : said || left.isNotEmpty;
     return Surface.flush(
       level: SurfaceLevel.surface,
       bordered: false,
@@ -319,30 +315,33 @@ class TopBar extends StatelessWidget {
             ),
           ),
           if (second)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Layout.pageSide,
-                0,
-                Layout.pageSide,
-                Space.s8,
-              ),
-              child: Wrap(
-                spacing: Space.s8,
-                runSpacing: Space.s8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (subtitle != null && !giveWay)
-                    Text(
-                      subtitle!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.monoSmall.tint(e.muted),
-                    ),
-                  if (!giveWay) ...extras,
-                  if (!giveWay) ...facts,
-                  if (usage != null && !giveWay) _UsageIndicator(usage),
-                  if (!inline) ...rest,
-                ],
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  Layout.pageSide,
+                  0,
+                  Layout.pageSide,
+                  Space.s8,
+                ),
+                child: Wrap(
+                  spacing: Space.s8,
+                  runSpacing: Space.s8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (subtitle != null && !giveWay)
+                      Text(
+                        subtitle!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: e.monoSmall.tint(e.muted),
+                      ),
+                    if (!giveWay) ...extras,
+                    if (!giveWay) ...facts,
+                    if (usage != null && !giveWay) _UsageIndicator(usage),
+                    if (!inline) ...rest,
+                  ],
+                ),
               ),
             ),
           const Hairline(),

@@ -186,6 +186,7 @@ until the work it names lands.
 | GET | `/api/threads/X` | thread | one thread, read again after a press on its card (T26) |
 | GET | `/api/threads/X/documents` | threadDocuments | the thread's spec and plans (T21) |
 | GET | `/api/threads/X/documents/X?version=N` | threadDocument | one document's words, now or an earlier version (T24) |
+| GET | `/api/threads/X/progress` | threadProgress | the daemon's lines about the thread's work items (T30) |
 | POST | `/api/threads/X/ready/X/press` | pressThreadReady | approve the plans, or submit them as drafts (T27) |
 | POST | `/api/threads/X/ready/X/close` | closeThreadReady | keep talking: put the card away (T27) |
 | POST | `/api/marshal/commitments/X/drop` | dropMarshalCommitment | the person stops Marshal watching one commitment (marshal-always-on MA-2) |

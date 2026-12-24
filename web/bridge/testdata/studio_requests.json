@@ -2573,6 +2573,13 @@
     "body": []
   },
   {
+    "method": "threadProgress",
+    "http": "GET",
+    "path": "/api/threads/thread-1/progress",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "threads",
     "http": "GET",
     "path": "/api/threads",

@@ -469,10 +469,6 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		}
 		return updated
 	}
-	pc, err := s.fleet.projectChildFor(ctx, workDir)
-	if err != nil {
-		return nil, recordFailure(err), err
-	}
 	projectIDs := current.ProjectIDs
 	if len(projectIDs) == 0 && s.fleet.ws != nil {
 		// Empty projectIds means every project registered on this daemon.
@@ -495,6 +491,13 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 			mapped[i] = svc.sources.rootFor(ctx, projectID, root)
 		}
 		additional = mapped
+	}
+	// The child starts after the copies are made. It has no session yet, so its
+	// idle timer runs from here, and a long first clone would let the timer stop
+	// it before the session opens.
+	pc, err := s.fleet.projectChildFor(ctx, workDir)
+	if err != nil {
+		return nil, recordFailure(err), err
 	}
 	// openNew opens a new session on the thread's child. A thread run by an
 	// external agent sends the agent and its first options on session/new,

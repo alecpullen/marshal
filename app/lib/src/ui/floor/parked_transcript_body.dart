@@ -1,10 +1,14 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import '../../model/age.dart';
 import '../../model/factory_store.dart';
 import '../../model/parked_transcript_store.dart';
+import '../../model/session_overview.dart';
 import '../../model/thread_view_state.dart';
+import '../inspector/session_overview.dart';
 import '../kit/kit.dart';
 import '../thread/transcript.dart' show Transcript;
-import 'transcript_modal.dart' show TranscriptBody;
 
 /// The body of the transcript modal for a factory worker with no running
 /// agent: the transcript the bridge stored, under a marker that says the
@@ -14,7 +18,8 @@ import 'transcript_modal.dart' show TranscriptBody;
 /// worker behind its work item. A worker the bridge finds running after all is
 /// drawn by [live], the way any live session is.
 ///
-/// It draws the same overview, plan and transcript components a live worker,
+/// The transcript comes first, and *Details* opens what surrounds it. It
+/// draws the same overview, plan and transcript components a live worker,
 /// a selected child and a session use, projected from the retained stack in
 /// historical mode (design D5): the recorded plan and the children with their
 /// retained reports and timings, and nothing that claims work runs now. There
@@ -191,6 +196,14 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
                   style: e.small.tint(e.muted),
                 ),
               ),
+              if (store.overview case final overview?) ...[
+                const SizedBox(width: Space.s8),
+                IconBtn(
+                  Glyphs.info_circle,
+                  tooltip: 'Details',
+                  onTap: () => _showDetails(overview),
+                ),
+              ],
             ],
           ),
         ),
@@ -220,42 +233,53 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
           ),
         const Hairline(),
         Expanded(
-          // A held snapshot always answers an overview: the shared panel
-          // draws the recorded plan and children in historical mode, and the
-          // transcript keeps its own rows. Nothing here is live.
-          child: Builder(
-            builder: (context) {
-              final overview = store.overview;
-              if (overview == null) {
-                return Transcript(
-                  store: store.stack!,
-                  view: _view,
-                  now: widget.now,
-                  running: false,
-                  factory: widget.factory,
-                  onOpenChanges: widget.onOpenChanges,
-                  home: widget.home,
-                );
-              }
-              return TranscriptBody(
-                overview: overview,
-                session: (store.stack!.sessionId, store.stack!.subagentId),
-                now: widget.now,
-                onOpenTask: _openTask,
-                transcript: Transcript(
-                  store: store.stack!,
-                  view: _view,
-                  now: widget.now,
-                  running: false,
-                  factory: widget.factory,
-                  onOpenChanges: widget.onOpenChanges,
-                  home: widget.home,
-                ),
-              );
-            },
+          child: Transcript(
+            store: store.stack!,
+            view: _view,
+            now: widget.now,
+            running: false,
+            factory: widget.factory,
+            onOpenChanges: widget.onOpenChanges,
+            home: widget.home,
           ),
         ),
       ],
+    );
+  }
+
+  /// The recorded plan, subagents and session facts, in a sheet: the
+  /// transcript has the page, and these are one press away.
+  void _showDetails(SessionOverview overview) {
+    final store = widget.store;
+    unawaited(
+      Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'This run',
+          scrollable: false,
+          child: Builder(
+            builder: (sheet) => SizedBox(
+              height: math.min(
+                Layout.inspector,
+                MediaQuery.sizeOf(sheet).height * 0.6,
+              ),
+              // A held snapshot always answers an overview: the shared panel
+              // draws the recorded plan and children in historical mode.
+              // Nothing here is live.
+              child: SessionOverviewPanel(
+                overview: overview,
+                session: (store.stack!.sessionId, store.stack!.subagentId),
+                now: widget.now,
+                onOpenTask: (ref) {
+                  Navigator.of(sheet).maybePop();
+                  _openTask(ref);
+                },
+                compact: true,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 

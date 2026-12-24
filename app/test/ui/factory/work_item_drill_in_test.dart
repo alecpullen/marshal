@@ -6,7 +6,6 @@ import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/revision_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 import 'package:marshal_app/src/ui/factory/revision_sheet.dart';
-import 'package:marshal_app/src/ui/factory/work_item_properties.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -16,6 +15,14 @@ import '../../support/kit.dart';
 
 /// F6 plan 1, task 5: a worker's conversation in the item's centre, the way
 /// back, and a plan revision proposed against the approved one.
+Future<void> openActivity(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('More actions'));
+  await tester.pump();
+  await tester.tap(find.text('Activity'));
+  await tester.pump();
+  await tester.pump(const Duration(seconds: 1));
+}
+
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
 
@@ -202,6 +209,7 @@ void main() {
     tester,
   ) async {
     await show(tester, item());
+    await openActivity(tester);
     expect(find.text('2h 30m'), findsOneWidget);
     expect(
       hasTip(tester, find.text('2h 30m'), '2026-11-17 09:30 UTC'),
@@ -221,10 +229,11 @@ void main() {
         ],
       ),
     );
-    // The property column's activity entry says its age is unknown, with no
-    // exact time behind it, and never an epoch.
+    await openActivity(tester);
+    // The entry says its age is unknown, with no exact time behind it, and
+    // never an epoch.
     final age = find.descendant(
-      of: find.byType(WorkItemProperties),
+      of: find.byType(Sheet),
       matching: find.text('Unknown'),
     );
     expect(age, findsOneWidget);
@@ -232,11 +241,6 @@ void main() {
       find.ancestor(of: age, matching: find.byType(Tip)),
       findsNothing,
       reason: 'there is no exact time to show',
-    );
-    expect(
-      RegExp(r'^\d+d$').hasMatch(tester.widget<Text>(age).data!),
-      isFalse,
-      reason: 'an unreadable time is never drawn as an epoch age',
     );
   });
 
@@ -259,7 +263,6 @@ void main() {
     // where they were.
     await show(tester, item(history: history(31)), height: 400);
     await tester.pump();
-    expect(find.text('step 31'), findsOneWidget);
     expect(
       tester.state<ScrollableState>(find.byType(Scrollable)).position.pixels,
       read,

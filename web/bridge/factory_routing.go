@@ -279,6 +279,53 @@ func factoryReviewerRouteFor(item FactoryItem, approvalRev uint64, beforeRound i
 	return conf.ReviewerRouting
 }
 
+// factoryReportRoute is the routing a worker's report is structured on (V7):
+// the first of the implementer's (a selected pool's routes, then a pinned
+// implementer route), the reviewer's and the follow-up reviewer's routes that
+// names a Marshal model, with that worker's role named. It is nil when none
+// does, which leaves the host's own slots to answer.
+func factoryReportRoute(conf FactoryConfig) json.RawMessage {
+	return factoryReportRouteWithPool(conf, nil)
+}
+
+// factoryReportRouteWithPool is factoryReportRoute for an approval whose
+// implementer pool froze its routes: the pool stands for the implementer's
+// route, so its first route naming a model structures the report. A
+// configuration that selected a pool carries no pinned implementer route.
+func factoryReportRouteWithPool(conf FactoryConfig, poolRoutes []FactoryProviderPoolRoute) json.RawMessage {
+	for _, route := range poolRoutes {
+		model := strings.TrimSpace(route.Model)
+		if model == "" {
+			continue
+		}
+		if out := factoryWorkerRouteObject(model, strings.TrimSpace(route.Thinking), "implementer"); len(out) > 0 {
+			return out
+		}
+	}
+	for _, candidate := range []struct {
+		role  string
+		route json.RawMessage
+	}{
+		{"implementer", conf.ImplementerRouting},
+		{"reviewer", conf.ReviewerRouting},
+		{"reviewer", factoryUnsetRoute(conf.FollowUpReviewerRouting)},
+	} {
+		if len(candidate.route) == 0 {
+			continue
+		}
+		if _, isAgent := factoryAgentRouteOf(candidate.route); isAgent {
+			continue
+		}
+		if factoryServiceRouteModel(candidate.route, candidate.role) == "" {
+			continue
+		}
+		if route := factoryWorkerRoute(candidate.route, candidate.role); len(route) > 0 {
+			return route
+		}
+	}
+	return nil
+}
+
 // factoryModelConfig is the slice of config/get the route rules read: the
 // configured providers and their credentials, the flat direct-model slots, and
 // the model list each provider was discovered to offer with its thinking
@@ -339,13 +386,16 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		return err
 	}
 	pool := strings.TrimSpace(c.ImplementerPool)
+	var poolRoutes []FactoryProviderPoolRoute
 	if pool != "" {
 		if len(factoryUnsetRoute(c.ImplementerRouting)) != 0 {
 			return factoryConfigRefusal("config.implementerPool", "select either implementerPool or an implementer routing, not both", nil)
 		}
-		if _, err := a.factoryResolvePoolRoutes(modelConfig, pool); err != nil {
+		resolved, err := a.factoryResolvePoolRoutes(modelConfig, pool)
+		if err != nil {
 			return err
 		}
+		poolRoutes = resolved
 	}
 	if c.Escalation != nil {
 		if _, isAgent := factoryAgentRouteOf(factoryUnsetRoute(c.Escalation.ImplementerFallback)); isAgent {
@@ -400,6 +450,12 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		if err := factoryValidateRouteModel(modelConfig, field, role, model, strings.TrimSpace(read.Thinking), false); err != nil {
 			return err
 		}
+	}
+	// V7: when no route of the item names a Marshal model to structure the
+	// reports on — a selected pool's routes count as the implementer's — the
+	// host's default model is what answers.
+	if len(factoryReportRouteWithPool(c, poolRoutes)) == 0 && strings.TrimSpace(modelConfig.Models.Default) == "" {
+		return factoryConfigRefusal("config.reviewerRouting", "a Marshal model is needed to structure the reports; set a default model", nil)
 	}
 	return nil
 }

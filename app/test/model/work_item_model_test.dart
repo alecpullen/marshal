@@ -2826,6 +2826,56 @@ void main() {
       'local/qwen3',
     );
   });
+
+  test('a reviewer on an agent is named by it', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    config['reviewerRouting'] = {
+      'agent': 'claude',
+      'options': {'model': 'opus'},
+    };
+    final item = FactoryItem.fromJson(raw);
+    expect(workerModelOf('reviewer', item.draft.config, null), 'claude (opus)');
+
+    // A model route is named by its model, as it always was.
+    config['reviewerRouting'] = {'model': 'local/qwen3'};
+    final modelItem = FactoryItem.fromJson(raw);
+    expect(
+      workerModelOf('reviewer', modelItem.draft.config, null),
+      'local/qwen3',
+    );
+  });
+
+  test('each review names the agent it ran on', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    config['reviewerRouting'] = {'model': 'local/qwen3'};
+    raw['workers'] = [
+      {
+        'agentId': 'r-1',
+        'sessionId': 's-1',
+        'role': 'reviewer',
+        'spawnEffectId': 'e-1',
+        'parked': true,
+        'approvalRevision': 1,
+        'agent': 'claude (opus)',
+      },
+      {
+        'agentId': 'r-2',
+        'sessionId': 's-2',
+        'role': 'reviewer',
+        'spawnEffectId': 'e-2',
+        'parked': true,
+        'approvalRevision': 1,
+      },
+    ];
+    final item = FactoryItem.fromJson(raw);
+    final view = WorkItemView.of('host', item);
+    expect(
+      [for (final worker in view.workers) worker.model],
+      ['claude (opus)', 'local/qwen3'],
+    );
+  });
 }
 
 /// The completion a merged work item reaches: the merge batch the bridge

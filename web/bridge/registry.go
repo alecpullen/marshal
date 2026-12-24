@@ -1206,6 +1206,12 @@ func (r *Registry) SetAgentOption(ctx context.Context, id, optionID, value strin
 // call sends one session-scoped request to the agent and returns the raw
 // result. A method-not-found reply becomes ErrUnsupported{feature}.
 func (r *Registry) call(ctx context.Context, id, method, feature string, params map[string]any) (json.RawMessage, error) {
+	return r.callWithProgress(ctx, id, method, feature, params, nil)
+}
+
+// callWithProgress is call with a handler for each $/progress value the agent
+// sends for this request.
+func (r *Registry) callWithProgress(ctx context.Context, id, method, feature string, params map[string]any, progress func(json.RawMessage)) (json.RawMessage, error) {
 	if _, ok := r.lookup(id); !ok {
 		return nil, ErrUnknownSession
 	}
@@ -1213,7 +1219,7 @@ func (r *Registry) call(ctx context.Context, id, method, feature string, params 
 		params = map[string]any{}
 	}
 	params["sessionId"] = id
-	result, err := r.child.Request(ctx, method, params)
+	result, err := r.child.RequestWithProgress(ctx, method, params, progress)
 	if isMethodNotFound(err) {
 		return nil, ErrUnsupported{Feature: feature}
 	}

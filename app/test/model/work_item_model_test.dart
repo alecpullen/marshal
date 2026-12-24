@@ -2805,6 +2805,72 @@ void main() {
     });
   });
 
+  test('each reason has its sentence', () {
+    WorkItemOcr runOf(
+      String reason, {
+      int eligible = 0,
+      int reviewed = 0,
+      int reused = 0,
+      bool budgetExceeded = false,
+    }) => WorkItemOcr(
+      state: OcrRunState.partial,
+      reason: reason,
+      eligible: eligible,
+      reviewed: reviewed,
+      reused: reused,
+      budgetExceeded: budgetExceeded,
+    );
+
+    // A budget stop is named by its counts; incomplete_coverage only says so
+    // when the run itself exceeded its budget (waived files and other failures
+    // get a neutral sentence).
+    expect(
+      runOf('budget', eligible: 14, reviewed: 4, reused: 1).reasonWords,
+      'Read 5 of 14 files before its token budget ran out',
+    );
+    expect(
+      runOf('budget', eligible: 1, reviewed: 1).reasonWords,
+      'Read 1 of 1 file before its token budget ran out',
+    );
+    expect(
+      runOf(
+        'incomplete_coverage',
+        eligible: 14,
+        reviewed: 5,
+        budgetExceeded: true,
+      ).reasonWords,
+      'Read 5 of 14 files before its token budget ran out',
+    );
+    expect(
+      runOf('incomplete_coverage', eligible: 14, reviewed: 5).reasonWords,
+      'not every eligible file was reviewed',
+    );
+    expect(
+      runOf('waiting').reasonWords,
+      'Waiting for another automated review',
+    );
+    expect(runOf('deadline').reasonWords, 'Took longer than its time limit');
+    expect(runOf('not_ancestor').reasonWords, "The branch's history changed");
+    expect(
+      runOf('base_unavailable').reasonWords,
+      'Its starting point could not be read',
+    );
+    expect(runOf('unavailable').reasonWords, 'the host could not run it');
+    expect(runOf('exit_failure').reasonWords, 'The review tool failed');
+    expect(runOf('invalid_result').reasonWords, 'The review tool failed');
+    expect(runOf('payload_too_large').reasonWords, 'The review tool failed');
+    expect(runOf('cancelled').reasonWords, 'the work was cancelled');
+    // A code this build does not know keeps today's words.
+    expect(runOf('some_future_code').reasonWords, 'some_future_code');
+    expect(
+      const WorkItemOcr(
+        state: OcrRunState.running,
+        reason: 'waiting',
+      ).summaryWords,
+      'Waiting for another automated review.',
+    );
+  });
+
   test('an implementer on an agent is named by it', () {
     final raw = factoryItem().toJson();
     final config = (raw['draft'] as Map)['config'] as Map;

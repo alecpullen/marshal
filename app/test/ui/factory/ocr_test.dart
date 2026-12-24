@@ -172,7 +172,10 @@ void main() {
       find.textContaining('Unavailable: nothing was reviewed'),
       findsOneWidget,
     );
-    expect(find.textContaining('it reached its wall deadline'), findsOneWidget);
+    expect(
+      find.textContaining('Took longer than its time limit'),
+      findsOneWidget,
+    );
     expect(find.text('10m'), findsOneWidget);
   });
 

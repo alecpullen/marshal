@@ -245,3 +245,16 @@ Map<String, Object?> pilotRoundTwoWire() => {
   'startedAt': '2026-11-17T09:30:00Z',
   'finishedAt': '2026-11-17T10:06:00Z',
 };
+
+/// A run still waiting for another automated review to release the host slot
+/// (C1): the record stays running with the reason `waiting` until the agent
+/// reports that the run began, and it carries no coverage or findings.
+Map<String, Object?> pilotWaitingRunWire({
+  String effectId = 'effect-review-2',
+  String headSha = pilotHeadTwo,
+}) => ocrRunWire(
+  effectId: effectId,
+  headSha: headSha,
+  state: 'running',
+  reasonCode: 'waiting',
+);

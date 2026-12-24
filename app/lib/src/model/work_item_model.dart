@@ -3286,8 +3286,34 @@ class WorkItemOcr {
   }
 
   /// Why the run is not complete, in plain words, or "" when it carried no
-  /// reason code.
-  String get reasonWords => _ocrReasonWords(reason);
+  /// reason code. The sentence names the counts for a budget stop, so the
+  /// person sees how much of the change was read.
+  String get reasonWords {
+    final code = reason.trim();
+    if (code.isEmpty) return '';
+    switch (code.toLowerCase()) {
+      case 'incomplete_coverage':
+      case 'budget':
+        final read = reviewed + reused;
+        final noun = eligible == 1 ? 'file' : 'files';
+        return 'Read $read of $eligible $noun before its token budget ran out';
+      case 'waiting':
+        return 'Waiting for another automated review';
+      case 'deadline':
+        return 'Took longer than its time limit';
+      case 'not_ancestor':
+      case 'base_unavailable':
+        return "The branch's history changed";
+      case 'unavailable':
+      case 'exit_failure':
+      case 'invalid_output':
+      case 'invalid_result':
+      case 'payload_too_large':
+        return 'The review tool failed';
+      default:
+        return _ocrReasonWords(code);
+    }
+  }
 
   /// Whether the run may read as a clean result: only a complete, current,
   /// untruncated run with coverage of every eligible file and no comments
@@ -3320,7 +3346,8 @@ class WorkItemOcr {
     final many = comments == 1 ? 'comment' : 'comments';
     final why = reasonWords;
     return switch (state) {
-      OcrRunState.running => 'Still running: no evidence yet.',
+      OcrRunState.running =>
+        why.isEmpty ? 'Still running: no evidence yet.' : '$why.',
       OcrRunState.complete =>
         comments > 0
             ? '$comments $many beside the verdict.'

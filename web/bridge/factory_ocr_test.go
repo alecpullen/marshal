@@ -554,7 +554,7 @@ func TestFactoryOCRRun(t *testing.T) {
 		if _, err := controller.factoryOCRRunStart(item.ID, "review-1", factoryOCRTestKey("review-1")); err != nil {
 			t.Fatalf("start over a cancelled run: %v", err)
 		}
-		if got := roundOCRRun(t, store, item.ID); got == nil || got.State != factoryOCRStateRunning || got.ReasonCode != "" {
+		if got := roundOCRRun(t, store, item.ID); got == nil || got.State != factoryOCRStateRunning || got.ReasonCode != factoryOCRWaitingReason {
 			t.Fatalf("run started over a cancelled one = %+v", got)
 		}
 
@@ -1315,6 +1315,119 @@ func TestFactoryOCRBackgroundShortIsWhole(t *testing.T) {
 	}
 }
 
+// TestAWaitingRunSaysSo pins C1 on the item: a run starts saying it is waiting
+// for the host slot, the journal write that follows records that it began, and
+// a restart during the wait recovers as a restart during a run does.
+func TestAWaitingRunSaysSo(t *testing.T) {
+	store, item, controller, _ := factoryOCRRunFixture(t)
+	key := factoryOCRTestKey("review-1")
+	if _, err := controller.factoryOCRRunStart(item.ID, "review-1", key); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	got := roundOCRRun(t, store, item.ID)
+	if got == nil || got.State != factoryOCRStateRunning || got.ReasonCode != factoryOCRWaitingReason {
+		t.Fatalf("started run = %+v, want running with reason %q", got, factoryOCRWaitingReason)
+	}
+	if err := controller.factoryOCRRunBegan(item.ID, "review-1", key); err != nil {
+		t.Fatalf("began: %v", err)
+	}
+	got = roundOCRRun(t, store, item.ID)
+	if got == nil || got.State != factoryOCRStateRunning || got.ReasonCode != "" {
+		t.Fatalf("begun run = %+v, want running with no reason", got)
+	}
+	// A second began changes nothing and leaves the run running.
+	before, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.factoryOCRRunBegan(item.ID, "review-1", key); err != nil {
+		t.Fatalf("second began: %v", err)
+	}
+	after, err := store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Version != before.Version {
+		t.Fatalf("a second began wrote to the journal: %d -> %d", before.Version, after.Version)
+	}
+
+	// A restart during the wait recovers as a restart during a run does:
+	// unavailable, interrupted, and never fabricated as clean.
+	store2, item2, controller2, now2 := factoryOCRRunFixture(t)
+	if _, err := controller2.factoryOCRRunStart(item2.ID, "review-1", key); err != nil {
+		t.Fatalf("start waiting: %v", err)
+	}
+	recoveredWaiting := NewFactoryController(store2, factoryOCRRecoveryEffects{}, func() time.Time { return now2 })
+	if err := recoveredWaiting.Recover(context.Background()); err != nil {
+		t.Fatalf("recover waiting: %v", err)
+	}
+	waiting := roundOCRRun(t, store2, item2.ID)
+
+	store3, item3, controller3, now3 := factoryOCRRunFixture(t)
+	if _, err := controller3.factoryOCRRunStart(item3.ID, "review-1", key); err != nil {
+		t.Fatalf("start running: %v", err)
+	}
+	if err := controller3.factoryOCRRunBegan(item3.ID, "review-1", key); err != nil {
+		t.Fatalf("began running: %v", err)
+	}
+	recoveredRunning := NewFactoryController(store3, factoryOCRRecoveryEffects{}, func() time.Time { return now3 })
+	if err := recoveredRunning.Recover(context.Background()); err != nil {
+		t.Fatalf("recover running: %v", err)
+	}
+	running := roundOCRRun(t, store3, item3.ID)
+
+	if waiting == nil || running == nil {
+		t.Fatalf("recovered runs = %+v / %+v", waiting, running)
+	}
+	if waiting.State != factoryOCRStateUnavailable || waiting.ReasonCode != "interrupted" {
+		t.Fatalf("recovered waiting run = %+v, want unavailable interrupted", waiting)
+	}
+	if waiting.State != running.State || waiting.ReasonCode != running.ReasonCode {
+		t.Fatalf("waiting recovery = %+v, running recovery = %+v, want the same", waiting, running)
+	}
+
+	t.Run("the agent's progress that it began clears the waiting reason", func(t *testing.T) {
+		root, base, head := ocrShadowRepo(t)
+		fx := newOCRShadowFixture(t, root, base, head, ocrShadowConfig())
+		fx.defaultReviewScript(t)
+		fx.tr.progressValues = map[string]json.RawMessage{
+			"session/ocr_review": json.RawMessage(`{"ocr":"running"}`),
+		}
+		release := make(chan struct{})
+		fx.tr.afterProgress = func(method string) {
+			if method == "session/ocr_review" {
+				<-release
+			}
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := fx.run(context.Background())
+			done <- err
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			item, err := fx.store.Get(fx.item.ID)
+			if err != nil {
+				close(release)
+				t.Fatal(err)
+			}
+			run := item.Rounds[0].OCRRun
+			if run != nil && run.State == factoryOCRStateRunning && run.ReasonCode == "" {
+				break
+			}
+			if time.Now().After(deadline) {
+				close(release)
+				t.Fatalf("the run stayed waiting: %+v", run)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("review: %v", err)
+		}
+	})
+}
+
 // TestALostStartingPointReadsTheWholeChange pins C2: when the previous review
 // head is no longer in the branch's history, the item's whole own change is
 // read instead of the run being marked unavailable. Only a failure to read the
@@ -1480,13 +1593,15 @@ func TestACompleteReviewIsStillFollowedByTheRepairOnly(t *testing.T) {
 // unread review is recorded once per head: a second review effect on the same
 // head adopts the widened record instead of launching a second paid run.
 func TestAnUnreadReviewIsNotRepeatedOnTheSameHead(t *testing.T) {
-	root, shas := ocrRangeRepo(t, "base", "head")
-	base, head := shas[0], shas[1]
+	root, shas := ocrRangeRepo(t, "base", "previous", "head")
+	base, previous, head := shas[0], shas[1], shas[2]
 	round1 := ocrRangeRound(1, 1, base, head)
 	round1.Review = &FactoryReport{Outcome: "complete", HeadSHA: head, BaseSHA: base, InputsAccessible: true}
-	prior := factoryOCRTestKey("review-1")
+	prior := factoryOCRTestKey("review-0")
 	prior.BaseSHA = base
 	prior.HeadSHA = head
+	prior.OCRBaseSHA = previous
+	prior.OCRHeadSHA = head
 	prior.State = factoryOCRStatePartial
 	prior.Coverage = &FactoryOCRCoverage{
 		Selected: 2, Completed: 1, Failed: 1,
@@ -1511,6 +1626,7 @@ func TestAnUnreadReviewIsNotRepeatedOnTheSameHead(t *testing.T) {
 	current := fx.latest(t)
 	w := fx.worker
 	updated, err := fx.store.Update(fx.item.ID, "seed-review-2", current.Version, json.RawMessage(`{"seed":"review-2"}`), func(dst *FactoryItem) error {
+		dst.Effects[0].Status = "completed"
 		dst.Effects = append(dst.Effects, FactoryEffect{
 			ID: "review-2", Kind: "review", Status: "dispatched", WorkerRole: "reviewer",
 			Round: 1, ApprovalRevision: 1, ExpectedBase: base, ExpectedHead: head, Worker: &w,

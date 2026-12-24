@@ -125,7 +125,9 @@ void main() {
     await tester.pumpWidget(checks(item));
     expect(find.textContaining('Partial: 1 comment'), findsOneWidget);
     expect(
-      find.textContaining('not every eligible file was reviewed'),
+      find.textContaining(
+        'Read 2 of 4 files before its token budget ran out',
+      ),
       findsOneWidget,
     );
     expect(find.text('reviewed 2 of 4 eligible files'), findsOneWidget);
@@ -172,7 +174,7 @@ void main() {
       find.textContaining('Unavailable: nothing was reviewed'),
       findsOneWidget,
     );
-    expect(find.textContaining('it reached its wall deadline'), findsOneWidget);
+    expect(find.textContaining('Took longer than its time limit'), findsOneWidget);
     expect(find.text('10m'), findsOneWidget);
   });
 

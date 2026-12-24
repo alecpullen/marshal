@@ -2804,6 +2804,53 @@ void main() {
       );
     });
   });
+
+  test('each reason has its sentence', () {
+    WorkItemOcr runOf(
+      String reason, {
+      int eligible = 0,
+      int reviewed = 0,
+      int reused = 0,
+    }) => WorkItemOcr(
+      state: OcrRunState.partial,
+      reason: reason,
+      eligible: eligible,
+      reviewed: reviewed,
+      reused: reused,
+    );
+
+    expect(
+      runOf('incomplete_coverage', eligible: 14, reviewed: 5).reasonWords,
+      'Read 5 of 14 files before its token budget ran out',
+    );
+    expect(
+      runOf('budget', eligible: 14, reviewed: 4, reused: 1).reasonWords,
+      'Read 5 of 14 files before its token budget ran out',
+    );
+    expect(
+      runOf('waiting').reasonWords,
+      'Waiting for another automated review',
+    );
+    expect(
+      runOf('deadline').reasonWords,
+      'Took longer than its time limit',
+    );
+    expect(
+      runOf('not_ancestor').reasonWords,
+      "The branch's history changed",
+    );
+    expect(
+      runOf('unavailable').reasonWords,
+      'The review tool failed',
+    );
+    // A code this build does not know keeps today's words.
+    expect(runOf('some_future_code').reasonWords, 'some_future_code');
+    expect(
+      const WorkItemOcr(state: OcrRunState.running, reason: 'waiting')
+          .summaryWords,
+      'Waiting for another automated review.',
+    );
+  });
 }
 
 /// The completion a merged work item reaches: the merge batch the bridge

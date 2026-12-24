@@ -238,8 +238,8 @@ func TestDecodeRange(t *testing.T) {
 			}
 			for len(failed) < maxSampleItems+1 {
 				n := len(failed)
-				id := fmt.Sprintf("item-%d", n)
-				path := fmt.Sprintf("app/f%02d.go", n)
+				id := fmt.Sprintf("extra-%d", n)
+				path := fmt.Sprintf("app/x%02d.go", n)
 				selected = append(selected, map[string]any{"item_id": id, "path": path})
 				failed = append(failed, map[string]any{
 					"item_id": id, "path": path, "classification": "budget", "reason": "token budget reached",

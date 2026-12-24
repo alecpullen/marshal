@@ -1464,11 +1464,15 @@ func (c *FactoryController) factoryOCRRunMutate(itemID, effectID, tag string, mu
 	return FactoryItem{}, lastErr
 }
 
-// factoryOCRRunStart journals the transient running state before launch. A
-// repeated start for the exact same key answers ErrFactoryOCRAlreadyRecorded so
-// the caller never launches a duplicate paid RPC.
+// factoryOCRRunStart journals the transient running state before launch. The
+// run starts out saying it is waiting for the host slot (C1); the agent's
+// progress value that it began clears the reason in the journal write that
+// follows. A repeated start for the exact same key answers
+// ErrFactoryOCRAlreadyRecorded so the caller never launches a duplicate paid
+// RPC.
 func (c *FactoryController) factoryOCRRunStart(itemID, effectID string, run FactoryOCRRun) (FactoryItem, error) {
 	run.State = factoryOCRStateRunning
+	run.ReasonCode = factoryOCRWaitingReason
 	run.Coverage = nil
 	run.Findings = nil
 	run.Usage = nil
@@ -1499,6 +1503,40 @@ func (c *FactoryController) factoryOCRRunFinish(itemID, effectID string, run Fac
 // errFactoryOCRAdoptNoChange is the sentinel a journal mutation returns when
 // the round's run is not adoptable, so the update writes nothing.
 var errFactoryOCRAdoptNoChange = errors.New("factory: ocr run not adopted")
+
+// factoryOCRWaitingReason is the run's existing reason code while it waits for
+// another automated review to release the host slot (C1).
+const factoryOCRWaitingReason = "waiting"
+
+// errFactoryOCRNoChange is the sentinel a no-op journal mutation returns.
+var errFactoryOCRNoChange = errors.New("factory: ocr run already began")
+
+// factoryOCRRunBegan journals that the waiting run acquired the host slot and
+// began, clearing its waiting reason while it is still running. A second began
+// for the same run changes nothing.
+func (c *FactoryController) factoryOCRRunBegan(itemID, effectID string, want FactoryOCRRun) error {
+	_, err := c.factoryOCRRunMutate(itemID, effectID, "began", func(dst *FactoryItem) error {
+		_, ri, err := factoryOCRPendingReviewRound(dst, effectID)
+		if err != nil {
+			return err
+		}
+		r := &dst.Rounds[ri]
+		if r.OCRRun == nil || r.OCRRun.State != factoryOCRStateRunning || !factoryOCRRunSameKey(*r.OCRRun, want) {
+			return fmt.Errorf("%w: no matching running ocr run to mark begun", ErrFactoryConflict)
+		}
+		if r.OCRRun.ReasonCode == "" {
+			return errFactoryOCRNoChange
+		}
+		copied := *r.OCRRun
+		copied.ReasonCode = ""
+		r.OCRRun = &copied
+		return nil
+	})
+	if errors.Is(err, errFactoryOCRNoChange) {
+		return nil
+	}
+	return err
+}
 
 // factoryOCRRunAdopt moves the round's settled run to a later review effect of
 // the same round, so a continued review reads the evidence already there. It
@@ -1701,19 +1739,25 @@ func factoryOCRUnread(item FactoryItem, effect FactoryEffect) []string {
 		if run.Coverage == nil {
 			return nil
 		}
-		var unread []string
-		seen := map[string]bool{}
-		for _, fi := range run.Coverage.FailedItems {
-			path := strings.TrimSpace(fi.Path)
-			if path == "" || seen[path] || !strings.EqualFold(strings.TrimSpace(fi.Classification), "budget") {
-				continue
-			}
-			seen[path] = true
-			unread = append(unread, path)
-		}
-		return unread
+		return factoryOCRFailedBudgetPaths(run.Coverage.FailedItems)
 	}
 	return nil
+}
+
+// factoryOCRFailedBudgetPaths names the files a coverage sample records as
+// failed for want of budget, in order and once each.
+func factoryOCRFailedBudgetPaths(items []FactoryOCRFailedItem) []string {
+	var paths []string
+	seen := map[string]bool{}
+	for _, fi := range items {
+		path := strings.TrimSpace(fi.Path)
+		if path == "" || seen[path] || !strings.EqualFold(strings.TrimSpace(fi.Classification), "budget") {
+			continue
+		}
+		seen[path] = true
+		paths = append(paths, path)
+	}
+	return paths
 }
 
 // factoryOCRApprovalForEffect answers the approval revision a review effect
@@ -2052,7 +2096,12 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		"itemId":           item.ID,
 		"approvalRevision": approval.Revision,
 	}
-	raw, callErr := rt.reg.call(runCtx, worker.SessionID, factoryOCRReviewMethod, "ocr_review", params)
+	raw, callErr := rt.reg.callWithProgress(runCtx, worker.SessionID, factoryOCRReviewMethod, "ocr_review", params, func(json.RawMessage) {
+		// The agent reports that the host slot is held and the run began, so
+		// the item stops saying it is waiting. A refusal here is not the
+		// review's outcome: the finish guard decides what lands.
+		_ = controller.factoryOCRRunBegan(item.ID, effect.ID, want)
+	})
 	finish := func(run FactoryOCRRun) error {
 		if _, err := controller.factoryOCRRunFinish(item.ID, effect.ID, run); err != nil {
 			// A rejected finish must not leave the round's run running: try

@@ -1685,6 +1685,37 @@ var factoryOCRShadowDeadline = 81 * time.Minute
 // session (factory OCR D2).
 const factoryOCRReviewMethod = "session/ocr_review"
 
+// factoryOCRUnread names the files the item's latest automated review under
+// this approval selected and did not finish for want of budget.
+func factoryOCRUnread(item FactoryItem, effect FactoryEffect) []string {
+	revision := effect.ApprovalRevision
+	if revision == 0 && len(item.Approvals) > 0 {
+		revision = item.Approvals[len(item.Approvals)-1].Revision
+	}
+	for n := len(item.Rounds) - 1; n >= 0; n-- {
+		r := item.Rounds[n]
+		if r.OCRRun == nil || !factoryRevisionsAlike(item, r.ApprovalRevision, revision) {
+			continue
+		}
+		run := r.OCRRun
+		if run.Coverage == nil {
+			return nil
+		}
+		var unread []string
+		seen := map[string]bool{}
+		for _, fi := range run.Coverage.FailedItems {
+			path := strings.TrimSpace(fi.Path)
+			if path == "" || seen[path] || !strings.EqualFold(strings.TrimSpace(fi.Classification), "budget") {
+				continue
+			}
+			seen[path] = true
+			unread = append(unread, path)
+		}
+		return unread
+	}
+	return nil
+}
+
 // factoryOCRApprovalForEffect answers the approval revision a review effect
 // ran under.
 func factoryOCRApprovalForEffect(item FactoryItem, effect FactoryEffect) (FactoryApproval, bool) {
@@ -1917,6 +1948,28 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 	own := w.factoryReviewOwnBase(ctx, project, item, base, head)
 	ocrBase, ocrHead := own, head
 	repair := factoryPreviousReviewHead(item, effect)
+	// C2: a lost starting point is not the end. When the previous review head
+	// is not an ancestor of the head, read the item's whole own change instead.
+	lostStart := false
+	if repair != "" && repair != head {
+		if ok, _ := w.factoryOCRAncestor(ctx, project, repair, head); !ok {
+			if ctx.Err() != nil {
+				// A shutdown or stop during the ancestry check is not
+				// permanent evidence of a missing base: leave the run to
+				// recovery rather than journaling it forever.
+				return ctx.Err()
+			}
+			repair = ""
+			lostStart = true
+		}
+	}
+	// C4: files left unread for want of budget widen the next review to the
+	// whole own change, so they are not lost; this applies also when the
+	// previous review head equals the head.
+	unread := len(factoryOCRUnread(item, effect)) > 0
+	if unread {
+		repair = ""
+	}
 	if repair != "" && (repair == head || !w.factoryMergedSince(ctx, project, own, repair)) {
 		ocrBase = repair
 	}
@@ -1934,6 +1987,20 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 		// the approved one. A range ending at the approved head would name no
 		// repair and is left unrecorded.
 		want.OCRBaseSHA, want.OCRHeadSHA = ocrBase, ocrHead
+	}
+	if (lostStart || unread) && ocrBase == own {
+		// The fallback is the item's own change: it must be readable as an
+		// ancestor of the head before any paid work. Only a failure to read
+		// own itself records the run as unavailable.
+		if ok, reason := w.factoryOCRAncestor(ctx, project, own, head); !ok {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := controller.factoryOCRSetAside(item.ID, effect.ID, want, factoryOCRStateUnavailable, reason); err != nil {
+				return fmt.Errorf("factory: ocr set-aside: %w", err)
+			}
+			return nil
+		}
 	}
 	// Reuse matching evidence already recorded on the round for this approved
 	// range: a continuation or recovery never repeats the paid run.
@@ -1960,20 +2027,6 @@ func (w *factoryWorkers) factoryOCRShadowPass(ctx context.Context, item FactoryI
 			return fmt.Errorf("factory: ocr set-aside: %w", err)
 		}
 		return nil
-	}
-	if repair != "" {
-		if ok, reason := w.factoryOCRAncestor(ctx, project, repair, head); !ok {
-			if ctx.Err() != nil {
-				// A shutdown or stop during the ancestry check is not
-				// permanent evidence of a missing base: leave the run to
-				// recovery rather than journaling base_unavailable forever.
-				return ctx.Err()
-			}
-			if err := controller.factoryOCRSetAside(item.ID, effect.ID, want, factoryOCRStateUnavailable, reason); err != nil {
-				return fmt.Errorf("factory: ocr set-aside: %w", err)
-			}
-			return nil
-		}
 	}
 	if _, err := controller.factoryOCRRunStart(item.ID, effect.ID, want); err != nil {
 		if errors.Is(err, ErrFactoryOCRAlreadyRecorded) {

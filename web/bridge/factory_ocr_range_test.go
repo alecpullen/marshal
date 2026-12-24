@@ -242,7 +242,7 @@ func TestFactoryOCRRange(t *testing.T) {
 		}
 	})
 
-	t.Run("missing object marks the repair unavailable", func(t *testing.T) {
+	t.Run("missing object reads the whole own change", func(t *testing.T) {
 		root, shas := ocrRangeRepo(t, "base", "head")
 		base, head := shas[0], shas[1]
 		missing := strings.Repeat("c", 40)
@@ -256,12 +256,12 @@ func TestFactoryOCRRange(t *testing.T) {
 		if err != nil || out.Report == nil {
 			t.Fatalf("review: %+v, %v", out, err)
 		}
-		if n := fx.calls("session/ocr_review"); n != 0 {
-			t.Fatalf("ocr invocations = %d, want 0 for a missing repair base", n)
+		if p := ocrRangeLastRequest(t, fx); p.Base != base || p.Head != head {
+			t.Fatalf("ocr range = %s..%s, want the whole own change %s..%s", p.Base, p.Head, base, head)
 		}
 		run := fx.ocrRun(t)
-		if run == nil || run.State != factoryOCRStateUnavailable || run.ReasonCode != "base_unavailable" {
-			t.Fatalf("ocr run = %+v, want unavailable base_unavailable", run)
+		if run == nil || run.State != factoryOCRStateComplete || run.OCRBaseSHA != "" || run.OCRHeadSHA != "" {
+			t.Fatalf("ocr run = %+v, want the whole own change read", run)
 		}
 	})
 
@@ -287,7 +287,7 @@ func TestFactoryOCRRange(t *testing.T) {
 		}
 	})
 
-	t.Run("restack without ancestry marks the repair unavailable", func(t *testing.T) {
+	t.Run("restack without ancestry reads the whole own change", func(t *testing.T) {
 		root, base, previous, head := ocrRangeDivergedRepo(t)
 		round1 := ocrRangeRound(1, 1, base, previous)
 		round1.Review = &FactoryReport{Outcome: "complete", HeadSHA: previous, BaseSHA: base, InputsAccessible: true}
@@ -299,12 +299,12 @@ func TestFactoryOCRRange(t *testing.T) {
 		if err != nil || out.Report == nil {
 			t.Fatalf("review: %+v, %v", out, err)
 		}
-		if n := fx.calls("session/ocr_review"); n != 0 {
-			t.Fatalf("ocr invocations = %d, want 0 for a non-ancestor repair base", n)
+		if p := ocrRangeLastRequest(t, fx); p.Base != base || p.Head != head {
+			t.Fatalf("ocr range = %s..%s, want the whole own change %s..%s", p.Base, p.Head, base, head)
 		}
 		run := fx.ocrRun(t)
-		if run == nil || run.State != factoryOCRStateUnavailable || run.ReasonCode != "not_ancestor" {
-			t.Fatalf("ocr run = %+v, want unavailable not_ancestor", run)
+		if run == nil || run.State != factoryOCRStateComplete || run.OCRBaseSHA != "" || run.OCRHeadSHA != "" {
+			t.Fatalf("ocr run = %+v, want the whole own change read", run)
 		}
 	})
 

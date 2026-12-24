@@ -72,4 +72,25 @@ void main() {
     expect(find.byType(StateMessage), findsOneWidget);
     expect(find.textContaining('The words.', findRichText: true), findsNothing);
   });
+
+  testWidgets('with no document there is no row of tabs', (t) async {
+    await pumpKit(
+      t,
+      SizedBox(
+        width: 440,
+        height: 560,
+        child: DocumentPanel(
+          tabs: const [],
+          index: 0,
+          onTab: (_) {},
+          onClose: () {},
+          state: const StateMessage.loading(),
+        ),
+      ),
+    );
+
+    expect(find.byType(Tabs), findsNothing);
+    expect(find.byType(Hairline), findsNothing);
+    expect(find.byTooltip('Close the documents'), findsOneWidget);
+  });
 }

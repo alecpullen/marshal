@@ -8,15 +8,30 @@ import '../../model/threads_model.dart';
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 
-/// The dot a thread is listed with.
-Status talkStatus(ThreadState state) => switch (state) {
+/// The dot a thread is listed with (marshal-threads T12). An idle thread says
+/// where its work items stand.
+Status talkStatus(Thread thread) => switch (thread.state) {
   ThreadState.threadAsking || ThreadState.threadPlansReady => Status.needsYou,
   ThreadState.threadWorking => Status.running,
   ThreadState.threadFailed => Status.failed,
-  ThreadState.threadIdle ||
-  ThreadState.threadClosed ||
-  ThreadState.unknown => Status.idle,
+  ThreadState.threadIdle => _itemsStatus(thread),
+  ThreadState.threadClosed || ThreadState.unknown => Status.idle,
 };
+
+Status _itemsStatus(Thread thread) {
+  final items = thread.items ?? const [];
+  if (items.isEmpty) return Status.idle;
+  if (thread.done ?? false) return Status.ready;
+  final states = [
+    for (final item in items)
+      if ((item.outcome ?? '').isEmpty) item.state,
+  ];
+  // What waits on a person, as the daemon's own line counts it.
+  const yours = {'draft', 'needs_input', 'ready'};
+  if (states.any(yours.contains)) return Status.needsYou;
+  if (states.any((state) => state != 'stopped')) return Status.running;
+  return Status.idle;
+}
 
 /// What a thread's menu offers: rename, close while it is open, and delete.
 List<MenuChoice> talkChoices(
@@ -255,7 +270,7 @@ class _TalkListState extends State<TalkList> {
         key: ValueKey('${entry.host}/${thread.id}'),
         title: thread.title,
         line: several ? '${entry.host} · ${thread.line}' : thread.line,
-        status: talkStatus(thread.state),
+        status: talkStatus(thread),
         age: at == null ? null : relativeAge(at, widget.now),
         selected: place.talk == thread.id,
         onTap: () => widget.onOpen(Place.talk(host: entry.host, id: thread.id)),

@@ -69,6 +69,7 @@ void main() {
         '/api/projects/new',
         json({'projectsDir': '/home/u/projects', 'creations': []}),
       )
+      ..reply('GET', '/api/credentials', json([]))
       ..reply(
         'POST',
         '/api/projects/new',
@@ -183,6 +184,7 @@ void main() {
         '/api/projects/new',
         json({'projectsDir': '/home/u/projects', 'creations': []}),
       )
+      ..reply('GET', '/api/credentials', json([]))
       ..reply(
         'POST',
         '/api/projects/new',
@@ -237,5 +239,205 @@ void main() {
 
     expect(find.byType(Sheet), findsOneWidget);
     expect(find.textContaining('already has files in it'), findsOneWidget);
+  });
+
+  testWidgets('the Clone form offers the host’s credentials and sends the '
+      'chosen one', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final fixture = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      ], now: now),
+    );
+    final bridge = fixture!.bridges['local']!;
+    await tester.runAsync(() => fixture.refresh());
+    const root = '/home/u/projects/tool';
+    final creation = {
+      'id': 'np-1',
+      'kind': 'clone',
+      'root': root,
+      'url': 'https://git.example/acme/tool.git',
+      'startedAt': 1764000000000,
+    };
+    bridge
+      ..reply(
+        'GET',
+        '/api/projects/new',
+        json({'projectsDir': '/home/u/projects', 'creations': []}),
+      )
+      ..reply(
+        'GET',
+        '/api/credentials',
+        json([
+          {'id': 'forgejo', 'kind': 'vault', 'ref': 'git/forgejo', 'set': true},
+        ]),
+      )
+      ..reply(
+        'POST',
+        '/api/projects/new',
+        json({...creation, 'state': 'ready'}, 202),
+      );
+    fixture.serve('local', '/api/projects', [
+      project('/home/u/alpha').toJson(),
+      project(root).toJson(),
+    ]);
+
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+
+    tester.view.physicalSize = const Size(600, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newProjectFor: (host) => NewProjectModel(
+              clients: {'local': fixture.clientFor('local')},
+              host: host,
+              poll: Duration.zero,
+            ),
+          ),
+          initialPlace: const Place.floor(),
+        ),
+      ),
+    );
+    await settleIo(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBarBottom),
+        matching: find.text('Agents'),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Add a project'));
+    await settleIo(tester);
+
+    await tester.tap(find.widgetWithText(Btn, 'Clone').first);
+    await tester.pump();
+    await tester.enterText(sheetField(0), 'https://git.example/acme/tool.git');
+    await tester.pump();
+
+    await tester.tap(find.widgetWithText(Btn, "Host's own git"));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('forgejo'));
+    await tester.pump();
+
+    await tester.tap(find.widgetWithText(Btn, 'Clone').last);
+    await settleIo(tester);
+
+    final post = bridge.requests.singleWhere(
+      (r) => r.method == 'POST' && r.uri == '/api/projects/new',
+    );
+    expect(
+      (jsonDecode(post.body) as Map<String, Object?>)['credRef'],
+      'forgejo',
+    );
+  });
+
+  testWidgets('a clone that git could not authenticate says to pick a '
+      'credential', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final fixture = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      ], now: now),
+    );
+    final bridge = fixture!.bridges['local']!;
+    await tester.runAsync(() => fixture.refresh());
+    final creation = {
+      'id': 'np-1',
+      'kind': 'clone',
+      'root': '/home/u/projects/tool',
+      'url': 'https://git.example/acme/tool.git',
+      'startedAt': 1764000000000,
+    };
+    bridge
+      ..reply(
+        'GET',
+        '/api/projects/new',
+        json({'projectsDir': '/home/u/projects', 'creations': []}),
+      )
+      ..reply('GET', '/api/credentials', json([]))
+      ..reply(
+        'POST',
+        '/api/projects/new',
+        json({...creation, 'state': 'cloning'}, 202),
+      )
+      ..reply(
+        'GET',
+        '/api/projects/new/np-1',
+        json({
+          ...creation,
+          'state': 'failed',
+          'error':
+              "git clone: fatal: could not read Username for "
+              "'https://git.example': terminal prompts disabled",
+        }),
+      );
+
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+
+    tester.view.physicalSize = const Size(600, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newProjectFor: (host) => NewProjectModel(
+              clients: {'local': fixture.clientFor('local')},
+              host: host,
+              poll: Duration.zero,
+            ),
+          ),
+          initialPlace: const Place.floor(),
+        ),
+      ),
+    );
+    await settleIo(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBarBottom),
+        matching: find.text('Agents'),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Add a project'));
+    await settleIo(tester);
+
+    await tester.tap(find.widgetWithText(Btn, 'Clone').first);
+    await tester.pump();
+    await tester.enterText(sheetField(0), 'https://git.example/acme/tool.git');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, 'Clone').last);
+    await settleIo(tester);
+
+    expect(
+      find.textContaining('git had no credential for this repository'),
+      findsOneWidget,
+    );
   });
 }

@@ -773,6 +773,14 @@ const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but 
 	"For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. " +
 	"Editing the code under review would make your report describe something that is not the pull request.\n"
 
+// factoryExternalReviewerChecksPrompt takes factoryReviewerVerifyPrompt's
+// place for a reviewer on an external agent, which has none of Marshal's tools.
+const factoryExternalReviewerChecksPrompt = "You may run commands to check a claim, but you cannot change the code. " +
+	"Tests, builds and scripts that write only outside the checkout run without asking anyone. Edits, and commands that write into the checkout, are refused: do not retry one, and do not ask to change your mode. " +
+	"The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. " +
+	"For a visible change, scripts/ui-shots.sh renders the affected screens; open the pictures it prints with your own file reader. " +
+	"Editing the code under review would make your report describe something that is not the pull request.\n"
+
 // factoryReviewerVisualPrompt makes looking at a visible change part of the
 // review rather than an option. A review that only read the Dart or the CSS let
 // a Studio screen through that had never been rendered and was plainly broken,
@@ -783,11 +791,25 @@ const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but 
 // It is fixed text, like factoryReviewerVerifyPrompt, so it keeps the review
 // prompt a cache-stable prefix. It is the reviewer's own lane: a child it
 // delegates to cannot see images, so the reviewer looks itself.
-const factoryReviewerVisualPrompt = "If the change touches anything a person looks at — the Studio's UI under app/, a TUI screen, a rendered page — reading the code is not a review of it. Render it and look before you report:\n" +
-	"- Run scripts/ui-shots.sh --review with the names of the affected screens and open every PNG it prints with image.view. It renders the ready state and the loading, empty, stale, error and unavailable states the screen owes, at 390 and 1440, in light and dark. A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding. Render them in this checkout: pictures in another worker's folder cannot be opened.\n" +
-	"- A screen that fails to render, overflows or clips, overlaps, has unreadable contrast, shows placeholder or raw data, shows numbers or labels that do not match what the plan describes, or lays out nothing like the design it was built from is a blocking finding when the screen is unusable and a should-fix otherwise. Do not grade it a nit because the logic behind it is sound.\n" +
-	"- Passing widget tests, goldens or analysis do not stand in for looking: a golden pins whatever was rendered, including a broken screen. Say in your summary which screens, states and widths you viewed. If you could not render a visible change, say why and report it as a finding; never report it as reviewed.\n" +
-	"- Do the looking yourself. A child you delegate to cannot see images.\n"
+const (
+	factoryReviewerVisualIntro = "If the change touches anything a person looks at — the Studio's UI under app/, a TUI screen, a rendered page — reading the code is not a review of it. Render it and look before you report:\n" +
+		"- Run scripts/ui-shots.sh --review with the names of the affected screens and open every PNG it prints with "
+	factoryReviewerVisualAfterShot = ". It renders the ready state and the loading, empty, stale, error and unavailable states the screen owes, at 390 and 1440, in light and dark. A new screen that is not registered in app/test/support/screens.dart with fixture data for each state cannot be rendered this way, which is itself a should-fix finding. Render them in this checkout: pictures in another worker's folder cannot be opened.\n" +
+		"- A screen that fails to render, overflows or clips, overlaps, has unreadable contrast, shows placeholder or raw data, shows numbers or labels that do not match what the plan describes, or lays out nothing like the design it was built from is a blocking finding when the screen is unusable and a should-fix otherwise. Do not grade it a nit because the logic behind it is sound.\n" +
+		"- Passing widget tests, goldens or analysis do not stand in for looking: a golden pins whatever was rendered, including a broken screen. Say in your summary which screens, states and widths you viewed. If you could not render a visible change, say why and report it as a finding; never report it as reviewed.\n"
+	factoryReviewerVisualSelfPrompt = "- Do the looking yourself. A child you delegate to cannot see images.\n"
+	factoryReviewerVisualPrompt     = factoryReviewerVisualIntro + "image.view" + factoryReviewerVisualAfterShot + factoryReviewerVisualSelfPrompt
+)
+
+// factoryReviewerVisualPromptFor is factoryReviewerVisualPrompt, naming the
+// reader's own picture tool: image.view on Marshal's agent, and the agent's
+// own file reader on an external one, which is told nothing of children.
+func factoryReviewerVisualPromptFor(external bool) string {
+	if !external {
+		return factoryReviewerVisualPrompt
+	}
+	return factoryReviewerVisualIntro + "your own file reader" + factoryReviewerVisualAfterShot
+}
 
 // factoryReviewerScopePrompt is the one sentence that settles which review
 // procedure a factory reviewer follows (design D6). The repository's review
@@ -1393,10 +1415,19 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 	b.WriteString(factorySourcePrompt(item.ID, a.Revision, "Spec", a.SpecFrom))
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
-		b.WriteString(factoryReviewerVerifyPrompt)
-		b.WriteString(factoryReviewerVisualPrompt)
+		_, externalReviewer := factoryAgentRouteOf(factoryReviewerRouteFor(item, a.Revision, 0, a.Config))
+		if externalReviewer {
+			b.WriteString(factoryExternalReviewerChecksPrompt)
+		} else {
+			b.WriteString(factoryReviewerVerifyPrompt)
+		}
+		b.WriteString(factoryReviewerVisualPromptFor(externalReviewer))
 		b.WriteString(factoryReviewerScopePrompt)
-		b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
+		if !externalReviewer {
+			// An external agent is told nothing of children: Marshal's
+			// subagent settings never reach it (D7, V5).
+			b.WriteString(factoryReviewerDelegationSection(a.ReviewerSubagents))
+		}
 		b.WriteString(factoryReviewSeveritiesPrompt)
 		b.WriteString(factoryReviewerNeedsInputPrompt)
 		b.WriteString(factoryBuiltOnSection(builtOn))

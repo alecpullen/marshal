@@ -11366,6 +11366,7 @@ class FactoryWorker {
     this.subagents,
     this.host,
     this.retired,
+    this.agent,
   });
 
   final String agentID;
@@ -11390,6 +11391,11 @@ class FactoryWorker {
   /// branch (factory pause and close D6). It is omitted when false, so a
   /// record written before it existed keeps its bytes.
   final bool? retired;
+  /// Agent is the external agent this worker's session runs on, with the
+  /// choices it started with, as its route is labelled: "claude (opus)". It
+  /// is "" for Marshal's own agent, and omitted then, so an older record
+  /// keeps its bytes.
+  final String? agent;
 
   factory FactoryWorker.fromJson(Map<String, dynamic> json) {
     return FactoryWorker(
@@ -11405,6 +11411,7 @@ class FactoryWorker {
       ),
       host: json['host'] as String?,
       retired: json['retired'] as bool?,
+      agent: json['agent'] as String?,
     );
   }
 
@@ -11426,6 +11433,9 @@ class FactoryWorker {
     }
     if (retired != null) {
       json['retired'] = retired;
+    }
+    if (agent != null) {
+      json['agent'] = agent;
     }
     return json;
   }

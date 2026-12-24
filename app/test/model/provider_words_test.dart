@@ -5,6 +5,16 @@ void main() {
   test('an external agent provider reads as its agent', () {
     expect(providerDisplayName('agent:claude'), 'Claude agent');
     expect(providerDisplayName('agent:claude-code'), 'Claude Code agent');
+    expect(providerDisplayName('agent:claude/opus'), 'Claude agent (opus)');
+  });
+
+  test('an agent name edge case keeps its shape', () {
+    expect(providerDisplayName('agent:claude/'), 'Claude agent');
+    expect(
+      providerDisplayName('agent:claude/anthropic/opus'),
+      'Claude agent (anthropic/opus)',
+    );
+    expect(providerDisplayName('agent:'), 'agent:');
   });
 
   test('other provider names are unchanged', () {

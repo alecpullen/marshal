@@ -977,6 +977,29 @@ func (e *Engine) modelOptionName() string {
 	return model
 }
 
+// modelOptionValue is the value of the session's model option, or "" when the
+// agent names none. It is the value a single model's weekly limit names, which
+// matches an agent route's own "model" option.
+func (e *Engine) modelOptionValue() string {
+	// Resolved the way the engine's other readers of the model option resolve
+	// it (offeredNow plus the person's choice), so a session whose answer
+	// named no options yet, or whose change the agent refused, still sends the
+	// value the route pauses the agent under.
+	offered, choices := e.offeredNow()
+	options := e.optionsWith(offered, choices)
+	for _, option := range options {
+		if option.ID == "model" && option.Category == "model" && option.Current != "" {
+			return option.Current
+		}
+	}
+	for _, option := range options {
+		if option.ID == "model" && option.Current != "" {
+			return option.Current
+		}
+	}
+	return ""
+}
+
 // applyMode makes the agent's mode the session's, before the prompt.
 func (e *Engine) applyMode(ctx context.Context) error {
 	e.mu.Lock()
@@ -1388,6 +1411,13 @@ func (e *Engine) lostTurn(err error, stderr func() string) (turnOutcome, string,
 		// and the next turn starts a process that reads what changed.
 		e.closeConn()
 		return turnLost, "", err
+	}
+	if limit := limitOf(err, e.now, e.titleNow, e.modelOptionValue); limit != nil {
+		// The agent's account or service refused the turn for now: the agent
+		// answered, so the turn is lost but not uncertain, and the connection
+		// stays open for the turn sent once the limit resets.
+		limit.Limit.Agent = e.deps.Name
+		return turnLost, "", limit
 	}
 	var coded *rpc.Error
 	var wired *acpwire.Error

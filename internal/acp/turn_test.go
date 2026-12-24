@@ -21,6 +21,7 @@ import (
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/contextpack"
+	"marshal/internal/extagent"
 	"marshal/internal/interaction"
 	"marshal/internal/llm/routing"
 	"marshal/internal/oauth"
@@ -2669,6 +2670,50 @@ func TestResultOrErrorAuthRequiredWithoutName(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "a configured provider") {
 		t.Errorf("message %q should name a placeholder provider", err.Error())
+	}
+}
+
+// TestResultOrErrorCarriesAnAgentLimit checks that a turn an external agent's
+// account limited keeps the failure sentence and carries the structured limit
+// for the supervising client to pause the agent by.
+func TestResultOrErrorCarriesAnAgentLimit(t *testing.T) {
+	slot := &activeTurn{}
+	reset := time.Date(2026, 12, 24, 23, 0, 0, 0, time.UTC)
+	limit := &extagent.LimitError{
+		Limit: acpwire.AgentLimit{
+			Agent:     "claude",
+			Model:     "opus",
+			Exhausted: true,
+			ResetsAt:  reset.Format(time.RFC3339),
+		},
+		Title:   "Claude Agent",
+		Message: "You've hit your limit",
+	}
+	_, err := resultOrError(fmt.Errorf("agent failed: %w", limit), slot)
+	if err == nil {
+		t.Fatal("expected an error for a limited turn")
+	}
+	var rpcErr *jsonRPCError
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("err = %T %v, want a *jsonRPCError", err, err)
+	}
+	if rpcErr.Code != serverError {
+		t.Fatalf("code = %d, want %d", rpcErr.Code, serverError)
+	}
+	if !strings.Contains(rpcErr.Message, "turn failed:") || !strings.Contains(rpcErr.Message, "Claude Agent has reached its usage limit") {
+		t.Fatalf("message = %q, want the turn failure with the agent's sentence", rpcErr.Message)
+	}
+	var data struct {
+		AgentLimit acpwire.AgentLimit `json:"agentLimit"`
+	}
+	if err := json.Unmarshal(rpcErr.Data, &data); err != nil {
+		t.Fatalf("rpcErr.Data = %s, want an agentLimit object: %v", rpcErr.Data, err)
+	}
+	if data.AgentLimit.Agent != "claude" || data.AgentLimit.Model != "opus" || !data.AgentLimit.Exhausted {
+		t.Fatalf("agentLimit = %+v, want claude/opus exhausted", data.AgentLimit)
+	}
+	if data.AgentLimit.ResetsAt != reset.Format(time.RFC3339) {
+		t.Fatalf("resetsAt = %q, want %v", data.AgentLimit.ResetsAt, reset.Format(time.RFC3339))
 	}
 }
 

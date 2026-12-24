@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -806,11 +807,17 @@ func TestAnAgentWithoutItsProgramIsNotDialed(t *testing.T) {
 // TestEngineRunsAnAccountWithItsFolder: an account resolves to its own sign-in
 // folder in the environment, under its own title.
 func TestEngineRunsAnAccountWithItsFolder(t *testing.T) {
+	// A stand-in for the program a host would have installed, so the test does
+	// not depend on what is on this machine's PATH.
+	program := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write stand-in program: %v", err)
+	}
 	accounts := config.Default()
 	accounts.ExternalAgents = map[string]config.ExternalAgentConfig{
 		"claude": {
 			Label: "Claude Agent", Command: "claude-agent-acp",
-			Program: "claude", ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+			Program: program, ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
 			Env: map[string]string{"CLAUDE_CONFIG_DIR": "/home/me/.claude"},
 			Accounts: map[string]config.ExternalAgentAccount{
 				"sam": {Label: "Sam", Dir: "/accounts/sam"},

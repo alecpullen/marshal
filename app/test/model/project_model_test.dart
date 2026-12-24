@@ -374,6 +374,38 @@ void main() {
     },
   );
 
+  test('a preferred account with a problem is not shown', () async {
+    final fixture = Scripted(settings: stored(agent: 'claude'));
+    final model = fixture.model(
+      readAgents: () async => ExternalAgents.fromJson({
+        'agents': {
+          'claude': {
+            'command': 'claude',
+            'title': 'Claude Agent',
+            'plans': true,
+          },
+          'claude@sam': {
+            'command': 'claude',
+            'title': 'Claude Agent (Sam)',
+            'plans': true,
+            'accountOf': 'claude',
+            'person': 'sam@example.com',
+            'problem': 'its folder is gone',
+          },
+        },
+        'detected': <Object?>[],
+        'projects': <Object?>[],
+        'keyStore': 'keychain',
+      }),
+      person: () async => 'sam@example.com',
+    );
+    addTearDown(model.dispose);
+    await model.load();
+
+    expect(model.draft!.agent, 'claude');
+    expect(model.shownAgent, 'claude');
+  });
+
   test('a choice of the agent itself is kept over the suggestion', () async {
     final fixture = Scripted(settings: stored(agent: 'claude'));
     final model = fixture.model(

@@ -845,7 +845,7 @@ class HandoffModel extends ChangeNotifier {
   /// account that belongs to the person asking.
   RouteSpec _preferredRoute(RouteSpec route) {
     if (route.agent.isEmpty) return route;
-    final name = preferredAccount(agents, route.agent, person);
+    final name = preferredRunnableAccount(agents, route.agent, person);
     return name == route.agent ? route : route.copyWith(agent: name);
   }
 
@@ -1722,7 +1722,7 @@ class HandoffModel extends ChangeNotifier {
       final routed = RouteSpec.of(stored);
       if (spec.isEmpty || routed == spec) {
         if (routed.agent.isNotEmpty) {
-          final name = preferredAccount(agents, routed.agent, person);
+          final name = preferredRunnableAccount(agents, routed.agent, person);
           if (name != routed.agent) {
             return routed.copyWith(agent: name).toJson();
           }

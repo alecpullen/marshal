@@ -851,6 +851,37 @@ void main() {
     expect(model.draft.config.implementerRouting, {'agent': 'claude@sam'});
   });
 
+  test('an inherited agent route does not start on a broken account', () {
+    final model = _handoff(
+      defaults: const ProjectDefaults(
+        repoID: 'repo-1',
+        implementerRouting: {'agent': 'claude'},
+        reviewerRouting: {'agent': 'claude'},
+        expectedChecks: _build,
+      ),
+      agents: const {
+        'claude': ExternalAgent(
+          command: 'claude',
+          title: 'Claude Agent',
+          plans: true,
+        ),
+        'claude@sam': ExternalAgent(
+          command: 'claude',
+          title: 'Claude Agent (Sam)',
+          plans: true,
+          accountOf: 'claude',
+          person: 'sam@example.com',
+          problem: 'its folder is gone',
+        ),
+      },
+      person: 'sam@example.com',
+    );
+    addTearDown(model.dispose);
+
+    expect(model.draft.config.implementerRouting, {'agent': 'claude'});
+    expect(model.draft.config.reviewerRouting, {'agent': 'claude'});
+  });
+
   test('the environment is the host when the project has no workspace', () {
     final model = _handoff(defaults: _approvable());
     addTearDown(model.dispose);

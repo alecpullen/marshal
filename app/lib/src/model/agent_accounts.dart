@@ -28,6 +28,22 @@ String preferredAccount(
   return base;
 }
 
+/// [preferredAccount], except that an account [agents] reports a problem for on
+/// this host is not suggested: [agent] itself is answered instead, so a picker
+/// or route does not settle on a sign-in that cannot start.
+String preferredRunnableAccount(
+  Map<String, ExternalAgent> agents,
+  String agent,
+  String? person,
+) {
+  final base = agent.trim();
+  final name = preferredAccount(agents, agent, person);
+  if (name == base) return name;
+  final entry = agents[name];
+  if (entry != null && (entry.problem ?? '').trim().isNotEmpty) return base;
+  return name;
+}
+
 /// The login of the person a caller identity names, or null when the caller is
 /// the daemon's owner or the identity is not trusted or names nobody.
 String? callerPerson(CallerIdentity? identity) {

@@ -51,6 +51,29 @@ void main() {
     );
   });
 
+  test('an account with a problem is not suggested', () {
+    final broken = <String, ExternalAgent>{
+      ..._agents,
+      'claude@sam': const ExternalAgent(
+        command: 'claude-agent-acp',
+        title: 'Claude Agent (Sam)',
+        plans: true,
+        accountOf: 'claude',
+        person: 'sam@example.com',
+        problem: 'its folder is gone',
+      ),
+    };
+    expect(preferredAccount(broken, 'claude', 'sam@example.com'), 'claude@sam');
+    expect(
+      preferredRunnableAccount(broken, 'claude', 'sam@example.com'),
+      'claude',
+    );
+    expect(
+      preferredRunnableAccount(_agents, 'claude', 'sam@example.com'),
+      'claude@sam',
+    );
+  });
+
   test('only a trusted, named caller suggests an account', () {
     const trusted = CallerIdentity(
       actor: Actor(kind: 'user', name: 'sam@example.com'),

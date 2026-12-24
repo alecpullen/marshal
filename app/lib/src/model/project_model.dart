@@ -1272,7 +1272,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     if (_agentChosen || held.isEmpty || held != (stored.agent ?? '').trim()) {
       return draft.agent;
     }
-    return preferredAccount(_agentEntries, held, _person);
+    return preferredRunnableAccount(_agentEntries, held, _person);
   }
 
   /// Reads the project's schedules and its agents' watches, each filtered to

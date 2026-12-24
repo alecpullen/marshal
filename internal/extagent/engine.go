@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"marshal/internal/acp/service"
 	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
@@ -182,9 +181,6 @@ type Engine struct {
 	cfg     config.ExternalAgentConfig
 	title   string
 }
-
-// Engine runs one turn per call; the assertion keeps service.Runner satisfied.
-var _ service.Runner = (*Engine)(nil)
 
 // New builds an engine.
 func New(d Deps, opts ...Option) *Engine {
@@ -377,7 +373,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 	kind := ""
 	var known Known
 	if limited {
-		found, ok := catalogForCommand(cfg.Command)
+		found, ok := CatalogFor(cfg.Command)
 		if !ok || found.Limits == "" {
 			return &refusal{
 				message: fmt.Sprintf("%s cannot run a thread: Marshal has not tested planning with this agent yet.", title),
@@ -390,7 +386,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 		// An ordinary session keeps the agent's own tools. Its limits form is
 		// still read when the agent has one, so a Marshal tool's own name can
 		// be read from the adapter's _meta.
-		if found, ok := catalogForCommand(cfg.Command); ok {
+		if found, ok := CatalogFor(cfg.Command); ok {
 			kind = found.Limits
 		}
 	}

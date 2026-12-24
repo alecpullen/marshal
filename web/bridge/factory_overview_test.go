@@ -205,7 +205,7 @@ func TestOverviewRoundTimes(t *testing.T) {
 	item := FactoryItem{
 		ID: "item-1", CreatedAt: t0,
 		Rounds: []FactoryRound{
-			{Number: 1, StartedAt: t0},
+			{Number: 1, StartedAt: t0, Review: &FactoryReport{Outcome: "complete", OperationID: "e-rv"}},
 			{Number: 2, StartedAt: t0.Add(200 * time.Second)},
 		},
 		Effects: []FactoryEffect{
@@ -463,6 +463,33 @@ func TestTheOverviewNeverSaysRoundZero(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(string(data)), "round 0") {
 		t.Fatalf("overview says round 0: %s", data)
+	}
+}
+
+// A review that carries a number gets the same answer as the statistics: a
+// number no round matches (here, another approval revision) names no round,
+// and a number that matches names it.
+func TestANumberedReviewGetsTheSharedAnswer(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	reviewer := &FactoryWorker{AgentID: "rev", SessionID: "s-rev", Role: "reviewer"}
+	item := FactoryItem{
+		ID: "item-1", CreatedAt: t0,
+		Workers: []FactoryWorker{{AgentID: "rev", SessionID: "s-rev", Role: "reviewer"}},
+		Rounds:  []FactoryRound{{Number: 2, ApprovalRevision: 2, StartedAt: t0}},
+		Effects: []FactoryEffect{
+			{ID: "rv-mismatch", Kind: "review", Status: "dispatched", Round: 2, ApprovalRevision: 1, Worker: reviewer, CreatedAt: t0.Add(time.Minute)},
+		},
+	}
+	now := t0.Add(2 * time.Minute)
+	if got := factoryOverviewNow(item, nil, nil, nil, "", time.Time{}); got.Title != "Reviewing the change" {
+		t.Fatalf("mismatched revision title = %q, want %q", got.Title, "Reviewing the change")
+	}
+	if w := factoryOverviewWorkers(item, nil, now); len(w) != 1 || w[0].Round != 0 {
+		t.Fatalf("mismatched revision row = %+v, want no round", w)
+	}
+	item.Effects[0].ApprovalRevision = 2
+	if got := factoryOverviewNow(item, nil, nil, nil, "", time.Time{}); got.Title != "Reviewing round 2" {
+		t.Fatalf("matching revision title = %q, want %q", got.Title, "Reviewing round 2")
 	}
 }
 

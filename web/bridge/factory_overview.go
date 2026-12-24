@@ -179,11 +179,12 @@ func factoryOverviewInFlightEffect(item FactoryItem) *FactoryEffect {
 }
 
 // factoryOverviewEffectRound is the round an effect belongs to, or 0 when no
-// record names one. A review effect is journalled with round 0, so its round is
-// found from the records (factoryRoundForEffect); any other effect keeps its
-// journalled number.
+// record names one. Every review effect takes its round from
+// factoryRoundForEffect, the one answer the statistics use too, so a review
+// that carries a number is still checked against its round and its approval
+// revision. Any other effect keeps its journalled number.
 func factoryOverviewEffectRound(item FactoryItem, e FactoryEffect) int {
-	if e.Kind == "review" && e.Round == 0 {
+	if e.Kind == "review" {
 		if r, ok := factoryRoundForEffect(item, e); ok {
 			return r.Number
 		}

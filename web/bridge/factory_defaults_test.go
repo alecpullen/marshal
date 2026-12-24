@@ -484,7 +484,7 @@ func TestFactoryDefaultsNeverSupplyNonInheritableFields(t *testing.T) {
 	// because a handoff inherits it: it is a project policy the controller
 	// reads at answer time, and factoryMergeDefaults never copies it into a
 	// configuration.
-	want := []string{"TargetBranch", "Workspace", "HostID", "ImplementerRouting", "ReviewerRouting", "ReviewerInstructions", "ExpectedChecks", "MaxRounds", "MaxMerges", "CIPollSeconds", "CIWaitSeconds", "ImplementerSubagents", "ReviewerSubagents", "FollowUpReviewerRouting", "AutoAnswerRecommendation", "OCR", "PrePublishProfile", "ScheduleConcurrency", "AutoSettle", "Escalation", "ImplementerPool"}
+	want := []string{"TargetBranch", "Workspace", "HostID", "ImplementerRouting", "ReviewerRouting", "ReviewerInstructions", "ExpectedChecks", "MaxRounds", "MaxMerges", "CIPollSeconds", "CIWaitSeconds", "ImplementerSubagents", "ReviewerSubagents", "FollowUpReviewerRouting", "AutoAnswerRecommendation", "OCR", "PrePublishProfile", "ScheduleConcurrency", "AutoSettle", "Escalation", "ImplementerPool", "ReviewerPool"}
 	if len(names) != len(want) {
 		t.Fatalf("FactoryDefaults fields = %v, want exactly %v", names, want)
 	}

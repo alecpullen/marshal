@@ -328,6 +328,7 @@ func factoryDefaultProblems(d *FactoryDefaults) []string {
 		{"hostId", func() *FactoryDefaults { return &FactoryDefaults{HostID: d.HostID} }},
 		{"implementerRouting", func() *FactoryDefaults { return &FactoryDefaults{ImplementerRouting: d.ImplementerRouting} }},
 		{"implementerPool", func() *FactoryDefaults { return &FactoryDefaults{ImplementerPool: d.ImplementerPool} }},
+		{"reviewerPool", func() *FactoryDefaults { return &FactoryDefaults{ReviewerPool: d.ReviewerPool} }},
 		{"reviewerRouting", func() *FactoryDefaults { return &FactoryDefaults{ReviewerRouting: d.ReviewerRouting} }},
 		{"followUpReviewerRouting", func() *FactoryDefaults { return &FactoryDefaults{FollowUpReviewerRouting: d.FollowUpReviewerRouting} }},
 		{"expectedChecks", func() *FactoryDefaults { return &FactoryDefaults{ExpectedChecks: d.ExpectedChecks} }},

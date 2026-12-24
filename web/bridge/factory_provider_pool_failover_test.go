@@ -101,18 +101,167 @@ func TestProviderHeldAllowsPoolOverflow(t *testing.T) {
 			ImplementerPoolRoutes: schedulePoolRoutes(),
 		}},
 	}
-	if got := len(factoryApprovedPoolRoutes(item)); got != 2 {
+	if got := len(factoryApprovedPoolRoutes(item, "implement")); got != 2 {
 		t.Fatalf("the item's approved pool has %d routes, want 2", got)
 	}
 	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
 	usage.set(reading("beta", "week", 0.10, 40*time.Minute, clock.at))
-	if hold, held := c.providerHeld(item, "implement"); held {
+	if hold, held := c.providerHeld(item, "implement", "implementer"); held {
 		t.Fatalf("a pooled item with an open overflow route is held: %+v", hold)
 	}
 
 	usage.set(reading("beta", "week", 0.98, 40*time.Minute, clock.at))
-	if hold, held := c.providerHeld(item, "implement"); !held {
+	if hold, held := c.providerHeld(item, "implement", "implementer"); !held {
 		t.Fatalf("a pooled item whose every route is full is not held: %+v", hold)
+	}
+}
+
+// TestADescribeStepUsesTheImplementerPool pins that a describe turn draws its
+// plan hold and paused wait from the implementer's pool, as an implement turn
+// does: describing runs as the implementer, and a pooled approval carries no
+// pinned implementer route to fall back to.
+func TestADescribeStepUsesTheImplementerPool(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)}
+	usage := newPlanUsageStub()
+	c := NewFactoryController(nil, nil, clock.now)
+	c.SetPlanUsage(usage.seam())
+
+	item := FactoryItem{
+		ID:    "describing",
+		State: "implementing",
+		Approvals: []FactoryApproval{{
+			Revision:              1,
+			Config:                FactoryConfig{ImplementerPool: "pilot"},
+			ImplementerPoolRoutes: schedulePoolRoutes(),
+		}},
+		Effects: []FactoryEffect{{
+			ID: "describe-1", Kind: "describe", Status: "prepared", WorkerRole: "implementer",
+		}},
+	}
+	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
+	usage.set(reading("beta", "week", 0.98, 40*time.Minute, clock.at))
+	if hold, held := c.providerHeld(item, "describe", "implementer"); !held {
+		t.Fatal("a describe step on a pooled item is not held while every pool route is full")
+	} else if hold.step != "describe" {
+		t.Fatalf("describe hold step = %q, want describe", hold.step)
+	}
+	if wait, ok := c.providerLimitWait(item); !ok || wait.step != "describe" {
+		t.Fatalf("a describe step on a pooled item is not waiting on its full pool: %+v ok=%v", wait, ok)
+	}
+}
+
+// TestAPreparedParkHandsToTheDestinationRolesPinnedRoute pins that a prepared
+// park's hand-off step takes the destination's worker role: a reviewer park
+// handing off to the implementer's repair is held on the implementer's pinned
+// route, never the reviewer's, and a bare review kind with no role resolves the
+// reviewer's pinned route.
+func TestAPreparedParkHandsToTheDestinationRolesPinnedRoute(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)}
+	usage := newPlanUsageStub()
+	c := NewFactoryController(nil, nil, clock.now)
+	c.SetPlanUsage(usage.seam())
+	route := func(model string) json.RawMessage {
+		return json.RawMessage(`{"model":"` + model + `"}`)
+	}
+	item := FactoryItem{
+		ID:    "park-handoff",
+		State: "reviewing",
+		Approvals: []FactoryApproval{{
+			Revision: 1,
+			Config: FactoryConfig{
+				ImplementerRouting: route("beta/model"),
+				ReviewerRouting:    route("alpha/model"),
+			},
+		}},
+		Effects: []FactoryEffect{{
+			ID: "park-review", Kind: "park", Status: "prepared",
+			WorkerRole: "reviewer", ResumeTo: "implement",
+		}},
+	}
+	if kind, role := c.factoryNextWorkerTurn(item); kind != "implement" || role != "implementer" {
+		t.Fatalf("a prepared reviewer park hands the turn to %q/%q, want implement/implementer", kind, role)
+	}
+	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
+	usage.set(reading("beta", "week", 0.10, 40*time.Minute, clock.at))
+	if hold, held := c.providerHeld(item, "implement", ""); held {
+		t.Fatalf("the implementer hand-off was held on the reviewer's pinned provider: %+v", hold)
+	}
+	usage.set(reading("beta", "week", 0.98, 40*time.Minute, clock.at))
+	if hold, held := c.providerHeld(item, "implement", ""); !held || hold.provider != "beta" {
+		t.Fatalf("the implementer hand-off was not held on its own pinned provider: %+v held=%v", hold, held)
+	}
+
+	// A review step arriving with no role resolves the reviewer's pinned route,
+	// not the implementer's.
+	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
+	usage.set(reading("beta", "week", 0.10, 40*time.Minute, clock.at))
+	if hold, held := c.providerHeld(item, "review", ""); !held || hold.provider != "alpha" {
+		t.Fatalf("a review step with no role was not held on the reviewer's pinned provider: %+v held=%v", hold, held)
+	}
+}
+
+// TestAPreparedParkHandsToTheReviewerSpawn pins that a park handing the item to
+// a spawn reads the destination's role from the derivation the park recorded
+// its ResumeTo from: a spawn carries no role of its own, and the parked worker's
+// is not the destination's. The reviewer spawn after a failed review on a moved
+// reviewer route is held on the reviewer's pool, never the implementer's.
+func TestAPreparedParkHandsToTheReviewerSpawn(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)}
+	usage := newPlanUsageStub()
+	c := NewFactoryController(nil, nil, clock.now)
+	c.SetPlanUsage(usage.seam())
+	route := func(model string) json.RawMessage {
+		return json.RawMessage(`{"model":"` + model + `"}`)
+	}
+	prior := FactoryItem{
+		ID:    "park-reviewer-spawn",
+		State: "reviewing",
+		Approvals: []FactoryApproval{
+			{Revision: 1, Config: FactoryConfig{ImplementerRouting: route("beta/model"), ReviewerRouting: route("alpha/model")}},
+			{Revision: 2, Config: FactoryConfig{ImplementerRouting: route("beta/model"), ReviewerRouting: route("gamma/model")}},
+		},
+		Effects: []FactoryEffect{{
+			ID: "review-1", Kind: "review", Status: "completed", WorkerRole: "reviewer",
+			ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "review-1", Error: "review failed"},
+		}},
+	}
+	next := factoryResumeEffect(prior, clock.now())
+	if next == nil || next.Kind != "spawn" || next.WorkerRole != "reviewer" {
+		t.Fatalf("the journal before the park derives %+v, want the reviewer's spawn", next)
+	}
+	item := prior
+	item.Effects = append(append([]FactoryEffect(nil), prior.Effects...), FactoryEffect{
+		ID: "park-1", Kind: "park", Status: "prepared", WorkerRole: "implementer", ResumeTo: "spawn",
+	})
+	if kind, role := c.factoryNextWorkerTurn(item); kind != "spawn" || role != "reviewer" {
+		t.Fatalf("a prepared park hands the turn to %q/%q, want spawn/reviewer", kind, role)
+	}
+
+	pooled := prior
+	pooled.Effects = append(append([]FactoryEffect(nil), prior.Effects...), FactoryEffect{
+		ID: "park-1", Kind: "park", Status: "prepared", WorkerRole: "implementer", ResumeTo: "spawn",
+	})
+	pooled.Approvals = []FactoryApproval{
+		{Revision: 1, Config: FactoryConfig{ImplementerRouting: route("beta/model"), ReviewerRouting: route("alpha/model")}},
+		{
+			Revision: 2,
+			Config: FactoryConfig{
+				ImplementerPool: "pilot",
+				ReviewerRouting: route("alpha/model"),
+			},
+			ImplementerPoolRoutes: []FactoryProviderPoolRoute{{Model: "beta/model"}},
+		},
+	}
+	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
+	usage.set(reading("beta", "week", 0.10, 40*time.Minute, clock.at))
+	// The implementer's pool has beta free, while the reviewer's own provider
+	// alpha is at its threshold: the reviewer spawn is held on alpha, never on
+	// the implementer's beta.
+	if hold, held := c.providerHeld(pooled, "spawn", "implementer"); held {
+		t.Fatalf("the implementer spawn was held while its pool's route beta is free: %+v", hold)
+	}
+	if hold, held := c.providerHeld(pooled, "spawn", "reviewer"); !held || hold.provider != "alpha" {
+		t.Fatalf("the reviewer spawn was not held on its own pinned provider: %+v held=%v", hold, held)
 	}
 }
 

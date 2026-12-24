@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -335,6 +336,7 @@ type factoryModelConfig struct {
 		HasKey    bool   `json:"hasKey"`
 		Type      string `json:"type"`
 		APIKeyEnv string `json:"apiKeyEnv"`
+		BaseURL   string `json:"baseUrl"`
 	} `json:"providers"`
 	Models struct {
 		Default  string `json:"default"`
@@ -392,11 +394,21 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		if len(factoryUnsetRoute(c.ImplementerRouting)) != 0 {
 			return factoryConfigRefusal("config.implementerPool", "select either implementerPool or an implementer routing, not both", nil)
 		}
-		resolved, err := a.factoryResolvePoolRoutes(modelConfig, pool)
+		resolved, err := a.factoryResolvePoolRoutes(modelConfig, pool, "config.implementerPool", "implementer")
 		if err != nil {
 			return err
 		}
 		poolRoutes = resolved
+	}
+	if reviewerPool := strings.TrimSpace(c.ReviewerPool); reviewerPool != "" {
+		for _, route := range []json.RawMessage{c.ReviewerRouting, factoryUnsetRoute(c.FollowUpReviewerRouting)} {
+			if _, isAgent := factoryAgentRouteOf(route); isAgent {
+				return factoryConfigRefusal("config.reviewerPool", "an external agent reviews on its own; remove the reviewer pool", nil)
+			}
+		}
+		if _, err := a.factoryResolvePoolRoutes(modelConfig, reviewerPool, "config.reviewerPool", "reviewer"); err != nil {
+			return err
+		}
 	}
 	if c.Escalation != nil {
 		if _, isAgent := factoryAgentRouteOf(factoryUnsetRoute(c.Escalation.ImplementerFallback)); isAgent {
@@ -595,7 +607,7 @@ func factoryValidateRouteModel(modelConfig factoryModelConfig, field, role, mode
 // is, engine support included. A pool the host does not define, or one whose
 // routes the catalog refuses, is the configuration's refusal, never a silent
 // skip.
-func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, name string) ([]FactoryProviderPoolRoute, error) {
+func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, name, field, role string) ([]FactoryProviderPoolRoute, error) {
 	if a == nil || a.store == nil {
 		return nil, fmt.Errorf("%w: host provider pools unavailable", ErrFactoryUnavailable)
 	}
@@ -605,34 +617,83 @@ func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, na
 	}
 	routes, ok := factoryPoolByName(settings, name)
 	if !ok {
-		return nil, factoryConfigRefusal("config.implementerPool", "unknown implementer pool", nil)
+		return nil, factoryConfigRefusal(field, "unknown "+role+" pool", nil)
 	}
 	if len(routes) == 0 {
-		return nil, factoryConfigRefusal("config.implementerPool", "implementer pool has no routes", nil)
+		return nil, factoryConfigRefusal(field, role+" pool has no routes", nil)
+	}
+	if role == "reviewer" {
+		// A model that must not review is left out of the reviewer's pool
+		// (priority routing R10): the local model is never drawn for a review.
+		usable := make([]FactoryProviderPoolRoute, 0, len(routes))
+		for _, route := range routes {
+			provider, _, ok := parseBridgeModelRef(strings.TrimSpace(route.Model))
+			if ok {
+				if p, known := modelConfig.Providers[provider]; known && factoryProviderIsLocal(p.BaseURL) {
+					continue
+				}
+			}
+			usable = append(usable, route)
+		}
+		if len(usable) == 0 {
+			return nil, factoryConfigRefusal(field, role+" pool has no route that may review", nil)
+		}
+		routes = usable
 	}
 	for _, route := range routes {
-		if err := factoryValidateRouteModel(modelConfig, "config.implementerPool", "implementer", strings.TrimSpace(route.Model), strings.TrimSpace(route.Thinking), true); err != nil {
+		if err := factoryValidateRouteModel(modelConfig, field, role, strings.TrimSpace(route.Model), strings.TrimSpace(route.Thinking), true); err != nil {
 			return nil, err
 		}
 	}
 	return factoryClonePoolRoutes(routes), nil
 }
 
-// factoryFreezeProviderPool resolves the ordered routes an approval's
-// implementer pool selection freezes, or nil when the configuration selects no
-// pool. It reads the host's current pool and validates its routes through the
-// model catalog, so an approval freezes exactly the routes the catalog accepted
-// at that moment; a later host edit cannot reach them.
-func (a *factoryAPI) factoryFreezeProviderPool(ctx context.Context, c FactoryConfig) ([]FactoryProviderPoolRoute, error) {
-	name := strings.TrimSpace(c.ImplementerPool)
-	if name == "" {
-		return nil, nil
+// factoryProviderIsLocal reports whether a provider's base URL targets the
+// local machine, as the agent's routing.IsLocalProvider does. A provider with
+// no base URL is not treated as local: a real configuration always names one,
+// and an unset URL is a fixture, not a local server.
+func factoryProviderIsLocal(baseURL string) bool {
+	base := strings.TrimSpace(baseURL)
+	if base == "" {
+		return false
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	switch host {
+	case "", "localhost", "127.0.0.1", "0.0.0.0", "::1":
+		return true
+	}
+	return strings.HasPrefix(host, "::1%")
+}
+
+// factoryFreezeProviderPools resolves both of a configuration's pools for an
+// approval. Either answer is nil when that role selects no pool.
+func (a *factoryAPI) factoryFreezeProviderPools(ctx context.Context, c FactoryConfig) (implementer, reviewer []FactoryProviderPoolRoute, err error) {
+	implementerName := strings.TrimSpace(c.ImplementerPool)
+	reviewerName := strings.TrimSpace(c.ReviewerPool)
+	if implementerName == "" && reviewerName == "" {
+		return nil, nil, nil
 	}
 	modelConfig, err := a.factoryModelConfigFor(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return a.factoryResolvePoolRoutes(modelConfig, name)
+	if implementerName != "" {
+		implementer, err = a.factoryResolvePoolRoutes(modelConfig, implementerName, "config.implementerPool", "implementer")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if reviewerName != "" {
+		reviewer, err = a.factoryResolvePoolRoutes(modelConfig, reviewerName, "config.reviewerPool", "reviewer")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return implementer, reviewer, nil
 }
 
 // ValidateRoutes runs the route rules over a configuration's routes. It is the
@@ -713,16 +774,22 @@ func factoryRouteSetSelectionOf(s contract.FactoryRouteSet) (factoryRouteSelecti
 }
 
 // factoryRouteApplied replaces the named routes in a configuration. A route
-// the selection does not name is left byte for byte alone.
+// the selection does not name is left byte for byte alone. Naming a role's
+// route also clears that role's pool: the selected route is what the revision
+// runs on, never a stale pool beside it, so a candidate carrying both (which
+// factoryValidateRoutes refuses) is never validated.
 func factoryRouteApplied(conf FactoryConfig, sel factoryRouteSelection) FactoryConfig {
 	if sel.hasImplementer {
 		conf.ImplementerRouting = sel.implementer
+		conf.ImplementerPool = ""
 	}
 	if sel.hasReviewer {
 		conf.ReviewerRouting = sel.reviewer
+		conf.ReviewerPool = ""
 	}
 	if sel.hasFollowUpReviewer {
 		conf.FollowUpReviewerRouting = sel.followUpReviewer
+		conf.ReviewerPool = ""
 	}
 	return conf
 }
@@ -782,13 +849,20 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 		return FactoryApproval{}, false, fmt.Errorf("%w: no approved configuration to change", errFactoryConfig)
 	}
 	last := i.Approvals[len(i.Approvals)-1]
+	// factoryRouteApplied clears the moved role's pool, so the new revision
+	// never carries a pool beside the route that replaced it.
 	candidate := factoryRouteApplied(last.Config, sel)
+	// The pools are part of what a route change decides: naming a role's
+	// route clears its pool, so a command that names the route already in
+	// force still appends the revision that takes the item off its pool.
 	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) &&
 		bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) &&
-		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) {
+		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) &&
+		candidate.ImplementerPool == last.Config.ImplementerPool &&
+		candidate.ReviewerPool == last.Config.ReviewerPool {
 		return FactoryApproval{}, false, nil
 	}
-	return FactoryApproval{
+	approval := FactoryApproval{
 		Revision: uint64(len(i.Approvals) + 1),
 		Plan:     last.Plan,
 		Spec:     last.Spec,
@@ -801,7 +875,18 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 		AcceptanceCriteria:       factoryCloneResolvedCriteria(last.AcceptanceCriteria),
 		AcceptanceCriteriaDigest: last.AcceptanceCriteriaDigest,
 		ApprovedAt:               now,
-	}, true, nil
+	}
+	if !sel.hasImplementer {
+		// Moving the reviewer's route leaves the implementer's pool in force; an
+		// implementer route change clears ImplementerPool above and freezes none.
+		approval.ImplementerPoolRoutes = factoryClonePoolRoutes(last.ImplementerPoolRoutes)
+	}
+	if !sel.hasReviewer && !sel.hasFollowUpReviewer {
+		// Moving the implementer's route leaves the reviewer's pool in force; a
+		// reviewer route change clears ReviewerPool above and freezes none.
+		approval.ReviewerPoolRoutes = factoryClonePoolRoutes(last.ReviewerPoolRoutes)
+	}
+	return approval, true, nil
 }
 
 // factoryAppendRouteOnlyApproval appends the route-only approval a command
@@ -836,7 +921,8 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	approval.ImplementerSubagents = previous.ImplementerSubagents
 	approval.ReviewerSubagents = previous.ReviewerSubagents
 	approval.PrePublish = factoryClonePrePublish(previous.PrePublish)
-	approval.ImplementerPoolRoutes = factoryClonePoolRoutes(previous.ImplementerPoolRoutes)
+	// The frozen pool routes are carried (or dropped) by factoryRouteApproval,
+	// which every route-change path reaches, so they are cloned there alone.
 	// The approved criteria and their digest describe the work, not the route:
 	// a route-only revision carries them verbatim, so moving a route can never
 	// lower or change what was approved.
@@ -928,6 +1014,8 @@ func factoryApprovalRouteOnlyStep(prev, next FactoryApproval) bool {
 	a, b := prev.Config, next.Config
 	a.ImplementerRouting, a.ReviewerRouting, a.FollowUpReviewerRouting = nil, nil, nil
 	b.ImplementerRouting, b.ReviewerRouting, b.FollowUpReviewerRouting = nil, nil, nil
+	a.ImplementerPool, a.ReviewerPool = "", ""
+	b.ImplementerPool, b.ReviewerPool = "", ""
 	return reflect.DeepEqual(a, b)
 }
 

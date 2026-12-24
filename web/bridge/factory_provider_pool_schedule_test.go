@@ -231,7 +231,7 @@ func (f *poolBlockEffects) Finish(id string) {
 
 func (f *poolBlockEffects) Execute(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
 	out := FactoryOutcome{EffectID: e.ID, Confirmed: true}
-	if e.Kind != "implement" {
+	if !factoryPooledTurn(e.Kind) {
 		return out, nil
 	}
 	f.mu.Lock()
@@ -443,8 +443,8 @@ func TestFactoryProviderPoolReservationAccounting(t *testing.T) {
 		{ID: "e5", Kind: "review", Status: "dispatched", PoolRoute: poolRoute},
 		{ID: "e6", Kind: "implement", Status: "prepared", PoolRoute: poolRoute},
 	}}
-	if got := factoryPoolReservedTurns([]FactoryItem{item})["alpha"]; got != 3 {
-		t.Fatalf("alpha reservations = %d, want 3 (dispatched, unconfirmed completed, prepared)", got)
+	if got := factoryPoolReservedTurns([]FactoryItem{item})["alpha"]; got != 4 {
+		t.Fatalf("alpha reservations = %d, want 4 (dispatched implement, unconfirmed completed implement, dispatched review, prepared implement)", got)
 	}
 	// The selector skips a capped route for the overflow and a temporarily
 	// unavailable route for the next one.
@@ -1159,5 +1159,426 @@ func TestCapacityRefusalClearsPoolReason(t *testing.T) {
 	turn := got.Effects[1]
 	if turn.Status != "prepared" || turn.PoolRoute != nil || turn.PoolReason != "" {
 		t.Fatalf("the refused turn is %s on %+v with reason %q, want it prepared with the route and reason cleared", turn.Status, turn.PoolRoute, turn.PoolReason)
+	}
+}
+
+// schedulePooledReviewItem journals one approved item whose newest effect is a
+// prepared reviewer turn bound to a live reviewer, with the reviewer routes the
+// approval froze. The implementer routes are frozen too, so a test sees the
+// review choose the reviewer pool rather than the implementer's.
+func schedulePooledReviewItem(t *testing.T, s *FactoryStore, name string, reviewerRoutes []FactoryProviderPoolRoute, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.RequestID = "create-" + name
+	req.Title = name
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerPool = "pilot"
+	req.Config.ReviewerPool = "pilot"
+	req.Config.ReviewerRouting = factoryModelRouting("test/model", "")
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := FactoryWorker{AgentID: "reviewer-" + name, SessionID: "review-session-" + name, Role: "reviewer", SpawnEffectID: created.ID + "-1"}
+	item, err := s.Update(created.ID, "shape-review-"+created.ID, created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "reviewing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.ApprovedAt = now
+		dst.Approvals = []FactoryApproval{{
+			Revision:              1,
+			Plan:                  req.Plan,
+			Spec:                  req.Spec,
+			PlanHash:              FactoryPlanHash(req.Plan, req.Spec),
+			Config:                req.Config,
+			ApprovedAt:            now,
+			ImplementerPoolRoutes: schedulePoolRoutes(),
+			ReviewerPoolRoutes:    factoryClonePoolRoutes(reviewerRoutes),
+		}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: created.ID + "-0", HeadSHA: "head", BaseSHA: "base", StartedAt: now}}
+		dst.Effects = []FactoryEffect{
+			{ID: created.ID + "-1", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1, CreatedAt: now, Outcome: &FactoryOutcome{EffectID: created.ID + "-1", Confirmed: true, Worker: &w}},
+			{ID: created.ID + "-2", Kind: "review", Status: "prepared", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head", Worker: &w, CreatedAt: now},
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// newReviewCapacityWorld is newPoolCapacityWorld shaped for a reviewer turn:
+// the same journal, live worker and production effects, with the review turn
+// prepared and the reviewer pool frozen on the approval.
+func newReviewCapacityWorld(t *testing.T, clock *safeClock, settings FactoryHostSettings) *refusalWorld {
+	t.Helper()
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatalf("open the factory journal: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, _, err := store.PutHostSettings(settings, ""); err != nil {
+		t.Fatalf("seed the host settings: %v", err)
+	}
+	created, err := store.Create(factoryReq(), clock.now())
+	if err != nil {
+		t.Fatalf("create the item: %v", err)
+	}
+	dw := newDelegatedWorkers(t, created.ID, "s1")
+	dw.workers[0].Role = "reviewer"
+	if agent, ok := dw.fleet.ws.Agent(dw.workers[0].AgentID); ok {
+		agent.FactoryRole = "reviewer"
+		if err := dw.fleet.ws.PutAgent(agent); err != nil {
+			t.Fatalf("mark the worker a reviewer: %v", err)
+		}
+	}
+	w := dw.workers[0]
+	req := factoryReq()
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerPool = "pilot"
+	req.Config.ReviewerPool = "pilot"
+	req.Config.ReviewerRouting = factoryModelRouting("test/model", "")
+	item, err := store.Update(created.ID, "shape-"+created.ID, created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "reviewing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Approvals = []FactoryApproval{{
+			Revision:              1,
+			Plan:                  req.Plan,
+			Spec:                  req.Spec,
+			PlanHash:              FactoryPlanHash(req.Plan, req.Spec),
+			Config:                req.Config,
+			ApprovedAt:            clock.now(),
+			ImplementerPoolRoutes: schedulePoolRoutes(),
+			ReviewerPoolRoutes:    schedulePoolRoutes(),
+		}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Workers = []FactoryWorker{w}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: "implement-1", HeadSHA: "head", BaseSHA: "base", StartedAt: clock.now()}}
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", Outcome: &FactoryOutcome{EffectID: "spawn", Confirmed: true, Worker: &w}},
+			{ID: "review-1", Kind: "review", Status: "prepared", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head", Worker: &w, CreatedAt: clock.now()},
+		}
+		return nil
+	}, clock.now())
+	if err != nil {
+		t.Fatalf("shape the item: %v", err)
+	}
+	dw.item = item
+	control := NewFactoryController(store, NewFactoryEffects(dw.fleet), clock.now)
+	dw.fleet.SetFactoryController(control)
+	return &refusalWorld{t: t, store: store, dw: dw, control: control, item: item}
+}
+
+// TestAReviewTakesTheUnlimitedRouteAtNormalPriority pins R9: a normal review
+// turn draws from its own pool by the same rules as an implementer turn, so it
+// runs on the unlimited route and records why.
+func TestAReviewTakesTheUnlimitedRouteAtNormalPriority(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(choicePoolSettings(4, 4), ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+
+	item := schedulePooledReviewItem(t, s, "review-normal", schedulePoolRoutes(), clock.now())
+	dispatchPoolTurn(t, c, s, fx, item.ID)
+	stored := getItem(t, s, item.ID)
+	e := stored.Effects[len(stored.Effects)-1]
+	if e.Status != "dispatched" || e.PoolRoute == nil || e.PoolRoute.Model != "beta/model" || e.PoolReason != "normal priority" {
+		t.Fatalf("the review turn is %s on %+v with reason %q, want beta/model and its normal tier", e.Status, e.PoolRoute, e.PoolReason)
+	}
+}
+
+// TestAReviewAtHighPriorityTakesTheFirstRoute pins R2 for a review: a high
+// priority turn takes the pool's routes in its approved order.
+func TestAReviewAtHighPriorityTakesTheFirstRoute(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(choicePoolSettings(4, 4), ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+
+	item := schedulePooledReviewItem(t, s, "review-high", schedulePoolRoutes(), clock.now())
+	if _, err := s.Update(item.ID, "priority-"+item.ID, item.Version, json.RawMessage(`{"priority":true}`), func(dst *FactoryItem) error {
+		dst.Priority = contract.FactoryPriorityHigh
+		return nil
+	}, clock.now()); err != nil {
+		t.Fatalf("raise the priority: %v", err)
+	}
+	item = getItem(t, s, item.ID)
+	dispatchPoolTurn(t, c, s, fx, item.ID)
+	stored := getItem(t, s, item.ID)
+	e := stored.Effects[len(stored.Effects)-1]
+	if e.Status != "dispatched" || e.PoolRoute == nil || e.PoolRoute.Model != "alpha/model" || e.PoolReason != "high priority" {
+		t.Fatalf("the high priority review is %s on %+v with reason %q, want alpha/model and high priority", e.Status, e.PoolRoute, e.PoolReason)
+	}
+}
+
+// TestReviewsAndBuildsShareAProvidersLanes pins that a review turn and a build
+// turn on one provider share its lanes: the implementer's reservation holds one
+// of alpha's one lane, so the review turn overflows to beta.
+func TestReviewsAndBuildsShareAProvidersLanes(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(choicePoolSettings(1, 1), ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+
+	build := schedulePoolItem(t, s, "build", schedulePoolRoutes(), clock.now())
+	if _, err := s.Update(build.ID, "priority-"+build.ID, build.Version, json.RawMessage(`{"priority":true}`), func(dst *FactoryItem) error {
+		dst.Priority = contract.FactoryPriorityHigh
+		return nil
+	}, clock.now()); err != nil {
+		t.Fatalf("raise the build priority: %v", err)
+	}
+	build = getItem(t, s, build.ID)
+	dispatchPoolTurn(t, c, s, fx, build.ID)
+	built := getItem(t, s, build.ID).Effects[len(getItem(t, s, build.ID).Effects)-1]
+	if built.PoolRoute == nil || built.PoolRoute.Model != "alpha/model" {
+		t.Fatalf("the build ran on %+v, want alpha/model", built.PoolRoute)
+	}
+
+	review := schedulePooledReviewItem(t, s, "review", schedulePoolRoutes(), clock.now())
+	if _, err := s.Update(review.ID, "priority-"+review.ID, review.Version, json.RawMessage(`{"priority":true}`), func(dst *FactoryItem) error {
+		dst.Priority = contract.FactoryPriorityHigh
+		return nil
+	}, clock.now()); err != nil {
+		t.Fatalf("raise the review priority: %v", err)
+	}
+	review = getItem(t, s, review.ID)
+	dispatchPoolTurn(t, c, s, fx, review.ID)
+	reviewed := getItem(t, s, review.ID).Effects[len(getItem(t, s, review.ID).Effects)-1]
+	if reviewed.PoolRoute == nil || reviewed.PoolRoute.Model != "beta/model" {
+		t.Fatalf("the review ran on %+v, want the overflow beta/model because alpha's lane is held by the build", reviewed.PoolRoute)
+	}
+}
+
+// TestAReviewRefusedForCapacityTriesTheNextRoute pins that a review turn a
+// provider refuses for capacity releases the route and the next admission takes
+// the next route of the reviewer pool.
+func TestAReviewRefusedForCapacityTriesTheNextRoute(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	w := newReviewCapacityWorld(t, clock, schedulePoolSettings())
+	tr := w.dw.transports[0]
+	tr.mu.Lock()
+	tr.stackResult = grantTurnStack
+	tr.rawErrs = map[string]json.RawMessage{"session/prompt": capacityErrorFrame("alpha", `{"error":{"code":"plan_slots_busy"}}`)}
+	tr.mu.Unlock()
+
+	item := w.get()
+	if err := w.control.dispatch(context.Background(), item, item.Effects[1]); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	waitFor(t, 5*time.Second, "the capacity refusal to settle", func() bool {
+		return scheduleHasHistory(getItem(t, w.store, item.ID), factoryEventProviderCapacity)
+	})
+	refused := getItem(t, w.store, item.ID).Effects[1]
+	if refused.Status != "prepared" || refused.PoolRoute != nil || refused.PoolReason != "" {
+		t.Fatalf("the refused review is %s on %+v with reason %q, want it prepared with route and reason cleared", refused.Status, refused.PoolRoute, refused.PoolReason)
+	}
+
+	tr.mu.Lock()
+	tr.rawErrs = nil
+	tr.mu.Unlock()
+	again := getItem(t, w.store, item.ID)
+	if err := w.control.dispatch(context.Background(), again, again.Effects[1]); err != nil {
+		t.Fatalf("dispatch the overflow review: %v", err)
+	}
+	waitFor(t, 5*time.Second, "the overflow review to settle", func() bool {
+		turn := getItem(t, w.store, item.ID).Effects[1]
+		return turn.Status == "completed" && turn.Outcome != nil && turn.Outcome.Confirmed
+	})
+	settled := getItem(t, w.store, item.ID).Effects[1]
+	if settled.PoolRoute == nil || settled.PoolRoute.Model != "beta/model" {
+		t.Fatalf("the next admission selected %+v, want the overflow beta/model", settled.PoolRoute)
+	}
+}
+
+// TestAReviewWaitsOnlyWhenItsWholePoolIsPaused pins that a review fails over to
+// a healthy route of its pool and waits only when every route is paused.
+func TestAReviewWaitsOnlyWhenItsWholePoolIsPaused(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(nil, nil, clock.now)
+	reviewer := FactoryWorker{AgentID: "reviewer-wait", SessionID: "review-wait-session", Role: "reviewer", SpawnEffectID: "review-wait-1"}
+	item := FactoryItem{
+		ID:    "review-wait",
+		State: "reviewing",
+		Approvals: []FactoryApproval{{
+			Revision:           1,
+			Config:             FactoryConfig{ReviewerPool: "pilot"},
+			ReviewerPoolRoutes: schedulePoolRoutes(),
+		}},
+		Workers: []FactoryWorker{reviewer},
+		Effects: []FactoryEffect{
+			{ID: "review-wait-1", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "review-wait-1", Confirmed: true, Worker: &reviewer}},
+			{ID: "review-wait-2", Kind: "review", Status: "prepared", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1, Worker: &reviewer},
+		},
+	}
+	c.pauseProvider("other", &FactoryProviderLimitedError{Provider: "alpha", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	if provider, _, waiting := c.providerWait(item); waiting {
+		t.Fatalf("a review with a healthy overflow route waits on %q", provider)
+	}
+	c.pauseProvider("other", &FactoryProviderLimitedError{Provider: "beta", RetryAfter: 3 * time.Minute, Cause: errors.New("HTTP 429")})
+	if _, _, waiting := c.providerWait(item); !waiting {
+		t.Fatal("a review whose whole pool is paused does not wait")
+	}
+}
+
+// TestAReviewerSpawnDrawsFromTheReviewerPool pins that a spawn or resume checks
+// the pool of the worker it starts, not the pool of the last effect: after an
+// implementer park, a reviewer spawn belongs to the reviewer's pool.
+func TestAReviewerSpawnDrawsFromTheReviewerPool(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	usage := newPlanUsageStub()
+	c := NewFactoryController(nil, nil, clock.now)
+	c.SetPlanUsage(usage.seam())
+	implementer := FactoryWorker{AgentID: "impl", Role: "implementer"}
+	item := FactoryItem{
+		ID:    "spawn-reviewer-pool",
+		State: "checking",
+		Approvals: []FactoryApproval{{
+			Revision:              1,
+			Config:                FactoryConfig{ImplementerPool: "pilot", ReviewerPool: "pilot"},
+			ImplementerPoolRoutes: []FactoryProviderPoolRoute{{Model: "beta/model"}},
+			ReviewerPoolRoutes:    []FactoryProviderPoolRoute{{Model: "alpha/model"}},
+		}},
+		Workers: []FactoryWorker{implementer},
+		Effects: []FactoryEffect{{
+			ID: "park", Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &implementer,
+		}},
+	}
+	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
+	usage.set(reading("beta", "week", 0.10, 40*time.Minute, clock.at))
+	if hold, held := c.providerHeld(item, "spawn", "reviewer"); !held {
+		t.Fatalf("a reviewer spawn was not held on the full reviewer pool: %+v", hold)
+	}
+	if hold, held := c.providerHeld(item, "spawn", "implementer"); held {
+		t.Fatalf("an implementer spawn was held on the reviewer pool: %+v", hold)
+	}
+}
+
+// TestAReviewerParkDoesNotBlockTheImplementerTurn pins that providerWait reads
+// the step the item would run next: after a reviewer park, a paused reviewer
+// pool does not hold the implementer's repair, while a paused implementer pool
+// does.
+func TestAReviewerParkDoesNotBlockTheImplementerTurn(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(nil, nil, clock.now)
+	route := func(model string) json.RawMessage {
+		return json.RawMessage(`{"model":"` + model + `"}`)
+	}
+	conf := FactoryConfig{
+		ImplementerPool:    "pilot",
+		ReviewerPool:       "pilot",
+		ImplementerRouting: route("beta/model"),
+		ReviewerRouting:    route("alpha/model"),
+	}
+	item := FactoryItem{
+		ID:    "reviewer-park-implementer",
+		State: "reviewing",
+		Approvals: []FactoryApproval{
+			{
+				Revision:              1,
+				Config:                conf,
+				ImplementerPoolRoutes: []FactoryProviderPoolRoute{{Model: "beta/model"}},
+				ReviewerPoolRoutes:    []FactoryProviderPoolRoute{{Model: "alpha/model"}},
+			},
+			{
+				Revision:              2,
+				Config:                conf,
+				ImplementerPoolRoutes: []FactoryProviderPoolRoute{{Model: "beta/model"}},
+				ReviewerPoolRoutes:    []FactoryProviderPoolRoute{{Model: "alpha/model"}},
+			},
+		},
+		Rounds:  []FactoryRound{{Number: 1, ApprovalRevision: 1, HeadSHA: "head", BaseSHA: "base"}},
+		Workers: []FactoryWorker{{AgentID: "impl", Role: "implementer"}, {AgentID: "rev", Role: "reviewer"}},
+		Effects: []FactoryEffect{{ID: "park-review", Kind: "park", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1}},
+	}
+	if kind, role := c.factoryNextWorkerTurn(item); kind != "resume" && kind != "spawn" || role != "implementer" {
+		t.Fatalf("the next worker turn after a reviewer park is %q/%q, want an implementer step", kind, role)
+	}
+	c.pauseProvider("other", &FactoryProviderLimitedError{Provider: "alpha", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	if provider, _, waiting := c.providerWait(item); waiting {
+		t.Fatalf("the implementer's repair waited on the paused reviewer pool %q", provider)
+	}
+	c.pauseProvider("other", &FactoryProviderLimitedError{Provider: "beta", RetryAfter: 3 * time.Minute, Cause: errors.New("HTTP 429")})
+	if provider, _, waiting := c.providerWait(item); !waiting || provider != "beta" {
+		t.Fatalf("the implementer's repair did not wait on its own paused pool: provider %q waiting %v", provider, waiting)
+	}
+}
+
+// TestTheItemsStatusNamesTheReviewersRoute pins that the item's status reports
+// the review turn's selected route and reason.
+func TestTheItemsStatusNamesTheReviewersRoute(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(choicePoolSettings(4, 4), ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+	item := schedulePooledReviewItem(t, s, "review-status", schedulePoolRoutes(), clock.now())
+	dispatchPoolTurn(t, c, s, fx, item.ID)
+	api := &factoryAPI{store: s, controller: c}
+	st, err := api.Status(context.Background(), item.ID)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if st.Route == nil || st.Route.Model != "beta/model" || st.RouteReason != "normal priority" {
+		t.Fatalf("the item's status route is %+v with reason %q, want beta/model and normal priority", st.Route, st.RouteReason)
+	}
+}
+
+// TestAnItemWithNoReviewerPoolReviewsAsToday pins that a review with no
+// reviewer pool selected keeps today's pinned reviewer route and takes no pool
+// route.
+func TestAnItemWithNoReviewerPoolReviewsAsToday(t *testing.T) {
+	s, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.PutHostSettings(choicePoolSettings(4, 4), ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	fx := newPoolBlockEffects()
+	c := NewFactoryController(s, fx, clock.now)
+	defer c.Quiesce()
+	item := schedulePooledReviewItem(t, s, "review-pinned", nil, clock.now())
+	dispatchPoolTurn(t, c, s, fx, item.ID)
+	stored := getItem(t, s, item.ID)
+	e := stored.Effects[len(stored.Effects)-1]
+	if e.Status != "dispatched" || e.PoolRoute != nil || e.PoolReason != "" {
+		t.Fatalf("a review with no reviewer pool is %s on %+v with reason %q, want it dispatched with no pool route", e.Status, e.PoolRoute, e.PoolReason)
 	}
 }

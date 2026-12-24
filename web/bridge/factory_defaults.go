@@ -156,6 +156,7 @@ var factoryInheritableFields = []struct {
 	{"hostId", func(c FactoryConfig) bool { return c.HostID != "" }},
 	{"implementerRouting", func(c FactoryConfig) bool { return len(c.ImplementerRouting) != 0 }},
 	{"implementerPool", func(c FactoryConfig) bool { return c.ImplementerPool != "" }},
+	{"reviewerPool", func(c FactoryConfig) bool { return c.ReviewerPool != "" }},
 	{"reviewerRouting", func(c FactoryConfig) bool { return len(c.ReviewerRouting) != 0 }},
 	{"followUpReviewerRouting", func(c FactoryConfig) bool { return len(c.FollowUpReviewerRouting) != 0 }},
 	{"reviewerInstructions", func(c FactoryConfig) bool { return c.ReviewerInstructions != "" }},
@@ -343,6 +344,12 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 	}
 	if len(c.ImplementerRouting) == 0 && c.ImplementerPool == "" {
 		c.ImplementerRouting = d.ImplementerRouting
+	}
+	if c.ReviewerPool == "" && len(c.ReviewerRouting) == 0 && len(c.FollowUpReviewerRouting) == 0 {
+		// A reviewer default pool fills only when the handoff states no pool,
+		// no reviewer route and no follow-up reviewer route (priority routing
+		// R12).
+		c.ReviewerPool = d.ReviewerPool
 	}
 	if len(c.ReviewerRouting) == 0 {
 		c.ReviewerRouting = d.ReviewerRouting
@@ -578,6 +585,9 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	}
 	if d.ImplementerPool != "" && strings.TrimSpace(d.ImplementerPool) != d.ImplementerPool {
 		return fmt.Errorf("factory defaults: implementerPool must not have surrounding white space")
+	}
+	if d.ReviewerPool != "" && strings.TrimSpace(d.ReviewerPool) != d.ReviewerPool {
+		return fmt.Errorf("factory defaults: reviewerPool must not have surrounding white space")
 	}
 	for n, route := range []json.RawMessage{d.ImplementerRouting, d.ReviewerRouting, d.FollowUpReviewerRouting} {
 		if err := factoryValidateDefaultRoute(route); err != nil {

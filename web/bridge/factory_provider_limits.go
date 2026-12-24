@@ -367,8 +367,13 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 		return "", time.Time{}, false
 	}
 	now := c.now()
-	if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
-		return c.poolProviderWait(routes, now)
+	// The pool that waits is the one the item's next step draws from, not the
+	// one its state or its last effect names: a reviewer park is followed by the
+	// implementer's repair, not another review.
+	if kind, role := c.factoryNextWorkerTurn(i); factoryPooledTurn(factoryProviderStepKind(kind, role)) {
+		if routes := factoryApprovedPoolRoutes(i, factoryProviderStepKind(kind, role)); len(routes) > 0 {
+			return c.poolProviderWait(routes, now)
+		}
 	}
 	c.obsMu.Lock()
 	defer c.obsMu.Unlock()

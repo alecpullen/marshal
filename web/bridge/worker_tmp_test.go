@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -86,7 +87,7 @@ func TestOrdinaryAgentChildKeepsEnv(t *testing.T) {
 // (factory-worker-tmp, R2): a resumed worker starts a fresh one.
 func TestParkRemovesWorkerTempRoot(t *testing.T) {
 	f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
-	dir := workerTmpDir(f.stateDir, w.AgentID)
+	dir := f.workerTmpDir(w.AgentID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +103,7 @@ func TestParkRemovesWorkerTempRoot(t *testing.T) {
 // (factory-worker-tmp, R2).
 func TestStopAgentRemovesWorkerTempRoot(t *testing.T) {
 	f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
-	dir := workerTmpDir(f.stateDir, w.AgentID)
+	dir := f.workerTmpDir(w.AgentID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +118,7 @@ func TestStopAgentRemovesWorkerTempRoot(t *testing.T) {
 // and must leave a worker record that is not parked alone.
 func TestReattachKeepsWorkerTempRoot(t *testing.T) {
 	f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
-	dir := workerTmpDir(f.stateDir, w.AgentID)
+	dir := f.workerTmpDir(w.AgentID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,7 @@ func TestReattachKeepsWorkerTempRoot(t *testing.T) {
 		t.Fatal("a runtime survived the simulated re-exec; the test is not exercising reattach")
 	}
 	sweep := workerTmpSweep{
-		stateDir:   f.stateDir,
+		roots:      f.workerTmpRoots(),
 		sysTmp:     t.TempDir(),
 		maxAge:     workerTmpGoBuildMaxAge,
 		now:        time.Now,
@@ -162,13 +163,13 @@ func workerTmpWriteFile(t *testing.T, path, body string) {
 func TestSweepRemovesOrphanRoots(t *testing.T) {
 	stateDir := t.TempDir()
 	sysTmp := t.TempDir()
-	live := workerTmpDir(stateDir, "live-worker")
-	orphan := workerTmpDir(stateDir, "orphan-worker")
+	live := filepath.Join(stateDir, "tmp", "live-worker")
+	orphan := filepath.Join(stateDir, "tmp", "orphan-worker")
 	workerTmpWriteFile(t, filepath.Join(live, "go-build1", "a.go"), "live")
 	workerTmpWriteFile(t, filepath.Join(orphan, "go-build2", "b.go"), "orphaned")
 
 	s := workerTmpSweep{
-		stateDir:   stateDir,
+		roots:      []string{filepath.Join(stateDir, "tmp")},
 		sysTmp:     sysTmp,
 		maxAge:     workerTmpGoBuildMaxAge,
 		now:        time.Now,
@@ -210,7 +211,7 @@ func TestSweepRemovesStaleUnreferencedGoBuild(t *testing.T) {
 		}
 	}
 	s := workerTmpSweep{
-		stateDir:   stateDir,
+		roots:      []string{filepath.Join(stateDir, "tmp")},
 		sysTmp:     sysTmp,
 		maxAge:     workerTmpGoBuildMaxAge,
 		now:        func() time.Time { return now },
@@ -248,11 +249,11 @@ func TestSweepSkipsGoBuildWhenReferencedNil(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := workerTmpSweep{
-		stateDir: stateDir,
-		sysTmp:   sysTmp,
-		maxAge:   workerTmpGoBuildMaxAge,
-		now:      func() time.Time { return now },
-		live:     func(string) bool { return false },
+		roots:  []string{filepath.Join(stateDir, "tmp")},
+		sysTmp: sysTmp,
+		maxAge: workerTmpGoBuildMaxAge,
+		now:    func() time.Time { return now },
+		live:   func(string) bool { return false },
 	}
 	if removed, bytes := s.run(); removed != 0 || bytes != 0 {
 		t.Fatalf("the sweep reclaimed %d dir(s) / %d bytes with no referenced predicate", removed, bytes)
@@ -483,5 +484,281 @@ func TestFactoryDiskFullNamesDiskFull(t *testing.T) {
 				t.Fatalf("factoryDiskFull(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+// A worker's temp path under /var/tmp fits a unix socket's limit (S1): the
+// folder name and the agent id together stay well inside about 107 characters.
+func TestWorkerTmpRootIsShort(t *testing.T) {
+	root := workerTmpRootFor("/var/tmp", 1234, "/home/someone/.local/share/marshal/state/daemon")
+	dir := filepath.Join(root, "a1b2c3d4e5f6g7h8")
+	if len(dir) > 50 {
+		t.Fatalf("a worker's temp path is %d characters, want at most 50: %s", len(dir), dir)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("workerTmpRootFor created something: %v", err)
+	}
+}
+
+// Two daemons never share the folder above the workers' roots (S3).
+func TestTwoDaemonsHaveTheirOwnTmpRoot(t *testing.T) {
+	base := t.TempDir()
+	a := workerTmpRootFor(base, os.Getuid(), filepath.Join(t.TempDir(), "one"))
+	b := workerTmpRootFor(base, os.Getuid(), filepath.Join(t.TempDir(), "two"))
+	if a == b {
+		t.Fatalf("two daemons share the worker temp root %s", a)
+	}
+}
+
+// A worker builds in the short root when the fleet was told to use one, with
+// TMPDIR and GOTMPDIR pointing there and the root private to the user (S1, S2).
+func TestAWorkerBuildsInTheShortRoot(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("owner checks are not available on this system")
+	}
+	base := t.TempDir()
+	f := NewFleet(NewWorkspace(filepath.Join(t.TempDir(), "fleet.json")), "", nil, t.TempDir(), Limits{MaxConcurrent: 1}, "")
+	f.UseShortWorkerTmp(base)
+	if f.workerTmpRoot == "" {
+		t.Fatalf("UseShortWorkerTmp(%s) did not set a short root", base)
+	}
+	a := Agent{ID: "worker-short", Project: t.TempDir(), FactoryItemID: "item-1", FactoryRole: "implementer"}
+	child, err := f.newRuntime(a)
+	if err != nil {
+		t.Fatalf("newRuntime: %v", err)
+	}
+	want := filepath.Join(f.workerTmpRoot, a.ID)
+	if !strings.HasPrefix(want, base+string(filepath.Separator)) {
+		t.Fatalf("the worker's temp root %q is not under the base %q", want, base)
+	}
+	for _, key := range []string{"TMPDIR", "GOTMPDIR"} {
+		got, ok := workerTempEnvValue(child.Env, key)
+		if !ok || got != want {
+			t.Fatalf("%s = %q (set %v), want %q", key, got, ok, want)
+		}
+	}
+	info, err := os.Stat(want)
+	if err != nil {
+		t.Fatalf("the worker's temp root was not created: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("the worker's temp root has mode %o, want 700", perm)
+	}
+}
+
+// A folder above the workers' roots that is a link is refused, and the workers
+// keep the old place under the state directory (S2).
+func TestALinkedTmpRootIsRefused(t *testing.T) {
+	base := t.TempDir()
+	stateDir := t.TempDir()
+	root := workerTmpRootFor(base, os.Getuid(), stateDir)
+	target := t.TempDir()
+	if err := os.Symlink(target, root); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFleet(NewWorkspace(filepath.Join(t.TempDir(), "fleet.json")), "", nil, stateDir, Limits{MaxConcurrent: 1}, "")
+	f.UseShortWorkerTmp(base)
+	if f.workerTmpRoot != "" {
+		t.Fatalf("a linked temp root %s was accepted", root)
+	}
+	a := Agent{ID: "worker-linked", Project: t.TempDir(), FactoryItemID: "item-1", FactoryRole: "implementer"}
+	child, err := f.newRuntime(a)
+	if err != nil {
+		t.Fatalf("newRuntime: %v", err)
+	}
+	want := filepath.Join(stateDir, "tmp", a.ID)
+	got, ok := workerTempEnvValue(child.Env, "TMPDIR")
+	if !ok || got != want {
+		t.Fatalf("TMPDIR = %q (set %v), want the old place %q", got, ok, want)
+	}
+}
+
+// A temp root that only has permissions too open is tightened to 0700 (S2).
+func TestAnOpenTmpRootIsTightened(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("owner checks are not available on this system")
+	}
+	root := filepath.Join(t.TempDir(), "marshal-root")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := openWorkerTmpRoot(root, os.Getuid()); err != nil {
+		t.Fatalf("openWorkerTmpRoot tightened a merely open root: %v", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("the temp root has mode %o, want 700", perm)
+	}
+}
+
+// A root the owner cannot enter — mode 0500, which a umask on the owner bits
+// or a chmod leaves behind — is tightened to 0700 too; otherwise every worker
+// would fail to make its own root under it, with no fallback (S2).
+func TestAnUnwritableTmpRootIsTightened(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("owner checks are not available on this system")
+	}
+	root := filepath.Join(t.TempDir(), "marshal-root")
+	if err := os.Mkdir(root, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := openWorkerTmpRoot(root, os.Getuid()); err != nil {
+		t.Fatalf("openWorkerTmpRoot refused a root it can tighten: %v", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("the temp root has mode %o, want 700", perm)
+	}
+	if err := os.Mkdir(filepath.Join(root, "worker"), 0o700); err != nil {
+		t.Fatalf("a worker cannot make its root under the tightened root: %v", err)
+	}
+}
+
+// A fleet that was not told to use a short root keeps the old place under the
+// state directory (S2, S4).
+func TestAFleetKeepsTheOldRootUnlessTold(t *testing.T) {
+	f := NewFleet(NewWorkspace(filepath.Join(t.TempDir(), "fleet.json")), "", nil, t.TempDir(), Limits{MaxConcurrent: 1}, "")
+	a := Agent{ID: "worker-old", Project: t.TempDir(), FactoryItemID: "item-1", FactoryRole: "implementer"}
+	child, err := f.newRuntime(a)
+	if err != nil {
+		t.Fatalf("newRuntime: %v", err)
+	}
+	want := filepath.Join(f.stateDir, "tmp", a.ID)
+	got, ok := workerTempEnvValue(child.Env, "TMPDIR")
+	if !ok || got != want {
+		t.Fatalf("TMPDIR = %q (set %v), want %q", got, ok, want)
+	}
+}
+
+// Clean-up covers both the short root and the old place under the state
+// directory (S4): an orphan is reclaimed wherever it is.
+func TestTheSweepClearsAnOrphanInEitherPlace(t *testing.T) {
+	shortRoot := filepath.Join(t.TempDir(), "short")
+	oldRoot := filepath.Join(t.TempDir(), "state", "tmp")
+	shortOrphan := filepath.Join(shortRoot, "orphan-short")
+	oldOrphan := filepath.Join(oldRoot, "orphan-old")
+	workerTmpWriteFile(t, filepath.Join(shortOrphan, "a.go"), "orphaned")
+	workerTmpWriteFile(t, filepath.Join(oldOrphan, "b.go"), "orphaned")
+
+	s := workerTmpSweep{
+		roots:      []string{shortRoot, oldRoot},
+		sysTmp:     t.TempDir(),
+		maxAge:     workerTmpGoBuildMaxAge,
+		now:        time.Now,
+		live:       func(string) bool { return false },
+		referenced: func(string) bool { return false },
+	}
+	removed, _ := s.run()
+	if removed != 2 {
+		t.Fatalf("the sweep removed %d entr(ies), want the orphan in each place", removed)
+	}
+	for _, dir := range []string{shortOrphan, oldOrphan} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("an orphaned root outlived the sweep: %s (%v)", dir, err)
+		}
+	}
+}
+
+// A worker still running in the old place after an update keeps its root: the
+// start-up sweep leaves a live worker alone wherever its root is (S4).
+func TestTheSweepKeepsALiveWorkerInTheOldPlace(t *testing.T) {
+	shortRoot := filepath.Join(t.TempDir(), "short")
+	oldRoot := filepath.Join(t.TempDir(), "state", "tmp")
+	liveOld := filepath.Join(oldRoot, "live-worker")
+	orphanShort := filepath.Join(shortRoot, "orphan-worker")
+	workerTmpWriteFile(t, filepath.Join(liveOld, "go-build1", "a.go"), "live")
+	workerTmpWriteFile(t, filepath.Join(orphanShort, "go-build2", "b.go"), "orphaned")
+
+	s := workerTmpSweep{
+		roots:      []string{shortRoot, oldRoot},
+		sysTmp:     t.TempDir(),
+		maxAge:     workerTmpGoBuildMaxAge,
+		now:        time.Now,
+		live:       func(id string) bool { return id == "live-worker" },
+		referenced: func(string) bool { return false },
+	}
+	removed, _ := s.run()
+	if removed != 1 {
+		t.Fatalf("the sweep removed %d entr(ies), want only the orphan", removed)
+	}
+	if _, err := os.Stat(liveOld); err != nil {
+		t.Fatalf("the sweep reclaimed a live worker's root in the old place: %v", err)
+	}
+	if _, err := os.Stat(orphanShort); !os.IsNotExist(err) {
+		t.Fatalf("the orphaned root outlived the sweep: %v", err)
+	}
+}
+
+// Parking a worker removes its root from both the short folder and the old
+// place (S4).
+func TestParkingRemovesTheRootInBothPlaces(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("owner checks are not available on this system")
+	}
+	f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+	f.UseShortWorkerTmp(t.TempDir())
+	if f.workerTmpRoot == "" {
+		t.Fatal("UseShortWorkerTmp did not set a short root")
+	}
+	roots := f.workerTmpRoots()
+	if len(roots) != 2 {
+		t.Fatalf("the fleet holds %d temp root folders, want the short one and the old place", len(roots))
+	}
+	for _, root := range roots {
+		dir := filepath.Join(root, w.AgentID)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.ParkFactoryWorker(context.Background(), w); err != nil {
+		t.Fatalf("park: %v", err)
+	}
+	for _, root := range roots {
+		if _, err := os.Stat(filepath.Join(root, w.AgentID)); !os.IsNotExist(err) {
+			t.Fatalf("the parked worker's temp root in %s outlived its runtime: %v", root, err)
+		}
+	}
+}
+
+// A worker whose turn failed because a filesystem was full is swept in its own
+// root wherever that root is (S4, R4): a worker still building in the old place
+// after an update gets its stale go-build directories reclaimed too, so the
+// retry does not re-dispatch into the still-full filesystem.
+func TestSweepWorkerTmpForCoversTheOldPlace(t *testing.T) {
+	if procReferencedPaths() == nil {
+		t.Skip("cannot check whether a process holds a go-build directory on this system")
+	}
+	f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+	f.UseShortWorkerTmp(t.TempDir())
+	if f.workerTmpRoot == "" {
+		t.Fatal("UseShortWorkerTmp did not set a short root")
+	}
+	at := time.Now().Add(-7 * time.Hour)
+	stale := map[string]string{}
+	for _, root := range f.workerTmpRoots() {
+		dir := filepath.Join(root, w.AgentID, "go-build-stale", "b001")
+		stale[root] = filepath.Join(root, w.AgentID, "go-build-stale")
+		workerTmpWriteFile(t, filepath.Join(dir, "x.go"), "failed build output")
+		if err := os.Chtimes(stale[root], at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, bytes := f.SweepWorkerTmpFor(w.AgentID)
+	if removed != len(stale) || bytes <= 0 {
+		t.Fatalf("SweepWorkerTmpFor removed %d dir(s) / %d bytes, want the stale go-build directory in each place", removed, bytes)
+	}
+	for root, dir := range stale {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("the stale go-build directory under %s outlived the sweep: %v", root, err)
+		}
 	}
 }

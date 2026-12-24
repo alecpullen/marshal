@@ -210,6 +210,11 @@ type Fleet struct {
 	// start-up recovery is called, so an hourly ticker is never doubled.
 	workerTmpSweepOnce sync.Once
 
+	// workerTmpRoot holds the workers' temp roots when they are short: the
+	// private folder under /var/tmp UseShortWorkerTmp opened. Empty means
+	// <stateDir>/tmp, as before.
+	workerTmpRoot string
+
 	// previews holds the live preview tokens, created on first use.
 	previewOnce sync.Once
 	previews    *previewStore
@@ -787,7 +792,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 				// temp dir with every other process, and nothing would
 				// reclaim what a killed build left there
 				// (factory-worker-tmp, R1).
-				dir := workerTmpDir(f.stateDir, a.ID)
+				dir := f.workerTmpDir(a.ID)
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					return nil, fmt.Errorf("bridge: create worker temp dir: %w", err)
 				}

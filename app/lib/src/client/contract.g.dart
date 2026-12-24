@@ -12216,10 +12216,12 @@ class FactoryCheck {
   final String status;
   final String conclusion;
   final String url;
+  /// LogTail is the check's log, or the part of it chosen to show what
+  /// failed when the whole log is longer than factoryLogExcerpt.
   final String logTail;
-  /// LogRef names the blob holding the check's full log tail when LogTail is
-  /// only the last factoryLogExcerpt bytes: "sha256:&lt;hex&gt;". It is omitted
-  /// when empty, so a record journalled before it existed replays unchanged.
+  /// LogRef names the blob holding the check's full log when LogTail is only
+  /// an excerpt of it: "sha256:&lt;hex&gt;". It is omitted when empty, so a record
+  /// journalled before it existed replays unchanged.
   final String? logRef;
   final String observedAt;
   /// CompletedAt is when the forge says the check finished, when it reports

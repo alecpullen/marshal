@@ -326,17 +326,17 @@ const factoryConfirmStepUnavailable = "unavailable"
 
 // factoryRoundConfirmFailedCI decides what to do about the failed checks on the
 // round's head before the item is sent back for them (design D6). wait means the
-// item waits for a re-run's, a fresh run's or the target branch's result; step
-// is the confirmation step the pass derives — "rerun" for a check whose run is
-// on the target as it is now, and "freshrun" for one whose run merged an
-// older target, which is never re-run in place (design D6, fresh-ci-run).
-// factoryConfirmStepUnavailable means confirmation is owed but cannot be
-// performed now, which is not the same as owing none; neither means the item is
-// sent back as before.
+// item waits for a re-run's, a fresh run's or the base branch's result; step is
+// the confirmation step the pass derives — "rerun" for a check whose run is on
+// the branch the item's pull request merges into as it is now, and "freshrun"
+// for one whose run merged an older base, which is never re-run in place
+// (design D6, fresh-ci-run). factoryConfirmStepUnavailable means confirmation
+// is owed but cannot be performed now, which is not the same as owing none;
+// neither means the item is sent back as before.
 //
-// The target branch's head the factory read is recorded on the round, so the
+// The head of that branch the factory read is recorded on the round, so the
 // repair this pass opens, and the round it costs, can say whether the failing
-// checks ran against the target as it is now (factoryRoundChecksStale).
+// checks ran against the branch as it is now (factoryRoundChecksStale).
 func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed FactoryObservation, now time.Time) (wait bool, step string) {
 	failed := factoryRoundFailedChecks(*r)
 	if len(failed) == 0 {
@@ -346,14 +346,18 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	if observed.TargetCheckHead != "" {
 		r.TargetHead = observed.TargetCheckHead
 	}
-	// A failure the target branch's current head also has, in the same check,
-	// is the target's: the item waits on the target, as it waits on a need, and
-	// starts no round (design D6).
+	// A failure the branch's current head also has, in the same check, is that
+	// branch's: the item waits on it, as it waits on a need, and starts no
+	// round (design D6).
 	shared := factorySharedFailedChecks(failed, observed.TargetFailed)
 	if len(shared) == len(failed) {
 		if r.TargetWait == nil {
 			r.TargetWait = &FactoryTargetWait{Checks: shared, TargetHead: observed.TargetCheckHead, Since: now}
-			i.History = append(i.History, FactoryEvent{At: now, Kind: "ci_target_wait", Message: fmt.Sprintf("the failed check %s also fails on the target branch's head %s; the item waits on the target", factoryRoundFailedCheckNames(shared), factorySeedShortSHA(observed.TargetCheckHead))})
+			failedOn, waitsOn := "the target branch's head", "the target"
+			if factoryPRBase(*i) != factoryTargetBranch(*i) {
+				failedOn, waitsOn = "the head of the branch it builds on", "the branch it builds on"
+			}
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "ci_target_wait", Message: fmt.Sprintf("the failed check %s also fails on %s %s; the item waits on %s", factoryRoundFailedCheckNames(shared), failedOn, factorySeedShortSHA(observed.TargetCheckHead), waitsOn)})
 		} else {
 			r.TargetWait.Checks = shared
 			if observed.TargetCheckHead != "" {
@@ -439,11 +443,11 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 }
 
 // factoryCheckStale reports whether the failed check c ran against an older
-// target than the target branch's head the factory read as target (design D6,
-// fresh-ci-run). A check whose run merged with the target as it is now is not
-// stale; one whose base the forge could not say, or a target head the factory
-// could not read, is treated as stale, because nothing says the run tested the
-// target it has now.
+// base than the head of the branch the item's pull request merges into, which
+// the factory read as target (design D6, fresh-ci-run). A check whose run
+// merged with that branch as it is now is not stale; one whose base the forge
+// could not say, or a base head the factory could not read, is treated as
+// stale, because nothing says the run tested the branch it has now.
 func factoryCheckStale(c FactoryCheck, target string) bool {
 	return c.RunBase == "" || target == "" || c.RunBase != target
 }

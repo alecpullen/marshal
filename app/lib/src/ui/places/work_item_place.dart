@@ -409,7 +409,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       factory: store,
       planChangeThreadTitle: widget.planChangeThreadTitle,
       onOpenPlanChangeThread: widget.onOpenPlanChangeThread,
-      insideThreadID: widget.thread.id,
+      insideThreadID: null,
       center: worker == null
           ? null
           : WorkerPage(
@@ -511,6 +511,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
               host,
               view,
               proposed: view.planChange!.proposed,
+              reason: view.planChange!.reason,
             ),
       // The files this draft was built from, re-read at the refs it recorded
       // (factory-authoring 4 D2). Only a draft with a recorded source offers it,
@@ -667,6 +668,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     String host,
     WorkItemView view, {
     String? proposed,
+    String reason = '',
   }) async {
     final profiles = await widget.factory.verificationProfiles(
       host,
@@ -688,6 +690,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+          reason: reason,
         );
       },
       submitWithCriteria: (plan, criteria) async {
@@ -698,6 +701,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           spec: view.spec,
           baseRevision: view.revision,
           baseHash: view.baseHash,
+          reason: reason,
           acceptanceCriteria: criteria,
         );
       },

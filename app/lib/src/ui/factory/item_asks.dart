@@ -82,6 +82,7 @@ ItemAsks nowItemAsks(
             spec: change.proposedSpec,
             baseRevision: view.revision,
             baseHash: view.baseHash,
+            reason: change.reason,
           ),
     planChangeThreadTitle: planChangeThreadTitle,
     onOpenPlanChangeThread: onOpenPlanChangeThread,
@@ -600,7 +601,7 @@ class ItemAskController extends ChangeNotifier {
   /// findings, and none of a question's choices.
   List<model.AskAction> lifted(model.Ask ask) {
     if (!_w.liftHeader) return const [];
-    final asks = _w.item.asks;
+    final asks = _genericAsks;
     if (asks.isEmpty || asks.first.id != ask.id) return const [];
     if (_keepsChoices(ask)) return const [];
     final explain = stopExplainOf(_w.item, ask.id);
@@ -772,15 +773,12 @@ class ItemAskController extends ChangeNotifier {
 
   /// The cards, the receipt and the refusals of the last action.
   Widget view(BuildContext context) {
-    final all = _w.item.asks;
     // A plan change is drawn by its one card, not also as a generic ask: the
     // item's page and the Floor draw it above their asks, and Now and a thread
-    // draw it here.
-    final asks = [
-      for (final ask in all)
-        if (ask.kind != model.AskKind.planChange) ask,
-    ];
-    final change = _w.drawsPlanChange ? _w.item.planChange : null;
+    // draw it here. A summary item carries no proposals, so there is no card
+    // to draw; its generic ask stays, as it was before the card.
+    final asks = _genericAsks;
+    final change = _drawsPlanChangeCard ? _w.item.planChange : null;
     final receipt = asks.isEmpty ? _w.item.completionReceipt : null;
     final conflict = _w.conflict;
     final outcome = _w.outcome;
@@ -1137,11 +1135,20 @@ class ItemAskController extends ChangeNotifier {
     ],
   );
 
+  /// Whether this card draws the waiting plan change as its own card. A
+  /// summary item carries no proposals, so there is nothing to draw and its
+  /// generic plan-change ask stays, as it was before the card existed.
+  bool get _drawsPlanChangeCard =>
+      _w.drawsPlanChange && _w.item.planChange != null;
+
   /// The item's asks apart from a waiting plan change, which its own card
-  /// draws and which never says why the item stopped.
+  /// draws and which never says why the item stopped. A controller that draws
+  /// the card itself but has no proposals to draw keeps the generic ask.
   List<model.Ask> get _genericAsks => [
     for (final ask in _w.item.asks)
-      if (ask.kind != model.AskKind.planChange) ask,
+      if (ask.kind != model.AskKind.planChange ||
+          (_w.drawsPlanChange && _w.item.planChange == null))
+        ask,
   ];
 
   /// Whether the card of the item's first ask is the one box that also says

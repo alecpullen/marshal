@@ -3905,8 +3905,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           widget.services.talks?.threads.entry(null, threadID)?.thread.title,
       onOpenPlanChangeThread: (threadID) {
         final talks = widget.services.talks;
-        final host =
-            talks?.threads.entry(null, threadID)?.host ?? thread.host;
+        final host = talks?.threads.entry(null, threadID)?.host ?? thread.host;
         _go(Place.talk(host: host, id: threadID));
       },
       onRetry: () => unawaited(factory.refresh(thread.host)),

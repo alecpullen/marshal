@@ -361,14 +361,14 @@ class PlanChangeDifference extends StatelessWidget {
         if (plan.isNotEmpty) ...[
           const Label('Plan'),
           const SizedBox(height: Space.s8),
-          DiffView(diff: plan, emptyNote: 'The plan is unchanged.'),
+          DiffView(diff: plan),
         ],
         if (plan.isNotEmpty && spec.isNotEmpty)
           const SizedBox(height: Space.s16),
         if (spec.isNotEmpty) ...[
           const Label('Spec'),
           const SizedBox(height: Space.s8),
-          DiffView(diff: spec, emptyNote: 'The specification is unchanged.'),
+          DiffView(diff: spec),
         ],
       ],
     );

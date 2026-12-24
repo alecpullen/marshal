@@ -494,7 +494,11 @@ class WorkPlace extends StatelessWidget {
           planChangeThreadTitle: (threadID) =>
               services.talks?.threads.entry(null, threadID)?.thread.title,
           onOpenPlanChangeThread: (threadID) {
-            final host = services.talks?.threads.entry(null, threadID)?.host;
+            final host =
+                services.talks?.threads.entry(null, threadID)?.host ??
+                floorSelection?.host ??
+                hostFilter ??
+                queueHost;
             go(Place.talk(host: host, id: threadID));
           },
           model: floorModel,

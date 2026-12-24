@@ -406,12 +406,12 @@ func (s *Server) marshalTurnNow() string {
 // marshalLanePass runs beside the watch pass: it refreshes whether the Marshal
 // thread holds a lane now, and starts a model configuration read when one is
 // due.
-func (s *Server) marshalLanePass(ctx context.Context) {
+func (s *Server) marshalLanePass() {
 	if s == nil {
 		return
 	}
 	s.refreshMarshalTurn()
-	s.marshalSlotPass(ctx)
+	s.marshalSlotPass()
 }
 
 // refreshMarshalTurn answers whether the always-on Marshal thread has a turn
@@ -457,8 +457,15 @@ func (s *Server) marshalThreadExists() bool {
 // on its own goroutine, one read at a time, keeping the last answer when a read
 // fails. It keeps the provider of the marshal slot, or of the default when that
 // is empty.
-func (s *Server) marshalSlotPass(ctx context.Context) {
+func (s *Server) marshalSlotPass() {
 	if s == nil || s.fleet == nil {
+		return
+	}
+	// The read outlives the pass that started it, so it runs on the fleet's
+	// background context (which ends when the fleet closes), never on a pass's
+	// own timeout: the pass returns and cancels its context at once.
+	base := s.fleet.backgroundContext()
+	if base == nil {
 		return
 	}
 	if !s.marshalThreadExists() {
@@ -482,7 +489,7 @@ func (s *Server) marshalSlotPass(ctx context.Context) {
 			s.marshalSlotReadAt = s.coordinatorNow()
 			s.marshalSlotMu.Unlock()
 		}()
-		readCtx, cancel := context.WithTimeout(ctx, factoryEffectiveRoutingTimeout)
+		readCtx, cancel := context.WithTimeout(base, factoryEffectiveRoutingTimeout)
 		defer cancel()
 		raw, err := s.fleet.controlCall(readCtx, "config/get", nil, false)
 		if err != nil {

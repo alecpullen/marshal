@@ -304,3 +304,103 @@ func (s *Server) threadMarkTold(threadID, requestID string) {
 		slog.Default().Warn("webbridge: a thread update could not be marked told", "thread", threadID, "request", requestID, "err", err)
 	}
 }
+
+// threadFailure is one thread answer's refusal in the domain's own words.
+type threadFailure struct{ failure factoryToolFailure }
+
+func (e threadFailure) Error() string { return e.failure.Message }
+
+// threadAnswer answers one of the thread's items' questions as the thread. It answers a
+// factoryToolFailure for an item that is not the thread's, a decision that is not the one
+// open, and a decision a thread may not answer.
+func (s *Server) threadAnswer(ctx context.Context, rec threadRecord, itemID, decisionID, answer string) error {
+	if rec.Closed {
+		return errThreadClosed
+	}
+	if s.factory == nil {
+		return ErrFactoryUnavailable
+	}
+	item, err := s.factory.Get(itemID)
+	if err != nil || !threadItemOwnedBy(item, rec.ID) {
+		return errThreadItemNotFound
+	}
+	decision := item.Decision
+	if decision == nil || decision.ID != decisionID {
+		return threadFailure{failure: factoryToolFailure{
+			Code:    factoryCodeConflict,
+			Message: "The question was already answered.",
+		}}
+	}
+	switch decision.Kind {
+	case "question":
+		if decision.PersonOnly {
+			return threadFailure{failure: factoryToolFailure{
+				Code:    factoryCodeDenied,
+				Message: "Only the person can answer this. Ask them.",
+			}}
+		}
+	case factoryDisputeKind:
+		label := strings.TrimSpace(answer)
+		if label != factoryDisputeSideImplementer && label != factoryDisputeSideReviewer {
+			return threadFailure{failure: factoryToolFailure{
+				Code:    factoryCodeInvalidInput,
+				Message: fmt.Sprintf("a disputed finding takes %q or %q", factoryDisputeSideImplementer, factoryDisputeSideReviewer),
+			}}
+		}
+	default:
+		return threadFailure{failure: factoryToolFailure{
+			Code:    factoryCodeDenied,
+			Message: "This is not a question you can answer. Tell the person what you recommend.",
+		}}
+	}
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return threadFailure{failure: factoryToolFailure{
+			Code:    factoryCodeInvalidInput,
+			Message: "answer is required",
+		}}
+	}
+	if len(answer) > threadAnswerMax {
+		return threadFailure{failure: factoryToolFailure{
+			Code:    factoryCodeInvalidInput,
+			Message: fmt.Sprintf("answer is at most %d bytes", threadAnswerMax),
+		}}
+	}
+	projectID := ""
+	if len(item.History) > 0 && item.History[0].Provenance != nil {
+		projectID = item.History[0].Provenance.ProjectID
+	}
+	cmd := FactoryCommand{
+		RequestID:       rec.ID + ":" + decisionID + ":answer",
+		Kind:            "answer",
+		DecisionID:      decisionID,
+		Answer:          answer,
+		ExpectedVersion: item.Version,
+	}
+	_, err = s.factory.CommandAuthorized(ctx, itemID, cmd, factoryPrincipal{
+		ClientID:  "thread:" + rec.ID,
+		ProjectID: projectID,
+		Action:    factoryCapabilityAnswerQuestion,
+		ThreadID:  rec.ID,
+	})
+	return err
+}
+
+// threadAnswerToolDefinition is the thread_answer tool's definition.
+func threadAnswerToolDefinition() map[string]any {
+	return map[string]any{
+		"name": threadToolAnswer,
+		"description": "Answer the question one of this thread's work items waits on, when what was agreed here settles it. " +
+			"For a disputed finding the answer is one of the choices it offers.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"itemId":     map[string]any{"type": "string", "description": "The work item's id"},
+				"decisionId": map[string]any{"type": "string", "description": "The open decision's id"},
+				"answer":     map[string]any{"type": "string", "description": "The answer, or the disputed finding's choice"},
+			},
+			"required":             []string{"itemId", "decisionId", "answer"},
+			"additionalProperties": false,
+		},
+	}
+}

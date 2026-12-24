@@ -299,6 +299,7 @@ func TestPlanningPrompt(t *testing.T) {
 	for _, want := range []string{
 		"You are Marshal, talking one piece of work through with a person",
 		"thread_save_document",
+		"thread_answer",
 		"factory_create_draft",
 		"Shaping a request",
 		"Writing plans for the factory",

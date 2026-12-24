@@ -43,17 +43,22 @@ Response _json(Map<String, Object?> body, {int status = 200}) => Response(
 BridgeFailure _failure(int status, String code, String message) =>
     BridgeFailure(status, message, code: code);
 
-RecallRef _ref(int turnSeq, {String session = 's-1', bool live = false}) =>
-    RecallRef(
-      sessionID: session,
-      generationID: live ? null : 'g-1',
-      generationSeq: live ? null : 2,
-      turnSeq: turnSeq,
-      messageID: live ? turnSeq : null,
-      role: 'user',
-      createdAt: '2026-12-21T10:00:00Z',
-      live: live,
-    );
+RecallRef _ref(
+  int turnSeq, {
+  String session = 's-1',
+  bool live = false,
+  String? title = 'Daemon reconnect decision',
+}) => RecallRef(
+  sessionID: session,
+  generationID: live ? null : 'g-1',
+  generationSeq: live ? null : 2,
+  turnSeq: turnSeq,
+  messageID: live ? turnSeq : null,
+  role: 'user',
+  createdAt: '2026-12-21T10:00:00Z',
+  live: live,
+  title: title,
+);
 
 Map<String, dynamic> _body(Request request) =>
     request.body as Map<String, dynamic>;
@@ -89,6 +94,7 @@ Future<void> _pump(
   ProjectRecallModel model, {
   String hostLabel = 'local',
   String projectLabel = 'alpha',
+  DateTime? now,
 }) async {
   await tester.pumpWidget(
     EmberApp(
@@ -97,6 +103,7 @@ Future<void> _pump(
         model: model,
         hostLabel: hostLabel,
         projectLabel: projectLabel,
+        now: now ?? _now,
       ),
     ),
   );
@@ -163,7 +170,8 @@ void main() {
     expect(find.text('Search history'), findsOneWidget);
     await _submit(tester, 'daemon reconnect');
     expect(find.textContaining('we daemon reconnect'), findsOneWidget);
-    expect(find.textContaining('transcript s-1'), findsOneWidget);
+    expect(find.textContaining('Daemon reconnect decision'), findsOneWidget);
+    expect(find.textContaining('s-1'), findsNothing);
     // The search went to the project route only: no session was opened.
     expect(transport.requests, isNotEmpty);
     for (final request in transport.requests) {
@@ -470,7 +478,7 @@ void main() {
     );
   });
 
-  testWidgets('live hit metadata names the live turn', (tester) async {
+  testWidgets('live hit metadata names its conversation', (tester) async {
     final model = ProjectRecallModel(
       client: BridgeClient(
         _RecallTransport(
@@ -484,8 +492,79 @@ void main() {
     );
     await _pump(tester, model);
     await _submit(tester, 'phrase');
-    expect(find.textContaining('live turn 3'), findsOneWidget);
-    expect(find.textContaining('generation'), findsNothing);
+    expect(find.text('Daemon reconnect decision'), findsOneWidget);
+    expect(find.text(' · You · now'), findsOneWidget);
+    expect(find.textContaining('live turn'), findsNothing);
+    expect(find.textContaining('s-1'), findsNothing);
+  });
+
+  testWidgets('a result is named by its conversation', (tester) async {
+    final model = ProjectRecallModel(
+      client: BridgeClient(
+        _RecallTransport(
+          (request) async => _json({
+            'hits': [_hitJson(_ref(3), 'match')],
+            'total': 1,
+          }),
+        ),
+      ),
+      project: '/home/u/alpha',
+    );
+    await _pump(tester, model);
+    await _submit(tester, 'phrase');
+    expect(find.text('Daemon reconnect decision'), findsOneWidget);
+    expect(find.text(' · You · now'), findsOneWidget);
+  });
+
+  testWidgets('an untitled one says so', (tester) async {
+    final model = ProjectRecallModel(
+      client: BridgeClient(
+        _RecallTransport(
+          (request) async => _json({
+            'hits': [_hitJson(_ref(3, title: null), 'match')],
+            'total': 1,
+          }),
+        ),
+      ),
+      project: '/home/u/alpha',
+    );
+    await _pump(tester, model);
+    await _submit(tester, 'phrase');
+    expect(find.text('Untitled conversation'), findsOneWidget);
+    expect(find.text(' · You · now'), findsOneWidget);
+  });
+
+  testWidgets('no id is shown', (tester) async {
+    final transport = _RecallTransport((request) async {
+      if (request.path == '/api/projects/recall') {
+        return _json({
+          'hits': [_hitJson(_ref(3), 'phrase')],
+          'total': 1,
+        });
+      }
+      return _json(
+        _contextJson(
+          _ref(3),
+          turns: [RecallTurn(ref: _ref(3), content: 'phrase', matched: true)],
+        ),
+      );
+    });
+    final model = ProjectRecallModel(
+      client: BridgeClient(transport),
+      project: '/home/u/alpha',
+    );
+    await _pump(tester, model);
+    await _submit(tester, 'phrase');
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    await tester.pump();
+    for (final text in tester.widgetList<Text>(find.byType(Text))) {
+      final drawn = text.data ?? text.textSpan?.toPlainText() ?? '';
+      expect(drawn, isNot(contains('s-1')));
+    }
+    for (final tip in tester.widgetList<Tip>(find.byType(Tip))) {
+      expect(tip.message, isNot(contains('s-1')));
+    }
   });
 
   testWidgets('detail and expansion use the exact edge', (tester) async {

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../model/project_recall_model.dart';
 import '../kit/kit.dart';
+import '../recall/recall_meta.dart';
 
 /// Renders project Recall (ML-08): a read-only search over the selected
 /// project's stored conversations, opened from the project page.
@@ -16,6 +17,7 @@ class ProjectRecallView extends StatefulWidget {
     required this.hostLabel,
     required this.projectLabel,
     this.state,
+    this.now,
   });
 
   /// The host/project search this view draws.
@@ -31,6 +33,9 @@ class ProjectRecallView extends StatefulWidget {
   /// state through this.
   final StateKind? state;
 
+  /// The moment ages are measured against; null reads the clock.
+  final DateTime? now;
+
   @override
   State<ProjectRecallView> createState() => _ProjectRecallViewState();
 }
@@ -39,6 +44,8 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
   late final TextEditingController _query = TextEditingController(
     text: widget.model.submitted,
   );
+
+  DateTime get _now => widget.now ?? DateTime.now();
 
   @override
   void initState() {
@@ -217,7 +224,7 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
               children: [
                 _snippet(context, hit.snippet),
                 const SizedBox(height: Space.s4),
-                Text(_meta(hit.ref), style: e.caption.tint(e.muted)),
+                recallMeta(context, hit.ref, now: _now),
                 const SizedBox(height: Space.s8),
                 Align(
                   alignment: Alignment.centerLeft,
@@ -303,16 +310,23 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  '${i == matched
-                      ? 'Match'
-                      : matched < 0
-                      ? 'Turn'
-                      : i < matched
-                      ? 'Before'
-                      : 'After'}'
-                  ' · ${_meta(turns[i].ref)}',
-                  style: e.caption.tint(e.muted),
+                Row(
+                  children: [
+                    Text(
+                      i == matched
+                          ? 'Match'
+                          : matched < 0
+                          ? 'Turn'
+                          : i < matched
+                          ? 'Before'
+                          : 'After',
+                      style: e.caption.tint(e.muted),
+                    ),
+                    const SizedBox(width: Space.s4),
+                    Expanded(
+                      child: recallMeta(context, turns[i].ref, now: _now),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: Space.s4),
                 Text(turns[i].content, style: e.reading),
@@ -364,16 +378,6 @@ class _ProjectRecallViewState extends State<ProjectRecallView> {
         ],
       ),
     );
-  }
-
-  /// The source: role, session, date, and its generation and turn — or its
-  /// live turn.
-  String _meta(RecallRef ref) {
-    final date = ref.createdAt.split('T').first;
-    final where = ref.live == true
-        ? 'live turn ${ref.messageID ?? 0}'
-        : 'generation ${ref.generationSeq ?? 0} · turn ${ref.turnSeq}';
-    return '${ref.role} · transcript ${ref.sessionID} · $date · $where';
   }
 
   /// The corpus name ML-05 uses, spelled out for the partial warning.

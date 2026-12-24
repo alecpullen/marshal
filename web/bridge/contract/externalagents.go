@@ -48,6 +48,11 @@ type ExternalAgent struct {
 	// Plans says this agent can run a thread, and PlansProblem is why not.
 	Plans        bool   `json:"plans"`
 	PlansProblem string `json:"plansProblem,omitempty"`
+	// AccountOf is the agent this entry is another account of. Such an entry is
+	// listed as "<agent>@<account>" and is not edited as an agent.
+	AccountOf string `json:"accountOf,omitempty"`
+	// Person is the login of the person whose sign-in it is, when known.
+	Person string `json:"person,omitempty"`
 }
 
 // AgentOption is one choice an external agent offers for a session: its model,
@@ -169,6 +174,13 @@ type AgentProbe struct {
 // delete, which is what the DELETE route sends.
 type ExternalAgentSecret struct {
 	Value string `json:"value"`
+}
+
+// ExternalAgentAccountUpdate is PUT
+// /api/external-agents/{name}/accounts/{account}'s body.
+type ExternalAgentAccountUpdate struct {
+	Label  string `json:"label,omitempty"`
+	Person string `json:"person,omitempty"`
 }
 
 // ExternalAgentsAllow is PUT /api/external-agents/projects' body.

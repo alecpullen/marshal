@@ -292,6 +292,8 @@ var auditFragments = map[string]auditFragment{
 	"PUT /api/external-agents/projects":                     {Fragment: "changed where external agents may run"},
 	"PUT /api/external-agents/{name}/secrets/{variable}":    {Fragment: "wrote an external agent's secret"},
 	"DELETE /api/external-agents/{name}/secrets/{variable}": {Fragment: "removed an external agent's secret"},
+	"PUT /api/external-agents/{name}/accounts/{account}":    {Fragment: "changed an external agent's account"},
+	"DELETE /api/external-agents/{name}/accounts/{account}": {Fragment: "removed an external agent's account"},
 	"POST /api/external-agents/probe":                       {Fragment: "probed an external agent"},
 	"POST /api/external-agents/registry/fetch":              {Fragment: "fetched the agent registry"},
 	"POST /api/external-agents/registry/install":            {Fragment: "installed an external agent"},

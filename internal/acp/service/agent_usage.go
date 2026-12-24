@@ -103,20 +103,36 @@ func agentUsageTargets(cfg config.Config) []agentUsageTarget {
 	sort.Strings(names)
 
 	targets := make([]agentUsageTarget, 0, len(names))
-	for _, name := range names {
-		agent := cfg.ExternalAgents[name]
+	add := func(targetName string, agent config.ExternalAgentConfig) {
 		known, ok := extagent.CatalogFor(agent.Command)
 		if !ok || known.Usage == "" {
-			continue
+			return
 		}
 		title := agent.Label
 		if title == "" {
 			title = known.Title
 		}
 		if title == "" {
-			title = name
+			title = targetName
 		}
-		targets = append(targets, agentUsageTarget{name: name, title: title, cfg: agent})
+		targets = append(targets, agentUsageTarget{name: targetName, title: title, cfg: agent})
+	}
+	for _, name := range names {
+		agent := cfg.ExternalAgents[name]
+		add(name, agent)
+		accounts := make([]string, 0, len(agent.Accounts))
+		for account := range agent.Accounts {
+			accounts = append(accounts, account)
+		}
+		sort.Strings(accounts)
+		for _, account := range accounts {
+			full := name + "@" + account
+			resolved, err := cfg.ExternalAgent(full)
+			if err != nil {
+				continue
+			}
+			add(full, resolved)
+		}
 	}
 	return targets
 }

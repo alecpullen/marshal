@@ -67,11 +67,13 @@ const (
 	// The external agents a project's own starts may run on. An agent's
 	// change carries no detail — a command line can hold anything — and a
 	// secret's carries the agent and the variable's name, never the value.
-	AuditExternalAgentsChanged      = "external_agents_changed"
-	AuditExternalAgentsAllowed      = "external_agents_allowed"
-	AuditExternalAgentsRevoked      = "external_agents_revoked"
-	AuditExternalAgentSecretSet     = "external_agent_secret_set"
-	AuditExternalAgentSecretDeleted = "external_agent_secret_deleted"
+	AuditExternalAgentsChanged       = "external_agents_changed"
+	AuditExternalAgentsAllowed       = "external_agents_allowed"
+	AuditExternalAgentsRevoked       = "external_agents_revoked"
+	AuditExternalAgentSecretSet      = "external_agent_secret_set"
+	AuditExternalAgentSecretDeleted  = "external_agent_secret_deleted"
+	AuditExternalAgentAccountSet     = "external_agent_account_set"
+	AuditExternalAgentAccountRemoved = "external_agent_account_removed"
 	// An install from the ACP registry records the entry, its version and the
 	// first twelve characters of the checksum that was confirmed — enough to
 	// tell two releases apart, and no more.

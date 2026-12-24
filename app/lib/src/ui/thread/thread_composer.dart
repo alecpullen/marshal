@@ -61,6 +61,7 @@ class ThreadComposer extends StatefulWidget {
     this.picks = const [],
     this.attachChoices = const [],
     this.autofocus = false,
+    this.note,
     super.key,
     required this.model,
     required this.view,
@@ -100,6 +101,10 @@ class ThreadComposer extends StatefulWidget {
   final List<ComposerPick> picks;
   final List<MenuChoice> attachChoices;
   final bool autofocus;
+
+  /// One quiet line under the chips, when the host's reading leaves something
+  /// to say about the model the thread starts on.
+  final String? note;
 
   final ComposerModel model;
   final ThreadViewState view;
@@ -427,6 +432,11 @@ class _ThreadComposerState extends State<ThreadComposer> {
                     ),
                 ],
               ),
+              if (widget.note case final note? when note.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: Space.s4),
+                  child: Text(note, style: e.small.tint(e.muted)),
+                ),
               // What a command answered: its text, or its panel of rows, drawn
               // read-only (composer decision 2). It sits under the field it was
               // run from, so the words it answers are beside the words that

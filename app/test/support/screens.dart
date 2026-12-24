@@ -4393,6 +4393,27 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · new · limited provider',
+    ready: () => newTalkScreen(
+      models: const contract.ModelSlots(
+        default_: 'deepseek/deepseek-chat',
+        thread: 'ollama/qwen3-coder',
+      ),
+      usage: talkLimitedUsage(),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => newTalkScreen(
+          state: kind,
+          models: const contract.ModelSlots(
+            default_: 'deepseek/deepseek-chat',
+            thread: 'ollama/qwen3-coder',
+          ),
+          usage: talkLimitedUsage(),
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'threads · one',
     ready: () => talkPageScreen(),
     states: {

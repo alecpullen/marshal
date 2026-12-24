@@ -207,6 +207,7 @@ class _NewTalkPageState extends State<NewTalkPage> {
             talk: true,
             autofocus: true,
             picks: _picks(compact),
+            note: _start.modelNote,
             attachChoices: attach,
           ),
           below: [

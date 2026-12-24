@@ -127,6 +127,7 @@ class TalkDesk extends ChangeNotifier {
     final client = _clientFor(host);
     return TalkRoutes(
       models: client.models,
+      usage: client.planUsage,
       externalAgents: () => client.externalAgents(),
       recipes: () async => [
         for (final recipe in await client.recipes())

@@ -1412,6 +1412,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		b.WriteString("Implement the approved scope and run the relevant tests. Do not push or merge. If you are blocked on something the rules below do not settle, say plainly that human input is needed, and state the specific question and why you need it answered.\n")
 		b.WriteString(factoryImplementerStopsPrompt)
 		b.WriteString(factoryImplementerFactoryStepsPrompt)
+		b.WriteString(factoryImplementerVisualPrompt)
 		b.WriteString(factoryHoldContinueSection(item))
 		b.WriteString(checkoutBehind)
 		if effect.Round > 1 {
@@ -2202,6 +2203,17 @@ const factoryImplementerStopsPrompt = "Settle these yourself; never stop the rou
 // beside the stops rule because both settle a step the worker would otherwise
 // stop or hand back for.
 const factoryImplementerFactoryStepsPrompt = "The factory's own steps: pushing your branch, the delivery pull request's CI runs and its review all happen after you complete, never while you are working. A plan step that reads one of them — waiting for the first CI run of a job you added, checking the checks or the review, confirming the push — is finished by completing this round: do everything that comes before it, then complete and name that step in your report as the factory's to do, so the review can check it. Never hand the round back and never ask for it, because a step the factory has not taken yet cannot be read.\n"
+
+// factoryImplementerVisualPrompt makes looking at a visible change part of
+// building it (screens looked at, L1, L2): a fault its builder can see costs
+// minutes, and the same fault found by a reviewer costs a round. It is fixed
+// text, so the prompt prefix stays cache-stable.
+const factoryImplementerVisualPrompt = "If you change anything a person looks at in the Studio, look at it before you finish. " +
+	"Read .marshal/skills/marshal-building-screens.md first. " +
+	"Run scripts/ui-shots.sh --review with the names of the screens you touched, and open every picture it prints with image.view. " +
+	"Fix anything clipped, overlapping, wrapped badly, empty, mislabelled or unlike the plan, then render and look again. " +
+	"A new screen, or a new state of one, is registered in app/test/support/screens.dart first. " +
+	"Say in your report which screens, states and widths you viewed. If you have no image.view tool, render them anyway and say that nobody has looked at them.\n"
 
 // factoryChoicesOfferPrompt is the half of the choices guidance both roles
 // share: the ways forward are written under the question, one line each, and a

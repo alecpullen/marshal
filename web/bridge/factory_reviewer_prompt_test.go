@@ -37,7 +37,9 @@ func TestFactoryReviewPromptGrantsChecksButNotEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, unwanted := range []string{"cannot change the code", "scripts/ui-shots.sh"} {
+	// The implementer has its own visual rule (screens looked at, L1); what it
+	// must not carry is the reviewer's.
+	for _, unwanted := range []string{"cannot change the code", factoryReviewerVisualPrompt} {
 		if strings.Contains(implement, unwanted) {
 			t.Fatalf("implementer prompt carries the reviewer's guidance %q: %s", unwanted, implement)
 		}

@@ -205,6 +205,12 @@ class _TalkPlansState extends State<TalkPlans> {
             lines.add(
               'Nothing was submitted. Ask Marshal to show the plans again.',
             );
+            quiet = AskAction(
+              'Keep talking',
+              onTap: () {
+                if (press.sends == drawn) unawaited(_keepTalking());
+              },
+            );
           case ThreadReadyState.threadReadyPartial:
             final left = [
               for (final plan in plans)
@@ -231,7 +237,8 @@ class _TalkPlansState extends State<TalkPlans> {
               // The daemon refuses to approve under settings that moved.
               lines.add(
                 "The project's settings changed, so the rest cannot be started "
-                'from here. Approve the drafts on the Work page.',
+                'from here. Approve the drafts on the Work page, or put the '
+                'rest away and ask Marshal to show them again.',
               );
             } else {
               if ((card.changed ?? const []).isNotEmpty) {
@@ -252,6 +259,12 @@ class _TalkPlansState extends State<TalkPlans> {
                 ];
               }
             }
+            quiet = AskAction(
+              'Put the rest away',
+              onTap: () {
+                if (press.sends == drawn) unawaited(_keepTalking());
+              },
+            );
           case ThreadReadyState.threadReadyDone:
             attention = false;
             final started = plans.where((p) => p.started ?? false).length;

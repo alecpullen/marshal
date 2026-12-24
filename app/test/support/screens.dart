@@ -4345,6 +4345,52 @@ final screens = <ScreenCase>[
         for (final kind in requiredStates) kind: () => screen(state: kind),
       },
     ),
+  // The card's other states: each has a way out, not just the open card.
+  ScreenCase(
+    name: 'threads · documents · changed card',
+    ready: () => talkPlansScreen(
+      card: talkCard(contract.ThreadReadyState.threadReadyChanged),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkPlansScreen(
+          state: kind,
+          card: talkCard(contract.ThreadReadyState.threadReadyChanged),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · documents · partial card',
+    ready: () => talkPlansScreen(
+      card: talkCard(contract.ThreadReadyState.threadReadyPartial),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkPlansScreen(
+          state: kind,
+          card: talkCard(contract.ThreadReadyState.threadReadyPartial),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · documents · partial card under moved settings',
+    ready: () => talkPlansScreen(
+      card: talkCard(
+        contract.ThreadReadyState.threadReadyPartial,
+        changed: ['settings'],
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkPlansScreen(
+          state: kind,
+          card: talkCard(
+            contract.ThreadReadyState.threadReadyPartial,
+            changed: ['settings'],
+          ),
+        ),
+    },
+  ),
   // The Recall panel (ML-05): each state the panel draws has its own case,
   // built from a fixture instead of a call, so a screen test pumps it alone.
   ScreenCase(

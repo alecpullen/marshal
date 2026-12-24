@@ -135,6 +135,20 @@ WireNode _message(
   message: WireMessage(role: role, content: text, at: _ms(at)),
 );
 
+/// [talkWakePrompt] as it is sent after a lost session: the prefix stays
+/// first, and the restart notice follows it (`composeThreadUpdateNotice`).
+final talkRestartedWakePrompt = talkWakePrompt.replaceFirst(
+  '\n',
+  '\nThis conversation was started again and its earlier turns are gone. '
+      'The person\'s last messages were:\n'
+      '- Keep this one:\n'
+      '```\n'
+      '- not an item\n'
+      '```\n'
+      'Its documents are saved. Read them with thread_documents and '
+      'thread_read_document.\n\n',
+);
+
 /// The talk that made the plans, then the turn the daemon started.
 final talkItemsTranscript = StackSnapshot(
   sessionID: 's-1',

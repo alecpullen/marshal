@@ -6,6 +6,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_progress.dart';
+import 'package:marshal_app/src/model/thread_wake.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/talk_items.dart';
 import 'package:marshal_app/src/ui/marshal/talk_list.dart';
@@ -85,6 +86,20 @@ void main() {
         expect(text, isNot(contains(hidden)));
       }
       expect(store.node('msg:3')!.message!.content, isNot(contains('[')));
+    });
+
+    test('one sent after a lost session is still the same update', () {
+      final wake = ThreadWake.of(talkRestartedWakePrompt)!;
+      expect(talkRestartedWakePrompt, startsWith(threadUpdatePrefix));
+      expect(talkRestartedWakePrompt, contains('started again'));
+      expect(
+        [for (final each in wake.asked) each.title],
+        ['Sign-in', 'Switcher'],
+      );
+      expect(wake.words, '2 work items asked something');
+      for (final hidden in ['Keep this one', 'not an item', 'wi-1', 'q-1']) {
+        expect(wake.text, isNot(contains(hidden)));
+      }
     });
 
     test('only the exact prefix at the very start counts', () {

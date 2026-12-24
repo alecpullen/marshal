@@ -44,6 +44,10 @@ class ThreadWake {
     ],
   ].join('\n');
 
+  static final _entry = RegExp(
+    r'^- (.*) \(item [^,()]*, decision [^,()]*, kind [^()]*\)\s*$',
+  );
+
   /// The wake-up [prompt] is, or null when it is anything else. Only the exact
   /// prefix at the very start counts.
   static ThreadWake? of(String prompt) {
@@ -67,19 +71,16 @@ class ThreadWake {
       reason = '';
     }
 
-    // The daemon fences what the factory said; its own instructions follow.
-    var fenced = false;
+    // An item is found by the shape of its line, not by the block it is in:
+    // after a lost session the restart notice comes between the prefix and
+    // that block, quoting what the person typed, fences and all.
     for (final line in prompt.split('\n')) {
-      if (line.startsWith('```')) {
-        if (fenced) break;
-        fenced = true;
-        continue;
-      }
-      if (!fenced) continue;
-      if (line.startsWith('- ')) {
+      final entry = _entry.firstMatch(line);
+      if (entry != null) {
         close();
-        final ids = line.lastIndexOf(' (item ');
-        title = line.substring(2, ids < 2 ? line.length : ids).trim();
+        title = entry[1]!.trim();
+      } else if (!line.startsWith('  ')) {
+        close();
       } else if (line.startsWith('  question: ')) {
         question = line.substring('  question: '.length).trim();
       } else if (line.startsWith('  reason: ')) {

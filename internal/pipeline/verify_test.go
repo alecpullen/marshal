@@ -179,3 +179,34 @@ func TestCLICommandRunnerKillsProcessGroup(t *testing.T) {
 		t.Fatalf("command took %v, should have been killed within ~100ms", elapsed)
 	}
 }
+
+// TestCLICommandRunnerKeepsAllOfBothStreams: a command that writes more than a
+// pipe holds to both streams neither blocks nor loses any of it.
+func TestCLICommandRunnerKeepsAllOfBothStreams(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	script := `i=0; while [ $i -lt 40 ]; do head -c 8192 /dev/zero | tr '\0' o; head -c 8192 /dev/zero | tr '\0' e >&2; i=$((i+1)); done; echo LAST`
+	out, err := CLICommandRunner{}.Run(ctx, t.TempDir(), []string{"sh", "-c", script})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if o, e := strings.Count(out, "o"), strings.Count(out, "e"); o != 40*8192 || e != 40*8192 {
+		t.Fatalf("got %d bytes of stdout and %d of stderr, want %d of each", o, e, 40*8192)
+	}
+	if !strings.HasSuffix(out, "LAST\n") {
+		t.Fatal("the end of the output is missing")
+	}
+}
+
+// TestCLICommandRunnerDoesNotWaitForALeftover: a process the command leaves
+// behind does not hold up its result, or turn it into a failure.
+func TestCLICommandRunnerDoesNotWaitForALeftover(t *testing.T) {
+	start := time.Now()
+	out, err := CLICommandRunner{}.Run(context.Background(), t.TempDir(), []string{"sh", "-c", "sleep 15 & echo done"})
+	if err != nil || out != "done\n" {
+		t.Fatalf("Run = %q, %v; want done and no error", out, err)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("the result took %s", took)
+	}
+}

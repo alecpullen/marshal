@@ -35,7 +35,12 @@ class AnswerableAsk extends StatefulWidget {
     this.onOpenItem,
     this.showHeader = true,
     this.replyOpen = false,
+    this.namesHost = true,
   });
+
+  /// Whether a phone's card names the ask's host over itself. A screen that
+  /// knows there is only one host leaves it out.
+  final bool namesHost;
 
   final model.Ask ask;
   final AskPlacement placement;
@@ -115,7 +120,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (narrow)
+        if (narrow && widget.namesHost)
           Padding(
             padding: const EdgeInsets.only(left: Space.s4, bottom: Space.s4),
             child: Text(
@@ -455,6 +460,7 @@ AskKind askKindOf(model.AskKind kind) => switch (kind) {
   model.AskKind.completion => AskKind.decision,
   model.AskKind.planChange => AskKind.decision,
   model.AskKind.budgetPaused => AskKind.budgetPaused,
+  model.AskKind.plans => AskKind.decision,
 };
 
 /// One request a worker of a work item is parked on: which worker asks, and the

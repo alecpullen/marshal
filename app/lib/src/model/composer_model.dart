@@ -1142,6 +1142,9 @@ class ComposerModel extends ChangeNotifier {
   /// steer.
   bool _sending = false;
 
+  /// Whether a message is on its way, so another would be dropped.
+  bool get sending => _sending;
+
   /// Clears the draft once the bridge holds the send.
   ///
   /// The daemon's copy is cleared too, and only at the revision this device

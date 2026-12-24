@@ -370,7 +370,7 @@ class _ChecksTabState extends State<ChecksTab> {
     ),
     StateKind.planned => const StateMessage.planned(
       name: 'A history of checks',
-      note: 'This phase reads the current head only',
+      note: 'Only the current head is shown',
     ),
   };
 

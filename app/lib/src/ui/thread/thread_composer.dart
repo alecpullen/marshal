@@ -75,7 +75,24 @@ class ThreadComposer extends StatefulWidget {
     this.onReferenceSent,
     this.hint,
     this.consume,
+    this.quotes = const [],
+    this.quoted,
+    this.focusRequests,
+    this.onSend,
   });
+
+  /// Comments the next message carries, drawn over the field.
+  final List<ComposerQuote> quotes;
+
+  /// The lines those comments are sent as, ahead of what is typed, and what
+  /// marks them sent once the message is acknowledged.
+  final ({String text, VoidCallback sent}) Function()? quoted;
+
+  /// Each change puts the keyboard in the field.
+  final Listenable? focusRequests;
+
+  /// Told when a message is about to be sent.
+  final VoidCallback? onSend;
 
   /// Drawn as a talk's box (marshal-threads T8): [picks] before the model,
   /// more on the paperclip, and the keyboard taken when it opens.
@@ -148,6 +165,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
   void initState() {
     super.initState();
     widget.view.addListener(_syncFromThread);
+    widget.focusRequests?.addListener(_takeFocus);
     _text.addListener(_syncToThread);
     _focus.addListener(_onFocus);
     // Back restores focus to the field the person was typing in (D3): the
@@ -164,6 +182,10 @@ class _ThreadComposerState extends State<ThreadComposer> {
   @override
   void didUpdateWidget(ThreadComposer old) {
     super.didUpdateWidget(old);
+    if (old.focusRequests != widget.focusRequests) {
+      old.focusRequests?.removeListener(_takeFocus);
+      widget.focusRequests?.addListener(_takeFocus);
+    }
     if (old.view != widget.view) {
       old.view.removeListener(_syncFromThread);
       widget.view.addListener(_syncFromThread);
@@ -173,6 +195,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
 
   @override
   void dispose() {
+    widget.focusRequests?.removeListener(_takeFocus);
     widget.view.removeListener(_syncFromThread);
     _focus.removeListener(_onFocus);
     _focus.dispose();
@@ -181,6 +204,8 @@ class _ThreadComposerState extends State<ThreadComposer> {
       ..dispose();
     super.dispose();
   }
+
+  void _takeFocus() => _focus.requestFocus();
 
   /// Remembers where focus was when the person leaves this thread, so a
   /// return by Back puts the keyboard back in the draft they were writing.
@@ -227,26 +252,39 @@ class _ThreadComposerState extends State<ThreadComposer> {
     final model = widget.model;
     if (model.readOnly || _sending) return;
     final text = _text.text;
+    if (model.sending) return;
     final block = widget.referenceBlock?.call().trim() ?? '';
+    // A command is a command only at the start of its line: the comments wait.
+    final quoted = text.trimLeft().startsWith('/')
+        ? null
+        : widget.quoted?.call();
+    final comments = quoted?.text ?? '';
     if (block.isEmpty &&
+        comments.isEmpty &&
         model.mentions.isEmpty &&
         model.attachments.isEmpty &&
         (widget.consume?.call(text) ?? false)) {
       widget.view.draft = '';
       return;
     }
-    final message = block.isEmpty
+    final typed = comments.isEmpty
         ? text
-        : withMarshalReferenceBlock(text, block);
+        : [comments, text.trim()].where((part) => part.isNotEmpty).join('\n\n');
+    final message = block.isEmpty
+        ? typed
+        : withMarshalReferenceBlock(typed, block);
+    if (message.trim().isEmpty) return;
+    widget.onSend?.call();
     _sending = true;
     try {
       await model.send(message);
       if (model.failure != null) return;
-      if (block.isEmpty) return;
+      quoted?.sent();
+      if (block.isEmpty && comments.isEmpty) return;
       // The composer did not clear the field, because the acknowledged message
-      // carried the block too: the field still shows what the person typed.
+      // carried more than it: the field still shows what the person typed.
       if (widget.view.draft.trim() == text.trim()) widget.view.draft = '';
-      widget.onReferenceSent?.call();
+      if (block.isNotEmpty) widget.onReferenceSent?.call();
     } finally {
       _sending = false;
     }
@@ -314,6 +352,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 focusNode: _focus,
                 talk: widget.talk,
                 picks: widget.picks,
+                quotes: widget.quotes,
                 attachChoices: widget.attachChoices,
                 autofocus: widget.autofocus,
                 hint:

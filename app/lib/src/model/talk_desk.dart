@@ -12,6 +12,8 @@ import 'nav_model.dart' show projectName;
 import 'session_access_model.dart';
 import 'stack_store.dart';
 import 'talk_start_model.dart';
+import 'thread_paper.dart';
+import 'thread_press.dart';
 import 'thread_view_state.dart';
 import 'threads_model.dart';
 
@@ -44,6 +46,9 @@ class TalkDesk extends ChangeNotifier {
   final _watches = <String, MarshalWatch>{};
   final _earlier = <String, List<CoordinatorTask>>{};
   final _watchAsked = <String, int>{};
+
+  final _papers = <String, ThreadPaper>{};
+  final _presses = <String, ThreadPress>{};
 
   TalkStartModel? _start;
   ThreadViewState? _draft;
@@ -309,6 +314,29 @@ class TalkDesk extends ChangeNotifier {
         opener: () => threads.open(host, threadId),
       );
 
+  /// The documents of a thread and the comments on them.
+  ThreadPaper paperFor(String host, String threadId) =>
+      _papers['$host/$threadId'] ??= ThreadPaper(
+        host: host,
+        threadId: threadId,
+        clientFor: () => _clientFor(host),
+        changes: store,
+        version: () => store.threadsVersion(host),
+        read: readPreference,
+        write: writePreference,
+        now: () => store.now,
+      );
+
+  /// The presses on a thread's card. It outlives the page, so leaving and
+  /// coming back during a press cannot send a second one.
+  ThreadPress pressFor(String host, String threadId) =>
+      _presses['$host/$threadId'] ??= ThreadPress(
+        host: host,
+        threadId: threadId,
+        clientFor: () => _clientFor(host),
+        threads: threads,
+      );
+
   AgentOptionsModel optionsFor(String host, String sessionId) =>
       AgentOptionsModel.forSession(_clientFor(host), sessionId);
 
@@ -318,6 +346,12 @@ class TalkDesk extends ChangeNotifier {
     super.dispose();
     _disposed = true;
     store.removeListener(_placesMoved);
+    for (final paper in _papers.values) {
+      paper.dispose();
+    }
+    for (final press in _presses.values) {
+      press.dispose();
+    }
     _start?.dispose();
     _blank?.dispose();
     _draft?.dispose();

@@ -112,7 +112,7 @@ class _FixtureThreads extends ThreadsModel {
         changes: ChangeNotifier(),
         hosts: () => const [],
         version: (_) => 0,
-        clientFor: _client,
+        clientFor: talkClient,
       );
 
   final StateKind? state;
@@ -136,9 +136,153 @@ class _FixtureThreads extends ThreadsModel {
       : const {};
 }
 
-class _Canned implements Transport {
+/// A spec and three plans, as a thread's agent writes them.
+final talkDocuments = [
+  _document('d-spec', ThreadDocumentKind.threadSpec, 'Switching accounts', 0),
+  _document('d-1', ThreadDocumentKind.threadPlan, 'Accounts', 1),
+  _document('d-2', ThreadDocumentKind.threadPlan, 'Sign-in', 2, version: 2),
+  _document('d-3', ThreadDocumentKind.threadPlan, 'Switcher', 3),
+];
+
+ThreadDocument _document(
+  String id,
+  ThreadDocumentKind kind,
+  String title,
+  int order, {
+  int version = 1,
+}) => ThreadDocument(
+  id: id,
+  kind: kind,
+  title: title,
+  order: order,
+  version: version,
+  bytes: 400,
+  sha256: '$id-$version',
+  savedAt: '2026-11-17T04:00:00Z',
+);
+
+/// Each document's words, by document and version.
+const talkTexts = {
+  'd-spec@1':
+      '## Decisions\n\n'
+      '- **Sign-in is per account.** Each keeps its own token in the '
+      'keychain.\n'
+      '- **One account is active at a time.** Sessions already running keep '
+      'theirs.\n\n'
+      '## Not in scope\n\n'
+      'Sharing history between accounts.',
+  'd-1@1':
+      '## Steps\n\n1. Store each account under its own name.\n'
+      '2. List them for the picker.',
+  'd-2@1':
+      '## Steps\n\n1. Ask which account to sign in.\n'
+      '2. Keep the token for that account.',
+  'd-2@2':
+      '## Steps\n\n1. Ask which account to sign in.\n'
+      '2. Keep the token for that account, and remember it was used last.\n\n'
+      '```\ngo test ./internal/credentials\n```',
+  'd-3@1': '## Steps\n\n1. A switcher in the account menu.',
+};
+
+const _config = FactoryConfig(
+  repoID: 'r-marshal',
+  projectRoot: '/home/u/marshal',
+  hostID: 'local',
+  targetBranch: 'main',
+  workspace: '',
+  native: true,
+  implementerRouting: 'local/qwen3-coder',
+  reviewerRouting: 'local/qwen3-coder',
+  reviewerInstructions: '',
+  implementerAuto: true,
+  expectedChecks: [],
+  noRequiredCIAcknowledged: true,
+  maxRounds: 3,
+  ciPollSeconds: 30,
+  ciWaitSeconds: 600,
+);
+
+/// The card of the three plans, in [state].
+ThreadReady talkCard(
+  ThreadReadyState state, {
+  ThreadReadyPress? press,
+  String fingerprint = 'f-1',
+  String id = 'card-1',
+  List<String>? changed,
+}) {
+  final pressed =
+      state == ThreadReadyState.threadReadyPartial ||
+      state == ThreadReadyState.threadReadyDone;
+  final how = press ?? (pressed ? ThreadReadyPress.threadPressStart : null);
+  final plans = [
+    for (final (i, title) in const ['Accounts', 'Sign-in', 'Switcher'].indexed)
+      ThreadReadyPlan(
+        key: 'k$i',
+        documentID: 'd-${i + 1}',
+        version: i == 1 ? 2 : 1,
+        sha256: 'd-${i + 1}',
+        title: title,
+        projectID: 'p-marshal',
+        config: _config,
+        needs: i == 0 ? null : ['key:k${i - 1}'],
+        unchecked: i == 1 ? true : null,
+        itemID:
+            state == ThreadReadyState.threadReadyDone ||
+                (state == ThreadReadyState.threadReadyPartial && i == 0)
+            ? 'item-$i'
+            : null,
+        started:
+            how == ThreadReadyPress.threadPressStart &&
+                (state == ThreadReadyState.threadReadyDone ||
+                    (state == ThreadReadyState.threadReadyPartial && i == 0))
+            ? true
+            : null,
+        problem: state == ThreadReadyState.threadReadyPartial && i == 1
+            ? 'The queue is full.'
+            : null,
+      ),
+  ];
+  return ThreadReady(
+    id: id,
+    state: state,
+    title: 'Switching accounts',
+    plans: plans,
+    changed:
+        changed ??
+        (state == ThreadReadyState.threadReadyChanged ? ['d-2'] : null),
+    fingerprint: fingerprint,
+    press: how,
+    createdAt: '2026-11-17T04:00:00Z',
+  );
+}
+
+/// The thread whose plans are ready, with [card].
+Thread talkReadyThread(
+  ThreadReady? card, {
+  ThreadState state = ThreadState.threadPlansReady,
+}) => Thread(
+  id: 't-1',
+  title: 'Switching accounts',
+  projectIDs: const ['p-marshal'],
+  state: state,
+  line: '3 plans ready for you',
+  sessionID: 's-1',
+  revision: 1,
+  createdAt: '2026-11-17T04:00:00Z',
+  activeAt: '2026-11-17T04:10:00Z',
+  documents: 4,
+  ready: card,
+);
+
+class TalkTransport implements Transport {
   @override
   Future<Response> send(Request request) async {
+    final parts = request.path.split('/');
+    if (request.method == 'GET' &&
+        parts.length >= 5 &&
+        parts[4] == 'documents') {
+      return _documents(request, parts);
+    }
     final body = switch (request.path) {
       '/api/models' => jsonEncode(
         const ModelsConfig(
@@ -190,15 +334,35 @@ class _Canned implements Transport {
         : Response(status: 200, body: body);
   }
 
+  Response _documents(Request request, List<String> parts) {
+    if (parts.length == 5) {
+      return Response(
+        status: 200,
+        body: jsonEncode(ThreadDocuments(documents: talkDocuments).toJson()),
+      );
+    }
+    final document = talkDocuments.firstWhere((d) => d.id == parts[5]);
+    final version = request.query['version'] ?? '${document.version}';
+    return Response(
+      status: 200,
+      body: jsonEncode(
+        ThreadDocumentText(
+          document: document,
+          text: talkTexts['${document.id}@$version']!,
+        ).toJson(),
+      ),
+    );
+  }
+
   @override
   Stream<String> lines(Request request) => const Stream.empty();
 }
 
-BridgeClient _client(String host) => BridgeClient(_Canned());
+BridgeClient talkClient(String host) => BridgeClient(TalkTransport());
 
 TalkDesk talkDesk({StateKind? state, List<Thread>? threads}) => TalkDesk(
   store: TalkFixtureStore(),
-  clientFor: _client,
+  clientFor: talkClient,
   threads: _FixtureThreads(state, threads ?? talkThreads),
 );
 
@@ -259,5 +423,114 @@ Widget talkPageScreen({StateKind? state}) => TalkPage(
   now: talkNow,
   asks: const <inbox.Ask>[],
   storeFor: (_) => StackStore.seeded(_transcript),
+  onOpen: (_) {},
+);
+
+String _saved(String id, int version) =>
+    '{"document":{"id":"$id","version":$version}}';
+
+/// A turn that read the code and wrote the documents, then the next one that
+/// rewrote one.
+final _planning = StackSnapshot(
+  sessionID: 's-1',
+  rev: 1,
+  roots: const ['turn:1'],
+  nodes: [
+    const WireNode(
+      id: 'turn:1',
+      kind: 'turn',
+      children: ['msg:1', 'step:1', 'msg:2'],
+    ),
+    const WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content: 'Also keep the last used account across restarts.',
+      ),
+    ),
+    const WireNode(
+      id: 'step:1',
+      kind: 'step',
+      parent: 'turn:1',
+      children: ['tool:1'],
+      step: WireStep(headline: 'Saved the plans', startedAt: 0, endedAt: 40000),
+    ),
+    WireNode(
+      id: 'tool:1',
+      kind: 'tool',
+      parent: 'step:1',
+      tool: WireTool(
+        name: 'thread_save_document',
+        display: 'thread_save_document',
+        calls: [
+          WireCall(callID: 'c-1', output: _saved('d-spec', 1)),
+          WireCall(callID: 'c-2', output: _saved('d-2', 2)),
+        ],
+      ),
+    ),
+    const WireNode(
+      id: 'msg:2',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'assistant',
+        content:
+            'Done. Plan 2 now remembers the last account. I split the work '
+            'in three so each can be merged on its own.',
+      ),
+    ),
+  ],
+);
+
+/// A desk whose thread has its plans ready, reading a seeded transcript.
+class TalkFixtureDesk extends TalkDesk {
+  TalkFixtureDesk({
+    required super.store,
+    required super.clientFor,
+    required super.threads,
+    super.readPreference,
+    super.writePreference,
+  });
+
+  @override
+  StackStore storeFor(String host, String threadId, String sessionId) =>
+      StackStore.seeded(_planning);
+}
+
+TalkDesk talkPlansDesk({
+  StateKind? state,
+  ThreadReady? card,
+  Map<String, String>? preferences,
+  FleetStore? store,
+  BridgeClient Function(String host) clientFor = talkClient,
+}) {
+  final kept = preferences ?? <String, String>{};
+  return TalkFixtureDesk(
+    store: store ?? TalkFixtureStore(),
+    clientFor: clientFor,
+    threads: _FixtureThreads(state, [
+      talkReadyThread(card ?? talkCard(ThreadReadyState.threadReadyOpen)),
+      ...talkThreads.skip(1),
+    ]),
+    readPreference: (key) => kept[key],
+    writePreference: (key, value) => kept[key] = value,
+  );
+}
+
+/// A thread with documents and a card, as a phone or a wide window shows it.
+Widget talkPlansScreen({
+  StateKind? state,
+  ThreadReady? card,
+  bool documents = false,
+  Map<String, String>? preferences,
+}) => TalkPage(
+  desk: talkPlansDesk(state: state, card: card, preferences: preferences),
+  host: 'local',
+  id: 't-1',
+  state: state,
+  documents: documents,
+  now: talkNow,
   onOpen: (_) {},
 );

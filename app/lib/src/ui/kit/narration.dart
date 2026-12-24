@@ -18,7 +18,16 @@ import 'output_block.dart';
 /// it does: then its words are `accent` and underlined, as a `PropertyList`
 /// value that opens something is.
 class Narration extends StatefulWidget {
-  const Narration({super.key, required this.text, this.linkFor});
+  const Narration({
+    super.key,
+    required this.text,
+    this.linkFor,
+    this.document = false,
+  });
+
+  /// Drawn as a part of a document, whose headings are sized by their level
+  /// rather than as the strong line of a reply.
+  final bool document;
 
   /// The narration, as Markdown.
   final String text;
@@ -88,9 +97,19 @@ class _NarrationState extends State<Narration> {
       case 'h4':
       case 'h5':
       case 'h6':
+        if (!widget.document) {
+          return Text.rich(
+            TextSpan(children: _inline(context, node.children)),
+            style: e.bodyStrong,
+          );
+        }
+        final heading = switch (node.tag) {
+          'h1' => e.heading,
+          'h2' => e.title,
+          _ => e.strong,
+        };
         return Text.rich(
-          TextSpan(children: _inline(context, node.children)),
-          style: e.bodyStrong,
+          TextSpan(children: _inline(context, node.children, heading)),
         );
       case 'pre':
         final code = node.children?.whereType<md.Element>().firstOrNull;
@@ -117,6 +136,8 @@ class _NarrationState extends State<Narration> {
       case 'ol':
         final items =
             node.children?.whereType<md.Element>().toList() ?? const [];
+        // A list that opens part way, as one item of a document does.
+        final first = int.tryParse(node.attributes['start'] ?? '') ?? 1;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -129,7 +150,7 @@ class _NarrationState extends State<Narration> {
                     SizedBox(
                       width: Space.s20,
                       child: Text(
-                        node.tag == 'ol' ? '${index + 1}.' : '•',
+                        node.tag == 'ol' ? '${first + index}.' : '•',
                         style: e.body.tint(e.muted),
                       ),
                     ),
@@ -151,12 +172,17 @@ class _NarrationState extends State<Narration> {
   }
 
   /// The spans of one inline run, each role taken from the tokens.
-  List<InlineSpan> _inline(BuildContext context, List<md.Node>? nodes) {
+  List<InlineSpan> _inline(
+    BuildContext context,
+    List<md.Node>? nodes, [
+    TextStyle? base,
+  ]) {
     final e = Ember.of(context);
+    final plain = base ?? e.reading;
     final spans = <InlineSpan>[];
     for (final node in nodes ?? const <md.Node>[]) {
       if (node is md.Text) {
-        spans.add(TextSpan(text: node.text, style: e.reading));
+        spans.add(TextSpan(text: node.text, style: plain));
         continue;
       }
       if (node is! md.Element) continue;
@@ -191,7 +217,7 @@ class _NarrationState extends State<Narration> {
         case 'br':
           spans.add(const TextSpan(text: '\n'));
         default:
-          spans.addAll(_inline(context, node.children));
+          spans.addAll(_inline(context, node.children, base));
       }
     }
     return spans;

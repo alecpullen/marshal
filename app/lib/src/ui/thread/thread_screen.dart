@@ -1417,7 +1417,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     if (build != null) return build(tab);
     return StateMessage.planned(
       name: Inspector.labelFor(tab),
-      note: 'This tab arrives in a later task of F4',
+      note: 'This tab is not available yet',
     );
   }
 
@@ -1756,7 +1756,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
     ),
     StateKind.planned => StateMessage.planned(
       name: widget.thread.title,
-      note: 'This agent opens in a later phase',
+      note: 'This agent cannot be opened yet',
     ),
   };
 }

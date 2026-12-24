@@ -1009,8 +1009,14 @@ class _ShellState extends State<Shell> {
       // started inside Agents: the path says which (marshal-threads T6).
       case PlaceKind.marshal when place.talk != null:
         return PageBarData(
-          parentLabel: 'Marshal',
-          onParent: () => _leave(() => widget.onSelect(const Place.marshal())),
+          parentLabel: place.documents ? 'Thread' : 'Marshal',
+          onParent: () => _leave(
+            () => widget.onSelect(
+              place.documents
+                  ? Place.talk(host: place.host, id: place.talk)
+                  : const Place.marshal(),
+            ),
+          ),
           title: place.talk!.isEmpty ? 'New thread' : page?.title ?? 'Thread',
           facts: facts,
           actions: actions,

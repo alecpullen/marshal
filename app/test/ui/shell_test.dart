@@ -1084,7 +1084,10 @@ void main() {
         .where((message) => message.kind == StateKind.planned);
     expect(planned, isNotEmpty);
     expect(find.text('Settings'), findsWidgets);
-    expect(find.textContaining('later phase'), findsOneWidget);
+    expect(
+      find.text('Settings open once a host is connected.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('a thread no host lists says so, not that a phase brings it', (
@@ -1117,16 +1120,19 @@ void main() {
     );
 
     expect(find.text('Reliable session recovery'), findsWidgets);
-    expect(find.textContaining('is built'), findsOneWidget);
+    expect(find.textContaining('once its host is connected'), findsOneWidget);
     expect(find.textContaining('No host in this fleet'), findsNothing);
     expect(find.textContaining('arrives in F3'), findsNothing);
   });
 
-  testWidgets('places this phase builds say they are built', (tester) async {
-    // Automations and Library are real screens registered with the gallery;
-    // the shell simply has no per-host bridge to wire them yet, and a promise
-    // of a later phase would be untrue.
-    for (final kind in [PlaceKind.automations, PlaceKind.library]) {
+  testWidgets('a place with no host to read says so in plain words', (
+    tester,
+  ) async {
+    for (final kind in [
+      PlaceKind.automations,
+      PlaceKind.library,
+      PlaceKind.pulls,
+    ]) {
       final (shell, _) = shellAt(Place(kind));
       await tester.pumpWidget(
         EmberApp(brightness: Brightness.light, home: shell),
@@ -1135,21 +1141,11 @@ void main() {
       // The previous place slides out for `Motion.base` after a switch.
       await tester.pump(const Duration(milliseconds: 300));
 
-      expect(find.textContaining('is built'), findsOneWidget);
-      expect(find.textContaining('per-host bridge'), findsOneWidget);
-      expect(find.textContaining('later phase'), findsNothing);
+      expect(find.textContaining('once a host is connected.'), findsOneWidget);
+      for (final jargon in ['is built', 'bridge', 'phase']) {
+        expect(find.textContaining(jargon), findsNothing);
+      }
     }
-
-    // Pull requests is built and wired: a shell handed no pull model is the
-    // only one that falls back to the promise, and it says the screen exists.
-    final (shell, _) = shellAt(const Place(PlaceKind.pulls));
-    await tester.pumpWidget(
-      EmberApp(brightness: Brightness.light, home: shell),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('is built'), findsOneWidget);
-    expect(find.textContaining('later phase'), findsNothing);
   });
 
   testWidgets('an unreachable host is listed with its age', (tester) async {

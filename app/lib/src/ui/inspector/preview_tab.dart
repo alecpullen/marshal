@@ -70,7 +70,7 @@ class _PreviewTabState extends State<PreviewTab> {
     ),
     StateKind.planned => const StateMessage.planned(
       name: 'A desktop web view',
-      note: 'This phase opens the agent’s app in a browser',
+      note: 'The agent’s app opens in a browser',
     ),
   });
 

@@ -172,6 +172,13 @@ class ThreadsModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Keeps a thread as a route just answered it, and reads the list again so
+  /// that a read already on its way cannot put the older one back.
+  void adopt(String host, Thread thread) {
+    _keep(host, thread);
+    unawaited(refresh(host));
+  }
+
   Future<Thread> create(String host, ThreadCreateRequest request) async {
     final thread = await _clientFor(host).createThread(request);
     _keep(host, thread);

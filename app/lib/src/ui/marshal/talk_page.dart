@@ -9,14 +9,20 @@ import '../../model/session_access_model.dart';
 import '../../model/stack_store.dart';
 import '../../model/talk_desk.dart';
 import '../../model/talk_start_model.dart';
+import '../../model/thread_paper.dart';
+import '../../model/thread_press.dart';
+import '../../model/thread_saves.dart';
 import '../../model/thread_view_state.dart';
+import '../../model/transcript_reading.dart' show spanWords;
 import '../../model/threads_model.dart';
 import '../inbox/answerable_ask.dart' show AnswerAsk;
 import '../kit/kit.dart';
 import '../shared/start_frame.dart';
 import '../thread/thread_composer.dart';
 import '../thread/transcript.dart';
+import 'talk_documents.dart';
 import 'talk_list.dart';
+import 'talk_plans.dart';
 
 /// A thread that has not started (marshal-threads T6 to T8): three ways in
 /// and the box, with the chips the first message fixes. Nothing reaches a
@@ -245,7 +251,12 @@ class TalkPage extends StatefulWidget {
     this.now,
     this.storeFor,
     this.state,
+    this.documents = false,
   });
+
+  /// Whether this is the page of the thread's documents, for a window with no
+  /// room for them beside the talk.
+  final bool documents;
 
   final TalkDesk desk;
   final String? host;
@@ -274,6 +285,11 @@ class _TalkPageState extends State<TalkPage> {
   ThreadViewState? _view;
   String _session = '';
   bool _running = false;
+  ThreadPaper? _paper;
+  ThreadPress? _press;
+
+  /// Moves on when the keyboard is asked into the message box.
+  final _typing = ValueNotifier<int>(0);
 
   ThreadsModel get _threads => widget.desk.threads;
 
@@ -288,6 +304,7 @@ class _TalkPageState extends State<TalkPage> {
   void dispose() {
     _threads.removeListener(_changed);
     _release();
+    _typing.dispose();
     super.dispose();
   }
 
@@ -314,6 +331,8 @@ class _TalkPageState extends State<TalkPage> {
     final entry = _threads.entry(widget.host, widget.id);
     if (entry == null) return;
     final (host: host, thread: thread) = entry;
+    _paper ??= widget.desk.paperFor(host, thread.id);
+    _press ??= widget.desk.pressFor(host, thread.id);
     final session = thread.sessionID ?? '';
     final running = thread.state == ThreadState.threadWorking;
     if (session.isNotEmpty && session != _session) {
@@ -348,9 +367,34 @@ class _TalkPageState extends State<TalkPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([widget.desk.store, ?_paper, ?_press]),
+    builder: (context, _) => LayoutBuilder(
+      builder: (context, box) => _page(
+        context,
+        // Room for the documents and a talk no narrower than they are.
+        width: box.maxWidth,
+        beside: box.maxWidth >= Layout.documentsMin * 2,
+      ),
+    ),
+  );
+
+  Widget _page(
+    BuildContext context, {
+    required double width,
+    required bool beside,
+  }) {
     final entry = _threads.entry(widget.host, widget.id);
     final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final paper = _paper;
+    // The thread counts its documents, so a list that cannot be read still
+    // has its place, which says so.
+    final written =
+        entry != null &&
+        paper != null &&
+        (paper.hasDocuments || (entry.thread.documents ?? 0) > 0);
+    final ownPage = widget.documents && !beside && paper != null;
+    final docked = beside && written && !paper.closed;
     final choices = entry == null
         ? const <MenuChoice>[]
         : talkChoices(
@@ -360,6 +404,12 @@ class _TalkPageState extends State<TalkPage> {
             onDeleted: () => widget.onOpen(const Place.talk()),
           );
     final actions = [
+      if (beside && written && paper.closed)
+        Btn(
+          paper.summary,
+          icon: Glyphs.doc_text,
+          onTap: () => paper.closed = false,
+        ),
       if (choices.isNotEmpty)
         Menu(
           icon: true,
@@ -370,7 +420,18 @@ class _TalkPageState extends State<TalkPage> {
     ];
     final title = entry?.thread.title ?? 'Thread';
     final where = entry == null || compact ? null : _where(entry);
-    return Column(
+    final panel = entry == null || paper == null || !(docked || ownPage)
+        ? null
+        : TalkDocuments(
+            key: ValueKey('documents/${entry.host}/${entry.thread.id}'),
+            paper: paper,
+            now: () => widget.now ?? widget.desk.store.now,
+            docked: docked,
+            onClose: docked ? () => paper.closed = true : null,
+            stale: !_live(entry.host),
+            state: widget.state,
+          );
+    final page = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TopBarScope.maybeOf(context)
@@ -381,12 +442,114 @@ class _TalkPageState extends State<TalkPage> {
               actions: actions,
               compact: compact,
             ),
-        Expanded(child: _body(context, entry)),
+        if (ownPage && panel != null) ...[
+          Expanded(child: panel),
+          if (paper.unsent.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.all(Space.s12),
+              child: Btn.primary(
+                'Send ${paper.unsent.length == 1 ? '1 comment' : '${paper.unsent.length} comments'}…',
+                expand: true,
+                onTap: _toMessage,
+              ),
+            ),
+        ] else ...[
+          if (written && !beside)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.s12,
+                Space.s8,
+                Space.s12,
+                0,
+              ),
+              child: _documentsRow(context, paper),
+            ),
+          Expanded(child: _body(context, entry, beside)),
+        ],
+      ],
+    );
+    if (!docked || panel == null) return page;
+    // The documents take what a talk as wide as they are can spare.
+    final side = (width * 0.42).clamp(Layout.documentsMin, Layout.documents);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: page),
+        SizedBox(width: side, child: panel),
       ],
     );
   }
 
-  Widget _body(BuildContext context, TalkEntry? entry) {
+  /// The row at the top of a narrow thread that opens its documents.
+  Widget _documentsRow(BuildContext context, ThreadPaper paper) {
+    final e = Ember.of(context);
+    return Box.flush(
+      onTap: _openDocuments,
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s12),
+        child: Row(
+          children: [
+            Icon(Glyphs.doc_text, size: Sizes.iconRow, color: e.muted),
+            const SizedBox(width: Space.s8),
+            Expanded(child: Text(paper.summary, style: e.bodyStrong)),
+            Icon(Glyphs.chevron_right, size: Sizes.iconInline, color: e.faint),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openDocuments() => widget.onOpen(
+    Place.talk(host: widget.host, id: widget.id, documents: true),
+  );
+
+  /// From the documents' page to the message box, where the comments wait.
+  void _toMessage() {
+    _view?.rememberFocus(ThreadFocus.composer);
+    widget.onOpen(Place.talk(host: widget.host, id: widget.id));
+  }
+
+  bool _live(String host) =>
+      widget.desk.store.hosts.any((each) => each.name == host && each.live);
+
+  String _projectNameOf(String host, String id) {
+    for (final project in widget.desk.store.projects(host: host)) {
+      if (SessionAccessModel.factoryId(project) == id) {
+        return projectName(project.root);
+      }
+    }
+    return 'another project';
+  }
+
+  /// What a turn's work line says when the turn saved documents (T24), and
+  /// where it goes.
+  ({String words, VoidCallback open})? _saved(
+    List<String> nodeIds,
+    int? duration,
+    bool beside,
+  ) {
+    final paper = _paper;
+    final store = _store;
+    if (paper == null || store == null || !paper.hasDocuments) return null;
+    final saves = savedDocuments([for (final id in nodeIds) ?store.node(id)]);
+    final words = paper.savedWords(saves);
+    if (words == null) return null;
+    final (:document, :version) = paper.savedFirst(saves)!;
+    return (
+      words: duration == null ? words : '$words · ${spanWords(duration)}',
+      open: () {
+        paper
+          ..closed = false
+          ..select(document, since: version > 1 ? version - 1 : version);
+        if (!beside) _openDocuments();
+      },
+    );
+  }
+
+  static String _capital(String words) =>
+      words.isEmpty ? words : words[0].toUpperCase() + words.substring(1);
+
+  Widget _body(BuildContext context, TalkEntry? entry, bool beside) {
     final e = Ember.of(context);
     final refused = widget.desk.store.hosts.any(
       (host) => host.name == widget.host && host.refused,
@@ -431,10 +594,28 @@ class _TalkPageState extends State<TalkPage> {
     final composer = _composer;
     final store = _store;
     final view = _view;
+    // The plans are answered on their card, so their ask is not pinned too.
     final asks = [
       for (final ask in widget.asks)
-        if (ask.thread?.host == host && ask.thread?.id == thread.sessionID) ask,
+        if (ask.kind != inbox.AskKind.plans &&
+            ask.thread?.host == host &&
+            ask.thread?.id == thread.sessionID)
+          ask,
     ];
+    final paper = _paper;
+    final press = _press;
+    final ready = thread.ready;
+    final card = ready == null || press == null || closed
+        ? null
+        : TalkPlans(
+            key: ValueKey('plans/$host/${thread.id}'),
+            press: press,
+            card: ready,
+            projectName: (id) => _projectNameOf(host, id),
+            live: _live(host) && widget.state != StateKind.stale,
+            onKeepTalking: () => _typing.value++,
+          );
+
     final note = [
       if (thread.restartedAt != null)
         'This thread was started again, and its earlier turns are gone.',
@@ -449,13 +630,17 @@ class _TalkPageState extends State<TalkPage> {
                   padding: const EdgeInsets.all(Space.s24),
                   child: thread.state == ThreadState.threadWorking
                       ? const StateMessage.loading()
-                      : StateMessage.empty(message: thread.line),
+                      : card ?? StateMessage.empty(message: thread.line),
                 )
               : Transcript(
+                  tail: card,
+                  restAtTail: card != null,
+                  workHeading: (ids, duration) => _saved(ids, duration, beside),
                   store: store,
                   view: view,
                   asks: asks,
                   asksFlush: true,
+                  asksNameHost: widget.desk.store.hosts.length > 1,
                   onAnswer: widget.onAnswer,
                   now: widget.now,
                   running: thread.state == ThreadState.threadWorking,
@@ -497,6 +682,26 @@ class _TalkPageState extends State<TalkPage> {
                       hint: 'Message Marshal',
                       talk: true,
                       agentOptions: _options,
+                      focusRequests: _typing,
+                      onSend: _press?.clearNote,
+                      quotes: [
+                        for (final c in paper?.unsent ?? const [])
+                          ComposerQuote(
+                            on: _capital(paper!.nameOf(c.document)),
+                            quote: plainWords(c.quote),
+                            text: c.text,
+                            onRemove: () => paper.resolve(c.id),
+                          ),
+                      ],
+                      quoted: paper == null
+                          ? null
+                          : () {
+                              final quoted = paper.quoted;
+                              return (
+                                text: quoted.text,
+                                sent: () => paper.markSent(quoted.ids),
+                              );
+                            },
                     ),
                 ],
               ),

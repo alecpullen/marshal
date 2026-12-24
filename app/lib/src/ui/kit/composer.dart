@@ -34,6 +34,24 @@ class ComposerChip {
   final String? tooltip;
 }
 
+/// A comment the next message carries: what it is on, the words it quotes and
+/// what was written.
+@immutable
+class ComposerQuote {
+  const ComposerQuote({
+    required this.on,
+    required this.quote,
+    required this.text,
+    required this.onRemove,
+  });
+
+  /// "Plan 2 (Sign-in)".
+  final String on;
+  final String quote;
+  final String text;
+  final VoidCallback onRemove;
+}
+
 /// One chip of a composer that chooses something before a send: the project,
 /// who runs it. [label] is the value in use.
 @immutable
@@ -88,7 +106,12 @@ class Composer extends StatelessWidget {
     this.attachChoices = const [],
     this.autofocus = false,
     this.sendBlocked,
+    this.quotes = const [],
   });
+
+  /// Comments the next message carries, each drawn as the lines it quotes
+  /// above the field.
+  final List<ComposerQuote> quotes;
 
   /// Drawn as a talk's box: the paperclip first, then the chips, and an arrow
   /// for Send.
@@ -264,6 +287,49 @@ class Composer extends StatelessWidget {
     ),
   );
 
+  Widget _quote(Ember e, ComposerQuote quote) => Padding(
+    padding: const EdgeInsets.only(bottom: Space.s6),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(color: e.border, width: Space.s2),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.only(left: Space.s8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    '${quote.on}: ${quote.quote}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.small.tint(e.muted),
+                  ),
+                  Text(
+                    quote.text,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: e.small,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        IconBtn(
+          Glyphs.xmark_circle_fill,
+          tooltip: 'Remove this comment',
+          onTap: quote.onRemove,
+        ),
+      ],
+    ),
+  );
+
   Widget _paperclip() {
     if (attachChoices.isEmpty) {
       return IconBtn(
@@ -338,6 +404,19 @@ class Composer extends StatelessWidget {
           children: [
             if (suggestions != null) ...[
               suggestions!,
+              const SizedBox(height: Space.s8),
+            ],
+            if (quotes.isNotEmpty) ...[
+              ConstrainedBox(
+                // Many comments scroll rather than push the field away.
+                constraints: const BoxConstraints(maxHeight: Sizes.quotes),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [for (final quote in quotes) _quote(e, quote)],
+                  ),
+                ),
+              ),
               const SizedBox(height: Space.s8),
             ],
             if (chips.isNotEmpty) ...[

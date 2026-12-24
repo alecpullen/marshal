@@ -76,6 +76,7 @@ class TalkPlaceHost extends StatelessWidget {
             desk: desk,
             host: shown.host,
             id: id,
+            documents: shown.documents,
             onOpen: navigation.go,
             asks: services.attention.inbox.asks,
             onAnswer: services.attention.inbox.answer,

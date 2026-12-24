@@ -103,6 +103,31 @@ void main() {
     );
   });
 
+  test('plans ready are one ask that opens the thread', () async {
+    final (fixture, _) = await start([
+      talkReadyThread(talkCard(ThreadReadyState.threadReadyOpen)),
+    ]);
+    final threads = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+    addTearDown(threads.dispose);
+    final model = InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+      threads: threads,
+    );
+    addTearDown(model.dispose);
+    await settle();
+
+    final ask = model.asks.single;
+    expect(ask.kind, AskKind.plans);
+    expect(ask.blocking, isTrue);
+    expect(ask.title, '3 plans ready for you');
+    expect(ask.thread?.talkId, 't-1');
+    expect(
+      [for (final action in ask.actions) (action.label, action.kind)],
+      [('Review', AskActionKind.open)],
+    );
+  });
+
   test('typing in a thread not started reaches no daemon', () async {
     final (fixture, bridge) = await start([]);
     final kept = <String, String>{};

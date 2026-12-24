@@ -4312,6 +4312,14 @@ final screens = <ScreenCase>[
         kind: () => talkPageScreen(state: kind),
     },
   ),
+  ScreenCase(
+    name: 'threads · documents',
+    ready: () => talkPlansScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkPlansScreen(state: kind),
+    },
+  ),
   // The Recall panel (ML-05): each state the panel draws has its own case,
   // built from a fixture instead of a call, so a screen test pumps it alone.
   ScreenCase(

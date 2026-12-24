@@ -108,6 +108,8 @@ class _GalleryState extends State<Gallery> {
         ..._section('WorkRow', _workRows()),
         ..._section('LargeTitleScaffold', _largeTitles()),
         ..._section('PlanChecklist', _planChecklists()),
+        ..._section('DocumentPanel', _documentPanels()),
+        ..._section('PlansCard', _plansCards()),
         ..._section('KitTable', _kitTables()),
         ..._section('SwipeRow', _swipeRows()),
         ..._section('ActionBar', _actionBars()),
@@ -857,6 +859,90 @@ class _GalleryState extends State<Gallery> {
           PlanStep('Write down what changed'),
         ],
       ),
+    ),
+  ];
+
+  /// The documents beside a talk: what changed, a comment, an earlier
+  /// version, and a part that could not be read.
+  List<Widget> _documentPanels() => [
+    _narrow(
+      Layout.documents,
+      SizedBox(
+        height: Layout.pageList,
+        child: DocumentPanel(
+          tabs: const [
+            TabItem('Spec', tip: 'Switching accounts'),
+            TabItem('1 Accounts', tip: 'Plan 1: Accounts'),
+            TabItem('2 Sign-in', tip: 'Plan 2: Sign-in'),
+          ],
+          index: 0,
+          onTab: (_) {},
+          onClose: _noop,
+          title: 'Switching accounts',
+          versionWords: 'Version 2 of 2',
+          onEarlier: _noop,
+          removed: 1,
+          onComment: (_, _, _) {},
+          blocks: const [
+            DocBlock(text: '## Decisions'),
+            DocBlock(
+              text: '- **Sign-in is per account.** Each keeps its own token.',
+              notes: [
+                DocNote(
+                  who: 'You · 4m',
+                  text: 'Also keep the last-used account across restarts.',
+                  onResolve: _noop,
+                ),
+              ],
+            ),
+            DocBlock(
+              text: '- **One account is active at a time.**',
+              changed: true,
+            ),
+          ],
+        ),
+      ),
+    ),
+    _narrow(
+      Layout.documents,
+      SizedBox(
+        height: Layout.documents,
+        child: DocumentPanel(
+          tabs: const [TabItem('Spec')],
+          index: 0,
+          onTab: (_) {},
+          docked: false,
+          state: StateMessage.error(
+            message: 'The documents could not be read.',
+            retry: const StateAction('Try again', onTap: _noop),
+          ),
+        ),
+      ),
+    ),
+  ];
+
+  /// The card that approves plans, in each of its states.
+  List<Widget> _plansCards() => const [
+    PlansCard(
+      identity: 'open',
+      title: '3 plans ready',
+      lines: [
+        'Accounts, Sign-in, then Switcher. Each is one pull request, and they '
+            'build in that order.',
+      ],
+      notes: [PlanNote('Sign-in could not be checked.', warn: true)],
+      actions: [
+        AskAction('Approve and start', onTap: _noop, primary: true),
+        AskAction('Submit as drafts', onTap: _noop),
+      ],
+      quiet: AskAction('Keep talking', onTap: _noop),
+    ),
+    PlansCard(identity: 'busy', title: '3 plans ready', busy: 'Starting…'),
+    PlansCard(
+      identity: 'done',
+      title: 'Started 3 items',
+      lines: ['1. Accounts · started'],
+      attention: false,
     ),
   ];
 
@@ -2348,6 +2434,12 @@ class _GalleryState extends State<Gallery> {
             open: true,
             onTap: _noop,
           ),
+          WorkLine(
+            words: 'Updated the spec and plan 2 · 40 s',
+            open: false,
+            onTap: _noop,
+            lead: _noop,
+          ),
         ],
       ),
     ),
@@ -2507,6 +2599,21 @@ class _GalleryState extends State<Gallery> {
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Composer(
+            controller: _composer,
+            hint: 'Message Marshal',
+            talk: true,
+            mode: null,
+            quotes: const [
+              ComposerQuote(
+                on: 'Plan 2 (Sign-in)',
+                quote: 'The sign-in page offers the last account first.',
+                text: 'Only when it was used this week.',
+                onRemove: _noop,
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.s12),
           Composer(
             controller: _composer,
             hint: 'What do you want to build?',

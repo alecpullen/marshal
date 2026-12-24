@@ -1270,6 +1270,27 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     ),
   );
   await r.call('openThread', () => c.openThread('thread-1'));
+  await r.call('thread', () => c.thread('thread-1'));
+  await r.call('threadDocuments', () => c.threadDocuments('thread-1'));
+  await r.call(
+    'threadDocument',
+    () => c.threadDocument('thread-1', 'document-1', version: 1),
+  );
+  await r.call(
+    'pressThreadReady',
+    () => c.pressThreadReady(
+      'thread-1',
+      'card-1',
+      const ThreadPressRequest(
+        press: ThreadReadyPress.threadPressDrafts,
+        fingerprint: 'fingerprint-1',
+      ),
+    ),
+  );
+  await r.call(
+    'closeThreadReady',
+    () => c.closeThreadReady('thread-1', 'card-1'),
+  );
   await r.call('closeThread', () => c.closeThread('thread-1'));
   await r.call('deleteThread', () => c.deleteThread('thread-1'));
   await r.call(

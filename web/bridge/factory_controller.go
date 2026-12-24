@@ -1011,7 +1011,21 @@ func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *F
 // the scheduler, which holds the journal view, restacks at the boundary
 // instead. `next` is therefore what the item says it continues into, and the
 // restack rule can still revise it at the boundary it belongs to.
+// factoryResumeTo is the kind of the step the resume at the end of the journal
+// continues into, or "" when it derives none (see factoryResumeEffect).
 func factoryResumeTo(i FactoryItem, now time.Time) string {
+	if e := factoryResumeEffect(i, now); e != nil {
+		return e.Kind
+	}
+	return ""
+}
+
+// factoryResumeEffect is the effect the item continues into when its next step
+// is derived from the journal alone (no fresh observation): the step a status
+// route names as `next` and the worker role it runs as. Its derivation clears a
+// decision on a copy as a retry would, so the step is the one after the retry
+// rather than the stop itself.
+func factoryResumeEffect(i FactoryItem, now time.Time) *FactoryEffect {
 	cleared := factoryCopy(i)
 	cleared.Decision = nil
 	if i.Decision != nil {
@@ -1073,16 +1087,17 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 		// asked the person a question and is not finished: its next step is the
 		// round's next implement, never a publish of a head the question may
 		// still change.
-		if step := factoryUnpublishedRoundStep(i); step != "" {
-			return step
+		step := "publish"
+		if owed := factoryUnpublishedRoundStep(i); owed != "" {
+			step = owed
 		}
-		return "publish"
+		return &FactoryEffect{Kind: step, WorkerRole: "implementer"}
 	}
 	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)
 	if err != nil || e == nil {
-		return ""
+		return nil
 	}
-	return e.Kind
+	return e
 }
 
 // factoryRoundUnpublished reports whether the item's newest round published a
@@ -2799,6 +2814,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// describes the approved work (design C2 of the routing spec).
 				if len(i.Rounds) == 0 {
 					return i, nil, fmt.Errorf("factory: no round after reviewer park")
+				}
+				if len(i.Approvals) == 0 {
+					// No approved configuration to derive the next step under.
+					return i, nil, nil
 				}
 				// The reviewer read this head while its checks were still running,
 				// so the round's evidence is copied here as it is after a publish:
@@ -7935,7 +7954,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 						if _, _, waiting := c.providerWait(i); waiting {
 							return nil
 						}
-						if _, held := c.providerHeld(i, e.Kind); held {
+						if _, held := c.providerHeld(i, e.Kind, e.WorkerRole); held {
 							return nil
 						}
 					}
@@ -7955,7 +7974,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 						// is sent when the pause lifts (factory_provider_limits.go).
 						return nil
 					}
-					if _, held := c.providerHeld(i, e.Kind); held {
+					if _, held := c.providerHeld(i, e.Kind, e.WorkerRole); held {
 						// The provider's plan is too full to start the turn on, so it
 						// waits for the window that is full to reset rather than
 						// spending the turn on a refusal (factory_provider_usage.go,
@@ -8233,7 +8252,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// A step whose provider's plan is too full to start a turn on is refused
 		// before the lane is taken, so the item holds none while it waits
 		// (factory_provider_usage.go, plan 4 decision 2).
-		if _, held := c.providerHeld(i, kind); held {
+		if _, held := c.providerHeld(i, kind, role); held {
 			gated = true
 			gatedKind, gatedRole = kind, role
 			return false
@@ -8860,7 +8879,7 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 				// pause lifts.
 				continue
 			}
-			if _, held := c.providerHeld(item, e.Kind); held {
+			if _, held := c.providerHeld(item, e.Kind, e.WorkerRole); held {
 				// The continuation spends a turn on a provider whose plan is too
 				// full to start one; it is sent when the window resets or a
 				// reading drops below the threshold (plan 4 decision 2).

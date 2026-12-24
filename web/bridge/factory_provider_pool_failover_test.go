@@ -106,12 +106,12 @@ func TestProviderHeldAllowsPoolOverflow(t *testing.T) {
 	}
 	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
 	usage.set(reading("beta", "week", 0.10, 40*time.Minute, clock.at))
-	if hold, held := c.providerHeld(item, "implement"); held {
+	if hold, held := c.providerHeld(item, "implement", "implementer"); held {
 		t.Fatalf("a pooled item with an open overflow route is held: %+v", hold)
 	}
 
 	usage.set(reading("beta", "week", 0.98, 40*time.Minute, clock.at))
-	if hold, held := c.providerHeld(item, "implement"); !held {
+	if hold, held := c.providerHeld(item, "implement", "implementer"); !held {
 		t.Fatalf("a pooled item whose every route is full is not held: %+v", hold)
 	}
 }

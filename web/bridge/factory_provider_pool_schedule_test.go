@@ -1423,6 +1423,7 @@ func TestAReviewRefusedForCapacityTriesTheNextRoute(t *testing.T) {
 func TestAReviewWaitsOnlyWhenItsWholePoolIsPaused(t *testing.T) {
 	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
 	c := NewFactoryController(nil, nil, clock.now)
+	reviewer := FactoryWorker{AgentID: "reviewer-wait", SessionID: "review-wait-session", Role: "reviewer", SpawnEffectID: "review-wait-1"}
 	item := FactoryItem{
 		ID:    "review-wait",
 		State: "reviewing",
@@ -1431,6 +1432,11 @@ func TestAReviewWaitsOnlyWhenItsWholePoolIsPaused(t *testing.T) {
 			Config:             FactoryConfig{ReviewerPool: "pilot"},
 			ReviewerPoolRoutes: schedulePoolRoutes(),
 		}},
+		Workers: []FactoryWorker{reviewer},
+		Effects: []FactoryEffect{
+			{ID: "review-wait-1", Kind: "spawn", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "review-wait-1", Confirmed: true, Worker: &reviewer}},
+			{ID: "review-wait-2", Kind: "review", Status: "prepared", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1, Worker: &reviewer},
+		},
 	}
 	c.pauseProvider("other", &FactoryProviderLimitedError{Provider: "alpha", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
 	if provider, _, waiting := c.providerWait(item); waiting {
@@ -1439,6 +1445,89 @@ func TestAReviewWaitsOnlyWhenItsWholePoolIsPaused(t *testing.T) {
 	c.pauseProvider("other", &FactoryProviderLimitedError{Provider: "beta", RetryAfter: 3 * time.Minute, Cause: errors.New("HTTP 429")})
 	if _, _, waiting := c.providerWait(item); !waiting {
 		t.Fatal("a review whose whole pool is paused does not wait")
+	}
+}
+
+// TestAReviewerSpawnDrawsFromTheReviewerPool pins that a spawn or resume checks
+// the pool of the worker it starts, not the pool of the last effect: after an
+// implementer park, a reviewer spawn belongs to the reviewer's pool.
+func TestAReviewerSpawnDrawsFromTheReviewerPool(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	usage := newPlanUsageStub()
+	c := NewFactoryController(nil, nil, clock.now)
+	c.SetPlanUsage(usage.seam())
+	implementer := FactoryWorker{AgentID: "impl", Role: "implementer"}
+	item := FactoryItem{
+		ID:    "spawn-reviewer-pool",
+		State: "checking",
+		Approvals: []FactoryApproval{{
+			Revision:              1,
+			Config:                FactoryConfig{ImplementerPool: "pilot", ReviewerPool: "pilot"},
+			ImplementerPoolRoutes: []FactoryProviderPoolRoute{{Model: "beta/model"}},
+			ReviewerPoolRoutes:    []FactoryProviderPoolRoute{{Model: "alpha/model"}},
+		}},
+		Workers: []FactoryWorker{implementer},
+		Effects: []FactoryEffect{{
+			ID: "park", Kind: "park", Status: "completed", WorkerRole: "implementer", ApprovalRevision: 1, Worker: &implementer,
+		}},
+	}
+	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
+	usage.set(reading("beta", "week", 0.10, 40*time.Minute, clock.at))
+	if hold, held := c.providerHeld(item, "spawn", "reviewer"); !held {
+		t.Fatalf("a reviewer spawn was not held on the full reviewer pool: %+v", hold)
+	}
+	if hold, held := c.providerHeld(item, "spawn", "implementer"); held {
+		t.Fatalf("an implementer spawn was held on the reviewer pool: %+v", hold)
+	}
+}
+
+// TestAReviewerParkDoesNotBlockTheImplementerTurn pins that providerWait reads
+// the step the item would run next: after a reviewer park, a paused reviewer
+// pool does not hold the implementer's repair, while a paused implementer pool
+// does.
+func TestAReviewerParkDoesNotBlockTheImplementerTurn(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(nil, nil, clock.now)
+	route := func(model string) json.RawMessage {
+		return json.RawMessage(`{"model":"` + model + `"}`)
+	}
+	conf := FactoryConfig{
+		ImplementerPool:    "pilot",
+		ReviewerPool:       "pilot",
+		ImplementerRouting: route("beta/model"),
+		ReviewerRouting:    route("alpha/model"),
+	}
+	item := FactoryItem{
+		ID:    "reviewer-park-implementer",
+		State: "reviewing",
+		Approvals: []FactoryApproval{
+			{
+				Revision:              1,
+				Config:                conf,
+				ImplementerPoolRoutes: []FactoryProviderPoolRoute{{Model: "beta/model"}},
+				ReviewerPoolRoutes:    []FactoryProviderPoolRoute{{Model: "alpha/model"}},
+			},
+			{
+				Revision:              2,
+				Config:                conf,
+				ImplementerPoolRoutes: []FactoryProviderPoolRoute{{Model: "beta/model"}},
+				ReviewerPoolRoutes:    []FactoryProviderPoolRoute{{Model: "alpha/model"}},
+			},
+		},
+		Rounds:  []FactoryRound{{Number: 1, ApprovalRevision: 1, HeadSHA: "head", BaseSHA: "base"}},
+		Workers: []FactoryWorker{{AgentID: "impl", Role: "implementer"}, {AgentID: "rev", Role: "reviewer"}},
+		Effects: []FactoryEffect{{ID: "park-review", Kind: "park", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1}},
+	}
+	if kind, role := c.factoryNextWorkerTurn(item); kind != "resume" && kind != "spawn" || role != "implementer" {
+		t.Fatalf("the next worker turn after a reviewer park is %q/%q, want an implementer step", kind, role)
+	}
+	c.pauseProvider("other", &FactoryProviderLimitedError{Provider: "alpha", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	if provider, _, waiting := c.providerWait(item); waiting {
+		t.Fatalf("the implementer's repair waited on the paused reviewer pool %q", provider)
+	}
+	c.pauseProvider("other", &FactoryProviderLimitedError{Provider: "beta", RetryAfter: 3 * time.Minute, Cause: errors.New("HTTP 429")})
+	if provider, _, waiting := c.providerWait(item); !waiting || provider != "beta" {
+		t.Fatalf("the implementer's repair did not wait on its own paused pool: provider %q waiting %v", provider, waiting)
 	}
 }
 

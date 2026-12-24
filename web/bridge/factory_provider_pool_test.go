@@ -722,3 +722,121 @@ func TestMovingTheReviewerRouteLeavesThePool(t *testing.T) {
 		t.Fatalf("reviewer pool routes = %+v, want carried over", got)
 	}
 }
+
+// TestABulkRouteChangeCarriesTheFrozenPools pins that the bulk route change
+// path builds its revision through the same pool rule as set_route: moving the
+// implementer route keeps both frozen pools, and moving the reviewer route
+// clears the reviewer's pool and its routes.
+func TestABulkRouteChangeCarriesTheFrozenPools(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	c := routeChangeController(t, f)
+
+	item := routeChangeItem(t, f, f.root, "bulk-implementer", func(a *FactoryApproval, dst *FactoryItem) {
+		a.Config.ImplementerPool = "pilot"
+		a.Config.ReviewerPool = "pilot"
+		a.ImplementerPoolRoutes = schedulePoolRoutes()
+		a.ReviewerPoolRoutes = schedulePoolRoutes()
+		dst.State = "queued"
+	})
+	res := c.ChangeRoutes(factoryRouteSelection{
+		implementer:    json.RawMessage(`{"model":"test/other"}`),
+		hasImplementer: true,
+	}, factoryRouteFilter{ItemIDs: []string{item.ID}}, "req-bulk-implementer", "move the implementer")
+	if res.Changed != 1 {
+		t.Fatalf("bulk implementer change = %+v, want one changed item", res)
+	}
+	moved, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(moved.Approvals) != 2 {
+		t.Fatalf("approvals = %d, want 2", len(moved.Approvals))
+	}
+	next := moved.Approvals[1]
+	if next.Config.ReviewerPool != "pilot" || len(next.ReviewerPoolRoutes) != 2 || next.ReviewerPoolRoutes[0].Model != "alpha/model" {
+		t.Fatalf("moving the implementer route dropped the reviewer pool: %q %+v", next.Config.ReviewerPool, next.ReviewerPoolRoutes)
+	}
+	if len(next.ImplementerPoolRoutes) != 2 || next.ImplementerPoolRoutes[0].Model != "alpha/model" {
+		t.Fatalf("moving the implementer route dropped the implementer pool: %+v", next.ImplementerPoolRoutes)
+	}
+
+	reviewed := routeChangeItem(t, f, f.root, "bulk-reviewer", func(a *FactoryApproval, dst *FactoryItem) {
+		a.Config.ImplementerPool = "pilot"
+		a.Config.ReviewerPool = "pilot"
+		a.ImplementerPoolRoutes = schedulePoolRoutes()
+		a.ReviewerPoolRoutes = schedulePoolRoutes()
+		dst.State = "queued"
+	})
+	res = c.ChangeRoutes(factoryRouteSelection{
+		reviewer:    json.RawMessage(`{"model":"test/other"}`),
+		hasReviewer: true,
+	}, factoryRouteFilter{ItemIDs: []string{reviewed.ID}}, "req-bulk-reviewer", "move the reviewer")
+	if res.Changed != 1 {
+		t.Fatalf("bulk reviewer change = %+v, want one changed item", res)
+	}
+	cleared, err := f.store.Get(reviewed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cleared.Approvals[1]; got.Config.ReviewerPool != "" || len(got.ReviewerPoolRoutes) != 0 {
+		t.Fatalf("moving the reviewer route left a reviewer pool: %q %+v", got.Config.ReviewerPool, got.ReviewerPoolRoutes)
+	}
+	if got := cleared.Approvals[1]; len(got.ImplementerPoolRoutes) != 2 {
+		t.Fatalf("moving the reviewer route dropped the implementer pool: %+v", got.ImplementerPoolRoutes)
+	}
+}
+
+// TestALocalModelIsLeftOutOfTheReviewerPool pins R10: a pool route whose
+// provider runs on the local machine is left out of the reviewer's pool, while
+// the implementer's pool may still use it.
+func TestALocalModelIsLeftOutOfTheReviewerPool(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	cfg := factoryPoolModelConfig()
+	providers := cfg["providers"].(map[string]any)
+	providers["local"] = map[string]any{"type": "openai_compatible", "hasKey": true, "baseUrl": "http://localhost:11434/v1"}
+	f.agent.results["config/get"] = cfg
+	api, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("factory API is %T, not *factoryAPI", f.api)
+	}
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{{
+			Name: "mixed",
+			Routes: []FactoryProviderPoolRoute{
+				{Model: "local/model"},
+				{Model: "alpha/model"},
+			},
+		}},
+	}, ""); err != nil {
+		t.Fatalf("seed local pool: %v", err)
+	}
+	conf := FactoryConfig{
+		ProjectRoot:     f.root,
+		ImplementerPool: "mixed",
+		ReviewerPool:    "mixed",
+		ReviewerRouting: factoryDefaultsRouting(),
+	}
+	implementer, reviewer, err := api.factoryFreezeProviderPools(context.Background(), conf)
+	if err != nil {
+		t.Fatalf("freeze pools: %v", err)
+	}
+	if len(implementer) != 2 {
+		t.Fatalf("implementer routes = %+v, want both routes", implementer)
+	}
+	if len(reviewer) != 1 || reviewer[0].Model != "alpha/model" {
+		t.Fatalf("reviewer routes = %+v, want only the remote alpha/model", reviewer)
+	}
+
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes:         12,
+		ProviderPools: []FactoryProviderPool{{Name: "localonly", Routes: []FactoryProviderPoolRoute{{Model: "local/model"}}}},
+	}, ""); err != nil {
+		t.Fatalf("seed local-only pool: %v", err)
+	}
+	conf.ImplementerPool = ""
+	conf.ReviewerPool = "localonly"
+	if _, _, err := api.factoryFreezeProviderPools(context.Background(), conf); err == nil || !strings.Contains(err.Error(), "reviewer pool has no route that may review") {
+		t.Fatalf("local-only reviewer pool error = %v, want the no-review-route refusal", err)
+	}
+}

@@ -580,6 +580,50 @@ func TestFactoryRevisionActivationKeepsSubagents(t *testing.T) {
 	}
 }
 
+// TestFactoryRevisionActivationKeepsPools checks an amendment activation carries
+// both frozen pool route lists along with the config that names their pools;
+// dropped, the pools would survive on the config while every review and build
+// silently fell back to its pinned route.
+func TestFactoryRevisionActivationKeepsPools(t *testing.T) {
+	f := newRevisionFixture(t)
+	implementerRoutes := schedulePoolRoutes()
+	reviewerRoutes := []FactoryProviderPoolRoute{{Model: "beta/model"}}
+	revisionState(t, f, "pools", func(dst *FactoryItem) error {
+		next := dst.Approvals[len(dst.Approvals)-1]
+		next.Revision++
+		next.Config.ImplementerPool = "pilot"
+		next.Config.ReviewerPool = "pilot"
+		next.ImplementerPoolRoutes = implementerRoutes
+		next.ReviewerPoolRoutes = reviewerRoutes
+		next.RouteOnly = true
+		dst.Approvals = append(dst.Approvals, next)
+		return nil
+	})
+	revisionImplementingItem(t, f)
+	proposed, err := f.propose("rev-pools", "plan v2\n", "spec v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorized, err := f.command(authorizeCommand(proposed.Proposals[0], "amend", "wait_safe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	activated, err := f.ctl.activateRevision(authorized, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := activated.Approvals[len(activated.Approvals)-1]
+	if got.Plan != "plan v2\n" {
+		t.Fatalf("the amendment did not activate: %+v", got)
+	}
+	if len(got.ImplementerPoolRoutes) != len(implementerRoutes) || got.ImplementerPoolRoutes[0].Model != "alpha/model" {
+		t.Fatalf("activated approval dropped the implementer pool: %+v", got.ImplementerPoolRoutes)
+	}
+	if len(got.ReviewerPoolRoutes) != 1 || got.ReviewerPoolRoutes[0].Model != "beta/model" {
+		t.Fatalf("activated approval dropped the reviewer pool: %+v", got.ReviewerPoolRoutes)
+	}
+}
+
 // TestFactoryRevisionFollowUpIdempotentRecovery checks the durable follow-up
 // intent: one confirmation creates one draft linked to its source, a replay
 // creates nothing, and a lost association is reconciled after a restart without

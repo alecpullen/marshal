@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -335,6 +336,7 @@ type factoryModelConfig struct {
 		HasKey    bool   `json:"hasKey"`
 		Type      string `json:"type"`
 		APIKeyEnv string `json:"apiKeyEnv"`
+		BaseURL   string `json:"baseUrl"`
 	} `json:"providers"`
 	Models struct {
 		Default  string `json:"default"`
@@ -620,12 +622,51 @@ func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, na
 	if len(routes) == 0 {
 		return nil, factoryConfigRefusal(field, role+" pool has no routes", nil)
 	}
+	if role == "reviewer" {
+		// A model that must not review is left out of the reviewer's pool
+		// (priority routing R10): the local model is never drawn for a review.
+		usable := make([]FactoryProviderPoolRoute, 0, len(routes))
+		for _, route := range routes {
+			provider, _, ok := parseBridgeModelRef(strings.TrimSpace(route.Model))
+			if ok {
+				if p, known := modelConfig.Providers[provider]; known && factoryProviderIsLocal(p.BaseURL) {
+					continue
+				}
+			}
+			usable = append(usable, route)
+		}
+		if len(usable) == 0 {
+			return nil, factoryConfigRefusal(field, role+" pool has no route that may review", nil)
+		}
+		routes = usable
+	}
 	for _, route := range routes {
 		if err := factoryValidateRouteModel(modelConfig, field, role, strings.TrimSpace(route.Model), strings.TrimSpace(route.Thinking), true); err != nil {
 			return nil, err
 		}
 	}
 	return factoryClonePoolRoutes(routes), nil
+}
+
+// factoryProviderIsLocal reports whether a provider's base URL targets the
+// local machine, as the agent's routing.IsLocalProvider does. A provider with
+// no base URL is not treated as local: a real configuration always names one,
+// and an unset URL is a fixture, not a local server.
+func factoryProviderIsLocal(baseURL string) bool {
+	base := strings.TrimSpace(baseURL)
+	if base == "" {
+		return false
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	switch host {
+	case "", "localhost", "127.0.0.1", "0.0.0.0", "::1":
+		return true
+	}
+	return strings.HasPrefix(host, "::1%")
 }
 
 // factoryFreezeProviderPools resolves both of a configuration's pools for an
@@ -813,7 +854,7 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) {
 		return FactoryApproval{}, false, nil
 	}
-	return FactoryApproval{
+	approval := FactoryApproval{
 		Revision: uint64(len(i.Approvals) + 1),
 		Plan:     last.Plan,
 		Spec:     last.Spec,
@@ -825,8 +866,15 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 		Config:                   factoryCloneConfig(candidate),
 		AcceptanceCriteria:       factoryCloneResolvedCriteria(last.AcceptanceCriteria),
 		AcceptanceCriteriaDigest: last.AcceptanceCriteriaDigest,
+		ImplementerPoolRoutes:    factoryClonePoolRoutes(last.ImplementerPoolRoutes),
 		ApprovedAt:               now,
-	}, true, nil
+	}
+	if !sel.hasReviewer && !sel.hasFollowUpReviewer {
+		// Moving the implementer's route leaves the reviewer's pool in force; a
+		// reviewer route change clears ReviewerPool above and freezes none.
+		approval.ReviewerPoolRoutes = factoryClonePoolRoutes(last.ReviewerPoolRoutes)
+	}
+	return approval, true, nil
 }
 
 // factoryAppendRouteOnlyApproval appends the route-only approval a command

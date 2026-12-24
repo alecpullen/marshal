@@ -1512,7 +1512,9 @@ class _FloorScreenState extends State<FloorScreen> {
   ) {
     final choices = _floorChoices(model);
     final newWork = widget.onNewWorkOrder;
-    final newControl = NewControlScope.maybeOf(context);
+    // The shell's scope ends the row with New; alone, the page offers what it
+    // was given.
+    final alone = NewScope.maybeOf(context) == null;
     return LargeTitleScaffold(
       title: 'Work',
       controller: _bodyScroll,
@@ -1527,14 +1529,8 @@ class _FloorScreenState extends State<FloorScreen> {
               onTap: toggle,
             ),
           ),
-        if (newWork != null)
-          TitleButton(
-            newControl == null ? Glyphs.plus : Glyphs.doc_text,
-            tooltip: 'New work item',
-            primary: newControl == null,
-            onTap: newWork,
-          ),
-        ?newControl,
+        if (alone && newWork != null)
+          NewButton([newWorkItemChoice(newWork)], large: true),
       ],
       slivers: [
         SliverToBoxAdapter(

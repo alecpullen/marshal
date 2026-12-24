@@ -85,6 +85,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Btn', _buttons()),
         ..._section('SplitBtn', _splitButtons()),
         ..._section('IconBtn', _iconButtons()),
+        ..._section('NewButton', _newButtons()),
         ..._section('Pill', _pills()),
         ..._section('Dot', _dots(e)),
         ..._section('RunningBar', _runningBars()),
@@ -1517,6 +1518,23 @@ class _GalleryState extends State<Gallery> {
       ],
     ),
   ];
+
+  /// A phone's New: in an ordinary bar, and in a large title's row.
+  List<Widget> _newButtons() {
+    final choices = [
+      MenuChoice(
+        'New thread',
+        'Talk a feature through with Marshal',
+        onSelect: _noop,
+      ),
+      MenuChoice(
+        'New agent',
+        'A coding agent working in a project',
+        onSelect: _noop,
+      ),
+    ];
+    return [NewButton(choices), NewButton(choices, large: true)];
+  }
 
   List<Widget> _talkRows() => [
     _narrow(

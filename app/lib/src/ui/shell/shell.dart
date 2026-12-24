@@ -1143,18 +1143,7 @@ class _ShellState extends State<Shell> {
         ),
       );
     }
-    // A page that already supplies a primary "New" action of its own keeps its
-    // own actions; the shell adds the place-level New only where the bar has
-    // none. The Floor's "New work item" is a different action, so the
-    // place-level New stays beside it.
-    bool hasOwnNew(List<Widget> supplied) => supplied.any(
-      (action) =>
-          (action is Btn && action.primary && action.label == 'New') ||
-          (action is Row &&
-              action.children.any(
-                (c) => c is Btn && c.primary && c.label == 'New',
-              )),
-    );
+    final choices = _newChoices();
     return TopBar(
       compact: true,
       leading: switch (!PhoneTabs.isRoot(widget.place) ? _tabs.back : null) {
@@ -1166,18 +1155,12 @@ class _ShellState extends State<Shell> {
         null => null,
       },
       search: IconBtn(Glyphs.search, tooltip: 'Search', onTap: _openPalette),
-      status: const Row(mainAxisSize: MainAxisSize.min),
       title: title,
       subtitle: subtitle,
       extras: extras,
       facts: facts,
       usage: usage,
-      actions: [
-        ...actions,
-        if ((widget.onNew != null || widget.onNewThread != null) &&
-            !hasOwnNew(actions))
-          _phoneNew(),
-      ],
+      actions: [...actions, if (choices.isNotEmpty) NewButton(choices)],
     );
   }
 
@@ -1401,21 +1384,20 @@ class _ShellState extends State<Shell> {
     _ => null,
   };
 
-  /// The place's content, with a phone's New control for the pages that draw
-  /// their own header.
+  /// The place's content, with what a phone's New offers for the pages that
+  /// draw their own header.
   Widget _body() {
     final content = _bodyContent();
-    if (_docked || (widget.onNew == null && widget.onNewThread == null)) {
-      return content;
-    }
-    return NewControlScope(control: _phoneNew(), child: content);
+    final choices = _docked ? const <MenuChoice>[] : _newChoices();
+    if (choices.isEmpty) return content;
+    return NewScope(choices: choices, child: content);
   }
 
-  Widget _phoneNew() => newSplit(
+  List<MenuChoice> _newChoices() => phoneNewChoices(
     agentFirst: newStartsAgent(widget.place.kind),
     onThread: widget.onNewThread == null ? null : _barNewThread,
     onAgent: widget.onNew == null ? null : _barNewConversation,
-    short: true,
+    onWorkItem: _newWorkItem,
   );
 
   /// The place's content, without the notice.

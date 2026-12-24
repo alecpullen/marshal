@@ -791,8 +791,7 @@ class MarshalBar extends StatelessWidget {
   }
 }
 
-/// The status sentence and the menu on a phone's bar, leaving the end of the
-/// row to the one control the shell adds there.
+/// The status sentence and the menu on a phone's bar, across its second row.
 class _CompactLine extends StatelessWidget {
   const _CompactLine({required this.sentence, this.menu});
 
@@ -802,23 +801,18 @@ class _CompactLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    return LayoutBuilder(
-      builder: (context, box) => SizedBox(
-        width: box.maxWidth - Sizes.touch - Space.s8,
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                sentence,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: e.small.tint(e.muted),
-              ),
-            ),
-            ?menu,
-          ],
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            sentence,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: e.small.tint(e.muted),
+          ),
         ),
-      ),
+        ?menu,
+      ],
     );
   }
 }

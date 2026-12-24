@@ -328,16 +328,45 @@ class _ProjectPageState extends State<ProjectPage> {
     final model = widget.model;
     final newWork = widget.onNewWork;
     final saving = model.saveState == SaveState.saving;
-    return [
-      // A wide window's bar has the one New, which starts work in this
-      // project too.
-      if (newWork != null &&
-          (TopBarScope.maybeOf(context) == null ||
-              MediaQuery.sizeOf(context).width < Layout.narrow))
-        Btn.primary('New', icon: Glyphs.plus, onTap: newWork),
+    // On a phone under the shell the bar's controls are icon buttons, so the
+    // page's two lookups sit behind one, beside the title.
+    final phone =
+        TopBarScope.maybeOf(context) != null &&
+        MediaQuery.sizeOf(context).width < Layout.narrow;
+    final lookups = [
       if (widget.recallFor != null)
-        Btn('Search past work', icon: Glyphs.search, onTap: _openRecall),
+        MenuChoice(
+          'Search past work',
+          'What was done in this project before',
+          onSelect: _openRecall,
+        ),
       if (widget.frictionFor != null)
+        MenuChoice(
+          'Review harness friction',
+          'Where the agents struggled here',
+          onSelect: _openFriction,
+        ),
+    ];
+    return [
+      // Under the shell the bar has the one New, which starts work in this
+      // project too.
+      if (newWork != null && TopBarScope.maybeOf(context) == null)
+        Btn.primary('New', icon: Glyphs.plus, onTap: newWork),
+      if (phone && lookups.isNotEmpty)
+        Menu(
+          icon: true,
+          wide: true,
+          alignEnd: true,
+          choices: lookups,
+          anchor: (context, toggle) => IconBtn(
+            Glyphs.ellipsis,
+            tooltip: 'Project actions',
+            onTap: toggle,
+          ),
+        ),
+      if (!phone && widget.recallFor != null)
+        Btn('Search past work', icon: Glyphs.search, onTap: _openRecall),
+      if (!phone && widget.frictionFor != null)
         Btn('Review harness friction', onTap: _openFriction),
       if (_tab == _defaultsTab)
         Btn(

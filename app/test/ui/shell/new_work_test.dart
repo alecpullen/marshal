@@ -140,18 +140,41 @@ void main() {
     tester,
   ) async {
     await open(tester, place: const Place.floor(), size: const Size(390, 844));
-    await tap(tester, find.byTooltip('New work item'));
+    await tap(tester, find.byTooltip('New'));
+    await tap(tester, find.text('New work item'));
     expect(find.byType(Sheet), findsOneWidget);
     expect(find.text('Work item brief'), findsOneWidget);
   });
 
-  testWidgets("a phone's New reads New and names the full action", (
-    tester,
-  ) async {
-    await open(tester, size: const Size(390, 844));
-    expect(find.text('New'), findsOneWidget);
-    expect(find.byTooltip('New thread'), findsOneWidget);
-  });
+  /// The choices of a phone's open New menu, top to bottom, found by their
+  /// lines: a page may carry the names too.
+  List<String> offered(WidgetTester tester) {
+    const lines = {
+      'New thread': 'Talk a feature through with Marshal',
+      'New agent': 'A coding agent working in a project',
+      'New work item': 'Hand a plan to the factory',
+    };
+    double top(String name) => tester.getTopLeft(find.text(lines[name]!)).dy;
+    return lines.keys.toList()..sort((a, b) => top(a).compareTo(top(b)));
+  }
+
+  for (final (name, place, first) in [
+    ('Now', const Place.now(), 'New thread'),
+    ('Work', const Place.floor(), 'New thread'),
+    ('Marshal', const Place.marshal(), 'New thread'),
+    ('Agents', const Place(PlaceKind.chats), 'New agent'),
+    ('More', const Place(PlaceKind.more), 'New thread'),
+  ]) {
+    testWidgets("a phone's New on $name is one plus, $first first", (
+      tester,
+    ) async {
+      await open(tester, place: place, size: const Size(390, 844));
+      expect(find.byType(SplitBtn), findsNothing);
+      await tap(tester, find.byTooltip('New'));
+      expect(offered(tester).first, first);
+      expect(offered(tester).last, 'New work item');
+    });
+  }
 
   testWidgets('folding the navigation does not move New', (tester) async {
     await open(

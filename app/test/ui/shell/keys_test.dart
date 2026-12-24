@@ -310,11 +310,10 @@ void main() {
     );
     await tester.pump();
     await tester.tap(
-      find.descendant(
-        of: find.byType(TopBar),
-        matching: find.byTooltip('New agent'),
-      ),
+      find.descendant(of: find.byType(TopBar), matching: find.byTooltip('New')),
     );
+    await tester.pump();
+    await tester.tap(find.text('New agent'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 

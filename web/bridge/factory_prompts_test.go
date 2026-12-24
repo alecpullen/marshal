@@ -359,6 +359,25 @@ func TestParseFactoryReportReviewerRefusesMalformedFindings(t *testing.T) {
 	}
 }
 
+// TestReviewerVisualPromptNamesTheReviewCommand pins L3: a reviewer is told
+// the one command that renders every state, both widths and both brightnesses,
+// and never has to compose the environment variables by hand.
+func TestReviewerVisualPromptNamesTheReviewCommand(t *testing.T) {
+	i := loopItem()
+	review, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(review, "scripts/ui-shots.sh --review") {
+		t.Fatalf("reviewer prompt does not name the review command: %s", review)
+	}
+	for _, unwanted := range []string{"UI_SHOTS_CASES", "UI_SHOTS_WIDTHS", "UI_SHOTS_BRIGHTNESS"} {
+		if strings.Contains(review, unwanted) {
+			t.Fatalf("reviewer prompt still names %q for the reviewer to compose: %s", unwanted, review)
+		}
+	}
+}
+
 // TestFactoryReviewPromptGradesSeverities pins what a reviewer is told the
 // three severities mean, and what each one does (decision C1): only blocking
 // and should-fix findings send the change back for repair, a nit is recorded in

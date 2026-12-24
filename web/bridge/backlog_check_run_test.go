@@ -220,6 +220,40 @@ func TestBacklogCheckGivesWayToABuild(t *testing.T) {
 	}
 }
 
+// TestBacklogCheckLeavesAProviderAnItemWaitsFor: an item waiting for a route of
+// either of its pools keeps the check off every provider those pools name.
+func TestBacklogCheckLeavesAProviderAnItemWaitsFor(t *testing.T) {
+	routes := []FactoryProviderPoolRoute{{Model: "spare/model"}}
+	for name, approval := range map[string]FactoryApproval{
+		"implementer": {ImplementerPoolRoutes: routes},
+		"reviewer":    {ReviewerPoolRoutes: routes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newBacklogCheckFixture(t)
+			item := FactoryItem{
+				ID: "item-1", Version: 1, State: "checking", RepoID: "repo-1", ProjectRoot: fx.root,
+				Approvals: []FactoryApproval{approval},
+			}
+			fx.factory.mu.Lock()
+			_, err := fx.factory.append("setup", "hash-1", item)
+			fx.factory.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fx.fleet.backlogCheckItemWaitsForProvider("spare") {
+				t.Fatal("an item that is not waiting holds the provider")
+			}
+			fx.fleet.factory.notePoolWant(item, "spawn", name)
+			if !fx.fleet.backlogCheckItemWaitsForProvider("spare") {
+				t.Fatal("the provider a waiting item needs is not left to it")
+			}
+			if fx.fleet.backlogCheckItemWaitsForProvider("other") {
+				t.Fatal("a provider the item's pools do not name is held")
+			}
+		})
+	}
+}
+
 func TestBacklogCheckStopsAtItsDailyLimit(t *testing.T) {
 	fx := newBacklogCheckFixture(t)
 	fx.setSettings(&FactoryBacklogCheck{Model: "spare/model", Daily: 1}, 2)

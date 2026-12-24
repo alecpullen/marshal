@@ -282,4 +282,133 @@ void main() {
     final send = tester.widget<Btn>(find.byType(Btn));
     expect(send.onTap, isNull);
   });
+
+  group('a phone talk box', () {
+    ComposerPick pickOf(String label, {String tail = ''}) => ComposerPick(
+      label: label,
+      tail: tail,
+      tooltip: label,
+      choices: const [],
+    );
+
+    Widget talkBox(
+      TextEditingController controller,
+      List<ComposerPick> picks,
+    ) => Composer(
+      controller: controller,
+      hint: 'What do you want to build?',
+      talk: true,
+      mode: null,
+      picks: picks,
+      onSend: () {},
+    );
+
+    Future<void> pumpTalk(
+      WidgetTester tester,
+      Widget child, {
+      required double width,
+      double textScale = 1,
+    }) => pumpKit(
+      tester,
+      Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: SizedBox(width: width, child: child),
+        ),
+      ),
+      width: width + 32,
+      height: 400,
+    );
+
+    testWidgets('the longest name shortens first', (tester) async {
+      const short = 'One';
+      const medium = 'Middle name';
+      const long = 'A model name far too long for a phone row';
+      final picks = [pickOf(short), pickOf(medium), pickOf(long)];
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+
+      await pumpTalk(tester, talkBox(controller, picks), width: 900);
+      final wide = {
+        for (final label in [short, medium, long])
+          label: tester.getSize(find.text(label)).width,
+      };
+
+      await pumpTalk(tester, talkBox(controller, picks), width: 480);
+      expect(tester.getSize(find.text(short)).width, wide[short]);
+      expect(tester.getSize(find.text(medium)).width, wide[medium]);
+      expect(tester.getSize(find.text(long)).width, lessThan(wide[long]!));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the effort is never cut', (tester) async {
+      const effort = ' · High';
+      const model = 'A very long model name that runs on and on';
+      final picks = [
+        pickOf('marshal'),
+        pickOf('Marshal'),
+        pickOf(model, tail: effort),
+      ];
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+
+      await pumpTalk(tester, talkBox(controller, picks), width: 900);
+      final tailWidth = tester.getSize(find.text(effort)).width;
+      final modelWidth = tester.getSize(find.text(model)).width;
+
+      await pumpTalk(tester, talkBox(controller, picks), width: 390);
+      expect(tester.getSize(find.text(effort)).width, tailWidth);
+      expect(tester.getSize(find.text(model)).width, lessThan(modelWidth));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('twice the text size wraps instead of clipping', (
+      tester,
+    ) async {
+      final picks = [
+        pickOf('marshal'),
+        pickOf('Marshal'),
+        pickOf('A very long model name', tail: ' · High'),
+      ];
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+
+      await pumpTalk(
+        tester,
+        talkBox(controller, picks),
+        width: 390,
+        textScale: 2,
+      );
+      expect(
+        find.ancestor(of: find.text('marshal'), matching: find.byType(Wrap)),
+        findsWidgets,
+      );
+      expect(find.text('marshal'), findsOneWidget);
+      expect(find.text(' · High'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a wide composer is unchanged', (tester) async {
+      final picks = [
+        pickOf('marshal'),
+        pickOf('Marshal'),
+        pickOf('qwen3-coder', tail: ' · High'),
+      ];
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+
+      await pumpTalk(tester, talkBox(controller, picks), width: 900);
+      expect(
+        find.ancestor(of: find.text('marshal'), matching: find.byType(Wrap)),
+        findsWidgets,
+      );
+      // A wide window keeps the wrap, and every label reads whole.
+      expect(
+        tester.getSize(find.text('qwen3-coder')).width,
+        greaterThan(tester.getSize(find.text('marshal')).width),
+      );
+      expect(tester.takeException(), isNull);
+    });
+  });
 }

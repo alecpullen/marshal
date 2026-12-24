@@ -323,6 +323,7 @@ func factoryDefaultProblems(d *FactoryDefaults) []string {
 		{"ciWaitSeconds", func() *FactoryDefaults { return &FactoryDefaults{CIWaitSeconds: d.CIWaitSeconds} }},
 		{"hostId", func() *FactoryDefaults { return &FactoryDefaults{HostID: d.HostID} }},
 		{"implementerRouting", func() *FactoryDefaults { return &FactoryDefaults{ImplementerRouting: d.ImplementerRouting} }},
+		{"implementerPool", func() *FactoryDefaults { return &FactoryDefaults{ImplementerPool: d.ImplementerPool} }},
 		{"reviewerRouting", func() *FactoryDefaults { return &FactoryDefaults{ReviewerRouting: d.ReviewerRouting} }},
 		{"followUpReviewerRouting", func() *FactoryDefaults { return &FactoryDefaults{FollowUpReviewerRouting: d.FollowUpReviewerRouting} }},
 		{"expectedChecks", func() *FactoryDefaults { return &FactoryDefaults{ExpectedChecks: d.ExpectedChecks} }},

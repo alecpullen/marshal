@@ -7,6 +7,7 @@ const (
 	MethodProviderTemplates  = "config/provider_templates"
 	MethodProbeProvider      = "config/probe_provider"
 	MethodProbeModel         = "config/probe_model"
+	MethodAnswerOnce         = "config/answer_once"
 	MethodModelsList         = "config/models_list"
 	MethodModelsSave         = "config/models_save"
 	MethodModelsForget       = "config/models_forget"
@@ -173,6 +174,23 @@ type SelectMarshalInstanceParams struct {
 	SessionID string `json:"sessionId"`
 	ProjectID string `json:"projectId,omitempty"`
 	Version   string `json:"version"`
+}
+
+// AnswerOnceParams is one question with no tools and no session. Provider and
+// Model name a route of the user's own configuration. MaxTokens is 1 to 8192.
+type AnswerOnceParams struct {
+	SessionID string `json:"sessionId,omitempty"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Thinking  string `json:"thinking,omitempty"`
+	System    string `json:"system"`
+	Prompt    string `json:"prompt"`
+	MaxTokens int    `json:"maxTokens"`
+}
+
+// AnswerOnceResult is the model's words.
+type AnswerOnceResult struct {
+	Text string `json:"text"`
 }
 
 // HostCallParams names the session whose runtime serves a host call: the

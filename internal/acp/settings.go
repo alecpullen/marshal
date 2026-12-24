@@ -203,6 +203,39 @@ func (m *SettingsManager) ProviderUsage(ctx context.Context, params json.RawMess
 	return host.ProviderUsagePoll(usageCtx, p.Provider, !p.NoPoll)
 }
 
+// AnswerOnce handles config/answer_once: one question to one configured model,
+// with no tools and no session. It stores nothing and logs neither the question
+// nor the answer.
+func (m *SettingsManager) AnswerOnce(ctx context.Context, params json.RawMessage) (any, error) {
+	var p acpwire.AnswerOnceParams
+	if err := decodeParams(params, &p, acpwire.MethodAnswerOnce); err != nil {
+		return nil, invalidParamsError("%v", err)
+	}
+	host, err := m.host(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.Provider) == "" {
+		return nil, invalidParamsError("%s: provider is required", acpwire.MethodAnswerOnce)
+	}
+	if strings.TrimSpace(p.Model) == "" {
+		return nil, invalidParamsError("%s: model is required", acpwire.MethodAnswerOnce)
+	}
+	if strings.TrimSpace(p.Prompt) == "" {
+		return nil, invalidParamsError("%s: prompt is required", acpwire.MethodAnswerOnce)
+	}
+	if p.MaxTokens < 1 || p.MaxTokens > 8192 {
+		return nil, invalidParamsError("%s: maxTokens %d is not between 1 and 8192", acpwire.MethodAnswerOnce, p.MaxTokens)
+	}
+	answerCtx, cancel := cancellable(ctx)
+	defer cancel()
+	text, err := host.AnswerOnce(answerCtx, p)
+	if err != nil {
+		return nil, err
+	}
+	return acpwire.AnswerOnceResult{Text: text}, nil
+}
+
 // ProbeModel handles config/probe_model: with Check it answers whether the
 // model can be probed at all, and otherwise the model's capabilities.
 func (m *SettingsManager) ProbeModel(ctx context.Context, params json.RawMessage) (any, error) {
@@ -966,6 +999,9 @@ func registerSettings(srv *Server, settings *SettingsManager, others map[string]
 	// shows a host's plans (usage UI design §5.1 item 1); the container rule
 	// above is the only audience restriction.
 	srv.Handle(acpwire.MethodProviderUsage, settingsFailureOf(settings.ProviderUsage))
+	// Answer once spends the host's own provider keys, so it is absent from
+	// contract.ContainerViewerMethods for the same reason as provider_usage.
+	srv.Handle(acpwire.MethodAnswerOnce, settingsFailureOf(settings.AnswerOnce))
 	srv.Handle(acpwire.MethodSetProviderKey,
 		settingsFailureOf(marshalOr(srv.marshalClient, settings.SetProviderKey, others[acpwire.MethodSetProviderKey])))
 }

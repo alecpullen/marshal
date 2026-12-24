@@ -508,7 +508,7 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	if stored, ok, rerr := svc.store.Ready(rec.ID); rerr == nil && ok && !stored.Closed {
 		view := s.threadReadyCardView(rec, stored)
 		if view.State == contract.ThreadReadyPartial {
-			return contract.ThreadReady{}, threadReadyInvalid("The person's last press is not finished.")
+			return contract.ThreadReady{}, threadReadyInvalid("The person's last press is not finished. They can finish it, or put the rest away, on the card.")
 		}
 	}
 
@@ -1064,7 +1064,9 @@ func (s *Server) threadReadyPlanTexts(rec threadRecord, stored threadReadyRecord
 	return planText, specText, nil
 }
 
-// threadReadyClose is "keep talking": it closes a card that was not pressed.
+// threadReadyClose puts a card away: one that was not pressed ("keep talking"), or one whose
+// press left something undone. What a press already submitted or started is kept as it is. A
+// card whose press is finished answers errThreadReadyPressed.
 func (s *Server) threadReadyClose(rec threadRecord, card string) error {
 	svc, err := s.threadAvailable()
 	if err != nil {
@@ -1077,11 +1079,14 @@ func (s *Server) threadReadyClose(rec threadRecord, card string) error {
 	if !ok || stored.Card.ID != card {
 		return errThreadReadyUnknown
 	}
-	if stored.Card.Press != "" {
-		return errThreadReadyPressed
-	}
 	if stored.Closed {
 		return nil
+	}
+	if stored.Card.Press != "" {
+		// The route holds the thread's lock, so a press cannot be running.
+		if view := s.threadReadyCardView(rec, stored); view.State != contract.ThreadReadyPartial {
+			return errThreadReadyPressed
+		}
 	}
 	stored.Closed = true
 	if perr := svc.store.PutReady(rec.ID, stored); perr != nil {

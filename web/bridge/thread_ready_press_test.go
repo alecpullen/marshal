@@ -827,3 +827,155 @@ func TestThreadDocumentsNameTheirItems(t *testing.T) {
 		t.Fatalf("documents ready state = %v, want done", list.Ready)
 	}
 }
+
+// makePartialTwoProjectCard makes a two-project card and presses it as start
+// with the second project's submission refused, so the first plan has a started
+// item and the second plan has none.
+func makePartialTwoProjectCard(t *testing.T) (*threadAccessFixture, threadRecord, string, string, string, string) {
+	t.Helper()
+	fx := newThreadReadyFixture(t)
+	rootB := t.TempDir()
+	if err := fx.fleet.ws.AddProject(rootB); err != nil {
+		t.Fatal(err)
+	}
+	projectB, _ := fx.fleet.ws.ProjectID(rootB)
+	rec := fx.newThread(fx.projectID, projectB)
+	token := fx.enroll(t, rec)
+	planA := fx.saveReadyDoc(t, token, "plan", "Plan A", "project a plan", 1)
+	planB := fx.saveReadyDoc(t, token, "plan", "Plan B", "project b plan", 2)
+	result := fx.makeReadyCard(t, token, "Two projects",
+		readyPlan(planA, "a", map[string]any{"projectId": fx.projectID}),
+		readyPlan(planB, "b", map[string]any{"projectId": projectB}),
+	)
+	card, _ := result["card"].(map[string]any)
+	cardID, _ := card["id"].(string)
+	fx.srv.factory = &flakyFactory{FactoryAPI: fx.srv.factory, failSubmitAt: 2}
+	resp, _ := fx.pressCard(t, rec, cardID, contract.ThreadPressStart)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("press = %d %s", resp.Code, resp.Body.String())
+	}
+	view := fx.srv.threadReadyView(rec)
+	if view == nil || view.State != contract.ThreadReadyPartial {
+		t.Fatalf("card after partial press = %+v, want partial", view)
+	}
+	// A plain factory again so the settings check and a new card work.
+	fx.srv.factory = fx.srv.factory.(*flakyFactory).FactoryAPI
+	return fx, rec, token, cardID, planB, projectB
+}
+
+func TestThreadCloseAPartialCard(t *testing.T) {
+	fx, rec, _, cardID, _, _ := makePartialTwoProjectCard(t)
+	first := fx.itemByPlan(t, "project a plan")
+	if second := len(fx.store.List()); second != 1 {
+		t.Fatalf("items after partial press = %d, want 1", second)
+	}
+
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/close", nil, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("close partial card = %d %s", resp.Code, resp.Body.String())
+	}
+	var thread contract.Thread
+	decodeBody(t, resp, &thread)
+	if thread.Ready != nil {
+		t.Fatalf("a closed card is still on the thread: %+v", thread.Ready)
+	}
+	// The first plan's item keeps its state, and itemIds still names it.
+	state := ""
+	for _, item := range fx.store.List() {
+		if item.ID == first.ID {
+			state = item.State
+		}
+	}
+	if state != first.State {
+		t.Fatalf("item state = %q, want %q", state, first.State)
+	}
+	if len(thread.ItemIDs) != 1 || thread.ItemIDs[0] != first.ID {
+		t.Fatalf("thread itemIds = %v, want [%s]", thread.ItemIDs, first.ID)
+	}
+}
+
+func TestThreadCloseAPartialCardUnderMovedSettings(t *testing.T) {
+	fx, rec, _, cardID, _, _ := makePartialTwoProjectCard(t)
+	fx.putSettings(t, fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{TargetBranch: "main"}})
+
+	resp, _ := fx.pressCard(t, rec, cardID, contract.ThreadPressStart)
+	if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), "changed") {
+		t.Fatalf("repeat press after settings moved = %d %s, want 409 changed", resp.Code, resp.Body.String())
+	}
+	closeResp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/close", nil, nil)
+	if closeResp.Code != http.StatusOK {
+		t.Fatalf("close partial card under moved settings = %d %s", closeResp.Code, closeResp.Body.String())
+	}
+	if view := fx.srv.threadReadyView(rec); view != nil {
+		t.Fatalf("card after close = %+v, want nil", view)
+	}
+}
+
+func TestThreadNewCardAfterPuttingTheRestAway(t *testing.T) {
+	fx, rec, token, cardID, planB, projectB := makePartialTwoProjectCard(t)
+	closeResp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/close", nil, nil)
+	if closeResp.Code != http.StatusOK {
+		t.Fatalf("close partial card = %d %s", closeResp.Code, closeResp.Body.String())
+	}
+
+	result := fx.makeReadyCard(t, token, "The rest", readyPlan(planB, "b", map[string]any{"projectId": projectB}))
+	card, _ := result["card"].(map[string]any)
+	newCardID, _ := card["id"].(string)
+	if newCardID == "" {
+		t.Fatalf("no new card: %v", result)
+	}
+	resp, body := fx.pressCard(t, rec, newCardID, contract.ThreadPressDrafts)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("press new card = %d %s", resp.Code, resp.Body.String())
+	}
+	ready, _ := body["ready"].(map[string]any)
+	if ready == nil || ready["state"] != "done" {
+		t.Fatalf("new card after press = %v, want done", ready)
+	}
+	items := fx.store.List()
+	if len(items) != 2 {
+		t.Fatalf("items = %d, want 2", len(items))
+	}
+	fx.itemByPlan(t, "project b plan")
+}
+
+func TestThreadCloseAFinishedCardIsRefused(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	cardID, _, _, _ := fx.makeTwoPlanCard(t, rec, token)
+	resp, _ := fx.pressCard(t, rec, cardID, contract.ThreadPressDrafts)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("press = %d %s", resp.Code, resp.Body.String())
+	}
+
+	closeResp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/close", nil, nil)
+	if closeResp.Code != http.StatusConflict || !strings.Contains(closeResp.Body.String(), "pressed") {
+		t.Fatalf("close finished card = %d %s, want 409 pressed", closeResp.Code, closeResp.Body.String())
+	}
+	if view := fx.srv.threadReadyView(rec); view == nil || view.State != contract.ThreadReadyDone {
+		t.Fatalf("card after refused close = %+v, want done", view)
+	}
+}
+
+func TestThreadCloseTwice(t *testing.T) {
+	fx, rec, _, cardID, _, _ := makePartialTwoProjectCard(t)
+	for i := 0; i < 2; i++ {
+		resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/close", nil, nil)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("close %d = %d %s, want 200", i+1, resp.Code, resp.Body.String())
+		}
+	}
+}
+
+func TestThreadReadyRefusalNamesTheWayOut(t *testing.T) {
+	fx, _, token, _, planB, projectB := makePartialTwoProjectCard(t)
+	msg := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "The rest",
+		"plans": []map[string]any{readyPlan(planB, "b", map[string]any{"projectId": projectB})},
+	})
+	want := "The person's last press is not finished. They can finish it, or put the rest away, on the card."
+	if msg != want {
+		t.Fatalf("partial refusal = %q, want %q", msg, want)
+	}
+}

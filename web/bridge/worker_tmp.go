@@ -111,22 +111,40 @@ func workerTmpEnv(dir string) []string {
 	return append(env, "TMPDIR="+dir, "GOTMPDIR="+dir)
 }
 
-// removeWorkerTmp removes the agent's temp root; a missing root is not an error.
+// workerTmpRoots lists the folders that hold workers' temp roots: the short one
+// when it is set, and always <stateDir>/tmp, so clean-up covers what the
+// version before left behind (S4).
+func (f *Fleet) workerTmpRoots() []string {
+	if f.stateDir == "" {
+		return nil
+	}
+	old := filepath.Join(f.stateDir, "tmp")
+	if f.workerTmpRoot != "" && f.workerTmpRoot != old {
+		return []string{f.workerTmpRoot, old}
+	}
+	return []string{old}
+}
+
+// removeWorkerTmp removes the agent's temp root in every place it can be; a
+// missing root is not an error.
 func (f *Fleet) removeWorkerTmp(agentID string) {
-	if f.stateDir == "" || agentID == "" {
+	if agentID == "" {
 		return
 	}
-	if err := os.RemoveAll(f.workerTmpDir(agentID)); err != nil {
-		slog.Default().Warn("webbridge: remove worker temp dir failed", "agent", agentID, "err", err)
+	for _, root := range f.workerTmpRoots() {
+		if err := os.RemoveAll(filepath.Join(root, agentID)); err != nil {
+			slog.Default().Warn("webbridge: remove worker temp dir failed", "agent", agentID, "root", root, "err", err)
+		}
 	}
 }
 
-// workerTmpSweep reclaims worker temp space: a root under <stateDir>/tmp whose
-// worker is not live, and a go-build directory directly under the system temp
-// dir that is old and referenced by no process. referenced nil means the
-// go-build part cannot be checked on this platform and is skipped.
+// workerTmpSweep reclaims worker temp space: a root under any of the folders
+// that hold workers' roots — the short one and <stateDir>/tmp — whose worker is
+// not live, and a go-build directory directly under the system temp dir that is
+// old and referenced by no process. referenced nil means the go-build part
+// cannot be checked on this platform and is skipped.
 type workerTmpSweep struct {
-	stateDir   string
+	roots      []string
 	sysTmp     string
 	maxAge     time.Duration // 6h for go-build dirs
 	now        func() time.Time
@@ -140,8 +158,7 @@ func (s workerTmpSweep) run() (removed int, bytes int64) {
 	if s.now != nil {
 		now = s.now
 	}
-	if s.stateDir != "" {
-		root := filepath.Join(s.stateDir, "tmp")
+	for _, root := range s.roots {
 		if entries, err := os.ReadDir(root); err == nil {
 			for _, entry := range entries {
 				if !entry.IsDir() {
@@ -258,7 +275,7 @@ func (f *Fleet) SweepWorkerTmp() (removed int, bytes int64) {
 // An empty agentID reclaims no worker's own root.
 func (f *Fleet) SweepWorkerTmpFor(agentID string) (removed int, bytes int64) {
 	sweep := workerTmpSweep{
-		stateDir:   f.stateDir,
+		roots:      f.workerTmpRoots(),
 		sysTmp:     os.TempDir(),
 		maxAge:     workerTmpGoBuildMaxAge,
 		now:        time.Now,

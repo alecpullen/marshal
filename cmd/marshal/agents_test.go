@@ -222,3 +222,46 @@ func TestAgentsUnknownVerb(t *testing.T) {
 		t.Errorf("stderr = %q, want nothing: main prints the returned error", stderr)
 	}
 }
+
+// TestAgentsLoginRunsTheConfiguredProgram: an entry that names its own copy of
+// the program signs in with that copy, and not with the one on PATH.
+func TestAgentsLoginRunsTheConfiguredProgram(t *testing.T) {
+	home := isolateHome(t)
+	marker := filepath.Join(t.TempDir(), "seen")
+	write := func(name string) string {
+		path := filepath.Join(t.TempDir(), "claude")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho "+name+" > "+marker+"\n"), 0o755); err != nil {
+			t.Fatalf("write the %s program: %v", name, err)
+		}
+		return path
+	}
+	configured, onPath := write("configured"), write("path")
+	t.Setenv("PATH", filepath.Dir(onPath)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	save := func(program string) {
+		if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+			"claude": {
+				Label: "Claude Agent", Command: "claude-agent-acp",
+				Program: program, ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+			},
+		}); err != nil {
+			t.Fatalf("seed the config: %v", err)
+		}
+	}
+
+	save(configured)
+	if _, _, err := runAgentsCmd(t, "login", "claude"); err != nil {
+		t.Fatalf("agents login claude: %v", err)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the sign-in program did not run: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "configured" {
+		t.Fatalf("the %s program ran, want the configured one", got)
+	}
+
+	save(filepath.Join(t.TempDir(), "claude"))
+	if _, _, err := runAgentsCmd(t, "login", "claude"); err == nil || !strings.Contains(err.Error(), "not installed") {
+		t.Fatalf("login with a missing program = %v, want it to say so", err)
+	}
+}

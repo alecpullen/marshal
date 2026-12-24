@@ -102,9 +102,9 @@ func FailingDial(err error) Dial {
 	}
 }
 
-// catalogForCommand answers the catalog entry a configured command names, by
+// CatalogFor answers the catalog entry a configured command names, by
 // the base name as the settings view matches it.
-func catalogForCommand(command string) (Known, bool) {
+func CatalogFor(command string) (Known, bool) {
 	base := command
 	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
 		base = base[i+1:]

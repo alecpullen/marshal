@@ -433,12 +433,38 @@ func (s *Server) refreshMarshalTurn() {
 	s.marshalTurnProvider.Store(&provider)
 }
 
+// marshalThreadExists reports whether the coordinator holds a primary
+// conversation with a session: only then can the always-on Marshal thread be
+// running a turn.
+func (s *Server) marshalThreadExists() bool {
+	svc, err := s.coordinatorAvailable()
+	if err != nil {
+		return false
+	}
+	tasks, err := svc.store.List()
+	if err != nil {
+		return false
+	}
+	for _, task := range tasks {
+		if task.Primary && strings.TrimSpace(task.SessionID) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // marshalSlotPass reads the host's model configuration at most once a minute,
 // on its own goroutine, one read at a time, keeping the last answer when a read
 // fails. It keeps the provider of the marshal slot, or of the default when that
 // is empty.
 func (s *Server) marshalSlotPass(ctx context.Context) {
 	if s == nil || s.fleet == nil {
+		return
+	}
+	if !s.marshalThreadExists() {
+		// No always-on Marshal conversation exists, so no turn can hold a
+		// lane: reading the model configuration would start the control
+		// agent for an answer nothing can use.
 		return
 	}
 	now := s.coordinatorNow()
@@ -456,7 +482,7 @@ func (s *Server) marshalSlotPass(ctx context.Context) {
 			s.marshalSlotReadAt = s.coordinatorNow()
 			s.marshalSlotMu.Unlock()
 		}()
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), factoryEffectiveRoutingTimeout)
+		readCtx, cancel := context.WithTimeout(ctx, factoryEffectiveRoutingTimeout)
 		defer cancel()
 		raw, err := s.fleet.controlCall(readCtx, "config/get", nil, false)
 		if err != nil {

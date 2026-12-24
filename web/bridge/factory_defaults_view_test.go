@@ -158,6 +158,28 @@ func TestDefaultsViewListsRequiredRoutes(t *testing.T) {
 	}
 }
 
+// TestDefaultsViewADefaultPoolSatisfiesTheImplementer: a project whose factory
+// defaults name an implementer pool does not list implementerRouting as
+// required, because the inherited pool fills the implementer side and a route
+// named to satisfy the answer would beat the pool (priority routing R12).
+func TestDefaultsViewADefaultPoolSatisfiesTheImplementer(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	f.putSettings(t, f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		TargetBranch:    "main",
+		Workspace:       "ws://published/example",
+		ImplementerPool: "pilot",
+		ReviewerRouting: json.RawMessage(`{"model":"test/model"}`),
+	}})
+
+	view := f.defaultsOf(t, f.root)
+	assertDefaultField(t, view, "implementerPool", factorySourceProjectFactoryDefaults, `"pilot"`)
+	assertDefaultField(t, view, "implementerRouting", factorySourceUnset, "")
+	required := requiredFields(view)
+	if _, ok := required["config.implementerRouting"]; ok {
+		t.Fatalf("implementerRouting is listed as required despite the default pool: %v", required)
+	}
+}
+
 // TestDefaultsViewReportsABadDefault: a stored default that does not validate is
 // answered with the field's source and the sentence a create would be refused
 // with, and with no value that could be relied on. The rest of the answer is

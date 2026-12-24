@@ -444,7 +444,36 @@ class Composer extends StatelessWidget {
                           ),
                           onMode,
                         ),
-                      if (model != null)
+                      // A talk's model and effort read as its other chips.
+                      if (model != null && talk)
+                        _anchored(
+                          context,
+                          _pick(
+                            e,
+                            ComposerPick(
+                              label: model,
+                              tooltip: modelTooltip,
+                              choices: const [],
+                            ),
+                          ),
+                          modelChoices,
+                          onModel,
+                        ),
+                      if (effort != null && talk)
+                        _anchored(
+                          context,
+                          _pick(
+                            e,
+                            ComposerPick(
+                              label: effort,
+                              tooltip: effortTooltip,
+                              choices: const [],
+                            ),
+                          ),
+                          effortChoices,
+                          onEffort,
+                        ),
+                      if (model != null && !talk)
                         _anchored(
                           context,
                           ConstrainedBox(
@@ -461,7 +490,7 @@ class Composer extends StatelessWidget {
                           modelChoices,
                           onModel,
                         ),
-                      if (effort != null)
+                      if (effort != null && !talk)
                         _anchored(
                           context,
                           ConstrainedBox(

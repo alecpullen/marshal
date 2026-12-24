@@ -30,7 +30,8 @@ String talkFailureWords(Object error) {
       'closed' => 'This thread is closed.',
       'conflict' => 'This message was already sent with different words.',
       'unknown_project' => 'That project is not on this host.',
-      'unsupported_runner' => 'This daemon cannot run threads on that agent.',
+      'unsupported_runner' =>
+        error.reason ?? 'This daemon cannot run threads on that agent.',
       'unavailable' => 'Threads are not available on this host.',
       'not_found' => 'This thread is gone.',
       _ => describeFailure(error),

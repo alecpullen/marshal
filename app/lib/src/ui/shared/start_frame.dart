@@ -35,7 +35,7 @@ class StartFrame extends StatelessWidget {
       children: [
         Semantics(header: true, child: Text(heading, style: e.display)),
         const SizedBox(height: Space.s8),
-        Text(this.text, style: e.reading.tint(e.muted)),
+        Text(text, style: e.reading.tint(e.muted)),
       ],
     );
     final box = Column(

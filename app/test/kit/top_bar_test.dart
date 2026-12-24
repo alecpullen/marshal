@@ -412,4 +412,34 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    "a phone's New stays beside the title when a second row is drawn",
+    (tester) async {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 390,
+          child: TopBar(
+            title: 'Marshal',
+            subtitle: 'Watching',
+            compact: true,
+            actions: [
+              SplitBtn(
+                label: 'New',
+                menuTooltip: 'What to start',
+                onTap: noop,
+                choices: const [],
+              ),
+            ],
+          ),
+        ),
+      );
+
+      expect(
+        tester.getCenter(find.byType(SplitBtn)).dy,
+        tester.getCenter(find.text('Marshal')).dy,
+      );
+    },
+  );
 }

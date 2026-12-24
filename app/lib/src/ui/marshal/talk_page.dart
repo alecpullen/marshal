@@ -99,8 +99,9 @@ class _NewTalkPageState extends State<NewTalkPage> {
       if (start.modelName case final model? when joined)
         ComposerPick(
           label: switch (start.effortName) {
-            final effort? when start.effort.isNotEmpty => '$model · $effort',
-            _ => model,
+            null => model,
+            _ when start.effort.isEmpty => '$model · Default',
+            final effort => '$model · $effort',
           },
           tooltip: 'Model and effort',
           choices: [
@@ -454,6 +455,7 @@ class _TalkPageState extends State<TalkPage> {
                   store: store,
                   view: view,
                   asks: asks,
+                  asksFlush: true,
                   onAnswer: widget.onAnswer,
                   now: widget.now,
                   running: thread.state == ThreadState.threadWorking,

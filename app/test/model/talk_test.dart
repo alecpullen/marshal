@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
@@ -34,6 +35,15 @@ Thread _asking() => Thread(
 );
 
 void main() {
+  test("a refused runner is said in the daemon's own words", () {
+    final refusal = bridgeFailure(
+      400,
+      '{"error":"unsupported_runner","message":"Codex cannot plan yet."}',
+    );
+
+    expect(talkFailureWords(refusal), 'Codex cannot plan yet.');
+  });
+
   Future<(ModelFixture, FakeBridge)> start(List<Thread> threads) async {
     final fixture = await ModelFixture.start([
       FixtureHost(name: 'local', projects: [project('/home/u/marshal')]),
@@ -189,6 +199,56 @@ void main() {
     await next.load();
     expect(next.runner, 'claude');
     expect(next.request(const PromptRequest(text: 'hi')).runner, 'claude');
+  });
+
+  TalkStartModel slots(ModelSlots models, Map<String, String> kept) =>
+      TalkStartModel(
+        places: const [TalkPlace(host: 'local', name: 'Any project')],
+        routes: (_) => TalkRoutes(
+          models: () async => ModelsConfig(
+            providers: const {},
+            models: models,
+            overrides: const {},
+            discovered: const {},
+            customAgents: const [],
+            budgets: const Budgets(
+              dailyUSD: 0,
+              perAgentUSD: 0,
+              onDailyCap: 'warn',
+              onAgentCap: 'warn',
+            ),
+          ),
+        ),
+        read: (key) => kept[key],
+        write: (key, value) => kept[key] = value,
+      );
+
+  test('the model chip starts at the Marshal slot', () async {
+    final model = slots(
+      const ModelSlots(default_: 'local/small', marshal: 'local/large'),
+      {},
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    expect(model.modelName, 'large');
+  });
+
+  test('with no Marshal slot the chip starts at the default', () async {
+    final model = slots(const ModelSlots(default_: 'local/small'), {});
+    addTearDown(model.dispose);
+    await model.load();
+    expect(model.modelName, 'small');
+  });
+
+  test('an untouched model chip sends no model', () async {
+    final model = slots(
+      const ModelSlots(default_: 'local/small', marshal: 'local/large'),
+      {},
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    final options = model.request(const PromptRequest(text: 'hi')).options;
+    expect(options?['model'], isNull);
   });
 
   test('a closed thread moves under Earlier after a week', () {

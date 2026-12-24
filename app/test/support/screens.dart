@@ -440,6 +440,11 @@ NavModel shellNavFor(Place place, {int needsYou = 3}) => NavModel(
       active: place.kind == PlaceKind.floor,
     ),
     NavPlace(
+      kind: PlaceKind.marshal,
+      label: 'Marshal',
+      active: place.kind == PlaceKind.marshal,
+    ),
+    NavPlace(
       kind: PlaceKind.chats,
       label: 'Agents',
       active: place.kind == PlaceKind.chats || place.kind == PlaceKind.thread,
@@ -451,11 +456,6 @@ NavModel shellNavFor(Place place, {int needsYou = 3}) => NavModel(
       // F5: the place exists, so its row opens it and carries the ready count.
       count: 1,
       active: place.kind == PlaceKind.pulls,
-    ),
-    NavPlace(
-      kind: PlaceKind.marshal,
-      label: 'Marshal',
-      active: place.kind == PlaceKind.marshal,
     ),
     for (final kind in const [
       PlaceKind.library,

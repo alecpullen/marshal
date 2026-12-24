@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
@@ -24,11 +23,10 @@ class TalkDesk extends ChangeNotifier {
     required this.store,
     required BridgeClient Function(String host) clientFor,
     ThreadsModel? threads,
-    Future<({String name, Uint8List bytes})?> Function()? pick,
+    this._pick,
     this.readPreference,
     this.writePreference,
   }) : _clientFor = clientFor,
-       _pick = pick,
        threads = threads ?? ThreadsModel.forFleet(store, clientFor);
 
   static const _draftKey = 'talk-draft';
@@ -314,6 +312,7 @@ class TalkDesk extends ChangeNotifier {
   AgentOptionsModel optionsFor(String host, String sessionId) =>
       AgentOptionsModel.forSession(_clientFor(host), sessionId);
 
+  @override
   void dispose() {
     if (_disposed) return;
     super.dispose();

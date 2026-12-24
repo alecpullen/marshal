@@ -560,6 +560,9 @@ abstract final class Sizes {
 abstract final class Layout {
   static const double sidebar = 252;
 
+  /// A menu whose explanations are meant to stay on one line.
+  static const double menuWide = 304;
+
   /// The labelled sidebar's width (Studio redesign D5): 212, hosting the
   /// workspace name, the places and the hosts at its foot.
   static const double sidebarLabelled = 212;

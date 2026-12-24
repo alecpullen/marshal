@@ -112,6 +112,9 @@ class SplitBtn extends StatelessWidget {
             ),
             Menu(
               choices: choices,
+              // Each choice's line reads whole, under the button's own end.
+              wide: true,
+              alignEnd: true,
               anchor: (context, toggle) => Tip(
                 message: menuTooltip,
                 child: segment(

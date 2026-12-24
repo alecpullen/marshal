@@ -235,7 +235,10 @@ class TalkStartModel extends ChangeNotifier {
       if (seq != _seq || _disposed) return;
       if (config != null) {
         _models = modelChoicesOf(config);
-        _defaultModel = config.models.default_ ?? '';
+        // A thread runs the Marshal slot where one is set (T8). A daemon older
+        // than the field sends none.
+        final slot = config.models.marshal ?? '';
+        _defaultModel = slot.isNotEmpty ? slot : config.models.default_ ?? '';
       }
     } catch (_) {
       if (seq != _seq || _disposed) return;

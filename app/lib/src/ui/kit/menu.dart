@@ -42,6 +42,8 @@ class Menu extends StatefulWidget {
     required this.anchor,
     this.icon = false,
     this.footer,
+    this.wide = false,
+    this.alignEnd = false,
   });
 
   final List<MenuChoice> choices;
@@ -51,6 +53,14 @@ class Menu extends StatefulWidget {
   /// Whether [anchor] draws an icon button, so a bar keeps the menu beside its
   /// title as it does an `IconBtn`.
   final bool icon;
+
+  /// Whether the popover takes [Layout.menuWide], for explanations that read
+  /// as one line.
+  final bool wide;
+
+  /// Whether the popover's right edge meets its anchor's, for an anchor at
+  /// the end of a bar. Otherwise the left edges meet.
+  final bool alignEnd;
 
   /// The popover's width, which its explanations wrap within.
   static const double width = Layout.sidebar;
@@ -86,10 +96,12 @@ class _MenuState extends State<Menu> {
       overlayBuilder: (context, info) {
         final e = Ember.of(context);
         final below = info.anchorRect.bottomLeft + const Offset(0, Space.s4);
-        final left = below.dx.clamp(
-          0.0,
-          (info.overlaySize.width - Menu.width).clamp(0.0, double.infinity),
-        );
+        final width = widget.wide ? Layout.menuWide : Menu.width;
+        final left =
+            (widget.alignEnd ? info.anchorRect.right - width : below.dx).clamp(
+              0.0,
+              (info.overlaySize.width - width).clamp(0.0, double.infinity),
+            );
         // A menu whose anchor sits in the lower half of the window grows
         // upward: a popover drawn below a composer at the foot of the screen
         // would fall past the bottom edge, where no choice can be reached.
@@ -107,7 +119,7 @@ class _MenuState extends State<Menu> {
               ? (info.overlaySize.height - info.anchorRect.top + Space.s4)
                     .clamp(0.0, info.overlaySize.height)
               : null,
-          width: Menu.width,
+          width: width,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: maxHeight),
             child: TapRegion(

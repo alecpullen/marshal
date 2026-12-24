@@ -254,14 +254,21 @@ class TopBar extends StatelessWidget {
   /// enlarged text that is too narrow in text units (`giveWay`) the second row
   /// keeps only the actions.
   Widget _compact(Ember e, TelemetryUsage? usage, {bool giveWay = false}) {
-    // Icons alone, and New, sit beside the title: a row of their own holding one `+`
-    // is a control wrapped for nothing.
+    // New always sits beside the title, as the phone's header draws it; at
+    // enlarged text the title keeps that room instead.
+    final beside = [if (!giveWay) ...actions.whereType<SplitBtn>()];
+    final rest = [
+      for (final action in actions)
+        if (!beside.contains(action)) action,
+    ];
+    // Icons alone sit there too: a row of their own holding one `+` is a
+    // control wrapped for nothing.
     final inline =
         subtitle == null &&
         extras.isEmpty &&
         facts.isEmpty &&
         usage == null &&
-        actions.every(
+        rest.every(
           (action) =>
               action is IconBtn ||
               action is SplitBtn ||
@@ -270,12 +277,12 @@ class TopBar extends StatelessWidget {
     final second = inline
         ? false
         : giveWay
-        ? actions.isNotEmpty
+        ? rest.isNotEmpty
         : subtitle != null ||
               extras.isNotEmpty ||
               facts.isNotEmpty ||
               usage != null ||
-              actions.isNotEmpty;
+              rest.isNotEmpty;
     return Surface.flush(
       level: SurfaceLevel.surface,
       bordered: false,
@@ -309,7 +316,8 @@ class TopBar extends StatelessWidget {
                     const SizedBox(width: Space.s6),
                     status!,
                   ],
-                  if (inline) ...actions,
+                  if (inline) ...rest,
+                  ...beside,
                 ],
               ),
             ),
@@ -337,7 +345,7 @@ class TopBar extends StatelessWidget {
                   if (!giveWay) ...extras,
                   if (!giveWay) ...facts,
                   if (usage != null && !giveWay) _UsageIndicator(usage),
-                  ...actions,
+                  if (!inline) ...rest,
                 ],
               ),
             ),

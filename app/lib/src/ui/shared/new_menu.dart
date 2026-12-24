@@ -1,5 +1,3 @@
-import 'package:flutter/widgets.dart';
-
 import '../../model/place.dart';
 import '../kit/kit.dart';
 

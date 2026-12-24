@@ -188,6 +188,7 @@ BridgeFailure bridgeFailure(int status, String body) {
     return Unauthorized(text.isEmpty ? 'the bridge refused the token' : text);
   }
   String? reason;
+  String? detail;
   String? field;
   String? error;
   String? code;
@@ -197,6 +198,7 @@ BridgeFailure bridgeFailure(int status, String body) {
       final decoded = jsonDecode(text);
       if (decoded is Map<String, dynamic>) {
         reason = _wordsOf(decoded['reason']);
+        detail = _wordsOf(decoded['message']);
         field = _wordsOf(decoded['field']);
         error = _wordsOf(decoded['error']);
         code = _wordsOf(decoded['code']);
@@ -211,7 +213,8 @@ BridgeFailure bridgeFailure(int status, String body) {
     reason ??
         error ??
         (text.isEmpty ? 'the bridge answered HTTP $status' : text),
-    reason: reason,
+    // A thread's refusal names its code in `error` and says why in `message`.
+    reason: reason ?? detail,
     field: field,
     stale: stale,
     code: code,

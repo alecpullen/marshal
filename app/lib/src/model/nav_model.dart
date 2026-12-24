@@ -352,6 +352,13 @@ NavModel buildNavModel(
     ),
     // Agents holds every project's threads (S5): a thread's own place
     // lights it, as the list beside the thread is that place's.
+    // The threads with Marshal are what a person opens the Studio to have, so
+    // they come before the agents (marshal-threads mockups).
+    NavPlace(
+      kind: PlaceKind.marshal,
+      label: _label(PlaceKind.marshal),
+      active: place.kind == PlaceKind.marshal,
+    ),
     NavPlace(
       kind: PlaceKind.chats,
       label: 'Agents',
@@ -363,13 +370,6 @@ NavModel buildNavModel(
       count: _countOrNull(pullsReady),
       note: pullsReady > 0 ? '$pullsReady ready' : null,
       active: place.kind == PlaceKind.pulls,
-    ),
-    // Marshal is the cross-project conversation the operator opens Studio to
-    // have, and the fleet screens it reads sit beside it.
-    NavPlace(
-      kind: PlaceKind.marshal,
-      label: _label(PlaceKind.marshal),
-      active: place.kind == PlaceKind.marshal,
     ),
     for (final kind in const [
       PlaceKind.library,

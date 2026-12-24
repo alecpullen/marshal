@@ -99,7 +99,7 @@ func (a *factoryAPI) factoryWorkerProgress(ctx context.Context, item FactoryItem
 		return unknown("the checkout's commits could not be read")
 	}
 	out := contract.FactoryWorkerProgress{ItemID: item.ID, Known: true}
-	if len(steps) == 0 && !factoryStepJournalKnown(item) {
+	if len(steps) == 0 {
 		// An item with no plan steps keeps the commit subjects it always read.
 		seen := map[int]bool{}
 		for _, commit := range work.Commits {

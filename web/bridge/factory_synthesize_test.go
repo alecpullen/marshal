@@ -1679,6 +1679,21 @@ func TestFactorySynthRequestCarriesPlanSteps(t *testing.T) {
 	}
 }
 
+func TestFactorySynthRequestPlanStepsFollowTheEffectRevision(t *testing.T) {
+	w := &factoryWorkers{}
+	item := FactoryItem{
+		Title: "ship",
+		Approvals: []FactoryApproval{
+			{Revision: 1, Plan: "**Goal.** Do it.\n\n## Task 1: One\n\n## Task 2: Two\n"},
+			{Revision: 2, Plan: "**Goal.** Do it.\n\n## Task 1: One\n\n## Task 2: Two\n\n## Task 3: Three\n"},
+		},
+	}
+	req := w.factorySynthRequest(context.Background(), item, FactoryEffect{ID: "op1", Kind: "implement", ApprovalRevision: 1}, FactoryWorker{Role: "implementer"}, factoryTurnOutput{})
+	if len(req.PlanSteps) != 2 || req.PlanSteps[1].Number != 2 {
+		t.Fatalf("planSteps = %+v, want the two steps of revision 1", req.PlanSteps)
+	}
+}
+
 func TestFactoryReportFromAnOlderHostHasNoSteps(t *testing.T) {
 	report, err := factoryReportFromSynthesis(factorySynthResponse{
 		Outcome: "complete", Summary: "did it",

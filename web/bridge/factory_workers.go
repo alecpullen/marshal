@@ -2315,6 +2315,9 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 		if err := w.factoryDelegatedIntegration(ctx, item, worker, factoryChildSession(obs, worker.SessionID), obs.HeadSHA, result.Report); err != nil {
 			return result, fmt.Errorf("%w: %v", ErrFactoryInvalidResult, err)
 		}
+		if effect.Kind == "implement" {
+			result.StepCommits = w.factoryStepCommits(ctx, item, worker)
+		}
 	}
 	result.Confirmed = true
 	// A continuation completes the same review, so it reports the same repair's

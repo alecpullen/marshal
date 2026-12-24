@@ -155,6 +155,38 @@ func TestFactoryWorkerProgressPrefersRootOverProject(t *testing.T) {
 	}
 }
 
+func TestFactoryWorkerProgressKeepsSubjectsForPlanlessItemWithJournalSteps(t *testing.T) {
+	f := testFleet(t)
+	if f.git == nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	mustGit(t, dir, "init", "--initial-branch=main")
+	mustGit(t, dir, "config", "user.email", "test@example.com")
+	mustGit(t, dir, "config", "user.name", "Test")
+	base := commitIn(t, dir, "seed")
+	commitIn(t, dir, "plan 22: task 1 — read the item")
+	commitIn(t, dir, "plan 22: task 2 — write the fix")
+
+	if err := f.ws.PutAgent(Agent{ID: "impl-1", Project: dir, Root: dir, SourceKind: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	api := &factoryAPI{fleet: f}
+	item := FactoryItem{
+		ID: "item-1", BaseSHA: base,
+		Workers: []FactoryWorker{{AgentID: "impl-1", Role: "implementer", Parked: true}},
+		Rounds: []FactoryRound{{
+			Number:      1,
+			StepCommits: []FactoryStepCommit{{Number: 1}},
+		}},
+	}
+
+	got := api.factoryWorkerProgress(t.Context(), item)
+	if !got.Known || !reflect.DeepEqual(got.TasksDone, []int{1, 2}) {
+		t.Fatalf("progress = %+v, want the subject-derived tasks [1 2]", got)
+	}
+}
+
 func TestFactoryWorkerProgressIsUnknownWithoutACheckout(t *testing.T) {
 	f := testFleet(t)
 	if f.git == nil {

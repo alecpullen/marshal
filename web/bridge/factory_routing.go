@@ -340,6 +340,7 @@ type factoryModelConfig struct {
 		Default  string `json:"default"`
 		Fast     string `json:"fast"`
 		Reviewer string `json:"reviewer"`
+		Marshal  string `json:"marshal"`
 	} `json:"models"`
 	Discovered map[string][]struct {
 		ID             string   `json:"id"`

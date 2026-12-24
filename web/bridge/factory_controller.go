@@ -5190,6 +5190,11 @@ type FactoryController struct {
 	// read here (factory_provider_pool_schedule.go). It is guarded by obsMu.
 	// Nil serves no count rather than zero.
 	providerSlotProbe func(provider string, slots int) (int, bool)
+	// marshalTurn names the provider the always-on Marshal thread is running a
+	// turn on now, or "" when it runs none or its provider is not known. It is
+	// guarded by obsMu and called under the controller's lock, so it must
+	// answer from memory (priority routing R7). Nil answers "".
+	marshalTurn func() string
 	// hostReachMu guards reach, each host's reachability as the home last
 	// knew it (multi-host factory design H7, decision 1): a host is
 	// unreachable when its tunnel is down, or its capacity call has failed

@@ -180,6 +180,19 @@ type Server struct {
 	// the attention read over them (coordinator.go). It is nil on a server with
 	// no fleet state directory, and its routes then answer unavailable.
 	coordinator *coordinatorService
+	// marshalSlotProvider is the provider of the marshal model slot as last
+	// read from the host's configuration, or nil before the first read
+	// (priority routing R7).
+	marshalSlotProvider atomic.Pointer[string]
+	// marshalTurnProvider is the provider the always-on Marshal thread is
+	// running a turn on now, or "" when it runs none or its provider is not
+	// known. The factory lane seam reads only this atomic.
+	marshalTurnProvider atomic.Pointer[string]
+	// marshalSlotMu guards the model configuration read's pacing: readAt is
+	// when the last read finished, reading is true while one is in flight.
+	marshalSlotMu      sync.Mutex
+	marshalSlotReadAt  time.Time
+	marshalSlotReading bool
 	// threads is the daemon's threads: the durable store and the delivery pass
 	// over it (threads.go). It is nil on a server with no fleet state
 	// directory, and its routes then answer unavailable.

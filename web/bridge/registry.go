@@ -141,6 +141,12 @@ type Registry struct {
 	// the registry's locks.
 	OnChange func(sessionID string, change registryChange)
 
+	// turnObserver, guarded by mu, is called after a tracked session's turn
+	// starts or ends, with the session's id and whether it is now busy. It runs
+	// with the registry's lock released, so it may read the registry and the
+	// coordinator store (priority routing R7).
+	turnObserver func(sessionID string, busy bool)
+
 	// testHookBeforeRegister, when non-nil, is invoked between a pending
 	// request's generation capture and its registration. Tests use it to
 	// force a cancel in the late-registration race window.
@@ -2325,5 +2331,33 @@ func (r *Registry) emitEvent(sessionId string, payload any) {
 func (r *Registry) changed(sessionID string, change registryChange) {
 	if r.OnChange != nil {
 		r.OnChange(sessionID, change)
+	}
+	if change == changeTurnStarted || change == changeTurnEnded {
+		r.notifyTurnObserver(sessionID)
+	}
+}
+
+// SetTurnObserver installs the hook called after a tracked session's turn
+// starts or ends. The first observer installed is kept; a later call is a no-op.
+func (r *Registry) SetTurnObserver(fn func(sessionID string, busy bool)) {
+	r.mu.Lock()
+	if r.turnObserver == nil {
+		r.turnObserver = fn
+	}
+	r.mu.Unlock()
+}
+
+// notifyTurnObserver reports one turn boundary to the turn observer, reading
+// the session's busy state under mu and calling the observer without it.
+func (r *Registry) notifyTurnObserver(sessionID string) {
+	r.mu.Lock()
+	fn := r.turnObserver
+	busy := false
+	if info, ok := r.sessions[sessionID]; ok {
+		busy = info.Busy
+	}
+	r.mu.Unlock()
+	if fn != nil {
+		fn(sessionID, busy)
 	}
 }

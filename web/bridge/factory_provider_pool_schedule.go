@@ -80,6 +80,24 @@ func (c *FactoryController) SetProviderSlotProbe(fn func(provider string, slots 
 	factoryLocked(&c.obsMu, func() { c.providerSlotProbe = fn })
 }
 
+// SetMarshalTurn installs the seam that names the provider the always-on
+// Marshal thread is running a turn on now, or "" when it runs none or its
+// provider is not known. It is called under the controller's lock, so it must
+// answer from memory.
+func (c *FactoryController) SetMarshalTurn(fn func() string) {
+	factoryLocked(&c.obsMu, func() { c.marshalTurn = fn })
+}
+
+// factoryMarshalTurnProvider calls the Marshal-turn seam once, reading the seam
+// under obsMu and calling it with no lock held.
+func (c *FactoryController) factoryMarshalTurnProvider() string {
+	fn := factoryLockedRead(&c.obsMu, func() func() string { return c.marshalTurn })
+	if fn == nil {
+		return ""
+	}
+	return fn()
+}
+
 // providerPoolStatus is the host's provider profiles as the factory is using
 // them: each profile that is capped, pooled, has implementer turns reserved
 // or requests in flight, with its caps, the turns reserved, the requests now
@@ -116,14 +134,17 @@ func (c *FactoryController) providerPoolStatus() []FactoryProviderPoolStatus {
 	}
 	sort.Strings(profiles)
 	probe := factoryLockedRead(&c.obsMu, func() func(string, int) (int, bool) { return c.providerSlotProbe })
+	marshalProvider := c.factoryMarshalTurnProvider()
 	out := make([]FactoryProviderPoolStatus, 0, len(profiles))
 	for _, profile := range profiles {
 		budget := settings.ProviderBudgets[profile]
 		status := FactoryProviderPoolStatus{
-			Provider: profile,
-			Turns:    budget.Turns,
-			Reserved: reserved[profile],
-			Requests: budget.Requests,
+			Provider:       profile,
+			Turns:          budget.Turns,
+			Reserved:       reserved[profile],
+			Requests:       budget.Requests,
+			FullSpeedTurns: budget.FullSpeedTurns,
+			MarshalTurn:    marshalProvider != "" && marshalProvider == profile,
 		}
 		if probe != nil {
 			status.InFlight, status.InFlightKnown = probe(profile, budget.Requests)
@@ -263,6 +284,9 @@ func (c *FactoryController) factoryPoolWantStands(w factoryLaneWant, i FactoryIt
 // the controller holds, with the reservations derived from the journal.
 func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolRoute, items []FactoryItem, settings FactoryHostSettings, now time.Time) map[string]factoryPoolCapacity {
 	reserved := factoryPoolReservedTurns(items)
+	// The Marshal thread's own turn takes one lane of the provider it runs on
+	// (priority routing R7), so its provider is read once before obsMu is taken.
+	marshalProvider := c.factoryMarshalTurnProvider()
 	out := map[string]factoryPoolCapacity{}
 	seam := c.planUsageSeam()
 	percent := c.factoryProviderLimitPercent()
@@ -282,7 +306,11 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 			if fullSpeed == 0 {
 				fullSpeed = budget.Turns
 			}
-			cap := factoryPoolCapacity{Turns: budget.Turns, FullSpeed: fullSpeed, Reserved: reserved[profile]}
+			reservedTurns := reserved[profile]
+			if marshalProvider != "" && marshalProvider == profile {
+				reservedTurns++
+			}
+			cap := factoryPoolCapacity{Turns: budget.Turns, FullSpeed: fullSpeed, Reserved: reservedTurns}
 			if until, ok := c.obs.routeCapacityUntil[profile]; ok {
 				cap.Until = until
 			}

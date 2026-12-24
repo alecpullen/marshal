@@ -49,6 +49,33 @@ func WithExternalAgentOptions(chosen map[string]string) Option {
 	}
 }
 
+// WithExternalAgentProject names the project a new session on an external
+// agent works for. The agent may run in the session's checkout when it may run
+// in that project. It is stored with the session, so a resume keeps it.
+func WithExternalAgentProject(root string) Option {
+	return func(opts *options) {
+		opts.externalAgentProject = root
+	}
+}
+
+// externalProjectAllowed reports whether external agents may run in root: it is
+// on the allow-list or permanently trusted.
+func (rt *Runtime) externalProjectAllowed(root string) (bool, error) {
+	allowed, err := trust.NewAgentProjects(rt.DataDir).Allowed(root)
+	if err != nil {
+		return false, err
+	}
+	if allowed {
+		return true, nil
+	}
+	store := trust.NewStore(config.DataDir(rt.HomeDir))
+	decision, _, err := trust.Evaluate(store, root)
+	if err != nil {
+		return false, err
+	}
+	return decision == trust.DecisionTrustPermanent, nil
+}
+
 // WithExternalAgentDial replaces the process an external agent is started
 // with. It is the seam for a scripted agent, like WithProgramRunner: a test
 // hands over an agent that answers over a pipe rather than one started as a
@@ -142,12 +169,33 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 	} else {
 		// A trusted project needs no permission (D5); anything else must be on
 		// the allow-list, and the answer is read fresh at each turn because
-		// `marshal agents allow` is a separate process.
+		// `marshal agents allow` is a separate process. A session that works
+		// for a project it is a checkout of asks about that project instead.
 		allowed = func() (bool, error) {
 			if state.Trusted() {
 				return true, nil
 			}
-			return trust.NewAgentProjects(rt.DataDir).Allowed(rt.WorkingDir)
+			onList, err := trust.NewAgentProjects(rt.DataDir).Allowed(rt.WorkingDir)
+			if err != nil {
+				return false, err
+			}
+			if onList {
+				return true, nil
+			}
+			rt.mu.Lock()
+			project := rt.externalAgentProject
+			rt.mu.Unlock()
+			if project == "" {
+				return false, nil
+			}
+			permitted, err := rt.externalProjectAllowed(project)
+			if err != nil {
+				return false, err
+			}
+			if !permitted {
+				return false, threadProjectDenied{title: rt.externalAgentTitle(), root: project}
+			}
+			return true, nil
 		}
 	}
 	deps := extagent.Deps{

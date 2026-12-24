@@ -82,6 +82,44 @@ func (db *DB) LoadExternalAgentOptions(sessionID string) (map[string]string, err
 	return stored, nil
 }
 
+// SaveExternalAgentProject writes the project a session's external agent works
+// for, under a key of its own so a running turn's binding write cannot lose it.
+func (db *DB) SaveExternalAgentProject(sessionID, root string) error {
+	data, err := json.Marshal(root)
+	if err != nil {
+		return fmt.Errorf("marshal external agent project: %w", err)
+	}
+	_, err = db.sqlDB.Exec(
+		`INSERT INTO session_state (session_id, key, value) VALUES (?, 'external_agent_project', ?)
+		 ON CONFLICT(session_id, key) DO UPDATE SET value=excluded.value`,
+		sessionID, string(data),
+	)
+	if err != nil {
+		return fmt.Errorf("save external agent project: %w", err)
+	}
+	return nil
+}
+
+// LoadExternalAgentProject reads it. A session with none answers "".
+func (db *DB) LoadExternalAgentProject(sessionID string) (string, error) {
+	row := db.sqlDB.QueryRow(
+		`SELECT value FROM session_state WHERE session_id=? AND key='external_agent_project'`,
+		sessionID,
+	)
+	var raw string
+	if err := row.Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return "", nil
+		}
+		return "", fmt.Errorf("load external agent project: %w", err)
+	}
+	var stored string
+	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+		return "", fmt.Errorf("unmarshal external agent project: %w", err)
+	}
+	return stored, nil
+}
+
 // LoadExternalAgentSession reads it; ok is false when the session has none. A
 // value that cannot be read back is an error, not a missing binding: a session
 // that loses its agent must not quietly run on Marshal's own.

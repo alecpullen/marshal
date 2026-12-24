@@ -678,3 +678,162 @@ func TestAnOrdinarySessionHasNoExternalAgent(t *testing.T) {
 		t.Fatalf("an ordinary session dialled an agent: %+v", specs)
 	}
 }
+
+// checkoutProjectConfig gives dir the project config trust applies to.
+func checkoutProjectConfig(t *testing.T, dir string) {
+	t.Helper()
+	path := filepath.Join(dir, ".marshal")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatalf("create .marshal: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "config.toml"), []byte("[project]\nname = \"checkout-test\"\n"), 0o644); err != nil {
+		t.Fatalf("write project config: %v", err)
+	}
+}
+
+func TestACheckoutRunsItsProjectsAgent(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	if err := trust.NewAgentProjects(config.DataDir(home)).Allow(project); err != nil {
+		t.Fatalf("allow project: %v", err)
+	}
+	rt := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	// Premise: the checkout itself is neither trusted nor allowed.
+	if rt.State.Trusted() {
+		t.Fatal("premise broken: the checkout is trusted")
+	}
+	if onList, err := trust.NewAgentProjects(rt.DataDir).Allowed(checkout); err != nil || onList {
+		t.Fatalf("premise broken: checkout allowed = %v, %v", onList, err)
+	}
+	if err := runTurn(t, rt, "build it"); err != nil {
+		t.Fatalf("turn in a checkout of an allowed project: %v", err)
+	}
+	if !agentSaw(agent, "build it") {
+		t.Fatal("the agent never received the turn")
+	}
+}
+
+func TestACheckoutOfATrustedProjectRunsItsAgent(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	store := trust.NewStore(config.DataDir(home))
+	hash, err := trust.ConfigHashFor(project)
+	if err != nil {
+		t.Fatalf("ConfigHashFor: %v", err)
+	}
+	if err := store.SetTrust(trust.Canonicalize(project), true, hash); err != nil {
+		t.Fatalf("trust project: %v", err)
+	}
+	rt := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	if err := runTurn(t, rt, "build it"); err != nil {
+		t.Fatalf("turn in a checkout of a trusted project: %v", err)
+	}
+	if !agentSaw(agent, "build it") {
+		t.Fatal("the agent never received the turn")
+	}
+}
+
+func TestACheckoutRefusesWhenItsProjectIsNotAllowed(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	rt := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	err := runTurn(t, rt, "build it")
+	if !errors.Is(err, extagent.ErrNotAllowed) {
+		t.Fatalf("turn error = %v, want ErrNotAllowed", err)
+	}
+	if agentSaw(agent, "build it") {
+		t.Fatal("the agent ran without permission")
+	}
+	if !strings.Contains(err.Error(), project) {
+		t.Fatalf("refusal %q does not name the project's root %q", err, project)
+	}
+	if strings.Contains(err.Error(), checkout) {
+		t.Fatalf("refusal %q names the checkout %q, want the project", err, checkout)
+	}
+}
+
+func TestWithdrawingTheProjectsPermissionStopsTheNextTurn(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	projects := trust.NewAgentProjects(config.DataDir(home))
+	if err := projects.Allow(project); err != nil {
+		t.Fatalf("allow project: %v", err)
+	}
+	rt := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	if err := runTurn(t, rt, "first"); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if err := projects.Revoke(project); err != nil {
+		t.Fatalf("revoke project: %v", err)
+	}
+	if err := runTurn(t, rt, "second"); !errors.Is(err, extagent.ErrNotAllowed) {
+		t.Fatalf("turn after revoke = %v, want ErrNotAllowed", err)
+	}
+	if agentSaw(agent, "second") {
+		t.Fatal("the agent ran after the project's permission was withdrawn")
+	}
+}
+
+func TestAResumedCheckoutKeepsItsProject(t *testing.T) {
+	home := externalHome(t, false)
+	project := t.TempDir()
+	checkoutProjectConfig(t, project)
+	checkout := t.TempDir()
+	agent := &extagenttest.Agent{}
+	dial := newRecordedDial(agent)
+
+	if err := trust.NewAgentProjects(config.DataDir(home)).Allow(project); err != nil {
+		t.Fatalf("allow project: %v", err)
+	}
+	first := startExternal(t, home, checkout, dial, untrustedProject(),
+		WithExternalAgent("scripted"), WithExternalAgentProject(project))
+	if err := runTurn(t, first, "before the restart"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	sessionID := first.SessionID
+	if err := first.Close(context.Background()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	resumed, err := StartRuntime(context.Background(),
+		WithWorkingDir(checkout),
+		WithHomeDir(home),
+		WithExistingSession(sessionID),
+		WithExternalAgentDial(dial.Dial),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionDontTrust}),
+	)
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	defer func() { _ = resumed.Close(context.Background()) }()
+	if err := runTurn(t, resumed, "after the restart"); err != nil {
+		t.Fatalf("turn after the restart: %v", err)
+	}
+	if !agentSaw(agent, "after the restart") {
+		t.Fatal("the resumed session did not run its project's agent")
+	}
+}

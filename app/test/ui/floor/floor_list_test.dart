@@ -202,9 +202,9 @@ void main() {
     );
 
     // Waiting on you is the first group: what needs the person leads the page.
-    expect(find.text('Waiting on you'), findsOneWidget);
+    expect(find.text('Needs you'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('Waiting on you')).dy,
+      tester.getTopLeft(find.text('Needs you')).dy,
       lessThan(tester.getTopLeft(find.text('Merged today')).dy),
     );
 
@@ -235,6 +235,73 @@ void main() {
     expect(find.text('4h 40m'), findsOneWidget);
   });
 
+  testWidgets("the phone's groups are the wide list's", (tester) async {
+    final model = floor([
+      answeredQuestion(),
+      factoryItem(
+        id: 'wo-work',
+        title: 'Implement the capture',
+        state: 'implementing',
+        project: '/home/u/marshal',
+      ),
+      factoryItem(
+        id: 'wo-ready',
+        title: 'Add the capture mode',
+        state: 'ready',
+        project: '/home/u/marshal',
+      ),
+      queuedBehind('wo-queued', 'Queued behind the question'),
+      mergedAt('wo-merged', 'Merged overnight'),
+    ]);
+    final statuses = {
+      ('strix', 'wo-answer'): factoryStatusOf('wo-answer', waitingOn: 'person'),
+      ('strix', 'wo-work'): factoryStatusOf('wo-work', waitingOn: 'worker'),
+      ('strix', 'wo-ready'): factoryStatusOf('wo-ready', waitingOn: 'person'),
+      ('strix', 'wo-queued'): factoryStatusOf('wo-queued', waitingOn: 'need'),
+      ('strix', 'wo-merged'): factoryStatusOf('wo-merged', waitingOn: 'none'),
+    };
+    await pumpKit(
+      tester,
+      screen(model, statuses: statuses),
+      width: 390,
+      height: 1400,
+    );
+
+    // The phone's list speaks the wide list's words (W1).
+    expect(find.text('Needs you'), findsOneWidget);
+    expect(find.text('Running'), findsWidgets);
+    expect(find.text('Ready to merge'), findsWidgets);
+    expect(find.text('Queued'), findsOneWidget);
+    expect(find.text('Merged today'), findsOneWidget);
+    expect(find.text('Waiting on you'), findsNothing);
+    expect(find.text('Agents working'), findsNothing);
+    expect(find.text('Waiting on checks'), findsNothing);
+  });
+
+  testWidgets('a stopped item is under Stopped on the phone', (tester) async {
+    final model = floor([answeredQuestion()]);
+    final statuses = {
+      ('strix', 'wo-answer'): factoryStatusOf(
+        'wo-answer',
+        waitingOn: 'person',
+        cause: 'worker_failed',
+      ),
+    };
+    await pumpKit(
+      tester,
+      screen(model, statuses: statuses),
+      width: 390,
+      height: 900,
+    );
+
+    expect(find.text('Stopped'), findsOneWidget);
+    expect(find.text('Needs you'), findsNothing);
+    expect(
+      tester.getTopLeft(find.text('Stopped')).dy,
+      lessThan(tester.getTopLeft(find.text('Restack the capture branch')).dy),
+    );
+  });
+
   testWidgets('desktop rows align their progress and actions', (tester) async {
     final model = floor([answeredQuestion(), uncertainRestack()]);
     final statuses = {
@@ -261,9 +328,9 @@ void main() {
     final dots = tester.widgetList<Dot>(
       find.descendant(of: list, matching: find.byType(Dot)),
     );
-    expect(dots.where((dot) => dot.tooltip == 'Waiting on you'), hasLength(2));
+    expect(dots.where((dot) => dot.tooltip == 'Needs you'), hasLength(2));
     expect(
-      find.descendant(of: list, matching: find.text('Needs you')),
+      find.descendant(of: list, matching: find.text('Waiting on you')),
       findsNothing,
     );
   });
@@ -307,7 +374,7 @@ void main() {
       );
       expect(readyText, findsNWidgets(2));
       expect(
-        tester.getTopLeft(find.text('Waiting on you')).dy,
+        tester.getTopLeft(find.text('Needs you')).dy,
         lessThan(tester.getTopLeft(readyText.first).dy),
       );
 
@@ -417,7 +484,7 @@ void main() {
     );
 
     // The bad item is one row in Waiting on you, not the whole Floor lost.
-    expect(find.text('Waiting on you'), findsOneWidget);
+    expect(find.text('Needs you'), findsOneWidget);
     final list = find.byType(FloorList);
     expect(
       find.descendant(

@@ -18,6 +18,7 @@ import '../../model/rack_model.dart'
     show RackChildTint, RackSlot, parkedGroupKey, rackFolded, workerRackKey;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
+import '../factory/hold_sheets.dart';
 import '../factory/route_change_sheet.dart';
 import '../kit/kit.dart';
 import '../shared/new_menu.dart';
@@ -69,9 +70,13 @@ class FloorScreen extends StatefulWidget {
     this.rowActions,
     this.allActions,
     this.rowMenu,
+    this.holdFor,
     this.itemPageFor,
     this.showQueue = false,
     this.initialQueueView = FloorQueueView.waiting,
+    this.initialPicked,
+    this.initialPickFailures = const {},
+    this.initialPickResult,
     this.showTimeline = false,
     this.groups,
     this.grouping = FloorGrouping.waitingOn,
@@ -216,6 +221,10 @@ class FloorScreen extends StatefulWidget {
   final List<MenuChoice> Function(BuildContext context, FloorListRow row)?
   rowMenu;
 
+  /// An item's hold commands, for *Select* on a row and the bar's *Hold…* and
+  /// *Release…* (W4). Null leaves rows without selection.
+  final HoldCommands? Function(String host, String itemID)? holdFor;
+
   /// A work item's own page: beside the list at or above [Layout.medium]
   /// (studio-work-layout W1), in the list's place between there and
   /// [Layout.narrow], and over it on a phone (D18). Null keeps the older item
@@ -224,6 +233,16 @@ class FloorScreen extends StatefulWidget {
 
   final bool showQueue;
   final FloorQueueView initialQueueView;
+
+  /// The rows a fixture opens with picked, for drawing the several-at-once
+  /// bar and a failed row without a tap (W4). Null opens with selection off.
+  final Set<(String, String)>? initialPicked;
+
+  /// Why each row in [initialPicked] failed, drawn in the row (W4).
+  final Map<(String, String), String> initialPickFailures;
+
+  /// What the last bulk action said, drawn in the bar (W4).
+  final String? initialPickResult;
 
   /// Whether the screen opens on the Timeline rather than the list, as a
   /// fixture that draws that view does.
@@ -358,6 +377,15 @@ class FloorScreen extends StatefulWidget {
 }
 
 class _FloorScreenState extends State<FloorScreen> {
+  /// Whether the person is picking several rows to hold or release together
+  /// (W4), the rows picked, why any failed and what the last bulk action said.
+  late bool _selecting = widget.initialPicked != null;
+  late final Set<(String, String)> _picked = {...?widget.initialPicked};
+  late final Map<(String, String), String> _pickFailures = {
+    ...widget.initialPickFailures,
+  };
+  late String? _pickResult = widget.initialPickResult;
+
   /// Which of the three views (D1) the person is on.
   late FloorView _shownView = widget.showQueue
       ? FloorView.queue
@@ -895,11 +923,17 @@ class _FloorScreenState extends State<FloorScreen> {
           final phone = MediaQuery.sizeOf(context).width < Layout.narrow;
           _keepOffset(phone);
           final column = !phone && _columnOn;
+          // The phone's list speaks the same groups as the wide column (W1):
+          // Needs you, Stopped, Running, Ready to merge, Queued, then the
+          // folded ones. The keys are the same, so folding choices hold.
+          final drawnGroups = widget.grouping == FloorGrouping.waitingOn
+              ? floorColumnGroups(groups)
+              : groups;
           final list = _floorList(
             model,
             isWide: isWide,
             isNarrow: isNarrow,
-            groups: groups,
+            groups: phone ? drawnGroups : groups,
             folded: folded,
             phone: phone,
           );
@@ -2583,6 +2617,172 @@ class _FloorScreenState extends State<FloorScreen> {
     host: model.queueHost,
   );
 
+  /// Enters selection with [row] picked: the row's *Select* menu choice (W4).
+  void _startSelecting(FloorListRow row) {
+    setState(() {
+      _selecting = true;
+      _picked
+        ..clear()
+        ..add((row.order.host, row.order.item.id));
+      _pickFailures.clear();
+      _pickResult = null;
+    });
+  }
+
+  /// Picks or unpicks [row], while several are being chosen.
+  void _togglePick(FloorListRow row) {
+    final key = (row.order.host, row.order.item.id);
+    setState(() {
+      if (!_picked.remove(key)) _picked.add(key);
+      _pickFailures.remove(key);
+    });
+  }
+
+  /// Leaves selection, clearing the picked rows and what the last bulk action
+  /// said.
+  void _endSelecting() {
+    setState(() {
+      _selecting = false;
+      _picked.clear();
+      _pickFailures.clear();
+      _pickResult = null;
+    });
+  }
+
+  /// The picked rows, in the list's own order.
+  List<FloorListRow> _pickedRows(List<FloorListGroup> groups) => [
+    for (final group in groups)
+      for (final row in group.rows)
+        if (_picked.contains((row.order.host, row.order.item.id))) row,
+  ];
+
+  /// Whether [ask] is offered for every picked row, and why not when it is
+  /// not (W4 step 2): each selected item's status must offer `hold`, or each
+  /// must offer `release_hold`.
+  ({bool enabled, String? reason}) _bulkOffer(
+    List<FloorListRow> rows,
+    HoldAsk ask,
+  ) {
+    final holdFor = widget.holdFor;
+    if (holdFor == null) {
+      return (enabled: false, reason: 'Holding is not available here');
+    }
+    if (rows.isEmpty) {
+      return (enabled: false, reason: 'Select an item first');
+    }
+    for (final row in rows) {
+      final commands = holdFor(row.order.host, row.order.item.id);
+      if (commands == null) {
+        return (
+          enabled: false,
+          reason: 'Holding is not available for this item',
+        );
+      }
+      final subject = commands.read();
+      final hold = subject.hold;
+      String? refused;
+      if (ask == HoldAsk.take) {
+        if (hold != null) {
+          refused = '${hold.holder} already holds this item';
+        } else if (!subject.canHold) {
+          refused = 'The factory does not offer a hold on this item';
+        }
+      } else {
+        if (hold == null) {
+          refused = 'Nobody holds this item now';
+        } else {
+          refused = hold.holdNote('release_hold');
+        }
+      }
+      if (refused != null) {
+        return (
+          enabled: false,
+          reason: rows.length > 1 ? '${subject.title}: $refused' : refused,
+        );
+      }
+    }
+    return (enabled: true, reason: null);
+  }
+
+  /// Opens the one form for [rows] and applies its answer to each item, in
+  /// list order (W4). The failed rows stay picked, each with its reason.
+  Future<void> _runBulk(List<FloorListRow> rows, HoldAsk ask) async {
+    final holdFor = widget.holdFor;
+    if (holdFor == null) return;
+    final commands = <HoldCommands>[];
+    for (final row in rows) {
+      final each = holdFor(row.order.host, row.order.item.id);
+      if (each != null) commands.add(each);
+    }
+    if (commands.isEmpty) return;
+    final results = await showHoldSheet(
+      context,
+      ask,
+      commands,
+      now: () => widget.now,
+    );
+    if (!mounted || results.isEmpty) return;
+    final failed = <(String, String), String>{};
+    var done = 0;
+    for (final result in results) {
+      final failure = result.failure;
+      if (failure == null) {
+        done++;
+      } else {
+        failed[(result.host, result.itemID)] = failure;
+      }
+    }
+    setState(() {
+      _picked
+        ..clear()
+        ..addAll(failed.keys);
+      _pickFailures
+        ..clear()
+        ..addAll(failed);
+      _pickResult =
+          '${ask == HoldAsk.take ? 'Held' : 'Released'} $done of '
+          '${results.length}';
+    });
+  }
+
+  /// The bar over the list while several rows are chosen (W4): the count, the
+  /// actions that can act on all of them, and *Done*.
+  Widget _selectionBar(List<FloorListGroup> groups) {
+    final e = Ember.of(context);
+    final rows = _pickedRows(groups);
+    final hold = _bulkOffer(rows, HoldAsk.take);
+    final release = _bulkOffer(rows, HoldAsk.release);
+    Widget action(
+      String label,
+      HoldAsk ask,
+      ({bool enabled, String? reason}) offer,
+    ) {
+      final button = Btn(
+        label,
+        onTap: offer.enabled ? () => unawaited(_runBulk(rows, ask)) : null,
+      );
+      if (offer.enabled) return button;
+      return Tip(message: offer.reason ?? 'Not offered', child: button);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(Space.s12, Space.s8, Space.s12, 0),
+      child: Wrap(
+        spacing: Space.s8,
+        runSpacing: Space.s8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text('${rows.length} selected', style: e.bodyStrong),
+          action(holdLabel, HoldAsk.take, hold),
+          action(releaseLabel, HoldAsk.release, release),
+          Btn('Done', onTap: _endSelecting),
+          if (_pickResult case final result?)
+            Text(result, style: e.small.tint(e.muted)),
+        ],
+      ),
+    );
+  }
+
   /// The attention list, with the worker rack folded into it below
   /// `Layout.narrow` (D10) and left under it at every other width.
   Widget _floorList(
@@ -2607,8 +2807,29 @@ class _FloorScreenState extends State<FloorScreen> {
           : null,
       actionsFor: widget.rowActions,
       phone: phone,
-      allActionsFor: widget.allActions,
-      menuFor: widget.rowMenu,
+      allActionsFor: widget.allActions == null && widget.holdFor == null
+          ? null
+          : (context, row) => [
+              ...?widget.allActions?.call(context, row),
+              if (widget.holdFor != null && !_selecting)
+                AskAction('Select', onTap: () => _startSelecting(row)),
+            ],
+      menuFor: widget.rowMenu == null && widget.holdFor == null
+          ? null
+          : (context, row) => [
+              ...?widget.rowMenu?.call(context, row),
+              if (widget.holdFor != null && !_selecting)
+                MenuChoice(
+                  'Select',
+                  'Choose several items to hold or release together',
+                  onSelect: () => _startSelecting(row),
+                ),
+            ],
+      selecting: _selecting,
+      picked: _picked,
+      onPick: _togglePick,
+      pickFailure: (row) => _pickFailures[(row.order.host, row.order.item.id)],
+      selectionBar: _selecting ? _selectionBar(groups) : null,
       groups: groups,
       rowKey: _rowKey,
       grouping: widget.grouping,

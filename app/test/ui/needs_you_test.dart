@@ -283,7 +283,7 @@ void main() {
         // groups, and the phone page as one.
         if (width < Layout.narrow) {
           expect(find.textContaining('2 need you'), findsOneWidget);
-          expect(find.text('Waiting on you'), findsOneWidget);
+          expect(find.text('Needs you'), findsOneWidget);
         } else {
           expect(find.text('Needs you'), findsWidgets);
           expect(find.text('Stopped'), findsWidgets);

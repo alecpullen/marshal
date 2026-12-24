@@ -18,6 +18,9 @@ type RecallRef struct {
 	Role          string `json:"role"`
 	CreatedAt     string `json:"createdAt"`
 	Live          bool   `json:"live,omitempty"`
+	// Title is the session's title when the answer was made, "" when it has
+	// none. It is for display: a ref sent back is matched without it.
+	Title string `json:"title,omitempty"`
 }
 
 // RecallSnippet is the bounded snippet around a match: OmittedBefore and

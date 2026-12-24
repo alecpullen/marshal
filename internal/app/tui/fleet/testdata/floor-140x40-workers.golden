@@ -1,9 +1,9 @@
 ╭─ Floor ────────────────────────────────────────────────────────────────────────── Waiting on─╮╭─ Item ───────────────────────────────────╮
 │ Ready to merge (1)                                                                           ││ Ready to merge                           │
 │ Merge the queue view         ▰▰▰▰▰ Ready to merge                         45m ⏎ Complete     ││ Merge the queue view                     │
-│ Waiting on you (1)                                                                           ││ #412                                     │
+│ Needs you (1)                                                                                ││ #412                                     │
 │ Draft the queue view         ▰▱▱▱▱ Ship the plan?                          3h ⏎ Review plans ││                                          │
-│ Agents working (1)                                                                           ││ The work is ready to finish              │
+│ Running (1)                                                                                  ││ The work is ready to finish              │
 │ Land the queue view          ▰▰▱▱▱ Implementing                        1h 30m                ││ 1 pull request                           │
 │ Waiting on checks (1)                                                                        ││ [1] Complete                             │
 │ Wait on CI                   ▰▰▰▱▱ Waiting for checks to start            20m                ││ [2] Merge and complete                   │

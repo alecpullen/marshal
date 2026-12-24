@@ -237,7 +237,7 @@ void main() {
         FloorGrouping.waitingOn,
         now,
       ).first;
-      expect(you.title, 'Waiting on you');
+      expect(you.title, 'Needs you');
       expect(you.rows.single.nowLine, planChangeWaitingLabel);
     });
   });
@@ -259,7 +259,7 @@ void main() {
         now,
       );
       final you = groups.first;
-      expect(you.title, 'Waiting on you');
+      expect(you.title, 'Needs you');
       expect(you.rows.single.nowLine, planChangeWaitingLabel);
       expect(you.rows.single.action, 'Open');
     });

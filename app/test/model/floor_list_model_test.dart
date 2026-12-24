@@ -160,8 +160,8 @@ void main() {
       );
 
       expect(groups.map((group) => group.title), [
-        'Waiting on you',
-        'Agents working',
+        'Needs you',
+        'Running',
         'Waiting on checks',
         'Queued',
         'Merged today',
@@ -333,7 +333,7 @@ void main() {
       );
 
       final you = groups.first;
-      expect(you.title, 'Waiting on you');
+      expect(you.title, 'Needs you');
       expect(you.rows.map((row) => row.order.item.id), [
         'item-long',
         'item-short',
@@ -402,7 +402,7 @@ void main() {
       );
 
       final you = groups.firstWhere((group) => group.key == floorYouGroupKey);
-      expect(you.title, 'Waiting on you');
+      expect(you.title, 'Needs you');
       expect(you.rows, isEmpty);
       expect(you.unreadable.single.id, 'item-2');
       expect(you.unreadable.single.title, 'Legacy approval');
@@ -443,7 +443,7 @@ void main() {
         now,
       );
 
-      expect(groups.map((group) => group.title), ['Agents working']);
+      expect(groups.map((group) => group.title), ['Running']);
       final row = groups.single.rows.single;
       expect(row.group, FloorWaitGroup.working);
       expect(row.nowLine, reason);
@@ -492,7 +492,7 @@ void main() {
         now,
       );
 
-      expect(groups.map((group) => group.title), ['Agents working']);
+      expect(groups.map((group) => group.title), ['Running']);
       final row = groups.single.rows.single;
       expect(row.group, FloorWaitGroup.working);
       expect(row.nowLine, isNot(reason));

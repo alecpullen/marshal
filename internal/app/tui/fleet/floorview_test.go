@@ -491,7 +491,7 @@ func TestFloorSwitchesLayoutsWithF(t *testing.T) {
 		t.Fatalf("F left the screen in layout %d, want the Floor", m.layout)
 	}
 	floor := m.View().Content
-	if strings.Contains(ansi.Strip(floor), "Needs you") {
+	if strings.Contains(ansi.Strip(floor), "Agents") {
 		t.Errorf("the Floor layout still draws the agents panels:\n%s", ansi.Strip(floor))
 	}
 	if !strings.Contains(ansi.Strip(floor), "Floor") {

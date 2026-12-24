@@ -561,7 +561,7 @@ FloorWaitGroup? _waitGroupOf(
   // running, does not need the person and holds no lane.
   if (order.item.state == 'stopped') return FloorWaitGroup.paused;
   // A pause holds the item's next step until a person resumes the factory, so
-  // the move is the person's. It lists under Waiting on you, where a folded
+  // the move is the person's. It lists under Needs you, where a folded
   // queue would hide the pause. An item with a decision or a worker's request
   // keeps the group those put it in.
   if (!merged &&
@@ -593,15 +593,15 @@ FloorWaitGroup? _waitGroupOf(
   return switch (waiting) {
     // A ready item the bridge says waits on the person has no decision to
     // answer, only the finish ask; one that holds a decision, such as a failed
-    // merge, is answered before it is merged, so it stays in Waiting on you.
+    // merge, is answered before it is merged, so it stays in Needs you.
     //
     // A worker parked on a request is the person's move of another kind: the
     // request is answered before anything is merged, so such an item stays in
-    // Waiting on you however its pull request reads.
+    // Needs you however its pull request reads.
     //
     // A plan change waiting for its authorization is the person's move of a
     // third kind, and it comes before any merge: the change decides what the
-    // work is, so an item carrying one stays in Waiting on you (plan change
+    // work, so an item carrying one stays in Needs you (plan change
     // review plan, task 2).
     'person' =>
       _readyToMerge(order.item) &&
@@ -945,8 +945,8 @@ List<FloorListGroup> _byWaitingOn(
 ) {
   const headings = [
     (FloorWaitGroup.ready, floorReadyGroupKey, 'Ready to merge'),
-    (FloorWaitGroup.you, floorYouGroupKey, 'Waiting on you'),
-    (FloorWaitGroup.working, floorWorkingGroupKey, 'Agents working'),
+    (FloorWaitGroup.you, floorYouGroupKey, 'Needs you'),
+    (FloorWaitGroup.working, floorWorkingGroupKey, 'Running'),
     (FloorWaitGroup.checks, floorChecksGroupKey, 'Waiting on checks'),
     (FloorWaitGroup.queued, floorQueuedGroupKey, 'Queued'),
     (FloorWaitGroup.held, floorHeldGroupKey, heldGroupTitle),

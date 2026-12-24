@@ -918,6 +918,18 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     return column;
   }
 
+  /// Whether the page draws a HoldBlock whose release is primary (W2): the
+  /// item is held by the reader, the page has the commands, and the bridge
+  /// admits releasing it. A held item the reader may not release gives the
+  /// asks their primary action back.
+  bool _holdReleaseLeads(WorkItemView item) {
+    final held = item.itemHold;
+    if (item.state == 'discarded' || held == null || widget.holds == null) {
+      return false;
+    }
+    return held.mine && held.holdNote('release_hold') == null;
+  }
+
   /// What pressing a worker's line does: opens its transcript, when the item's
   /// record names it.
   VoidCallback? _openWorker(FactoryOverviewWorker row) {
@@ -937,6 +949,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       controller: _asks,
       // A held item's decisions stay on their card, disabled in words.
       liftHeader: item.itemHold == null,
+      // While the hold's Release… is the page's main button, the asks and
+      // the finish card keep every action but drop the primary emphasis (W2).
+      quietPrimary: _holdReleaseLeads(item),
       reason: _reasonOf(item),
       item: item,
       now: _now,
@@ -1058,7 +1073,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final word = item.stoppedByCause
         ? 'Stopped'
         : item.listedReady
-        ? 'Ready'
+        ? 'Ready to merge'
         : _chip(item, status, discarded: discarded);
     final where = [
       projectName(item.projectRoot),
@@ -1573,7 +1588,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           holdLabel,
           holdTip,
           onSelect: () => unawaited(
-            showHoldSheet(context, HoldAsk.take, holds, now: () => _now),
+            showHoldSheet(context, HoldAsk.take, [holds], now: () => _now),
           ),
         ),
       if (widget.onSoftStart != null && item.canSoftStart)
@@ -1649,7 +1664,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               Status.failed => 'Stopped',
               Status.needsYou => 'Needs you',
               Status.running => 'Running',
-              Status.ready => 'Ready',
+              Status.ready => 'Ready to merge',
               Status.idle => 'Queued',
             };
 

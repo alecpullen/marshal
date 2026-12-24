@@ -38,7 +38,7 @@ func TestOverviewNow(t *testing.T) {
 		{
 			"ready",
 			FactoryItem{State: "ready", Rounds: []FactoryRound{{Number: 1, CI: &FactoryCI{Checks: []FactoryCheck{{Conclusion: "success"}}}, Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Severity: "nit"}}}}}},
-			nil, "", now, contract.FactoryOverviewNowReady, "Ready to merge", "Reviewed once. All 1 checks passed. 1 small notes were left open.",
+			nil, "", now, contract.FactoryOverviewNowReady, "Ready to merge", "Reviewed once. All 1 checks passed. 1 small note was left open.",
 		},
 		{
 			"implement caused by review",
@@ -86,15 +86,24 @@ func TestOverviewNow(t *testing.T) {
 			"review ocr running",
 			FactoryItem{
 				State:   "checking",
-				Rounds:  []FactoryRound{{Number: 1, OCRRun: &FactoryOCRRun{State: factoryOCRStateRunning}}},
-				Effects: []FactoryEffect{{ID: "e", Kind: "review", Status: "dispatched", Round: 1}},
+				Rounds:  []FactoryRound{{Number: 1, StartedAt: now.Add(-time.Minute), OCRRun: &FactoryOCRRun{State: factoryOCRStateRunning}}},
+				Effects: []FactoryEffect{{ID: "e", Kind: "review", Status: "dispatched", CreatedAt: now}},
 			},
 			nil, "", now, contract.FactoryOverviewNowWorking, "Reviewing round 1: the automated review is running", "The reviewer starts when it is done.",
 		},
 		{
 			"review otherwise",
-			FactoryItem{State: "checking", Effects: []FactoryEffect{{ID: "e", Kind: "review", Status: "dispatched", Round: 1}}},
+			FactoryItem{
+				State:   "checking",
+				Rounds:  []FactoryRound{{Number: 1, StartedAt: now.Add(-time.Minute)}},
+				Effects: []FactoryEffect{{ID: "e", Kind: "review", Status: "dispatched", CreatedAt: now}},
+			},
 			nil, "", now, contract.FactoryOverviewNowWorking, "Reviewing round 1", "",
+		},
+		{
+			"review with no round",
+			FactoryItem{State: "checking", Effects: []FactoryEffect{{ID: "e", Kind: "review", Status: "dispatched", CreatedAt: now}}},
+			nil, "", now, contract.FactoryOverviewNowWorking, "Reviewing the change", "",
 		},
 		{
 			"spawn",
@@ -196,7 +205,7 @@ func TestOverviewRoundTimes(t *testing.T) {
 	item := FactoryItem{
 		ID: "item-1", CreatedAt: t0,
 		Rounds: []FactoryRound{
-			{Number: 1, StartedAt: t0},
+			{Number: 1, StartedAt: t0, Review: &FactoryReport{Outcome: "complete", OperationID: "e-rv"}},
 			{Number: 2, StartedAt: t0.Add(200 * time.Second)},
 		},
 		Effects: []FactoryEffect{
@@ -260,12 +269,13 @@ func TestOverviewRoundLines(t *testing.T) {
 		next *FactoryRound
 		want string
 	}{
-		{"one fault", FactoryRound{Number: 1, Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Severity: "blocking", Title: "A"}}}}, &FactoryRound{Number: 2, Causes: []string{contract.FactoryRoundCauseReview}}, "Sent back: 1 fault: A"},
+		{"one fault", FactoryRound{Number: 1, Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Severity: "blocking", Title: "A"}}}}, &FactoryRound{Number: 2, Causes: []string{contract.FactoryRoundCauseReview}}, "Sent back: 1 fault. A"},
 		{"two faults", FactoryRound{Number: 1, Review: twoFaults}, &FactoryRound{Number: 2, Causes: []string{contract.FactoryRoundCauseReview}}, "Sent back: 2 faults. The first: A"},
 		{"checks failed", FactoryRound{Number: 1}, &FactoryRound{Number: 2, Causes: []string{contract.FactoryRoundCauseCI}}, "Its checks failed."},
 		{"conflict", FactoryRound{Number: 1}, &FactoryRound{Number: 2, Causes: []string{contract.FactoryRoundCauseConflict}}, "It conflicted with the target branch."},
 		{"continued", FactoryRound{Number: 1}, &FactoryRound{Number: 2, Causes: []string{contract.FactoryRoundCauseContinuation}}, "Continued in round 2."},
 		{"passed", FactoryRound{Number: 1, Review: &FactoryReport{Outcome: "complete"}}, nil, "Passed review."},
+		{"passed with one nit", FactoryRound{Number: 1, Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Severity: "nit"}}}}, nil, "Passed review with 1 small note."},
 		{"passed with nits", FactoryRound{Number: 1, Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Severity: "nit"}, {Severity: "nit"}}}}, nil, "Passed review with 2 small notes."},
 		{"fixing review", FactoryRound{Number: 2, Causes: []string{contract.FactoryRoundCauseReview}}, nil, "Fixes what round 1 found."},
 	}
@@ -290,6 +300,8 @@ func TestOverviewWorkers(t *testing.T) {
 	impl := &FactoryWorker{AgentID: "impl", SessionID: "s-impl", Role: "implementer"}
 	rev := &FactoryWorker{AgentID: "rev", SessionID: "s-rev", Role: "reviewer"}
 	ocrRev := &FactoryWorker{AgentID: "ocr-rev", SessionID: "s-ocr", Role: "reviewer"}
+	// A review is journalled with round 0; its round is the one whose review
+	// names it, or else the newest round started when it was made.
 	item := FactoryItem{
 		ID: "item-1", CreatedAt: t0,
 		Workers: []FactoryWorker{
@@ -300,14 +312,14 @@ func TestOverviewWorkers(t *testing.T) {
 		},
 		Rounds: []FactoryRound{
 			{Number: 1, StartedAt: t0},
-			{Number: 2, StartedAt: t0.Add(time.Hour), Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Severity: "blocking", Title: "bad"}}}},
+			{Number: 2, StartedAt: t0.Add(time.Hour), Review: &FactoryReport{Outcome: "complete", OperationID: "e3", Findings: []ReviewFinding{{Severity: "blocking", Title: "bad"}}}},
 			{Number: 3, StartedAt: t0.Add(2 * time.Hour), OCRRun: &FactoryOCRRun{State: factoryOCRStateRunning}},
 		},
 		Effects: []FactoryEffect{
 			{ID: "e1", Kind: "implement", Status: "completed", Round: 1, Worker: impl, CreatedAt: t0},
 			{ID: "e2", Kind: "implement", Status: "completed", Round: 2, Worker: impl, CreatedAt: t0.Add(time.Hour)},
-			{ID: "e3", Kind: "review", Status: "completed", Round: 2, Worker: rev, CreatedAt: t0.Add(90 * time.Minute)},
-			{ID: "e4", Kind: "review", Status: "dispatched", Round: 3, Worker: ocrRev, CreatedAt: t0.Add(2 * time.Hour)},
+			{ID: "e3", Kind: "review", Status: "completed", Round: 0, Worker: rev, CreatedAt: t0.Add(90 * time.Minute)},
+			{ID: "e4", Kind: "review", Status: "dispatched", Round: 0, Worker: ocrRev, CreatedAt: t0.Add(2 * time.Hour)},
 		},
 	}
 	got := factoryOverviewWorkers(item, nil, t0.Add(2*time.Hour+30*time.Second))
@@ -321,10 +333,10 @@ func TestOverviewWorkers(t *testing.T) {
 	if w := byAgent["impl"]; w.Round != 2 || w.State != contract.FactoryOverviewWorkerFinished || w.Line != "Finished round 2" {
 		t.Fatalf("implementer row = %+v", w)
 	}
-	if w := byAgent["rev"]; w.State != contract.FactoryOverviewWorkerFinished || w.Line != "Finished, sent it back" {
+	if w := byAgent["rev"]; w.Round != 2 || w.State != contract.FactoryOverviewWorkerFinished || w.Line != "Finished, sent it back" {
 		t.Fatalf("reviewer row = %+v", w)
 	}
-	if w := byAgent["ocr-rev"]; w.State != contract.FactoryOverviewWorkerWorking || w.Line != "Waiting for the automated review" {
+	if w := byAgent["ocr-rev"]; w.Round != 3 || w.State != contract.FactoryOverviewWorkerWorking || w.Line != "Waiting for the automated review" {
 		t.Fatalf("ocr reviewer row = %+v", w)
 	}
 	if w := byAgent["idle"]; w.State != contract.FactoryOverviewWorkerWaiting || w.Line != "Not started yet" {
@@ -333,6 +345,173 @@ func TestOverviewWorkers(t *testing.T) {
 	// Newest worker first.
 	if got[0].AgentID != "idle" {
 		t.Fatalf("worker order = %+v, want newest first", got)
+	}
+}
+
+// reviewedRound is a round whose review finished on its own, as a real item
+// records it: the review's operation id is the effect that made it.
+func reviewedRound(number int, started time.Time, operationID string, findings ...ReviewFinding) FactoryRound {
+	return FactoryRound{
+		Number: number, StartedAt: started,
+		Review: &FactoryReport{Outcome: "complete", OperationID: operationID, Findings: findings},
+	}
+}
+
+// A review's effect carries round 0 and the Overview names the round it
+// belongs to: round 2 while round 2 is being reviewed.
+func TestReviewingNamesItsRound(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	item := FactoryItem{
+		State: "checking",
+		Rounds: []FactoryRound{
+			reviewedRound(1, t0, "rev-1", ReviewFinding{Severity: "blocking", Title: "bad"}),
+			{Number: 2, StartedAt: t0.Add(time.Hour)},
+		},
+		Effects: []FactoryEffect{
+			{ID: "rev-2", Kind: "review", Status: "dispatched", Round: 0, CreatedAt: t0.Add(90 * time.Minute)},
+		},
+	}
+	now := factoryOverviewNow(item, nil, nil, nil, "", time.Time{})
+	if now.Title != "Reviewing round 2" {
+		t.Fatalf("title = %q, want %q", now.Title, "Reviewing round 2")
+	}
+}
+
+func TestReviewingSaysTheAutomatedReviewIsRunning(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	reviewer := &FactoryWorker{AgentID: "rev", SessionID: "s-rev", Role: "reviewer"}
+	item := FactoryItem{
+		State:   "checking",
+		Workers: []FactoryWorker{{AgentID: "rev", SessionID: "s-rev", Role: "reviewer"}},
+		Rounds: []FactoryRound{
+			{Number: 1, StartedAt: t0, OCRRun: &FactoryOCRRun{State: factoryOCRStateRunning}},
+		},
+		Effects: []FactoryEffect{
+			{ID: "rev-1", Kind: "review", Status: "dispatched", Round: 0, Worker: reviewer, CreatedAt: t0.Add(time.Minute)},
+		},
+	}
+	now := factoryOverviewNow(item, nil, nil, nil, "", time.Time{})
+	if want := "Reviewing round 1: the automated review is running"; now.Title != want {
+		t.Fatalf("title = %q, want %q", now.Title, want)
+	}
+	workers := factoryOverviewWorkers(item, nil, t0.Add(2*time.Minute))
+	if len(workers) != 1 {
+		t.Fatalf("workers = %+v", workers)
+	}
+	if w := workers[0]; w.Round != 1 || w.Line != "Waiting for the automated review" {
+		t.Fatalf("reviewer row = %+v, want round 1 waiting for the automated review", w)
+	}
+}
+
+// Each reviewer says whether its round sent the work back, and which round it
+// reviewed.
+func TestAReviewerThatSentItBackSaysSo(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	first := &FactoryWorker{AgentID: "rev-a", SessionID: "s-a", Role: "reviewer"}
+	second := &FactoryWorker{AgentID: "rev-b", SessionID: "s-b", Role: "reviewer"}
+	item := FactoryItem{
+		ID: "item-1", CreatedAt: t0,
+		Workers: []FactoryWorker{
+			{AgentID: "rev-a", SessionID: "s-a", Role: "reviewer"},
+			{AgentID: "rev-b", SessionID: "s-b", Role: "reviewer"},
+		},
+		Rounds: []FactoryRound{
+			reviewedRound(1, t0, "rv-1", ReviewFinding{Severity: "blocking", Title: "bad"}),
+			reviewedRound(2, t0.Add(time.Hour), "rv-2"),
+		},
+		Effects: []FactoryEffect{
+			{ID: "rv-1", Kind: "review", Status: "completed", Round: 0, Worker: first, CreatedAt: t0.Add(10 * time.Minute)},
+			{ID: "rv-2", Kind: "review", Status: "completed", Round: 0, Worker: second, CreatedAt: t0.Add(70 * time.Minute)},
+		},
+	}
+	byAgent := map[string]contract.FactoryOverviewWorker{}
+	for _, w := range factoryOverviewWorkers(item, nil, t0.Add(2*time.Hour)) {
+		byAgent[w.AgentID] = w
+	}
+	if w := byAgent["rev-a"]; w.Round != 1 || w.Line != "Finished, sent it back" {
+		t.Fatalf("round 1 reviewer = %+v, want round 1 sent it back", w)
+	}
+	if w := byAgent["rev-b"]; w.Round != 2 || w.Line != "Finished, passed it" {
+		t.Fatalf("round 2 reviewer = %+v, want round 2 passed it", w)
+	}
+}
+
+// A review whose round no record names is never given round 0.
+func TestTheOverviewNeverSaysRoundZero(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	reviewer := &FactoryWorker{AgentID: "rev", SessionID: "s-rev", Role: "reviewer"}
+	item := FactoryItem{
+		ID: "item-1", State: "checking", CreatedAt: t0,
+		Workers: []FactoryWorker{{AgentID: "rev", SessionID: "s-rev", Role: "reviewer"}},
+		Effects: []FactoryEffect{
+			{ID: "rv-1", Kind: "review", Status: "completed", Round: 0, Worker: reviewer, CreatedAt: t0},
+			{ID: "rv-2", Kind: "review", Status: "dispatched", Round: 0, Worker: reviewer, CreatedAt: t0.Add(time.Minute)},
+		},
+	}
+	now := t0.Add(2 * time.Minute)
+	ov := factoryOverview(item, nil, "", time.Time{}, now)
+	if ov.Now.Title != "Reviewing the change" {
+		t.Fatalf("title = %q, want %q", ov.Now.Title, "Reviewing the change")
+	}
+	workers := factoryOverviewWorkers(item, nil, now)
+	if len(workers) != 1 || workers[0].Round != 0 || workers[0].Line != "Reviewing the change" {
+		t.Fatalf("worker = %+v, want no round and reviewing the change", workers)
+	}
+	data, err := json.Marshal(ov)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(data)), "round 0") {
+		t.Fatalf("overview says round 0: %s", data)
+	}
+}
+
+// A review that carries a number gets the same answer as the statistics: a
+// number no round matches (here, another approval revision) names no round,
+// and a number that matches names it.
+func TestANumberedReviewGetsTheSharedAnswer(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	reviewer := &FactoryWorker{AgentID: "rev", SessionID: "s-rev", Role: "reviewer"}
+	item := FactoryItem{
+		ID: "item-1", CreatedAt: t0,
+		Workers: []FactoryWorker{{AgentID: "rev", SessionID: "s-rev", Role: "reviewer"}},
+		Rounds:  []FactoryRound{{Number: 2, ApprovalRevision: 2, StartedAt: t0}},
+		Effects: []FactoryEffect{
+			{ID: "rv-mismatch", Kind: "review", Status: "dispatched", Round: 2, ApprovalRevision: 1, Worker: reviewer, CreatedAt: t0.Add(time.Minute)},
+		},
+	}
+	now := t0.Add(2 * time.Minute)
+	if got := factoryOverviewNow(item, nil, nil, nil, "", time.Time{}); got.Title != "Reviewing the change" {
+		t.Fatalf("mismatched revision title = %q, want %q", got.Title, "Reviewing the change")
+	}
+	if w := factoryOverviewWorkers(item, nil, now); len(w) != 1 || w[0].Round != 0 {
+		t.Fatalf("mismatched revision row = %+v, want no round", w)
+	}
+	item.Effects[0].ApprovalRevision = 2
+	if got := factoryOverviewNow(item, nil, nil, nil, "", time.Time{}); got.Title != "Reviewing round 2" {
+		t.Fatalf("matching revision title = %q, want %q", got.Title, "Reviewing round 2")
+	}
+}
+
+// One note and one fault are each counted and worded for one.
+func TestOverviewCountsOneThing(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	note := ReviewFinding{Severity: "nit", Title: "tidy"}
+	ready := FactoryItem{
+		State:  "ready",
+		Rounds: []FactoryRound{reviewedRound(1, t0, "rv-1", note)},
+	}
+	if got, want := factoryOverviewReadyDetail(ready), "Reviewed once. 1 small note was left open."; got != want {
+		t.Fatalf("ready detail = %q, want %q", got, want)
+	}
+	passed := FactoryRound{Number: 1, Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{note}}}
+	if got, want := factoryOverviewRoundLine(FactoryItem{Rounds: []FactoryRound{passed}}, passed, false), "Passed review with 1 small note."; got != want {
+		t.Fatalf("passed line = %q, want %q", got, want)
+	}
+	sent := FactoryRound{Number: 1, Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Severity: "blocking", Title: "A"}}}}
+	item := FactoryItem{Rounds: []FactoryRound{sent, {Number: 2, Causes: []string{contract.FactoryRoundCauseReview}}}}
+	if got, want := factoryOverviewRoundLine(item, sent, false), "Sent back: 1 fault. A"; got != want {
+		t.Fatalf("sent back line = %q, want %q", got, want)
 	}
 }
 

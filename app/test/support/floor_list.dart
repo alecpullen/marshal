@@ -133,11 +133,13 @@ FactoryItemStatus factoryStatusOf(
   String? waitingOn,
   String? waitingReason,
   DateTime? since,
+  String? cause,
   String? priority,
   String? effectivePriority,
   String? inheritedFrom,
 }) => FactoryItemStatus(
   itemID: id,
+  cause: cause,
   retryNeedsRounds: false,
   unpushed: 0,
   unpushedKnown: false,

@@ -435,7 +435,10 @@ class _FloorItemViewState extends State<FloorItemView> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                FloorWaitLabel(widget.status),
+                FloorWaitLabel(
+                  widget.status,
+                  stopped: widget.itemView?.stoppedByCause ?? false,
+                ),
                 if (widget.showTitle && title.isNotEmpty) ...[
                   const SizedBox(height: Space.s4),
                   Text(

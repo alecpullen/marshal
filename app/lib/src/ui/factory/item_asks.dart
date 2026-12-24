@@ -214,6 +214,7 @@ class ItemAsks extends StatefulWidget {
     this.planChangeThreadTitle,
     this.onOpenPlanChangeThread,
     this.insideThreadID,
+    this.quietPrimary = false,
   });
 
   /// Whether this card draws a waiting plan change itself. The item's own page
@@ -254,6 +255,11 @@ class ItemAsks extends StatefulWidget {
   /// the card leaves them out and each decision is offered once. A question's
   /// choices are never taken: they stay with the question.
   final bool liftHeader;
+
+  /// Whether the page already has its main button elsewhere — a hold's
+  /// *Release…* leading the page (W2) — so these asks drop the primary
+  /// emphasis and keep every action offered.
+  final bool quietPrimary;
 
   final WorkItemView item;
 
@@ -1504,7 +1510,7 @@ class ItemAskController extends ChangeNotifier {
         unaccepted != null;
     return AskAction(
       action.label,
-      primary: action.primary,
+      primary: action.primary && !_w.quietPrimary,
       destructive: _isDestructive(action.label),
       onTap: enabled && !blocked0 && !noNeed && !unanswered && problem == null
           ? () => _act(context, ask, action)

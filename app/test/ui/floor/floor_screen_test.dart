@@ -126,7 +126,7 @@ void main() {
       height: 1000,
     );
 
-    expect(find.text('Agents working'), findsNothing);
+    expect(find.text('Running'), findsNothing);
     expect(find.text('Stacked PR DAG & conduits'), findsNothing);
   });
 
@@ -370,7 +370,7 @@ void main() {
       // Grouped by who has the next move, the three that wait on CI sit in one
       // group and say what the checks are doing; the reviewer is working.
       expect(find.text('Waiting on checks'), findsOneWidget);
-      expect(find.text('Agents working'), findsOneWidget);
+      expect(find.text('Running'), findsOneWidget);
       expect(find.text('1 of 2 checks passed'), findsOneWidget);
       expect(find.text('Waiting for checks to start'), findsOneWidget);
       expect(find.text('Reviewing'), findsOneWidget);

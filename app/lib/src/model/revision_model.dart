@@ -378,7 +378,7 @@ class PlanChangeView {
 typedef PlanChangeWaiting = ({String createdBy, DateTime? createdAt});
 
 /// The plan change still waiting for the person on [item], or null. It is the
-/// one rule the Floor's card and its *Waiting on you* row both read.
+/// one rule the Floor's card and its *Needs you* row both read.
 ///
 /// The journal's own proposals answer when [item] carries them, so a change
 /// the person just authorized, rejected or withdrew stops waiting at once,

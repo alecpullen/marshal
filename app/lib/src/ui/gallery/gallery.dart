@@ -2687,6 +2687,19 @@ class _GalleryState extends State<Gallery> {
           ),
           SizedBox(height: Space.s12),
           OutputBlock(text: '… 4096 bytes kept', truncated: true),
+          SizedBox(height: Space.s12),
+          OutputBlock(
+            text:
+                '┌────────┬────────┐\n'
+                '│  name  │ value  │\n'
+                '├────────┼────────┤\n'
+                '│  alpha │     12 │\n'
+                '└────────┴────────┘\n'
+                '├─ src\n'
+                '│  ├─ a.dart\n'
+                '│  └─ b.dart\n'
+                '└─ test █▓▒░',
+          ),
         ],
       ),
     ),

@@ -334,6 +334,13 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 	if c.HostID == "" {
 		c.HostID = d.HostID
 	}
+	if c.ImplementerPool == "" && len(c.ImplementerRouting) == 0 {
+		// An implementer default pool fills only when the handoff states
+		// neither a pool nor a route; the pool wins over a default route
+		// below, which is left unset in the answer when the pool is taken
+		// (priority routing R12).
+		c.ImplementerPool = d.ImplementerPool
+	}
 	if len(c.ImplementerRouting) == 0 && c.ImplementerPool == "" {
 		c.ImplementerRouting = d.ImplementerRouting
 	}
@@ -568,6 +575,9 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 	}
 	if d.HostID != "" && d.HostID != "local" && d.HostID != factoryHostAny {
 		return fmt.Errorf("factory defaults: hostId must be local or any, got %q", d.HostID)
+	}
+	if d.ImplementerPool != "" && strings.TrimSpace(d.ImplementerPool) != d.ImplementerPool {
+		return fmt.Errorf("factory defaults: implementerPool must not have surrounding white space")
 	}
 	for n, route := range []json.RawMessage{d.ImplementerRouting, d.ReviewerRouting, d.FollowUpReviewerRouting} {
 		if err := factoryValidateDefaultRoute(route); err != nil {

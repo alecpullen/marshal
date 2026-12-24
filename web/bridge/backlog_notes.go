@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +24,8 @@ type (
 	BacklogNote = contract.BacklogNote
 	// BacklogNoteArea is one area of the code and how many open notes it has.
 	BacklogNoteArea = contract.BacklogNoteArea
+	// BacklogNoteFile is one file of a request grouped by file.
+	BacklogNoteFile = contract.BacklogNoteFile
 	// BacklogNotes is one page of matching review notes and every area's count.
 	BacklogNotes = contract.BacklogNotes
 	// BacklogNotesClose is a request to drop several review notes for one reason.
@@ -167,6 +170,11 @@ type backlogNotesQuery struct {
 	State    string // open when empty; open or dropped
 	After    string
 	Limit    int
+	Path     string // one file's notes only
+	// Collapse makes notes that say the same about one file one row.
+	Collapse bool
+	// ByFile keeps each file's rows together.
+	ByFile bool
 }
 
 // backlogSeverityRank orders the serious notes first: should-fix and blocking
@@ -192,6 +200,31 @@ func backlogNoteMatches(note BacklogNote, lowerText string) bool {
 	return strings.Contains(strings.ToLower(note.Path), lowerText)
 }
 
+// backlogNoteRows splits sorted notes into rows. Without collapse every note
+// is its own row. With it, a note joins the first earlier row whose first note
+// says the same about the same file.
+func backlogNoteRows(notes []BacklogNote, collapse bool) [][]BacklogNote {
+	rows := make([][]BacklogNote, 0, len(notes))
+	byPath := map[string][]int{}
+	for _, note := range notes {
+		joined := false
+		if collapse {
+			for _, i := range byPath[note.Path] {
+				if backlogSameNote(rows[i][0], note) {
+					rows[i] = append(rows[i], note)
+					joined = true
+					break
+				}
+			}
+		}
+		if !joined {
+			byPath[note.Path] = append(byPath[note.Path], len(rows))
+			rows = append(rows, []BacklogNote{note})
+		}
+	}
+	return rows
+}
+
 // backlogNotesPage builds the answer from a project's entries. It is pure.
 func backlogNotesPage(entries []BacklogEntry, q backlogNotesQuery) (BacklogNotes, error) {
 	state := q.State
@@ -212,8 +245,8 @@ func backlogNotesPage(entries []BacklogEntry, q backlogNotesQuery) (BacklogNotes
 	// Areas always count the whole project's open review notes, whatever the
 	// filter and the page say.
 	areas := map[string]*BacklogNoteArea{}
-	notes := make([]BacklogNote, 0, len(entries))
-	text := strings.ToLower(strings.TrimSpace(q.Text))
+	files := map[string]bool{}
+	held := make([]BacklogNote, 0, len(entries))
 	for _, e := range entries {
 		if e.State == backlogDeleted || !backlogIsNote(e) {
 			continue
@@ -229,30 +262,62 @@ func backlogNotesPage(entries []BacklogEntry, q backlogNotesQuery) (BacklogNotes
 			if note.Severity == backlogTagShouldFix {
 				area.ShouldFix++
 			}
+			if note.Path != "" && !files[note.Path] {
+				files[note.Path] = true
+				area.Files++
+			}
 		}
-		if e.State != state {
-			continue
+		if e.State == state {
+			held = append(held, note)
 		}
-		if q.Area != "" && note.Area != q.Area {
-			continue
-		}
-		if q.Severity != "" && note.Severity != q.Severity {
-			continue
-		}
-		if text != "" && !backlogNoteMatches(note, text) {
-			continue
-		}
-		notes = append(notes, note)
 	}
-	sort.Slice(notes, func(i, j int) bool {
-		if si, sj := backlogSeverityRank(notes[i].Severity), backlogSeverityRank(notes[j].Severity); si != sj {
+	sort.Slice(held, func(i, j int) bool {
+		if si, sj := backlogSeverityRank(held[i].Severity), backlogSeverityRank(held[j].Severity); si != sj {
 			return si < sj
 		}
-		if !notes[i].Entry.CreatedAt.Equal(notes[j].Entry.CreatedAt) {
-			return notes[i].Entry.CreatedAt.After(notes[j].Entry.CreatedAt)
+		if !held[i].Entry.CreatedAt.Equal(held[j].Entry.CreatedAt) {
+			return held[i].Entry.CreatedAt.After(held[j].Entry.CreatedAt)
 		}
-		return notes[i].Entry.ID < notes[j].Entry.ID
+		return held[i].Entry.ID < held[j].Entry.ID
 	})
+
+	// A row is one note, or with Collapse every note that says the same about
+	// one file, shown as the first of them. It matches when any of them does.
+	rows := backlogNoteRows(held, q.Collapse)
+	text := strings.ToLower(strings.TrimSpace(q.Text))
+	notes := make([]BacklogNote, 0, len(rows))
+	for _, row := range rows {
+		first := row[0]
+		if q.Area != "" && first.Area != q.Area {
+			continue
+		}
+		if q.Path != "" && first.Path != q.Path {
+			continue
+		}
+		if q.Severity != "" && !slices.ContainsFunc(row, func(n BacklogNote) bool { return n.Severity == q.Severity }) {
+			continue
+		}
+		if text != "" && !slices.ContainsFunc(row, func(n BacklogNote) bool { return backlogNoteMatches(n, text) }) {
+			continue
+		}
+		for _, other := range row[1:] {
+			first.Also = append(first.Also, other.Entry.ID)
+		}
+		notes = append(notes, first)
+	}
+	fileRows := map[string]int{}
+	if q.ByFile {
+		// Files come in the order their first row does, so the file with the
+		// most serious, newest note leads.
+		order := map[string]int{}
+		for _, note := range notes {
+			if _, ok := order[note.Path]; !ok {
+				order[note.Path] = len(order)
+			}
+			fileRows[note.Path]++
+		}
+		sort.SliceStable(notes, func(i, j int) bool { return order[notes[i].Path] < order[notes[j].Path] })
+	}
 
 	total := len(notes)
 	start := 0
@@ -293,6 +358,13 @@ func backlogNotesPage(entries []BacklogEntry, q backlogNotesQuery) (BacklogNotes
 	}
 	if answer.Notes == nil {
 		answer.Notes = []BacklogNote{}
+	}
+	if q.ByFile {
+		for i, note := range page {
+			if i == 0 || page[i-1].Path != note.Path {
+				answer.Files = append(answer.Files, BacklogNoteFile{Path: note.Path, Rows: fileRows[note.Path]})
+			}
+		}
 	}
 	return answer, nil
 }

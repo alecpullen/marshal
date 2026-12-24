@@ -2404,6 +2404,7 @@ class BacklogNote {
     this.path,
     this.line,
     this.severity,
+    this.also,
   });
 
   final BacklogEntry entry;
@@ -2412,6 +2413,9 @@ class BacklogNote {
   final int? line;
   /// nit | should-fix | blocking
   final String? severity;
+  /// Also names the other notes that say the same about the same file, when
+  /// the request asked for them to be collapsed into this one.
+  final List<String>? also;
 
   factory BacklogNote.fromJson(Map<String, dynamic> json) {
     return BacklogNote(
@@ -2423,6 +2427,10 @@ class BacklogNote {
       path: json['path'] as String?,
       line: (json['line'] as num?)?.toInt(),
       severity: json['severity'] as String?,
+      also: _listOrNull(
+        json['also'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -2439,6 +2447,9 @@ class BacklogNote {
     if (severity != null) {
       json['severity'] = severity;
     }
+    if (also != null) {
+      json['also'] = also!;
+    }
     return json;
   }
 }
@@ -2449,17 +2460,22 @@ class BacklogNoteArea {
     required this.area,
     required this.open,
     required this.shouldFix,
+    this.files,
   });
 
   final String area;
   final int open;
   final int shouldFix;
+  /// Files is how many files the open notes are about. A note that names no
+  /// file counts as none.
+  final int? files;
 
   factory BacklogNoteArea.fromJson(Map<String, dynamic> json) {
     return BacklogNoteArea(
       area: json['area'] as String,
       open: (json['open'] as num).toInt(),
       shouldFix: (json['shouldFix'] as num).toInt(),
+      files: (json['files'] as num?)?.toInt(),
     );
   }
 
@@ -2468,6 +2484,37 @@ class BacklogNoteArea {
     json['area'] = area;
     json['open'] = open;
     json['shouldFix'] = shouldFix;
+    if (files != null) {
+      json['files'] = files;
+    }
+    return json;
+  }
+}
+
+/// BacklogNoteFile is one file of a request grouped by file, and how many of
+/// its rows match the request across every page.
+class BacklogNoteFile {
+  const BacklogNoteFile({
+    this.path,
+    required this.rows,
+  });
+
+  final String? path;
+  final int rows;
+
+  factory BacklogNoteFile.fromJson(Map<String, dynamic> json) {
+    return BacklogNoteFile(
+      path: json['path'] as String?,
+      rows: (json['rows'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (path != null) {
+      json['path'] = path;
+    }
+    json['rows'] = rows;
     return json;
   }
 }
@@ -2481,12 +2528,16 @@ class BacklogNotes {
     required this.notes,
     required this.total,
     this.next,
+    this.files,
   });
 
   final List<BacklogNoteArea> areas;
   final List<BacklogNote> notes;
   final int total;
   final String? next;
+  /// Files is filled when the request groups by file: one entry for each file
+  /// that has a row on this page.
+  final List<BacklogNoteFile>? files;
 
   factory BacklogNotes.fromJson(Map<String, dynamic> json) {
     return BacklogNotes(
@@ -2500,6 +2551,10 @@ class BacklogNotes {
       ),
       total: (json['total'] as num).toInt(),
       next: json['next'] as String?,
+      files: _listOrNull(
+        json['files'],
+        (value) => _object(value, BacklogNoteFile.fromJson),
+      ),
     );
   }
 
@@ -2514,6 +2569,11 @@ class BacklogNotes {
     json['total'] = total;
     if (next != null) {
       json['next'] = next;
+    }
+    if (files != null) {
+      json['files'] = [
+        for (final value in files!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -12828,6 +12888,7 @@ class FactoryRound {
     this.targetHead,
     this.stepCommits,
     this.freshRuns,
+    this.freshRunFrom,
   });
 
   final int number;
@@ -12895,6 +12956,9 @@ class FactoryRound {
   /// same check failing again is the work's own failure, however far the
   /// target branch has moved since.
   final List<FactoryCheckKey>? freshRuns;
+  /// FreshRunFrom is the head a fresh run was asked for while the head it
+  /// makes has not appeared. The head adopted in its place keeps FreshRuns.
+  final String? freshRunFrom;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -12956,6 +13020,7 @@ class FactoryRound {
         json['freshRuns'],
         (value) => _object(value, FactoryCheckKey.fromJson),
       ),
+      freshRunFrom: json['freshRunFrom'] as String?,
     );
   }
 
@@ -13012,6 +13077,9 @@ class FactoryRound {
       json['freshRuns'] = [
         for (final value in freshRuns!) value.toJson(),
       ];
+    }
+    if (freshRunFrom != null) {
+      json['freshRunFrom'] = freshRunFrom;
     }
     return json;
   }
@@ -17241,6 +17309,7 @@ class FactoryHostSettings {
     this.pausedReason,
     this.providerSpillPercent,
     this.workerEnv,
+    this.waitForFullSpeed,
   });
 
   final int lanes;
@@ -17331,6 +17400,10 @@ class FactoryHostSettings {
   /// and it is omitted when empty, so a host that never wrote it keeps the
   /// bytes it had.
   final Map<String, String>? workerEnv;
+  /// WaitForFullSpeed makes a normal or low turn wait for a full-speed lane
+  /// rather than start as extra, slower work on an unlimited provider (priority
+  /// routing R4).
+  final bool? waitForFullSpeed;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -17364,6 +17437,7 @@ class FactoryHostSettings {
         json['workerEnv'],
         (value) => value as String,
       ),
+      waitForFullSpeed: json['waitForFullSpeed'] as bool?,
     );
   }
 
@@ -17422,6 +17496,9 @@ class FactoryHostSettings {
     }
     if (workerEnv != null) {
       json['workerEnv'] = workerEnv!;
+    }
+    if (waitForFullSpeed != null) {
+      json['waitForFullSpeed'] = waitForFullSpeed;
     }
     return json;
   }
@@ -17511,6 +17588,8 @@ class FactoryProviderBudget {
     this.capacityErrorCodes,
     this.namespace,
     this.kind,
+    this.fullSpeedTurns,
+    this.priorities,
   });
 
   final int? turns;
@@ -17522,6 +17601,13 @@ class FactoryProviderBudget {
   /// lanes (background lanes D1). Nothing is inferred from the provider's
   /// name.
   final String? kind;
+  /// FullSpeedTurns is how many of Turns this provider runs at full speed. More
+  /// than that may start, up to Turns, and run slower (priority routing R3).
+  /// Absent (0) means all of Turns.
+  final int? fullSpeedTurns;
+  /// Priorities are the priority tiers this provider takes work of. Empty is
+  /// every tier (priority routing R5).
+  final List<String>? priorities;
 
   factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
     return FactoryProviderBudget(
@@ -17533,6 +17619,11 @@ class FactoryProviderBudget {
       ),
       namespace: json['namespace'] as String?,
       kind: json['kind'] as String?,
+      fullSpeedTurns: (json['fullSpeedTurns'] as num?)?.toInt(),
+      priorities: _listOrNull(
+        json['priorities'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -17552,6 +17643,12 @@ class FactoryProviderBudget {
     }
     if (kind != null) {
       json['kind'] = kind;
+    }
+    if (fullSpeedTurns != null) {
+      json['fullSpeedTurns'] = fullSpeedTurns;
+    }
+    if (priorities != null) {
+      json['priorities'] = priorities!;
     }
     return json;
   }
@@ -21170,6 +21267,8 @@ class FactoryProviderPoolStatus {
     required this.inFlight,
     required this.inFlightKnown,
     this.retryAt,
+    this.fullSpeedTurns,
+    this.marshalTurn,
   });
 
   /// Provider is the provider profile's name, as the host settings key it.
@@ -21193,6 +21292,11 @@ class FactoryProviderPoolStatus {
   /// RetryAt is when a temporary capacity wait on its route lifts, or zero
   /// when the route is available now.
   final String? retryAt;
+  /// FullSpeedTurns is the budget's own field, 0 when it states none.
+  final int? fullSpeedTurns;
+  /// MarshalTurn is true while the always-on Marshal thread runs a turn on this
+  /// provider, which takes one of its lanes (priority routing R7).
+  final bool? marshalTurn;
 
   factory FactoryProviderPoolStatus.fromJson(Map<String, dynamic> json) {
     return FactoryProviderPoolStatus(
@@ -21203,6 +21307,8 @@ class FactoryProviderPoolStatus {
       inFlight: (json['inFlight'] as num).toInt(),
       inFlightKnown: json['inFlightKnown'] as bool,
       retryAt: json['retryAt'] as String?,
+      fullSpeedTurns: (json['fullSpeedTurns'] as num?)?.toInt(),
+      marshalTurn: json['marshalTurn'] as bool?,
     );
   }
 
@@ -21220,6 +21326,12 @@ class FactoryProviderPoolStatus {
     json['inFlightKnown'] = inFlightKnown;
     if (retryAt != null) {
       json['retryAt'] = retryAt;
+    }
+    if (fullSpeedTurns != null) {
+      json['fullSpeedTurns'] = fullSpeedTurns;
+    }
+    if (marshalTurn != null) {
+      json['marshalTurn'] = marshalTurn;
     }
     return json;
   }
@@ -29637,6 +29749,7 @@ class FactoryDefaults {
     this.scheduleConcurrency,
     this.autoSettle,
     this.escalation,
+    this.implementerPool,
   });
 
   final String? targetBranch;
@@ -29681,6 +29794,9 @@ class FactoryDefaults {
   /// allowance stop reaches a person. It is optional and omitted when unset,
   /// so an existing settings record keeps its bytes.
   final FactoryEscalation? escalation;
+  /// ImplementerPool names the host provider pool an implementer draws from when
+  /// the handoff states neither a pool nor a route (priority routing R12).
+  final String? implementerPool;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -29719,6 +29835,7 @@ class FactoryDefaults {
         json['escalation'],
         FactoryEscalation.fromJson,
       ),
+      implementerPool: json['implementerPool'] as String?,
     );
   }
 
@@ -29785,6 +29902,9 @@ class FactoryDefaults {
     }
     if (escalation != null) {
       json['escalation'] = escalation!.toJson();
+    }
+    if (implementerPool != null) {
+      json['implementerPool'] = implementerPool;
     }
     return json;
   }

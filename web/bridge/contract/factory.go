@@ -1067,6 +1067,9 @@ type FactoryRound struct {
 	// same check failing again is the work's own failure, however far the
 	// target branch has moved since.
 	FreshRuns []FactoryCheckKey `json:"freshRuns,omitempty"`
+	// FreshRunFrom is the head a fresh run was asked for while the head it
+	// makes has not appeared. The head adopted in its place keeps FreshRuns.
+	FreshRunFrom string `json:"freshRunFrom,omitempty"`
 }
 
 // FactoryOCRCoverage is the bounded coverage of one OCR run: counts and
@@ -1407,6 +1410,10 @@ type FactoryOutcome struct {
 	// bridge-internal carrier, never on the wire: the controller copies it onto
 	// the round (design D6).
 	Reruns []FactoryCheckRerun `json:"-"`
+	// FreshRunPending says a fresh run was accepted and its head has not
+	// appeared yet. It is a bridge-internal carrier like Reruns, never on the
+	// wire: the controller copies what it records onto the round.
+	FreshRunPending bool `json:"-"`
 	// Verification is what an acceptance verification effect recorded for the
 	// approved criteria (design D4). It is carried from a completed effect onto
 	// the item, appended last and omitted otherwise, so every other outcome
@@ -2549,6 +2556,11 @@ type FactoryHostSettings struct {
 	// and it is omitted when empty, so a host that never wrote it keeps the
 	// bytes it had.
 	WorkerEnv map[string]string `json:"workerEnv,omitempty"`
+
+	// WaitForFullSpeed makes a normal or low turn wait for a full-speed lane
+	// rather than start as extra, slower work on an unlimited provider (priority
+	// routing R4).
+	WaitForFullSpeed bool `json:"waitForFullSpeed,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical
@@ -2593,6 +2605,13 @@ type FactoryProviderBudget struct {
 	// lanes (background lanes D1). Nothing is inferred from the provider's
 	// name.
 	Kind string `json:"kind,omitempty"`
+	// FullSpeedTurns is how many of Turns this provider runs at full speed. More
+	// than that may start, up to Turns, and run slower (priority routing R3).
+	// Absent (0) means all of Turns.
+	FullSpeedTurns int `json:"fullSpeedTurns,omitempty"`
+	// Priorities are the priority tiers this provider takes work of. Empty is
+	// every tier (priority routing R5).
+	Priorities []string `json:"priorities,omitempty"`
 }
 
 // FactoryProviderBudget.Kind values: a metered provider spends a quota, and an

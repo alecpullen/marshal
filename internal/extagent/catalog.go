@@ -24,6 +24,9 @@ type Known struct {
 	Limits string
 	// LimitsFrom is the oldest adapter version the limits were proved on.
 	LimitsFrom string
+	// Usage is how the agent's own program reports plan usage: "claude" for
+	// Claude Code. Empty means it does not.
+	Usage string
 }
 
 // Catalog is every known agent, in the order it is offered.
@@ -50,6 +53,7 @@ func Catalog() []Known {
 			Docs:       "https://github.com/anthropics/claude-code",
 			Limits:     "claude",
 			LimitsFrom: "0.119.2",
+			Usage:      "claude",
 		},
 		{
 			ID:          "codex",

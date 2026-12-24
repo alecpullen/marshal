@@ -102,6 +102,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('StageMarker', _stageMarkers()),
         ..._section('ChoiceRow', _choiceRow()),
         ..._section('OptionList', _optionLists()),
+        ..._section('ChoiceMark, PickRow, GroupRow', _pickRows()),
         ..._section('Activity', _activity()),
         ..._section('Lanes', _lanes()),
         ..._section('TaskGraph', _graphs()),
@@ -551,6 +552,42 @@ class _GalleryState extends State<Gallery> {
       current: 4,
       status: Status.idle,
       tooltip: 'Ready · closed',
+    ),
+  ];
+
+  List<Widget> _pickRows() => [
+    PickRow(
+      title: 'A tunnel dial has no timeout',
+      warn: 'Should-fix',
+      meta: 'internal/tunnels/forward.go:88',
+      chosen: false,
+      onChoose: () {},
+      expanded: false,
+      onExpand: () {},
+    ),
+    PickRow(
+      title: 'The retry timer outlives a failed dial',
+      meta: 'line 118',
+      chosen: true,
+      onChoose: () {},
+      expanded: true,
+      onExpand: () {},
+      details: const Text('The timer is stopped on the success path only.'),
+    ),
+    PickRow(
+      title: 'Past the limit',
+      meta: 'line 12',
+      chosen: false,
+      onChoose: null,
+      refusal: 'One thread takes at most 25',
+      expanded: false,
+      onExpand: () {},
+    ),
+    GroupRow(
+      name: 'internal/app/tui',
+      line: '412 notes in 96 files',
+      warn: '3 should-fix',
+      onTap: () {},
     ),
   ];
 

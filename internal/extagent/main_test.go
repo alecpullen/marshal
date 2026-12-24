@@ -1,9 +1,12 @@
 package extagent
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +81,55 @@ func runScript(script string) int {
 		fmt.Fprintln(os.Stderr, "the descendant holds the stderr pipe")
 		sleepForever()
 	case "sleep", "ignorestdin":
+		sleepForever()
+	case "usage":
+		return runUsageScript(os.Getenv("EXTAGENT_USAGE_MODE"))
+	}
+	return 0
+}
+
+// claudeNormalUsagePayload is the get_usage payload the observed program
+// answered with.
+const claudeNormalUsagePayload = `{"subscription_type":"pro","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":48,"utilization_precise":48,"resets_at":"2026-12-24T16:20:00+00:00"},"seven_day":{"utilization":35,"utilization_precise":34.1,"resets_at":"2026-12-27T13:00:00+00:00"},"seven_day_opus":null,"seven_day_sonnet":null}}`
+
+// runUsageScript is the fake claude program's half: it reads the two control
+// requests it was sent, logs them and its environment when a test asked, and
+// answers the second with the payload its mode names.
+func runUsageScript(mode string) int {
+	if mode == "exit" {
+		return 1
+	}
+	if mode == "hang" {
+		sleepForever()
+	}
+	if path := os.Getenv("EXTAGENT_USAGE_PID_LOG"); path != "" {
+		_ = os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0o600)
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	var lines []string
+	for len(lines) < 2 && scanner.Scan() {
+		lines = append(lines, scanner.Text())
+	}
+	if path := os.Getenv("EXTAGENT_USAGE_LOG"); path != "" {
+		_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+	}
+	if path := os.Getenv("EXTAGENT_USAGE_ENV_LOG"); path != "" {
+		_ = os.WriteFile(path, []byte(strings.Join(os.Environ(), "\n")+"\n"), 0o600)
+	}
+	if mode == "error" {
+		fmt.Println(`{"type":"control_response","response":{"subtype":"error","request_id":"2","error":"not signed in"}}`)
+		return 0
+	}
+	fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{}}}`)
+	payload := claudeNormalUsagePayload
+	switch mode {
+	case "nolimits":
+		payload = `{"subscription_type":"pro","rate_limits_available":false,"rate_limits":null}`
+	case "unknown":
+		payload = `{"something_else":true}`
+	}
+	fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"2\",\"response\":%s}}\n", payload)
+	if mode == "linger" {
 		sleepForever()
 	}
 	return 0

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/provider_usage_model.dart';
+import '../../model/provider_words.dart';
 import '../kit/kit.dart';
 
 /// The plan-usage popover's rows: one per provider that reports, with each
@@ -31,7 +32,7 @@ List<UsageMenuRow> planUsageRows(ProviderUsageModel model) {
       ].join(' · ');
       rows.add(
         UsageMenuRow(
-          provider: provider.provider,
+          provider: providerDisplayName(provider.provider),
           plan: provider.plan,
           age: age,
           windows: [

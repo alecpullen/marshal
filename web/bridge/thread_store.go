@@ -77,11 +77,14 @@ type threadRecord struct {
 	NoticeText      string          `json:"noticeText,omitempty"`
 	NoticeSource    string          `json:"noticeSource,omitempty"`
 	StartedBy       *contract.Actor `json:"startedBy,omitempty"`
-	RequestID       string          `json:"requestId"`
-	Digest          string          `json:"digest"` // of the create request
-	Revision        uint64          `json:"revision"`
-	CreatedAt       time.Time       `json:"createdAt"`
-	ActiveAt        time.Time       `json:"activeAt"`
+	// Sources are the folders the thread's session was last opened on, kept so
+	// a copy still being read is not removed.
+	Sources   []string  `json:"sources,omitempty"`
+	RequestID string    `json:"requestId"`
+	Digest    string    `json:"digest"` // of the create request
+	Revision  uint64    `json:"revision"`
+	CreatedAt time.Time `json:"createdAt"`
+	ActiveAt  time.Time `json:"activeAt"`
 }
 
 // threadStore owns threads on disk. Every mutation is serialized under one

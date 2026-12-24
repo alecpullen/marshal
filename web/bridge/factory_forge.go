@@ -272,21 +272,24 @@ func FactoryCheckReaderFor(f Forge) (FactoryCheckReader, error) {
 //
 // The adapter chooses the means: on GitHub that is a new pull_request event for
 // the same head, by updating the branch with the target when it merges cleanly.
-// What the means did to the item's head is what the answer says, and the
-// controller journals it like any push: a head that moved is the item's new
-// head, and an empty HeadSHA leaves it where it was.
+// What the means did to the item's head is what the answer says: a head that
+// moved is the item's new head (journalled like any push), and Pending says the
+// forge accepted the request while the new head is still on its way.
 type FactoryCheckFreshRunner interface {
 	FreshFactoryCheck(ctx context.Context, repo Repo, pr FactoryPR, check CheckInfo, cred Credential) (FactoryFreshRun, error)
 }
 
 // FactoryFreshRun is what a fresh run's means did to the item's head: the head
-// and base the forge reports after it. An empty HeadSHA says the head did not
-// move — the branch already had the target in it and the update pushed
-// nothing — so no fresh run was asked for. The fresh run effect reads the
-// moved head's tree itself, through the bridge's git.
+// and base the forge reports after it, or that the forge accepted the request
+// and has not shown the new head yet. The fresh run effect reads the moved
+// head's tree itself, through the bridge's git.
 type FactoryFreshRun struct {
 	HeadSHA string
 	BaseSHA string
+	// Pending says the forge accepted the request and has not shown the new
+	// head yet. HeadSHA is empty then. The fresh run was asked for, not
+	// skipped.
+	Pending bool
 }
 
 // ErrFactoryCheckFreshUnsupported reports a forge that cannot ask for a fresh

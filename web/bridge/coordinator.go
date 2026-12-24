@@ -284,6 +284,10 @@ func (s *Server) coordinatorSetup(fleet *Fleet) {
 	// the receipts it holds for an origin's assignments, and the credentials it
 	// holds as an origin (coordinator_peer.go, federation plan 4 task 3).
 	s.coordinatorPeerSetup(fleet)
+	// The always-on Marshal thread's turns take a lane of the provider it runs
+	// on, so the factory's seam is installed here, where the server has both
+	// the fleet and the coordinator (priority routing R7).
+	s.marshalLaneSetup(fleet)
 	// The home's own worker: observation, resumption and stop retries that do
 	// not depend on a browser being open (coordinator_supervise.go, federation
 	// plan 4 task 4). It reads durable state, so a restarted daemon resumes from

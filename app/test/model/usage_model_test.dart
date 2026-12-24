@@ -50,7 +50,7 @@ void main() {
 
     final opencode = rows[0];
     expect(opencode.id, 'local/opencode-go');
-    expect(opencode.name, 'opencode-go');
+    expect(opencode.name, 'Opencode Go');
     expect(opencode.description, 'local');
     expect(opencode.value, '94%');
     expect(opencode.facts, contains(('Plan', 'Pro')));
@@ -61,6 +61,25 @@ void main() {
     expect(chatgpt.id, 'local/chatgpt');
     expect(chatgpt.value, '50%');
     expect(chatgpt.facts, contains(('Window', 'week')));
+  });
+
+  test('an agent reading is titled Claude agent and keeps its raw id', () {
+    final hosts = [
+      _hostReading('local', [
+        ProviderUsage(
+          provider: 'agent:claude',
+          plan: 'pro',
+          windows: [UsageWindow(label: '5 hours', used: .48)],
+        ),
+      ]),
+    ];
+
+    final rows = planUsageRows(hosts, now);
+
+    expect(rows, hasLength(1));
+    expect(rows.single.id, 'local/agent:claude');
+    expect(rows.single.name, 'Claude agent');
+    expect(rows.single.value, '48%');
   });
 
   test('a provider whose poll failed keeps its row with the error sentence '

@@ -2324,10 +2324,11 @@ type FactoryVerificationProfileView struct {
 	Reason              string   `json:"reason,omitempty"`
 }
 
-// FactoryEffectiveRoute is one route in the canonical {model, thinking} shape,
-// resolved from whatever shape it was stored in. ResolvedFrom is "profile" when
-// the stored route was the preset era's profile and the model came from the
-// project's configuration rather than from the route itself.
+// FactoryEffectiveRoute is one route in the canonical shape, resolved from
+// whatever shape it was stored in: {model, thinking} for a Marshal model, or
+// {agent, options} for an external agent (Model is "" then). ResolvedFrom is
+// "profile" when the stored route was the preset era's profile and the model
+// came from the project's configuration rather than from the route itself.
 type FactoryEffectiveRoute struct {
 	Model        string `json:"model"`
 	Thinking     string `json:"thinking,omitempty"`

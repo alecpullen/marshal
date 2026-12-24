@@ -418,15 +418,13 @@ func spawnAgentChoice(requested, projectDefault string) string {
 }
 
 // checkSpawnAgent answers the agent's title, or an ErrSpawnAgent refusing the
-// start before anything is created.
-//
-// The answer is read first because the title it reports is what the refusals
-// below name the agent by; the rules are then applied in the order that answers
-// the person best — a project that runs in a workspace cannot run an external
-// agent whatever the entry says, an old marshal cannot answer at all, and only
-// then is the entry itself the reason. Any other failure of the call is
-// returned as it is: the bridge could not learn what it needs, and that is not
-// a refusal about the agent.
+// start before anything is created. It fills the project's default workspace
+// when the start names none, then hands the check to checkExternalAgent, whose
+// order of rules answers the person best — a project that runs in a workspace
+// cannot run an external agent whatever the entry says, an old marshal cannot
+// answer at all, and only then is the entry itself the reason. Any other
+// failure of the call is returned as it is: the bridge could not learn what it
+// needs, and that is not a refusal about the agent.
 func (f *Fleet) checkSpawnAgent(ctx context.Context, root, agent, workspace string) (string, error) {
 	if agent == "" || agent == contract.MarshalAgent {
 		return "", nil

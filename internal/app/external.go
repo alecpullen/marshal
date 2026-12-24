@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -51,7 +52,9 @@ func WithExternalAgentOptions(chosen map[string]string) Option {
 
 // WithExternalAgentProject names the project a new session on an external
 // agent works for. The agent may run in the session's checkout when it may run
-// in that project. It is stored with the session, so a resume keeps it.
+// in that project. It is stored with the session, so a resume keeps it. The
+// permission covers only the factory checkout the bridge recorded for that
+// project; any other directory claiming the project is refused.
 func WithExternalAgentProject(root string) Option {
 	return func(opts *options) {
 		opts.externalAgentProject = root
@@ -74,6 +77,39 @@ func (rt *Runtime) externalProjectAllowed(root string) (bool, error) {
 		return false, err
 	}
 	return decision == trust.DecisionTrustPermanent, nil
+}
+
+// agentProjectNote is the bridge's record of which project it cut a factory
+// worker's checkout for, written beside the checkout. The format is the
+// bridge's (web/bridge/agent_project.go).
+type agentProjectNote struct {
+	Checkout string `json:"checkout"`
+	Project  string `json:"project"`
+}
+
+// externalCheckoutBelongsTo reports whether checkout is the factory worker
+// checkout the bridge recorded as working for project. A worker works in a
+// checkout under the daemon's state directory, which nobody trusts or allows by
+// name (D5); the bridge pairs it with the project it was cut for, and the
+// permission is that project's. A session cannot borrow a project's permission
+// for a directory the bridge did not cut for it: an arbitrary ACP client naming
+// a trusted project for some other untrusted directory is refused instead.
+func (rt *Runtime) externalCheckoutBelongsTo(checkout, project string) bool {
+	checkout = filepath.Clean(checkout)
+	project = filepath.Clean(project)
+	work := filepath.Join(config.DaemonDir(rt.HomeDir), "state", "work")
+	if filepath.Dir(checkout) != work {
+		return false
+	}
+	body, err := os.ReadFile(checkout + ".project")
+	if err != nil {
+		return false
+	}
+	var note agentProjectNote
+	if err := json.Unmarshal(body, &note); err != nil {
+		return false
+	}
+	return filepath.Clean(note.Checkout) == checkout && filepath.Clean(note.Project) == project
 }
 
 // WithExternalAgentDial replaces the process an external agent is started
@@ -194,6 +230,12 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 			}
 			if !permitted {
 				return false, threadProjectDenied{title: rt.externalAgentTitle(), root: project}
+			}
+			// The project's permission covers the checkout the bridge cut for
+			// it, and only that checkout: a session naming a project it is not
+			// the checkout of is not allowed to run the agent anywhere.
+			if !rt.externalCheckoutBelongsTo(rt.WorkingDir, project) {
+				return false, nil
 			}
 			return true, nil
 		}

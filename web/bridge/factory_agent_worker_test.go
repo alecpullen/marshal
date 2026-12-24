@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -100,6 +101,49 @@ func TestAFactoryImplementerStartsOnItsAgent(t *testing.T) {
 	}
 	if a.ExternalAgent != "claude" || a.ExternalAgentTitle != "Claude Code" {
 		t.Fatalf("agent record = %q/%q, want claude/Claude Code", a.ExternalAgent, a.ExternalAgentTitle)
+	}
+	readAgentProjectNote(t, fx.f.stateDir, worker.AgentID, a.Project, fx.root)
+}
+
+// readAgentProjectNote asserts that the bridge recorded the pairing of a
+// worker's checkout with the project it was cut for, beside the checkout.
+func readAgentProjectNote(t *testing.T, stateDir, agentID, checkout, project string) {
+	t.Helper()
+	body, err := os.ReadFile(agentProjectNotePath(stateDir, agentID))
+	if err != nil {
+		t.Fatalf("read the agent project record for %s: %v", agentID, err)
+	}
+	var note agentProjectNote
+	if err := json.Unmarshal(body, &note); err != nil {
+		t.Fatalf("decode the agent project record for %s: %v", agentID, err)
+	}
+	if note.Checkout != filepath.Clean(checkout) || note.Project != filepath.Clean(project) {
+		t.Fatalf("agent project record = %+v, want checkout %q project %q", note, checkout, project)
+	}
+}
+
+// TestAWorkerCheckoutIsPairedWithItsProject: the spawn records the checkout it
+// cut with the project it was cut for, and removing the checkout forgets the
+// pairing so a stale record cannot outlive the tree it describes.
+func TestAWorkerCheckoutIsPairedWithItsProject(t *testing.T) {
+	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
+	it := fx.item("item-1", agentApproval(t, fx.factorySubagentWorkerFixture, `{"agent":"claude"}`))
+
+	worker, err := fx.f.SpawnFactoryWorker(context.Background(), it, "implementer", "spawn-1")
+	if err != nil {
+		t.Fatalf("spawn on an agent route: %v", err)
+	}
+	a, ok := fx.f.ws.Agent(worker.AgentID)
+	if !ok {
+		t.Fatalf("agent %s was not recorded", worker.AgentID)
+	}
+	readAgentProjectNote(t, fx.f.stateDir, worker.AgentID, a.Project, fx.root)
+
+	if err := fx.f.git.RemoveTree(fx.f.stateDir, worker.AgentID); err != nil {
+		t.Fatalf("remove the checkout: %v", err)
+	}
+	if _, err := os.Stat(agentProjectNotePath(fx.f.stateDir, worker.AgentID)); !os.IsNotExist(err) {
+		t.Fatalf("the project record outlived its checkout: stat err = %v", err)
 	}
 }
 
@@ -228,6 +272,7 @@ func TestAFreshlyResumedAgentWorkerKeepsItsAgent(t *testing.T) {
 	if a.ExternalAgent != "claude" || a.ExternalAgentTitle != "Claude Code" {
 		t.Fatalf("agent record = %q/%q, want claude/Claude Code", a.ExternalAgent, a.ExternalAgentTitle)
 	}
+	readAgentProjectNote(t, fx.f.stateDir, worker.AgentID, a.Project, fx.root)
 }
 
 func TestAnAgentsPromptHasNoDelegationSection(t *testing.T) {

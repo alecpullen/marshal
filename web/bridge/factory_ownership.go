@@ -537,6 +537,12 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		if len(workerAgent.Options) > 0 {
 			params["externalAgentOptions"] = workerAgent.Options
 		}
+		// The record was written at spawn; rewriting it here keeps a retained
+		// checkout paired with its project after a state directory was swept
+		// or the worker was recovered on a fresh one.
+		if err := recordAgentProject(f.stateDir, a.ID, a.Project, workerAgent.Project); err != nil {
+			return FactoryWorker{}, err
+		}
 		params["externalAgentProject"] = workerAgent.Project
 	}
 	if previous.Role == "implementer" {

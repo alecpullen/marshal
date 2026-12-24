@@ -626,8 +626,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(view.following, isFalse);
     final anchor = view.anchor!;
-    final step = _stepOfNode(anchor.nodeId)!;
-    final before = _topOf(tester, step);
+    final before = _topOfNode(tester, anchor.nodeId);
 
     store.onUpdate(
       _appendStep(store, 'step:401', headline: 'An appended step'),
@@ -635,7 +634,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(view.anchor!.nodeId, anchor.nodeId);
-    expect(_topOf(tester, step), closeTo(before, 0.5));
+    expect(_topOfNode(tester, anchor.nodeId), closeTo(before, 0.5));
     expect(view.unseen, 1);
 
     store.dispose();

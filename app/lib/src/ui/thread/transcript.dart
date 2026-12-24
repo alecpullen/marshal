@@ -298,6 +298,8 @@ class Transcript extends StatefulWidget {
     this.job,
     this.onOpenChanges,
     this.home,
+    this.defaultLayout = TranscriptLayout.flat,
+    this.worker = false,
   });
 
   /// The host and project this conversation's references are read in; a null
@@ -309,6 +311,11 @@ class Transcript extends StatefulWidget {
   /// that the last one is running until its answer lands, and null that only
   /// the tree's live nodes say.
   final bool? running;
+
+  final TranscriptLayout defaultLayout;
+
+  /// Whether prompts in Flat are work assigned to a factory worker.
+  final bool worker;
 
   /// Where a factory worker's work item is read from. Null reads the Studio's
   /// own, when there is one above this widget.
@@ -1283,6 +1290,9 @@ class _TranscriptState extends State<Transcript> {
     }
   }
 
+  TranscriptLayout get _presentation =>
+      widget.view.transcriptLayout ?? widget.defaultLayout;
+
   @override
   Widget build(BuildContext context) {
     final following = widget.view.following;
@@ -1304,6 +1314,26 @@ class _TranscriptState extends State<Transcript> {
             onOpenTask: widget.onOpenHandoff,
             onOpenAssignment: widget.onOpenAssignment,
             onRetry: widget.onRetryAssignment,
+          ),
+        if (_rows.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Layout.pageSide),
+            child: Align(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: Layout.reading),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Tabs(
+                    tabs: const [TabItem('Conversation'), TabItem('Flat')],
+                    index: _presentation.index,
+                    onChanged: (index) {
+                      widget.view.transcriptLayout =
+                          TranscriptLayout.values[index];
+                    },
+                  ),
+                ),
+              ),
+            ),
           ),
         if (widget.view.findOpen)
           _FindBar(
@@ -1427,12 +1457,14 @@ class _TranscriptState extends State<Transcript> {
           ? widget.view.findQuery.trim().toLowerCase()
           : '';
       return lines([
-        for (final call in tool.calls ?? const <WireCall>[]) ...[
+        for (final (index, call)
+            in (tool.calls ?? const <WireCall>[]).indexed) ...[
           call.target ?? call.summaryLine ?? call.summary,
           if (call.target != null) call.summaryLine,
-          if (needle.isNotEmpty &&
-              (call.output ?? '').toLowerCase().contains(needle))
-            call.output,
+          if (widget.view.openChoice(_callKey(id, call, index)) == true ||
+              (needle.isNotEmpty &&
+                  _callOutput(call).toLowerCase().contains(needle)))
+            _callOutput(call),
         ],
         tool.running?.subject ?? tool.running?.target,
         tool.running?.output,
@@ -1445,7 +1477,11 @@ class _TranscriptState extends State<Transcript> {
     if (item?.kind == ReadingKind.prompt) {
       final content = node.message?.content ?? '';
       final job = _jobFor(item!);
-      if (job == null && !isLongPrompt(content)) return whole;
+      if (job == null &&
+          (_presentation == TranscriptLayout.conversation ||
+              !isLongPrompt(content))) {
+        return whole;
+      }
       return lines([
         job?.title,
         job?.sentence,
@@ -1490,6 +1526,9 @@ class _TranscriptState extends State<Transcript> {
       onOpen: widget.onOpenNode,
       onOpenSubagent: widget.onOpenSubagent,
       job: _jobFor(item),
+      layout: _presentation,
+      worker: widget.worker,
+      now: widget.now,
       onDisclose: _disclose,
       onOpenChanges: widget.onOpenChanges,
     ),
@@ -1531,6 +1570,8 @@ class _TranscriptState extends State<Transcript> {
               nodeId: item.id,
               depth: 0,
               links: _links,
+              layout: _presentation,
+              worker: widget.worker,
               store: widget.store,
               view: view,
             ),
@@ -1652,7 +1693,6 @@ class _TranscriptState extends State<Transcript> {
               headline: heading,
               result: result,
               resultFailed: failed > 0,
-              large: current && title.isNotEmpty,
               // The call in progress carries the running mark itself.
               live: current && (node.live ?? false) && !running,
               foldable: foldable,
@@ -1663,13 +1703,8 @@ class _TranscriptState extends State<Transcript> {
                   ? null
                   : () => widget.onOpenNode!(item.id),
             ),
-          if (current && rest.isNotEmpty)
-            _Row.prose(rest, widget.links)
-          else if (item.open && rest.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(left: Space.s24),
-              child: _Row.prose(rest, widget.links),
-            ),
+          if ((current || item.open) && rest.isNotEmpty)
+            _Row.prose(rest, widget.links),
         ],
       ),
     );
@@ -2000,6 +2035,18 @@ class _PinnedAsk extends StatelessWidget {
   }
 }
 
+String _callKey(String id, WireCall call, int index) =>
+    'call:$id:${call.callID ?? index}';
+
+String _callOutput(WireCall call) {
+  final output = call.output ?? '';
+  return output.isNotEmpty ? output : call.error ?? '';
+}
+
+DateTime? _transcriptTime(int? millis) => millis == null || millis <= 0
+    ? null
+    : DateTime.fromMillisecondsSinceEpoch(millis);
+
 /// One row, drawn by the node's kind at the view's density.
 class _Row extends StatelessWidget {
   const _Row({
@@ -2015,6 +2062,9 @@ class _Row extends StatelessWidget {
     this.job,
     this.onDisclose,
     this.onOpenChanges,
+    this.layout = TranscriptLayout.flat,
+    this.worker = false,
+    this.now,
   });
 
   final FactoryJob? job;
@@ -2028,6 +2078,9 @@ class _Row extends StatelessWidget {
   final StackStore store;
   final ThreadViewState view;
   final Density density;
+  final TranscriptLayout layout;
+  final bool worker;
+  final DateTime? now;
   final void Function(String nodeId)? onOpen;
   final void Function(int subagentId)? onOpenSubagent;
 
@@ -2076,7 +2129,7 @@ class _Row extends StatelessWidget {
           if (header != null) return header;
           // A report that arrived as a message is not the person's words.
           if (!isPromptNode(node)) return Notice(text: message.content);
-          return _prompt(context, message.content);
+          return _prompt(context, message.content, message.at);
         }
         // A system message is the harness speaking: a snapshot warning, a
         // rollback, a compaction. Drawn as narration it would read as the
@@ -2087,7 +2140,18 @@ class _Row extends StatelessWidget {
           return Notice(text: _rollbackFirst(message.content));
         }
         if (message.content.trim().isEmpty) return const SizedBox.shrink();
-        return prose(message.content, links);
+        final words = prose(message.content, links);
+        if (layout == TranscriptLayout.conversation) return words;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TranscriptSpeaker(
+              worker ? 'Worker' : 'Agent',
+              at: _transcriptTime(message.at),
+            ),
+            words,
+          ],
+        );
       case 'step':
         final step = node.step;
         if (step == null) return const SizedBox.shrink();
@@ -2115,15 +2179,9 @@ class _Row extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            for (final call in tool.calls ?? const <WireCall>[])
-              ToolRow(
-                verb: tool.verb ?? tool.display,
-                target: call.target ?? call.summaryLine ?? call.summary ?? '',
-                result: _result(call),
-                outcome: _outcome(call),
-                selected: selected,
-                onTap: onOpen == null ? null : () => onOpen!(nodeId),
-              ),
+            for (final (index, call)
+                in (tool.calls ?? const <WireCall>[]).indexed)
+              _toolCall(tool, call, index, needle, full, selected),
             // The row that started a subagent opens it (agent control,
             // decision 1) through a compact child link rather than a
             // generic Open card. A row with no callback goes nowhere
@@ -2133,27 +2191,15 @@ class _Row extends StatelessWidget {
                 id: tool.subagentID!,
                 onOpen: () => onOpenSubagent!(tool.subagentID!),
               ),
-            for (final call in tool.calls ?? const <WireCall>[])
-              if ((call.output ?? '').isNotEmpty &&
-                  (full ||
-                      needle.isNotEmpty &&
-                          call.output!.toLowerCase().contains(needle)))
-                Padding(
-                  padding: const EdgeInsets.only(
-                    left: Sizes.row,
-                    bottom: Space.s6,
-                  ),
-                  child: OutputBlock(
-                    text: call.output!,
-                    truncated: call.truncated ?? false,
-                  ),
-                ),
             if (tool.running != null)
               LiveRow(
                 headline:
                     '${tool.verb ?? tool.display} ${tool.running!.subject ?? tool.running!.target ?? ''}'
                         .trim(),
                 detail: tool.running!.output,
+                inline: true,
+                startedAt: _transcriptTime(tool.running!.startedAt),
+                now: now,
                 mono: true,
               ),
           ],
@@ -2221,7 +2267,7 @@ class _Row extends StatelessWidget {
           headline:
               '${plan.done} of ${plan.total}'
               '${active != null && active.isNotEmpty ? ' · $active' : ''}',
-          failed: false,
+          inline: true,
         );
       case 'receipt':
         final receipt = node.receipt;
@@ -2247,6 +2293,54 @@ class _Row extends StatelessWidget {
     }
   }
 
+  Widget _toolCall(
+    WireTool tool,
+    WireCall call,
+    int index,
+    String needle,
+    bool full,
+    bool selected,
+  ) {
+    final key = _callKey(nodeId, call, index);
+    final output = _callOutput(call);
+    final hasOutput = output.trim().isNotEmpty;
+    final found = needle.isNotEmpty && output.toLowerCase().contains(needle);
+    final shown = hasOutput && (full || view.openChoice(key) == true || found);
+    final canToggle = hasOutput && !full && !found && onDisclose != null;
+    final inspect = onOpen;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ToolRow(
+          verb: tool.verb ?? tool.display,
+          target: call.target ?? call.summaryLine ?? call.summary ?? '',
+          result: _result(call),
+          outcome: _outcome(call),
+          selected: selected,
+          expanded: canToggle ? shown : null,
+          showStatus: true,
+          onTap: canToggle
+              ? () => onDisclose!(key, !shown)
+              : inspect == null
+              ? null
+              : () => inspect(nodeId),
+        ),
+        if (shown)
+          Padding(
+            padding: const EdgeInsets.only(left: Sizes.row, bottom: Space.s6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                OutputBlock(text: output, truncated: call.truncated ?? false),
+                if (canToggle && inspect != null)
+                  Btn('Inspect call', onTap: () => inspect(nodeId)),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
   /// The agent's prose, with its links followed where the conversation says
   /// what they open.
   static Widget prose(String text, TranscriptLinks? links) => links == null
@@ -2255,9 +2349,21 @@ class _Row extends StatelessWidget {
 
   /// What started a turn: the person's words, or — for a factory worker's
   /// prompt and any long one — a card that never reads as theirs.
-  Widget _prompt(BuildContext context, String content) {
+  Widget _prompt(BuildContext context, String content, int? at) {
     final job = this.job;
-    if (job == null && !isLongPrompt(content)) return TurnPrompt(text: content);
+    final conversation = layout == TranscriptLayout.conversation;
+    if (job == null && (conversation || !isLongPrompt(content))) {
+      return TurnPrompt(
+        text: content,
+        bubble: conversation,
+        speaker: conversation
+            ? null
+            : worker
+            ? 'Task'
+            : 'You',
+        at: _transcriptTime(at),
+      );
+    }
     final open = view.openChoice(promptKey(nodeId)) ?? false;
     final openChanges = onOpenChanges;
     void read(String title, String text) => unawaited(
@@ -2312,6 +2418,7 @@ class _Row extends StatelessWidget {
     if (_isInterruptedReason(call.killedReason)) return 'interrupted';
     if ((call.error ?? '').isNotEmpty) return call.error;
     if (call.exitCode != null) return 'exit ${call.exitCode}';
+    if ((call.diffStat ?? '').isNotEmpty) return call.diffStat;
     if ((call.summaryLine ?? '').isNotEmpty) return call.summaryLine;
     if ((call.summary ?? '').isNotEmpty) return call.summary;
     if ((call.files ?? const <String>[]).isNotEmpty) {
@@ -2585,6 +2692,8 @@ class _GroupRow extends StatelessWidget {
       result: result,
       outcome: group.failure ? ToolOutcome.failed : ToolOutcome.ok,
       selected: selected,
+      expanded: expanded,
+      showStatus: true,
       onTap: onToggle,
     );
     final link =

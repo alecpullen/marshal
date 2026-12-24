@@ -2517,8 +2517,12 @@ class _GalleryState extends State<Gallery> {
       const Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TurnPrompt(text: 'Clean up test fixtures nobody uses any more.'),
-          TurnPrompt(text: 'Two lines\nstay two lines'),
+          TurnPrompt(
+            text: 'Clean up test fixtures nobody uses any more.',
+            bubble: true,
+          ),
+          TurnPrompt(text: 'Two lines\nstay two lines', speaker: 'You'),
+          TranscriptSpeaker('Agent'),
         ],
       ),
     ),
@@ -2795,6 +2799,7 @@ class _GalleryState extends State<Gallery> {
         children: [
           LiveRow(
             headline: 'Running the tests',
+            inline: true,
             detail: 'ok marshal/internal/viewmodel',
             mono: true,
           ),

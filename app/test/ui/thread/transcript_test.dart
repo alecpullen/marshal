@@ -14,6 +14,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
 
+import '../../support/reading_fixtures.dart';
 import 'support.dart';
 
 /// A transport no test here uses: each injects the store's fetcher, so no
@@ -29,6 +30,45 @@ class _UnusedTransport implements Transport {
 }
 
 void main() {
+  testWidgets('switching layouts keeps expanded tool output and draft', (
+    tester,
+  ) async {
+    final store = readingStore(inlineTranscriptSnapshot());
+    final view = ThreadViewState()
+      ..draft = 'Keep this draft'
+      ..revealOpen('step:step:verify-retry');
+    await tester.pumpWidget(
+      EmberApp(
+        home: Transcript(
+          store: store,
+          view: view,
+          defaultLayout: TranscriptLayout.conversation,
+          running: true,
+          now: DateTime.utc(2026, 12, 10, 9, 30),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(
+      tester.widget<TurnPrompt>(find.byType(TurnPrompt).first).bubble,
+      isTrue,
+    );
+    expect(find.text('12s'), findsOneWidget);
+    await tester.tap(find.text('queue/worker.go'));
+    await tester.pump();
+    expect(find.byType(OutputBlock), findsOneWidget);
+    await tester.tap(find.text('Flat'));
+    await tester.pump();
+    expect(view.transcriptLayout, TranscriptLayout.flat);
+    expect(view.draft, 'Keep this draft');
+    expect(find.text('You'), findsWidgets);
+    expect(find.byType(OutputBlock), findsOneWidget);
+    expect(find.byType(RunningBar), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    view.dispose();
+    store.dispose();
+  });
+
   testWidgets('renders each node kind with the row for it', (tester) async {
     final store = StackStore.seeded(
       StackSnapshot(

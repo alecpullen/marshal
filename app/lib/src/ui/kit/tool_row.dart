@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'dot.dart';
 import 'press.dart';
+import 'vocabulary.dart';
 
 /// What a tool call did, as the row reads it (design-system.md §5).
 enum ToolOutcome {
@@ -30,6 +32,8 @@ class ToolRow extends StatelessWidget {
     this.outcome = ToolOutcome.ok,
     this.selected = false,
     this.onTap,
+    this.expanded,
+    this.showStatus = false,
   });
 
   /// The word the row leads with: "read", "edit", "shell".
@@ -50,6 +54,8 @@ class ToolRow extends StatelessWidget {
 
   /// Shows the call's detail. Null leaves the row plain.
   final VoidCallback? onTap;
+  final bool? expanded;
+  final bool showStatus;
 
   @override
   Widget build(BuildContext context) {
@@ -60,6 +66,13 @@ class ToolRow extends StatelessWidget {
       ToolOutcome.running => e.fg,
     };
     final result = this.result;
+    Widget resultText(String value) => Text(
+      value,
+      style: e.monoSmall.tint(resultColour),
+      textAlign: TextAlign.end,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
     final row = Padding(
       padding: const EdgeInsets.only(
         left: Sizes.row,
@@ -69,9 +82,28 @@ class ToolRow extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Text(verb, style: e.mono.tint(e.muted)),
+          if (showStatus) ...[
+            Dot(switch (outcome) {
+              ToolOutcome.ok => Status.ready,
+              ToolOutcome.failed => Status.failed,
+              ToolOutcome.running => Status.running,
+            }, pulse: false),
+            const SizedBox(width: Space.s8),
+          ],
+          if (showStatus)
+            Flexible(
+              child: Text(
+                verb,
+                style: e.mono.tint(e.muted),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            )
+          else
+            Text(verb, style: e.mono.tint(e.muted)),
           const SizedBox(width: Space.s8),
           Expanded(
+            flex: showStatus ? 3 : 1,
             child: Text(
               target,
               style: e.mono,
@@ -81,11 +113,17 @@ class ToolRow extends StatelessWidget {
           ),
           if (result != null) ...[
             const SizedBox(width: Space.s12),
-            Text(
-              result,
-              style: e.monoSmall.tint(resultColour),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            if (showStatus)
+              Expanded(child: resultText(result))
+            else
+              resultText(result),
+          ],
+          if (expanded case final open?) ...[
+            const SizedBox(width: Space.s8),
+            Icon(
+              open ? Glyphs.chevron_down : Glyphs.chevron_right,
+              size: Sizes.iconInline,
+              color: e.muted,
             ),
           ],
         ],
@@ -96,16 +134,19 @@ class ToolRow extends StatelessWidget {
       onTap: onTap,
       selected: selected,
       semanticLabel: '$verb $target',
-      builder: (context, state) => DecoratedBox(
-        decoration: BoxDecoration(
-          color: selected
-              ? e.selected
-              : state.hovered
-              ? e.hover
-              : null,
-          borderRadius: BorderRadius.circular(Radii.control),
+      builder: (context, state) => Semantics(
+        expanded: expanded,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: selected
+                ? e.selected
+                : state.hovered
+                ? e.hover
+                : null,
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: row,
         ),
-        child: row,
       ),
     );
   }

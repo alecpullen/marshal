@@ -30,6 +30,8 @@ import 'support/screens.dart';
 /// - `UI_SHOTS_WIDTHS` — comma-separated logical widths, default `1440`.
 /// - `UI_SHOTS_HEIGHT` — logical height, default `900`. This is the viewport:
 ///   a screen taller than it is shot as the user sees it, scrollbar included.
+/// - `UI_SHOTS_PIXEL_RATIO` — PNG scale, default 1. A scale of 2 captures
+///   twice as many pixels in each dimension at the same logical viewport.
 /// - `UI_SHOTS_BRIGHTNESS` — `light` (default), `dark`, or `both`. With
 ///   `both` every file name ends in `--light` or `--dark`; with one
 ///   brightness the names stay as they are.
@@ -57,6 +59,10 @@ void main() {
       int.tryParse(w) ?? 1440,
   ];
   if (widths.isEmpty) widths.add(1440);
+  final scale = double.tryParse(
+    Platform.environment['UI_SHOTS_PIXEL_RATIO'] ?? '',
+  );
+  final pixelRatio = scale != null && scale.isFinite && scale > 0 ? scale : 1.0;
   final height =
       int.tryParse(Platform.environment['UI_SHOTS_HEIGHT'] ?? '') ?? 900;
   final brightnessWord = (Platform.environment['UI_SHOTS_BRIGHTNESS'] ?? '')
@@ -128,7 +134,7 @@ void main() {
       await tester.runAsync(() async {
         final boundary =
             shot.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-        final image = await boundary.toImage(pixelRatio: 1);
+        final image = await boundary.toImage(pixelRatio: pixelRatio);
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
         image.dispose();
         await file.parent.create(recursive: true);

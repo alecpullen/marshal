@@ -14,10 +14,11 @@ import 'vocabulary.dart';
 /// Its tooltip names the status; [tooltip] replaces that word with a fuller
 /// one ("Worker running") when the context needs it.
 class Dot extends StatefulWidget {
-  const Dot(this.status, {super.key, this.tooltip});
+  const Dot(this.status, {super.key, this.tooltip, this.pulse = true});
 
   final Status status;
   final String? tooltip;
+  final bool pulse;
 
   /// The dot's diameter.
   static const double size = Space.s8;
@@ -46,7 +47,7 @@ class _DotState extends State<Dot> with SingleTickerProviderStateMixin {
 
   void _sync() {
     final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    if (widget.status == Status.running && !still) {
+    if (widget.status == Status.running && widget.pulse && !still) {
       if (!_pulse.isAnimating) _pulse.repeat(reverse: true);
     } else {
       _pulse

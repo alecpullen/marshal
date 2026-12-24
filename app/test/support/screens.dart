@@ -141,6 +141,7 @@ import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/model/transcript_reading.dart' show stepKey;
 import 'package:marshal_app/src/model/usage_model.dart';
 import 'package:marshal_app/src/model/audit_log_model.dart';
 import 'package:marshal_app/src/model/provider_usage_model.dart';
@@ -5544,20 +5545,22 @@ final screens = <ScreenCase>[
           _workerPage(ParkedTranscriptStatus.unauthorized),
     },
   ),
+  for (final layout in TranscriptLayout.values)
+    ScreenCase(
+      name: 'inline transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _reading(
+        inlineTranscriptSnapshot(),
+        running: true,
+        layout: layout,
+        openStep: 'step:verify-retry',
+        worker: layout == TranscriptLayout.flat,
+      ),
+    ),
   ScreenCase(
     name: 'transcript · factory review',
     ready: () => _reading(reviewSnapshot(), job: reviewJob()),
-    states: {
-      StateKind.loading: () =>
-          _parkedTranscript(ParkedTranscriptStatus.loading),
-      StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
-      StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
-      StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
-      StateKind.unavailable: () =>
-          _parkedTranscript(ParkedTranscriptStatus.unavailable),
-      StateKind.unauthorized: () =>
-          _parkedTranscript(ParkedTranscriptStatus.unauthorized),
-    },
+    states: _transcriptFixtureStates,
   ),
   ScreenCase(
     name: 'transcript · a long prompt, folded',
@@ -14507,16 +14510,34 @@ Widget _workerPage(ParkedTranscriptStatus status) {
   );
 }
 
+Map<StateKind, Widget Function()> get _transcriptFixtureStates => {
+  StateKind.loading: () => _parkedTranscript(ParkedTranscriptStatus.loading),
+  StateKind.empty: () => _parkedTranscript(ParkedTranscriptStatus.empty),
+  StateKind.stale: () => _parkedTranscript(ParkedTranscriptStatus.stale),
+  StateKind.error: () => _parkedTranscript(ParkedTranscriptStatus.error),
+  StateKind.unavailable: () =>
+      _parkedTranscript(ParkedTranscriptStatus.unavailable),
+  StateKind.unauthorized: () =>
+      _parkedTranscript(ParkedTranscriptStatus.unauthorized),
+};
+
 /// A transcript in the Reading view (studio-transcripts).
 Widget _reading(
   StackSnapshot snapshot, {
   bool running = false,
   FactoryJob? job,
+  TranscriptLayout layout = TranscriptLayout.flat,
+  String? openStep,
+  bool worker = false,
 }) => SizedBox(
   height: 700,
   child: Transcript(
     store: readingStore(snapshot),
-    view: ThreadViewState(),
+    view: openStep == null
+        ? ThreadViewState()
+        : (ThreadViewState()..revealOpen(stepKey(openStep))),
+    defaultLayout: layout,
+    worker: worker,
     running: running,
     job: job,
     onOpenChanges: (_, _) {},

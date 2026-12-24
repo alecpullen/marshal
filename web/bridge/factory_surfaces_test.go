@@ -475,7 +475,15 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 // the set too. On the merged tree the set reads 11085 tokens (44337 bytes).
 // Ten percent over 11085 is 12193.5, so the budget is 12194, rounded up, as
 // every raise here is.
-const managerToolListTokens = 12194
+//
+// Raised to 13666 by external-agent-reviewer plan 3: set_route's
+// reviewerRouting and followUpReviewerRouting descriptions now say an external
+// agent may be named there as the implementer route already did, which grew
+// factory_act's description and its two arguments. On this tree the set reads
+// 12423 tokens (49691 bytes), 229 tokens past the 12194 recorded above. Ten
+// percent over 12423 is 13665.3, so the budget is 13666, rounded up, as every
+// raise here is.
+const managerToolListTokens = 13666
 
 // TestManagerToolListSize measures the whole manager set in tokens, estimated as
 // bytes over four, and fails when it has grown past the recorded budget.

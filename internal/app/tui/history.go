@@ -10,7 +10,7 @@ const promptHistoryLimit = 200
 // break submit. Steering-queue follow-ups are not recorded here — they were
 // recorded when the user originally typed them.
 func (m *Model) recordPrompt(value string) {
-	if value == "" || !m.sess.Config().History.Enabled {
+	if value == "" || isThreadUpdatePrompt(value) || !m.sess.Config().History.Enabled {
 		return
 	}
 	if len(m.history) == 0 || m.history[0] != value {

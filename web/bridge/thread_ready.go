@@ -53,7 +53,11 @@ type threadReadyRecord struct {
 	Card     contract.ThreadReady  `json:"card"`
 	Args     []threadReadyPlanArgs `json:"args"`
 	Settings map[string]string     `json:"settings"` // project ID to settings version
-	Closed   bool                  `json:"closed,omitempty"`
+	// Resolved is, for each project, a digest of the configuration its plans
+	// would be approved with when the card was made. A record from before it
+	// existed has none, and is compared by Settings as it always was.
+	Resolved map[string]string `json:"resolved,omitempty"`
+	Closed   bool              `json:"closed,omitempty"`
 }
 
 // threadReadyRefusal is a card refusal worded for the agent: it carries the
@@ -418,10 +422,116 @@ func (s *Server) threadReadyRepeatNeedsApproval(stored threadReadyRecord) bool {
 	return false
 }
 
-// threadReadySettingsMoved reports whether any project's settings version moved
-// since the card was made.
+// threadResolvedFreezeReader is the part of the factory a card's settings
+// digest reads beyond the plans' own configuration: the subagent settings an
+// approval would freeze and the verification catalog's digest.
+type threadResolvedFreezeReader interface {
+	ThreadResolvedFreeze(ctx context.Context, root string, configs []FactoryConfig) ([]factorySubagentFreeze, string, error)
+}
+
+// threadReadyDigestSubmissions groups a card's plans by project into the
+// submissions a press would approve, without reading any document.
+func threadReadyDigestSubmissions(stored threadReadyRecord) []threadReadySubmission {
+	var order []string
+	groups := map[string]*threadReadySubmission{}
+	for _, plan := range stored.Card.Plans {
+		group := groups[plan.ProjectID]
+		if group == nil {
+			group = &threadReadySubmission{projectID: plan.ProjectID}
+			groups[plan.ProjectID] = group
+			order = append(order, plan.ProjectID)
+		}
+		create := FactoryCreate{
+			Title:        plan.Title,
+			Config:       plan.Config,
+			Needs:        append([]string(nil), plan.Needs...),
+			NotAlongside: append([]string(nil), plan.NotAlongside...),
+		}
+		group.sub.Plans = append(group.sub.Plans, factorySubmissionPlan{
+			Key:          plan.Key,
+			Create:       create,
+			Resolved:     create,
+			Needs:        append([]string(nil), plan.Needs...),
+			NotAlongside: append([]string(nil), plan.NotAlongside...),
+		})
+	}
+	out := make([]threadReadySubmission, 0, len(order))
+	for _, projectID := range order {
+		out = append(out, *groups[projectID])
+	}
+	return out
+}
+
+// threadResolvedDigest is a digest of what approving this project's plans
+// would freeze: each plan's configuration after the project's defaults, the
+// resolved subagent settings, and the verification catalog. Two settings files
+// that resolve alike have one digest.
+func (s *Server) threadResolvedDigest(ctx context.Context, projectID string, plans []threadReadySubmission) (string, error) {
+	if s.fleet == nil || s.fleet.ws == nil {
+		return "", fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
+	}
+	root, ok := s.fleet.ws.ProjectRootByID(projectID)
+	if !ok {
+		return "", fmt.Errorf("%w: project %s is not registered", ErrFactoryUnavailable, projectID)
+	}
+	reader, ok := s.factory.(threadResolvedFreezeReader)
+	if !ok || reader == nil {
+		return "", fmt.Errorf("%w: the factory cannot resolve a project's settings", ErrFactoryUnavailable)
+	}
+	configs := make([]FactoryConfig, 0)
+	for _, sub := range plans {
+		if sub.projectID != projectID {
+			continue
+		}
+		for _, plan := range sub.sub.Plans {
+			configs = append(configs, plan.Resolved.Config)
+		}
+	}
+	freezes, catalog, err := reader.ThreadResolvedFreeze(ctx, root, configs)
+	if err != nil {
+		return "", err
+	}
+	type freezePart struct {
+		Implementer FactorySubagentSettings `json:"implementer"`
+		Reviewer    FactorySubagentSettings `json:"reviewer"`
+	}
+	frozen := make([]freezePart, 0, len(freezes))
+	for _, f := range freezes {
+		frozen = append(frozen, freezePart{Implementer: f.implementer, Reviewer: f.reviewer})
+	}
+	payload, err := json.Marshal(struct {
+		Configs      []FactoryConfig `json:"configs"`
+		Subagents    []freezePart    `json:"subagents"`
+		Verification string          `json:"verification,omitempty"`
+	}{Configs: configs, Subagents: frozen, Verification: catalog})
+	if err != nil {
+		return "", fmt.Errorf("%w: encode resolved settings: %v", ErrFactoryUnavailable, err)
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// threadReadySettingsMoved reports whether any project's settings moved in a
+// way that changes what its plans would be approved with. A record with a
+// resolved digest is compared by it; an older record, or one whose digest
+// cannot be read, is compared by settings version as it always was.
 func (s *Server) threadReadySettingsMoved(stored threadReadyRecord) bool {
+	// The digest reaches the control agent (session/status), the same read
+	// FactorySettingsVersion bounds with factorySettingsRecheckTimeout: a
+	// control session that stopped answering would otherwise hold a thread
+	// read, or a press under the thread's lock, until it recovered. One
+	// deadline covers every project on the card.
+	ctx, cancel := context.WithTimeout(context.Background(), factorySettingsRecheckTimeout)
+	defer cancel()
+	digestPlans := threadReadyDigestSubmissions(stored)
 	for projectID, want := range stored.Settings {
+		if recorded := stored.Resolved[projectID]; recorded != "" {
+			digest, derr := s.threadResolvedDigest(ctx, projectID, digestPlans)
+			if derr != nil || digest != recorded {
+				return true
+			}
+			continue
+		}
 		root := ""
 		if s.fleet != nil && s.fleet.ws != nil {
 			if r, ok := s.fleet.ws.ProjectRootByID(projectID); ok {
@@ -782,6 +892,16 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		})
 	}
 	record := threadReadyRecord{Version: 1, Card: card, Args: append([]threadReadyPlanArgs(nil), plans...), Settings: settings}
+	digestPlans := threadReadyDigestSubmissions(record)
+	digests := map[string]string{}
+	for _, projectID := range groupOrder {
+		digest, derr := s.threadResolvedDigest(ctx, projectID, digestPlans)
+		if derr != nil {
+			return contract.ThreadReady{}, threadReadyInvalid(fmt.Sprintf("The card was not made:\n- The project's settings could not be read: %s", derr.Error()))
+		}
+		digests[projectID] = digest
+	}
+	record.Resolved = digests
 	record.Card.Fingerprint = threadReadyFingerprint(record)
 	if perr := svc.store.PutReady(rec.ID, record); perr != nil {
 		return contract.ThreadReady{}, perr
@@ -1016,11 +1136,24 @@ func (s *Server) threadReadyPress(ctx context.Context, rec threadRecord, card st
 				}
 				continue
 			}
+			root := ""
+			if s.fleet != nil && s.fleet.ws != nil {
+				root, _ = s.fleet.ws.ProjectRootByID(p.ProjectID)
+			}
+			version, verr := s.threadSettingsVersion(root)
+			if verr != nil {
+				p.Problem = threadReadyProblemText(verr)
+				blockedBy[p.Key] = p.Title
+				if perr := svc.store.PutReady(rec.ID, stored); perr != nil {
+					return contract.ThreadReady{}, perr
+				}
+				continue
+			}
 			cmd := FactoryCommand{
 				RequestID:       stored.Card.ID + ":" + p.Key + ":approve",
 				Kind:            "approve",
 				ExpectedVersion: item.Version,
-				SettingsVersion: stored.Settings[p.ProjectID],
+				SettingsVersion: version,
 			}
 			if _, cerr := s.factory.Command(ctx, item.ID, cmd); cerr != nil {
 				p.Problem = threadReadyProblemText(cerr)

@@ -123,24 +123,34 @@ type factoryImplementerAgent struct {
 	Project string
 }
 
+// factoryRouteAgentLabel is the label a route's agent is known by, or "" for a
+// route that names a model or nothing.
+func factoryRouteAgentLabel(route json.RawMessage) string {
+	agent, ok := factoryAgentRouteOf(route)
+	if !ok {
+		return ""
+	}
+	return agent.label()
+}
+
 // factoryWorkerAgent resolves the external agent a worker's approved route
-// names, for a role that may run on one. ok is false for a route that names no
-// agent, and for a role that may not use one (the route rules refused it
-// before approval). The check is the same one a person's own start makes (D4):
-// a configured agent that may not run now is an ErrFactoryUnsupported refusal
-// carrying the agent's own words, and any other failure is returned as it is.
-func factoryWorkerAgent(ctx context.Context, fleet *Fleet, conf FactoryConfig, role string) (*factoryImplementerAgent, bool, error) {
-	if role != "implementer" {
+// names, for either role. ok is false for a route that names no agent, and for
+// a role that may not use one (the route rules refused it before approval).
+// The check is the same one a person's own start makes (D4): a configured
+// agent that may not run now is an ErrFactoryUnsupported refusal carrying the
+// agent's own words, and any other failure is returned as it is.
+func factoryWorkerAgent(ctx context.Context, fleet *Fleet, conf FactoryConfig, role string, route json.RawMessage) (*factoryImplementerAgent, bool, error) {
+	if role != "implementer" && role != "reviewer" {
 		return nil, false, nil
 	}
-	route, ok := factoryAgentRouteOf(conf.ImplementerRouting)
+	agent, ok := factoryAgentRouteOf(route)
 	if !ok {
 		return nil, false, nil
 	}
 	if fleet == nil {
 		return nil, true, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnsupported)
 	}
-	entry, err := fleet.checkExternalAgent(ctx, conf.ProjectRoot, route.Agent, conf.Workspace)
+	entry, err := fleet.checkExternalAgent(ctx, conf.ProjectRoot, agent.Agent, conf.Workspace)
 	if err != nil {
 		var refused ErrSpawnAgent
 		if errors.As(err, &refused) {
@@ -150,21 +160,25 @@ func factoryWorkerAgent(ctx context.Context, fleet *Fleet, conf FactoryConfig, r
 	}
 	title := entry.Title
 	if title == "" {
-		title = route.Agent
+		title = agent.Agent
+	}
+	// A reviewer runs in Ask and is refused changes by Marshal; an agent with
+	// no mode for asking first would never ask (V3). The check runs again here,
+	// at the start, because the entry's ask mode may have been cleared between
+	// approval and spawn (or between a park and a fresh resume).
+	if role == "reviewer" && strings.TrimSpace(entry.AskMode) == "" {
+		return nil, true, fmt.Errorf("%w: %s has no mode for asking first, so it cannot review", ErrFactoryUnsupported, title)
 	}
 	return &factoryImplementerAgent{
-		Agent:   route.Agent,
+		Agent:   agent.Agent,
 		Title:   title,
-		Options: route.Options,
+		Options: agent.Options,
 		Project: conf.ProjectRoot,
 	}, true, nil
 }
 
 // factoryValidateAgentRoute applies D2 to D4 to one route that names an agent.
 func (a *factoryAPI) factoryValidateAgentRoute(ctx context.Context, role, field string, route json.RawMessage, conf FactoryConfig) error {
-	if role != "implementer" {
-		return factoryConfigRefusal(field, fmt.Sprintf("a %s cannot run on an external agent", role), nil)
-	}
 	if err := factoryAgentRouteShape(route); err != nil {
 		return factoryConfigRefusal(field, err.Error(), nil)
 	}
@@ -183,14 +197,21 @@ func (a *factoryAPI) factoryValidateAgentRoute(ctx context.Context, role, field 
 		}
 		return fmt.Errorf("%w: %v", ErrFactoryUnavailable, err)
 	}
+	title := entry.Title
+	if title == "" {
+		title = parsed.Agent
+	}
+	// A reviewer runs in Ask and is refused changes by Marshal; an agent with
+	// no mode for asking first would never ask (V3).
+	if role == "reviewer" || role == "follow-up reviewer" {
+		if strings.TrimSpace(entry.AskMode) == "" {
+			return factoryConfigRefusal(field, fmt.Sprintf("%s has no mode for asking first, so it cannot review", title), nil)
+		}
+	}
 	if len(entry.Options) == 0 || len(parsed.Options) == 0 {
 		// An entry that has never listed its options accepts any: only what the
 		// agent is known not to offer is refused.
 		return nil
-	}
-	title := entry.Title
-	if title == "" {
-		title = parsed.Agent
 	}
 	ids := make([]string, 0, len(parsed.Options))
 	for id := range parsed.Options {

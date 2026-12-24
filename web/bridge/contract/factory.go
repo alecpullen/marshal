@@ -624,7 +624,7 @@ type legacyFactoryWorker struct {
 // its snapshot has to write exactly the keys it always did. It is the same rule
 // FactoryApproval.MarshalJSON follows, for the same reason.
 func (w FactoryWorker) MarshalJSON() ([]byte, error) {
-	if w.ApprovalRevision == 0 && w.Subagents == (FactorySubagentSettings{}) && w.Host == "" {
+	if w.ApprovalRevision == 0 && w.Subagents == (FactorySubagentSettings{}) && w.Host == "" && w.Agent == "" {
 		return json.Marshal(legacyFactoryWorker{w.AgentID, w.SessionID, w.Role, w.SpawnEffectID, w.Parked})
 	}
 	// The alias keeps this function off the value's own method set.
@@ -666,6 +666,11 @@ type FactoryWorker struct {
 	// branch (factory pause and close D6). It is omitted when false, so a
 	// record written before it existed keeps its bytes.
 	Retired bool `json:"retired,omitempty"`
+	// Agent is the external agent this worker's session runs on, with the
+	// choices it started with, as its route is labelled: "claude (opus)". It
+	// is "" for Marshal's own agent, and omitted then, so an older record
+	// keeps its bytes.
+	Agent string `json:"agent,omitempty"`
 }
 
 type FactoryPR struct {

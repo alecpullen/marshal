@@ -546,6 +546,16 @@ func (a *factoryAPI) factoryFreezeSubagents(ctx context.Context, root string, c 
 	if a.fleet != nil && a.fleet.ws != nil && root != "" {
 		defaults = a.fleet.ws.ProjectSettingsFor(root).FactoryDefaults
 	}
+	return a.factoryResolveSubagentFreeze(c, defaults, runtime)
+}
+
+// factoryResolveSubagentFreeze resolves the subagent settings an approval
+// freezes for one configuration against the project's factory defaults and a
+// session report already read. It performs no settings-version check:
+// factoryFreezeSubagents adds the review-time check, and a thread card's
+// settings digest calls this through the same resolver so the two never
+// disagree about what an approval would freeze.
+func (a *factoryAPI) factoryResolveSubagentFreeze(c FactoryConfig, defaults *FactoryDefaults, runtime *factorySubagentRuntime) (*factorySubagentFreeze, error) {
 	implementer, reviewer := factoryResolveSubagents(c, defaults, runtime)
 	if factorySubagentEnforcement(c, defaults) {
 		if runtime == nil || !runtime.Settings {
@@ -561,6 +571,28 @@ func (a *factoryAPI) factoryFreezeSubagents(ctx context.Context, root string, c 
 		}
 	}
 	return &factorySubagentFreeze{implementer: implementer.Settings, reviewer: reviewer.Settings}, nil
+}
+
+// ThreadResolvedFreeze answers what approving each configuration would freeze
+// beyond its own configuration: the resolved subagent settings, through the
+// same resolver an approval uses, and the verification catalog's digest. A
+// thread card's settings digest reads it, so a card changes only when what its
+// press would approve changes.
+func (a *factoryAPI) ThreadResolvedFreeze(ctx context.Context, root string, configs []FactoryConfig) ([]factorySubagentFreeze, string, error) {
+	runtime := a.factorySessionSubagents(ctx)
+	var defaults *FactoryDefaults
+	if a.fleet != nil && a.fleet.ws != nil && root != "" {
+		defaults = a.fleet.ws.ProjectSettingsFor(root).FactoryDefaults
+	}
+	out := make([]factorySubagentFreeze, 0, len(configs))
+	for _, c := range configs {
+		frozen, err := a.factoryResolveSubagentFreeze(c, defaults, runtime)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, *frozen)
+	}
+	return out, a.factoryVerificationCatalogDigest(ctx), nil
 }
 
 // PrepareDraft resolves, normalizes and preflights one candidate draft without

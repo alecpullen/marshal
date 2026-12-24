@@ -3501,6 +3501,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				// under a newer approval revision, which spawns a fresh reviewer
 				// on the new route instead.
 				kind, role, round = "spawn", "reviewer", 0
+			case w.Parked && len(i.Approvals) > 0 && w.Agent != factoryRouteAgentLabel(factoryReviewerRouteFor(i, i.Approvals[len(i.Approvals)-1].Revision, 0, i.Approvals[len(i.Approvals)-1].Config)):
+				// V8: a review never continues on the wrong agent. A parked
+				// reviewer standing on another agent than the route now names is
+				// replaced rather than resumed.
+				kind, role, round = "spawn", "reviewer", 0
 			case w.Parked:
 				kind, role, round = "resume", "reviewer", 0
 			}

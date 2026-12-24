@@ -6364,8 +6364,8 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"workspace":                map[string]any{"type": "string"},
 				"native":                   map[string]any{"type": "boolean"},
 				"implementerRouting":       implementerRouting,
-				"reviewerRouting":          routing,
-				"followUpReviewerRouting":  routing,
+				"reviewerRouting":          implementerRouting,
+				"followUpReviewerRouting":  implementerRouting,
 				"reviewerInstructions":     map[string]any{"type": "string"},
 				"implementerAuto":          map[string]any{"type": "boolean"},
 				"expectedChecks":           map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"kind": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "appId": map[string]any{"type": "integer"}}, "required": []string{"kind", "name"}}},
@@ -6870,11 +6870,11 @@ func factoryMCPToolDefinitions() []map[string]any {
 					},
 					"reviewerRouting": map[string]any{
 						"type":        "object",
-						"description": "set_route only: the route new reviewer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"}; omit to leave the reviewer route as it is",
+						"description": "set_route only: the route new reviewer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"} or {\"agent\": \"<name>\", \"options\": {\"model\": \"<value>\"}} for an external agent from the user's settings, never both; omit to leave the reviewer route as it is",
 					},
 					"followUpReviewerRouting": map[string]any{
 						"type":        "object",
-						"description": "set_route only: the route reviewers of later rounds start on; omit to leave it as it is",
+						"description": "set_route only: the route reviewers of later rounds start on, a model or an external agent as reviewerRouting takes; omit to leave it as it is",
 					},
 					"routes": map[string]any{
 						"type":                 "object",

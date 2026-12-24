@@ -264,3 +264,131 @@ func TestWatchHandsBackOnlyWhatWasKept(t *testing.T) {
 }
 
 var _ = time.Time{}
+
+// TestAHandBackAlreadyInTheStateIsRecorded: a pass whose computed state already
+// holds the hand-back writes nothing, and still records it once.
+func TestAHandBackAlreadyInTheStateIsRecorded(t *testing.T) {
+	fx := newWatcherFixture(t)
+	rec := watchThread(t, fx, "watch-req-1")
+	item := watchOwnedItem(t, fx, "watch-a", "Plan item", rec.ID, "checking")
+	fx.pass()
+
+	svc, err := fx.srv.threadAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.Update(rec.ID, func(r *threadRecord) bool {
+		r.Closed = true
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fx.move(item.ID, func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "dec-1", Kind: "question", Question: "Which branch?", Reason: "r", CreatedAt: fx.now}
+		return nil
+	})
+	// The state already carries the hand-back (as after a pass whose follow
+	// write was lost), but the follow record has none.
+	fx.pass()
+	if err := svc.store.UpdateFollow(rec.ID, func(r *threadFollowRecord) bool {
+		if len(r.HandedBack) == 0 {
+			return false
+		}
+		r.HandedBack = nil
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fx.pass()
+	follow, err := svc.store.Follow(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := follow.HandedBack["dec-1"]; !ok {
+		t.Fatalf("follow record = %+v, want the already-held hand-back recorded", follow)
+	}
+	if state, _ := fx.state(); len(state.Held) != 1 {
+		t.Fatalf("held = %+v, want the one hand-back", state.Held)
+	}
+}
+
+func TestAFailedWriteRecordsNoHandBack(t *testing.T) {
+	fx := newWatcherFixture(t)
+	rec := watchThread(t, fx, "watch-req-1")
+	item := watchOwnedItem(t, fx, "watch-a", "Plan item", rec.ID, "checking")
+	fx.pass()
+
+	svc, err := fx.srv.threadAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.Update(rec.ID, func(r *threadRecord) bool {
+		r.Closed = true
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fx.move(item.ID, func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "dec-1", Kind: "question", Question: "Which branch?", Reason: "r", CreatedAt: fx.now}
+		return nil
+	})
+	watchSvc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	watchSvc.watch.path = filepath.Join(blocker, "watch.json")
+	fx.pass()
+	follow, err := svc.store.Follow(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(follow.HandedBack) != 0 {
+		t.Fatalf("a failed write recorded %+v handed back", follow.HandedBack)
+	}
+}
+
+func TestAHandBackIsToldOnce(t *testing.T) {
+	fx := newWatcherFixture(t)
+	rec := watchThread(t, fx, "watch-req-1")
+	item := watchOwnedItem(t, fx, "watch-a", "Plan item", rec.ID, "checking")
+	fx.pass()
+
+	svc, err := fx.srv.threadAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.Update(rec.ID, func(r *threadRecord) bool {
+		r.Closed = true
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fx.move(item.ID, func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "dec-1", Kind: "question", Question: "Which branch?", Reason: "r", CreatedAt: fx.now}
+		return nil
+	})
+	fx.pass()
+	follow, err := svc.store.Follow(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := follow.HandedBack["dec-1"]; !ok {
+		t.Fatalf("follow record = %+v, want dec-1 handed back", follow)
+	}
+	state, _ := fx.state()
+	if len(state.Held) != 1 {
+		t.Fatalf("held = %+v, want the one hand-back", state.Held)
+	}
+	fx.pass()
+	if state, _ := fx.state(); len(state.Held) != 1 {
+		t.Fatalf("next pass held = %+v, want no second hand-back", state.Held)
+	}
+}

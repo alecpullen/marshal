@@ -549,6 +549,42 @@ func (e *backlogHTTPEnv) addNote(root, requestID, title, where, severity string)
 	return entry
 }
 
+func TestBacklogListByKind(t *testing.T) {
+	env := newBacklogHTTPEnv(t)
+	written := env.add(env.root, "kind-written", "Written entry")
+	note := env.addNote(env.root, "kind-note", "Review note", "web/bridge/x.go:1", "nit")
+
+	list := func(query string) []BacklogEntry {
+		t.Helper()
+		rec := env.do(http.MethodGet, "/api/factory/backlog?project="+env.root+query, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list%s = %d: %s", query, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Entries []BacklogEntry `json:"entries"`
+		}
+		decodeBody(t, rec, &body)
+		return body.Entries
+	}
+
+	// Absent means all, so an older Studio sees what it did.
+	if got := list(""); len(got) != 2 {
+		t.Fatalf("all entries = %v, want both", backlogHTTPTitles(got))
+	}
+	if got := list("&kind=all"); len(got) != 2 {
+		t.Fatalf("all entries = %v, want both", backlogHTTPTitles(got))
+	}
+	if got := list("&kind=written"); len(got) != 1 || got[0].ID != written.ID {
+		t.Fatalf("written entries = %+v, want only the written one", got)
+	}
+	if got := list("&kind=notes"); len(got) != 1 || got[0].ID != note.ID {
+		t.Fatalf("notes = %+v, want only the review note", got)
+	}
+	if rec := env.do(http.MethodGet, "/api/factory/backlog?project="+env.root+"&kind=other", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown kind = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestBacklogNotesRouteRefusesAnUnknownProject(t *testing.T) {
 	env := newBacklogHTTPEnv(t)
 	if rec := env.do(http.MethodGet, "/api/factory/backlog/notes?project=/not/registered", nil); rec.Code != http.StatusNotFound {

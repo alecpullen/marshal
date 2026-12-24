@@ -147,8 +147,10 @@ class TalkDesk extends ChangeNotifier {
       },
       backlog: (root) async => [
         for (final entry in await client.backlog(root))
-          // The list also holds what was started or dropped.
-          if (entry.state == 'open')
+          // The list also holds what was started or dropped, and the review
+          // notes the factory filed; the New thread menu offers only what
+          // someone wrote and left open.
+          if (entry.state == 'open' && entry.source.kind != 'factory')
             TalkFill(
               entry.title,
               (entry.notes ?? '').trim().isEmpty

@@ -241,7 +241,9 @@ func (s *Server) backlogCreate(w http.ResponseWriter, r *http.Request, store *Ba
 }
 
 // backlogList returns one registered project's entries in rank order, without
-// tombstones.
+// tombstones. Its optional kind picks the list: written (the backlog a person
+// wrote), notes (the review notes the factory filed), or all (the default, so
+// an older client sees what it did).
 func (s *Server) backlogList(w http.ResponseWriter, r *http.Request, store *BacklogStore) {
 	if store == nil {
 		backlogWriteError(w, ErrFactoryUnavailable, nil)
@@ -256,10 +258,28 @@ func (s *Server) backlogList(w http.ResponseWriter, r *http.Request, store *Back
 		backlogWriteError(w, err, nil)
 		return
 	}
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	switch kind {
+	case "", "all":
+		kind = "all"
+	case "written", "notes":
+	default:
+		backlogWriteError(w, fmt.Errorf("%w: kind %q is not one of written, notes, all", errBacklogInput, kind), nil)
+		return
+	}
 	entries, err := store.List(root)
 	if err != nil {
 		backlogWriteError(w, err, nil)
 		return
+	}
+	if kind != "all" {
+		filtered := make([]BacklogEntry, 0, len(entries))
+		for _, entry := range entries {
+			if (kind == "notes") == backlogIsNote(entry) {
+				filtered = append(filtered, entry)
+			}
+		}
+		entries = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }

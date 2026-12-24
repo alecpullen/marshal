@@ -8,6 +8,15 @@ void main() {
     expect(providerDisplayName('agent:claude/opus'), 'Claude agent (opus)');
   });
 
+  test('an agent name edge case keeps its shape', () {
+    expect(providerDisplayName('agent:claude/'), 'Claude agent');
+    expect(
+      providerDisplayName('agent:claude/anthropic/opus'),
+      'Claude agent (anthropic/opus)',
+    );
+    expect(providerDisplayName('agent:'), 'agent:');
+  });
+
   test('other provider names are unchanged', () {
     expect(providerDisplayName('ollama-cloud'), 'Ollama Cloud');
     expect(providerDisplayName('openscale.so'), 'Openscale');

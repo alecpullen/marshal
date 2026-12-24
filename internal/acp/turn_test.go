@@ -2684,7 +2684,7 @@ func TestResultOrErrorCarriesAnAgentLimit(t *testing.T) {
 			Agent:     "claude",
 			Model:     "opus",
 			Exhausted: true,
-			ResetsAt:  &reset,
+			ResetsAt:  reset.Format(time.RFC3339),
 		},
 		Title:   "Claude Agent",
 		Message: "You've hit your limit",
@@ -2712,8 +2712,8 @@ func TestResultOrErrorCarriesAnAgentLimit(t *testing.T) {
 	if data.AgentLimit.Agent != "claude" || data.AgentLimit.Model != "opus" || !data.AgentLimit.Exhausted {
 		t.Fatalf("agentLimit = %+v, want claude/opus exhausted", data.AgentLimit)
 	}
-	if data.AgentLimit.ResetsAt == nil || !data.AgentLimit.ResetsAt.Equal(reset) {
-		t.Fatalf("resetsAt = %v, want %v", data.AgentLimit.ResetsAt, reset)
+	if data.AgentLimit.ResetsAt != reset.Format(time.RFC3339) {
+		t.Fatalf("resetsAt = %q, want %v", data.AgentLimit.ResetsAt, reset.Format(time.RFC3339))
 	}
 }
 

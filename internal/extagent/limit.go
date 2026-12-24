@@ -62,7 +62,7 @@ func limitOf(err error, now time.Time, title, model string) *LimitError {
 			limit.Model = model
 		}
 		if at, err := time.Parse(time.RFC3339, data.ResetsAt); err == nil && at.After(now) {
-			limit.ResetsAt = &at
+			limit.ResetsAt = data.ResetsAt
 		}
 	}
 

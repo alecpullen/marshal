@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"marshal/internal/acpwire"
+	"marshal/internal/extagent"
 )
 
 type lockedBuffer struct {
@@ -1337,6 +1338,59 @@ func TestDispatchRequestCarriesAcpwireErrorData(t *testing.T) {
 	want := `{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"server error: A turn is running.","data":{"code":"busy","message":"A turn is running."}}}`
 	if got := strings.TrimSpace(out.String()); got != want {
 		t.Fatalf("response =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestDispatchRequestCarriesAnAgentLimit checks that a turn an external
+// agent's account limited reaches the client with its structured agentLimit
+// intact: resultOrError builds the data, and failure must not drop it when it
+// answers.
+func TestDispatchRequestCarriesAnAgentLimit(t *testing.T) {
+	out := &bytes.Buffer{}
+	s := &Server{
+		out:      json.NewEncoder(out),
+		handlers: map[string]Handler{},
+	}
+	s.handlers["session/prompt"] = func(ctx context.Context, params json.RawMessage) (any, error) {
+		reset := time.Date(2026, 12, 24, 23, 0, 0, 0, time.UTC)
+		limit := &extagent.LimitError{
+			Limit: acpwire.AgentLimit{
+				Agent:     "claude",
+				Model:     "opus",
+				Exhausted: true,
+				ResetsAt:  reset.Format(time.RFC3339),
+			},
+			Title:   "Claude Agent",
+			Message: "You've hit your limit",
+		}
+		_, err := resultOrError(fmt.Errorf("agent failed: %w", limit), &activeTurn{})
+		return nil, err
+	}
+	s.handlerWG.Add(1)
+	s.dispatchRequest(context.Background(), Request{
+		JSONRPC: "2.0",
+		Method:  "session/prompt",
+		ID:      rawMessagePtr("9"),
+	})
+
+	var resp Response
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.Error == nil {
+		t.Fatal("expected an error in the response")
+	}
+	if resp.Error.Code != serverError {
+		t.Fatalf("code = %d, want %d", resp.Error.Code, serverError)
+	}
+	var data struct {
+		AgentLimit acpwire.AgentLimit `json:"agentLimit"`
+	}
+	if err := json.Unmarshal(resp.Error.Data, &data); err != nil {
+		t.Fatalf("data %s is not an agentLimit: %v", resp.Error.Data, err)
+	}
+	if data.AgentLimit.Agent != "claude" || data.AgentLimit.Model != "opus" || !data.AgentLimit.Exhausted {
+		t.Fatalf("agentLimit = %+v, want claude/opus exhausted", data.AgentLimit)
 	}
 }
 

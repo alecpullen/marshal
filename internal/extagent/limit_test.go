@@ -50,8 +50,8 @@ func TestAUsedUpAccountIsALimit(t *testing.T) {
 	if !limit.Limit.Exhausted {
 		t.Fatal("a -32003 limit is not marked exhausted")
 	}
-	if limit.Limit.ResetsAt == nil || !limit.Limit.ResetsAt.Equal(reset) {
-		t.Fatalf("resetsAt = %v, want %v", limit.Limit.ResetsAt, reset)
+	if got := limit.Limit.ResetsAt; got != reset.UTC().Format(time.RFC3339) {
+		t.Fatalf("resetsAt = %q, want %v", got, reset.UTC().Format(time.RFC3339))
 	}
 	if got := err.Error(); got != "Claude Code has reached its usage limit: You've hit your limit · resets 1am" {
 		t.Fatalf("Error() = %q, want the agent's sentence", got)
@@ -114,8 +114,8 @@ func TestABurstIsAShortRefusal(t *testing.T) {
 			if limit.Limit.Exhausted {
 				t.Fatalf("a %s refusal is marked exhausted", kind)
 			}
-			if limit.Limit.ResetsAt != nil {
-				t.Fatalf("a short refusal kept a reset time: %v", limit.Limit.ResetsAt)
+			if limit.Limit.ResetsAt != "" {
+				t.Fatalf("a short refusal kept a reset time: %q", limit.Limit.ResetsAt)
 			}
 			if !strings.Contains(err.Error(), "cannot take more work right now") {
 				t.Fatalf("Error() = %q, want the short-refusal sentence", err.Error())
@@ -160,8 +160,8 @@ func TestAPastResetTimeIsDropped(t *testing.T) {
 	if !errors.As(err, &limit) {
 		t.Fatalf("Run = %v, want a LimitError", err)
 	}
-	if limit.Limit.ResetsAt != nil {
-		t.Fatalf("resetsAt = %v, want a past time dropped", limit.Limit.ResetsAt)
+	if limit.Limit.ResetsAt != "" {
+		t.Fatalf("resetsAt = %q, want a past time dropped", limit.Limit.ResetsAt)
 	}
 }
 

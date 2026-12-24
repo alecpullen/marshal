@@ -116,6 +116,10 @@ func TestRunningSubject(t *testing.T) {
 		{"the first line of the arguments", session.ActiveToolCall{Name: "shell.run", Args: "go test ./...\necho done"}, "go test ./..."},
 		{"the rest of the tool name", session.ActiveToolCall{Name: "git.status"}, "status"},
 		{"an escape sequence is scrubbed", session.ActiveToolCall{Name: "file.read", Path: "a\x1b[31mb.go"}, "a[31mb.go"},
+		{"an external command shows its command", session.ActiveToolCall{Name: "ext.execute", Args: `{"title":"Terminal","command":"go test ./...\necho done"}`}, "go test ./..."},
+		{"an external command that has only a title shows nothing", session.ActiveToolCall{Name: "ext.execute", Args: `{"title":"Terminal"}`}, ""},
+		{"an external search shows its title", session.ActiveToolCall{Name: "ext.search", Args: `{"title":"Find the parser"}`}, "Find the parser"},
+		{"arguments that do not decode show nothing", session.ActiveToolCall{Name: "ext.search", Args: `not json`}, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

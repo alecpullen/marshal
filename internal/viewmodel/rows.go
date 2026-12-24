@@ -244,15 +244,47 @@ func diffCounts(diff string) (added, removed int) {
 
 // RunningSubject is what a running call acts on: its path, else the first
 // line of its arguments, else the rest of its tool name. Scrubbed.
+//
+// An external agent's arguments are its engine's own JSON object rather than
+// a command line, so they are decoded: the call is named by its command, its
+// path or its title, never by the raw JSON. A shell call whose command has
+// not arrived yet shows nothing, because the row's verb already says a
+// command is running.
 func RunningSubject(atc session.ActiveToolCall) string {
 	subject := atc.Path
 	if subject == "" {
+		if strings.HasPrefix(atc.Name, "ext.") {
+			return strutil.ScrubText(firstLine(externalCallSubject(atc.Name, atc.Args)))
+		}
 		subject = firstLine(atc.Args)
 	}
 	if subject == "" {
 		subject = FallbackSubject(atc.Name)
 	}
 	return strutil.ScrubText(subject)
+}
+
+// externalCallSubject picks the name an external agent's running call is
+// shown by: its command, else its path, else the agent's own title. A shell
+// call is never named by a title alone.
+func externalCallSubject(name, args string) string {
+	if args == "" {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(args), &m); err != nil {
+		return ""
+	}
+	keys := []string{"command", "path"}
+	if name != "ext.execute" {
+		keys = append(keys, "title")
+	}
+	for _, key := range keys {
+		if s, ok := m[key].(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // SummaryLine is the first line of the call's display summary, scrubbed: what

@@ -8,6 +8,13 @@ import 'dart:convert';
 /// is "Ollama Cloud". A name that is a web address loses its ending:
 /// `openscale.so` is "Openscale".
 String providerDisplayName(String provider) {
+  // An external agent's provider is "agent:<configured name>": the agent's
+  // name, and the word "agent" after it.
+  const agentPrefix = 'agent:';
+  if (provider.startsWith(agentPrefix)) {
+    final name = providerDisplayName(provider.substring(agentPrefix.length));
+    return name.isEmpty ? provider : '$name agent';
+  }
   final host = RegExp(r'^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$')
       .hasMatch(provider);
   final name0 = host

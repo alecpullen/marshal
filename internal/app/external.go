@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -180,7 +181,7 @@ func (rt *Runtime) externalAgentTitle() string {
 // named agent. rt.Config is read under rt.mu at each turn, and the allow-list
 // at each turn, so a reload and an `marshal agents allow` are both seen without
 // a restart.
-func (rt *Runtime) newExternalEngine(name string, state *session.State, database *db.DB, sessionID string, runner *agent.Runner) *extagent.Engine {
+func (rt *Runtime) newExternalEngine(name string, state *session.State, database *db.DB, projectID int64, sessionID string, runner *agent.Runner) *extagent.Engine {
 	var snapshot func(context.Context)
 	if runner != nil {
 		snapshot = runner.CaptureTurnStart
@@ -260,6 +261,7 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 		Allowed:  allowed,
 		Snapshot: snapshot,
 		Seen:     extagent.NewSeenOptions(filepath.Join(rt.DataDir, "agent-options.json")),
+		Report:   externalUsageRecorder(database, projectID, sessionID, name, rt.Logger),
 	}
 	if rt.conversation == conversationThread {
 		// A thread's session always carries limits. A tool server that could not
@@ -287,6 +289,45 @@ func (rt *Runtime) newExternalEngine(name string, state *session.State, database
 		deps.Dial = extagent.BeforeDial(deps.Dial, tools.expect)
 	}
 	return extagent.New(deps)
+}
+
+// externalUsageRecorder returns the reporter that stores each turn's usage in
+// the turn_metrics ledger, charged to the session's project and the factory
+// step the turn ran for. The cost is left unpriced, and a failure is logged
+// and swallowed: telemetry must never break a turn. With no database there is
+// no reporter.
+func externalUsageRecorder(database *db.DB, projectID int64, sessionID, agent string, logger *slog.Logger) func(extagent.TurnReport) {
+	if database == nil {
+		return nil
+	}
+	provider := "agent:" + agent
+	return func(r extagent.TurnReport) {
+		gaps := 0
+		if !r.Known {
+			gaps = 1
+		}
+		_, err := database.InsertTurnMetrics(db.TurnMetricsRow{
+			ProjectID:              projectID,
+			SessionID:              sessionID,
+			StartedAt:              r.StartedAt,
+			DurationMs:             r.Duration.Milliseconds(),
+			Provider:               provider,
+			Model:                  r.Model,
+			Outcome:                r.Outcome,
+			PromptTokens:           r.PromptTokens,
+			CompletionTokens:       r.CompletionTokens,
+			CacheReadTokens:        r.CacheReadTokens,
+			CacheWriteTokens:       r.CacheWriteTokens,
+			DriverItemID:           r.Driver.ItemID,
+			DriverApprovalRevision: r.Driver.ApprovalRevision,
+			DriverEffectID:         r.Driver.EffectID,
+			DriverPhase:            r.Driver.Phase,
+			UsageGaps:              gaps,
+		})
+		if err != nil && logger != nil {
+			logger.Warn("failed to persist turn metrics", "error", err)
+		}
+	}
 }
 
 // startThreadToolServer starts the one MCP tool server a thread's external

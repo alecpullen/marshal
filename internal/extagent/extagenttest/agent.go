@@ -545,7 +545,16 @@ func (s *server) prompt(ctx context.Context, params json.RawMessage) (any, error
 	} else {
 		turn.Text("ok")
 	}
-	return map[string]any{"stopReason": stopReason}, nil
+	answer := map[string]any{"stopReason": stopReason}
+	if turn.usage != nil {
+		answer["usage"] = turn.usage
+	}
+	if len(turn.modelUsage) > 0 {
+		answer["_meta"] = map[string]any{
+			"quota": map[string]any{"model_usage": turn.modelUsage},
+		}
+	}
+	return answer, nil
 }
 
 // setTurn records the turn running on this connection.
@@ -635,11 +644,25 @@ func (a *Agent) modeOption(current string) (map[string]any, bool) {
 
 // Turn is one running prompt: the updates and requests a test's Turn makes.
 type Turn struct {
-	conn      *rpc.Conn
-	sessionID string
-	ctx       context.Context
-	cancelled chan struct{}
-	once      sync.Once
+	conn       *rpc.Conn
+	sessionID  string
+	ctx        context.Context
+	cancelled  chan struct{}
+	once       sync.Once
+	usage      map[string]any
+	modelUsage []map[string]any
+}
+
+// SetUsage sets the usage object the turn's answer carries, as the agent
+// reports it: inputTokens, outputTokens, cachedReadTokens and cachedWriteTokens.
+func (t *Turn) SetUsage(usage map[string]any) {
+	t.usage = usage
+}
+
+// SetModelUsage sets the _meta.quota.model_usage rows the turn's answer
+// carries, each {"model": ..., "token_count": {...}}.
+func (t *Turn) SetModelUsage(rows ...map[string]any) {
+	t.modelUsage = append(t.modelUsage, rows...)
 }
 
 // newTurn is the turn one prompt runs on conn.

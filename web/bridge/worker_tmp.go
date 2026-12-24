@@ -16,6 +16,9 @@ package bridge
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -34,10 +37,72 @@ const workerTmpSweepInterval = time.Hour
 // by any process.
 const workerTmpGoBuildMaxAge = 6 * time.Hour
 
-// workerTmpDir is the temp root a factory worker's host process builds in:
-// <stateDir>/tmp/<agentID>, outside the checkout so a restack never sees it.
-func workerTmpDir(stateDir, agentID string) string {
-	return filepath.Join(stateDir, "tmp", agentID)
+// workerTmpRootFor names the folder that holds the temp roots of the workers of
+// the daemon whose state is in stateDir: <base>/marshal-<uid>-<8 hex of stateDir>.
+// It is short, so a unix socket opened under a worker's temp root fits the
+// system's limit, and it differs between daemons, so neither sweeps the other's.
+func workerTmpRootFor(base string, uid int, stateDir string) string {
+	abs, err := filepath.Abs(stateDir)
+	if err != nil {
+		abs = stateDir
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(abs)))
+	return filepath.Join(base, fmt.Sprintf("marshal-%d-%x", uid, sum[:4]))
+}
+
+// openWorkerTmpRoot makes root, or takes the one that is there, and answers it
+// only when it is a real directory, owned by uid, that nobody else may enter.
+func openWorkerTmpRoot(root string, uid int) error {
+	if err := os.Mkdir(root, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	fi, err := os.Lstat(root)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("bridge: worker temp root %s is not a directory", root)
+	}
+	owner, ok := workerTmpRootOwner(fi)
+	if !ok {
+		return fmt.Errorf("bridge: cannot read the owner of worker temp root %s", root)
+	}
+	if owner != uid {
+		return fmt.Errorf("bridge: worker temp root %s is owned by %d, not %d", root, owner, uid)
+	}
+	// Anything but 0700 is wrong: group or other bits let somebody else in,
+	// and a missing owner bit leaves the owner unable to build under it.
+	if perm := fi.Mode().Perm(); perm != 0o700 {
+		if err := os.Chmod(root, 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UseShortWorkerTmp puts the workers' temp roots under base, "/var/tmp" in the
+// daemon. When the folder cannot be made private the roots stay under the state
+// directory, and the reason is logged once. Call it before the fleet starts.
+func (f *Fleet) UseShortWorkerTmp(base string) {
+	if base == "" || f.stateDir == "" {
+		return
+	}
+	uid := os.Getuid()
+	root := workerTmpRootFor(base, uid, f.stateDir)
+	if err := openWorkerTmpRoot(root, uid); err != nil {
+		slog.Default().Warn("webbridge: short worker temp root unavailable, using the state directory",
+			"root", root, "err", err)
+		return
+	}
+	f.workerTmpRoot = root
+}
+
+// workerTmpDir is the temp root a factory worker's host process builds in.
+func (f *Fleet) workerTmpDir(agentID string) string {
+	if f.workerTmpRoot != "" {
+		return filepath.Join(f.workerTmpRoot, agentID)
+	}
+	return filepath.Join(f.stateDir, "tmp", agentID)
 }
 
 // workerTmpEnv returns os.Environ() with TMPDIR and GOTMPDIR pointing at dir.
@@ -48,22 +113,40 @@ func workerTmpEnv(dir string) []string {
 	return append(env, "TMPDIR="+dir, "GOTMPDIR="+dir)
 }
 
-// removeWorkerTmp removes the agent's temp root; a missing root is not an error.
+// workerTmpRoots lists the folders that hold workers' temp roots: the short one
+// when it is set, and always <stateDir>/tmp, so clean-up covers what the
+// version before left behind (S4).
+func (f *Fleet) workerTmpRoots() []string {
+	if f.stateDir == "" {
+		return nil
+	}
+	old := filepath.Join(f.stateDir, "tmp")
+	if f.workerTmpRoot != "" && f.workerTmpRoot != old {
+		return []string{f.workerTmpRoot, old}
+	}
+	return []string{old}
+}
+
+// removeWorkerTmp removes the agent's temp root in every place it can be; a
+// missing root is not an error.
 func (f *Fleet) removeWorkerTmp(agentID string) {
-	if f.stateDir == "" || agentID == "" {
+	if agentID == "" {
 		return
 	}
-	if err := os.RemoveAll(workerTmpDir(f.stateDir, agentID)); err != nil {
-		slog.Default().Warn("webbridge: remove worker temp dir failed", "agent", agentID, "err", err)
+	for _, root := range f.workerTmpRoots() {
+		if err := os.RemoveAll(filepath.Join(root, agentID)); err != nil {
+			slog.Default().Warn("webbridge: remove worker temp dir failed", "agent", agentID, "root", root, "err", err)
+		}
 	}
 }
 
-// workerTmpSweep reclaims worker temp space: a root under <stateDir>/tmp whose
-// worker is not live, and a go-build directory directly under the system temp
-// dir that is old and referenced by no process. referenced nil means the
-// go-build part cannot be checked on this platform and is skipped.
+// workerTmpSweep reclaims worker temp space: a root under any of the folders
+// that hold workers' roots — the short one and <stateDir>/tmp — whose worker is
+// not live, and a go-build directory directly under the system temp dir that is
+// old and referenced by no process. referenced nil means the go-build part
+// cannot be checked on this platform and is skipped.
 type workerTmpSweep struct {
-	stateDir   string
+	roots      []string
 	sysTmp     string
 	maxAge     time.Duration // 6h for go-build dirs
 	now        func() time.Time
@@ -77,8 +160,7 @@ func (s workerTmpSweep) run() (removed int, bytes int64) {
 	if s.now != nil {
 		now = s.now
 	}
-	if s.stateDir != "" {
-		root := filepath.Join(s.stateDir, "tmp")
+	for _, root := range s.roots {
 		if entries, err := os.ReadDir(root); err == nil {
 			for _, entry := range entries {
 				if !entry.IsDir() {
@@ -181,9 +263,9 @@ func (f *Fleet) workerTmpAgentLive(agentID string) bool {
 	return a.FactoryItemID != "" && !a.FactoryParked
 }
 
-// SweepWorkerTmp reclaims worker temp space now: an orphaned root under
-// <stateDir>/tmp, and a stale, unreferenced go-build directory under the
-// system temp dir (R3).
+// SweepWorkerTmp reclaims worker temp space now: an orphaned root under any of
+// the folders that hold workers' roots — the short one and <stateDir>/tmp —
+// and a stale, unreferenced go-build directory under the system temp dir (R3).
 func (f *Fleet) SweepWorkerTmp() (removed int, bytes int64) {
 	return f.SweepWorkerTmpFor("")
 }
@@ -195,7 +277,7 @@ func (f *Fleet) SweepWorkerTmp() (removed int, bytes int64) {
 // An empty agentID reclaims no worker's own root.
 func (f *Fleet) SweepWorkerTmpFor(agentID string) (removed int, bytes int64) {
 	sweep := workerTmpSweep{
-		stateDir:   f.stateDir,
+		roots:      f.workerTmpRoots(),
 		sysTmp:     os.TempDir(),
 		maxAge:     workerTmpGoBuildMaxAge,
 		now:        time.Now,
@@ -203,10 +285,15 @@ func (f *Fleet) SweepWorkerTmpFor(agentID string) (removed int, bytes int64) {
 		referenced: procReferencedPaths(),
 	}
 	removed, bytes = sweep.run()
-	if agentID != "" && f.stateDir != "" && sweep.referenced != nil {
-		n, b := sweep.sweepGoBuild(workerTmpDir(f.stateDir, agentID), time.Now())
-		removed += n
-		bytes += b
+	if agentID != "" && sweep.referenced != nil {
+		// A worker still running in the old place after an update builds
+		// there, so its own root is reclaimed wherever it is (S4).
+		now := time.Now()
+		for _, root := range f.workerTmpRoots() {
+			n, b := sweep.sweepGoBuild(filepath.Join(root, agentID), now)
+			removed += n
+			bytes += b
+		}
 	}
 	return removed, bytes
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -35,7 +36,38 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
-	os.Exit(testenv.Run(m))
+	// A daemon the tests start puts factory workers' temp roots under
+	// /var/tmp; keep them in a folder of this run's own, so a test run never
+	// leaves marshal-<uid>-<hash> folders in the host's /var/tmp. The
+	// variable is inherited by the copies this binary starts as a daemon.
+	root, err := os.MkdirTemp("", "webbridge-worker-tmp-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "worker temp base:", err)
+		os.Exit(1)
+	}
+	if err := os.Setenv(workerTmpBaseEnv, root); err != nil {
+		fmt.Fprintln(os.Stderr, "worker temp base:", err)
+		os.Exit(1)
+	}
+	code := testenv.Run(m)
+	_ = os.RemoveAll(root)
+	os.Exit(code)
+}
+
+// The daemon's workers build under /var/tmp unless workerTmpBaseEnv names
+// another folder; this package's TestMain points it at a temp folder of the
+// run's own, so a test run leaves no marshal-<uid>-<hash> behind in the host's
+// /var/tmp.
+func TestWorkerTmpBaseIsOverridable(t *testing.T) {
+	t.Setenv(workerTmpBaseEnv, "")
+	if got := workerTmpBase(); got != "/var/tmp" {
+		t.Fatalf("workerTmpBase() with no override = %q, want /var/tmp", got)
+	}
+	base := t.TempDir()
+	t.Setenv(workerTmpBaseEnv, base)
+	if got := workerTmpBase(); got != base {
+		t.Fatalf("workerTmpBase() = %q, want %q", got, base)
+	}
 }
 
 func TestParseConfigDefaults(t *testing.T) {

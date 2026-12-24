@@ -98,6 +98,46 @@ void main() {
     expect(find.text('Try again'), findsOneWidget);
   });
 
+  testWidgets('a session closed while idle says why and offers Reopen', (
+    tester,
+  ) async {
+    final client = BridgeClient(TalkTransport());
+    final store = StackStore(
+      client,
+      's-1',
+      events: () => client.sessionEvents('s-1'),
+      opener: () async {},
+      fetcher: (_, _) async {
+        throw BridgeFailure(404, '{"error":"No session is open."}');
+      },
+    );
+    await pumpTalk(tester, page(storeFor: (_) => store));
+
+    expect(find.text('This agent was closed while idle.'), findsOneWidget);
+    expect(find.text('Reopen'), findsOneWidget);
+    expect(find.byType(Transcript), findsNothing);
+  });
+
+  testWidgets('a host with no transcript says so instead of nothing', (
+    tester,
+  ) async {
+    final client = BridgeClient(TalkTransport());
+    final store = StackStore(
+      client,
+      's-1',
+      events: () => client.sessionEvents('s-1'),
+      opener: () async {},
+      fetcher: (_, _) async {
+        throw BridgeFailure(501, '{"error":"No stack for this session."}');
+      },
+    );
+    await pumpTalk(tester, page(storeFor: (_) => store));
+
+    expect(find.text('This transcript is not available'), findsOneWidget);
+    expect(find.text('This agent has no transcript to read.'), findsOneWidget);
+    expect(find.byType(Transcript), findsNothing);
+  });
+
   testWidgets('the reason is written once', (tester) async {
     await pumpTalk(
       tester,

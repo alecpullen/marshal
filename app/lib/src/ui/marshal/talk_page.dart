@@ -823,17 +823,23 @@ class _TalkPageState extends State<TalkPage> {
     final progress = _progress;
     final lines = progress?.lines ?? const <ProgressEntry>[];
 
-    final failed = store != null && store.status == StackStatus.error;
-    final storeFailure = failed
-        ? store.failure ?? 'This thread could not be opened.'
-        : null;
+    final status = store?.status;
+    // A transcript that could not be read says why wherever it is drawn: in
+    // place of an empty page, or above the composer when what is held stays
+    // (P7 decisions 6–7).
+    final storeReason = switch (status) {
+      StackStatus.error => store!.failure ?? 'This thread could not be opened.',
+      StackStatus.gone => 'This agent was closed while idle.',
+      _ => null,
+    };
+    final unsupported = status == StackStatus.unsupported;
     final held = store != null && store.roots.isNotEmpty;
     final note = [
       if (thread.done ?? false) 'Every work item has merged or closed.',
       if (thread.restartedAt != null)
         'This thread was started again, and its earlier turns are gone.',
       if (thread.state == ThreadState.threadFailed &&
-          thread.line != storeFailure)
+          thread.line != storeReason)
         thread.line,
     ];
     final opening =
@@ -849,15 +855,23 @@ class _TalkPageState extends State<TalkPage> {
                       ? const StateMessage.loading()
                       : card ?? StateMessage.empty(message: thread.line),
                 )
-              : failed && !held
+              : !held && storeReason != null
               ? Padding(
                   padding: const EdgeInsets.all(Space.s24),
                   child: StateMessage.error(
-                    message: storeFailure!,
+                    message: storeReason,
                     retry: StateAction(
-                      'Try again',
+                      status == StackStatus.gone ? 'Reopen' : 'Try again',
                       onTap: () => unawaited(store.reopen()),
                     ),
+                  ),
+                )
+              : !held && unsupported
+              ? const Padding(
+                  padding: EdgeInsets.all(Space.s24),
+                  child: StateMessage.unreadable(
+                    what: 'This transcript',
+                    reason: 'This agent has no transcript to read.',
                   ),
                 )
               : opening
@@ -913,18 +927,15 @@ class _TalkPageState extends State<TalkPage> {
                     Text(line, style: e.small.tint(e.muted)),
                     const SizedBox(height: Space.s8),
                   ],
-                  if (failed && held) ...[
+                  if (held && storeReason != null) ...[
                     Row(
                       children: [
                         Expanded(
-                          child: Text(
-                            storeFailure!,
-                            style: e.small.tint(e.err),
-                          ),
+                          child: Text(storeReason, style: e.small.tint(e.err)),
                         ),
                         const SizedBox(width: Space.s8),
                         Btn(
-                          'Try again',
+                          status == StackStatus.gone ? 'Reopen' : 'Try again',
                           onTap: () => unawaited(store.reopen()),
                         ),
                       ],

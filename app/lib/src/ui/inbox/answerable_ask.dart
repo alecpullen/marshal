@@ -110,7 +110,32 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   @override
   void didUpdateWidget(AnswerableAsk oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.ask.key != widget.ask.key) {
+      _resetForAsk();
+      return;
+    }
     if (widget.ask.state != model.AskState.sending) _busy = false;
+  }
+
+  /// A different ask: nothing the previous one collected may be drawn as
+  /// this one's choice or posted as its answer. A card can be handed a new
+  /// ask where it stands (a work item's next parked request), and its state
+  /// is keyed by question index, so it is cleared rather than left behind.
+  void _resetForAsk() {
+    _chosen.clear();
+    _other.clear();
+    for (final controller in _answers.values) {
+      controller.clear();
+    }
+    _lastAction = null;
+    _lastReplyText = null;
+    _busy = false;
+    _reply.clear();
+    _replying =
+        widget.replyOpen &&
+        widget.ask.actions.any(
+          (action) => action.kind == model.AskActionKind.reply,
+        );
   }
 
   @override

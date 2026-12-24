@@ -4564,6 +4564,22 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · closed while idle',
+    ready: () => talkGoneScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkGoneScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · no transcript',
+    ready: () => talkNoTranscriptScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkNoTranscriptScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'threads · documents',
     ready: () => talkPlansScreen(),
     states: {

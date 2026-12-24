@@ -516,6 +516,44 @@ void main() {
       expect(find.text('a draft'), findsOneWidget);
     });
 
+    testWidgets('a card handed a different ask starts with no choice', (
+      tester,
+    ) async {
+      model.Ask second() => _ask(
+        id: 'q-3',
+        kind: model.AskKind.question,
+        title: 'Which branch?',
+        questions: const [
+          model.AskQuestion(
+            text: 'Which branch?',
+            options: [model.AskOption('main'), model.AskOption('next')],
+          ),
+          model.AskQuestion(text: 'When should it land?'),
+        ],
+        actions: _plainActions,
+      );
+      await tester.pumpWidget(
+        _card(_twoQuestions(), onAnswer: (ask, action, {reply, answers}) {}),
+      );
+      await tester.tap(find.text('main'));
+      await tester.pump();
+      expect(tester.widget<OptionList>(find.byType(OptionList).first).chosen, {
+        0,
+      });
+
+      await tester.pumpWidget(
+        _card(second(), onAnswer: (ask, action, {reply, answers}) {}),
+      );
+      await tester.pump();
+
+      expect(
+        tester.widget<OptionList>(find.byType(OptionList).first).chosen,
+        isEmpty,
+      );
+      final answer = tester.widget<Btn>(find.widgetWithText(Btn, 'Answer'));
+      expect(answer.onTap, isNull);
+    });
+
     testWidgets('without an answer path the rows cannot be pressed', (
       tester,
     ) async {

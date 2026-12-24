@@ -588,6 +588,35 @@ StackStore talkFailedStore({bool recover = false, StackSnapshot? snapshot}) {
   );
 }
 
+/// A store whose session was closed while idle: the bridge's 404 on a store
+/// that has an opener (P7 decision 6).
+StackStore talkGoneStore() {
+  final client = BridgeClient(TalkTransport());
+  return StackStore(
+    client,
+    's-1',
+    events: () => client.sessionEvents('s-1'),
+    opener: () async {},
+    fetcher: (_, _) async {
+      throw BridgeFailure(404, '{"error":"No session is open."}');
+    },
+  );
+}
+
+/// A store whose agent has no transcript for the session: the route's 501.
+StackStore talkUnsupportedStore() {
+  final client = BridgeClient(TalkTransport());
+  return StackStore(
+    client,
+    's-1',
+    events: () => client.sessionEvents('s-1'),
+    opener: () async {},
+    fetcher: (_, _) async {
+      throw BridgeFailure(501, '{"error":"No stack for this session."}');
+    },
+  );
+}
+
 /// A thread that waits on one question, or on [questions] of them.
 Widget talkWaitingScreen({int questions = 1, StateKind? state}) {
   final thread = talkThreads.first;
@@ -612,6 +641,30 @@ Widget talkFailedScreen({StateKind? state}) => TalkPage(
   now: talkNow,
   asks: const <inbox.Ask>[],
   storeFor: (_) => talkFailedStore(),
+  onOpen: (_) {},
+);
+
+/// A thread whose session was closed while idle.
+Widget talkGoneScreen({StateKind? state}) => TalkPage(
+  desk: talkDesk(state: state),
+  host: 'local',
+  id: 't-1',
+  state: state,
+  now: talkNow,
+  asks: const <inbox.Ask>[],
+  storeFor: (_) => talkGoneStore(),
+  onOpen: (_) {},
+);
+
+/// A thread whose host answered with no transcript to read.
+Widget talkNoTranscriptScreen({StateKind? state}) => TalkPage(
+  desk: talkDesk(state: state),
+  host: 'local',
+  id: 't-1',
+  state: state,
+  now: talkNow,
+  asks: const <inbox.Ask>[],
+  storeFor: (_) => talkUnsupportedStore(),
   onOpen: (_) {},
 );
 

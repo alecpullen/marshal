@@ -716,6 +716,7 @@ class _ShellState extends State<Shell> {
     PlaceKind.chats ||
     PlaceKind.thread ||
     PlaceKind.marshal => true,
+    PlaceKind.project => widget.place.conversation,
     _ => false,
   };
 
@@ -2413,6 +2414,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         animation: Listenable.merge([
           widget.services.fleet.store,
           widget.services.attention.inbox,
+          // A talk's address is known for one only once its list is read.
+          if (widget.services.talks case final talks?) talks.threads,
           if (widget.services.factory.factory != null)
             widget.services.factory.factory!,
           if (widget.services.attention.pulls != null)
@@ -3082,10 +3085,42 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       if (_threadRef(place)?.kind == model.ThreadKind.workItem) return page;
       return _conversations(nav, navigation, page);
     }
+    // An agent not started is one of the list's own, beside the rest
+    // (marshal-threads T10).
+    if (!_phone && place.kind == PlaceKind.project && place.conversation) {
+      return _conversations(
+        nav,
+        navigation,
+        _placeContent(place, nav, navigation),
+      );
+    }
     return _placeContent(place, nav, navigation);
   }
 
+  /// Rewrites the address of a talk's agent as the talk's, after the frame:
+  /// an ask of its opens the thread it is asked in, never a second view of it
+  /// (marshal-threads T15).
+  bool _movedToTalk(Place place) {
+    if (place.kind != PlaceKind.thread) return false;
+    final talk = widget.services.talks?.threads.entries
+        .where(
+          (each) =>
+              each.thread.sessionID == place.id &&
+              (place.host == null || each.host == place.host),
+        )
+        .firstOrNull;
+    if (talk == null) return false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _place != place) return;
+      final next = Place.talk(host: talk.host, id: talk.thread.id);
+      setState(() => _place = next);
+      _writeAddress(next, replace: true);
+    });
+    return true;
+  }
+
   Widget _placeContent(Place place, NavModel nav, PlaceNavigation navigation) {
+    if (_movedToTalk(place)) return const SizedBox.shrink();
     if (place.kind == PlaceKind.floor) {
       return WorkPlace(
         navigation: navigation,

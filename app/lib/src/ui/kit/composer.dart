@@ -9,6 +9,7 @@ import 'icon_btn.dart';
 import 'menu.dart';
 import 'pill.dart';
 import 'press.dart';
+import 'tip.dart';
 import 'vocabulary.dart';
 
 /// One thing a send will carry besides its text — a file the person mentioned,
@@ -232,6 +233,37 @@ class Composer extends StatelessWidget {
     );
   }
 
+  /// A choosing chip of a [talk] box: the value, then the mark that it opens.
+  Widget _pick(Ember e, ComposerPick pick) => Tip(
+    message: pick.tooltip,
+    child: Container(
+      constraints: const BoxConstraints(
+        minHeight: Sizes.control,
+        maxWidth: Layout.sidebar,
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: Space.s12),
+      decoration: BoxDecoration(
+        border: Border.all(color: e.border, width: Sizes.border),
+        borderRadius: BorderRadius.circular(Radii.full),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text(
+              pick.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: e.small,
+            ),
+          ),
+          const SizedBox(width: Space.s6),
+          Icon(Glyphs.chevron_down, size: Sizes.iconInline, color: e.muted),
+        ],
+      ),
+    ),
+  );
+
   Widget _paperclip() {
     if (attachChoices.isEmpty) {
       return IconBtn(
@@ -289,13 +321,14 @@ class Composer extends StatelessWidget {
     final effort = this.effort;
     return DecoratedBox(
       decoration: BoxDecoration(
+        color: talk ? e.card : null,
         border: Border.all(color: e.border, width: Sizes.border),
         borderRadius: BorderRadius.circular(Radii.panel),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(
+        padding: EdgeInsets.fromLTRB(
           Space.s12,
-          Space.s4,
+          talk ? Space.s12 : Space.s4,
           Space.s8,
           Space.s8,
         ),
@@ -382,7 +415,10 @@ class Composer extends StatelessWidget {
             // actions keep the end at every width — a group alone on a run of
             // a space-between wrap is drawn at that run's start, not its end.
             Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
+              // A talk's chips wrap on a narrow window; Send keeps the foot.
+              crossAxisAlignment: talk
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.center,
               children: [
                 Expanded(
                   child: Wrap(
@@ -392,21 +428,7 @@ class Composer extends StatelessWidget {
                     children: [
                       if (talk) _paperclip(),
                       for (final pick in picks)
-                        _anchored(
-                          context,
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              maxWidth: Layout.sidebar,
-                            ),
-                            child: Pill.icon(
-                              pick.label,
-                              icon: Glyphs.chevron_down,
-                              tooltip: pick.tooltip,
-                            ),
-                          ),
-                          pick.choices,
-                          null,
-                        ),
+                        _anchored(context, _pick(e, pick), pick.choices, null),
                       if (mode != null)
                         _chip(
                           context,

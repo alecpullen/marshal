@@ -341,7 +341,10 @@ class Ask {
   String get provenance {
     final thread = this.thread;
     if (thread == null) return provenanceOf(source, project, scope);
-    return '${projectName(thread.project)} › ${thread.title} · '
+    final where = thread.talkId != null
+        ? 'Marshal'
+        : projectName(thread.project);
+    return '$where › ${thread.title} · '
         '${source.label} · ${scope.label}';
   }
 

@@ -18,7 +18,7 @@ Future<void> showShareSheet(BuildContext context, ShareModel model) {
   return Sheet.show<void>(
     context,
     Sheet(
-      title: 'Share this thread',
+      title: 'Share this agent',
       child: _ShareBody(model: model),
     ),
   );
@@ -119,7 +119,7 @@ class _ShareBodyState extends State<_ShareBody> {
               const StateMessage.loading(lines: 2)
             else if (made == null)
               Text(
-                'A link shows this thread’s status only, never its '
+                'A link shows this agent’s status only, never its '
                 'transcript.',
                 style: e.small.tint(e.muted),
               ),

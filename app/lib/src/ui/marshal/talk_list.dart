@@ -174,6 +174,7 @@ class TalkList extends StatefulWidget {
     required this.onOpen,
     required this.watchHost,
     this.watchedItems,
+    this.state,
   });
 
   final TalkDesk desk;
@@ -188,6 +189,9 @@ class TalkList extends StatefulWidget {
 
   /// How many work items it watches, when they have been read.
   final int? watchedItems;
+
+  /// The data state a fixture draws this screen in (§7).
+  final StateKind? state;
 
   @override
   State<TalkList> createState() => _TalkListState();
@@ -266,6 +270,35 @@ class _TalkListState extends State<TalkList> {
       );
     }
 
+    final state = widget.state;
+    final down = [
+      for (final host in desk.store.hosts)
+        if (!host.live) host,
+    ];
+    final signedOut =
+        state == StateKind.unauthorized ||
+        (down.isNotEmpty &&
+            down.length == desk.store.hosts.length &&
+            down.every((host) => host.refused));
+    final silent = [
+      for (final host in down)
+        if (host.reach.name == 'unreachable' &&
+            !entries.any((each) => each.host == host.name))
+          host.name,
+    ];
+    if (signedOut) {
+      return ListView(
+        padding: const EdgeInsets.all(Space.s12),
+        children: const [StateMessage.unauthorized()],
+      );
+    }
+    if (state == StateKind.unavailable) {
+      return ListView(
+        padding: const EdgeInsets.all(Space.s12),
+        children: [StateMessage.unavailable(host: widget.watchHost)],
+      );
+    }
+
     return ListView(
       padding: const EdgeInsets.all(Space.s8),
       children: [
@@ -290,8 +323,21 @@ class _TalkListState extends State<TalkList> {
             selected: blank,
             onTap: () => widget.onOpen(const Place.talk()),
           ),
+        if (state == StateKind.stale)
+          const Padding(
+            padding: EdgeInsets.all(Space.s12),
+            child: StateMessage.stale(age: '4m'),
+          ),
+        // The window's own notice says a host is stale; this one names a
+        // host whose threads are not here at all.
+        for (final host in silent)
+          Padding(
+            padding: const EdgeInsets.all(Space.s12),
+            child: StateMessage.unavailable(host: host),
+          ),
         for (final MapEntry(key: host, value: why)
             in threads.failures.entries)
+          if (!silent.contains(host))
           Padding(
             padding: const EdgeInsets.all(Space.s12),
             child: StateMessage.error(
@@ -302,12 +348,15 @@ class _TalkListState extends State<TalkList> {
               ),
             ),
           ),
-        if (threads.loading)
+        if (threads.loading || state == StateKind.loading)
           const Padding(
             padding: EdgeInsets.all(Space.s12),
             child: StateMessage.loading(),
           )
-        else if (entries.isEmpty && threads.failures.isEmpty && !blank)
+        else if (entries.isEmpty &&
+            threads.failures.isEmpty &&
+            silent.isEmpty &&
+            (!blank || state == StateKind.empty))
           Padding(
             padding: const EdgeInsets.all(Space.s12),
             child: StateMessage.empty(

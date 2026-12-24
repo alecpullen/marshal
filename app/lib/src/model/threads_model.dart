@@ -151,7 +151,9 @@ class ThreadsModel extends ChangeNotifier {
         _lists[host] = const [];
         _failures.remove(host);
       } else {
-        _failures[host] = describeFailure(error);
+        _failures[host] = error is BridgeFailure && error.status >= 500
+            ? 'The threads on this host could not be read.'
+            : describeFailure(error);
       }
     }
     notifyListeners();

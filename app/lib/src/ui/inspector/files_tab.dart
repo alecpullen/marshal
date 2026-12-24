@@ -188,9 +188,9 @@ class _FilesTabState extends State<FilesTab> {
         Padding(
           padding: const EdgeInsets.only(right: Space.s12),
           child: Tip(
-            message: 'Changed in this thread',
+            message: 'Changed by this agent',
             child: Semantics(
-              label: 'Changed in this thread',
+              label: 'Changed by this agent',
               child: Icon(
                 Glyphs.pencil,
                 size: Sizes.iconInline,

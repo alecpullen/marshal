@@ -1831,12 +1831,12 @@ class _HandoffBandState extends State<HandoffBand> {
           const SizedBox(height: Space.s8),
           if (task == null)
             Text(
-              'Marshal is coordinating this thread’s work.',
+              'Marshal is coordinating this agent’s work.',
               style: e.small.tint(e.muted),
             )
           else
             Text(
-              'Marshal is coordinating this thread’s work in “${handoff.name}”.',
+              'Marshal is coordinating this agent’s work in “${handoff.name}”.',
               style: e.small.tint(e.muted),
             ),
           const SizedBox(height: Space.s8),
@@ -1909,7 +1909,7 @@ class _HandoffBandState extends State<HandoffBand> {
       parts.add(recovery.trim());
     }
     if (row.threadTitle.trim().isNotEmpty) {
-      parts.add('thread: ${row.threadTitle.trim()}');
+      parts.add('agent: ${row.threadTitle.trim()}');
     }
     if (row.blocked && row.askLine.isNotEmpty) {
       parts.add('ask: ${row.askLine}');

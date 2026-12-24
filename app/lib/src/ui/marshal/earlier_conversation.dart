@@ -54,7 +54,7 @@ class EarlierConversation extends StatelessWidget {
       if (model.stopping || (model.handoff != null && model.canStop))
         Tip(
           message:
-              'Stops the work started from here. Threads it only linked '
+              'Stops the work started from here. Agents it only linked '
               'keep running.',
           child: Btn(
             model.stopping ? 'Stopping…' : 'Stop its work',

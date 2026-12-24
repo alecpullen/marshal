@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
@@ -48,13 +50,12 @@ class SplitBtn extends StatelessWidget {
       semanticLabel: name,
       builder: (context, state) => Container(
         constraints: const BoxConstraints(minHeight: Sizes.control),
-        alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: Space.s8),
         decoration: BoxDecoration(
           color: state.hovered ? e.hover : null,
           borderRadius: corners,
         ),
-        child: child,
+        child: Center(widthFactor: 1, heightFactor: 1, child: child),
       ),
     );
 
@@ -79,19 +80,35 @@ class SplitBtn extends StatelessWidget {
       ),
     );
     if (tooltip case final tooltip?) main = Tip(message: tooltip, child: main);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border.all(color: e.border, width: Sizes.border),
-        borderRadius: const BorderRadius.all(radius),
-      ),
-      child: IntrinsicHeight(
-        child: Row(
+    // The outline is one control high, or as high as enlarged text. It is
+    // drawn behind the two parts so that a phone's 44 touch area (§4) grows
+    // around it rather than inside it.
+    final height = math.max(
+      Sizes.control,
+      MediaQuery.textScalerOf(
+        context,
+      ).scale((e.body.fontSize ?? 0) * (e.body.height ?? 1)),
+    );
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Center(
+            child: Container(
+              height: height,
+              decoration: BoxDecoration(
+                border: Border.all(color: e.border, width: Sizes.border),
+                borderRadius: const BorderRadius.all(radius),
+              ),
+            ),
+          ),
+        ),
+        Row(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             main,
             SizedBox(
               width: Sizes.border,
+              height: height,
               child: ColoredBox(color: e.border),
             ),
             Menu(
@@ -112,7 +129,7 @@ class SplitBtn extends StatelessWidget {
             ),
           ],
         ),
-      ),
+      ],
     );
   }
 }

@@ -352,7 +352,7 @@ class _GalleryState extends State<Gallery> {
       IconBtn(Glyphs.search, tooltip: 'Search', onTap: () {}),
       IconBtn(
         Glyphs.sidebar_left,
-        tooltip: 'Projects and threads',
+        tooltip: 'Projects and agents',
         onTap: () {},
       ),
       const IconBtn(Glyphs.paperclip, tooltip: 'Attach a text file'),
@@ -798,7 +798,7 @@ class _GalleryState extends State<Gallery> {
     Rows([
       RowItem(
         name: 'internal/viewmodel/index.json',
-        description: 'Changed by this thread',
+        description: 'Changed by this agent',
         value: '+0 −9',
         mono: true,
         selected: true,
@@ -806,7 +806,7 @@ class _GalleryState extends State<Gallery> {
       ),
       RowItem(
         name: 'internal/repo/symbols_test.go',
-        description: 'Changed by this thread',
+        description: 'Changed by this agent',
         value: '+3 −11',
         mono: true,
         onTap: () {},

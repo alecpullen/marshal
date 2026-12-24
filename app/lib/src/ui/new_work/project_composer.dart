@@ -340,6 +340,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
     final host = model.choices['Host'] ?? widget.host;
     final blocked = model.startBlocked;
     return StartFrame(
+      title: 'New agent',
       heading: 'Start a coding agent',
       text:
           'It works in the project itself, in a folder of its own, and can '

@@ -470,7 +470,7 @@ String _label(PlaceKind kind) => switch (kind) {
   // and the row it lights is the project's.
   PlaceKind.run => 'Plan run',
   PlaceKind.project => 'Project',
-  PlaceKind.thread => 'Thread',
+  PlaceKind.thread => 'Agent',
   PlaceKind.automations => 'Automations',
   PlaceKind.library => 'Library',
   PlaceKind.settings => 'Settings',

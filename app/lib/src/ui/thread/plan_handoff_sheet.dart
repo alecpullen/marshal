@@ -203,7 +203,7 @@ Sheet planFileDiffSheet(
             const SizedBox(height: Space.s8),
             if (diff.isEmpty)
               Text(
-                'The thread reported this file without its diff.',
+                'The agent reported this file without its diff.',
                 style: e.small.tint(e.muted),
               )
             else
@@ -314,7 +314,7 @@ class _PlanHandoffFormState extends State<PlanHandoffForm> {
         if (state == StateKind.stale) ...[
           const StateMessage.stale(
             age: '4m',
-            detail: 'The thread may have answered again',
+            detail: 'The agent may have answered again',
           ),
           const SizedBox(height: Space.s16),
         ],

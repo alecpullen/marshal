@@ -1192,7 +1192,7 @@ class ComposerModel extends ChangeNotifier {
     if (record == null && recordRequest == null) {
       // A composer given receipt lookups but no record routes — a partial
       // wiring no screen builds — sends the plain way rather than failing.
-      _failure = 'this thread cannot record a send';
+      _failure = 'this agent cannot record a send';
       notifyListeners();
       return;
     }

@@ -6,6 +6,7 @@ import '../kit/kit.dart';
 class StartFrame extends StatelessWidget {
   const StartFrame({
     super.key,
+    required this.title,
     required this.heading,
     required this.text,
     required this.composer,
@@ -13,6 +14,8 @@ class StartFrame extends StatelessWidget {
     this.below = const [],
   });
 
+  /// The page's name, for the window's bar.
+  final String title;
   final String heading;
   final String text;
   final Widget composer;
@@ -46,7 +49,7 @@ class StartFrame extends StatelessWidget {
         ],
       ],
     );
-    return LayoutBuilder(
+    final body = LayoutBuilder(
       builder: (context, size) => SingleChildScrollView(
         child: ConstrainedBox(
           constraints: BoxConstraints(minHeight: size.maxHeight),
@@ -92,6 +95,15 @@ class StartFrame extends StatelessWidget {
           ),
         ),
       ),
+    );
+    final bar = TopBarScope.maybeOf(context)?.bar(title: title);
+    if (bar == null) return body;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        bar,
+        Expanded(child: body),
+      ],
     );
   }
 }

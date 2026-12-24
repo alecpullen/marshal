@@ -264,6 +264,7 @@ import 'marshal_screens.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
 import 'reading_fixtures.dart';
+import 'talk_screens.dart';
 
 /// One screen the enforcement tests pump: its ready state with fixture data,
 /// and one case for each §7 state it handles.
@@ -4288,6 +4289,27 @@ const _tailscaleNotTrusted = contract.CallerIdentity(
 /// `states_test.dart` and `overflow_test.dart` then hold them to the design
 /// system without being edited.
 final screens = <ScreenCase>[
+  ScreenCase(
+    name: 'threads · list',
+    ready: () => talkListScreen(),
+    states: {
+      for (final kind in requiredStates) kind: () => talkListScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · new',
+    ready: () => newTalkScreen(),
+    states: {
+      for (final kind in requiredStates) kind: () => newTalkScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · one',
+    ready: () => talkPageScreen(),
+    states: {
+      for (final kind in requiredStates) kind: () => talkPageScreen(state: kind),
+    },
+  ),
   // The Recall panel (ML-05): each state the panel draws has its own case,
   // built from a fixture instead of a call, so a screen test pumps it alone.
   ScreenCase(

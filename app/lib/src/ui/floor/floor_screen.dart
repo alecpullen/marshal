@@ -3081,7 +3081,7 @@ String _hostTooltip(HostCapacity host, {int? lanes, int? held}) {
     'connecting' => 'connecting',
     _ => host.reach.name,
   };
-  final threads = host.threads == 1 ? '1 thread' : '${host.threads} threads';
+  final threads = host.threads == 1 ? '1 agent' : '${host.threads} agents';
   final needs = host.needsYou > 0 ? ', ${host.needsYou} needs you' : '';
   final laneWords = lanes == null
       ? ''

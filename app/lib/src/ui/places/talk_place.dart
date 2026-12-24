@@ -70,7 +70,7 @@ class TalkPlaceHost extends StatelessWidget {
               .length,
         );
         final Widget page = switch (shown.talk) {
-          '' => NewTalkPage(desk: desk),
+          '' => NewTalkPage(desk: desk, onOpen: navigation.go),
           final id? => TalkPage(
             key: ValueKey('talk/${shown.host}/$id'),
             desk: desk,

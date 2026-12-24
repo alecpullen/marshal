@@ -272,13 +272,15 @@ class TalkStartModel extends ChangeNotifier {
 
   List<TalkPick> get runnerPicks => _runnerPicks;
 
-  /// The daemon starts threads on Marshal's own agent only, so every external
-  /// agent is listed as one that cannot run a thread.
+  /// The daemon says which external agents it has proved it can limit to
+  /// planning, and why not for the rest.
   static TalkPick _agentPick(String name, ExternalAgent agent) => TalkPick(
     name,
     agent.title.isEmpty ? name : agent.title,
-    explanation: agent.problem ?? 'Cannot run threads yet',
-    enabled: false,
+    explanation: agent.plans
+        ? 'An external agent'
+        : agent.plansProblem ?? agent.problem ?? 'Cannot run threads',
+    enabled: agent.plans,
   );
 
   String get runnerName => _runnerPicks

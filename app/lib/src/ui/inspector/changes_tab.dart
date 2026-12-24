@@ -254,7 +254,7 @@ class ChangesTab extends StatelessWidget {
         const SizedBox(height: Space.s8),
         Text(
           'Comment on a line to steer the agent. Its reply and new commits '
-          'appear in the thread.',
+          'appear in the transcript.',
           style: e.small.tint(e.muted),
         ),
         if (model.isDoing('comment')) ...[

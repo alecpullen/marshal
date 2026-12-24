@@ -22,9 +22,12 @@ import 'talk_list.dart';
 /// and the box, with the chips the first message fixes. Nothing reaches a
 /// daemon before that message.
 class NewTalkPage extends StatefulWidget {
-  const NewTalkPage({super.key, required this.desk, this.state});
+  const NewTalkPage({super.key, required this.desk, this.onOpen, this.state});
 
   final TalkDesk desk;
+
+  /// Where the thread the first message made is opened.
+  final void Function(Place place)? onOpen;
 
   /// The data state a fixture draws this screen in (§7).
   final StateKind? state;
@@ -36,6 +39,22 @@ class NewTalkPage extends StatefulWidget {
 class _NewTalkPageState extends State<NewTalkPage> {
   late final TalkStartModel _start = widget.desk.start();
   late final ComposerModel _composer = widget.desk.blank;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.desk.onStarted = _started;
+  }
+
+  /// Only while this page is up: a person who has left is not pulled back.
+  @override
+  void dispose() {
+    if (widget.desk.onStarted == _started) widget.desk.onStarted = null;
+    super.dispose();
+  }
+
+  void _started(String host, Thread thread) =>
+      widget.onOpen?.call(Place.talk(host: host, id: thread.id));
 
   List<MenuChoice> _choices(
     List<TalkPick> picks,
@@ -51,7 +70,9 @@ class _NewTalkPageState extends State<NewTalkPage> {
       ),
   ];
 
-  List<ComposerPick> get _picks {
+  /// [joined] makes the model and effort one chip, as a phone's box has room
+  /// for.
+  List<ComposerPick> _picks(bool joined) {
     final start = _start;
     final several = widget.desk.store.hosts.length > 1;
     return [
@@ -75,13 +96,25 @@ class _NewTalkPageState extends State<NewTalkPage> {
         tooltip: 'Who runs it',
         choices: _choices(start.runnerPicks, start.runner, start.chooseRunner),
       ),
-      if (start.modelName case final model?)
+      if (start.modelName case final model? when joined)
+        ComposerPick(
+          label: switch (start.effortName) {
+            final effort? when start.effort.isNotEmpty => '$model · $effort',
+            _ => model,
+          },
+          tooltip: 'Model and effort',
+          choices: [
+            ..._choices(start.modelPicks, start.model, start.chooseModel),
+            ..._choices(start.effortPicks, start.effort, start.chooseEffort),
+          ],
+        ),
+      if (start.modelName case final model? when !joined)
         ComposerPick(
           label: model,
           tooltip: 'Model',
           choices: _choices(start.modelPicks, start.model, start.chooseModel),
         ),
-      if (start.effortName case final effort?)
+      if (start.effortName case final effort? when !joined)
         ComposerPick(
           label: effort,
           tooltip: 'Effort',
@@ -122,6 +155,7 @@ class _NewTalkPageState extends State<NewTalkPage> {
         ];
         final backlog = _start.backlog;
         return StartFrame(
+          title: 'New thread',
           heading: 'What should we build?',
           text: compact
               ? 'Describe it roughly. Marshal writes the spec and plans with '
@@ -133,6 +167,11 @@ class _NewTalkPageState extends State<NewTalkPage> {
             if (state == StateKind.stale) const StateMessage.stale(age: '4m'),
             if (state == StateKind.unauthorized)
               const StateMessage.unauthorized(),
+            if (state == StateKind.empty)
+              const StateMessage.empty(
+                message:
+                    'No projects yet. A thread can read one once it is added.',
+              ),
             if (state == StateKind.unavailable || _start.places.isEmpty)
               StateMessage.unavailable(host: host.isEmpty ? 'The host' : host),
             if (state == StateKind.error)
@@ -150,7 +189,7 @@ class _NewTalkPageState extends State<NewTalkPage> {
             hint: 'Message Marshal',
             talk: true,
             autofocus: true,
-            picks: _picks,
+            picks: _picks(compact),
             attachChoices: attach,
           ),
           below: [
@@ -204,6 +243,7 @@ class TalkPage extends StatefulWidget {
     this.onAnswer,
     this.now,
     this.storeFor,
+    this.state,
   });
 
   final TalkDesk desk;
@@ -218,6 +258,9 @@ class TalkPage extends StatefulWidget {
 
   /// A fixture's transcript in place of the host's.
   final StackStore Function(String sessionId)? storeFor;
+
+  /// The data state a fixture draws this screen in (§7).
+  final StateKind? state;
 
   @override
   State<TalkPage> createState() => _TalkPageState();
@@ -344,6 +387,21 @@ class _TalkPageState extends State<TalkPage> {
 
   Widget _body(BuildContext context, TalkEntry? entry) {
     final e = Ember.of(context);
+    final refused = widget.desk.store.hosts.any(
+      (host) => host.name == widget.host && host.refused,
+    );
+    if (widget.state == StateKind.unauthorized || refused) {
+      return const Padding(
+        padding: EdgeInsets.all(Space.s24),
+        child: StateMessage.unauthorized(),
+      );
+    }
+    if (widget.state == StateKind.unavailable) {
+      return Padding(
+        padding: const EdgeInsets.all(Space.s24),
+        child: StateMessage.unavailable(host: widget.host ?? 'The host'),
+      );
+    }
     if (entry == null) {
       final failure = _threads.failures[widget.host];
       return Padding(
@@ -417,6 +475,10 @@ class _TalkPageState extends State<TalkPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (widget.state == StateKind.stale) ...[
+                    const StateMessage.stale(age: '4m'),
+                    const SizedBox(height: Space.s8),
+                  ],
                   for (final line in note) ...[
                     Text(line, style: e.small.tint(e.muted)),
                     const SizedBox(height: Space.s8),

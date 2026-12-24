@@ -1,0 +1,209 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/talk_desk.dart';
+import 'package:marshal_app/src/model/talk_start_model.dart';
+import 'package:marshal_app/src/model/threads_model.dart';
+
+import '../support/fake_bridge.dart';
+import '../support/talk_screens.dart';
+import 'support.dart';
+
+String _list(List<Thread> threads) =>
+    jsonEncode({'threads': [for (final t in threads) t.toJson()]});
+
+Thread _asking() => Thread(
+  id: 't-1',
+  title: 'Export to CSV',
+  projectIDs: const [],
+  sessionID: 's-1',
+  state: ThreadState.threadAsking,
+  line: 'Which columns?',
+  pending: const PendingRequest(
+    kind: PendingKind.pendingApproval,
+    id: 'tc-1',
+    sessionID: 's-1',
+  ),
+  revision: 1,
+  createdAt: '2026-11-17T04:00:00Z',
+  activeAt: '2026-11-17T04:00:00Z',
+);
+
+void main() {
+  Future<(ModelFixture, FakeBridge)> start(List<Thread> threads) async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(name: 'local', projects: [project('/home/u/marshal')]),
+    ]);
+    final bridge = fixture.bridges['local']!
+      ..reply('GET', '/api/threads', FakeReply(200, body: _list(threads)));
+    await fixture.refresh();
+    return (fixture, bridge);
+  }
+
+  Future<void> settle() =>
+      Future<void>.delayed(const Duration(milliseconds: 200));
+
+  int reads(FakeBridge bridge) => bridge.requests
+      .where((r) => r.method == 'GET' && r.uri == '/api/threads')
+      .length;
+
+  test('a threads delta reads the list again', () async {
+    final (fixture, bridge) = await start([]);
+    final model = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+    addTearDown(model.dispose);
+    await settle();
+    expect(reads(bridge), 1);
+
+    fixture.delta('local', {'kind': 'threads'});
+    await settle();
+    expect(reads(bridge), 2);
+  });
+
+  test('a daemon with no threads route holds none', () async {
+    final fixture = await ModelFixture.start([
+      const FixtureHost(name: 'local'),
+    ]);
+    await fixture.refresh();
+    final model = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+    addTearDown(model.dispose);
+    await settle();
+    expect(model.failures, isEmpty);
+    expect(model.entries, isEmpty);
+    expect(model.loading, isFalse);
+  });
+
+  test('a thread asking is one ask under its session', () async {
+    final (fixture, _) = await start([_asking()]);
+    final threads = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+    addTearDown(threads.dispose);
+    final model = InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+      threads: threads,
+    );
+    addTearDown(model.dispose);
+    await settle();
+    expect(
+      [for (final ask in model.asks) (ask.thread?.id, ask.thread?.talkId)],
+      [('s-1', 't-1')],
+    );
+  });
+
+  test('typing in a thread not started reaches no daemon', () async {
+    final (fixture, bridge) = await start([]);
+    final kept = <String, String>{};
+    final desk = TalkDesk(
+      store: fixture.store,
+      clientFor: fixture.clientFor,
+      readPreference: (key) => kept[key],
+      writePreference: (key, value) => kept[key] = value,
+    );
+    addTearDown(desk.dispose);
+    desk.blank;
+    desk.draft.draft = 'half a thought';
+    await settle();
+    expect(bridge.requests.where((r) => r.method == 'POST'), isEmpty);
+
+    final again = TalkDesk(
+      store: fixture.store,
+      clientFor: fixture.clientFor,
+      readPreference: (key) => kept[key],
+    );
+    addTearDown(again.dispose);
+    expect(again.draft.draft, 'half a thought');
+  });
+
+  test('the first message creates the thread and says so', () async {
+    final (fixture, bridge) = await start([]);
+    bridge.reply(
+      'POST',
+      '/api/threads',
+      FakeReply(201, body: jsonEncode(_asking().toJson())),
+    );
+    final desk = TalkDesk(store: fixture.store, clientFor: fixture.clientFor);
+    addTearDown(desk.dispose);
+    final started = <String>[];
+    desk.onStarted = (host, thread) => started.add('$host/${thread.id}');
+    final box = desk.blank;
+    desk.draft.draft = 'Export to CSV';
+    await box.send('Export to CSV');
+    await settle();
+
+    expect(started, ['local/t-1']);
+    final post = bridge.requests.singleWhere((r) => r.method == 'POST');
+    final body = jsonDecode(post.body) as Map<String, dynamic>;
+    expect((body['message'] as Map)['text'], 'Export to CSV');
+    expect((body['message'] as Map)['requestId'], isNotEmpty);
+    expect(body['runner'], isNull);
+  });
+
+  const agents = ExternalAgents(
+    agents: {
+      'claude': ExternalAgent(command: 'claude', title: 'Claude', plans: true),
+      'goose': ExternalAgent(
+        command: 'goose',
+        title: 'Goose',
+        plans: false,
+        plansProblem: 'Goose cannot be kept to planning.',
+      ),
+    },
+    detected: [],
+    projects: [],
+    keyStore: '',
+  );
+
+  TalkStartModel chips(Map<String, String> kept) => TalkStartModel(
+    places: const [TalkPlace(host: 'local', name: 'Any project')],
+    routes: (_) => TalkRoutes(externalAgents: () async => agents),
+    read: (key) => kept[key],
+    write: (key, value) => kept[key] = value,
+  );
+
+  test('only an agent that can plan can run a thread', () async {
+    final model = chips({});
+    addTearDown(model.dispose);
+    await model.load();
+    expect(
+      [for (final pick in model.runnerPicks) (pick.name, pick.enabled)],
+      [('Marshal', true), ('Claude', true), ('Goose', false)],
+    );
+    expect(
+      model.runnerPicks.last.explanation,
+      'Goose cannot be kept to planning.',
+    );
+  });
+
+  test('the last runner is remembered and sent', () async {
+    final kept = <String, String>{};
+    final first = chips(kept);
+    addTearDown(first.dispose);
+    await first.load();
+    first.chooseRunner('claude');
+
+    final next = chips(kept);
+    addTearDown(next.dispose);
+    await next.load();
+    expect(next.runner, 'claude');
+    expect(
+      next.request(const PromptRequest(text: 'hi')).runner,
+      'claude',
+    );
+  });
+
+  test('a closed thread moves under Earlier after a week', () {
+    expect(talkIsEarlier(talkThreads.last, talkNow), isTrue);
+    expect(talkIsEarlier(talkThreads.first, talkNow), isFalse);
+  });
+
+  test('a thread has its own address', () {
+    for (final place in [
+      const Place.talk(),
+      const Place.talk(host: 'local', id: 't-1'),
+    ]) {
+      expect(parsePlace(formatPlace(place)), place);
+    }
+  });
+}

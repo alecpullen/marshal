@@ -121,8 +121,11 @@ func (s *Server) threadRevise(ctx context.Context, rec threadRecord, args thread
 				"Another change to this work item is waiting for an answer.")
 		}
 		// The same thread asking for the same change again is a repeat, not a
-		// new proposal: the one already waiting answers it.
-		if existing.BaseRevision == active.Revision && existing.BaseHash == active.PlanHash &&
+		// new proposal: the one already waiting answers it. A base a route
+		// change only moved on from still stands for the approved work, as it
+		// does on the propose path.
+		if factoryRevisionsAlike(item, existing.BaseRevision, active.Revision) &&
+			existing.BaseHash == active.PlanHash &&
 			existing.Plan == plan && existing.Spec == specText && existing.Reason == reason {
 			return existing.ID, nil
 		}

@@ -436,7 +436,8 @@ func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec t
 			case errors.As(err, &refusal):
 				writeFactoryToolFailure(w, id, refusal.failure)
 			case errors.Is(err, errThreadItemNotFound), errors.Is(err, errThreadClosed),
-				errors.Is(err, errThreadDocumentUnknown), errors.Is(err, errThreadDocument):
+				errors.Is(err, errThreadDocumentUnknown), errors.Is(err, errThreadDocument),
+				errors.Is(err, ErrCoordinatorUnavailable):
 				writeFactoryToolFailure(w, id, threadToolFailure(err))
 			default:
 				writeFactoryToolFailure(w, id, factoryFailureOf(err))

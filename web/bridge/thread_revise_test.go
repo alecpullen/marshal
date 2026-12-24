@@ -121,6 +121,51 @@ func TestRepeatingAProposalMakesOne(t *testing.T) {
 	}
 }
 
+func TestRepeatingAProposalAfterARouteChangeMakesOne(t *testing.T) {
+	fx, _, token, _, planID, itemID := startedThreadPlan(t)
+	savePlanVersion(t, fx, token, planID, "do the better thing", 1)
+
+	first, isErr, msg := reviseThreadPlan(t, fx, token, planID, "The first plan missed the cache.")
+	if isErr {
+		t.Fatalf("first revise: %s", msg)
+	}
+	item, err := fx.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A route change advances the approval revision without changing the
+	// approved work; the repeat still stands for the same change.
+	if _, err := fx.api.Command(context.Background(), itemID, FactoryCommand{
+		RequestID:       "move-a-route",
+		Kind:            "set_route",
+		ExpectedVersion: item.Version,
+		ReviewerRouting: json.RawMessage(`{"model":"test/other"}`),
+	}); err != nil {
+		t.Fatalf("set_route: %v", err)
+	}
+	routed, err := fx.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routed.Approvals) != 2 {
+		t.Fatalf("approvals = %d after a route change, want 2", len(routed.Approvals))
+	}
+	second, isErr, msg := reviseThreadPlan(t, fx, token, planID, "The first plan missed the cache.")
+	if isErr {
+		t.Fatalf("repeat revise: %s", msg)
+	}
+	if first != second {
+		t.Fatalf("a route change made the repeat a second proposal: %q vs %q", first, second)
+	}
+	after, err := fx.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Proposals) != 1 {
+		t.Fatalf("proposals = %d, want 1", len(after.Proposals))
+	}
+}
+
 func TestANewerProposalReplacesTheThreadsOwn(t *testing.T) {
 	fx, _, token, _, planID, itemID := startedThreadPlan(t)
 	savePlanVersion(t, fx, token, planID, "do the better thing", 1)

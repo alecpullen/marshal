@@ -86,10 +86,11 @@ class _NewTalkPageState extends State<NewTalkPage> {
   List<ComposerPick> _picks(bool joined) {
     final start = _start;
     final several = widget.desk.store.hosts.length > 1;
+    final place = start.place?.name ?? 'Any project';
     return [
       ComposerPick(
-        label: start.place?.name ?? 'Any project',
-        tooltip: 'Project',
+        label: place,
+        tooltip: 'Project: $place',
         choices: [
           for (final place in start.places)
             MenuChoice(
@@ -104,17 +105,14 @@ class _NewTalkPageState extends State<NewTalkPage> {
       ),
       ComposerPick(
         label: start.runnerName,
-        tooltip: 'Who runs it',
+        tooltip: 'Who runs it: ${start.runnerName}',
         choices: _choices(start.runnerPicks, start.runner, start.chooseRunner),
       ),
       if (start.modelName case final model? when joined)
         ComposerPick(
-          label: switch (start.effortName) {
-            null => model,
-            _ when start.effort.isEmpty => '$model · Default',
-            final effort => '$model · $effort',
-          },
-          tooltip: 'Model and effort',
+          label: model,
+          tail: _effortTail(start),
+          tooltip: 'Model and effort: $model${_effortTail(start)}',
           choices: [
             ..._choices(start.modelPicks, start.model, start.chooseModel),
             ..._choices(start.effortPicks, start.effort, start.chooseEffort),
@@ -123,13 +121,13 @@ class _NewTalkPageState extends State<NewTalkPage> {
       if (start.modelName case final model? when !joined)
         ComposerPick(
           label: model,
-          tooltip: 'Model',
+          tooltip: 'Model: $model',
           choices: _choices(start.modelPicks, start.model, start.chooseModel),
         ),
       if (start.effortName case final effort? when !joined)
         ComposerPick(
           label: effort,
-          tooltip: 'Effort',
+          tooltip: 'Effort: $effort',
           choices: _choices(
             start.effortPicks,
             start.effort,
@@ -138,6 +136,13 @@ class _NewTalkPageState extends State<NewTalkPage> {
         ),
     ];
   }
+
+  /// The effort after a joined model pick's name, or empty when there is none.
+  static String _effortTail(TalkStartModel start) => switch (start.effortName) {
+    null => '',
+    _ when start.effort.isEmpty => ' · Default',
+    final effort => ' · $effort',
+  };
 
   /// Puts [text] in the box, after what is there.
   void _fill(String text) {
@@ -557,7 +562,14 @@ class _TalkPageState extends State<TalkPage> {
           children: [
             Icon(icon, size: Sizes.iconRow, color: e.muted),
             const SizedBox(width: Space.s8),
-            Expanded(child: Text(words, style: e.bodyStrong)),
+            Expanded(
+              child: Text(
+                words,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: e.bodyStrong,
+              ),
+            ),
             Icon(Glyphs.chevron_right, size: Sizes.iconInline, color: e.faint),
           ],
         ),

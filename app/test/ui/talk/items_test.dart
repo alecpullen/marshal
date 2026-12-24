@@ -445,9 +445,67 @@ void main() {
         width: 390,
       );
       expect(
-        find.textContaining('2 work items · Ready to merge 1'),
+        find.textContaining('2 work items · 1 waiting on you'),
         findsOneWidget,
       );
+    });
+
+    test('names what waits on the person first', () {
+      final items = [talkItem(0), talkItem(1), talkItem(2)];
+      expect(
+        talkItemsWords(talkWork(items), 'local', [
+          for (final item in items) talkThreadItem(item),
+        ]),
+        '3 work items · 1 waiting on you',
+      );
+    });
+
+    test('then what is ready', () {
+      final items = [talkItem(0), talkItem(2)];
+      expect(
+        talkItemsWords(talkWork(items), 'local', [
+          for (final item in items) talkThreadItem(item),
+        ]),
+        '2 work items · 1 ready to merge',
+      );
+    });
+
+    test('then what runs', () {
+      final items = [talkItem(2)];
+      expect(
+        talkItemsWords(talkWork(items), 'local', [
+          talkThreadItem(items.single),
+        ]),
+        '1 work item · 1 running',
+      );
+    });
+
+    test('says all done', () {
+      final items = [talkItem(3), talkItem(7)];
+      expect(
+        talkItemsWords(talkWork(items), 'local', [
+          for (final item in items) talkThreadItem(item),
+        ]),
+        '2 work items · all done',
+      );
+    });
+
+    testWidgets('twelve items take one line at 390', (tester) async {
+      final items = [for (var i = 0; i < 12; i++) talkItem(i)];
+      await pump(
+        tester,
+        transport: TalkItemsTransport(),
+        thread: talkItemsThread([for (final i in items) talkThreadItem(i)]),
+        items: items,
+        width: 390,
+      );
+      final row = find.textContaining('12 work items');
+      expect(row, findsOneWidget);
+      final text = tester.widget<Text>(row);
+      expect(text.data, '12 work items · 3 waiting on you');
+      expect(text.maxLines, 1);
+      expect(text.overflow, TextOverflow.ellipsis);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('done is said quietly and the box still works', (tester) async {

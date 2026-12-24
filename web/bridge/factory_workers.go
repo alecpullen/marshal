@@ -1109,13 +1109,6 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			item = latest
 		}
 	}
-	// A stored check holds only the last 4 KB of its log and the ref naming
-	// the blob with the whole log; the prompt's round-causes section hydrates
-	// the newest round's checks from that blob so the worker sees the full log
-	// (design D3).
-	if w.fleet.factory != nil && w.fleet.factory.store != nil {
-		item = w.fleet.factory.store.HydrateCheckLogs(item)
-	}
 	// An implementer's checkout is brought onto the head the journal adopted
 	// for the delivery pull request before its turn is sent: a publication of
 	// a checkout left behind the branch would be refused, so the checkout is
@@ -1147,6 +1140,15 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			// and catches it up itself.
 			checkoutBehind = factoryCheckoutBehindSection(remote, head, item.Branch)
 		}
+	}
+	// A stored check holds only a chosen excerpt of its log and the ref naming
+	// the blob with the whole log; the prompt's round-causes section hydrates
+	// the newest round with checks from that blob so the worker sees the full
+	// log (design D3). It comes after the last store.Get above — the re-read
+	// after syncAdoptedHead moves the checkout — because that read would lose
+	// the hydrated logs.
+	if w.fleet.factory != nil && w.fleet.factory.store != nil {
+		item = w.fleet.factory.store.HydrateCheckLogs(item)
 	}
 	// A review whose branch merged the target branch after the round's base is
 	// told where the item's own change starts, so it does not report findings

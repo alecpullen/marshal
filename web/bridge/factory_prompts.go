@@ -2764,7 +2764,7 @@ func factoryRoundCausesSection(item FactoryItem, c factoryRoundCauses) string {
 		fmt.Fprintf(&b, "An earlier turn of this round ended without a report: %s. Read what that turn left in the checkout before you change anything, and finish the round from there rather than starting it again.\n", c.Interrupted)
 	}
 	for _, check := range c.Checks {
-		fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, check.LogTail)
+		fmt.Fprintf(&b, "CI failure %s (%s): %s\n", check.Key.Name, check.URL, factoryCheckLogExcerpt(check.LogTail, factoryCheckLogPrompt))
 		if check.RunBase == "" {
 			continue
 		}

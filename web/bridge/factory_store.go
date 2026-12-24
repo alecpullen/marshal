@@ -2319,23 +2319,29 @@ func (s *FactoryStore) CheckLog(c FactoryCheck) string {
 	return c.LogTail
 }
 
-// HydrateCheckLogs answers the caller's copy of the item with the newest
-// round's check logs replaced by their full text and their LogRef cleared, so
-// a prompt is built from the whole log. Older rounds stay as stored: only the
-// newest round is read. It takes no store lock, because blobs are immutable
-// files.
+// HydrateCheckLogs answers the caller's copy of the item with full check logs
+// for the newest round that has check results, and their LogRef cleared, so a
+// prompt is built from the whole log. That is the round before the one a repair
+// has just opened, or the newest round when it has results of its own. Older
+// rounds stay as stored. It takes no store lock, because blobs are immutable.
 func (s *FactoryStore) HydrateCheckLogs(i FactoryItem) FactoryItem {
-	if len(i.Rounds) == 0 {
+	for n := len(i.Rounds) - 1; n >= 0; n-- {
+		if i.Rounds[n].CI == nil {
+			continue
+		}
+		// Copy the rounds slice, the round's CI and its checks before writing,
+		// so a caller's item is never changed through a shared pointer.
+		rounds := append([]FactoryRound(nil), i.Rounds...)
+		ci := *rounds[n].CI
+		ci.Checks = append([]FactoryCheck(nil), ci.Checks...)
+		for k := range ci.Checks {
+			c := &ci.Checks[k]
+			c.LogTail = s.CheckLog(*c)
+			c.LogRef = ""
+		}
+		rounds[n].CI = &ci
+		i.Rounds = rounds
 		return i
-	}
-	last := &i.Rounds[len(i.Rounds)-1]
-	if last.CI == nil {
-		return i
-	}
-	for k := range last.CI.Checks {
-		c := &last.CI.Checks[k]
-		c.LogTail = s.CheckLog(*c)
-		c.LogRef = ""
 	}
 	return i
 }

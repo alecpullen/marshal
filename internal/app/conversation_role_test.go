@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"marshal/internal/app/config"
+	"marshal/internal/llm/routing"
 	"marshal/internal/trust"
 )
 
@@ -129,6 +130,25 @@ func TestCoordinatorKeepsItsToolsInANewSession(t *testing.T) {
 	}
 	if rt.Runner.Role != CoordinatorRole {
 		t.Fatalf("after new session: runner role = %q, want %q", rt.Runner.Role, CoordinatorRole)
+	}
+}
+
+func TestThreadKeepsItsSlotAfterReloadAndNewSession(t *testing.T) {
+	rt := startRoleRuntime(t, WithThreadRole())
+	if got := rt.State.TurnRole(); got != routing.RoleThread {
+		t.Fatalf("startup turn role = %q, want thread", got)
+	}
+	if err := rt.ConfigReloader(changedConfig(t, rt)); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := rt.State.TurnRole(); got != routing.RoleThread {
+		t.Fatalf("after reload turn role = %q, want thread", got)
+	}
+	if _, err := rt.NewSession(""); err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	if got := rt.State.TurnRole(); got != routing.RoleThread {
+		t.Fatalf("after new session turn role = %q, want thread", got)
 	}
 }
 

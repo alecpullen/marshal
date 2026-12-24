@@ -428,6 +428,9 @@ type routedProviderResolver struct {
 	// profile's providers hold request slots in its shared lease directory.
 	// Nil leaves every profile uncapped.
 	budgets map[string]provider.RequestBudget
+	// turnRole is the role Resolve answers for, whatever the task class, for a
+	// conversation with a model slot of its own. Empty routes by task class.
+	turnRole routing.AgentRole
 }
 
 // dbMemoryProvider adapts stored project memories for context-pack
@@ -535,6 +538,28 @@ func (r *routedProviderResolver) withSessionID(sessionID string) *routedProvider
 		auth:      r.auth,
 		vision:    r.vision,
 		budgets:   r.budgets,
+		turnRole:  r.turnRole,
+	}
+}
+
+// withTurnRole returns a copy of the resolver whose Resolve answers for role
+// whatever the task's class, sharing the provider cache. An empty role returns
+// the resolver unchanged. ResolveRole and ResolveTurnModel are not affected.
+func (r *routedProviderResolver) withTurnRole(role routing.AgentRole) *routedProviderResolver {
+	if role == "" || r.turnRole == role {
+		return r
+	}
+	return &routedProviderResolver{
+		router:    r.router,
+		cfg:       r.cfg,
+		dataDir:   r.dataDir,
+		mu:        r.mu,
+		providers: r.providers, // shared cache
+		sessionID: r.sessionID,
+		auth:      r.auth,
+		vision:    r.vision,
+		budgets:   r.budgets,
+		turnRole:  role,
 	}
 }
 
@@ -571,6 +596,7 @@ func (r *routedProviderResolver) withRoleOverrides(overrides map[routing.AgentRo
 		auth:      r.auth,
 		vision:    r.vision,
 		budgets:   r.budgets,
+		turnRole:  r.turnRole,
 	}
 }
 
@@ -602,7 +628,15 @@ func (a *rolloverRunnerAdapter) Run(ctx context.Context, req rollover.CommandReq
 }
 
 func (r *routedProviderResolver) Resolve(class string) (routing.Route, provider.Provider, error) {
-	route, err := r.router.Resolve(class)
+	var (
+		route routing.Route
+		err   error
+	)
+	if r.turnRole != "" {
+		route, err = r.router.ResolveRole(r.turnRole)
+	} else {
+		route, err = r.router.Resolve(class)
+	}
 	if err != nil {
 		return routing.Route{}, nil, err
 	}
@@ -652,6 +686,7 @@ func (r *routedProviderResolver) withTurnModel(model, thinking string) *routedPr
 		auth:      r.auth,
 		vision:    r.vision,
 		budgets:   r.budgets,
+		turnRole:  r.turnRole,
 	}
 }
 
@@ -1136,7 +1171,7 @@ func subagentDefaultsFor(cfg config.Config, route routing.Route) session.Subagen
 // host's pooled servers (Runtime.bindLSP). A nil handle wires no LSP.
 func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *session.State, database *db.DB, projectID int64, skillIndex *skills.Index, dataDir string, images *imagepayload.Store, additionalDirs []string, jobBroker *pubsub.Broker[native.JobEvent], watchBroker *pubsub.Broker[watch.Event], watchResumeCell *WatchResumeHook, configReloader func(config.Config) error, homeDir string, writeLock *swarm.WriteLock, service *conversationCommandService, lspHandle *lsp.Handle, studio *marshalStudioCredential, preferenceProvider agent.PreferenceProvider, auth ...provider.AuthResolver) (*agent.Runner, *registry.Registry, *swarm.Orchestrator, *mcp.Manager, *snapshot.Rooted, *conversationCommandService, *watch.Manager, func(), agent.SubagentRunnerFactory, func(planPath string, overrides map[routing.AgentRole]string) PipelineRunner, sddauthor.Factory, SwarmOverrideFactory, error) {
 	authResolver := effectiveAuthResolver(firstAuthResolver(auth))
-	resolver := newRoutedProviderResolver(cfg, dataDir, authResolver).withSessionID(state.SessionID())
+	resolver := newRoutedProviderResolver(cfg, dataDir, authResolver).withSessionID(state.SessionID()).withTurnRole(state.TurnRole())
 	modelProbe := modelProbeFunc(cfg, dataDir)
 	route, resolvedProvider, err := resolver.Resolve("edit")
 	if err != nil {
@@ -3630,7 +3665,7 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	// provider cache but must not reach a different credential backend. The
 	// runtime's own resolver (whose engine and store caches survive the
 	// reload) is deliberately untouched here — rebuilds never clear it.
-	resolver := newRoutedProviderResolver(cfg, rt.DataDir, rt.AuthResolver).withSessionID(rt.State.SessionID())
+	resolver := newRoutedProviderResolver(cfg, rt.DataDir, rt.AuthResolver).withSessionID(rt.State.SessionID()).withTurnRole(rt.State.TurnRole())
 	// A chosen model or effort outranks the session's own route, so an
 	// unrelated settings change does not show the default again.
 	choice := rt.State.RouteChoice()

@@ -8,6 +8,7 @@ import (
 	"marshal/internal/agent"
 	"marshal/internal/app/config"
 	"marshal/internal/interaction"
+	"marshal/internal/llm/routing"
 	"marshal/internal/tools/registry"
 	"marshal/internal/watch"
 )
@@ -20,6 +21,20 @@ const (
 	conversationCoordinator conversationRole = "coordinator"
 	conversationThread      conversationRole = "thread"
 )
+
+// turnRole is the role a conversation's turns are routed as: the thread and
+// coordinator conversations have model slots of their own, and a project
+// session has none.
+func (r conversationRole) turnRole() routing.AgentRole {
+	switch r {
+	case conversationThread:
+		return routing.RoleThread
+	case conversationCoordinator:
+		return routing.RoleCoordinator
+	default:
+		return ""
+	}
+}
 
 // composeConversation limits a newly built runner and registry to the runtime's role and
 // returns the registry to install. Every build goes through it: the start, a reload and a

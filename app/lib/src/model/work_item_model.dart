@@ -3302,7 +3302,7 @@ class WorkItemOcr {
         // budget, otherwise a neutral wording (waived files, other failures).
         return budgetExceeded
             ? _ocrBudgetWords()
-            : 'Not every eligible file was reviewed';
+            : 'not every eligible file was reviewed';
       case 'waiting':
         return 'Waiting for another automated review';
       case 'deadline':

@@ -2840,7 +2840,7 @@ void main() {
     );
     expect(
       runOf('incomplete_coverage', eligible: 14, reviewed: 5).reasonWords,
-      'Not every eligible file was reviewed',
+      'not every eligible file was reviewed',
     );
     expect(
       runOf('waiting').reasonWords,

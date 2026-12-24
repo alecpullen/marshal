@@ -125,9 +125,7 @@ void main() {
     await tester.pumpWidget(checks(item));
     expect(find.textContaining('Partial: 1 comment'), findsOneWidget);
     expect(
-      find.textContaining(
-        'Read 2 of 4 files before its token budget ran out',
-      ),
+      find.textContaining('not every eligible file was reviewed'),
       findsOneWidget,
     );
     expect(find.text('reviewed 2 of 4 eligible files'), findsOneWidget);

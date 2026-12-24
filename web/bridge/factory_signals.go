@@ -546,18 +546,18 @@ func factoryReviewStatsOf(items []FactoryItem, since time.Time) []FactoryReviewS
 			if !ok || at.Before(since) {
 				continue
 			}
-			if seenRounds[e.Round] {
-				continue
-			}
 			round, ok := factoryRoundForEffect(item, e)
 			if !ok || round.Review == nil || round.Review.Outcome != "complete" {
+				continue
+			}
+			if seenRounds[round.Number] {
 				continue
 			}
 			model := factoryEffectModel(item, e)
 			if model == "" {
 				continue
 			}
-			seenRounds[e.Round] = true
+			seenRounds[round.Number] = true
 			b := bucketOf(model)
 			b.reviews++
 			repeat := factoryRoundReviewRepeat(item, round)
@@ -696,27 +696,39 @@ func factoryPercentile(sorted []int, p float64) int {
 	return sorted[idx]
 }
 
-// factoryRoundForEffect finds the round an effect belongs to.
+// factoryRoundForEffect finds the round an effect belongs to. An effect that
+// carries a number belongs to that round. One that does not, as no review's
+// does, belongs to the round whose review names it, or else to the newest round
+// that had started when the effect was made.
 func factoryRoundForEffect(item FactoryItem, e FactoryEffect) (FactoryRound, bool) {
+	sameRevision := func(r FactoryRound) bool {
+		return e.ApprovalRevision == 0 || r.ApprovalRevision == 0 || r.ApprovalRevision == e.ApprovalRevision
+	}
 	if e.Round != 0 {
 		for n := len(item.Rounds) - 1; n >= 0; n-- {
 			r := item.Rounds[n]
 			if r.Number != e.Round {
 				continue
 			}
-			if e.ApprovalRevision != 0 && r.ApprovalRevision != 0 && r.ApprovalRevision != e.ApprovalRevision {
+			if !sameRevision(r) {
 				continue
 			}
 			return r, true
 		}
 		return FactoryRound{}, false
 	}
+	if e.ID != "" {
+		for n := len(item.Rounds) - 1; n >= 0; n-- {
+			r := item.Rounds[n]
+			if r.Review == nil || r.Review.OperationID != e.ID || !sameRevision(r) {
+				continue
+			}
+			return r, true
+		}
+	}
 	for n := len(item.Rounds) - 1; n >= 0; n-- {
 		r := item.Rounds[n]
-		if r.Review == nil {
-			continue
-		}
-		if e.ApprovalRevision != 0 && r.ApprovalRevision != 0 && r.ApprovalRevision != e.ApprovalRevision {
+		if r.StartedAt.IsZero() || r.StartedAt.After(e.CreatedAt) || !sameRevision(r) {
 			continue
 		}
 		return r, true

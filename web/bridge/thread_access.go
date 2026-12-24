@@ -45,6 +45,7 @@ var threadTools = map[string]bool{
 	threadToolRemoveDocument: true,
 	threadToolReady:          true,
 	threadToolAnswer:         true,
+	threadToolRevise:         true,
 }
 
 var (
@@ -292,7 +293,7 @@ func threadItemOwnedBy(item FactoryItem, threadID string) bool {
 // whether the name was one.
 func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec threadRecord, name string, args json.RawMessage) bool {
 	switch name {
-	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady, threadToolAnswer:
+	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady, threadToolAnswer, threadToolRevise:
 	default:
 		return false
 	}
@@ -422,6 +423,27 @@ func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec t
 			return true
 		}
 		writeFactoryToolResult(w, id, map[string]any{"answered": true})
+	case threadToolRevise:
+		var a threadReviseArgs
+		if err := decodeFactoryToolArgs(rawArgs, &a); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return true
+		}
+		proposalID, err := s.threadRevise(context.Background(), rec, a)
+		if err != nil {
+			var refusal threadFailure
+			switch {
+			case errors.As(err, &refusal):
+				writeFactoryToolFailure(w, id, refusal.failure)
+			case errors.Is(err, errThreadItemNotFound), errors.Is(err, errThreadClosed),
+				errors.Is(err, errThreadDocumentUnknown), errors.Is(err, errThreadDocument):
+				writeFactoryToolFailure(w, id, threadToolFailure(err))
+			default:
+				writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			}
+			return true
+		}
+		writeFactoryToolResult(w, id, map[string]any{"proposalId": proposalID})
 	}
 	return true
 }
@@ -455,6 +477,7 @@ func threadMCPToolDefinitions() []map[string]any {
 	out = append(out, threadDocumentToolDefinitions()...)
 	out = append(out, threadReadyToolDefinitions()...)
 	out = append(out, threadAnswerToolDefinition())
+	out = append(out, threadReviseToolDefinition())
 	return out
 }
 

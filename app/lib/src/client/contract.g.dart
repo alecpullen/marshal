@@ -17794,6 +17794,7 @@ class FactoryRevisionProposal {
     this.acceptanceCriteriaDigest,
     required this.createdAt,
     required this.updatedAt,
+    this.reason,
   });
 
   final String id;
@@ -17830,6 +17831,9 @@ class FactoryRevisionProposal {
   final String? acceptanceCriteriaDigest;
   final String createdAt;
   final String updatedAt;
+  /// Reason is why the change is proposed, in one or two plain sentences, ""
+  /// when nobody said. It is shown to the person and never part of the hash.
+  final String? reason;
 
   factory FactoryRevisionProposal.fromJson(Map<String, dynamic> json) {
     return FactoryRevisionProposal(
@@ -17867,6 +17871,7 @@ class FactoryRevisionProposal {
       acceptanceCriteriaDigest: json['acceptanceCriteriaDigest'] as String?,
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
+      reason: json['reason'] as String?,
     );
   }
 
@@ -17923,6 +17928,9 @@ class FactoryRevisionProposal {
     }
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
     return json;
   }
 }
@@ -17949,6 +17957,7 @@ class FactoryRevisionCommand {
     this.followUp,
     this.acceptanceCriteria,
     this.acceptanceCriteriaDigest,
+    this.reason,
   });
 
   final String? proposalID;
@@ -17970,6 +17979,9 @@ class FactoryRevisionCommand {
   /// approving a different list.
   final List<FactoryAcceptanceCriterion>? acceptanceCriteria;
   final String? acceptanceCriteriaDigest;
+  /// Reason is why the change is proposed, in one or two plain sentences, ""
+  /// when nobody said. It is shown to the person and never part of the hash.
+  final String? reason;
 
   factory FactoryRevisionCommand.fromJson(Map<String, dynamic> json) {
     return FactoryRevisionCommand(
@@ -17996,6 +18008,7 @@ class FactoryRevisionCommand {
         (value) => _object(value, FactoryAcceptanceCriterion.fromJson),
       ),
       acceptanceCriteriaDigest: json['acceptanceCriteriaDigest'] as String?,
+      reason: json['reason'] as String?,
     );
   }
 
@@ -18044,6 +18057,9 @@ class FactoryRevisionCommand {
     }
     if (acceptanceCriteriaDigest != null) {
       json['acceptanceCriteriaDigest'] = acceptanceCriteriaDigest;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
     }
     return json;
   }

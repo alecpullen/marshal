@@ -417,10 +417,15 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 			}
 		}
 	}
-	// A freshly resumed implementer whose approved route names an external
-	// agent runs on that agent: the same check runs again before a slot is
-	// taken, and no subagent snapshot is bound (D4, D7).
-	workerAgent, onAgent, err := factoryWorkerAgent(ctx, f, approval.Config, previous.Role)
+	// A freshly resumed worker whose approved route names an external agent
+	// runs on that agent: the same check runs again before a slot is taken, and
+	// no subagent snapshot is bound (D4, D7).
+	conf := approval.Config
+	route := conf.ImplementerRouting
+	if previous.Role == "reviewer" {
+		route = factoryReviewerRouteFor(item, approval.Revision, 0, conf)
+	}
+	workerAgent, onAgent, err := factoryWorkerAgent(ctx, f, conf, previous.Role, route)
 	if err != nil {
 		return FactoryWorker{}, err
 	}
@@ -494,15 +499,14 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	if err != nil {
 		return FactoryWorker{}, err
 	}
-	conf := approval.Config
-	mode, auto, route := "act", conf.ImplementerAuto, conf.ImplementerRouting
+	mode, auto := "act", conf.ImplementerAuto
 	// A recovered reviewer is started exactly as a spawned one is: Ask with the
 	// build-and-test grant, so a recovered reviewer does not lose verify and
 	// start asking the person for Act (design D3). An implementer sends no
 	// verify key, as its spawn sends none.
 	var verify *bool
 	if previous.Role == "reviewer" {
-		mode, auto, route = "ask", false, factoryReviewerRouteFor(item, approval.Revision, 0, conf)
+		mode, auto = "ask", false
 		grant := true
 		verify = &grant
 	}
@@ -511,6 +515,7 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		policy["verify"] = *verify
 	}
 	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": policy}
+	agentLabel := factoryRouteAgentLabel(route)
 	if route = factoryWorkerRoute(route, previous.Role); len(route) > 0 {
 		params["routing"] = route
 	}
@@ -545,16 +550,14 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		}
 		params["externalAgentProject"] = workerAgent.Project
 	}
-	if previous.Role == "implementer" {
-		// The record names the agent the fresh session runs on: the agent's
-		// name and title, or both "" for a model route.
-		if workerAgent != nil {
-			a.ExternalAgent = workerAgent.Agent
-			a.ExternalAgentTitle = workerAgent.Title
-		} else {
-			a.ExternalAgent = ""
-			a.ExternalAgentTitle = ""
-		}
+	// The record names the agent the fresh session runs on: the agent's name
+	// and title, or both "" for a model route.
+	if workerAgent != nil {
+		a.ExternalAgent = workerAgent.Agent
+		a.ExternalAgentTitle = workerAgent.Title
+	} else {
+		a.ExternalAgent = ""
+		a.ExternalAgentTitle = ""
 	}
 	raw, err := rt.child.Request(ctx, "session/new", params)
 	if err != nil {
@@ -588,6 +591,7 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	previous.ApprovalRevision = approval.Revision
 	previous.Subagents = subagents
 	previous.Host = factoryWorkerHost(previous)
+	previous.Agent = agentLabel
 	succeeded = true
 	return previous, nil
 }

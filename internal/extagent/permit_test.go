@@ -49,6 +49,15 @@ func (f *permitFixture) ask(t *testing.T) {
 	}
 }
 
+// verify grants the Ask session the build-and-test grant.
+func (f *permitFixture) verify(t *testing.T) {
+	t.Helper()
+	on := true
+	if _, err := f.state.ApplyInteraction(interaction.Patch{Verify: &on}); err != nil {
+		t.Fatalf("grant verify: %v", err)
+	}
+}
+
 // auto turns Full Auto on, which includes System.
 func (f *permitFixture) auto(t *testing.T) {
 	t.Helper()
@@ -295,6 +304,72 @@ func TestAskRefusesACommandThatIsNotARead(t *testing.T) {
 	answer := f.permission(t, permissionParams(t, executeCall("c1", "go build ./...")))
 	if got := selected(t, answer); got != optionID("reject_once") {
 		t.Fatalf("Ask answered a build with %q, want the reject option", got)
+	}
+}
+
+// TestVerifyAllowsATest: with the grant, a check whose writes stay outside the
+// checkout runs without asking anyone.
+func TestVerifyAllowsATest(t *testing.T) {
+	f := newPermitFixture(t, config.Default())
+	f.ask(t)
+	f.verify(t)
+	answer := f.permission(t, permissionParams(t, executeCall("c1", "go test ./internal/db/")))
+	if got := selected(t, answer); got != optionID("allow_once") {
+		t.Fatalf("Ask+verify answered a test with %q, want allow_once", got)
+	}
+	if pending := f.state.PendingApproval(); pending != nil {
+		t.Fatalf("an approval was shown: %+v", pending)
+	}
+}
+
+// TestVerifyRefusesAnEdit: the grant widens the shell ceiling and nothing
+// else: an edit inside the workspace is still refused.
+func TestVerifyRefusesAnEdit(t *testing.T) {
+	f := newPermitFixture(t, config.Default())
+	f.ask(t)
+	f.verify(t)
+	answer := f.permission(t, permissionParams(t, editCall("c1", filepath.Join(f.dir, "a.go"))))
+	if got := selected(t, answer); got != optionID("reject_once") {
+		t.Fatalf("Ask+verify answered an edit with %q, want the reject option", got)
+	}
+}
+
+// TestVerifyRefusesACommandThatWritesTheCheckout: a command that writes into
+// the checkout is refused even with the grant.
+func TestVerifyRefusesACommandThatWritesTheCheckout(t *testing.T) {
+	f := newPermitFixture(t, config.Default())
+	f.ask(t)
+	f.verify(t)
+	answer := f.permission(t, permissionParams(t, executeCall("c1", "rm internal/db/db.go")))
+	if got := selected(t, answer); got != optionID("reject_once") {
+		t.Fatalf("Ask+verify answered a checkout write with %q, want the reject option", got)
+	}
+}
+
+// TestVerifyRefusesAModeSwitch: a mode switch is the user's to make whatever
+// the grant says.
+func TestVerifyRefusesAModeSwitch(t *testing.T) {
+	f := newPermitFixture(t, config.Default())
+	f.ask(t)
+	f.verify(t)
+	answer := f.permission(t, permissionParams(t, map[string]any{
+		"toolCallId": "c1",
+		"kind":       "switch_mode",
+		"title":      "Switch to Act",
+	}))
+	if got := selected(t, answer); got != optionID("reject_once") {
+		t.Fatalf("Ask+verify answered a mode switch with %q, want the reject option", got)
+	}
+}
+
+// TestAskWithoutVerifyStillRefusesATest: the grant is what admits the check;
+// without it Ask refuses as it always did.
+func TestAskWithoutVerifyStillRefusesATest(t *testing.T) {
+	f := newPermitFixture(t, config.Default())
+	f.ask(t)
+	answer := f.permission(t, permissionParams(t, executeCall("c1", "go test ./internal/db/")))
+	if got := selected(t, answer); got != optionID("reject_once") {
+		t.Fatalf("Ask without verify answered a test with %q, want the reject option", got)
 	}
 }
 

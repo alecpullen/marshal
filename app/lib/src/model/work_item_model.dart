@@ -2641,14 +2641,18 @@ DateTime? workerStartOf(FactoryItem item, FactoryWorker worker) {
   return null;
 }
 
-/// The model [role]'s turns run on: the route the implementer's turn was
-/// admitted on, else the approved routing for the role; empty when none names
-/// one (the planner has no routing of its own).
+/// The model [role]'s turns run on: the agent the worker's own record names
+/// when it has one, else the route the implementer's turn was admitted on,
+/// else the approved routing for the role; empty when none names one (the
+/// planner has no routing of its own).
 String workerModelOf(
   String role,
   FactoryConfig config,
-  FactoryItemStatus? status,
-) {
+  FactoryItemStatus? status, {
+  String workerAgent = '',
+}) {
+  final recorded = workerAgent.trim();
+  if (recorded.isNotEmpty) return recorded;
   if (role == 'implementer') {
     final route = status?.route?.model.trim() ?? '';
     if (route.isNotEmpty) return route;
@@ -2656,7 +2660,11 @@ String workerModelOf(
     if (spec.agent.isNotEmpty) return spec.label;
     return spec.model;
   }
-  if (role == 'reviewer') return RouteSpec.of(config.reviewerRouting).model;
+  if (role == 'reviewer') {
+    final spec = RouteSpec.of(config.reviewerRouting);
+    if (spec.agent.isNotEmpty) return spec.label;
+    return spec.model;
+  }
   return '';
 }
 
@@ -4424,7 +4432,12 @@ class WorkItemView {
             state: workerStateOf(item, worker),
             at: workerTimeOf(item, worker),
             startedAt: workerStartOf(item, worker),
-            model: workerModelOf(worker.role, config, status),
+            model: workerModelOf(
+              worker.role,
+              config,
+              status,
+              workerAgent: worker.agent ?? '',
+            ),
           ),
       ],
       checks: [

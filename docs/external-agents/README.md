@@ -418,7 +418,27 @@ session (option id to value). A route names an agent or a model, never both.
 It is set per work item: in a draft's `config.implementerRouting`, on a retry,
 or with `set_route` (`factory_act`). A project's factory defaults, an escalation
 fallback route and the bulk change that re-points every item in flight refuse an
-agent, and so do the reviewer and follow-up reviewer routes.
+agent.
+
+A work item can also be reviewed by an external agent: its two reviewer routes,
+`reviewerRouting` and `followUpReviewerRouting`, each take a model or an external
+agent in the same shape, chosen the same way and independently, so the first
+review can run on Claude and the later ones — or the reverse — on a model. A
+reviewer agent must have a mode for asking first; an agent without one is refused
+before approval and again at the start. It runs in Ask with the build-and-test
+grant: tests, builds and scripts that write outside the checkout run without
+asking, while edits, commands that write into the checkout and requests to change
+mode are refused. An agent acts without asking on what its own settings allow — a
+person's own `allow` rules in `~/.claude/settings.json`, for example — which is
+why the checkout is checked afterwards as it is for any reviewer: a review whose
+checkout moved to another commit is invalid, and files the review changed are
+named in its summary and reset. A parked reviewer is reused only when it runs on
+the agent the next review's route names; otherwise a new reviewer starts.
+
+The structuring of a report still runs on a Marshal model: the first of the
+implementer's, reviewer's and follow-up reviewer's routes that names one, with
+that role named, and when none does the host's implementer slot and then its
+default model. An item is refused when none of these exists.
 
 The project must be trusted or allowed for external agents (see above), and the
 item must run natively on this machine; an agent is refused in a workspace, and
@@ -428,12 +448,11 @@ in between. A worker runs in a checkout under the daemon's state directory: its
 session is told which project it works for, and the project's permission is what
 lets the agent run there, so nobody is asked to allow the checkout.
 
-What does not change: the reviewer and the structuring of a report run on
-Marshal models. Marshal's subagent settings do not apply to an external agent's
-worker: none are sent to it, and its prompt has no delegation section. An agent
-that asks before commands waits for a person to answer its requests unless the
-item has Auto on. A change to the agent or its options starts a new worker, as a
-route change already does.
+Marshal's subagent settings do not apply to an external agent's worker: none are
+sent to it, and its prompt has no delegation section. An agent that asks before
+commands waits for a person to answer its requests unless the item has Auto on.
+A change to the agent or its options starts a new worker, as a route change
+already does.
 
 ## What answering its requests does and does not protect
 

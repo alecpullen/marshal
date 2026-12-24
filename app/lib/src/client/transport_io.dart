@@ -61,13 +61,21 @@ Future<void> _check(HttpClientResponse response) async {
   throw bridgeFailure(response.statusCode, body);
 }
 
-/// Reads a whole answer.
+/// Reads a whole answer. A picture's bytes are latin1-decoded into [Response.body]
+/// so a binary answer survives the String the transport contract carries; every
+/// text route keeps UTF-8.
 Future<Response> _read(HttpClientResponse response) async {
   await _check(response);
+  final headers = _headers(response);
+  final bytes = await response.fold<List<int>>(
+    <int>[],
+    (all, chunk) => all..addAll(chunk),
+  );
+  final binary = (headers['content-type'] ?? '').startsWith('image/');
   return Response(
     status: response.statusCode,
-    headers: _headers(response),
-    body: await response.transform(utf8.decoder).join(),
+    headers: headers,
+    body: binary ? latin1.decode(bytes) : utf8.decode(bytes),
   );
 }
 

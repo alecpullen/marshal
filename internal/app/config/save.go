@@ -777,6 +777,7 @@ func writeGlobalSections(file *configFile, cfg Config, writeModelSlots bool, bas
 			models.Fast = file.Models.Fast
 			models.Reviewer = file.Models.Reviewer
 			models.Marshal = file.Models.Marshal
+			models.Thread = file.Models.Thread
 		}
 		if writeModelSlots {
 			models.Default = nil
@@ -794,6 +795,10 @@ func writeGlobalSections(file *configFile, cfg Config, writeModelSlots bool, bas
 			models.Marshal = nil
 			if cfg.Models.Marshal != "" {
 				models.Marshal = strutil.Ptr(cfg.Models.Marshal)
+			}
+			models.Thread = nil
+			if cfg.Models.Thread != "" {
+				models.Thread = strutil.Ptr(cfg.Models.Thread)
 			}
 		}
 		if len(cfg.Models.Overrides) > 0 || (len(baseline) > 0 && baseline[0].Models.Overrides != nil) {
@@ -1195,6 +1200,10 @@ func SaveUserConfigModels(path string, models ModelsConfig, embeddingModel strin
 	if models.Marshal != "" {
 		file.Models.Marshal = strutil.Ptr(models.Marshal)
 	}
+	file.Models.Thread = nil
+	if models.Thread != "" {
+		file.Models.Thread = strutil.Ptr(models.Thread)
+	}
 
 	next := prunedOverrides(models.Overrides)
 	var disk map[string]routing.ModelOverride
@@ -1259,7 +1268,7 @@ func fileModelsIsEmpty(m *fileModels) bool {
 	if m == nil {
 		return true
 	}
-	return m.Default == nil && m.Fast == nil && m.Reviewer == nil && m.Marshal == nil &&
+	return m.Default == nil && m.Fast == nil && m.Reviewer == nil && m.Marshal == nil && m.Thread == nil &&
 		len(m.Overrides) == 0 && len(m.Presets) == 0
 }
 

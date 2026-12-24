@@ -968,10 +968,10 @@ func TestMCPFactoryToolResultsProtocolShape(t *testing.T) {
 		t.Fatalf("unknown tool = %+v, want a JSON-RPC invalid-params error", unknown.Error)
 	}
 
-	// The envelope limit is the factory request limit, and it is answered
-	// before the method runs.
+	// The envelope limit carries a draft's pictures beside its text (pictures
+	// P1), and it is answered before the method runs.
 	huge := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"factory_projects","arguments":{"pad":"` +
-		strings.Repeat("x", factoryRequestLimit) + `"}}}`
+		strings.Repeat("x", factoryCreateBodyLimit) + `"}}}`
 	req := httptest.NewRequest("POST", "/mcp", strings.NewReader(huge))
 	req.Header.Set("Authorization", "Bearer "+f.token)
 	rec := httptest.NewRecorder()

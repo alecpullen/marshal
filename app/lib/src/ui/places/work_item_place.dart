@@ -10,6 +10,7 @@ import '../../model/factory_usage_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart';
 import '../../model/item_overview_store.dart';
+import '../../model/item_pictures_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/parked_transcript_store.dart';
 import '../../model/pulls_model.dart';
@@ -177,6 +178,19 @@ class WorkItemPlace extends StatefulWidget {
 }
 
 class _WorkItemPlaceState extends State<WorkItemPlace> {
+  /// The item's pictures, read when its Changes tab opens (pictures P5).
+  ItemPicturesModel? _pictures;
+
+  ItemPicturesModel? _picturesFor(String host, String itemId) {
+    final client = widget.factory.clientFor(host);
+    if (client == null) return _pictures;
+    if (_pictures == null || _pictures!.itemId != itemId) {
+      _pictures?.dispose();
+      _pictures = ItemPicturesModel.withClient(client, itemId: itemId);
+    }
+    return _pictures;
+  }
+
   /// The requests this item's workers are parked on, as asks a person answers
   /// here (factory reliability finding 7).
   ///
@@ -316,6 +330,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     widget.factory.close(widget.thread.host, widget.thread.id);
     widget.factory.removeListener(_factoryChanged);
     widget.pulls?.removeListener(_changed);
+    _pictures?.dispose();
     _backlog?.dispose();
     for (final view in _workerViews.values) {
       view.dispose();
@@ -565,6 +580,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
             },
       now: widget.now,
       pulls: pulls,
+      pictures: _picturesFor(host, item.id),
       conflict: _error ?? store.conflictOf(host, item.id),
       outcome: store.outcomeOf(host, item.id),
       usage: usage,

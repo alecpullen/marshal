@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -288,7 +289,49 @@ func (h *factoryLocalHost) ContinueTurn(ctx context.Context, item FactoryItem, e
 }
 
 func (h *factoryLocalHost) CollectTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
-	return h.workers.Collect(ctx, item, effect)
+	out, err := h.workers.Collect(ctx, item, effect)
+	if err != nil || effect.Kind != "implement" {
+		return out, err
+	}
+	// Once an implementer's turn has completed, the before and after screens it
+	// rendered are collected into the item's record beside the pictures (pictures
+	// P3, P4). A missing picture never stops an item: a capture that fails is
+	// logged and the outcome stands (P6).
+	h.afterImplementTurn(item, effect)
+	return out, nil
+}
+
+// afterImplementTurn collects a completed implementer turn's pictures and logs
+// a capture that fails, never failing the round (pictures P6).
+func (h *factoryLocalHost) afterImplementTurn(item FactoryItem, effect FactoryEffect) {
+	if h == nil || effect.Kind != "implement" {
+		return
+	}
+	if cerr := h.collectShots(item, effect); cerr != nil {
+		slog.Default().Warn("webbridge: collecting a round's pictures",
+			"item", item.ID, "round", effect.Round, "err", cerr)
+	}
+}
+
+// collectShots reads the manifest the implementer's last `--compare` wrote in its
+// checkout and stores the pictures it names in the item's round record.
+func (h *factoryLocalHost) collectShots(item FactoryItem, effect FactoryEffect) error {
+	if h.git == nil || h.git.pictures == nil || h.git.pictures.dir == "" {
+		return nil
+	}
+	worker, ok := factoryEffectWorkerFor(item, effect)
+	if !ok {
+		return fmt.Errorf("factory: effect has no worker")
+	}
+	a, _, err := h.git.checkout(item, worker)
+	if err != nil {
+		return err
+	}
+	shots, err := factoryCollectShots(a.Project, h.git.pictures)
+	if err != nil {
+		return err
+	}
+	return factoryWriteShots(h.git.pictures, item.ID, effect.Round, shots)
 }
 
 func (h *factoryLocalHost) ObserveChildren(ctx context.Context, item FactoryItem, delegated FactoryDelegatedTurn) (FactoryChildSession, error) {

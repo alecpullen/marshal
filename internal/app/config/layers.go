@@ -75,7 +75,8 @@ type Layers struct {
 	// repository cannot grant itself an OCR runner or widen its project list.
 	ProjectOCRIgnored bool
 	// ProjectModelsIgnored reports that the project file carried [models]
-	// slot values (default/fast/reviewer), which are user-global only. The
+	// slot values (default/fast/reviewer/marshal/thread), which are user-global
+	// only. The
 	// slots are stripped before merge so a repository cannot choose the
 	// model the user's agent runs on.
 	ProjectModelsIgnored bool
@@ -277,13 +278,14 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		// author put it. The sparse [models.overrides] table is hoisted into
 		// the user config below, like [models.presets].
 		if mergeProject.Models != nil &&
-			(mergeProject.Models.Default != nil || mergeProject.Models.Fast != nil || mergeProject.Models.Reviewer != nil || mergeProject.Models.Marshal != nil) {
+			(mergeProject.Models.Default != nil || mergeProject.Models.Fast != nil || mergeProject.Models.Reviewer != nil || mergeProject.Models.Marshal != nil || mergeProject.Models.Thread != nil) {
 			projectModelsIgnored = true
 			withoutSlots := *mergeProject.Models
 			withoutSlots.Default = nil
 			withoutSlots.Fast = nil
 			withoutSlots.Reviewer = nil
 			withoutSlots.Marshal = nil
+			withoutSlots.Thread = nil
 			mergeProject.Models = &withoutSlots
 		}
 		projectNorm, projectNotices, nerr := normalizeInteractionFile(mergeProject, LayerProject.String())

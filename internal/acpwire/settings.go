@@ -301,6 +301,7 @@ type SaveModelsParams struct {
 	Fast           string          `json:"fast,omitempty"`
 	Reviewer       string          `json:"reviewer,omitempty"`
 	Marshal        string          `json:"marshal,omitempty"`
+	Thread         string          `json:"thread,omitempty"`
 	EmbeddingModel string          `json:"embeddingModel,omitempty"`
 	Overrides      json.RawMessage `json:"overrides,omitempty"`
 	Baseline       json.RawMessage `json:"baseline,omitempty"`

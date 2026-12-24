@@ -1200,6 +1200,11 @@ func (g *generator) describe(expr ast.Expr) (*typeDesc, error) {
 		if t.Len != nil {
 			return nil, g.unsupported(t.Pos(), "array")
 		}
+		// A Go []byte is base64 in JSON (encoding/json): the field is the
+		// string it travels as, not a list of numbers.
+		if id, ok := t.Elt.(*ast.Ident); ok && (id.Name == "byte" || id.Name == "uint8") {
+			return &typeDesc{kind: typePrim, prim: "String"}, nil
+		}
 		elem, err := g.describe(t.Elt)
 		if err != nil {
 			return nil, err

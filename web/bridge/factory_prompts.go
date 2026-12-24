@@ -713,6 +713,32 @@ func factorySourcePrompt(itemID string, revision uint64, role string, from *Fact
 	return sentence + "\n"
 }
 
+// factoryPicturesPrompt lists the approved pictures both roles are given: the
+// path the seed wrote in the checkout beside the plan and the one-line
+// description (pictures P2). The wording is fixed; only the list varies. An
+// approval with no pictures renders nothing at all.
+func factoryPicturesPrompt(itemID string, pictures []FactoryPicture, kind string) string {
+	if len(pictures) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Approved pictures:\n")
+	for _, p := range pictures {
+		path := factorySeedFilePath(itemID, "pictures/"+p.Name)
+		if about := strings.TrimSpace(p.About); about != "" {
+			fmt.Fprintf(&b, "- %s — %s\n", path, about)
+		} else {
+			fmt.Fprintf(&b, "- %s\n", path)
+		}
+	}
+	if kind == "review" {
+		b.WriteString("Open each picture with image.view and compare the rendered screen with it.\n")
+	} else {
+		b.WriteString("Build what these pictures show.\n")
+	}
+	return b.String()
+}
+
 // factoryBuiltOnSection renders what a stacked item's reviewer is told it builds
 // on: one paragraph per need, then the bound of the review. An empty list
 // renders nothing at all, so an item with no needs has the prompt it always had.
@@ -1380,7 +1406,7 @@ func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children [
 }
 
 func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff string) (string, error) {
-	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "")
+	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "", true)
 }
 
 // buildFactoryPromptWithCheckout is buildFactoryPrompt with the sections a
@@ -1389,7 +1415,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 // is sent (publish never rewinds a branch), and for a review the own base the
 // item's change is read from when its branch merged the target (D5). Every
 // other caller passes none, so its prompt is byte for byte what it was.
-func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, reviewOwnBase string) (string, error) {
+func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, reviewOwnBase string, picturesSeeded bool) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -1413,6 +1439,14 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 	// reviewer on the pushed head while those checks are still running.
 	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
 	b.WriteString(factorySourcePrompt(item.ID, a.Revision, "Spec", a.SpecFrom))
+	if (effect.Kind == "implement" || effect.Kind == "review") && picturesSeeded {
+		// Both workers are given the approved pictures the seed committed beside
+		// the plan (pictures P2). An item with none renders nothing, so every
+		// prompt that had no pictures keeps the bytes it had; a host whose seed
+		// committed none (a peer host without the picture store) names none, so
+		// the prompt never sends a worker to read files that are not there.
+		b.WriteString(factoryPicturesPrompt(item.ID, a.Pictures, effect.Kind))
+	}
 	if effect.Kind == "review" {
 		fmt.Fprintf(&b, "Review base SHA: %s\nCandidate head SHA: %s\nReviewer instructions:\n%s\nRead the diff and approved inputs. Report in plain markdown whether every input you needed was readable — naming any input you could not read and why — a concise verdict summary, and every finding you have, with its severity (blocking, should-fix or nit), title, file path, line number when it applies, and explanation; when there are no findings, say so explicitly. If you are blocked, state that human input is needed, with the question and the reason.\n", effect.ExpectedBase, effect.ExpectedHead, a.Config.ReviewerInstructions)
 		_, externalReviewer := factoryAgentRouteOf(factoryReviewerRouteFor(item, a.Revision, 0, a.Config))
@@ -1468,6 +1502,11 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		b.WriteString(factoryImplementerFactoryStepsPrompt)
 		b.WriteString(factoryImplementerPlanStepsPrompt)
 		b.WriteString(factoryImplementerVisualPrompt)
+		if effect.ExpectedBase != "" {
+			// The command above takes a base commit; naming it here saves the
+			// worker from guessing which of the item's heads is the round's base.
+			fmt.Fprintf(&b, "The base commit for that --compare is %s.\n", effect.ExpectedBase)
+		}
 		b.WriteString(factoryHoldContinueSection(item))
 		b.WriteString(checkoutBehind)
 		if effect.Round > 1 {
@@ -2277,7 +2316,8 @@ const factoryImplementerVisualPrompt = "If you change anything a person looks at
 	"Run scripts/ui-shots.sh --review with the names of the screens you touched, and open every picture it prints with image.view. " +
 	"Fix anything clipped, overlapping, wrapped badly, empty, mislabelled or unlike the plan, then render and look again. " +
 	"A new screen, or a new state of one, is registered in app/test/support/screens.dart first. " +
-	"Say in your report which screens, states and widths you viewed. If you have no image.view tool, render them anyway and say that nobody has looked at them.\n"
+	"Say in your report which screens, states and widths you viewed. If you have no image.view tool, render them anyway and say that nobody has looked at them. " +
+	"After your final commit, run scripts/ui-shots.sh --compare once against this round's base commit with the names of the screens you touched, so the before and after pictures are left on the work item for the person judging the result.\n"
 
 // factoryChoicesOfferPrompt is the half of the choices guidance both roles
 // share: the ways forward are written under the question, one line each, and a

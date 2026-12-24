@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -23,6 +24,11 @@ type factoryGit struct {
 	// A seed that stops here has already changed the worktree, which is what
 	// makes the effect journal record an uncertain outcome.
 	beforeSeedWrite func(path string) error
+	// pictures is the store the seed reads an approved picture's bytes from, so
+	// the item's branch holds the pictures beside the plan (pictures P2). It is
+	// nil on a git value a test built without a store, which is fine for an
+	// approval that carries no pictures.
+	pictures *factoryPictureStore
 }
 
 func newFactoryGit(fleet *Fleet) *factoryGit { return &factoryGit{fleet: fleet} }
@@ -253,7 +259,7 @@ func (g *factoryGit) Seed(ctx context.Context, item FactoryItem, worker FactoryW
 	// factory folder at the path it was read from, with the bytes the approval
 	// bound, so a worker never depends on a commit its clone cannot fetch
 	// (design D5).
-	inputs, err := factorySeedInputs(a.Project, item.ID, ap)
+	inputs, err := factorySeedInputs(a.Project, item.ID, ap, g.pictures)
 	if err != nil {
 		return "", "", factorySeedRefused(err)
 	}
@@ -612,9 +618,9 @@ func factorySeedFilePath(itemID, name string) string {
 // factorySeedInputs answers them for one approval, before the seed creates the
 // branch: an input whose path leaves the checkout, or would be written twice
 // with different bytes, is a refusal that changes nothing (design D5).
-func factorySeedInputs(root, itemID string, ap FactoryApproval) ([]factorySeedEdit, error) {
+func factorySeedInputs(root, itemID string, ap FactoryApproval, pictures *factoryPictureStore) ([]factorySeedEdit, error) {
 	inputs := factoryApprovalInputs(ap.Plan, ap.Spec, ap.PlanFrom, ap.SpecFrom)
-	edits := make([]factorySeedEdit, 0, len(inputs))
+	edits := make([]factorySeedEdit, 0, len(inputs)+len(ap.Pictures))
 	seen := make(map[string][]byte, len(inputs))
 	for _, input := range inputs {
 		rel, err := factorySourcePath(input.Source.Path)
@@ -639,6 +645,44 @@ func factorySeedInputs(root, itemID string, ap FactoryApproval) ([]factorySeedEd
 			return nil, err
 		}
 		edits = append(edits, factorySeedEdit{Path: target, Operation: plannerFileCreate, Content: []byte(input.Text)})
+	}
+	// Each approved picture rides beside the plan, its exact approved bytes read
+	// from the picture store (pictures P2). A picture the store cannot supply, or
+	// whose bytes no longer match what was approved, refuses the seed before the
+	// branch is created.
+	//
+	// A host without the home's picture store — a peer host running an item
+	// whose approval carries pictures, which P4 puts out of scope — seeds
+	// without them rather than refusing: a missing picture never stops an item
+	// (pictures P6).
+	if pictures == nil || pictures.dir == "" {
+		return edits, nil
+	}
+	for _, pic := range ap.Pictures {
+		name, err := factoryValidatePictureName(pic.Name)
+		if err != nil {
+			return nil, err
+		}
+		rc, _, err := pictures.open(pic.SHA256)
+		if err != nil {
+			return nil, fmt.Errorf("factory: approved picture %s is unavailable: %v", name, err)
+		}
+		data, err := io.ReadAll(io.LimitReader(rc, factoryPictureMaxBytes+1))
+		_ = rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		if len(data) != pic.Bytes || factoryDigest(data) != pic.SHA256 {
+			return nil, fmt.Errorf("factory: approved picture %s does not match what was approved", name)
+		}
+		target := factorySeedFilePath(itemID, "pictures/"+name)
+		if err := factoryInsideCheckout(root, target); err != nil {
+			return nil, err
+		}
+		if err := factoryNoSymlinkComponent(root, target); err != nil {
+			return nil, err
+		}
+		edits = append(edits, factorySeedEdit{Path: target, Operation: plannerFileCreate, Content: data})
 	}
 	return edits, nil
 }

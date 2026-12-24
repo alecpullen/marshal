@@ -209,6 +209,10 @@ const Map<String, String> clientCalls = {
       'through the handoff and revision models, which the live fixture does '
       'not open',
   'factoryItem': 'live/factory_test.dart',
+  'factoryItemPicture':
+      'requests only: the fixture holds no picture for an item to serve',
+  'factoryItemPictures':
+      'requests only: the fixture holds no picture for an item to serve',
   'factoryItems': 'live/factory_test.dart',
   'factoryItemStatus':
       'requests only: one item\'s status needs a worker or a retained '

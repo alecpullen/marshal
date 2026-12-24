@@ -495,3 +495,65 @@ func TestFactoryChangeRoutesReportsRoleLabels(t *testing.T) {
 		}
 	}
 }
+
+// TestAFactoryRouteChangeCarriesItsPictures: a route change moves the routes
+// and nothing else, the approved pictures included — they are part of what the
+// carried-over plan hash binds, so dropping them would leave a revision whose
+// hash names pictures it no longer holds (pictures P1).
+func TestAFactoryRouteChangeCarriesItsPictures(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	png := testPNG(4)
+	sha, err := f.store.pictures.put(png)
+	if err != nil {
+		t.Fatal(err)
+	}
+	picture := FactoryPicture{Name: "shot.png", About: "a shot", SHA256: sha, Bytes: len(png)}
+	created, err := f.store.Create(f.handoff("create-pics-route", f.root), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := f.store.Update(created.ID, "approve-pics-route", created.Version, json.RawMessage(`{"approve":true}`), func(dst *FactoryItem) error {
+		conf := dst.Draft.Config
+		conf.RepoID = "repo-1"
+		conf.ProjectRoot = f.root
+		conf.TargetBranch = "main"
+		conf.Native = true
+		conf.ImplementerRouting = factoryDefaultsRouting()
+		conf.ReviewerRouting = factoryDefaultsRouting()
+		approval := FactoryApproval{
+			Revision:   1,
+			Plan:       dst.Draft.Plan,
+			Spec:       dst.Draft.Spec,
+			Pictures:   []FactoryPicture{picture},
+			Config:     conf,
+			ApprovedAt: time.Now(),
+		}
+		approval.PlanHash = factoryApprovalHashFor(approval.Plan, approval.Spec, approval.EditSnapshot, approval.AcceptanceCriteriaDigest, approval.Pictures)
+		dst.Approvals = []FactoryApproval{approval}
+		dst.Grants = []FactoryGrant{{ID: "initial", Reason: "initial approval", AdditionalRounds: 5, At: time.Now()}}
+		dst.State = "queued"
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := item.Approvals[len(item.Approvals)-1]
+	res := routeChangeController(t, f).ChangeRoutes(reviewerSelection(`{"model":"test/alternate"}`), factoryRouteFilter{}, "req-pics-route", "the reviewer model stalls")
+	if res.Changed != 1 {
+		t.Fatalf("route change = %+v, want one changed item", res)
+	}
+	saved, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Approvals) != 2 {
+		t.Fatalf("approvals = %d, want 2", len(saved.Approvals))
+	}
+	after := saved.Approvals[1]
+	if len(after.Pictures) != 1 || after.Pictures[0] != before.Pictures[0] {
+		t.Fatalf("route change pictures = %+v, want the approval's %+v", after.Pictures, before.Pictures)
+	}
+	if after.PlanHash != factoryApprovalHashFor(after.Plan, after.Spec, after.EditSnapshot, after.AcceptanceCriteriaDigest, after.Pictures) {
+		t.Fatalf("the route revision's hash does not bind the pictures it holds")
+	}
+}

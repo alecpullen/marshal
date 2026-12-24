@@ -849,14 +849,32 @@ type e2eAttach struct {
 }
 
 // attach asks the daemon for root's session, a new one when id is empty, and
-// attaches to it as the TUI does (P4 D3).
+// attaches to it as the TUI does (P4 D3). A daemon that has just restarted
+// answers 503 with "try again shortly" while it recovers Factory work, so the
+// attach tries again until the daemon answers or the context ends; any other
+// error fails the test at once.
 func (d *e2eDrain) attach(root, id string) *e2eAttach {
 	d.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	conn, err := daemon.NewClient(d.socket).Attach(ctx, root, id)
-	if err != nil {
-		d.t.Fatalf("attach to %q on %s: %v", id, root, err)
+	var conn *daemon.Attachment
+	var err error
+	for {
+		conn, err = daemon.NewClient(d.socket).Attach(ctx, root, id)
+		if err == nil {
+			break
+		}
+		if !strings.Contains(err.Error(), "try again shortly") {
+			d.t.Fatalf("attach to %q on %s: %v", id, root, err)
+		}
+		if ctx.Err() != nil {
+			d.t.Fatalf("attach to %q on %s: %v", id, root, err)
+		}
+		select {
+		case <-ctx.Done():
+			d.t.Fatalf("attach to %q on %s: %v", id, root, err)
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
 	host, err := rpc.Dial(ctx, rpc.NewStream(conn.Conn, conn.Conn, rpc.MaxFrameBytes), rpc.DialOptions{})
 	if err != nil {

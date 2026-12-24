@@ -162,6 +162,7 @@ func merge(cfg *Config, file configFile) error {
 		set(&cfg.Models.Fast, file.Models.Fast)
 		set(&cfg.Models.Reviewer, file.Models.Reviewer)
 		set(&cfg.Models.Marshal, file.Models.Marshal)
+		set(&cfg.Models.Thread, file.Models.Thread)
 		if file.Models.Overrides != nil {
 			if cfg.Models.Overrides == nil {
 				cfg.Models.Overrides = map[string]routing.ModelOverride{}

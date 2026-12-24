@@ -274,7 +274,32 @@ Thread talkReadyThread(
   ready: card,
 );
 
+/// Usage where the thread slot's provider is at its limit and the default's is
+/// not: a new thread starts on the default model and says why.
+ProviderUsageAnswer talkLimitedUsage() => ProviderUsageAnswer(
+  providers: [
+    ProviderUsage(
+      provider: 'ollama',
+      windows: [
+        UsageWindow(
+          label: 'week',
+          used: 1,
+          limited: true,
+          resetAt: DateTime.now()
+              .add(const Duration(hours: 7))
+              .toIso8601String(),
+        ),
+      ],
+    ),
+  ],
+);
+
 class TalkTransport implements Transport {
+  TalkTransport({this.models, this.usage});
+
+  final ModelSlots? models;
+  final ProviderUsageAnswer? usage;
+
   @override
   Future<Response> send(Request request) async {
     final parts = request.path.split('/');
@@ -285,8 +310,8 @@ class TalkTransport implements Transport {
     }
     final body = switch (request.path) {
       '/api/models' => jsonEncode(
-        const ModelsConfig(
-          providers: {
+        ModelsConfig(
+          providers: const {
             'local': ProviderView(
               type: 'ollama',
               baseURL: 'http://127.0.0.1:11434',
@@ -295,17 +320,20 @@ class TalkTransport implements Transport {
               keySource: 'none',
             ),
           },
-          models: ModelSlots(default_: 'local/qwen3-coder'),
-          overrides: {},
-          discovered: {},
-          customAgents: [],
-          budgets: Budgets(
+          models: models ?? const ModelSlots(default_: 'local/qwen3-coder'),
+          overrides: const {},
+          discovered: const {},
+          customAgents: const [],
+          budgets: const Budgets(
             dailyUSD: 0,
             perAgentUSD: 0,
             onDailyCap: 'warn',
             onAgentCap: 'warn',
           ),
         ).toJson(),
+      ),
+      '/api/models/usage' => jsonEncode(
+        (usage ?? const ProviderUsageAnswer(providers: [])).toJson(),
       ),
       '/api/recipes' => '[]',
       '/api/factory/backlog' => jsonEncode({
@@ -383,10 +411,21 @@ Widget talkListScreen({StateKind? state}) {
   );
 }
 
-Widget newTalkScreen({StateKind? state}) => NewTalkPage(
-  desk: talkDesk(state: state),
-  state: state,
-);
+Widget newTalkScreen({
+  StateKind? state,
+  ModelSlots? models,
+  ProviderUsageAnswer? usage,
+}) {
+  final desk = models == null && usage == null
+      ? talkDesk(state: state)
+      : TalkDesk(
+          store: TalkFixtureStore(),
+          clientFor: (_) =>
+              BridgeClient(TalkTransport(models: models, usage: usage)),
+          threads: _FixtureThreads(state, talkThreads),
+        );
+  return NewTalkPage(desk: desk, state: state);
+}
 
 const _transcript = StackSnapshot(
   sessionID: 's-1',

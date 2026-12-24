@@ -2081,7 +2081,7 @@ func TestReviewPromptNamesTheOwnChange(t *testing.T) {
 	if e.ExpectedBase != "base" || e.ExpectedHead != "head-2" {
 		t.Fatalf("the fixture's review range is %q..%q", e.ExpectedBase, e.ExpectedHead)
 	}
-	prompt, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", "merged-base")
+	prompt, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", "merged-base", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2111,11 +2111,11 @@ func TestReviewPromptWithoutAMergeIsUnchanged(t *testing.T) {
 		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
 	}
 	e := factoryNext(&i, "review", "reviewer", 2, time.Now())
-	withOwn, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", e.ExpectedBase)
+	withOwn, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", e.ExpectedBase, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	withoutOwn, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", "")
+	withoutOwn, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}

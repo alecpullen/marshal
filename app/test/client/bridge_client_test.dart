@@ -96,6 +96,32 @@ void main() {
     expect(fake.requests.single.uri, '/api/hosts');
   });
 
+  test('the pictures route treats a mux 404 as no pictures and a vanished item as a failure', () async {
+    // An older bridge has no handler, so its mux answers a plain 404 with a
+    // body that is not the route's error: the Studio draws nothing.
+    expect(await client.factoryItemPictures('item-1'), isNull);
+
+    // The route's own answer names the item it could not find: that is a real
+    // failure the screen reports with another try.
+    fake.reply(
+      'GET',
+      '/api/factory/items/item-1/pictures',
+      const FakeReply(404, body: '{"error":"unknown factory item"}'),
+    );
+    await expectLater(
+      client.factoryItemPictures('item-1'),
+      throwsA(
+        isA<BridgeFailure>()
+            .having((failure) => failure.status, 'status', 404)
+            .having(
+              (failure) => failure.message,
+              'message',
+              'unknown factory item',
+            ),
+      ),
+    );
+  });
+
   test('providerTemplates reads the catalog as a list', () async {
     fake.reply(
       'GET',

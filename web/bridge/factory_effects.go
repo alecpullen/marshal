@@ -120,6 +120,9 @@ func (f *factoryEffects) setPictureStore(p *factoryPictureStore) {
 	if f.git != nil {
 		f.git.pictures = p
 	}
+	if f.workers != nil {
+		f.workers.pictures = p
+	}
 	for _, h := range f.hosts {
 		if local, ok := h.(*factoryLocalHost); ok && local.git != nil {
 			local.git.pictures = p

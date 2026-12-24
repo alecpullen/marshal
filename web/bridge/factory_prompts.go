@@ -1384,7 +1384,7 @@ func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children [
 }
 
 func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff string) (string, error) {
-	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "")
+	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "", true)
 }
 
 // buildFactoryPromptWithCheckout is buildFactoryPrompt with the sections a
@@ -1393,7 +1393,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 // is sent (publish never rewinds a branch), and for a review the own base the
 // item's change is read from when its branch merged the target (D5). Every
 // other caller passes none, so its prompt is byte for byte what it was.
-func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, reviewOwnBase string) (string, error) {
+func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, reviewOwnBase string, picturesSeeded bool) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -1417,10 +1417,12 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 	// reviewer on the pushed head while those checks are still running.
 	fmt.Fprintf(&b, "Approved spec:\n%s\n", a.Spec)
 	b.WriteString(factorySourcePrompt(item.ID, a.Revision, "Spec", a.SpecFrom))
-	if effect.Kind == "implement" || effect.Kind == "review" {
+	if (effect.Kind == "implement" || effect.Kind == "review") && picturesSeeded {
 		// Both workers are given the approved pictures the seed committed beside
 		// the plan (pictures P2). An item with none renders nothing, so every
-		// prompt that had no pictures keeps the bytes it had.
+		// prompt that had no pictures keeps the bytes it had; a host whose seed
+		// committed none (a peer host without the picture store) names none, so
+		// the prompt never sends a worker to read files that are not there.
 		b.WriteString(factoryPicturesPrompt(item.ID, a.Pictures, effect.Kind))
 	}
 	if effect.Kind == "review" {

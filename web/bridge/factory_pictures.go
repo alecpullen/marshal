@@ -29,6 +29,9 @@ const (
 	// its latest round's rendered screens.
 	factoryShotMaxCount = 40
 	factoryShotMaxBytes = 20 << 20
+	// factoryShotManifestMaxBytes bounds the round.json manifest itself, which
+	// names at most factoryShotMaxCount entries.
+	factoryShotManifestMaxBytes = 1 << 20
 	// factoryPictureAboutLimit bounds a picture's one-line description.
 	factoryPictureAboutLimit = 200
 	// factoryPictureBodyLimit is what the picture uploads of one draft add to a
@@ -427,11 +430,29 @@ func factoryCollectShots(checkout string, store *factoryPictureStore) ([]Factory
 			return nil, fmt.Errorf("%s is not a directory", d)
 		}
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "round.json"))
+	// The manifest itself is checked like every picture it names: it must be a
+	// regular file inside that directory and not a symbolic link, and it is
+	// bounded before it is read so a FIFO or a huge file cannot block or flood
+	// the daemon.
+	manifest := filepath.Join(dir, "round.json")
+	minfo, err := os.Lstat(manifest)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
+		return nil, err
+	}
+	if minfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("round.json is a symbolic link")
+	}
+	if !minfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("round.json is not a regular file")
+	}
+	if minfo.Size() > factoryShotManifestMaxBytes {
+		return nil, fmt.Errorf("round.json is larger than %d bytes", factoryShotManifestMaxBytes)
+	}
+	raw, err := os.ReadFile(manifest)
+	if err != nil {
 		return nil, err
 	}
 	var entries []factoryShotManifestEntry

@@ -127,6 +127,40 @@ func TestCollectShots(t *testing.T) {
 			t.Fatalf("a symbolic link = %v, want a refusal", err)
 		}
 	})
+	t.Run("a symlinked manifest", func(t *testing.T) {
+		checkout := t.TempDir()
+		store := factoryPictureStore{dir: t.TempDir()}
+		dir := filepath.Join(checkout, ".marshal", "ui-shots")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		real := filepath.Join(checkout, "elsewhere.json")
+		if err := os.WriteFile(real, []byte("[]"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, filepath.Join(dir, "round.json")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if _, err := factoryCollectShots(checkout, &store); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("a symlinked round.json = %v, want a refusal", err)
+		}
+	})
+	t.Run("a manifest past its size limit", func(t *testing.T) {
+		checkout := t.TempDir()
+		store := factoryPictureStore{dir: t.TempDir()}
+		dir := filepath.Join(checkout, ".marshal", "ui-shots")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		big := append([]byte("["), make([]byte, factoryShotManifestMaxBytes+1)...)
+		big = append(big, ']')
+		if err := os.WriteFile(filepath.Join(dir, "round.json"), big, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := factoryCollectShots(checkout, &store); err == nil || !strings.Contains(err.Error(), "larger than") {
+			t.Fatalf("an oversized manifest = %v, want a refusal", err)
+		}
+	})
 	t.Run("one past the count limit", func(t *testing.T) {
 		checkout := t.TempDir()
 		store := factoryPictureStore{dir: t.TempDir()}
@@ -312,6 +346,30 @@ func TestAPictureIsServedOnlyForItsItem(t *testing.T) {
 	decodeBody(t, rec, &listed)
 	if len(listed.Shots) != 1 || listed.Round != 1 || listed.Shots[0].After != sha {
 		t.Fatalf("pictures with shots = %+v", listed)
+	}
+}
+
+// TestThePicturesRoutesNameAnUnknownItem: the route answers the words a client
+// reads as its own stale list, so a vanished item is a failure with another
+// try rather than "no pictures" (pictures P5). Both the list and the bytes
+// routes say it.
+func TestThePicturesRoutesNameAnUnknownItem(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	for _, path := range []string{
+		"/api/factory/items/no-such-item/pictures",
+		"/api/factory/items/no-such-item/pictures/" + factoryDigest(testPNG(1)),
+	} {
+		rec := doReq(t, f.srv, http.MethodGet, path, nil, f.headers())
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404", path, rec.Code)
+		}
+		var body struct {
+			Error string `json:"error"`
+		}
+		decodeBody(t, rec, &body)
+		if body.Error != "unknown factory item" {
+			t.Fatalf("%s: error = %q, want %q", path, body.Error, "unknown factory item")
+		}
 	}
 }
 

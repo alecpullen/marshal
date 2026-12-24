@@ -271,6 +271,29 @@ func TestBothPromptsListThePictures(t *testing.T) {
 	}
 }
 
+// TestThePromptOmitsPicturesTheSeedDidNotCommit: a host whose seed wrote no
+// pictures — a peer host with no picture store — must not send either worker
+// to read files that are not on the branch (pictures P2, P6). The prompt lists
+// pictures only when the seed that ran beside it could have committed them.
+func TestThePromptOmitsPicturesTheSeedDidNotCommit(t *testing.T) {
+	i := loopItem()
+	i.Approvals[0].Pictures = []FactoryPicture{
+		{Name: "work-item.png", About: "the work item at 390px", SHA256: factoryDigest(testPNG(1)), Bytes: 10},
+	}
+	for _, kind := range []struct{ kind, worker string }{
+		{"implement", "implementer"}, {"review", "reviewer"},
+	} {
+		e := factoryNext(&i, kind.kind, kind.worker, 1, time.Now())
+		prompt, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(prompt, "Approved pictures:") || strings.Contains(prompt, "pictures/work-item.png") {
+			t.Fatalf("%s prompt names pictures the seed did not commit:\n%s", kind.kind, prompt)
+		}
+	}
+}
+
 func TestTheJournalHoldsNoPictureBytes(t *testing.T) {
 	f := newFactoryDefaultsFixture(t)
 	marker := []byte("PICTURE-MARKER-BYTES")

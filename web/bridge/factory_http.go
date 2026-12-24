@@ -1622,6 +1622,12 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		id := r.PathValue("id")
 		item, err := api.Get(id)
 		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				// The one refusal a client reads as its own stale list, so it
+				// says what it is in the words the route promises.
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
 			factoryWriteError(w, err, id, 0)
 			return
 		}
@@ -1649,6 +1655,10 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		sha := r.PathValue("sha")
 		item, err := api.Get(id)
 		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
 			factoryWriteError(w, err, id, 0)
 			return
 		}

@@ -565,14 +565,24 @@ class _TranscriptState extends State<Transcript> {
       ];
       return;
     }
-    var layout = readingLayout(widget.store, view, running: widget.running);
+    var layout = readingLayout(
+      widget.store,
+      view,
+      running: widget.running,
+      waiting: widget.asks.isNotEmpty,
+    );
     final before = _runningTurn;
     if (before != null &&
         layout.runningTurn != before &&
         !view.held(before) &&
         (!view.following || _openedStepIn(before))) {
       view.hold(before);
-      layout = readingLayout(widget.store, view, running: widget.running);
+      layout = readingLayout(
+        widget.store,
+        view,
+        running: widget.running,
+        waiting: widget.asks.isNotEmpty,
+      );
     }
     _runningTurn = layout.runningTurn;
     _entries = layout.entries;

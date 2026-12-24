@@ -1288,4 +1288,82 @@ void main() {
     store.dispose();
     view.dispose();
   });
+
+  testWidgets('a question arriving reopens the last step of a waiting thread', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: const [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['msg:1', 'step:1']),
+          WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'Start the work'),
+          ),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            step: WireStep(
+              headline: 'Reading the branches',
+              label: '2 reads',
+              rest: 'Found main and next.',
+              startedAt: 1000,
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    final thread = threadRef(status: model.ThreadStatus.idle);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      thread: thread,
+      now: DateTime.utc(2026, 11, 17, 4, 22),
+    );
+    expect(find.text('Ended without an answer'), findsOneWidget);
+
+    // The same thread element, with the question arriving from the inbox
+    // model after the thread already reads as not running.
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      thread: thread,
+      asks: [
+        asks_model.Ask(
+          host: 'local',
+          id: 'q-1',
+          kind: asks_model.AskKind.question,
+          thread: threadRef(),
+          title: 'Which branch?',
+          body: '',
+          actions: const [asks_model.AskAction('main')],
+          questions: const [
+            asks_model.AskQuestion(
+              text: 'Which branch?',
+              options: [asks_model.AskOption('main')],
+            ),
+          ],
+          since: DateTime.utc(2026, 11, 17, 4, 10),
+          source: asks_model.AskSource.fleet,
+          scope: asks_model.AskScope.everyone,
+        ),
+      ],
+      now: DateTime.utc(2026, 11, 17, 4, 22),
+    );
+
+    expect(find.textContaining('Found main and next.'), findsOneWidget);
+    expect(find.text('Ended without an answer'), findsNothing);
+
+    store.dispose();
+    view.dispose();
+  });
 }

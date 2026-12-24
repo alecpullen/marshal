@@ -356,12 +356,14 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     bool lone = false,
   }) {
     final e = Ember.of(context);
-    final sending = _sending(ask);
+    // Without an answer path nothing here may change what is drawn as sent,
+    // just as a card already sending may not be answered twice.
+    final disabled = _sending(ask) || widget.onAnswer == null;
     if (question.options.isEmpty) {
       return Field(
         label: question.text,
         controller: _answerFields(index),
-        enabled: !sending,
+        enabled: !disabled,
         onChanged: (_) => setState(() {}),
       );
     }
@@ -378,7 +380,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
         ],
         chosen: _chosenAt(index),
         several: question.multi,
-        onChoose: sending
+        onChoose: disabled
             ? null
             : (row) => _chooseRow(ask, question, index, row, lone: lone),
       ),
@@ -389,7 +391,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
         Field(
           label: 'Your answer',
           controller: _answerFields(index),
-          enabled: !sending,
+          enabled: !disabled,
           autofocus: true,
           onChanged: (_) => setState(() {}),
           onSubmitted: (_) {
@@ -406,7 +408,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
             alignment: Alignment.centerLeft,
             child: Btn.primary(
               'Send',
-              onTap: sending || !_questionAnswered(question, index)
+              onTap: disabled || !_questionAnswered(question, index)
                   ? null
                   : () => _sendSomethingElse(ask, question, index),
             ),
@@ -421,7 +423,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
           alignment: Alignment.centerLeft,
           child: Btn.primary(
             'Answer',
-            onTap: sending || !_questionAnswered(question, index)
+            onTap: disabled || !_questionAnswered(question, index)
                 ? null
                 : () => _sendLoneMulti(ask, question, index),
           ),
@@ -443,7 +445,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     int row, {
     required bool lone,
   }) {
-    if (_sending(ask)) return;
+    if (_sending(ask) || widget.onAnswer == null) return;
     final somethingElse = row >= question.options.length;
     setState(() {
       final chosen = _chosenAt(index);
@@ -479,7 +481,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   /// Choosing an answer of a lone single-choice question sends it at once,
   /// through the option action its button used.
   void _sendLoneOption(model.Ask ask, model.AskQuestion question, int row) {
-    if (_sending(ask)) return;
+    if (_sending(ask) || widget.onAnswer == null) return;
     final option = question.options[row];
     final action = ask.actions
         .where(
@@ -502,7 +504,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     model.AskQuestion question,
     int index,
   ) {
-    if (_sending(ask)) return;
+    if (_sending(ask) || widget.onAnswer == null) return;
     final text = _answerFields(index).text.trim();
     if (text.isEmpty) return;
     final reply = ask.actions
@@ -518,7 +520,11 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   /// A lone question that takes several answers sends them all, joined, as
   /// one reply.
   void _sendLoneMulti(model.Ask ask, model.AskQuestion question, int index) {
-    if (_sending(ask) || !_questionAnswered(question, index)) return;
+    if (_sending(ask) ||
+        widget.onAnswer == null ||
+        !_questionAnswered(question, index)) {
+      return;
+    }
     final reply = ask.actions
         .where((action) => action.kind == model.AskActionKind.reply)
         .firstOrNull;
@@ -585,7 +591,12 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     final action = ask.actions
         .where((action) => action.kind == model.AskActionKind.answer)
         .firstOrNull;
-    if (action == null || _sending(ask) || !_complete(ask)) return;
+    if (action == null ||
+        _sending(ask) ||
+        widget.onAnswer == null ||
+        !_complete(ask)) {
+      return;
+    }
     _lastAction = action;
     _markBusy();
     widget.onAnswer?.call(
@@ -633,6 +644,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
     final reply = ask.actions.where(
       (action) => action.kind == model.AskActionKind.reply,
     );
+    final disabled = _sending(ask) || widget.onAnswer == null;
     return Padding(
       padding: const EdgeInsets.only(top: Space.s8, left: Space.s12),
       child: Column(
@@ -642,6 +654,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
             label: 'Your answer',
             controller: _reply,
             hint: 'What the agent should hear',
+            enabled: !disabled,
             onSubmitted: (_) => _sendReply(ask, reply.firstOrNull),
           ),
           const SizedBox(height: Space.s8),
@@ -649,7 +662,9 @@ class _AnswerableAskState extends State<AnswerableAsk> {
             children: [
               Btn.primary(
                 'Send',
-                onTap: () => _sendReply(ask, reply.firstOrNull),
+                onTap: disabled
+                    ? null
+                    : () => _sendReply(ask, reply.firstOrNull),
               ),
               const SizedBox(width: Space.s8),
               Btn('Cancel', onTap: () => setState(() => _replying = false)),
@@ -661,14 +676,18 @@ class _AnswerableAskState extends State<AnswerableAsk> {
   }
 
   void _sendReply(model.Ask ask, model.AskAction? reply) {
-    if (reply == null || _sending(ask)) return;
+    if (reply == null || _sending(ask) || widget.onAnswer == null) return;
+    final text = _reply.text.trim();
+    // An empty reply is not an answer: the model drops it without notifying,
+    // which would leave this card busy with its field closed.
+    if (text.isEmpty) return;
     _lastAction = reply;
-    _lastReplyText = _reply.text;
+    _lastReplyText = text;
     setState(() {
       _busy = true;
       _replying = false;
     });
-    widget.onAnswer?.call(ask, reply, reply: _reply.text);
+    widget.onAnswer?.call(ask, reply, reply: text);
   }
 
   /// What went wrong, and the one action a failure offers: the same answer
@@ -694,7 +713,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
 
   void _retry(model.Ask ask) {
     final action = _lastAction ?? ask.actions.firstOrNull;
-    if (action == null) return;
+    if (action == null || _sending(ask) || widget.onAnswer == null) return;
     if (action.kind == model.AskActionKind.answer) {
       // The fields still hold what was typed, so the collected answer is
       // rebuilt rather than posted half-empty.

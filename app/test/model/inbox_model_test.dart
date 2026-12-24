@@ -928,6 +928,65 @@ void main() {
     },
   );
 
+  test(
+    'several answers keep commas in their values and typed words whole',
+    () async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      ], now: now);
+      fixture.serve('local', '/api/agents', [
+        agent(
+          id: 'a-1',
+          status: AgentState.agentAwaitingQuestion,
+          pending: const PendingRequest(
+            kind: PendingKind.pendingQuestion,
+            id: 'q-4',
+            params: {
+              'questions': [
+                {
+                  'question': 'How should it push?',
+                  'multi': true,
+                  'options': [
+                    {'label': 'Clone, then push', 'value': 'clone,push'},
+                    {'label': 'Three', 'value': 'three'},
+                  ],
+                },
+                {'question': 'When should it land?'},
+              ],
+            },
+          ),
+        ).toJson(),
+      ]);
+      await fixture.refresh();
+      final inbox = InboxModel(fixture.store, client: fixture.clientFor);
+      addTearDown(inbox.dispose);
+      fixture.bridges['local']!.reply(
+        'POST',
+        '/api/questions/q-4',
+        const FakeReply(200),
+      );
+
+      final ask = inbox.asks.single;
+      await inbox.answer(
+        ask,
+        ask.actions.first,
+        answers: ['clone,push, three, a,b', 'Friday'],
+      );
+
+      expect(
+        fixture.requests('local').last.body,
+        '{"answers":['
+        '{"question":"How should it push?",'
+        '"answer":"clone,push, three, a,b"},'
+        '{"question":"When should it land?","answer":"Friday"}'
+        ']}',
+        reason:
+            'several answers arrive as values joined in order, then typed '
+            'words: none of them may be split or respaced at a comma',
+      );
+    },
+  );
+
   test('a collected answer that misses a question is not posted', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),

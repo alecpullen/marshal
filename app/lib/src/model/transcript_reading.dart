@@ -482,19 +482,13 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
       return running == true && turn.answer == null && turn.end == null;
     }
 
-    turn.sort(
-      running: (turn) =>
-          isRunning(turn) ||
-          (waiting &&
-              last &&
-              running != true &&
-              turn.answer == null &&
-              turn.end == null),
-    );
+    bool hasNotEnded(_Turn turn) => turn.answer == null && turn.end == null;
+    bool waitingNow(_Turn turn) =>
+        waiting && last && running != true && hasNotEnded(turn);
+    turn.sort(running: (t) => isRunning(t) || waitingNow(t));
     final live = isRunning(turn);
     if (live) runningTurn = turnId;
-    final waits =
-        waiting && last && !live && turn.answer == null && turn.end == null;
+    final waits = !live && waitingNow(turn);
 
     ReadingEntry entry(
       ReadingKind kind,

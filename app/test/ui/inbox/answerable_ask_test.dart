@@ -204,6 +204,42 @@ void main() {
     expect(find.byType(Field), findsNothing);
   });
 
+  testWidgets('an empty reply is not sent and leaves the field open', (
+    tester,
+  ) async {
+    final posted = <String>[];
+    await tester.pumpWidget(
+      _card(
+        _ask(
+          kind: model.AskKind.question,
+          title: 'Which branch?',
+          actions: const [
+            model.AskAction(
+              'Reply',
+              primary: true,
+              kind: model.AskActionKind.reply,
+            ),
+            model.AskAction('Decline', kind: model.AskActionKind.decline),
+          ],
+        ),
+        onAnswer: (ask, action, {reply, answers}) => posted.add(reply ?? ''),
+      ),
+    );
+
+    await tester.tap(find.text('Reply'));
+    await tester.pump();
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+
+    expect(posted, isEmpty);
+    expect(find.byType(Field), findsOneWidget);
+    await tester.enterText(find.byType(Field), 'a topic branch');
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    expect(posted, ['a topic branch']);
+    expect(find.byType(Field), findsNothing);
+  });
+
   group('several questions', () {
     testWidgets('each question is written once', (tester) async {
       await tester.pumpWidget(
@@ -478,6 +514,21 @@ void main() {
       await tester.tap(find.text('Something else').first);
       await tester.pump();
       expect(find.text('a draft'), findsOneWidget);
+    });
+
+    testWidgets('without an answer path the rows cannot be pressed', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_card(_oneQuestion()));
+      final list = tester.widget<OptionList>(find.byType(OptionList));
+      expect(list.onChoose, isNull);
+
+      await tester.tap(find.text('next'));
+      await tester.pump();
+      expect(
+        tester.widget<OptionList>(find.byType(OptionList)).chosen,
+        isEmpty,
+      );
     });
 
     testWidgets('the Overview keeps buttons for one question', (tester) async {

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
+
 import '../../model/age.dart';
 import '../../model/factory_job.dart';
 import '../../model/factory_store.dart';
@@ -905,6 +907,10 @@ class _TranscriptState extends State<Transcript> {
         widget.view.following = true;
       }
     }
+    // A waiting turn's layout follows the asks, which come from another model
+    // than the thread's running flag: a question arriving must reopen the
+    // last step even when the thread already reads as not running.
+    if (!listEquals(old.asks, widget.asks)) _recompute();
     if (old.job != widget.job || old.store != widget.store) {
       if (old.store != widget.store) _releaseItem();
       _readJob();

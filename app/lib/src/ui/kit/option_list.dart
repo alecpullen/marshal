@@ -75,7 +75,7 @@ class _OptionRow extends StatelessWidget {
     final e = Ember.of(context);
     final enabled = onChoose != null;
     final description = item.description?.trim() ?? '';
-    final label = item.label;
+    final label = item.label.trim();
     final semantic = description.isEmpty ? label : '$label. $description';
     return MergeSemantics(
       child: Semantics(
@@ -96,38 +96,43 @@ class _OptionRow extends StatelessWidget {
             ),
             child: Padding(
               padding: const EdgeInsets.all(Space.s12),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: Sizes.iconNav,
-                    height: Sizes.iconNav,
-                    child: CustomPaint(
-                      painter: _MarkPainter(
-                        chosen: chosen,
-                        round: !several,
-                        edge: enabled ? e.muted : e.faint,
-                        fill: enabled ? e.accent : e.faint,
+              // The row's content is already said once by Press's
+              // semanticLabel; absorbing the two Texts as well would read
+              // every label and description twice.
+              child: ExcludeSemantics(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: Sizes.iconNav,
+                      height: Sizes.iconNav,
+                      child: CustomPaint(
+                        painter: _MarkPainter(
+                          chosen: chosen,
+                          round: !several,
+                          edge: enabled ? e.muted : e.faint,
+                          fill: enabled ? e.accent : e.faint,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: Space.s12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          label,
-                          style: enabled ? e.body : e.body.tint(e.muted),
-                        ),
-                        if (description.isNotEmpty) ...[
-                          const SizedBox(height: Space.s4),
-                          Text(description, style: e.small.tint(e.muted)),
+                    const SizedBox(width: Space.s12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            label,
+                            style: enabled ? e.body : e.body.tint(e.muted),
+                          ),
+                          if (description.isNotEmpty) ...[
+                            const SizedBox(height: Space.s4),
+                            Text(description, style: e.small.tint(e.muted)),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

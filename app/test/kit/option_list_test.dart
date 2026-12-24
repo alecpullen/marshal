@@ -100,14 +100,58 @@ void main() {
     );
 
     final semantics = tester.getSemantics(find.text('Add a second sign-in'));
-    expect(semantics.label, contains('Add a second sign-in'));
-    expect(semantics.label, contains('Ask for a fresh token.'));
+    expect(semantics.label, 'Add a second sign-in. Ask for a fresh token.');
     expect(semantics.flagsCollection.isSelected, Tristate.isTrue);
     expect(semantics.flagsCollection.isButton, isTrue);
     expect(semantics.flagsCollection.isInMutuallyExclusiveGroup, isTrue);
 
     final first = tester.getSemantics(find.text('Use the existing sign-in'));
+    expect(first.label, 'Use the existing sign-in. Keep the token.');
     expect(first.flagsCollection.isSelected, Tristate.isFalse);
+    handle.dispose();
+  });
+
+  testWidgets('several choices are not exclusive', (tester) async {
+    final handle = tester.ensureSemantics();
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 400,
+        child: OptionList(
+          options: options,
+          chosen: {0, 1},
+          several: true,
+          onChoose: _noop,
+        ),
+      ),
+    );
+
+    final row = tester.getSemantics(find.text('Add a second sign-in'));
+    expect(row.flagsCollection.isSelected, Tristate.isTrue);
+    expect(row.flagsCollection.isInMutuallyExclusiveGroup, isFalse);
+    final first = tester.getSemantics(find.text('Use the existing sign-in'));
+    expect(first.flagsCollection.isSelected, Tristate.isTrue);
+    handle.dispose();
+  });
+
+  testWidgets('a blank description draws no second line', (tester) async {
+    final handle = tester.ensureSemantics();
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 400,
+        child: OptionList(
+          options: [OptionItem('Only the label', description: '   ')],
+          chosen: {},
+          onChoose: _noop,
+        ),
+      ),
+    );
+
+    expect(find.text('Only the label'), findsOneWidget);
+    expect(find.byType(Text), findsOneWidget);
+    final semantics = tester.getSemantics(find.text('Only the label'));
+    expect(semantics.label, 'Only the label');
     handle.dispose();
   });
 

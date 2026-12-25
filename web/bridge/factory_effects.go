@@ -570,6 +570,8 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			o.setError(e)
 		} else if sha != "" {
 			o.BaseSHA = sha
+		} else {
+			o.BaseMissing = true
 		}
 	}
 	if len(item.PRs) > 0 {

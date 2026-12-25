@@ -6542,6 +6542,24 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A queued item whose repository can't be read: it has not started, and the
+  // stop card names the repository and the token, never a pull request's
+  // checks. The status carries the explain the bridge serves for it.
+  ScreenCase(
+    name: 'work item · repository unreadable',
+    ready: () => _stoppedScreen(
+      item: _unreadableRepositoryItem(),
+      status: _repositoryUnreadableStatus(),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _stoppedScreen(
+          state: state,
+          item: _unreadableRepositoryItem(),
+          status: _repositoryUnreadableStatus(),
+        ),
+    },
+  ),
   ScreenCase(
     name: 'work item · rounds used up',
     ready: () => _workItemScreen(
@@ -11566,6 +11584,94 @@ contract.FactoryItem _repeatedFailureItem() => _stoppedItem(
       ),
     ]),
   ],
+);
+
+/// A queued item whose repository the bridge cannot read: it has not started
+/// — one approval, and no base commit, round, worker, effect or pull request —
+/// and holds the `ci_unavailable` decision the factory raised for it.
+contract.FactoryItem _unreadableRepositoryItem() {
+  final json = _workItem(
+    id: 'item-8',
+    title: 'Work item thread',
+    itemState: 'needs_input',
+    decisionKind: 'ci_unavailable',
+  ).toJson();
+  const reason = "the repository can't be read: forge API returned 404";
+  json['baseSha'] = '';
+  json['rounds'] = <Object?>[];
+  json['workers'] = <Object?>[];
+  json['prs'] = <Object?>[];
+  json['effects'] = <Object?>[];
+  json['approvals'] = <Object?>[
+    {
+      'revision': 1,
+      'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
+      'spec': 'Ship the work item thread.',
+      'planHash': 'hash-1',
+      'config': {
+        'repoId': 'repo-1',
+        'projectRoot': '/home/u/alpha',
+        'hostId': 'local',
+        'targetBranch': 'main',
+        'workspace': '',
+        'native': true,
+        'implementerRouting': null,
+        'reviewerRouting': null,
+        'reviewerInstructions': '',
+        'implementerAuto': true,
+        'expectedChecks': <Object?>[],
+        'noRequiredCiAcknowledged': true,
+        'maxRounds': 3,
+        'ciPollSeconds': 30,
+        'ciWaitSeconds': 900,
+      },
+      'implementerSubagents': {'enabled': false, 'concurrency': 0},
+      'reviewerSubagents': {'enabled': false, 'concurrency': 0},
+      'approvedAt': '2026-11-17T03:45:00Z',
+    },
+  ];
+  (json['decision'] as Map<String, Object?>)['reason'] = reason;
+  json['history'] = <Object?>[
+    {
+      'sequence': 1,
+      'at': '2026-11-17T03:40:00Z',
+      'kind': 'created',
+      'message': 'the draft was created',
+      'effectId': '',
+    },
+    {
+      'sequence': 2,
+      'at': '2026-11-17T03:45:00Z',
+      'kind': 'plan_approved',
+      'message': 'draft approved and queued',
+      'effectId': '',
+    },
+    {
+      'sequence': 3,
+      'at': '2026-11-17T04:05:00Z',
+      'kind': 'ci_unavailable',
+      'message': reason,
+      'effectId': '',
+    },
+  ];
+  return contract.FactoryItem.fromJson(json);
+}
+
+/// The status the bridge serves for [_unreadableRepositoryItem]: the cause is
+/// `repository_unreadable`, and the explain names the repository rather than a
+/// pull request's checks, with nothing tried yet.
+contract.FactoryItemStatus _repositoryUnreadableStatus() => _workItemStatus(
+  cause: 'repository_unreadable',
+  next: 'spawn',
+  explain: _workItemExplain(
+    what: "The item's repository couldn't be read.",
+    cause: 'external',
+    tried: null,
+    recommendKind: 'retry',
+    recommendReason: '',
+    alternatives: const [('stop', 'Pause', 'ends the item; its branch stays')],
+    detail: "the repository can't be read: forge API returned 404",
+  ),
 );
 
 /// A stopped item's thread, or one of its §7 states (design C5).

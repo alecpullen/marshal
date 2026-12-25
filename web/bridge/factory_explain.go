@@ -33,8 +33,12 @@ func factoryExplain(i FactoryItem, actions []string, view factoryItemView) *cont
 	}
 	kind := i.Decision.Kind
 	reason := i.Decision.Reason
+	what := factoryExplainWhat(kind)
+	if factoryRepositoryUnreadable(i.Decision) {
+		what = "The item's repository couldn't be read."
+	}
 	e := &contract.FactoryExplain{
-		What:   factoryExplainWhat(kind),
+		What:   what,
 		Cause:  factoryCauseOf(kind, reason),
 		Tried:  factoryExplainTried(i),
 		Detail: reason,

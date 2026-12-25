@@ -511,6 +511,10 @@ type FactoryObservation struct {
 	// empty commit to the item's branch to start one. It is bridge-internal and never
 	// serialized.
 	CheckFreshCommit bool `json:"-"`
+	// BaseMissing says the repository was read and has no branch with the item's
+	// target name, which an empty BaseSHA alone does not say. It is
+	// bridge-internal and never serialized.
+	BaseMissing bool `json:"-"`
 	// TargetFailed names the failed checks of the newest round that the head of
 	// the branch the item's pull request merges into also fails, read when the
 	// forge can say. The item waits on that branch rather than starting a round

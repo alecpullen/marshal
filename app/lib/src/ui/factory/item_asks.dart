@@ -1087,6 +1087,18 @@ class ItemAskController extends ChangeNotifier {
     // the notice's Details disclosure. Its form, confirmations, refusals and
     // pending state are the card's own and stay below it.
     final explained = explain == null ? '' : stopExplainBody(explain);
+    // A repository the factory cannot read is told with the project's token
+    // guidance even when the bridge serves an explanation: the served card's
+    // sentence names no token, and its body is only the wait or tried list.
+    final repositoryCopy = _w.item.repositoryUnreadableStop
+        ? stopCopyOf(_w.item.decisionKind, _w.item.stopCause)
+        : null;
+    final repositoryBody = repositoryCopy == null
+        ? null
+        : [
+            repositoryCopy.explanation,
+            if (explained.isNotEmpty) explained,
+          ].join('\n\n');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1096,12 +1108,12 @@ class ItemAskController extends ChangeNotifier {
           // A stop on known findings is titled with the reason the bridge
           // stopped the work, and the findings below it are read against that.
           title: explain != null
-              ? explain.what
+              ? repositoryCopy?.title ?? explain.what
               : convergence == null
               ? ask.title
               : convergenceHeadline(_w.item.decisionKind),
           body: explain != null
-              ? (explained.isEmpty ? null : explained)
+              ? repositoryBody ?? (explained.isEmpty ? null : explained)
               : body.isEmpty
               ? null
               : body,

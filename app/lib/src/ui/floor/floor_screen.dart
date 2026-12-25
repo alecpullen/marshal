@@ -1846,9 +1846,9 @@ class _FloorScreenState extends State<FloorScreen> {
           Rows([
             for (final row in model.health)
               RowItem(
-                name: row.name,
-                description: row.description,
-                value: row.value,
+                name: row.title,
+                description: row.detail,
+                value: row.age,
                 onTap: row.host == null || widget.onOpenHostUpdate == null
                     ? null
                     : () => widget.onOpenHostUpdate!(row.host!),

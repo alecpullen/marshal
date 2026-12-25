@@ -341,15 +341,7 @@ class WorkPlace extends StatelessWidget {
           // the turns a yield stops (fast restart, R5).
           workerAgents: services.factory.factory?.workerAgentIds ?? const {},
         ))
-          healthHosts.length > 1
-              ? HealthRow(
-                  '$name · ${row.name}',
-                  row.description,
-                  value: row.value,
-                  host: row.host,
-                  pause: row.pause,
-                )
-              : row,
+          healthHosts.length > 1 ? row.onHost(name) : row,
     ];
 
     // The model and the screen are rebuilt whenever the queue answers: its
@@ -543,19 +535,13 @@ class WorkPlace extends StatelessWidget {
             held: queue?.held ?? 0,
             lostRecent: lostRecent ?? Duration.zero,
             lostRecentKnown: lostRecent != null,
-            signals: [
-              for (final signal
-                  in queueHost == null
-                      ? const <FactorySignal>[]
-                      : services.factory.factory
-                                ?.healthOf(queueHost)
-                                ?.signals ??
-                            const <FactorySignal>[])
-                (
-                  kind: signal.kind,
-                  text: signal.text,
-                  warn: signal.severity == 'warn',
-                ),
+            waits: [
+              for (final name in healthHosts)
+                for (final wait in factoryWaits(
+                  services.factory.factory?.healthOf(name),
+                  store.now,
+                ))
+                  healthHosts.length > 1 ? '$wait on $name' : wait,
             ],
           ),
           onGrouping: onGrouping,

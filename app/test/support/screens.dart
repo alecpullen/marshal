@@ -5184,7 +5184,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'floor · host signal',
+    name: 'floor · a wait that clears itself',
     ready: () => _floorSignals(health: _floorHostSignal),
     states: {
       for (final kind in requiredStates)
@@ -13575,7 +13575,7 @@ const _floorHostSignal = FloorHealthLine(
   lanesBusy: 1,
   lanes: 3,
   lostRecent: Duration.zero,
-  signals: [(kind: 'tmp_space', text: 'temp filesystem 91% used', warn: true)],
+  waits: ['Checks resume at 02:51'],
 );
 
 const _floorHostNoSignals = FloorHealthLine(
@@ -14643,14 +14643,17 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
   model: _floorModel(
     health: const [
       HealthRow(
-        'Scheduler',
-        'The factory has stopped on studio-box. '
-            'Nothing moves until the daemon restarts.',
+        'The factory has stopped',
+        'Nothing moves until Marshal restarts. Run this on studio-box:',
+        tone: HealthTone.stopped,
+        command: 'marshal daemon restart',
       ),
       HealthRow(
-        'Daemon',
-        'A new build is waiting to load (waiting for: a running turn). '
-            'Run `marshal daemon restart` on studio-box to load it now.',
+        'A new build is ready',
+        'It loads when nothing is running (waiting for: a running turn). '
+            'To load it now, run this on studio-box:',
+        tone: HealthTone.note,
+        command: 'marshal daemon restart',
       ),
     ],
   ),

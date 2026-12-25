@@ -933,6 +933,21 @@ void main() {
       expect(line.lanes, 3);
       expect(line.lanesBusy, 2);
     });
+
+    test('waits are carried in order', () {
+      final line = floorHealthLine(
+        scheduler: 'running',
+        waits: const [
+          'Checks resume at 02:51',
+          'Ollama Cloud takes more work at 03:20',
+        ],
+      );
+
+      expect(line.waits, [
+        'Checks resume at 02:51',
+        'Ollama Cloud takes more work at 03:20',
+      ]);
+    });
   });
 
   group('folded groups', () {

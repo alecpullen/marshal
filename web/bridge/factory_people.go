@@ -48,6 +48,12 @@ func (a *factoryAPI) factoryCheckRoutePeople(ctx context.Context, c FactoryConfi
 		modelConfig factoryModelConfig
 		loaded      bool
 	)
+	// The backup route escalation moves the implementer to runs without a new
+	// approval, so the approver answers for it here.
+	var fallback json.RawMessage
+	if c.Escalation != nil {
+		fallback = factoryUnsetRoute(c.Escalation.ImplementerFallback)
+	}
 	for _, spec := range []struct {
 		role string
 		// override is the key a preset-era route resolves its override under,
@@ -60,6 +66,7 @@ func (a *factoryAPI) factoryCheckRoutePeople(ctx context.Context, c FactoryConfi
 		{"implementer", "implementer", "config.implementerRouting", c.ImplementerRouting, strings.TrimSpace(c.ImplementerPool) != ""},
 		{"reviewer", "reviewer", "config.reviewerRouting", c.ReviewerRouting, strings.TrimSpace(c.ReviewerPool) != ""},
 		{"follow-up reviewer", "reviewer", "config.followUpReviewerRouting", c.FollowUpReviewerRouting, false},
+		{"fallback implementer", "implementer", "config.escalation.implementerFallback", fallback, false},
 	} {
 		if spec.pooled || len(spec.route) == 0 {
 			continue

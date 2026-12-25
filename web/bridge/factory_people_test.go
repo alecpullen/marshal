@@ -158,6 +158,26 @@ func TestAPinnedRouteForOthersIsRefused(t *testing.T) {
 	}
 }
 
+func TestAFallbackRouteForOthersIsRefused(t *testing.T) {
+	f := newFactoryPeopleFixture(t, nil, nil)
+	req := f.handoff("create-fallback", f.root)
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerRouting = json.RawMessage(`{"model":"beta/model"}`)
+	req.Config.ReviewerRouting = factoryDefaultsRouting()
+	req.Config.Escalation = &contract.FactoryEscalation{
+		Rounds: 1, ImplementerFallback: json.RawMessage(`{"model":"alpha/model"}`),
+	}
+	item := f.created(t, req)
+
+	_, err := approveAs(t, f, item, "bob@example.com", "approve-bob")
+	if err == nil || !strings.Contains(err.Error(), "alpha is for other people") {
+		t.Fatalf("approval as bob = %v, want the fallback route refusal", err)
+	}
+	if _, err := approveAs(t, f, item, "sam@example.com", "approve-sam"); err != nil {
+		t.Fatalf("approve as sam: %v", err)
+	}
+}
+
 func TestARouteChangeChecksOnlyWhatItNames(t *testing.T) {
 	f := newFactoryPeopleFixture(t, nil, nil)
 	req := f.handoff("create-pinned", f.root)

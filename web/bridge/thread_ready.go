@@ -705,11 +705,19 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		checked = append(checked, threadReadyCheckedPlan{args: a, doc: doc, text: text, projectID: projectID, title: doc.Title, key: key})
 	}
 
-	// A key: need on a plan of another project is refused.
+	// A plan names another plan of the card by its key alone or with the "key:"
+	// prefix; write both as the prefix, before the cross-project check and
+	// everything after it reads the edges.
 	byIndexKey := map[string]int{}
 	for at, p := range checked {
 		byIndexKey[p.key] = at
 	}
+	for at := range checked {
+		checked[at].args.Needs = threadReadyEdges(checked[at].args.Needs, byIndexKey)
+		checked[at].args.NotAlongside = threadReadyEdges(checked[at].args.NotAlongside, byIndexKey)
+	}
+
+	// A key: need on a plan of another project is refused.
 	for _, p := range checked {
 		for _, need := range p.args.Needs {
 			target, isKey := factorySubmissionKeyTarget(need)
@@ -781,6 +789,19 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 			nil, nil, p.args.Config, p.args.Needs, p.args.NotAlongside, p.args.AcceptanceCriteria, nil)
 		if perr != nil {
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(perr)))
+			continue
+		}
+		// An edge that names neither a plan on this card nor an item of this
+		// project is named here with the plan that wrote it, before the journal's
+		// own check answers an unknown item id for both.
+		edgeProblems := append(
+			s.threadReadyEdgeProblems("needs", p.args.Needs, byIndexKey, p.projectID),
+			s.threadReadyEdgeProblems("not-alongside", p.args.NotAlongside, byIndexKey, p.projectID)...,
+		)
+		for _, sentence := range edgeProblems {
+			problems = append(problems, fmt.Sprintf("Plan %q %s.", p.key, sentence))
+		}
+		if len(edgeProblems) > 0 {
 			continue
 		}
 		if eerr := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID},
@@ -891,7 +912,11 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 			Unchecked:    uncheckedByPlan[at],
 		})
 	}
-	record := threadReadyRecord{Version: 1, Card: card, Args: append([]threadReadyPlanArgs(nil), plans...), Settings: settings}
+	storedArgs := make([]threadReadyPlanArgs, len(checked))
+	for at, p := range checked {
+		storedArgs[at] = p.args
+	}
+	record := threadReadyRecord{Version: 1, Card: card, Args: storedArgs, Settings: settings}
 	digestPlans := threadReadyDigestSubmissions(record)
 	digests := map[string]string{}
 	for _, projectID := range groupOrder {
@@ -908,6 +933,75 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	}
 	s.threadUpdated()
 	return record.Card, nil
+}
+
+// threadReadyEdges answers a plan's edges with each bare name that is the key of a plan
+// on the card written as a "key:" edge. An edge that already has the prefix, and a name
+// that is no key of the card, are returned as they are. keys holds the card's keys.
+func threadReadyEdges(edges []string, keys map[string]int) []string {
+	if len(edges) == 0 {
+		return nil
+	}
+	out := make([]string, len(edges))
+	for i, edge := range edges {
+		if _, isKey := factorySubmissionKeyTarget(edge); isKey {
+			out[i] = edge
+			continue
+		}
+		name := strings.TrimSpace(edge)
+		if _, ok := keys[name]; ok {
+			out[i] = factorySubmissionKeyPrefix + name
+			continue
+		}
+		out[i] = edge
+	}
+	return out
+}
+
+// threadReadyEdgeProblems answers one sentence for each edge that is neither a key of
+// the card nor an item of the plan's own project: `needs "x", which is not a plan on this
+// card or a work item of this project`. An item of another project gets the same words, so
+// the answer does not say whether it exists.
+func (s *Server) threadReadyEdgeProblems(kind string, edges []string, keys map[string]int, projectID string) []string {
+	if len(edges) == 0 {
+		return nil
+	}
+	root := ""
+	if s != nil && s.fleet != nil && s.fleet.ws != nil {
+		root, _ = s.fleet.ws.ProjectRootByID(projectID)
+	}
+	var out []string
+	for _, edge := range edges {
+		name := strings.TrimSpace(edge)
+		if target, isKey := factorySubmissionKeyTarget(name); isKey {
+			if _, ok := keys[target]; ok {
+				continue
+			}
+		}
+		if itemRoot, ok := s.threadReadyItemProject(name); ok && itemRoot == root {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %q, which is not a plan on this card or a work item of this project", kind, name))
+	}
+	return out
+}
+
+// threadReadyItemProject answers the project root of an item the journal holds,
+// whether it is live or archived.
+func (s *Server) threadReadyItemProject(id string) (string, bool) {
+	if s == nil || s.factory == nil || id == "" {
+		return "", false
+	}
+	items := s.factory.List()
+	if reader, ok := s.factory.(factoryListAllReader); ok {
+		items = reader.ListAll()
+	}
+	for _, item := range items {
+		if item.ID == id {
+			return item.ProjectRoot, true
+		}
+	}
+	return "", false
 }
 
 // threadReadyNeededTexts returns the texts of the plans key waits for, directly
@@ -1338,11 +1432,11 @@ func threadReadyToolDefinitions() []map[string]any {
 						"type": "object",
 						"properties": map[string]any{
 							"document":     map[string]any{"type": "string", "description": "A plan document's id"},
-							"key":          map[string]any{"type": "string", "description": "Names this plan in another plan's needs"},
+							"key":          map[string]any{"type": "string", "description": "A short name for this plan: a-z, 0-9 and -"},
 							"projectId":    map[string]any{"type": "string", "description": "The project; may be left out with one project"},
 							"config":       map[string]any{"type": "object", "description": "As factory_create_draft takes it"},
-							"needs":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-							"notAlongside": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+							"needs":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys of plans on this card, listed earlier, or work item ids, that must finish first"},
+							"notAlongside": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys of plans on this card, or work item ids, that must not run at the same time"},
 							"acceptanceCriteria": map[string]any{
 								"type":  "array",
 								"items": map[string]any{"type": "object"},

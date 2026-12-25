@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -223,6 +224,10 @@ func TestThreadReadyRefusals(t *testing.T) {
 		}, "already names"},
 		{"forward key need", []map[string]any{
 			readyPlan(plan1, "one", map[string]any{"needs": []string{"key:two"}}),
+			readyPlan(plan2, "two", nil),
+		}, "earlier plan"},
+		{"forward bare key need", []map[string]any{
+			readyPlan(plan1, "one", map[string]any{"needs": []string{"two"}}),
 			readyPlan(plan2, "two", nil),
 		}, "earlier plan"},
 		{"unsettled checks", []map[string]any{{
@@ -498,6 +503,116 @@ func TestThreadReadyMissingNames(t *testing.T) {
 	}
 	if got := missingOf(p3); strings.Join(got, ",") != "laterFunc" {
 		t.Fatalf("plan 3 missing = %v, want laterFunc (it does not need plan 1)", got)
+	}
+}
+
+// TestThreadReadyTakesABareKey: a plan's key names another plan of the card with
+// or without the "key:" prefix, in needs and in not-alongside alike, and the card
+// and its stored arguments hold the prefixed form everywhere.
+func TestThreadReadyTakesABareKey(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+
+	result := fx.makeReadyCard(t, token, "Bare key",
+		readyPlan(plan1, "one", nil),
+		readyPlan(plan2, "two", map[string]any{"needs": []string{"one"}, "notAlongside": []string{"one"}}),
+	)
+	card, _ := result["card"].(map[string]any)
+	plans, _ := card["plans"].([]any)
+	if len(plans) != 2 {
+		t.Fatalf("card plans = %v, want 2", card["plans"])
+	}
+	second, _ := plans[1].(map[string]any)
+	needs, _ := second["needs"].([]any)
+	if len(needs) != 1 || needs[0] != "key:one" {
+		t.Fatalf("second needs = %v, want key:one", second["needs"])
+	}
+	alongside, _ := second["notAlongside"].([]any)
+	if len(alongside) != 1 || alongside[0] != "key:one" {
+		t.Fatalf("second notAlongside = %v, want key:one", second["notAlongside"])
+	}
+
+	stored, ok, err := fx.threads().store.Ready(rec.ID)
+	if err != nil || !ok {
+		t.Fatalf("stored card = (%v, %v)", ok, err)
+	}
+	if len(stored.Args) != 2 {
+		t.Fatalf("stored args = %+v, want 2", stored.Args)
+	}
+	if got := stored.Args[1].Needs; len(got) != 1 || got[0] != "key:one" {
+		t.Fatalf("stored needs = %v, want key:one", got)
+	}
+	if got := stored.Args[1].NotAlongside; len(got) != 1 || got[0] != "key:one" {
+		t.Fatalf("stored notAlongside = %v, want key:one", got)
+	}
+}
+
+// TestThreadReadyNamesAnUnknownEdge: a need that names no plan of the card and no
+// item of the plan's project is refused, naming the plan and the edge.
+func TestThreadReadyNamesAnUnknownEdge(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	_ = rec
+
+	failure := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Bad",
+		"plans": []map[string]any{readyPlan(plan1, "one", map[string]any{"needs": []string{"nothing"}})},
+	})
+	if !strings.Contains(failure, `Plan "one"`) || !strings.Contains(failure, `"nothing"`) {
+		t.Fatalf("refusal = %q, want the plan's key and the unknown edge", failure)
+	}
+	if !strings.Contains(failure, "not a plan on this card or a work item of this project") {
+		t.Fatalf("refusal = %q, want the unknown-edge sentence", failure)
+	}
+}
+
+// TestThreadReadyHidesAnotherProjectsItem: an edge on an item of a project the
+// thread does not have gets the same sentence as an edge on a name nothing
+// holds, so the refusal says nothing about the other project's items.
+func TestThreadReadyHidesAnotherProjectsItem(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	otherDoc := fx.saveReadyDoc(t, token, "plan", "Other", "do the other thing", 1)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 2)
+
+	created := fx.ok(t, token, factoryToolCreateDraft, threadTestProposal(fx.projectID, "other-item", map[string]any{
+		"planDocument": otherDoc, "spec": "the spec",
+	}))
+	itemID, _ := created["itemId"].(string)
+	if itemID == "" {
+		t.Fatal("create made no item")
+	}
+	item, err := fx.store.Get(itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.store.Update(item.ID, "move-item", item.Version, json.RawMessage(`{"move":true}`), func(dst *FactoryItem) error {
+		dst.ProjectRoot = filepath.Join(t.TempDir(), "other-project")
+		return nil
+	}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	unknown := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Bad",
+		"plans": []map[string]any{readyPlan(plan1, "one", map[string]any{"needs": []string{"nothing"}})},
+	})
+	hidden := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Bad",
+		"plans": []map[string]any{readyPlan(plan1, "one", map[string]any{"needs": []string{itemID}})},
+	})
+	const sentence = "which is not a plan on this card or a work item of this project"
+	if !strings.Contains(unknown, `needs "nothing", `+sentence) {
+		t.Fatalf("unknown edge refusal = %q", unknown)
+	}
+	if !strings.Contains(hidden, fmt.Sprintf("needs %q, %s", itemID, sentence)) {
+		t.Fatalf("other-project item refusal = %q, want the same sentence as an unknown edge", hidden)
 	}
 }
 

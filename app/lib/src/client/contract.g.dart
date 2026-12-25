@@ -9416,6 +9416,7 @@ class ExternalAgent {
     this.plansProblem,
     this.accountOf,
     this.person,
+    this.ownerOnly,
   });
 
   /// Label is the name the person gave it; Title is what it is, which the
@@ -9458,6 +9459,8 @@ class ExternalAgent {
   final String? accountOf;
   /// Person is the login of the person whose sign-in it is, when known.
   final String? person;
+  /// OwnerOnly says only Person may send messages on this sign-in.
+  final bool? ownerOnly;
 
   factory ExternalAgent.fromJson(Map<String, dynamic> json) {
     return ExternalAgent(
@@ -9501,6 +9504,7 @@ class ExternalAgent {
       plansProblem: json['plansProblem'] as String?,
       accountOf: json['accountOf'] as String?,
       person: json['person'] as String?,
+      ownerOnly: json['ownerOnly'] as bool?,
     );
   }
 
@@ -9567,6 +9571,9 @@ class ExternalAgent {
     }
     if (person != null) {
       json['person'] = person;
+    }
+    if (ownerOnly != null) {
+      json['ownerOnly'] = ownerOnly;
     }
     return json;
   }
@@ -10103,15 +10110,18 @@ class ExternalAgentAccountUpdate {
   const ExternalAgentAccountUpdate({
     this.label,
     this.person,
+    this.ownerOnly,
   });
 
   final String? label;
   final String? person;
+  final bool? ownerOnly;
 
   factory ExternalAgentAccountUpdate.fromJson(Map<String, dynamic> json) {
     return ExternalAgentAccountUpdate(
       label: json['label'] as String?,
       person: json['person'] as String?,
+      ownerOnly: json['ownerOnly'] as bool?,
     );
   }
 
@@ -10122,6 +10132,39 @@ class ExternalAgentAccountUpdate {
     }
     if (person != null) {
       json['person'] = person;
+    }
+    if (ownerOnly != null) {
+      json['ownerOnly'] = ownerOnly;
+    }
+    return json;
+  }
+}
+
+/// ExternalAgentOwnerUpdate is PUT /api/external-agents/{name}/owner's body:
+/// whose the agent's own sign-in is. An omitted field is left as it was.
+class ExternalAgentOwnerUpdate {
+  const ExternalAgentOwnerUpdate({
+    this.person,
+    this.ownerOnly,
+  });
+
+  final String? person;
+  final bool? ownerOnly;
+
+  factory ExternalAgentOwnerUpdate.fromJson(Map<String, dynamic> json) {
+    return ExternalAgentOwnerUpdate(
+      person: json['person'] as String?,
+      ownerOnly: json['ownerOnly'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (person != null) {
+      json['person'] = person;
+    }
+    if (ownerOnly != null) {
+      json['ownerOnly'] = ownerOnly;
     }
     return json;
   }

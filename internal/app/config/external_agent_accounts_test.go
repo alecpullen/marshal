@@ -176,3 +176,36 @@ dir = "/accounts/evil"
 		t.Fatal("a project's account resolved")
 	}
 }
+
+// TestOwnerOnlySurvivesASave: the owner limit is stored on an account and on
+// the agent's own sign-in, and comes back as it was written.
+func TestOwnerOnlySurvivesASave(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	path := UserConfigPath(home)
+	cfg := Default()
+	claude := claudeWithAccounts()
+	claude.Person = "sam@example.com"
+	claude.OwnerOnly = true
+	sam := claude.Accounts["sam"]
+	sam.OwnerOnly = true
+	claude.Accounts["sam"] = sam
+	cfg.ExternalAgents = map[string]ExternalAgentConfig{"claude": claude}
+
+	if err := SaveUserConfigSection(path, cfg); err != nil {
+		t.Fatalf("SaveUserConfigSection: %v", err)
+	}
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := l.Merged.ExternalAgents["claude"]
+	if !got.OwnerOnly {
+		t.Fatal("the agent's own owner limit was lost")
+	}
+	if !got.Accounts["sam"].OwnerOnly {
+		t.Fatal("the account's owner limit was lost")
+	}
+	if got.Accounts["bob"].OwnerOnly {
+		t.Fatal("an account with no limit came back limited")
+	}
+}

@@ -163,3 +163,74 @@ func TestAViewerCannotSetAnAccount(t *testing.T) {
 		t.Fatalf("set an account on a viewer = %v, want the lifecycle refusal", err)
 	}
 }
+
+// TestOwnerOnlyNeedsAPerson: a sign-in cannot be limited to an owner it has
+// none of, whether an account or the agent's own; and a person cannot be taken
+// away while the limit is on.
+func TestOwnerOnlyNeedsAPerson(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{"claude": claudeAccountAgent()})
+	cfgCall(t, m.SetExternalAgentAccount,
+		`{"name":"claude","account":"sam","person":"sam@example.com","ownerOnly":true}`)
+	if !loadedAgents(t, m)["claude"].Accounts["sam"].OwnerOnly {
+		t.Fatal("the account's owner limit was not stored")
+	}
+
+	for _, call := range []string{
+		`{"name":"claude","account":"bob","ownerOnly":true}`,
+		`{"name":"claude","ownerOnly":true}`,
+		`{"name":"claude","account":"sam","person":""}`,
+	} {
+		err := cfgErr(t, m.SetExternalAgentAccount, call)
+		if !strings.Contains(err.Error(), "say whose account this is before limiting it to them") {
+			t.Fatalf("call %s = %v, want the owner needs a person refusal", call, err)
+		}
+	}
+	// Once the limit is lifted, the person may go.
+	cfgCall(t, m.SetExternalAgentAccount, `{"name":"claude","account":"sam","ownerOnly":false}`)
+	cfgCall(t, m.SetExternalAgentAccount, `{"name":"claude","account":"sam","person":""}`)
+	if got := loadedAgents(t, m)["claude"].Accounts["sam"].Person; got != "" {
+		t.Fatalf("person = %q, want cleared", got)
+	}
+}
+
+// TestOwnSignInTakesAnOwner: an empty account changes whose the agent's own
+// sign-in is, and whether only they may send.
+func TestOwnSignInTakesAnOwner(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{"claude": claudeAccountAgent()})
+
+	cfgCall(t, m.SetExternalAgentAccount, `{"name":"claude","person":"me@example.com","ownerOnly":true}`)
+	got := loadedAgents(t, m)["claude"]
+	if got.Person != "me@example.com" || !got.OwnerOnly {
+		t.Fatalf("own sign-in = person %q ownerOnly %v", got.Person, got.OwnerOnly)
+	}
+	res := cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	if view := res.Agents["claude"]; view.Person != "me@example.com" || !view.OwnerOnly {
+		t.Fatalf("own sign-in view = person %q ownerOnly %v", view.Person, view.OwnerOnly)
+	}
+	// A field it was not given is left as it was.
+	cfgCall(t, m.SetExternalAgentAccount, `{"name":"claude","ownerOnly":false}`)
+	got = loadedAgents(t, m)["claude"]
+	if got.Person != "me@example.com" || got.OwnerOnly {
+		t.Fatalf("after clearing the limit: person %q ownerOnly %v", got.Person, got.OwnerOnly)
+	}
+}
+
+// TestOwnSignInRefusesALabel: the agent's own sign-in has no label and cannot
+// be removed.
+func TestOwnSignInRefusesALabel(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{"claude": claudeAccountAgent()})
+
+	for _, call := range []string{
+		`{"name":"claude","label":"Mine"}`,
+		`{"name":"claude","account":"","label":"Mine"}`,
+		`{"name":"claude","remove":true}`,
+	} {
+		err := cfgErr(t, m.SetExternalAgentAccount, call)
+		if !strings.Contains(err.Error(), "the agent's own sign-in has no label and cannot be removed") {
+			t.Fatalf("call %s = %v, want the own sign-in refusal", call, err)
+		}
+	}
+}

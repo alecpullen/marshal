@@ -18,6 +18,23 @@ type Containment struct {
 	Workspace string   // the checkout, whose changes are discarded
 	Keep      []string // folders whose changes are kept
 	Hide      []string // Marshal's own data and config folders
+
+	// create holds kept folders that must exist before the sandbox starts.
+	// They are created only when the command actually runs contained, so a
+	// verify session that runs nothing contained writes nothing into the
+	// checkout.
+	create []string
+}
+
+// prepare creates the kept folders a contained run needs. It runs only once
+// the admission has said the command is contained.
+func (c *Containment) prepare() {
+	if c == nil {
+		return
+	}
+	for _, dir := range c.create {
+		_ = os.MkdirAll(dir, 0o755)
+	}
 }
 
 var ErrCannotContain = errors.New("this command needs the throwaway sandbox, which is not available here")

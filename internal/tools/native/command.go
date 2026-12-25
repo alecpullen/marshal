@@ -326,15 +326,17 @@ func (t *toolSet) buildContainment(workspace string) *Containment {
 	if tmp := strings.TrimSpace(os.Getenv("TMPDIR")); tmp != "" {
 		keep = append(keep, tmp)
 	}
+	var create []string
 	if workspace != "" {
 		shots := filepath.Join(workspace, ".marshal", "ui-shots")
 		if policy.PathIgnoredByRepo(workspace, shots) {
-			if err := os.MkdirAll(shots, 0o755); err == nil {
-				keep = append(keep, shots)
-			}
+			// Created only if the admission marks the command contained, so an
+			// uncontained verify command never writes into the checkout.
+			create = append(create, shots)
+			keep = append(keep, shots)
 		}
 	}
-	return &Containment{Workspace: workspace, Keep: keep, Hide: hide}
+	return &Containment{Workspace: workspace, Keep: keep, Hide: hide, create: create}
 }
 
 // knownEnvironment is the environment map the shell analysis expands against.

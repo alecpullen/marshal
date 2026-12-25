@@ -1078,6 +1078,9 @@ func (m *JobManager) Launch(ctx context.Context, spec LaunchSpec) (JobInfo, erro
 		if spec.Containment == nil {
 			return JobInfo{}, ErrCannotContain
 		}
+		// Kept folders that must exist are created only now, once the
+		// command is known to run contained.
+		spec.Containment.prepare()
 		containment = spec.Containment
 	}
 

@@ -3,6 +3,8 @@ package native
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -172,6 +174,41 @@ func TestContainedResultSaysSo(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the background job did not settle")
+	}
+}
+
+// TestAdmittedVerifyCommandWritesNothingIntoCheckout: an admitted verify
+// command prepares containment facts but leaves the checkout untouched; the
+// ignored ui-shots folder is created only for a command that runs contained.
+func TestAdmittedVerifyCommandWritesNothingIntoCheckout(t *testing.T) {
+	runner := &containingTestRunner{can: true}
+	f := newContainedFixture(t, runner, interaction.ModeAsk, true)
+	if err := os.WriteFile(filepath.Join(f.root, ".gitignore"), []byte(".marshal/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := `{"command":"go test ./x"}`
+	facts, err := f.tool.PrepareCommand(context.Background(), registry.ToolCall{
+		ID: "inv-admitted", Name: "shell.run", Args: []byte(args),
+	})
+	if err != nil {
+		t.Fatalf("PrepareCommand: %v", err)
+	}
+	proof, ev, err := f.authorizer.Evaluate(context.Background(), policy.Call{
+		InvocationID: "inv-admitted", ToolName: "shell.run", Shell: &facts,
+	})
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if ev.Decision != policy.DecisionAllow || ev.Contained {
+		t.Fatalf("evaluation = %s (contained=%v), want an uncontained allow", ev.Decision, ev.Contained)
+	}
+	if _, err := f.tool.Handler(policy.WithAuthorization(context.Background(), proof), registry.ToolCall{
+		ID: "inv-admitted", Name: "shell.run", Args: []byte(args),
+	}); err != nil {
+		t.Fatalf("shell.run: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, ".marshal", "ui-shots")); !os.IsNotExist(err) {
+		t.Fatalf("ui-shots was created for an uncontained command: %v", err)
 	}
 }
 

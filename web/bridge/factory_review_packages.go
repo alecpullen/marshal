@@ -114,7 +114,13 @@ func (w *factoryWorkers) reviewImplementerCheckout(item FactoryItem, effect Fact
 	var newest *FactoryWorker
 	for i := len(item.Workers) - 1; i >= 0; i-- {
 		worker := item.Workers[i]
-		if worker.Role != "implementer" || worker.ApprovalRevision != revision {
+		if worker.Role != "implementer" || worker.Agent != "" {
+			continue
+		}
+		// A route-only approval revision still stands for the same approved
+		// work, and a worker journalled before ApprovalRevision existed (zero)
+		// belongs to the newest approval.
+		if worker.ApprovalRevision != 0 && !factoryRevisionsAlike(item, worker.ApprovalRevision, revision) {
 			continue
 		}
 		newest = &worker
@@ -124,7 +130,7 @@ func (w *factoryWorkers) reviewImplementerCheckout(item FactoryItem, effect Fact
 		return "", false
 	}
 	a, ok := w.fleet.ws.Agent(newest.AgentID)
-	if !ok || a.Project == "" {
+	if !ok || a.Project == "" || a.ExternalAgent != "" || a.Workspace != nil {
 		return "", false
 	}
 	info, err := os.Stat(a.Project)

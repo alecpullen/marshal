@@ -70,6 +70,54 @@ func TestReviewNamesTheImplementersPackages(t *testing.T) {
 	}
 }
 
+// TestReviewPackagesFollowsRouteOnlyAndLegacyRevisions: an implementer from a
+// revision that only moved a route, or a legacy record with no revision, is
+// still the implementer of the approval under review (B8).
+func TestReviewPackagesFollowsRouteOnlyAndLegacyRevisions(t *testing.T) {
+	cases := []struct {
+		name      string
+		revision  uint64
+		approvals []FactoryApproval
+		effectRev uint64
+	}{
+		{
+			name:     "route-only revision",
+			revision: 1,
+			approvals: []FactoryApproval{
+				{Revision: 1},
+				{Revision: 2, RouteOnly: true},
+			},
+			effectRev: 2,
+		},
+		{
+			name:      "legacy zero revision",
+			revision:  0,
+			approvals: []FactoryApproval{{Revision: 1}},
+			effectRev: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, worker, _ := reviewPackagesFixture(t)
+			dir := addImplementer(t, w, "impl-new")
+			item := reviewPackagesItem(FactoryWorker{AgentID: "impl-new", Role: "implementer", ApprovalRevision: tc.revision})
+			item.Approvals = tc.approvals
+			effect := FactoryEffect{ID: "review-1", Kind: "review", ApprovalRevision: tc.effectRev}
+			if err := w.writeReviewPackages(context.Background(), item, effect, worker); err != nil {
+				t.Fatalf("writeReviewPackages: %v", err)
+			}
+			a, _ := w.fleet.ws.Agent(worker.AgentID)
+			raw, err := os.ReadFile(filepath.Join(a.Project, ".git", reviewPackagesFile))
+			if err != nil {
+				t.Fatalf("read marshal-packages: %v", err)
+			}
+			if got := strings.TrimSpace(string(raw)); got != dir {
+				t.Fatalf("marshal-packages = %q, want %q", got, dir)
+			}
+		})
+	}
+}
+
 // TestReviewPackagesFileIsRemovedWhenGone: the reference is removed when there
 // is no implementer, or its folder is gone.
 func TestReviewPackagesFileIsRemovedWhenGone(t *testing.T) {

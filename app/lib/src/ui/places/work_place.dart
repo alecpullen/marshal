@@ -1495,6 +1495,7 @@ class _TranscriptModalBodyState extends State<TranscriptModalBody> {
                 ),
               )
             : Transcript(
+                kind: TranscriptKind.worker,
                 store: store,
                 view: _view,
                 now: widget.now,

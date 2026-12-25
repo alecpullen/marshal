@@ -29,14 +29,63 @@ void main() {
     expect(align.alignment, Alignment.centerRight);
   });
 
-  testWidgets('it is outlined by the one border and has no fill', (
+  testWidgets('the person’s bubble is tinted, the agent’s outlined on card', (
     tester,
   ) async {
     await pumpKit(tester, const TurnPrompt(text: 'Hello'));
-    final d = decorationUnder(tester, find.byType(TurnPrompt));
-    expect(d.color, isNull);
-    expect(borderColour(d), e.border);
-    expect(d.borderRadius, BorderRadius.circular(Radii.control));
+    final own = decorationUnder(tester, find.byType(TurnPrompt));
+    expect(own.color, e.selected);
+    expect(own.border, isNull);
+
+    await pumpKit(tester, const AgentBubble(child: Text('Done')));
+    final agent = decorationUnder(tester, find.byType(AgentBubble));
+    expect(agent.color, e.card);
+    expect(borderColour(agent), e.border);
+  });
+
+  testWidgets('a named prompt is a row on the left, with no bubble', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 500,
+        child: TurnPrompt(text: 'Hello', speaker: 'You'),
+      ),
+    );
+    expect(find.text('You'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(TurnPrompt),
+        matching: find.byType(DecoratedBox),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a long bubble stops at its widest, and fits a phone', (
+    tester,
+  ) async {
+    for (final width in const [Layout.reading, Layout.phone]) {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: width,
+          child: AgentBubble(child: Text('word ' * 200)),
+        ),
+      );
+      final bubble = tester.getSize(
+        find
+            .descendant(
+              of: find.byType(AgentBubble),
+              matching: find.byType(DecoratedBox),
+            )
+            .first,
+      );
+      expect(bubble.width, lessThanOrEqualTo(Layout.bubble));
+      expect(bubble.width, greaterThan(width * .7));
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('two lines stay two lines', (tester) async {

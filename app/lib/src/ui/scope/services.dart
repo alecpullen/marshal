@@ -6,6 +6,7 @@ import '../../model/composer_model.dart';
 import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart';
 import '../../model/floor_seen_model.dart';
+import '../../model/general_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/inference_model.dart';
 import '../../model/inbox_model.dart';
@@ -219,9 +220,14 @@ class Preferences {
     this.readPreference,
     this.writePreference,
     this.density = Density.reading,
+    this.general,
   });
 
   final String? Function(String key)? readPreference;
   final void Function(String key, String value)? writePreference;
   final Density density;
+
+  /// The device's preferences a screen listens to, such as the transcript
+  /// layouts. Null keeps a choice for the open transcript only.
+  final GeneralPreferences? general;
 }

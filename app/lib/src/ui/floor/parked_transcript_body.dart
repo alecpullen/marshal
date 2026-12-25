@@ -234,7 +234,7 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
         const Hairline(),
         Expanded(
           child: Transcript(
-            worker: true,
+            kind: TranscriptKind.worker,
             store: store.stack!,
             view: _view,
             now: widget.now,

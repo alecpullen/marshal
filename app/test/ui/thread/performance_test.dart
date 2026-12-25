@@ -97,7 +97,7 @@ void main() {
 
     await tester.pumpWidget(
       EmberApp(
-        home: Transcript(store: store, view: view),
+        home: Transcript(kind: TranscriptKind.coding, store: store, view: view),
       ),
     );
     await tester.pumpAndSettle();
@@ -152,7 +152,7 @@ void main() {
 
     await tester.pumpWidget(
       EmberApp(
-        home: Transcript(store: store, view: view),
+        home: Transcript(kind: TranscriptKind.coding, store: store, view: view),
       ),
     );
     await tester.pumpAndSettle();

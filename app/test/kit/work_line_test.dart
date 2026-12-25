@@ -41,4 +41,23 @@ void main() {
     final span = text.textSpan! as TextSpan;
     expect((span.children!.single as TextSpan).style!.color, e.err);
   });
+
+  testWidgets('a quiet one has no rules and no Show, and still opens', (
+    tester,
+  ) async {
+    var taps = 0;
+    await pumpKit(
+      tester,
+      WorkLine(
+        quiet: true,
+        words: 'Worked for 13 min',
+        open: false,
+        onTap: () => taps++,
+      ),
+    );
+    expect(find.text('Show'), findsNothing);
+    expect(decorationUnder(tester, find.byType(WorkLine)).border, isNull);
+    await tester.tap(find.textContaining('Worked for 13 min'));
+    expect(taps, 1);
+  });
 }

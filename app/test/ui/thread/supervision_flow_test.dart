@@ -746,8 +746,12 @@ void main() {
     // drawing beside the failure.
     expect(find.text('Fix the login bug'), findsOneWidget);
     expect(find.text('A terminal is attached'), findsWidgets);
+    // The list follows its live end, so the prompt may be above the window.
     expect(
-      find.text('Clean up the test fixtures and wire session supervision.'),
+      find.text(
+        'Clean up the test fixtures and wire session supervision.',
+        skipOffstage: false,
+      ),
       findsOneWidget,
     );
     expect(find.text('Steer the agent…'), findsOneWidget);

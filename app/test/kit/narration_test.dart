@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -102,5 +103,61 @@ void main() {
     expect(link.style!.color, tokens().accent);
     expect(words.style!.color, tokens().reading.color);
     expect(words.recognizer, isNull);
+  });
+
+  const table =
+      '| Setting | Where it is read | What changing it affects |\n'
+      '|---|---|---|\n'
+      '| max_attempts | queue/worker.go | Every job of every project |';
+
+  Finder cell(String words) => find.text(words, findRichText: true);
+
+  /// Whether no word of the cell saying [words] is broken across lines.
+  bool whole(WidgetTester tester, String words) {
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.byWidgetPredicate(
+        (w) => w is RichText && w.text.toPlainText() == words,
+      ),
+    );
+    return paragraph.size.width >=
+        paragraph.getMinIntrinsicWidth(double.infinity).floorToDouble();
+  }
+
+  testWidgets('a table that fits fills the width and does not pan', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      const SizedBox(width: 700, child: Narration(text: table)),
+    );
+    expect(tester.getSize(find.byType(Table)).width, moreOrLessEquals(700));
+    expect(find.byTooltip('Show more columns'), findsNothing);
+  });
+
+  testWidgets('a table too wide for its words pans, and breaks none of them', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      const SizedBox(width: 200, child: Narration(text: table)),
+    );
+    for (final words in [
+      'Setting',
+      'max_attempts',
+      'What changing it affects',
+    ]) {
+      expect(whole(tester, words), isTrue, reason: words);
+    }
+    expect(tester.getSize(find.byType(Table)).width, greaterThan(200));
+    final before = tester.getTopLeft(cell('Setting')).dx;
+    await tester.tap(find.byTooltip('Show more columns'));
+    await tester.pump();
+    expect(tester.getTopLeft(cell('Setting')).dx, lessThan(before));
+    await tester.drag(find.byType(Table), const Offset(400, 0));
+    await tester.pump();
+    expect(tester.getTopLeft(cell('Setting')).dx, before);
+    // Nothing around it can scroll sideways.
+    expect(find.byType(Scrollable), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

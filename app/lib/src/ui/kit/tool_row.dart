@@ -91,7 +91,10 @@ class ToolRow extends StatelessWidget {
             const SizedBox(width: Space.s8),
           ],
           if (showStatus)
-            Flexible(
+            // Its own width up to a cap, so the target and the result share
+            // everything that is left and the row runs to its right edge.
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: Sizes.propertyLabel),
               child: Text(
                 verb,
                 style: e.mono.tint(e.muted),

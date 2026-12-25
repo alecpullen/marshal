@@ -193,6 +193,7 @@ Rules:
 | Inspector | 400 wide docked |
 | Floor inspector | 360 wide docked |
 | Reading column | 760 maximum |
+| Chat bubble | 600 maximum |
 | Page | 1180 maximum; 860 for a single list |
 | Page padding | 24 sides, 20 top |
 | Command palette | 560 wide maximum, at most 60% of the window height |
@@ -205,7 +206,9 @@ Rules:
 - Every screen is built for all three widths and never scrolls sideways, and no
   screen carries a horizontal scrollable. A `DagCanvas` whose columns do not
   fit at their least width pans inside its own frame itself — by a drag, a
-  horizontal wheel or an edge chevron — and is clipped there (§10).
+  horizontal wheel or an edge chevron — and is clipped there (§10). A table in
+  `Narration` whose words do not fit pans inside its own frame in the same way.
+  Neither is a scrollable, and nothing else pans.
 - Content does not stretch to fill a wide window; it stops at its maximum.
 - **Groups are separated by space and a section label**, not by a bordered
   box. A list group is not wrapped in a border.
@@ -278,16 +281,17 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `CommandPalette` | The searchable list of places, items and actions | R7. A `card`-filled `Surface` (`Layout.palette` = 560 wide) at most 60% of the window tall, with the scrim behind it. A `Field.search` takes the keyboard; results are grouped under their `label`, each row showing the title (`body`), subtitle (`small` `muted`) and shortcut (`mono`). Every word of the query is a case-insensitive substring of the title and subtitle; ↑/↓ move the selection, Enter runs the entry and closes, Escape closes, and no match says "Nothing matches". Below `Layout.narrow` it fills the screen and names no shortcuts; More's Search opens it, and its "Search agents for …" entry opens the search sheet |
 | `PrCard` | A pull request with its CI | The only way a pull request is shown in a list |
 | `ThreadRow` | A thread in a list | Dot, title, kind icon |
-| `TurnPrompt` | What the user said | Bubbles uses a right-aligned bubble with a `card` fill. Flat uses left-aligned prose with a speaker label, timestamp when available and a horizontal separator. Both use the reading role |
+| `TurnPrompt` | What the person typed | In a chat (Bubbles), their bubble on the right: `selected` fill, `Radii.sheet` corners with a `Radii.bar` one at its bottom right, at most `Layout.bubble` wide; `note` puts a few words over it ("You steered"). With a `speaker` (Flat) a left-aligned row under a hairline, with the speaker and time; the agent's `TranscriptSpeaker` heads its part of the turn once. Both use the reading role |
+| `AgentBubble` | What the agent said, in a chat | The bubble on the left: `card` fill, one-pixel `border`, the person's corners mirrored, at most `Layout.bubble` wide. It holds the agent's messages and the step it is working on. Never in Flat, and never for anything but the agent |
 | `StepHeader` | A step as one row: its title and what came of it | No number. The title is the agent's headline, else the wire's label. The result is mono at the right, `err` when something failed. Transcript steps keep their type size and indentation as they finish. The running dot marks the current step; its disclosure folds the step's calls |
-| `WorkLine` | One line for what is folded beneath it | A finished turn's work ("Worked for 13 min · 4 steps"), earlier steps, repeated warnings, a written report. Failures inside are counted on it, in words and `err`. It says Show or Hide. With `lead`, pressing the line goes to what it names ("Updated the spec and plan 2 · 40 s" opens the documents) and Show or Hide is its own control at the end |
+| `WorkLine` | One line for what is folded beneath it | `quiet` is the chat's: no rules and no Show or Hide, only the chevron and the words. A finished turn's work ("Worked for 13 min · 4 steps"), earlier steps, repeated warnings, a written report. Failures inside are counted on it, in words and `err`. It says Show or Hide. With `lead`, pressing the line goes to what it names ("Updated the spec and plan 2 · 40 s" opens the documents) and Show or Hide is its own control at the end |
 | `ProgressLines` | The daemon's lines about work items, between the turns of a thread | Oldest first, `small` in `muted`, each with its time, and the item's title where there is more than one. No icon, rule or fill: quieter than anything said. Past four, the older ones are folded behind "Show 3 earlier updates" (one line is never folded by itself). Nothing animates |
 | `TaskCard` | A long or machine-written prompt, short | On `surface`, full width, left, so it never reads as the person's words. A job's title and one sentence, or three lines of the first paragraph; links; "Show it all". Typed text stays a `TurnPrompt` |
 | `FindingRow` | One recorded review finding | Title, one sentence, file in mono. The title and sentence draw `` `code` `` in the mono role and `**bold**` at weight 600, without their markers. A finding a repair must answer says "Blocking" or "Should fix"; a nit says nothing. Taken from the record, never from prose |
 | `ToolRow` | One tool call | Verb and target in mono, the result at the right. Indented to the step's text. Transcript calls show a compact outcome mark and a chevron when the output can open inline. `err` colours a failed outcome |
 | `DocumentPanel` | The documents beside a talk: the spec and the plans (§10) | A tab for each (no tab row while there is no document to name), then the current one's words block by block. What changed since the last look is filled `diffAdded` and says "Changed", so it is never colour alone. A commented block is filled `selected`, each comment under it behind an `accent` bar with who and when and a control that resolves it. A block is a control: pressing it, or Enter on it, opens a comment field under it (Escape closes it, `⌘↵`/`Ctrl+↵` adds). `docked` draws it on `surface` behind a hairline with a close control, `Layout.documents` wide and never under `Layout.documentsMin`; on its own page it has neither, and a line says a paragraph can be pressed |
 | `PlansCard` | The card that approves plans (§10) | The plans in build order, what the factory's check found, and at most one primary. A `quiet` action has no outline; it is the way out in every state that still waits on the person. It guards a press: buttons ignore presses for 600 ms after the card appears or changes, a held key presses once, nothing takes the keyboard by itself, and `busy` replaces the buttons while a request is out |
-| `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour. A link is its words alone unless `linkFor` answers what following it does: then it is `accent` and underlined, as a `PropertyList` value that opens something is. `document` sizes headings by their level (`heading`, `title`, `strong`), for a part of a document |
+| `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour. A table's columns are each at least as wide as their longest word, and share the rest of the width by what they hold. When the words alone are wider than the space, the table pans inside its own frame, by a finger, a trackpad, a horizontal wheel or the two chevrons under it, as a `DagCanvas` does (§4). A link is its words alone unless `linkFor` answers what following it does: then it is `accent` and underlined, as a `PropertyList` value that opens something is. `document` sizes headings by their level (`heading`, `title`, `strong`), for a part of a document |
 | `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, the agent's thinking, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | A running dot, headline, and latest line. Inline transcript calls use a quiet dot and elapsed time when the start is known. The factory run view can show a progress bar |
@@ -534,12 +538,18 @@ bound to what was frozen. Closing it loses nothing: the plan, the specification
 and the selection belong to the thread while the app is open.
 
 Transcript layout is independent of reading density. The transcript's
-`Tabs` switch between *Bubbles* (default for discussions) and *Flat*
-(default for coding sessions and workers). Both keep calls in order and
-expand output in place. A local layout override belongs to the thread view,
-so switching keeps the draft, open details and reading position. Flat uses
-`TranscriptSpeaker` for the speaker and recorded time above prose, and no
-vertical rail. Historical task cards and pinned requests retain their actions.
+`Tabs` switch between *Bubbles*, a chat (default for discussions, Marshal's
+threads and Factory watch), and *Flat*, a log (default for coding sessions).
+A factory worker's transcript is always Flat and draws no tabs. In Bubbles the
+person's bubble is on the right and the agent's on the left, the work is one
+quiet `WorkLine` under the answer, and the running step stays in view in the
+agent's bubble. In Flat there are no bubbles: a `TranscriptSpeaker` names
+and times each thing the person said and heads the agent's part of each turn,
+and steps are in line. The choice is
+kept on the device (`GeneralPreferences`), one for chats and one for coding
+sessions, and applies to every open transcript of that kind. Switching keeps the
+draft, open details and reading position. Historical task cards and pinned
+requests retain their actions. There is no vertical rail.
 The worker transcript sheet also uses a quiet dot and a status label.
 Transcript status changes can fade with the kit motion. Disclosures open
 immediately and scrolling follows only while the reader is at the live end.

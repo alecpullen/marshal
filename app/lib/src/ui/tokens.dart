@@ -597,6 +597,9 @@ abstract final class Layout {
   /// The reading column's maximum.
   static const double reading = 760;
 
+  /// The widest a transcript's chat bubble grows.
+  static const double bubble = 600;
+
   /// A page's maximum.
   static const double page = 1180;
 

@@ -550,11 +550,9 @@ void main() {
     final navigation = recordNavigation(tester);
     await pumpStudio(tester, navigation: navigation, parent: _longParent);
 
-    // The person opens the running turn's earlier steps, returns to the live
-    // end, scrolls up from it and types in the parent's field: the choices
-    // live in the shell-held view state.
-    await tester.tap(find.textContaining('earlier steps', findRichText: true));
-    await settleIo(tester);
+    // The parent is a coding session, so every step is in line. The person
+    // goes to the live end, scrolls up from it and types in the parent's
+    // field: the choices live in the shell-held view state.
     // Moved by the controller: a drag past the end stretches the content.
     final controller = tester.widget<ListView>(parentList().first).controller!;
     controller.jumpTo(controller.position.maxScrollExtent);

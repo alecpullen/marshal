@@ -31,13 +31,20 @@ class GeneralPreferences extends ChangeNotifier {
   GeneralPreferences({
     String? appearance,
     String? density,
+    String? chatLayout,
+    String? codingLayout,
     void Function(String key, String value)? save,
   }) : _save = save,
+       _chatLayout = _saved(TranscriptLayout.values, chatLayout),
+       _codingLayout = _saved(TranscriptLayout.values, codingLayout),
        _appearance = _saved(Appearance.values, appearance) ?? Appearance.system,
        _density = _saved(Density.values, density) ?? Density.reading;
 
   Appearance _appearance;
   Density _density;
+
+  TranscriptLayout? _chatLayout;
+  TranscriptLayout? _codingLayout;
 
   /// Where this device keeps a choice, or null where nothing keeps it.
   final void Function(String key, String value)? _save;
@@ -54,6 +61,28 @@ class GeneralPreferences extends ChangeNotifier {
 
   /// What a transcript opens as; a thread's own switch still overrides it.
   Density get density => _density;
+
+  /// The layout the person last chose for transcripts of [kind], or null when
+  /// they chose none. A factory worker's has no choice.
+  TranscriptLayout? layoutFor(TranscriptKind kind) => switch (kind) {
+    TranscriptKind.chat => _chatLayout,
+    TranscriptKind.coding => _codingLayout,
+    TranscriptKind.worker => null,
+  };
+
+  void setLayout(TranscriptKind kind, TranscriptLayout next) {
+    if (kind == TranscriptKind.worker || layoutFor(kind) == next) return;
+    if (kind == TranscriptKind.chat) {
+      _chatLayout = next;
+    } else {
+      _codingLayout = next;
+    }
+    notifyListeners();
+    _save?.call(
+      kind == TranscriptKind.chat ? 'layout.talks' : 'layout.coding',
+      next.name,
+    );
+  }
 
   /// The brightness the whole Studio follows; null is the system's.
   Brightness? get brightness => switch (_appearance) {

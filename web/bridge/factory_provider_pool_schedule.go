@@ -328,8 +328,8 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 			if until, ok := c.obs.routeCapacityUntil[profile]; ok {
 				cap.Until = until
 			}
-			if p := c.obs.providers[profile]; p != nil && now.Before(p.until) && p.until.After(cap.Until) {
-				cap.Until = p.until
+			if until, held := c.poolRoutePausedLocked(route, now); held && until.After(cap.Until) {
+				cap.Until = until
 			}
 			out[profile] = cap
 		}

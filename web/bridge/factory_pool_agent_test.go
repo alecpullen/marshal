@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/web/bridge/contract"
 )
@@ -376,5 +377,95 @@ func TestReportsSkipAnAgentPoolRoute(t *testing.T) {
 	}
 	if got := factoryReportRouteWithPool(conf, []FactoryProviderPoolRoute{agentPoolHaiku}); got != nil {
 		t.Fatalf("an agents-only pool structured a report: %s", got)
+	}
+}
+
+// agentScheduleRoutes is a pool whose first route is an agent and whose second
+// is a Marshal model, the order a pool with an agent in front takes.
+func agentScheduleRoutes() []FactoryProviderPoolRoute {
+	return []FactoryProviderPoolRoute{agentPoolHaiku, {Model: "beta/model"}}
+}
+
+func agentScheduleSettings() FactoryHostSettings {
+	return FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{
+			{Name: "pilot", Routes: agentScheduleRoutes()},
+		},
+		ProviderBudgets: map[string]FactoryProviderBudget{
+			"agent:claude": {Turns: 2, Requests: 2},
+			"beta":         {Turns: 4},
+		},
+	}
+}
+
+// TestPoolRouteSkipsAPausedAgent pins that a pause of the agent holds its agent
+// route, and the pool falls to its model.
+func TestPoolRouteSkipsAPausedAgent(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(nil, nil, clock.now)
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	routes := agentScheduleRoutes()
+	capacity := c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), clock.now())
+	if capacity["agent:claude"].Until.IsZero() {
+		t.Fatalf("the agent's capacity after its pause is %+v, want its pause until", capacity["agent:claude"])
+	}
+	route, _, ok := factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
+	if !ok || route.Model != "beta/model" {
+		t.Fatalf("selected %+v/%v, want the model while the agent is paused", route, ok)
+	}
+}
+
+// TestPoolRouteSkipsAPausedAgentModel pins that a pause of the agent's model
+// holds only the route on that model.
+func TestPoolRouteSkipsAPausedAgentModel(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(nil, nil, clock.now)
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude/haiku", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	routes := agentScheduleRoutes()
+	capacity := c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), clock.now())
+	route, _, ok := factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
+	if !ok || route.Model != "beta/model" {
+		t.Fatalf("selected %+v/%v, want the model while the agent's model is paused", route, ok)
+	}
+	clock.advance(2*time.Minute + time.Second)
+	capacity = c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), clock.now())
+	route, _, ok = factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
+	if !ok || route.Model != "agent:claude/haiku" {
+		t.Fatalf("after the model's pause lifted selected %+v/%v, want the agent route", route, ok)
+	}
+}
+
+// TestPoolRouteSkipsAnAgentAtItsPlanThreshold pins that an agent's plan usage at
+// the host's threshold holds its route, read under the agent's own name.
+func TestPoolRouteSkipsAnAgentAtItsPlanThreshold(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
+	usage := newPlanUsageStub(reading("agent:claude", "week", 0.98, 40*time.Minute, clock.at))
+	c := NewFactoryController(nil, nil, clock.now)
+	c.SetPlanUsage(usage.seam())
+	routes := agentScheduleRoutes()
+	capacity := c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), clock.now())
+	if !capacity["agent:claude"].Held {
+		t.Fatalf("the agent's capacity at 98%% is %+v, want it held", capacity["agent:claude"])
+	}
+	route, _, ok := factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
+	if !ok || route.Model != "beta/model" {
+		t.Fatalf("selected %+v/%v, want the model while the agent is at its threshold", route, ok)
+	}
+}
+
+// TestPoolWaitNamesThePausedAgent pins that when every route of a pool is
+// paused, the wait names the agent whose pause lifts first.
+func TestPoolWaitNamesThePausedAgent(t *testing.T) {
+	clock := &safeClock{at: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
+	c := NewFactoryController(nil, nil, clock.now)
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "beta", RetryAfter: 10 * time.Minute, Cause: errors.New("HTTP 429")})
+	provider, until, waiting := c.poolProviderWait(agentScheduleRoutes(), clock.now())
+	if !waiting || provider != "agent:claude" {
+		t.Fatalf("wait = %q, %v, %v; want the paused agent", provider, until, waiting)
+	}
+	if !until.After(clock.now()) || until.After(clock.now().Add(3*time.Minute)) {
+		t.Fatalf("the agent's wait lifts at %v, want about two minutes from now", until)
 	}
 }

@@ -229,7 +229,7 @@ func (c *FactoryController) poolProviderHeld(i FactoryItem, routes []FactoryProv
 		if profile == "" {
 			continue
 		}
-		if p := c.obs.providers[profile]; p != nil && now.Before(p.until) {
+		if _, held := c.poolRoutePausedLocked(route, now); held {
 			paused[profile] = true
 		}
 	}

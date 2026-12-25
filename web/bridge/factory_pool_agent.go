@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"strings"
+	"time"
 )
 
 // Factory provider lists (docs/provider-lists/feature-spec.md, L1 to L8).
@@ -75,4 +76,22 @@ func factoryPoolRoutePauses(route FactoryProviderPoolRoute) []string {
 		return []string{profile}
 	}
 	return nil
+}
+
+// poolRoutePausedLocked reports whether a pause holds route now: a pause of its
+// provider or, for an agent route, of its agent or the agent's model (provider
+// lists L5). It answers the latest lift among the pauses that hold it. The
+// caller holds c.obsMu.
+func (c *FactoryController) poolRoutePausedLocked(route FactoryProviderPoolRoute, now time.Time) (time.Time, bool) {
+	var until time.Time
+	held := false
+	for _, name := range factoryPoolRoutePauses(route) {
+		if p := c.obs.providers[name]; p != nil && now.Before(p.until) {
+			held = true
+			if p.until.After(until) {
+				until = p.until
+			}
+		}
+	}
+	return until, held
 }

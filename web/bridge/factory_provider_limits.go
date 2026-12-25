@@ -515,8 +515,8 @@ func (c *FactoryController) poolProviderWait(routes []FactoryProviderPoolRoute, 
 		if profile == "" {
 			continue
 		}
-		if p := c.obs.providers[profile]; p != nil && now.Before(p.until) {
-			paused[profile] = p.until
+		if until, held := c.poolRoutePausedLocked(route, now); held {
+			paused[profile] = until
 		}
 	}
 	c.obsMu.Unlock()

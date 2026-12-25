@@ -199,6 +199,12 @@ func factoryFieldValues(c FactoryConfig) map[string]json.RawMessage {
 	return values
 }
 
+// factoryMissingWorkspaceReason is the one sentence for a configuration that states
+// neither native nor a workspace: the defaults view and preflight both refuse with
+// it, and it names the two settings itself, so neither appends a "; name one in ..."
+// ending.
+const factoryMissingWorkspaceReason = "set config.native to true, or name a published workspace in config.workspace"
+
 // factoryMissingSetting is one setting a configuration still lacks after the
 // project's defaults are laid under it: the field a refusal names, the sentence
 // the defaults view gives it, and the phrase a thread card lists it with.
@@ -226,6 +232,10 @@ func (a *factoryAPI) factoryMissingSettings(c FactoryConfig) []factoryMissingSet
 	if len(c.ImplementerRouting) == 0 && strings.TrimSpace(c.ImplementerPool) == "" {
 		add("implementerRouting", "explicit implementer model required", "an implementer model (config.implementerRouting)")
 	}
+	// A reviewer pool does not replace a reviewer route: factoryValidateRoutes
+	// still requires config.reviewerRouting beside it (priority routing 2,
+	// task 1 step 3), so the reviewer side is missing exactly when no route is
+	// stated.
 	if len(c.ReviewerRouting) == 0 {
 		add("reviewerRouting", "explicit reviewer model required", "a reviewer model (config.reviewerRouting)")
 	}
@@ -247,7 +257,7 @@ func (a *factoryAPI) factoryMissingSettings(c FactoryConfig) []factoryMissingSet
 		// Native is never inherited, so an unset workspace means neither was
 		// stated: preflight refuses a handoff with neither. The sentence already
 		// names the two settings, so it carries no "; name one in ..." ending.
-		add("workspace", "set config.native to true, or name a published workspace in config.workspace", "native or a workspace (config.workspace)")
+		add("workspace", factoryMissingWorkspaceReason, "native or a workspace (config.workspace)")
 	}
 	return missing
 }

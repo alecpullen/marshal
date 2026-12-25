@@ -1292,7 +1292,7 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 		return factoryConfigRefusal("config.projectRoot", "trusted registered project required", nil)
 	}
 	if !c.Native && c.Workspace == "" {
-		return factoryConfigRefusal("config.workspace", "set config.native to true, or name a published workspace in config.workspace", nil)
+		return factoryConfigRefusal("config.workspace", factoryMissingWorkspaceReason, nil)
 	}
 	if c.Workspace != "" {
 		if strings.EqualFold(strings.TrimSpace(c.Workspace), "native") {

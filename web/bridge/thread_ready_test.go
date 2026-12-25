@@ -557,7 +557,6 @@ func TestThreadReadyNamesAnUnknownEdge(t *testing.T) {
 	rec := fx.newThread(fx.projectID)
 	token := fx.enroll(t, rec)
 	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
-	_ = rec
 
 	failure := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
 		"title": "Bad",
@@ -897,6 +896,59 @@ func TestThreadReadyKeepsAStatedWorkspace(t *testing.T) {
 	}
 	if got.RepoID != "other" || got.TargetBranch != "release" {
 		t.Fatalf("fills = %+v, want the stated repository and branch kept", got)
+	}
+}
+
+// TestThreadReadyKeepsAProjectWorkspace: a project that states a workspace at
+// either precedence level keeps it, and the card does not fill native beside
+// it. The fixture has no such workspace to resolve, so preflight refuses it as
+// unavailable — never as the cross-source native/workspace conflict.
+func TestThreadReadyKeepsAProjectWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings func() ProjectSettings
+	}{
+		{"factory default workspace", func() ProjectSettings {
+			return ProjectSettings{
+				Intake: ProjectIntake{RepoID: "repo-1"},
+				FactoryDefaults: &FactoryDefaults{
+					Workspace:          "repo:mine",
+					ImplementerRouting: json.RawMessage(`{"model":"test/model"}`),
+					ReviewerRouting:    json.RawMessage(`{"model":"test/model"}`),
+					ExpectedChecks:     []FactoryCheckKey{{Kind: "commit_status", Name: "gate"}},
+				},
+			}
+		}},
+		{"project agent workspace", func() ProjectSettings {
+			return ProjectSettings{
+				Intake:    ProjectIntake{RepoID: "repo-1"},
+				Workspace: "repo:mine",
+				FactoryDefaults: &FactoryDefaults{
+					ImplementerRouting: json.RawMessage(`{"model":"test/model"}`),
+					ReviewerRouting:    json.RawMessage(`{"model":"test/model"}`),
+					ExpectedChecks:     []FactoryCheckKey{{Kind: "commit_status", Name: "gate"}},
+				},
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newThreadReadyFixture(t)
+			fx.putSettings(t, fx.root, tc.settings())
+			rec := fx.newThread(fx.projectID)
+			token := fx.enroll(t, rec)
+			plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+
+			failure := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+				"title": "Workspace",
+				"plans": []map[string]any{{"document": plan1, "key": "one"}},
+			})
+			if strings.Contains(failure, "mutually exclusive") {
+				t.Fatalf("refusal = %q, want no native/workspace conflict", failure)
+			}
+			if !strings.Contains(failure, "workspace") {
+				t.Fatalf("refusal = %q, want the project's workspace reached preflight", failure)
+			}
+		})
 	}
 }
 

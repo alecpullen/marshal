@@ -482,6 +482,10 @@ var (
 	// ErrMarshalStudioRefused marks a call the Studio understood and refused: a setting or
 	// an operation it does not support. The tool exists.
 	ErrMarshalStudioRefused = errors.New("marshal studio: refused")
+	// ErrMarshalStudioNotFound is a built-in call the Studio understood and found no
+	// answer to: the item, project or worker it names is absent or not visible to this
+	// session. The tool exists.
+	ErrMarshalStudioNotFound = errors.New("marshal studio: not found")
 )
 
 // MarshalStudioOptions is one session's built-in client: where it dials, what it
@@ -625,7 +629,9 @@ func marshalStudioFailure(payload string) error {
 	case "unavailable":
 		return fmt.Errorf("%w: %s", ErrMarshalStudioUnavailable, reason)
 	case "not_found":
-		return fmt.Errorf("%w: %s", ErrMarshalStudioUnknown, reason)
+		// The tool exists and answered that the thing it was understood to look
+		// for is absent: a refusal of the call, never an unknown tool.
+		return fmt.Errorf("%w: %s", ErrMarshalStudioNotFound, reason)
 	case "unsupported":
 		return fmt.Errorf("%w: %s", ErrMarshalStudioRefused, reason)
 	default:

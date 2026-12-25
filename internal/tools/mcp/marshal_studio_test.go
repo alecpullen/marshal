@@ -944,3 +944,26 @@ func TestStudioRefusalIsNotAnUnknownTool(t *testing.T) {
 		t.Fatalf("refusal = %q, must not say unknown tool", err.Error())
 	}
 }
+
+// TestStudioNotFoundIsNotAnUnknownTool: a not_found answer is a refusal of a call
+// the Studio understood, not an unknown tool: it keeps the instance's message,
+// matches ErrMarshalStudioNotFound, and neither matches ErrMarshalStudioUnknown
+// nor says "unknown tool".
+func TestStudioNotFoundIsNotAnUnknownTool(t *testing.T) {
+	err := marshalStudioFailure(`{"code":"not_found","message":"the item is not here"}`)
+	if err == nil {
+		t.Fatal("a not_found answer reported success")
+	}
+	if !errors.Is(err, ErrMarshalStudioNotFound) {
+		t.Fatalf("not_found = %v, want ErrMarshalStudioNotFound", err)
+	}
+	if errors.Is(err, ErrMarshalStudioUnknown) {
+		t.Fatalf("not_found = %v, must not match ErrMarshalStudioUnknown", err)
+	}
+	if !strings.Contains(err.Error(), "the item is not here") {
+		t.Fatalf("not_found = %q, want the instance's message", err.Error())
+	}
+	if strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("not_found = %q, must not say unknown tool", err.Error())
+	}
+}

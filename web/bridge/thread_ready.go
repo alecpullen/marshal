@@ -788,15 +788,15 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	asksPerson := false
 	for at := range checked {
 		p := &checked[at]
-		// The plan's configuration is decoded strictly, filled with what has one
-		// answer, and stored back into the arguments the card keeps so the press
-		// sends the same settings the check read.
+		// The plan's configuration is decoded strictly, filled with the repository
+		// that has one answer, and stored back into the arguments the card keeps
+		// so the press sends the same settings the check read.
 		config, derr := decodeFactoryToolConfig(p.args.Config)
 		if derr != nil {
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(derr)))
 			continue
 		}
-		config = s.threadReadyFillConfig(config, s.threadReadyProjectRepos(p.projectID))
+		config = s.threadReadyFillRepo(config, s.threadReadyProjectRepos(ctx, p.projectID))
 		raw, merr := threadReadyRawConfig(config)
 		if merr != nil {
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(merr)))
@@ -821,10 +821,40 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		}
 		// Lay the project's defaults under the filled configuration and list
 		// every setting the plan still lacks, before PrepareDraft runs.
-		_, missing, rerr := s.threadReadyPlanConfig(req)
+		resolvedConfig, missing, rerr := s.threadReadyPlanConfig(req)
 		if rerr != nil {
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(rerr)))
 			continue
+		}
+		// Fill what still has one answer only after the project's defaults are
+		// under the plan: a workspace the project states at either precedence
+		// level is a workspace, and native beside it would conflict. The branch
+		// comes from its repository's default only when neither the plan nor the
+		// project states one, and native only when neither native nor a workspace
+		// is resolved.
+		filled := false
+		if strings.TrimSpace(resolvedConfig.TargetBranch) == "" {
+			if branch := s.threadReadyRepoBranch(req.Config.RepoID); branch != "" {
+				req.Config.TargetBranch = branch
+				filled = true
+			}
+		}
+		if !resolvedConfig.Native && strings.TrimSpace(resolvedConfig.Workspace) == "" {
+			req.Config.Native = true
+			filled = true
+		}
+		if filled {
+			raw, merr = threadReadyRawConfig(req.Config)
+			if merr != nil {
+				problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(merr)))
+				continue
+			}
+			p.args.Config = raw
+			_, missing, rerr = s.threadReadyPlanConfig(req)
+			if rerr != nil {
+				problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(rerr)))
+				continue
+			}
 		}
 		if len(missing) > 0 {
 			phrases := make([]string, 0, len(missing))
@@ -1032,9 +1062,11 @@ func (s *Server) threadReadyItemProject(id string) (string, bool) {
 	if s == nil || s.factory == nil || id == "" {
 		return "", false
 	}
-	items := s.factory.List()
+	var items []FactoryItem
 	if reader, ok := s.factory.(factoryListAllReader); ok {
 		items = reader.ListAll()
+	} else {
+		items = s.factory.List()
 	}
 	for _, item := range items {
 		if item.ID == id {
@@ -1062,17 +1094,40 @@ func (s *Server) threadReadyPlanConfig(req FactoryCreate) (FactoryConfig, []fact
 // repoIDs holds exactly one, the branch from that repository's default, and native when
 // neither native nor a workspace is stated. It changes nothing that is stated.
 func (s *Server) threadReadyFillConfig(c FactoryConfig, repoIDs []string) FactoryConfig {
+	c = s.threadReadyFillRepo(c, repoIDs)
+	c = s.threadReadyFillBranch(c)
+	if !c.Native && strings.TrimSpace(c.Workspace) == "" {
+		c.Native = true
+	}
+	return c
+}
+
+// threadReadyFillRepo fills the repository when repoIDs holds exactly one and c
+// states none. It runs before resolution, because the project's defaults are
+// chosen by the project and the repository only bounds what the plan sends.
+func (s *Server) threadReadyFillRepo(c FactoryConfig, repoIDs []string) FactoryConfig {
 	if strings.TrimSpace(c.RepoID) == "" && len(repoIDs) == 1 {
 		c.RepoID = repoIDs[0]
 	}
-	if strings.TrimSpace(c.TargetBranch) == "" && strings.TrimSpace(c.RepoID) != "" &&
-		s != nil && s.fleet != nil && s.fleet.ws != nil {
-		if repo, ok := s.fleet.ws.Repo(strings.TrimSpace(c.RepoID)); ok {
-			c.TargetBranch = strings.TrimSpace(repo.Branch)
-		}
+	return c
+}
+
+// threadReadyRepoBranch answers the default branch of a registered repository, or
+// "" when it is unknown or has none.
+func (s *Server) threadReadyRepoBranch(repoID string) string {
+	if strings.TrimSpace(repoID) == "" || s == nil || s.fleet == nil || s.fleet.ws == nil {
+		return ""
 	}
-	if !c.Native && strings.TrimSpace(c.Workspace) == "" {
-		c.Native = true
+	if repo, ok := s.fleet.ws.Repo(strings.TrimSpace(repoID)); ok {
+		return strings.TrimSpace(repo.Branch)
+	}
+	return ""
+}
+
+// threadReadyFillBranch fills an unstated target branch from its repository's default.
+func (s *Server) threadReadyFillBranch(c FactoryConfig) FactoryConfig {
+	if strings.TrimSpace(c.TargetBranch) == "" {
+		c.TargetBranch = s.threadReadyRepoBranch(c.RepoID)
 	}
 	return c
 }
@@ -1082,7 +1137,7 @@ func (s *Server) threadReadyFillConfig(c FactoryConfig, repoIDs []string) Factor
 // repository whose URL names the project's own origin remote, as factory_defaults
 // and factory_projects read it. A project that names neither answers none; the
 // only repository on the host is never taken for the project's.
-func (s *Server) threadReadyProjectRepos(projectID string) []string {
+func (s *Server) threadReadyProjectRepos(ctx context.Context, projectID string) []string {
 	if s == nil || s.fleet == nil || s.fleet.ws == nil {
 		return nil
 	}
@@ -1096,7 +1151,7 @@ func (s *Server) threadReadyProjectRepos(projectID string) []string {
 		}
 		return nil
 	}
-	identity := s.factoryProjectIdentityOf(context.Background(), root)
+	identity := s.factoryProjectIdentityOf(ctx, root)
 	if identity.Repository == "" {
 		return nil
 	}

@@ -205,8 +205,23 @@ void main() {
       width: 1100,
       height: 1700,
     );
-    expect(find.text('No lane free'), findsWidgets);
-    expect(find.text('Next'), findsWidgets);
+    // One open row is next in each of the three tiers; the full row in each is
+    // not, whichever tier it sits in.
+    expect(find.text('Next'), findsNWidgets(3));
+    final fullRows = find.byWidgetPredicate(
+      (w) =>
+          w is Semantics && (w.properties.label ?? '').contains('No lane free'),
+    );
+    expect(fullRows, findsNWidgets(3));
+    for (final row in fullRows.evaluate()) {
+      expect(
+        find.descendant(
+          of: find.byWidget(row.widget),
+          matching: find.text('Next'),
+        ),
+        findsNothing,
+      );
+    }
   });
 
   testWidgets('a phone puts the switch under the line', (tester) async {

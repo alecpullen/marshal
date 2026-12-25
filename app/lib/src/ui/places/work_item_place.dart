@@ -4,9 +4,10 @@ import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/factory_hold.dart';
+import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
-import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/factory_usage_model.dart';
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart';
 import '../../model/inference_model.dart';
@@ -14,7 +15,6 @@ import '../../model/item_overview_store.dart';
 import '../../model/item_pictures_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/model_words.dart';
-import '../../model/factory_priority.dart';
 import '../../model/parked_transcript_store.dart';
 import '../../model/pulls_model.dart';
 import '../../model/revision_model.dart';
@@ -318,7 +318,12 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final inference = StudioScope.maybeOf(context)?.attention.inference;
+    // A dependency, not a plain lookup: a scope that is replaced rebinds here.
+    final inference = context
+        .dependOnInheritedWidgetOfExactType<StudioScope>()
+        ?.services
+        .attention
+        .inference;
     if (identical(inference, _inference)) return;
     _inference?.removeListener(_changed);
     _inference = inference;

@@ -2688,9 +2688,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _backAction()?.call();
   }
 
-  /// Opens [next] as the screen's place, whether a row, a control or a key
-  /// asked for it: one path, so every entry point clears the notice and sets
-  /// the place the same way (f9-parity decision 6).
   /// Opens the Order tab of Inference settings, asking about an unsaved edit
   /// first as every other way out of the place does. The tab is set only once
   /// the person has agreed to leave.
@@ -2701,6 +2698,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _go(const Place(PlaceKind.settings, section: 'inference'));
   }
 
+  /// Opens [next] as the screen's place, whether a row, a control or a key
+  /// asked for it: one path, so every entry point clears the notice and sets
+  /// the place the same way (f9-parity decision 6).
   void _go(Place next) {
     // Closing a worker replaces its address, so Back does not open it again.
     final closing = _place.worker != null && next == _place.withWorker(null);

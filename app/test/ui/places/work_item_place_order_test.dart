@@ -78,7 +78,11 @@ Future<void> _pumpPage(
     height: 900,
   );
   await tester.pumpAndSettle();
-  for (var i = 0; i < 40 && find.byType(Btn).evaluate().isEmpty; i++) {
+  for (
+    var i = 0;
+    i < 40 && find.widgetWithText(Btn, 'High').evaluate().isEmpty;
+    i++
+  ) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 25)),
     );
@@ -115,6 +119,9 @@ void main() {
         pool: 'factory',
         pinnedRoute: {'model': 'openscale.so/deepseek-v4.1-flash'},
       ),
+      // Passed, so the absence below is because the item is pinned, not
+      // because no handler was given.
+      onOpenOrder: () {},
     );
     await tester.tap(find.widgetWithText(Btn, 'High').first);
     await tester.pumpAndSettle();

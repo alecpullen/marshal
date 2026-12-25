@@ -5882,8 +5882,6 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
-  // A check outside Marshal that waits for the person (checks-waiting spec W5):
-  // the item's page names the check, its own words and its link.
   // The priority menu says each tier's order, and ends with *Change the order*
   // (provider lists S7): the words are the Order tab's for this item's pool.
   ScreenCase(
@@ -5912,6 +5910,8 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A check outside Marshal that waits for the person (checks-waiting spec W5):
+  // the item's page names the check, its own words and its link.
   ScreenCase(
     name: 'work item · a check waits for you',
     ready: () => _awaitedCheckScreen(),
@@ -7695,6 +7695,14 @@ final screens = <ScreenCase>[
   ScreenCase(
     name: 'Inference order · add sheet',
     ready: () => _addSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _addSheet(state: kind),
+    },
+  ),
+  // Picture 3: the sheet once a provider and its model are chosen.
+  ScreenCase(
+    name: 'Inference order · add sheet · provider chosen',
+    ready: () => _addSheet(chosen: true),
     states: {
       for (final kind in requiredStates) kind: () => _addSheet(state: kind),
     },
@@ -12563,9 +12571,10 @@ Widget _priorityMenu({StateKind? state}) => Opened(
 
 /// The add sheet opened over the Order tab, for High on the builds side. Only
 /// the ready page has an Add button, so the other states show the page alone.
-Widget _addSheet({StateKind? state}) {
+Widget _addSheet({StateKind? state, bool chosen = false}) {
   final page = _settings(section: 4, inferenceTab: 1, state: state);
   if (state != null) return page;
+  if (chosen) return _addSheetChosen(page);
   return Opened(
     open: (context) {
       unawaited(
@@ -12577,6 +12586,32 @@ Widget _addSheet({StateKind? state}) {
         ),
       );
       return true;
+    },
+    child: page,
+  );
+}
+
+/// The add sheet after a provider is chosen (picture 3): the provider row is
+/// selected, and the model, effort and note rows show under it. The sheet is
+/// drawn above the page, so the row is pressed from the root, once its frame
+/// has drawn it; a press that finds nothing is retried.
+Widget _addSheetChosen(Widget page) {
+  var opened = false;
+  return Opened(
+    open: (context) {
+      if (!opened) {
+        opened = true;
+        unawaited(
+          showOrderSheet(
+            context,
+            list: 'High',
+            side: OrderSide.builds,
+            additions: _orderAdditions(),
+          ),
+        );
+        return false;
+      }
+      return pressRowWhere((text) => text == 'Claude agent');
     },
     child: page,
   );

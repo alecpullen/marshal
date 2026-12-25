@@ -99,6 +99,10 @@ class _OrderSheetState extends State<_OrderSheet> {
       choices: _models,
     );
     if (ref == null || !mounted) return;
+    // The picker also answers a typed "provider/model". Only one of the chosen
+    // provider's own models is taken: a typed ref for another provider (or an
+    // agent under Reviews) would add that provider, not the one chosen here.
+    if (!_models.any((m) => m.ref == ref)) return;
     setState(() {
       _model = ref;
       _thinking = '';
@@ -216,7 +220,15 @@ class _OrderSheetState extends State<_OrderSheet> {
           runSpacing: Space.s8,
           children: [
             Btn('Cancel', onTap: () => Navigator.of(context).maybePop()),
-            Btn.primary(primaryLabel, onTap: ready ? _confirm : null),
+            // A disabled primary says what it waits for, as the other sheets do.
+            ready
+                ? Btn.primary(primaryLabel, onTap: _confirm)
+                : Tip(
+                    message: _provider == null
+                        ? 'Choose a provider first'
+                        : 'Choose a model first',
+                    child: Btn.primary(primaryLabel),
+                  ),
           ],
         ),
       ],

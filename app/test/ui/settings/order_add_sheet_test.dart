@@ -212,4 +212,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(answer.value, 'closed');
   });
+
+  testWidgets(
+    'a typed model of another provider is not taken for the chosen one',
+    (tester) async {
+      final many = OrderAddition(
+        id: 'agent:claude',
+        name: 'Claude agent',
+        fact: '',
+        agent: true,
+        models: [
+          for (var i = 0; i < 13; i++)
+            ModelChoice(
+              ref: 'agent:claude/m$i',
+              provider: 'agent:claude',
+              model: 'm$i',
+            ),
+        ],
+      );
+      final answer = ValueNotifier<Object?>(null);
+      await _open(tester, additions: [many], answer: answer);
+      await tester.tap(find.text('Claude agent'));
+      await tester.pumpAndSettle();
+      // Thirteen models open the picker, which offers the typed ref.
+      await tester.tap(find.text('Choose a model'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(EditableText).last,
+        'local/qwen3-coder',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Use this model as typed'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose a model'), findsOneWidget);
+      await tester.tap(find.text('Add to High').last);
+      await tester.pumpAndSettle();
+      expect(answer.value, isNull);
+    },
+  );
 }

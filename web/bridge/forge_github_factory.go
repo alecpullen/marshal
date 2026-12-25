@@ -313,6 +313,46 @@ func (g *githubForge) FindFactoryPR(ctx context.Context, repo Repo, head, base s
 	}
 	return found, nil
 }
+
+// BranchPRs lists the pull requests from head in this repository, in every
+// state, newest first, at most 10. It asks GitHub once, filtered by owner and
+// head branch, and keeps only the pull requests whose head repository is this
+// one.
+func (g *githubForge) BranchPRs(ctx context.Context, repo Repo, head string, cred Credential) ([]FactoryPR, error) {
+	head = strings.TrimSpace(head)
+	if head == "" {
+		return nil, fmt.Errorf("github: listing pull requests needs a branch")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	owner, name, err := parseOwnerRepo(repo.URL)
+	if err != nil {
+		return nil, err
+	}
+	path := root + "/pulls?state=all&sort=updated&direction=desc&per_page=30&head=" + url.QueryEscape(owner+":"+head)
+	var page []factoryGitHubPR
+	if _, err := g.factoryPage(ctx, repo, path, cred, &page); err != nil {
+		return nil, err
+	}
+	fullName := owner + "/" + name
+	out := make([]FactoryPR, 0, 10)
+	for _, p := range page {
+		if p.Head.Ref != head {
+			continue
+		}
+		if p.Head.Repo.FullName != "" && !strings.EqualFold(p.Head.Repo.FullName, fullName) {
+			continue
+		}
+		out = append(out, p.factory())
+		if len(out) >= 10 {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (g *githubForge) GetFactoryPR(ctx context.Context, repo Repo, number int, cred Credential) (FactoryPR, error) {
 	root, err := factoryRepoPath(repo)
 	if err != nil {

@@ -18,6 +18,8 @@ import (
 	"marshal/web/bridge/contract"
 )
 
+var _ BranchPRForge = (*githubForge)(nil)
+
 // githubForge implements Forge against the GitHub REST API.
 type githubForge struct {
 	client *http.Client

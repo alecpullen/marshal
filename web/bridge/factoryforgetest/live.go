@@ -327,20 +327,23 @@ func (l *liveServer) clone(t *testing.T) {
 	l.mustGit("checkout", "--quiet", "-B", "main", "origin/main")
 }
 
-// seedBranches gives the repository the two branches the suite's behaviours
-// stand on: the default branch, and the release branch a retarget moves a pull
-// request onto.
+// seedBranches gives the repository the branches the suite's behaviours stand
+// on: the default branch, the release branch a retarget moves a pull request
+// onto, and the next branch a second pull request from one head is opened onto.
 func (l *liveServer) seedBranches(t *testing.T) {
 	t.Helper()
 	// base.txt is the file the conflicting arrangement changes on both sides.
 	l.pushFiles(t, "main", "main", map[string]string{
 		"base.txt": "the line both branches start from\n",
 	}, "conformance: the base both branches start from")
-	l.call(t, http.MethodPost, l.repoPath()+"/branches", map[string]any{
-		"new_branch_name": "release",
-		"old_branch_name": "main",
-	}, http.StatusCreated)
-	l.mustGit("fetch", "--quiet", "origin", "release")
+	for _, branch := range []string{"release", "next"} {
+		l.call(t, http.MethodPost, l.repoPath()+"/branches", map[string]any{
+			"new_branch_name": branch,
+			"old_branch_name": "main",
+		}, http.StatusCreated)
+		l.mustGit("fetch", "--quiet", "origin", branch)
+		l.mustGit("branch", "--quiet", "--force", branch, "origin/"+branch)
+	}
 }
 
 // remote is where git pushes: the instance's own HTTP address for the scratch

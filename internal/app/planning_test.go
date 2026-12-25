@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -62,8 +63,11 @@ func TestPlanningRegistryIsExact(t *testing.T) {
 	want := []string{
 		"file.read",
 		"git.blame",
+		"git.branches",
 		"git.diff",
 		"git.log",
+		"git.search",
+		"git.show",
 		"git.status",
 		"mcp.marshal-studio.factory_list",
 		"question.ask",
@@ -286,6 +290,116 @@ func TestThreadAsksInAutoConfig(t *testing.T) {
 	}
 	if st := rt.State.InteractionState(); st.System {
 		t.Fatal("after reload: thread session has System on")
+	}
+}
+
+func TestThreadHasRefTools(t *testing.T) {
+	root := initGitRepo(t)
+	cfg := config.Default()
+	reg, err := PlanningRegistry(nil, []PlanningProject{{Name: "repo", Root: root}}, cfg)
+	if err != nil {
+		t.Fatalf("PlanningRegistry: %v", err)
+	}
+	for _, name := range []string{"git.branches", "git.show", "git.search"} {
+		if _, ok := reg.Lookup(name); !ok {
+			t.Fatalf("thread registry lacks %s", name)
+		}
+	}
+	res, err := dispatchPlanning(t, reg, "git.branches", map[string]any{})
+	if err != nil {
+		t.Fatalf("git.branches: %v", err)
+	}
+	if !strings.Contains(res.Content, "checked out:") {
+		t.Fatalf("git.branches content = %q", res.Content)
+	}
+	res, err = dispatchPlanning(t, reg, "git.show", map[string]any{"ref": "HEAD", "path": "hello.txt"})
+	if err != nil {
+		t.Fatalf("git.show: %v", err)
+	}
+	if !strings.Contains(res.Content, "line one") {
+		t.Fatalf("git.show content = %q, want hello.txt", res.Content)
+	}
+	res, err = dispatchPlanning(t, reg, "git.search", map[string]any{"ref": "HEAD", "query": "line two"})
+	if err != nil {
+		t.Fatalf("git.search: %v", err)
+	}
+	if !strings.Contains(res.Content, "hello.txt") {
+		t.Fatalf("git.search content = %q, want hello.txt", res.Content)
+	}
+}
+
+func TestThreadRefToolsNeedAProject(t *testing.T) {
+	parentA := t.TempDir()
+	parentB := t.TempDir()
+	rootA := filepath.Join(parentA, "foo")
+	rootB := filepath.Join(parentB, "foo")
+	for root, content := range map[string]string{rootA: "from A", rootB: "from B"} {
+		if err := os.MkdirAll(root, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "doc.txt"), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projects := planningProjects([]string{rootA, rootB})
+	cfg := config.Default()
+	reg, err := PlanningRegistry(nil, projects, cfg)
+	if err != nil {
+		t.Fatalf("PlanningRegistry: %v", err)
+	}
+	if _, err := dispatchPlanning(t, reg, "git.show", map[string]any{"ref": "HEAD", "path": "doc.txt"}); err == nil {
+		t.Fatal("a two-project git.show call without project was accepted")
+	}
+	if _, err := dispatchPlanning(t, reg, "git.search", map[string]any{"project": "nope", "ref": "HEAD", "query": "x"}); err == nil {
+		t.Fatal("a two-project git.search call with an unknown project was accepted")
+	}
+	if _, err := dispatchPlanning(t, reg, "git.branches", map[string]any{"project": "foo"}); err == nil {
+		// The project is a plain directory, not a repository, so git fails; the
+		// project argument itself must be accepted before that.
+		t.Fatal("git.branches on a non-repository project succeeded")
+	} else if !strings.Contains(err.Error(), "not a git repository") {
+		t.Fatalf("git.branches on a non-repository project failed for the wrong reason: %v", err)
+	}
+}
+
+func TestThreadRoleLooksAtBranchesFirst(t *testing.T) {
+	root := initGitRepo(t)
+	cfg := config.Default()
+	src := registry.New()
+	for _, name := range []string{"mcp.marshal-studio.factory_projects", "mcp.marshal-studio.thread_pulls"} {
+		if err := src.Register(nopRegistryTool(name, registry.ToolSourceMarshalStudio)); err != nil {
+			t.Fatalf("register %s: %v", name, err)
+		}
+	}
+	reg, err := PlanningRegistry(src, []PlanningProject{{Name: "repo", Root: root}}, cfg)
+	if err != nil {
+		t.Fatalf("PlanningRegistry: %v", err)
+	}
+	start := strings.Index(planningRoleText, "Before you read a project's code")
+	if start < 0 {
+		t.Fatal("planning role text lacks the branch-first paragraph")
+	}
+	para := planningRoleText[start:]
+	if end := strings.Index(para, "\n\n"); end >= 0 {
+		para = para[:end]
+	}
+	toolName := regexp.MustCompile(`\b(?:git\.[a-z]+|thread_[a-z_]+|factory_[a-z_]+)\b`)
+	names := toolName.FindAllString(para, -1)
+	if len(names) == 0 {
+		t.Fatal("the branch-first paragraph names no tools")
+	}
+	for _, name := range names {
+		if _, ok := reg.Lookup(name); ok {
+			continue
+		}
+		if _, ok := reg.Lookup("mcp.marshal-studio." + name); !ok {
+			t.Errorf("planning role text names %s, which the thread does not have", name)
+		}
+	}
+	for _, want := range []string{"git.branches", "factory_projects", "git.log", "git.show", "git.search", "thread_pulls", "Settings › Connections"} {
+		if !strings.Contains(para, want) {
+			t.Errorf("branch-first paragraph lacks %q", want)
+		}
 	}
 }
 

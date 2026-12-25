@@ -163,6 +163,7 @@ func checkKey(kind, name string) bridge.FactoryCheckKey {
 // driver's declaration and the suite's table cannot drift apart.
 const (
 	behaviourFindPullRequest    = "finds a pull request by head and base"
+	behaviourBranchPRs          = "lists a branch's pull requests"
 	behaviourDraftRoundTrip     = "sets a draft and clears it again"
 	behaviourCIEvidence         = "reports every CI report, newest per check"
 	behaviourCITruncated        = "never calls truncated evidence complete"
@@ -196,6 +197,45 @@ type Suite struct {
 	Server Server
 }
 
+// branchPRs checks that the forge lists every pull request from one branch,
+// newest first, and nothing else.
+func branchPRs(t *testing.T, s Suite) {
+	lister, ok := s.Forge.(bridge.BranchPRForge)
+	if !ok {
+		t.Fatal("the forge cannot list a branch's pull requests")
+	}
+	first, _ := s.Server.Open("feature/two", "main", "sha-one")
+	second, _ := s.Server.Open("feature/two", "next", "sha-two")
+	s.Server.Open("other", "main", "sha-three")
+	prs, err := lister.BranchPRs(context.Background(), s.Repo, "feature/two", s.Cred)
+	if err != nil {
+		t.Fatalf("list a branch's pull requests: %v", err)
+	}
+	if len(prs) != 2 {
+		t.Fatalf("pulls from feature/two = %+v, want 2", prs)
+	}
+	numbers := map[int]bool{}
+	for _, pr := range prs {
+		numbers[pr.Number] = true
+		if pr.HeadRef != "feature/two" {
+			t.Fatalf("pull request %+v is not from feature/two", pr)
+		}
+	}
+	if !numbers[first] || !numbers[second] {
+		t.Fatalf("pulls from feature/two = %+v, want numbers %d and %d", prs, first, second)
+	}
+	if prs[0].Number != second {
+		t.Fatalf("pulls from feature/two = %+v, want the newest (%d) first", prs, second)
+	}
+	none, err := lister.BranchPRs(context.Background(), s.Repo, "no-such-branch", s.Cred)
+	if err != nil {
+		t.Fatalf("list an unused branch's pull requests: %v", err)
+	}
+	if len(none) != 0 {
+		t.Fatalf("pulls from an unused branch = %+v, want none", none)
+	}
+}
+
 // Run holds the forge to every behaviour a factory forge must show. Each
 // behaviour starts from a reset server, so no behaviour can depend on what
 // another left behind.
@@ -213,6 +253,7 @@ func Run(t *testing.T, s Suite) {
 		run  func(*testing.T, Suite)
 	}{
 		{behaviourFindPullRequest, findPullRequest},
+		{behaviourBranchPRs, branchPRs},
 		{behaviourDraftRoundTrip, draftRoundTrip},
 		{behaviourCIEvidence, ciEvidence},
 		{behaviourCITruncated, ciTruncated},

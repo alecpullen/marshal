@@ -56,10 +56,9 @@ func itoa(n int) string {
 	return string(buf[i:])
 }
 
-// planningReadTools is the six read tools a thread may call against its
-// projects. Everything else the standard native registration offers — shell,
-// editing, workspace, nested agents, configuration and access — is outside
-// this role.
+// planningReadTools is the read tools a thread may call against its projects.
+// Everything else the standard native registration offers — shell, editing,
+// workspace, nested agents, configuration and access — is outside this role.
 var planningReadTools = []string{
 	"file.read",
 	"repo.search",
@@ -67,6 +66,9 @@ var planningReadTools = []string{
 	"git.diff",
 	"git.log",
 	"git.blame",
+	"git.branches",
+	"git.show",
+	"git.search",
 }
 
 // planningSharedTools are the conversation's own affordances and the
@@ -80,8 +82,8 @@ var planningSharedTools = map[string]bool{
 
 // PlanningRegistry holds the only tools a thread has: transcript_read,
 // todo.write, question.ask and tools.select from src; Marshal's Studio tools
-// from src; and file.read, repo.search, git.status, git.diff, git.log and
-// git.blame bound to the projects.
+// from src; and file.read, repo.search, git.status, git.diff, git.log,
+// git.blame, git.branches, git.show and git.search bound to the projects.
 func PlanningRegistry(src *registry.Registry, projects []PlanningProject, cfg config.Config) (*registry.Registry, error) {
 	view := registry.New()
 	if src != nil {
@@ -108,13 +110,23 @@ func PlanningRegistry(src *registry.Registry, projects []PlanningProject, cfg co
 		}
 		names = append(names, project.Name)
 		projReg := registry.New()
-		if err := native.RegisterAll(projReg, native.Options{
+		opts := native.Options{
 			WorkspaceRoot:  project.Root,
 			Config:         cfg,
 			MaxOutputBytes: cfg.Tools.Shell.MaxOutputBytes,
 			ScratchRoots:   []string{},
-		}); err != nil {
+		}
+		if err := native.RegisterAll(projReg, opts); err != nil {
 			return nil, fmt.Errorf("planning tools for project %q: %w", project.Name, err)
+		}
+		refTools, err := native.RefTools(opts)
+		if err != nil {
+			return nil, fmt.Errorf("planning ref tools for project %q: %w", project.Name, err)
+		}
+		for _, tool := range refTools {
+			if err := projReg.Register(tool); err != nil {
+				return nil, fmt.Errorf("planning ref tools for project %q: %w", project.Name, err)
+			}
 		}
 		tools := make(map[string]registry.Tool, len(planningReadTools))
 		for _, name := range planningReadTools {
@@ -253,6 +265,8 @@ func planningMultiHandler(name string, byProject map[string]map[string]registry.
 const planningRoleText = `You are Marshal, talking one piece of work through with a person. The result is a spec and plans that a factory's workers build. You never change code yourself: you have no tool for it, and nothing said here gives you one.
 
 Read the code before you ask, and never ask what the code answers. Ask one question at a time with question.ask, the answer you recommend first. When there is a real choice, offer two or three approaches and say which you would take.
+
+Before you read a project's code, call git.branches and factory_projects. When the checkout is behind the default branch, read the default branch with git.log, git.show and git.search, and say so: plans are built on it. When you need to know whether work is merged, look with git.branches and thread_pulls, and do not ask the person. When the project is not connected, tell the person now that its plans cannot start until they connect it under Settings › Connections, and go on with the spec.
 
 Write the spec with thread_save_document, say what to look at, and wait for a yes. Then write the plans the same way, one document each, in build order. For a small change skip the spec: one short plan and one yes. When the person gives you a finished plan, save it, check it against the code and say what is missing. Do not start the talk again.
 

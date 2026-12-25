@@ -2,7 +2,9 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -405,6 +407,231 @@ func TestCollectShotsRefusesALinkedDirectory(t *testing.T) {
 			}
 		})
 	}
+}
+
+// shotsHost is a local host whose git checkout is the fixture's worktree and
+// whose picture store is a fresh directory the test can read back.
+func shotsHost(t *testing.T) (*factoryLocalHost, FactoryItem, FactoryWorker, string, *factoryPictureStore) {
+	t.Helper()
+	g, item, worker, work, _ := factoryGitFixture(t)
+	pictures := &factoryPictureStore{dir: filepath.Join(t.TempDir(), "pictures")}
+	g.pictures = pictures
+	h := &factoryLocalHost{fleet: g.fleet, workers: newFactoryWorkers(g.fleet), git: g}
+	return h, item, worker, work, pictures
+}
+
+// writeOneShot writes a one-entry manifest and its picture into a checkout.
+func writeOneShot(t *testing.T, checkout, name string, png []byte) {
+	t.Helper()
+	writeShotManifest(t, checkout, []map[string]any{
+		{"screen": "work item", "case": "ready", "width": 390, "theme": "dark", "after": name},
+	}, map[string][]byte{name: png})
+}
+
+func TestKeepShotsAfterACompletedTurn(t *testing.T) {
+	h, item, worker, work, pictures := shotsHost(t)
+	writeOneShot(t, work, "after/one.png", testPNG(1))
+	effect := FactoryEffect{ID: "e-1", Kind: "implement", Round: 1, Worker: &worker}
+	out := FactoryOutcome{EffectID: "e-1", Confirmed: true, HeadSHA: "head"}
+
+	got, err := h.keepShots(item, effect, out, nil)
+	if err != nil {
+		t.Fatalf("keepShots: %v", err)
+	}
+	if got.EffectID != out.EffectID || !got.Confirmed || got.HeadSHA != out.HeadSHA {
+		t.Fatalf("keepShots changed the outcome: %+v, want %+v", got, out)
+	}
+	round, shots, err := factoryReadShots(pictures, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if round != 1 || len(shots) != 1 || shots[0].After != factoryDigest(testPNG(1)) {
+		t.Fatalf("record = round %d, %+v; want round 1's shot", round, shots)
+	}
+}
+
+func TestKeepShotsPassesAnErrorThrough(t *testing.T) {
+	h, item, worker, work, pictures := shotsHost(t)
+	writeOneShot(t, work, "after/one.png", testPNG(1))
+	effect := FactoryEffect{ID: "e-1", Kind: "implement", Round: 1, Worker: &worker}
+	out := FactoryOutcome{EffectID: "e-1"}
+	cause := errors.New("turn failed")
+
+	got, err := h.keepShots(item, effect, out, cause)
+	if err != cause {
+		t.Fatalf("keepShots error = %v, want the same value %v", err, cause)
+	}
+	if got.EffectID != out.EffectID {
+		t.Fatalf("keepShots changed the outcome: %+v, want %+v", got, out)
+	}
+	if round, shots, err := factoryReadShots(pictures, item.ID); err != nil || round != 0 || len(shots) != 0 {
+		t.Fatalf("a failed turn recorded %d/%+v, err %v", round, shots, err)
+	}
+}
+
+func TestKeepShotsOnlyForAnImplementer(t *testing.T) {
+	h, item, worker, work, pictures := shotsHost(t)
+	writeOneShot(t, work, "after/one.png", testPNG(1))
+
+	for _, kind := range []string{"review", "describe"} {
+		effect := FactoryEffect{ID: "e-" + kind, Kind: kind, Round: 1, Worker: &worker}
+		if _, err := h.keepShots(item, effect, FactoryOutcome{EffectID: effect.ID}, nil); err != nil {
+			t.Fatalf("keepShots(%s): %v", kind, err)
+		}
+	}
+	if round, shots, err := factoryReadShots(pictures, item.ID); err != nil || round != 0 || len(shots) != 0 {
+		t.Fatalf("a non-implementer turn recorded %d/%+v, err %v", round, shots, err)
+	}
+}
+
+func TestARoundWithNoPicturesKeepsTheLast(t *testing.T) {
+	h, item, worker, work, pictures := shotsHost(t)
+	writeOneShot(t, work, "after/one.png", testPNG(1))
+	first := FactoryEffect{ID: "e-1", Kind: "implement", Round: 1, Worker: &worker}
+	if _, err := h.keepShots(item, first, FactoryOutcome{EffectID: "e-1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// The next round runs in the same checkout with no manifest at all.
+	if err := os.RemoveAll(filepath.Join(work, ".marshal", "ui-shots")); err != nil {
+		t.Fatal(err)
+	}
+	second := FactoryEffect{ID: "e-2", Kind: "implement", Round: 2, Worker: &worker}
+	if _, err := h.keepShots(item, second, FactoryOutcome{EffectID: "e-2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	round, shots, err := factoryReadShots(pictures, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if round != 1 || len(shots) != 1 || shots[0].After != factoryDigest(testPNG(1)) {
+		t.Fatalf("no manifest recorded %d/%+v; want round 1's shot kept", round, shots)
+	}
+
+	// An empty manifest is no pictures either.
+	dir := filepath.Join(work, ".marshal", "ui-shots")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "round.json"), []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.keepShots(item, second, FactoryOutcome{EffectID: "e-2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	round, shots, err = factoryReadShots(pictures, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if round != 1 || len(shots) != 1 || shots[0].After != factoryDigest(testPNG(1)) {
+		t.Fatalf("an empty manifest recorded %d/%+v; want round 1's shot kept", round, shots)
+	}
+}
+
+// shotsTurnHost turns the package's turn fixture into a local host that can
+// collect its checkout's pictures: the worker's agent is a git checkout of the
+// item's branch, the fleet has git, and the pictures live in a fresh store.
+func shotsTurnHost(t *testing.T, fx *turnFixture) (*factoryLocalHost, FactoryItem, FactoryWorker, *factoryPictureStore) {
+	t.Helper()
+	item := fx.item
+	item.Branch = "marshal/factory/" + item.ID
+	a, ok := fx.fleet.ws.Agent(fx.worker.AgentID)
+	if !ok {
+		t.Fatalf("turn fixture has no agent %s", fx.worker.AgentID)
+	}
+	a.SourceKind = "git"
+	a.SourceRef = item.RepoID
+	if err := fx.fleet.ws.PutAgent(a); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := fx.fleet.runtimeForAgent(fx.worker.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.sourceKind = "git"
+	pictures := &factoryPictureStore{dir: filepath.Join(t.TempDir(), "pictures")}
+	g := newFactoryGit(fx.fleet)
+	g.pictures = pictures
+	workers := fx.workers()
+	workers.pictures = pictures
+	return &factoryLocalHost{fleet: fx.fleet, workers: workers, git: g}, item, fx.worker, pictures
+}
+
+// TestEveryTurnMethodKeepsShots drives all three turn methods on a host whose
+// workers are the package's turn fixture, a fake control agent. Each method
+// completes an implementer turn with a manifest in its checkout and the host's
+// record holds the picture afterwards.
+func TestEveryTurnMethodKeepsShots(t *testing.T) {
+	ctx := context.Background()
+	shot := testPNG(1)
+	checkRecord := func(t *testing.T, pictures *factoryPictureStore, itemID string) {
+		t.Helper()
+		round, shots, err := factoryReadShots(pictures, itemID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if round != 1 || len(shots) != 1 || shots[0].After != factoryDigest(shot) {
+			t.Fatalf("record = round %d, %+v; want round 1's shot", round, shots)
+		}
+	}
+
+	t.Run("ExecuteTurn", func(t *testing.T) {
+		fx := newTurnFixture(t, "shots-execute")
+		fx.item.Approvals = []FactoryApproval{{Plan: "plan", Spec: "spec"}}
+		h, item, _, pictures := shotsTurnHost(t, fx)
+		writeOneShot(t, fx.root, "after/one.png", shot)
+		fx.liveTurn(t, turnStack(t, "turn-0", "the previous turn"), turnStack(t, "turn-1", "the report"))
+		out, err := h.ExecuteTurn(ctx, item, fx.effect())
+		if err != nil {
+			t.Fatalf("ExecuteTurn: %v", err)
+		}
+		if !out.Confirmed {
+			t.Fatalf("the turn did not complete: %+v", out)
+		}
+		checkRecord(t, pictures, item.ID)
+	})
+
+	t.Run("ContinueTurn", func(t *testing.T) {
+		fx := newTurnFixture(t, "shots-continue")
+		fx.item.Approvals = []FactoryApproval{{Plan: "plan", Spec: "spec"}}
+		d := &FactoryDelegatedTurn{
+			EffectID: "op1", WorkerID: fx.worker.AgentID, SessionID: fx.worker.SessionID,
+			ParentTurnID: "turn:1", ContinuationID: "cont-1", State: factoryDelegatedDispatched,
+		}
+		fx.item.Effects = []FactoryEffect{{ID: "op1", Kind: "implement", Status: "dispatched", Worker: &fx.worker, Delegated: d}}
+		h, item, worker, pictures := shotsTurnHost(t, fx)
+		writeOneShot(t, fx.root, "after/one.png", shot)
+		fx.liveTurn(t,
+			synthTurnStack(t, "turn:1", "do the work", nil, ""),
+			synthTurnStack(t, "turn:2", "Continuation ID: cont-1", nil, "done"))
+		fx.tr.results["session/status"] = delegatedStatus(t, true)
+		effect := FactoryEffect{ID: "op1", Kind: "implement", Round: 1, Worker: &worker, Delegated: d}
+		out, err := h.ContinueTurn(ctx, item, effect)
+		if err != nil {
+			t.Fatalf("ContinueTurn: %v", err)
+		}
+		if !out.Confirmed {
+			t.Fatalf("the continuation did not complete: %+v", out)
+		}
+		checkRecord(t, pictures, item.ID)
+	})
+
+	t.Run("CollectTurn", func(t *testing.T) {
+		fx := newTurnFixture(t, "shots-collect")
+		h, item, _, pictures := shotsTurnHost(t, fx)
+		writeOneShot(t, fx.root, "after/one.png", shot)
+		effect := fx.collectEffect(t, "turn-1")
+		fx.tr.stackResult = turnStack(t, "turn-1", "the report")
+		fx.tr.results["session/turn"] = json.RawMessage(`{"last":{"turnId":"turn-1","stopReason":"end_turn"}}`)
+		out, err := h.CollectTurn(ctx, item, effect)
+		if err != nil {
+			t.Fatalf("CollectTurn: %v", err)
+		}
+		if !out.Confirmed {
+			t.Fatalf("the collected turn did not complete: %+v", out)
+		}
+		checkRecord(t, pictures, item.ID)
+	})
 }
 
 var _ = httptest.NewRecorder

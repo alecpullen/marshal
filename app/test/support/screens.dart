@@ -4537,6 +4537,13 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · new · sending',
+    ready: newTalkSendingScreen,
+    states: {
+      for (final kind in requiredStates) kind: () => newTalkScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'threads · new · limited provider',
     ready: () => newTalkScreen(
       models: const contract.ModelSlots(
@@ -5680,6 +5687,31 @@ final screens = <ScreenCase>[
         kind: TranscriptKind.chat,
         layout: layout,
       ),
+    ),
+  ],
+  // A steer the agent took up, one it has not, and a message that was not
+  // sent (studio-transcripts §4.8).
+  for (final layout in TranscriptLayout.values) ...[
+    ScreenCase(
+      name: 'steering transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _sent(layout, [
+        _outgoing('Also check the callers of the retry.', steer: true),
+      ]),
+    ),
+    ScreenCase(
+      name: 'pending message transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _sent(layout, [_outgoing('Now write the test for it.')]),
+    ),
+    ScreenCase(
+      name: 'failed message transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _sent(layout, [
+        _outgoing('Now write the test for it.')
+          ..state = OutgoingState.failed
+          ..why = 'Not sent. The daemon could not be reached.',
+      ]),
     ),
   ],
   ScreenCase(
@@ -9088,7 +9120,7 @@ StackSnapshot supervisionSnapshot({
       message: WireMessage(
         role: 'user',
         contentType: 'steering',
-        content: 'Keep the five agents listed while the plan stays open.',
+        content: '[user steering, mid-turn]: Keep the five agents listed while the plan stays open.',
       ),
     ),
     const WireNode(
@@ -14886,6 +14918,25 @@ Widget _reading(
     now: DateTime.utc(2026, 12, 10, 9, 30),
   ),
 );
+
+Outgoing _outgoing(String text, {bool steer = false}) =>
+    Outgoing(text: text, steer: steer, at: DateTime.utc(2026, 12, 10, 9, 29));
+
+/// A running turn that was steered, with [messages] still on their way.
+Widget _sent(TranscriptLayout layout, List<Outgoing> messages) {
+  final view = ThreadViewState()..transcriptLayout = layout;
+  messages.forEach(view.addOutgoing);
+  return SizedBox(
+    height: 700,
+    child: Transcript(
+      store: readingStore(steeredSnapshot()),
+      view: view,
+      kind: TranscriptKind.chat,
+      running: true,
+      now: DateTime.utc(2026, 12, 10, 9, 30),
+    ),
+  );
+}
 
 /// Settings › Factory's grants (multi-host factory design H4, H9): the factory
 /// work this host's owner grants other homes, per origin and project, in each

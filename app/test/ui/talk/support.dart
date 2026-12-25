@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/talk_desk.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/talk_page.dart';
 
@@ -18,23 +19,26 @@ Future<List<Place>> pumpThread(
   bool documents = false,
   Map<String, String>? preferences,
   FleetStore? store,
+  TalkDesk? desk,
 }) async {
   final kept = preferences ?? <String, String>{};
   final opened = <Place>[];
-  final desk = TalkFixtureDesk(
-    store: store ?? TalkFixtureStore(),
-    clientFor: script.client,
-    threads: script.threads,
-    readPreference: (key) => kept[key],
-    writePreference: (key, value) => kept[key] = value,
-  );
+  final held =
+      desk ??
+      TalkFixtureDesk(
+        store: store ?? TalkFixtureStore(),
+        clientFor: script.client,
+        threads: script.threads,
+        readPreference: (key) => kept[key],
+        writePreference: (key, value) => kept[key] = value,
+      );
   await pumpKit(
     tester,
     SizedBox(
       width: width - 32,
       height: height - 32,
       child: TalkPage(
-        desk: desk,
+        desk: held,
         host: 'local',
         id: 't-1',
         documents: documents,

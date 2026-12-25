@@ -106,13 +106,13 @@ void main() {
     expect(find.byType(StepHeader).evaluate().length, lessThan(60));
 
     for (var i = 0; i < warmUpFrames; i++) {
-      await tester.drag(find.byType(ListView), const Offset(0, -120));
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -120));
       await tester.pump();
     }
 
     final frames = <Duration>[];
     for (var i = 0; i < measuredFrames; i++) {
-      await tester.drag(find.byType(ListView), const Offset(0, -120));
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -120));
       // The frame's own work: build, layout and paint of the window that
       // moved into view. The gesture that moved it is the test harness's.
       final watch = Stopwatch()..start();

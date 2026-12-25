@@ -22,6 +22,7 @@ import '../../model/transcript_reading.dart' show spanWords;
 import '../../model/threads_model.dart';
 import '../inbox/answerable_ask.dart' show AnswerAsk;
 import '../kit/kit.dart';
+import '../scope/studio_scope.dart';
 import '../shared/agent_permission_box.dart';
 import '../shared/item_link.dart';
 import '../shared/start_frame.dart';
@@ -218,6 +219,58 @@ class _NewTalkPageState extends State<NewTalkPage> {
         final key = project?.key ?? '';
         final picked = _picked.of(key);
         final written = _start.backlogCount;
+        final sending = widget.desk.draft.outgoing
+            .where((out) => !out.failed)
+            .lastOrNull;
+        // The first message is drawn where the thread will draw it while the
+        // thread is made. A failure comes back to the box, which kept it all.
+        if (sending != null) {
+          final bar = TopBarScope.maybeOf(context)?.bar(title: 'New thread');
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ?bar,
+              Expanded(child: _FirstMessage(sending)),
+              Align(
+                heightFactor: 1,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: Layout.reading),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      Space.s12,
+                      Space.s8,
+                      Space.s12,
+                      Space.s12,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (permission.asking case final ask?) ...[
+                          AgentPermissionBox(
+                            projects: ask.projects,
+                            agent: ask.agent,
+                            action: 'Allow and send',
+                            busy: permission.allowing,
+                            onAllow: () => unawaited(permission.allow()),
+                            onDecline: permission.decline,
+                          ),
+                          const SizedBox(height: Space.s8),
+                        ],
+                        ThreadComposer(
+                          model: _composer,
+                          view: widget.desk.draft,
+                          hint: 'Message Marshal',
+                          talk: true,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
         return StartFrame(
           title: 'New thread',
           heading: 'What should we build?',
@@ -309,6 +362,43 @@ class _NewTalkPageState extends State<NewTalkPage> {
           ],
         );
       },
+    );
+  }
+}
+
+/// A thread's first message, drawn as its transcript will draw it, before
+/// there is a transcript.
+class _FirstMessage extends StatelessWidget {
+  const _FirstMessage(this.message);
+
+  final Outgoing message;
+
+  @override
+  Widget build(BuildContext context) {
+    final chosen = StudioScope.maybeOf(context)?.preferences.general;
+    final bubbles =
+        chosen?.layoutFor(TranscriptKind.chat) != TranscriptLayout.flat;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Layout.pageSide,
+        vertical: Space.s12,
+      ),
+      child: Align(
+        alignment: Alignment.topCenter,
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: Layout.reading),
+          child: PendingMessage(
+            bubble: bubbles,
+            message: TurnPrompt(
+              text: message.text,
+              speaker: bubbles ? null : 'You',
+              at: message.at,
+            ),
+            slow: 'Sending',
+          ),
+        ),
+      ),
     );
   }
 }
@@ -453,6 +543,12 @@ class _TalkPageState extends State<TalkPage> {
       _running = running;
       final view = ThreadViewState();
       _view = view;
+      final first = widget.desk.takeFirst(host, thread.id);
+      if (first != null) {
+        view
+          ..draft = first.typed
+          ..addOutgoing(first.message);
+      }
       _composer = widget.desk.composerFor(host, thread, view);
       final store =
           widget.storeFor?.call(session) ??
@@ -836,6 +932,9 @@ class _TalkPageState extends State<TalkPage> {
       );
     }
     if (entry == null) {
+      // A thread just made may not be listed yet.
+      final first = widget.desk.firstOf(widget.host, widget.id);
+      if (first != null) return _FirstMessage(first);
       final failure = _threads.failures[widget.host];
       return Padding(
         padding: const EdgeInsets.all(Space.s24),
@@ -859,6 +958,7 @@ class _TalkPageState extends State<TalkPage> {
       );
     }
     final (host: host, thread: thread) = entry;
+    final first = widget.desk.firstOf(host, thread.id);
     final closed = thread.state == ThreadState.threadClosed;
     final composer = _composer;
     final store = _store;
@@ -914,8 +1014,12 @@ class _TalkPageState extends State<TalkPage> {
           thread.unsent == null)
         thread.line,
     ];
+    // A message on its way says more than that the thread is being read.
     final opening =
-        store != null && store.status == StackStatus.loading && !held;
+        store != null &&
+        store.status == StackStatus.loading &&
+        !held &&
+        (view?.outgoing.isEmpty ?? true);
     // What stands in place of the rows when the transcript has none to draw:
     // the reason a failed open gives, or the first read still running. The
     // thread's card and asks are still drawn under it, so a plans approval
@@ -942,7 +1046,9 @@ class _TalkPageState extends State<TalkPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: store == null || view == null
+          child: (store == null || view == null) && first != null
+              ? _FirstMessage(first)
+              : store == null || view == null
               ? Padding(
                   padding: const EdgeInsets.all(Space.s24),
                   child: thread.state == ThreadState.threadWorking
@@ -975,6 +1081,7 @@ class _TalkPageState extends State<TalkPage> {
                   workHeading: (ids, duration) => _saved(ids, duration, beside),
                   store: store,
                   view: view,
+                  unsentText: thread.unsent?.text,
                   asks: asks,
                   asksFlush: true,
                   asksNameHost: widget.desk.store.hosts.length > 1,
@@ -984,6 +1091,22 @@ class _TalkPageState extends State<TalkPage> {
                   home: (host: host, project: null),
                 ),
         ),
+        // A message not sent keeps to the transcript's column.
+        if (!closed && thread.unsent != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Layout.pageSide),
+            child: Align(
+              heightFactor: 1,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: Layout.reading),
+                child: TalkUnsent(
+                  reason: thread.line,
+                  unsent: thread.unsent!,
+                  onResend: () => widget.desk.resend(host, thread.id),
+                ),
+              ),
+            ),
+          ),
         Align(
           heightFactor: 1,
           child: ConstrainedBox(
@@ -1005,14 +1128,6 @@ class _TalkPageState extends State<TalkPage> {
                   ],
                   for (final line in note) ...[
                     Text(line, style: e.small.tint(e.muted)),
-                    const SizedBox(height: Space.s8),
-                  ],
-                  if (!closed && thread.unsent != null) ...[
-                    TalkUnsent(
-                      reason: thread.line,
-                      unsent: thread.unsent!,
-                      onResend: () => widget.desk.resend(host, thread.id),
-                    ),
                     const SizedBox(height: Space.s8),
                   ],
                   if (held && storeReason != null) ...[

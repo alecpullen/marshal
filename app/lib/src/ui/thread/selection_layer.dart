@@ -221,7 +221,10 @@ class SelectionLayerState extends State<SelectionLayer> {
     if (delta == 0) return;
     final position = widget.controller.position;
     widget.controller.jumpTo(
-      (position.pixels + delta).clamp(0.0, position.maxScrollExtent),
+      (position.pixels + delta).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;

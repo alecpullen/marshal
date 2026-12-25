@@ -387,6 +387,8 @@ Future<void> main([List<String> args = const []]) async {
     fleet: store,
   );
   final page = kIsWeb ? startPlaceFromPage(Uri.base) : null;
+  // Transcripts as they were last shown, so one opened again is drawn at once.
+  final stacks = StackCache();
   final services = StudioServices(
     talks: talks,
     fleet: FleetServices(
@@ -401,6 +403,8 @@ Future<void> main([List<String> args = const []]) async {
         return StackStore(
           client,
           thread.id,
+          cache: stacks,
+          host: thread.host,
           opener: thread.kind == threads.ThreadKind.session
               ? () => sessionOpens.open(
                   thread.host,
@@ -416,7 +420,13 @@ Future<void> main([List<String> args = const []]) async {
       // bridge refuses to start a factory worker from a read anyway).
       subagentStore: (thread, subagentId) {
         final client = _clientFor(hosts, thread.host);
-        return StackStore(client, thread.id, subagentId: subagentId);
+        return StackStore(
+          client,
+          thread.id,
+          subagentId: subagentId,
+          cache: stacks,
+          host: thread.host,
+        );
       },
       // A subagent's own screen (agent control, decisions 1–3): the model
       // reads the parent's tree for the child's state, and steers or

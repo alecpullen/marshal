@@ -280,9 +280,37 @@ class TalkDesk extends ChangeNotifier {
       );
       // The next New starts a box of its own: this one is sending.
       _blank = null;
+      _handOver(host, thread);
       onStarted?.call(host, thread);
     },
   );
+
+  /// The first message of each thread just made, until its page takes it, and
+  /// what was typed after it was sent.
+  final _first = <String, ({Outgoing message, String typed})>{};
+
+  /// Moves the first message, and what was typed while the thread was being
+  /// made, from the box of a thread not started to [thread]'s page.
+  void _handOver(String host, Thread thread) {
+    final message = draft.outgoing.lastOrNull;
+    if (message == null) return;
+    final typed = draft.fieldText;
+    if (typed.isNotEmpty) draft.draft = '';
+    message
+      // The thread was made, so the message was taken.
+      ..state = OutgoingState.sent
+      ..again = null;
+    draft.outgoingArrived({message});
+    _first['$host ${thread.id}'] = (message: message, typed: typed);
+  }
+
+  /// The first message of a thread just made, or null.
+  Outgoing? firstOf(String? host, String id) => _first['$host $id']?.message;
+
+  /// Takes the first message of a thread just made, for the view that draws
+  /// it from now on.
+  ({Outgoing message, String typed})? takeFirst(String host, String id) =>
+      _first.remove('$host $id');
 
   /// The box of a thread that has started.
   ComposerModel composerFor(String host, Thread thread, ThreadViewState view) {
@@ -316,18 +344,13 @@ class TalkDesk extends ChangeNotifier {
     Future<String?> Function()? limitedTo,
   }) {
     // One request ID for one message, so a retry after a lost answer is the
-    // same send rather than a second one.
-    String? pending;
-    var requestID = '';
+    // same send rather than a second one, whatever was sent in between.
+    final pending = <String, String>{};
     Future<void> post(PromptRequest message) async {
       final content = message.toJson().toString();
-      if (pending != content) {
-        requestID = mintRequestId('talk');
-        pending = content;
-      }
       final request = PromptRequest(
         text: message.text,
-        requestID: requestID,
+        requestID: pending[content] ??= mintRequestId('talk'),
         links: message.links,
         attachments: message.attachments,
       );
@@ -338,7 +361,7 @@ class TalkDesk extends ChangeNotifier {
       } catch (error) {
         throw TalkRefusal(talkFailureWords(error));
       }
-      pending = null;
+      pending.remove(content);
     }
 
     return ComposerModel(
@@ -358,12 +381,17 @@ class TalkDesk extends ChangeNotifier {
     );
   }
 
+  /// The threads' transcripts as they were last shown.
+  final stacks = StackCache();
+
   /// The transcript of a thread. Its agent is started first, since an idle
   /// one is closed.
   StackStore storeFor(String host, String threadId, String sessionId) =>
       StackStore(
         _clientFor(host),
         sessionId,
+        cache: stacks,
+        host: host,
         opener: () => threads.open(host, threadId),
       );
 

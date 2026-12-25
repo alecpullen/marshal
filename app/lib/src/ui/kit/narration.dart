@@ -46,6 +46,11 @@ class Narration extends StatefulWidget {
 }
 
 class _NarrationState extends State<Narration> {
+  /// The text last parsed and what it parsed into: a transcript is drawn
+  /// again far more often than a message changes.
+  String? _parsed;
+  List<md.Node> _blocks = const [];
+
   /// The taps the drawn links listen with, released when they are drawn again.
   final _taps = <TapGestureRecognizer>[];
 
@@ -67,10 +72,14 @@ class _NarrationState extends State<Narration> {
     _releaseTaps();
     final text = widget.text;
     final e = Ember.of(context);
-    final blocks = md.Document(
-      extensionSet: md.ExtensionSet.gitHubWeb,
-      encodeHtml: false,
-    ).parse(text);
+    if (_parsed != text) {
+      _parsed = text;
+      _blocks = md.Document(
+        extensionSet: md.ExtensionSet.gitHubWeb,
+        encodeHtml: false,
+      ).parse(text);
+    }
+    final blocks = _blocks;
     if (blocks.isEmpty) {
       return Padding(
         padding: const EdgeInsets.only(bottom: Space.s12),

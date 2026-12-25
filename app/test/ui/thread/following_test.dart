@@ -282,9 +282,8 @@ void main() {
     view.dispose();
   });
 
-  testWidgets('a failed send while reading older messages moves nothing', (
-    tester,
-  ) async {
+  testWidgets('a send while reading older messages goes to it, kept when it '
+      'fails', (tester) async {
     final store = fixtureStore(steps: 40);
     final view = ThreadViewState();
     var prompts = 0;
@@ -318,13 +317,13 @@ void main() {
     await tester.tap(find.text('Send'));
     await tester.pumpAndSettle();
 
-    // The send was refused, so it neither moved the reader to the live end nor
-    // took the text: reading older messages is not interrupted by a failure.
+    // Sending is asking to see the message: the list goes to it, and the
+    // refusal is said there while the text stays in the field.
     expect(prompts, 1);
     expect(composer.failure, isNotNull);
-    expect(_position(tester).pixels, reading);
-    expect(view.following, isFalse);
-    expect(find.textContaining('Jump to live'), findsOneWidget);
+    expect(_position(tester).pixels, greaterThan(reading));
+    expect(view.following, isTrue);
+    expect(find.textContaining('Not sent.'), findsOneWidget);
     expect(view.draft, 'one more thing');
 
     composer.dispose();

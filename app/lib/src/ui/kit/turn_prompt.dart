@@ -4,6 +4,12 @@ import '../tokens.dart';
 
 import 'hairline.dart';
 
+/// Marks words a transcript row draws that are not part of what it copies, so a
+/// selection neither starts in them nor highlights them.
+class NotCopied {
+  const NotCopied();
+}
+
 /// The author of a Flat transcript message and its recorded local time.
 class TranscriptSpeaker extends StatelessWidget {
   const TranscriptSpeaker(this.name, {super.key, this.at});
@@ -16,18 +22,21 @@ class TranscriptSpeaker extends StatelessWidget {
     final e = Ember.of(context);
     final time = at?.toLocal();
     String twoDigits(int value) => value.toString().padLeft(2, '0');
-    return Padding(
-      padding: const EdgeInsets.only(bottom: Space.s4),
-      child: Wrap(
-        spacing: Space.s8,
-        children: [
-          Text(name, style: e.bodyStrong),
-          if (time != null)
-            Text(
-              '${twoDigits(time.hour)}:${twoDigits(time.minute)}',
-              style: e.small.tint(e.muted),
-            ),
-        ],
+    return MetaData(
+      metaData: const NotCopied(),
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: Space.s4),
+        child: Wrap(
+          spacing: Space.s8,
+          children: [
+            Text(name, style: e.bodyStrong),
+            if (time != null)
+              Text(
+                '${twoDigits(time.hour)}:${twoDigits(time.minute)}',
+                style: e.small.tint(e.muted),
+              ),
+          ],
+        ),
       ),
     );
   }

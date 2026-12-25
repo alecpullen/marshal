@@ -14,6 +14,7 @@ import 'package:marshal_app/src/ui/inspector/session_overview.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 import 'package:marshal_app/src/ui/thread/child_panel.dart';
+import 'package:marshal_app/src/ui/thread/transcript.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
@@ -273,6 +274,16 @@ void main() {
       // notice's Details.
       expect(find.text('internal/viewmodel/band.go'), findsOneWidget);
       expect(find.text('×2'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Details'),
+        100,
+        scrollable: find
+            .descendant(
+              of: find.byType(Transcript),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       await tester.tap(find.text('Details'));
       await settleIo(tester);
       expect(find.textContaining('2 occurrences'), findsOneWidget);

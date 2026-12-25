@@ -278,7 +278,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `CommandPalette` | The searchable list of places, items and actions | R7. A `card`-filled `Surface` (`Layout.palette` = 560 wide) at most 60% of the window tall, with the scrim behind it. A `Field.search` takes the keyboard; results are grouped under their `label`, each row showing the title (`body`), subtitle (`small` `muted`) and shortcut (`mono`). Every word of the query is a case-insensitive substring of the title and subtitle; ↑/↓ move the selection, Enter runs the entry and closes, Escape closes, and no match says "Nothing matches". Below `Layout.narrow` it fills the screen and names no shortcuts; More's Search opens it, and its "Search agents for …" entry opens the search sheet |
 | `PrCard` | A pull request with its CI | The only way a pull request is shown in a list |
 | `ThreadRow` | A thread in a list | Dot, title, kind icon |
-| `TurnPrompt` | What the user said | Conversation uses a right-aligned bubble with a `card` fill. Flat uses left-aligned prose with a speaker label, timestamp when available and a horizontal separator. Both use the reading role |
+| `TurnPrompt` | What the user said | Bubbles uses a right-aligned bubble with a `card` fill. Flat uses left-aligned prose with a speaker label, timestamp when available and a horizontal separator. Both use the reading role |
 | `StepHeader` | A step as one row: its title and what came of it | No number. The title is the agent's headline, else the wire's label. The result is mono at the right, `err` when something failed. Transcript steps keep their type size and indentation as they finish. The running dot marks the current step; its disclosure folds the step's calls |
 | `WorkLine` | One line for what is folded beneath it | A finished turn's work ("Worked for 13 min · 4 steps"), earlier steps, repeated warnings, a written report. Failures inside are counted on it, in words and `err`. It says Show or Hide. With `lead`, pressing the line goes to what it names ("Updated the spec and plan 2 · 40 s" opens the documents) and Show or Hide is its own control at the end |
 | `ProgressLines` | The daemon's lines about work items, between the turns of a thread | Oldest first, `small` in `muted`, each with its time, and the item's title where there is more than one. No icon, rule or fill: quieter than anything said. Past four, the older ones are folded behind "Show 3 earlier updates" (one line is never folded by itself). Nothing animates |
@@ -534,7 +534,7 @@ bound to what was frozen. Closing it loses nothing: the plan, the specification
 and the selection belong to the thread while the app is open.
 
 Transcript layout is independent of reading density. The transcript's
-`Tabs` switch between *Conversation* (default for discussions) and *Flat*
+`Tabs` switch between *Bubbles* (default for discussions) and *Flat*
 (default for coding sessions and workers). Both keep calls in order and
 expand output in place. A local layout override belongs to the thread view,
 so switching keeps the draft, open details and reading position. Flat uses

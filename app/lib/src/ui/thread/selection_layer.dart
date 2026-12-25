@@ -123,7 +123,7 @@ class SelectionLayerState extends State<SelectionLayer> {
   static RenderParagraph? _paragraphIn(RenderObject root) {
     RenderParagraph? found;
     void visit(RenderObject node) {
-      if (found != null) return;
+      if (found != null || _notCopied(node)) return;
       if (node is RenderParagraph) {
         found = node;
         return;
@@ -369,6 +369,11 @@ class _SelectableRowState extends State<SelectableRow> {
   }
 }
 
+/// Whether [node] holds words the row draws but does not copy, such as who
+/// wrote a message.
+bool _notCopied(RenderObject node) =>
+    node is RenderMetaData && node.metaData is NotCopied;
+
 /// Paints the selection's share of one row behind its text, from the boxes
 /// the row's own paragraph reports.
 class _HighlightPainter extends CustomPainter {
@@ -398,6 +403,7 @@ class _HighlightPainter extends CustomPainter {
     final origin = root.localToGlobal(Offset.zero);
     final paragraphs = <RenderParagraph>[];
     void visit(RenderObject node) {
+      if (_notCopied(node)) return;
       if (node is RenderParagraph) paragraphs.add(node);
       node.visitChildren(visit);
     }

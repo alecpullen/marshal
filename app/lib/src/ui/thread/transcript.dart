@@ -1334,6 +1334,9 @@ class _TranscriptState extends State<Transcript> {
     }
   }
 
+  /// The least height that has room for the layout choice above the rows.
+  static const _layoutChoiceHeight = Sizes.touch * 4;
+
   TranscriptLayout get _presentation =>
       widget.view.transcriptLayout ?? widget.defaultLayout;
 
@@ -1348,113 +1351,127 @@ class _TranscriptState extends State<Transcript> {
     // whatever the layout does to the rows above it (design.md D4).
     if (!following && _rows.isNotEmpty) _keepAnchorSoon();
     final boundary = widget.accessory?.call(Transcript.handoffBoundaryNodeId);
-    return Column(
-      children: [
-        ?boundary,
-        if (handoff != null)
-          _HandoffHeader(
-            handoff: handoff,
-            now: widget.now ?? DateTime.now(),
-            onOpenTask: widget.onOpenHandoff,
-            onOpenAssignment: widget.onOpenAssignment,
-            onRetry: widget.onRetryAssignment,
-          ),
-        if (_rows.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Layout.pageSide),
-            child: Align(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: Layout.reading),
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Tabs(
-                    tabs: const [TabItem('Conversation'), TabItem('Flat')],
-                    index: _presentation.index,
-                    onChanged: (index) {
-                      widget.view.transcriptLayout =
-                          TranscriptLayout.values[index];
-                    },
+    // A short space, such as a phone with its keyboard up, is all for reading:
+    // the layout choice comes back with the room for it.
+    return LayoutBuilder(
+      builder: (context, space) => Column(
+        children: [
+          ?boundary,
+          if (handoff != null)
+            _HandoffHeader(
+              handoff: handoff,
+              now: widget.now ?? DateTime.now(),
+              onOpenTask: widget.onOpenHandoff,
+              onOpenAssignment: widget.onOpenAssignment,
+              onRetry: widget.onRetryAssignment,
+            ),
+          if (_rows.isNotEmpty && space.maxHeight >= _layoutChoiceHeight)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Layout.pageSide),
+              child: Align(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: Layout.reading),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Tabs(
+                      tabs: const [TabItem('Bubbles'), TabItem('Flat')],
+                      index: _presentation.index,
+                      onChanged: (index) {
+                        widget.view.transcriptLayout =
+                            TranscriptLayout.values[index];
+                      },
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        if (widget.view.findOpen)
-          _FindBar(
-            view: widget.view,
-            matches: matches.length,
-            onClose: widget.view.closeFind,
-          ),
-        // A finished transcript opened at its answer has no live end to jump
-        // to until the person moves.
-        if (!following &&
-            _rows.isNotEmpty &&
-            !(_rested && widget.view.unseen == 0))
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: Space.s4),
-            child: Btn(_jumpLabel, icon: Glyphs.arrow_down, onTap: _jumpToLive),
-          ),
-        Expanded(
-          child: SelectionLayer(
-            selection: _selection,
-            store: widget.store,
-            order: _publishShown(),
-            controller: _controller,
-            child: _rows.isEmpty
-                ? _asksAlone()
-                : Builder(
-                    builder: (context) {
-                      final items = _entries;
-                      return ListView.builder(
-                        key: _listKey,
-                        controller: _controller,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: Layout.pageSide,
-                          vertical: Space.s12,
-                        ),
-                        itemCount: items.length,
-                        itemBuilder: (context, index) {
-                          final item = items[index];
-                          final last = index == items.length - 1;
-                          final pinned = _asksFor([item.id, ...item.ids], last);
-                          // A turn's footer follows its last drawn row, which
-                          // is the one before the next turn's first.
-                          final closes =
-                              last || items[index + 1].turnId != item.turnId;
-                          final footer = !closes
-                              ? null
-                              : widget.turnFooter?.call(context, item.turnId);
-                          return Align(
-                            alignment: Alignment.topCenter,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                maxWidth: Layout.reading,
+          if (widget.view.findOpen)
+            _FindBar(
+              view: widget.view,
+              matches: matches.length,
+              onClose: widget.view.closeFind,
+            ),
+          // A finished transcript opened at its answer has no live end to jump
+          // to until the person moves.
+          if (!following &&
+              _rows.isNotEmpty &&
+              !(_rested && widget.view.unseen == 0))
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: Space.s4),
+              child: Btn(
+                _jumpLabel,
+                icon: Glyphs.arrow_down,
+                onTap: _jumpToLive,
+              ),
+            ),
+          Expanded(
+            child: SelectionLayer(
+              selection: _selection,
+              store: widget.store,
+              order: _publishShown(),
+              controller: _controller,
+              child: _rows.isEmpty
+                  ? _asksAlone()
+                  : Builder(
+                      builder: (context) {
+                        final items = _entries;
+                        return ListView.builder(
+                          key: _listKey,
+                          controller: _controller,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: Layout.pageSide,
+                            vertical: Space.s12,
+                          ),
+                          itemCount: items.length,
+                          itemBuilder: (context, index) {
+                            final item = items[index];
+                            final last = index == items.length - 1;
+                            final pinned = _asksFor([
+                              item.id,
+                              ...item.ids,
+                            ], last);
+                            // A turn's footer follows its last drawn row, which
+                            // is the one before the next turn's first.
+                            final closes =
+                                last || items[index + 1].turnId != item.turnId;
+                            final footer = !closes
+                                ? null
+                                : widget.turnFooter?.call(context, item.turnId);
+                            return Align(
+                              alignment: Alignment.topCenter,
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: Layout.reading,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    _itemWidget(item),
+                                    for (final ask in pinned)
+                                      _PinnedAsk(
+                                        indent: widget.asksFlush
+                                            ? 0
+                                            : Sizes.row,
+                                        ask: ask,
+                                        now: widget.now,
+                                        onAnswer: widget.onAnswer,
+                                        namesHost: widget.asksNameHost,
+                                      ),
+                                    ?footer,
+                                    if (last) ?widget.tail,
+                                  ],
+                                ),
                               ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  _itemWidget(item),
-                                  for (final ask in pinned)
-                                    _PinnedAsk(
-                                      indent: widget.asksFlush ? 0 : Sizes.row,
-                                      ask: ask,
-                                      now: widget.now,
-                                      onAnswer: widget.onAnswer,
-                                      namesHost: widget.asksNameHost,
-                                    ),
-                                  ?footer,
-                                  if (last) ?widget.tail,
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      );
-                    },
-                  ),
+                            );
+                          },
+                        );
+                      },
+                    ),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 

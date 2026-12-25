@@ -182,6 +182,9 @@ func (a *factoryAPI) changeFactoryRoutes(ctx context.Context, req contract.Facto
 	if err := a.factoryValidateRouteSelection(ctx, sel); err != nil {
 		return contract.FactoryRouteChangeResult{}, err
 	}
+	if err := a.factoryCheckRoutePeople(factoryRouteSelectionConfig(sel), requestActor(ctx)); err != nil {
+		return contract.FactoryRouteChangeResult{}, err
+	}
 	if a.controller == nil {
 		return contract.FactoryRouteChangeResult{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}

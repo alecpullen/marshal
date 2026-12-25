@@ -17883,6 +17883,7 @@ class FactoryProviderBudget {
     this.kind,
     this.fullSpeedTurns,
     this.priorities,
+    this.people,
   });
 
   final int? turns;
@@ -17901,6 +17902,9 @@ class FactoryProviderBudget {
   /// Priorities are the priority tiers this provider takes work of. Empty is
   /// every tier (priority routing R5).
   final List<String>? priorities;
+  /// People are the logins whose approved work this provider takes. Empty is
+  /// everyone's.
+  final List<String>? people;
 
   factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
     return FactoryProviderBudget(
@@ -17915,6 +17919,10 @@ class FactoryProviderBudget {
       fullSpeedTurns: (json['fullSpeedTurns'] as num?)?.toInt(),
       priorities: _listOrNull(
         json['priorities'],
+        (value) => value as String,
+      ),
+      people: _listOrNull(
+        json['people'],
         (value) => value as String,
       ),
     );
@@ -17942,6 +17950,9 @@ class FactoryProviderBudget {
     }
     if (priorities != null) {
       json['priorities'] = priorities!;
+    }
+    if (people != null) {
+      json['people'] = people!;
     }
     return json;
   }

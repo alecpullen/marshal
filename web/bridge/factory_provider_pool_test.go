@@ -896,7 +896,7 @@ func TestALocalModelIsLeftOutOfTheReviewerPool(t *testing.T) {
 		ReviewerPool:    "mixed",
 		ReviewerRouting: factoryDefaultsRouting(),
 	}
-	implementer, reviewer, err := api.factoryFreezeProviderPools(context.Background(), conf)
+	implementer, reviewer, err := api.factoryFreezeProviderPools(context.Background(), conf, nil)
 	if err != nil {
 		t.Fatalf("freeze pools: %v", err)
 	}
@@ -915,7 +915,7 @@ func TestALocalModelIsLeftOutOfTheReviewerPool(t *testing.T) {
 	}
 	conf.ImplementerPool = ""
 	conf.ReviewerPool = "localonly"
-	if _, _, err := api.factoryFreezeProviderPools(context.Background(), conf); err == nil || !strings.Contains(err.Error(), "reviewer pool has no route that may review") {
+	if _, _, err := api.factoryFreezeProviderPools(context.Background(), conf, nil); err == nil || !strings.Contains(err.Error(), "reviewer pool has no route that may review") {
 		t.Fatalf("local-only reviewer pool error = %v, want the no-review-route refusal", err)
 	}
 }

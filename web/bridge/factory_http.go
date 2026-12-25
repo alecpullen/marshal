@@ -880,6 +880,16 @@ func (a *factoryAPI) CommandAuthorized(ctx context.Context, id string, cmd Facto
 		if err := a.factoryValidatePrePublish(ctx, conf); err != nil {
 			return FactoryItem{}, err
 		}
+		by := p.journalledActor()
+		if err := a.factoryCheckRoutePeople(conf, by); err != nil {
+			return FactoryItem{}, err
+		}
+		implementerPool, reviewerPool, err := a.factoryFreezeProviderPools(ctx, conf, by)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.ImplementerPoolFreeze = implementerPool
+		cmd.ReviewerPoolFreeze = reviewerPool
 		profile, err := a.factoryResolvePrePublish(ctx, conf.ProjectRoot, conf.PrePublishProfile)
 		if err != nil {
 			return FactoryItem{}, err
@@ -1011,6 +1021,10 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if err := a.preflight(ctx, item.Draft.Config, cmd.RequestID); err != nil {
 			return FactoryItem{}, err
 		}
+		by := requestActor(ctx)
+		if err := a.factoryCheckRoutePeople(item.Draft.Config, by); err != nil {
+			return FactoryItem{}, err
+		}
 		// Every input the draft read from the repository must still be
 		// reachable where the draft says it is. The refusal belongs here, while
 		// the person can still fix the draft, rather than mid-run in a worker's
@@ -1041,7 +1055,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		// The ordered routes a pool selection resolves to are frozen on the
 		// approval, so a later host edit cannot change an approved item's route
 		// order or add a provider to it.
-		implementerPool, reviewerPool, err := a.factoryFreezeProviderPools(ctx, item.Draft.Config)
+		implementerPool, reviewerPool, err := a.factoryFreezeProviderPools(ctx, item.Draft.Config, by)
 		if err != nil {
 			return FactoryItem{}, err
 		}
@@ -1087,11 +1101,21 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			if err := a.preflight(ctx, cmd.Replacement.Config, cmd.RequestID); err != nil {
 				return FactoryItem{}, err
 			}
+			if err := a.factoryCheckRoutePeople(cmd.Replacement.Config, requestActor(ctx)); err != nil {
+				return FactoryItem{}, err
+			}
 		case named:
 			// A route-only retry changes exactly two fields, so it runs the
 			// route rules alone: an unrelated condition the operator cannot
 			// fix from this surface must not block the one action they need.
 			if err := a.factoryValidateRoutes(ctx, candidate); err != nil {
+				return FactoryItem{}, err
+			}
+			sel, err := factoryRouteSelectionOf(cmd)
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			if err := a.factoryCheckRoutePeople(factoryRouteSelectionConfig(sel), requestActor(ctx)); err != nil {
 				return FactoryItem{}, err
 			}
 		}
@@ -1108,7 +1132,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 				return FactoryItem{}, err
 			}
 			cmd.PrePublishFreeze = profile
-			implementerPool, reviewerPool, err := a.factoryFreezeProviderPools(ctx, cmd.Replacement.Config)
+			implementerPool, reviewerPool, err := a.factoryFreezeProviderPools(ctx, cmd.Replacement.Config, requestActor(ctx))
 			if err != nil {
 				return FactoryItem{}, err
 			}
@@ -1137,6 +1161,13 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, fmt.Errorf("%w: set_route names no route; give implementerRouting, reviewerRouting or followUpReviewerRouting", errFactoryInput)
 		}
 		if err := a.factoryValidateRoutes(ctx, candidate); err != nil {
+			return FactoryItem{}, err
+		}
+		sel, err := factoryRouteSelectionOf(cmd)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		if err := a.factoryCheckRoutePeople(factoryRouteSelectionConfig(sel), requestActor(ctx)); err != nil {
 			return FactoryItem{}, err
 		}
 	}

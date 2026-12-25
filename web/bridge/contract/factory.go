@@ -2644,6 +2644,9 @@ type FactoryProviderBudget struct {
 	// Priorities are the priority tiers this provider takes work of. Empty is
 	// every tier (priority routing R5).
 	Priorities []string `json:"priorities,omitempty"`
+	// People are the logins whose approved work this provider takes. Empty is
+	// everyone's.
+	People []string `json:"people,omitempty"`
 }
 
 // FactoryProviderBudget.Kind values: a metered provider spends a quota, and an

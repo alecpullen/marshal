@@ -749,7 +749,21 @@ type FactoryCheck struct {
 	// "328 added — waiting for your decision". Such a check has Status "pending" and an
 	// empty Conclusion. It is empty for every other check.
 	Awaits string `json:"awaits,omitempty"`
+	// Idle is true for a pending check that said nothing for ten minutes while
+	// every other check of its workflow run finished. It is evidence for
+	// "this check does not report here", never a result.
+	Idle bool `json:"idle,omitempty"`
+	// NotWaited says why the factory does not wait for this pending check:
+	// FactoryNotWaitedLearned or FactoryNotWaitedChosen. "" means it waits. A
+	// check the plan expects is waited for whatever this says.
+	NotWaited string `json:"notWaited,omitempty"`
 }
+
+// Why a pending check is not waited for.
+const (
+	FactoryNotWaitedLearned = "learned" // it never reports in this repository
+	FactoryNotWaitedChosen  = "chosen"  // the project's settings say so
+)
 
 type FactoryCI struct {
 	HeadSHA    string         `json:"headSha"`

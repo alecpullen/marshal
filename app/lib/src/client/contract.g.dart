@@ -12253,6 +12253,8 @@ class FactoryCheck {
     this.runBase,
     this.startedAt,
     this.awaits,
+    this.idle,
+    this.notWaited,
   });
 
   final FactoryCheckKey key;
@@ -12290,6 +12292,14 @@ class FactoryCheck {
   /// "328 added — waiting for your decision". Such a check has Status "pending" and an
   /// empty Conclusion. It is empty for every other check.
   final String? awaits;
+  /// Idle is true for a pending check that said nothing for ten minutes while
+  /// every other check of its workflow run finished. It is evidence for
+  /// "this check does not report here", never a result.
+  final bool? idle;
+  /// NotWaited says why the factory does not wait for this pending check:
+  /// FactoryNotWaitedLearned or FactoryNotWaitedChosen. "" means it waits. A
+  /// check the plan expects is waited for whatever this says.
+  final String? notWaited;
 
   factory FactoryCheck.fromJson(Map<String, dynamic> json) {
     return FactoryCheck(
@@ -12309,6 +12319,8 @@ class FactoryCheck {
       runBase: json['runBase'] as String?,
       startedAt: json['startedAt'] as String?,
       awaits: json['awaits'] as String?,
+      idle: json['idle'] as bool?,
+      notWaited: json['notWaited'] as String?,
     );
   }
 
@@ -12336,6 +12348,12 @@ class FactoryCheck {
     }
     if (awaits != null) {
       json['awaits'] = awaits;
+    }
+    if (idle != null) {
+      json['idle'] = idle;
+    }
+    if (notWaited != null) {
+      json['notWaited'] = notWaited;
     }
     return json;
   }
@@ -20867,6 +20885,7 @@ class FactoryItemStatus {
     this.waitingItems,
     this.waitingReason,
     this.awaitedCheck,
+    this.optionalCheck,
     this.route,
     this.routeReason,
     this.asks,
@@ -20958,6 +20977,9 @@ class FactoryItemStatus {
   /// AwaitedCheck is the check a person has to decide on, when that is all the item
   /// waits for. It is nil otherwise.
   final FactoryAwaitedCheck? awaitedCheck;
+  /// OptionalCheck is the pending check this item's plan does not expect, when
+  /// that is all the item waits for. It is nil otherwise.
+  final FactoryOptionalCheck? optionalCheck;
   /// Route is the route the item's implementer turn runs on when its
   /// approved implementer pool admitted the turn on one: the canonical model
   /// reference and optional effort the effect selected (factory provider
@@ -21062,6 +21084,10 @@ class FactoryItemStatus {
         json['awaitedCheck'],
         FactoryAwaitedCheck.fromJson,
       ),
+      optionalCheck: _objectOrNull(
+        json['optionalCheck'],
+        FactoryOptionalCheck.fromJson,
+      ),
       route: _objectOrNull(
         json['route'],
         FactoryProviderPoolRoute.fromJson,
@@ -21156,6 +21182,9 @@ class FactoryItemStatus {
     if (awaitedCheck != null) {
       json['awaitedCheck'] = awaitedCheck!.toJson();
     }
+    if (optionalCheck != null) {
+      json['optionalCheck'] = optionalCheck!.toJson();
+    }
     if (route != null) {
       json['route'] = route!.toJson();
     }
@@ -21232,6 +21261,45 @@ class FactoryAwaitedCheck {
     json['detail'] = detail;
     if (url != null) {
       json['url'] = url;
+    }
+    return json;
+  }
+}
+
+/// FactoryOptionalCheck is a pending check the item's plan does not expect.
+class FactoryOptionalCheck {
+  const FactoryOptionalCheck({
+    required this.key,
+    this.url,
+    this.until,
+  });
+
+  final FactoryCheckKey key;
+  /// URL is the check's own page, or empty.
+  final String? url;
+  /// Until is when the factory stops waiting for it by itself, or absent when
+  /// it will not.
+  final String? until;
+
+  factory FactoryOptionalCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryOptionalCheck(
+      key: _object(
+        json['key'],
+        FactoryCheckKey.fromJson,
+      ),
+      url: json['url'] as String?,
+      until: json['until'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['key'] = key.toJson();
+    if (url != null) {
+      json['url'] = url;
+    }
+    if (until != null) {
+      json['until'] = until;
     }
     return json;
   }
@@ -30116,6 +30184,7 @@ class FactoryDefaults {
     this.escalation,
     this.implementerPool,
     this.reviewerPool,
+    this.checksNotWaited,
   });
 
   final String? targetBranch;
@@ -30166,6 +30235,10 @@ class FactoryDefaults {
   /// ReviewerPool names the host provider pool reviews draw from when the handoff
   /// states neither a reviewer pool nor a reviewer route.
   final String? reviewerPool;
+  /// ChecksNotWaited are checks the factory does not wait for in this project
+  /// while they are pending. It is read when the checks are, and is not a field
+  /// a work item inherits. A check a plan expects is waited for all the same.
+  final List<FactoryCheckKey>? checksNotWaited;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -30206,6 +30279,10 @@ class FactoryDefaults {
       ),
       implementerPool: json['implementerPool'] as String?,
       reviewerPool: json['reviewerPool'] as String?,
+      checksNotWaited: _listOrNull(
+        json['checksNotWaited'],
+        (value) => _object(value, FactoryCheckKey.fromJson),
+      ),
     );
   }
 
@@ -30278,6 +30355,11 @@ class FactoryDefaults {
     }
     if (reviewerPool != null) {
       json['reviewerPool'] = reviewerPool;
+    }
+    if (checksNotWaited != null) {
+      json['checksNotWaited'] = [
+        for (final value in checksNotWaited!) value.toJson(),
+      ];
     }
     return json;
   }

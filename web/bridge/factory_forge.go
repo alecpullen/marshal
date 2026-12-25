@@ -461,7 +461,8 @@ func factoryOptionalPendingSpent(c FactoryCheck, required map[FactoryCheckKey]bo
 // plan's expected checks that has been pending for over an hour stops holding it: a job
 // that runs only when a pull request closes can report pending for as long as the pull
 // request is open. A pending check that waits for a person always holds, and an optional
-// check that failed still counts as a failure.
+// check that failed still counts as a failure. A pending check the plan does not expect
+// and that is stamped NotWaited stops holding it at once (spec N1, N3).
 func EvaluateFactoryCI(ci FactoryCI, expected []FactoryCheckKey, acknowledged bool) (string, []FactoryCheck) {
 	if !ci.Complete || ci.HeadSHA == "" {
 		return "unavailable", nil
@@ -491,6 +492,9 @@ func EvaluateFactoryCI(ci FactoryCI, expected []FactoryCheckKey, acknowledged bo
 		}
 		seen[c.Key] = true
 		if c.Status != "completed" {
+			if c.NotWaited != "" && !required[c.Key] && c.Status == "pending" && c.Awaits == "" {
+				continue
+			}
 			if factoryOptionalPendingSpent(c, required, ci.ObservedAt) {
 				continue
 			}

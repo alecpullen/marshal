@@ -379,6 +379,15 @@
     "detail": "328 added — waiting for your decision",
     "url": "https://argos.example.com/approval/1"
   },
+  "FactoryOptionalCheck": {
+    "key": {
+      "kind": "check_run",
+      "name": "Delete preview Worker",
+      "appId": 15368
+    },
+    "url": "https://argos.example.com/actions/runs/12/jobs/34",
+    "until": "2026-11-17T10:45:00Z"
+  },
   "FactoryPendingPlanChange": {
     "id": "rev-4f2a",
     "version": 3,

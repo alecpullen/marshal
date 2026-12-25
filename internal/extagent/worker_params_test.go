@@ -7,6 +7,7 @@ import (
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
+	"marshal/internal/extagent"
 	"marshal/internal/extagent/extagenttest"
 )
 
@@ -146,6 +147,31 @@ func TestPersonsTurnAfterWorkerSessionReopens(t *testing.T) {
 		t.Fatalf("second Run: %v", err)
 	}
 	want := expectedServerParams(f.dir, "s1")
+	if got := paramsOf(t, f.agent, "session/load", 0); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session/load params =\n%v\nwant\n%v", got, want)
+	}
+}
+
+// The reopen does not depend on having Marshal's server: with no server a
+// worker's session is still reopened for a person's turn, so the person's turn
+// loads their own setup rather than the worker's.
+func TestPersonsTurnAfterWorkerSessionReopensWithNoServer(t *testing.T) {
+	f := newFixtureWith(t, func(d *extagent.Deps) { d.Server = nil })
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { cfg.Command = "claude-agent-acp" })
+	f.agent.Version = "0.119.2"
+	f.agent.LoadSession = true
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+
+	if err := runWorkerTurn(t, f, "first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if err := f.run("second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	want := map[string]any{"cwd": f.dir, "sessionId": "s1", "mcpServers": []any{}}
 	if got := paramsOf(t, f.agent, "session/load", 0); !reflect.DeepEqual(got, want) {
 		t.Fatalf("session/load params =\n%v\nwant\n%v", got, want)
 	}

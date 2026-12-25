@@ -386,14 +386,13 @@ func (e *Engine) ensure(ctx context.Context) error {
 		}
 		known = found
 		kind = found.Limits
-	} else if server != nil || worker {
+	} else if found, ok := CatalogFor(cfg.Command); ok {
 		// An ordinary session keeps the agent's own tools. Its limits form is
 		// still read when the agent has one, so a Marshal tool's own name can
-		// be read from the adapter's _meta, and a worker needs the form its
-		// options take even with no server.
-		if found, ok := CatalogFor(cfg.Command); ok {
-			kind = found.Limits
-		}
+		// be read from the adapter's _meta, a worker needs the form its options
+		// take even with no server, and the reuse test below asks the same
+		// question on a worker's turn and a person's (hasWorkerForm).
+		kind = found.Limits
 	}
 
 	binding, ok, err := e.load()

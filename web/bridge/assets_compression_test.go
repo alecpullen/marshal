@@ -127,6 +127,160 @@ func TestStudioGzipNegotiation(t *testing.T) {
 	}
 }
 
+// TestStudioBrotliNegotiation pins R2's serving half: with both a .br and a
+// .gz sidecar present, the client's own weights decide, and Brotli wins a tie.
+func TestStudioBrotliNegotiation(t *testing.T) {
+	dir, srv := writeStudio(t)
+	const name = "main.dart.js"
+	body := strings.Repeat("Flutter studio asset\n", 4096)
+	source := filepath.Join(dir, name)
+	if err := os.WriteFile(source, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	brBody := []byte(strings.Repeat("brotli bytes ", 100))
+	var encoded bytes.Buffer
+	gz := gzip.NewWriter(&encoded)
+	if _, err := io.WriteString(gz, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source+".br", brBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source+".gz", encoded.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name     string
+		accept   []string
+		encoding string
+		status   int
+	}{
+		{"brotli preferred", []string{"gzip, deflate, br"}, "br", 200},
+		{"gzip only", []string{"gzip"}, "gzip", 200},
+		{"brotli refused", []string{"br;q=0, gzip"}, "gzip", 200},
+		{"gzip weighted higher", []string{"br;q=0.5, gzip;q=0.9"}, "gzip", 200},
+		{"wildcard", []string{"*"}, "br", 200},
+		{"no header", nil, "", 200},
+		{"nothing acceptable", []string{"identity;q=0, br;q=0, gzip;q=0"}, "", 406},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+			if test.accept != nil {
+				req.Header.Set("Accept-Encoding", strings.Join(test.accept, ", "))
+			}
+			rec := httptest.NewRecorder()
+			srv.studioHandler().ServeHTTP(rec, req)
+
+			if rec.Code != test.status || rec.Header().Get("Content-Encoding") != test.encoding {
+				t.Fatalf("status = %d, Content-Encoding = %q; want %d and %q", rec.Code, rec.Header().Get("Content-Encoding"), test.status, test.encoding)
+			}
+			if rec.Header().Get("Vary") != "Accept-Encoding" {
+				t.Errorf("Vary = %q, want Accept-Encoding", rec.Header().Get("Vary"))
+			}
+			if rec.Code != http.StatusOK {
+				return
+			}
+			wantBody := []byte(body)
+			switch test.encoding {
+			case "br":
+				wantBody = brBody
+			case "gzip":
+				wantBody = encoded.Bytes()
+			}
+			if !bytes.Equal(rec.Body.Bytes(), wantBody) {
+				t.Errorf("received %d bytes, want %d", rec.Body.Len(), len(wantBody))
+			}
+		})
+	}
+}
+
+// TestStudioStaleBrotliFallsBackToGzip pins that an older sidecar is passed
+// over for a current one of another encoding.
+func TestStudioStaleBrotliFallsBackToGzip(t *testing.T) {
+	dir, srv := writeStudio(t)
+	const name = "main.dart.js"
+	body := strings.Repeat("Flutter studio asset\n", 4096)
+	source := filepath.Join(dir, name)
+	if err := os.WriteFile(source, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var encoded bytes.Buffer
+	gz := gzip.NewWriter(&encoded)
+	if _, err := io.WriteString(gz, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source+".br", []byte(strings.Repeat("old brotli ", 100)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source+".gz", encoded.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(source+".br", old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+	req.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	rec := httptest.NewRecorder()
+	srv.studioHandler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" || !bytes.Equal(rec.Body.Bytes(), encoded.Bytes()) {
+		t.Fatalf("status = %d, Content-Encoding = %q, body length = %d", rec.Code, rec.Header().Get("Content-Encoding"), rec.Body.Len())
+	}
+}
+
+// TestStudioFontIsServedCompressed pins R3: a font gets a compressed copy
+// served with its own content type and the immutable policy of a hashed name.
+func TestStudioFontIsServedCompressed(t *testing.T) {
+	dir, srv := writeStudio(t)
+	const name = "assets/fonts/Geist.abcdefab.ttf"
+	body := strings.Repeat("font bytes\n", 4096)
+	source := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var encoded bytes.Buffer
+	gz := gzip.NewWriter(&encoded)
+	if _, err := io.WriteString(gz, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source+".gz", encoded.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	srv.studioHandler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("status = %d, Content-Encoding = %q", rec.Code, rec.Header().Get("Content-Encoding"))
+	}
+	if got, want := rec.Header().Get("Content-Type"), mime.TypeByExtension(path.Ext(name)); got != want {
+		t.Errorf("Content-Type = %q, want %q", got, want)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+		t.Errorf("Cache-Control = %q, want the immutable policy", cc)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), encoded.Bytes()) {
+		t.Errorf("received %d bytes, want the gzip sidecar's %d", rec.Body.Len(), encoded.Len())
+	}
+}
+
 // TestAStudioSidecarHasItsOwnTag pins that two encodings of one file do not
 // share a content tag: each answers its own conditional request with a 304.
 func TestAStudioSidecarHasItsOwnTag(t *testing.T) {

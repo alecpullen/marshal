@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -279,11 +280,13 @@ func serveFile(w http.ResponseWriter, r *http.Request, root fs.FS, dir string, t
 
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && studioCompressible(name) {
 		w.Header().Add("Vary", "Accept-Encoding")
-		gzipQuality, identityQuality := studioEncodingQuality(r.Header.Values("Accept-Encoding"))
-		if gzipQuality > 0 && gzipQuality >= identityQuality && serveStudioGzip(w, r, root, name, info) {
-			return
+		encodings, identity := studioEncodings(r.Header.Values("Accept-Encoding"))
+		for _, enc := range encodings {
+			if serveStudioSidecar(w, r, root, name, info, enc) {
+				return
+			}
 		}
-		if identityQuality == 0 {
+		if !identity {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Del("Expires")
 			http.Error(w, "no acceptable Studio asset encoding", http.StatusNotAcceptable)
@@ -308,13 +311,68 @@ func serveFile(w http.ResponseWriter, r *http.Request, root fs.FS, dir string, t
 
 func studioCompressible(name string) bool {
 	ext := path.Ext(name)
-	return ext == ".js" || ext == ".wasm"
+	return ext == ".js" || ext == ".wasm" || ext == ".ttf" || ext == ".otf"
+}
+
+// studioEncoding is one representation the client accepts, best first.
+type studioEncoding struct {
+	Name   string // the Content-Encoding: "br" or "gzip"
+	Suffix string // the sidecar's suffix: ".br" or ".gz"
+}
+
+// studioEncodings answers the compressed representations to try, in order, and
+// whether the plain file is acceptable. A coding is tried when its quality is
+// above zero and at least the plain file's. Brotli comes before gzip at equal
+// quality.
+func studioEncodings(accept []string) (try []studioEncoding, identity bool) {
+	explicit := studioAcceptedQualities(accept)
+	quality := func(name string) float64 {
+		if q, ok := explicit[name]; ok {
+			return q
+		}
+		return explicit["*"] // zero when absent
+	}
+	brQuality, gzipQuality := quality("br"), quality("gzip")
+	identityQuality, ok := explicit["identity"]
+	if !ok {
+		if wildcard, hasWildcard := explicit["*"]; !hasWildcard || wildcard != 0 {
+			// Keep identity available if no sidecar can be served. Its
+			// implicit quality is the lowest accepted coding's, so every
+			// accepted coding the client named can still be tried.
+			identityQuality = 0
+			for _, q := range []float64{brQuality, gzipQuality} {
+				if q > 0 && (identityQuality == 0 || q < identityQuality) {
+					identityQuality = q
+				}
+			}
+			if identityQuality == 0 {
+				identityQuality = 1
+			}
+		}
+	}
+
+	candidates := []struct {
+		enc     studioEncoding
+		quality float64
+	}{
+		{studioEncoding{Name: "br", Suffix: ".br"}, brQuality},
+		{studioEncoding{Name: "gzip", Suffix: ".gz"}, gzipQuality},
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].quality > candidates[j].quality
+	})
+	for _, c := range candidates {
+		if c.quality > 0 && c.quality >= identityQuality {
+			try = append(try, c.enc)
+		}
+	}
+	return try, identityQuality > 0
 }
 
 // A sidecar is useful only alongside the matching build asset. An older
 // sidecar can remain on disk while a local Flutter rebuild replaces its source.
-func serveStudioGzip(w http.ResponseWriter, r *http.Request, root fs.FS, name string, source fs.FileInfo) bool {
-	f, err := root.Open(name + ".gz")
+func serveStudioSidecar(w http.ResponseWriter, r *http.Request, root fs.FS, name string, source fs.FileInfo, enc studioEncoding) bool {
+	f, err := root.Open(name + enc.Suffix)
 	if err != nil {
 		return false
 	}
@@ -335,25 +393,26 @@ func serveStudioGzip(w http.ResponseWriter, r *http.Request, root fs.FS, name st
 		r = r.Clone(r.Context())
 		r.Header.Del("Range")
 	}
-	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Content-Encoding", enc.Name)
 	// Two encodings of one file must not share a tag, and the plain tag was
 	// set before the sidecar was known to be usable.
 	if etag := w.Header().Get("ETag"); etag != "" {
-		w.Header().Set("ETag", `"`+strings.Trim(etag, `"`)+`-gzip"`)
+		w.Header().Set("ETag", `"`+strings.Trim(etag, `"`)+`-`+enc.Name+`"`)
 	}
 	http.ServeContent(w, r, name, info.ModTime(), rs)
 	return true
 }
 
-// An implicit identity coding is the fallback. An explicit identity quality
-// can outrank gzip, and an explicit gzip quality overrides the wildcard.
-func studioEncodingQuality(values []string) (gzipQuality, identityQuality float64) {
-	explicit := make(map[string]float64, 3)
+// studioAcceptedQualities parses Accept-Encoding into the explicit quality of
+// each coding this server knows, the wildcard included. A malformed weight
+// leaves the coding out, as if it had not been named.
+func studioAcceptedQualities(values []string) map[string]float64 {
+	explicit := make(map[string]float64, 4)
 	for _, value := range values {
 		for item := range strings.SplitSeq(value, ",") {
 			name, parameter, weighted := strings.Cut(item, ";")
 			name = strings.ToLower(strings.TrimSpace(name))
-			if name != "gzip" && name != "identity" && name != "*" {
+			if name != "br" && name != "gzip" && name != "identity" && name != "*" {
 				continue
 			}
 			quality := 1.0
@@ -368,6 +427,13 @@ func studioEncodingQuality(values []string) (gzipQuality, identityQuality float6
 			explicit[name] = quality
 		}
 	}
+	return explicit
+}
+
+// An implicit identity coding is the fallback. An explicit identity quality
+// can outrank gzip, and an explicit gzip quality overrides the wildcard.
+func studioEncodingQuality(values []string) (gzipQuality, identityQuality float64) {
+	explicit := studioAcceptedQualities(values)
 
 	gzipQuality, ok := explicit["gzip"]
 	if !ok {

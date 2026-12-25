@@ -374,6 +374,11 @@
       "assessmentState": "unavailable"
     }
   },
+  "FactoryAwaitedCheck": {
+    "name": "Approval within Argos",
+    "detail": "328 added — waiting for your decision",
+    "url": "https://argos.example.com/approval/1"
+  },
   "FactoryPendingPlanChange": {
     "id": "rev-4f2a",
     "version": 3,

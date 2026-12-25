@@ -93,4 +93,74 @@ void main() {
     expect(find.text('one\ntwo'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('a pending message says it is sending only when it is slow', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      const PendingMessage(
+        message: TurnPrompt(text: 'go on'),
+        slow: 'Sending',
+      ),
+    );
+    expect(find.text('Sending'), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Sending'), findsOneWidget);
+  });
+
+  testWidgets('a failed message says why, in err, on the side it is on', (
+    tester,
+  ) async {
+    for (final bubble in [true, false]) {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 390,
+          child: PendingMessage(
+            bubble: bubble,
+            message: const TurnPrompt(text: 'go on'),
+            status: 'Not sent.',
+            details: const ['1 attachment'],
+            failed: true,
+            actions: [Btn('Dismiss', onTap: () {})],
+          ),
+        ),
+      );
+      final why = tester.widget<Text>(find.text('Not sent.'));
+      expect(why.style!.color, e.err);
+      expect(tester.getCenter(find.text('Not sent.')).dx > 195, bubble);
+      expect(find.text('1 attachment'), findsOneWidget);
+      expect(find.text('Dismiss'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('words about a message sit under its own bubble', (tester) async {
+    await pumpKit(
+      tester,
+      const Column(
+        children: [
+          TurnPrompt(text: 'earlier'),
+          PendingMessage(
+            message: TurnPrompt(text: 'go on', note: 'You steered'),
+            status: 'Waiting',
+          ),
+        ],
+      ),
+    );
+    Rect bubble(String words) => tester.getRect(
+      find
+          .ancestor(of: find.text(words), matching: find.byType(DecoratedBox))
+          .first,
+    );
+    expect(
+      tester.getTopLeft(find.text('Waiting')).dy - bubble('go on').bottom,
+      Space.s4,
+    );
+    expect(
+      tester.getTopLeft(find.text('You steered')).dy - bubble('earlier').bottom,
+      greaterThanOrEqualTo(Space.s12),
+    );
+  });
 }

@@ -21,13 +21,14 @@ import (
 // other kind is its own cause, so a client switches on one closed vocabulary
 // and never parses the bridge's prose.
 const (
-	factoryCauseWorkerStopped    = "worker_stopped"
-	factoryCausePublishFailed    = "publish_failed"
-	factoryCauseReportRejected   = "report_rejected"
-	factoryCauseStepFailed       = "step_failed"
-	factoryCauseChecksBlocked    = "checks_blocked"
-	factoryCauseForgeRetrying    = "forge_retrying"
-	factoryCauseForgeUnreachable = "forge_unreachable"
+	factoryCauseWorkerStopped        = "worker_stopped"
+	factoryCausePublishFailed        = "publish_failed"
+	factoryCauseReportRejected       = "report_rejected"
+	factoryCauseStepFailed           = "step_failed"
+	factoryCauseChecksBlocked        = "checks_blocked"
+	factoryCauseForgeRetrying        = "forge_retrying"
+	factoryCauseForgeUnreachable     = "forge_unreachable"
+	factoryCauseRepositoryUnreadable = "repository_unreadable"
 	// A recovery stop whose effect recorded which failure held it says so
 	// rather than the catch-all recovery: the review was on an older checkout,
 	// or the worker's outcome could not be confirmed (factory stop recovery
@@ -110,6 +111,8 @@ func factoryStopCause(i FactoryItem) string {
 			// clears the decision itself on the next good read, so the person
 			// is told to keep trying rather than to repair anything.
 			return factoryCauseForgeRetrying
+		case factoryRepositoryUnreadable(i.Decision):
+			return factoryCauseRepositoryUnreadable
 		default:
 			return factoryCauseForgeUnreachable
 		}
@@ -806,6 +809,18 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		// worker's request.
 		if st.WaitingOn == contract.FactoryWaitingPerson && item.Decision == nil {
 			st.Asks = a.controller.factoryWorkersAsking(item)
+			// The awaited check is named only when it is the sole wait: a
+			// worker ask or a plan change waiting for the person is the thing
+			// they answer, and the contract says awaitedCheck is nil otherwise.
+			if item.State == "checking" && len(st.Asks) == 0 && st.PendingRevision == nil {
+				if check, ok := queue.awaitedCheck(item); ok {
+					st.AwaitedCheck = &contract.FactoryAwaitedCheck{
+						Name:   check.Key.Name,
+						Detail: check.Awaits,
+						URL:    check.URL,
+					}
+				}
+			}
 		}
 		if obs, at, ok := a.controller.LastObservation(item.ID); ok {
 			if obs.PR != nil {

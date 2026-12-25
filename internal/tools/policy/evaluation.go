@@ -287,22 +287,33 @@ func (pe *PolicyEngine) evaluateShellInput(in Input, cfg config.Config, sessionR
 	if in.ActorState.Mode == interaction.ModeAsk && in.ActorState.Verify {
 		in.Shell = expandVerifyScripts(in, in.Shell, 0)
 	}
+	// A verify session whose shell tool can contain the command may run one
+	// the rules refuse inside the throwaway sandbox (B1). It is remembered here
+	// and resolved after the deny and confirm rules are read below.
+	contained := false
+	var verifyRefusal PolicyReason
 	// A command with statements but no analyzed operations is not a proven
 	// read: it means the walker missed something. Fail closed instead of
 	// allowing it. A command with nothing to run (empty, comments only) stays a
 	// no-op.
 	if len(in.Shell.Operations) == 0 && !in.Shell.NoStatements {
 		if in.ActorState.Mode == interaction.ModeAsk {
-			return Evaluation{
-				Decision: DecisionDeny,
-				Required: CapabilityRequirement{Act: true},
-				Reasons:  []PolicyReason{{Code: ReasonRequiresAct, Message: "Ask admits only read-only operations"}},
+			if in.ActorState.Verify && verifyContains(in) {
+				contained = true
+				verifyRefusal = PolicyReason{Code: ReasonVerifyRefused, Message: "this command cannot be analyzed, so verify does not admit it"}
+			} else {
+				return Evaluation{
+					Decision: DecisionDeny,
+					Required: CapabilityRequirement{Act: true},
+					Reasons:  []PolicyReason{{Code: ReasonRequiresAct, Message: "Ask admits only read-only operations"}},
+				}
 			}
-		}
-		return Evaluation{
-			Decision:             DecisionConfirm,
-			ExactCommandApproval: true,
-			Reasons:              []PolicyReason{{Code: ReasonUnknownPayload, Message: "the command could not be analyzed into operations"}},
+		} else {
+			return Evaluation{
+				Decision:             DecisionConfirm,
+				ExactCommandApproval: true,
+				Reasons:              []PolicyReason{{Code: ReasonUnknownPayload, Message: "the command could not be analyzed into operations"}},
+			}
 		}
 	}
 
@@ -338,7 +349,12 @@ func (pe *PolicyEngine) evaluateShellInput(in Input, cfg config.Config, sessionR
 			}
 		}
 		if reason, ok := verifyShellAdmits(in); !ok {
-			return Evaluation{Decision: DecisionDeny, Reasons: append(reasons, reason)}
+			if verifyContains(in) {
+				contained = true
+				verifyRefusal = reason
+			} else {
+				return Evaluation{Decision: DecisionDeny, Reasons: append(reasons, reason)}
+			}
 		}
 	}
 
@@ -370,6 +386,14 @@ func (pe *PolicyEngine) evaluateShellInput(in Input, cfg config.Config, sessionR
 	}
 	if f4Matched && f4Decision == DecisionConfirm {
 		reasons = append(reasons, PolicyReason{Code: ReasonExplicitConfirm, Message: "resolved by permission rule"})
+	}
+	if contained {
+		// A deny has already been answered above. A command a confirm rule
+		// names stays refused, and anything else runs contained (B1, B2).
+		if hasConfirm || (f4Matched && f4Decision == DecisionConfirm) {
+			return Evaluation{Decision: DecisionDeny, Reasons: append(reasons, verifyRefusal)}
+		}
+		return Evaluation{Decision: DecisionAllow, Reasons: reasons, Contained: true}
 	}
 	// Scope applies to the entire command, including mixed commands with a
 	// publishing, destructive or configured-confirm operation. No earlier

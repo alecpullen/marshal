@@ -2078,6 +2078,15 @@ String workerAskReason(FactoryWorkerAsk? ask) {
   return text.isEmpty ? 'Waiting for you' : 'Waiting for you: $text';
 }
 
+/// "Waiting for you: Approval within Argos", or null when [status] names no check a person
+/// has to decide on.
+String? awaitedCheckWords(FactoryItemStatus? status) {
+  final check = status?.awaitedCheck;
+  if (check == null) return null;
+  final name = check.name.trim();
+  return name.isEmpty ? 'Waiting for you' : 'Waiting for you: $name';
+}
+
 /// One order's card. [wait] is the queue's row for it when the queue says it
 /// waits on the scheduler: nothing runs for it then, so it is idle however its
 /// state reads, and its summary says what it waits for in words. [title] names
@@ -2100,7 +2109,10 @@ FloorOrderSummary _summarize(
   final merging = mergePhaseOf(item, known: merge) != null;
   // A merge the list is still showing keeps the stage it was asked at.
   final stage = merging ? Stage.ready : stageOf(item);
-  final waiting = wait?.waiting ?? itemStatus?.waitingOn;
+  final awaitedWords = awaitedCheckWords(itemStatus);
+  final waiting = awaitedWords != null
+      ? 'person'
+      : wait?.waiting ?? itemStatus?.waitingOn;
   final paused = pauseWords?.trim().isNotEmpty ?? false;
   final status = merging
       ? ThreadStatus.ready
@@ -2133,7 +2145,8 @@ FloorOrderSummary _summarize(
             stage,
             status,
             held,
-            wait == null ? null : _queueReason(wait, title, now),
+            awaitedWords ??
+                (wait == null ? null : _queueReason(wait, title, now)),
             hold,
           ),
     summaryStatus: paused

@@ -1376,6 +1376,127 @@ func (g *factoryGit) TreeOf(ctx context.Context, item FactoryItem, sha string) (
 	return g.git(ctx, mirror, "rev-parse", "--verify", sha+"^{tree}")
 }
 
+// FreshCommit pushes one commit with head's own tree and head as its only parent
+// to the item's branch, so the forge runs the checks again, and answers the new
+// head and its tree. The commit's message ends with the line
+// "Marshal-Effect: <effectID>". When the branch already stands on a commit whose
+// parent is head and whose message has that line, nothing is pushed and that
+// commit is the answer. A branch that stands anywhere else is refused and left
+// as it is.
+func (g *factoryGit) FreshCommit(ctx context.Context, item FactoryItem, head, effectID string) (newHead, tree string, err error) {
+	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil {
+		return "", "", fmt.Errorf("factory: git unavailable")
+	}
+	if !factoryCommitPattern.MatchString(head) {
+		return "", "", fmt.Errorf("factory: %s is not a commit", factorySeedShortSHA(head))
+	}
+	if item.Branch == "" {
+		return "", "", fmt.Errorf("factory: item has no branch")
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return "", "", ErrUnknownRepo
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return "", "", err
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return "", "", err
+	}
+	fetchBranch := func() error {
+		_, ferr := g.fleet.git.runCtx(ctx, mirror, cred, "fetch", "origin", "+refs/heads/"+item.Branch+":refs/heads/"+item.Branch)
+		return ferr
+	}
+	fetchHead := func() error {
+		if _, ferr := g.git(ctx, mirror, "cat-file", "-e", head+"^{commit}"); ferr == nil {
+			return nil
+		}
+		fetched := false
+		if len(item.PRs) > 0 && item.PRs[len(item.PRs)-1].HeadRef != "" {
+			branch := item.PRs[len(item.PRs)-1].HeadRef
+			if _, ferr := g.fleet.git.runCtx(ctx, mirror, cred, "fetch", "origin", "+refs/heads/"+branch+":refs/heads/"+branch); ferr == nil {
+				fetched = true
+			}
+		}
+		if !fetched {
+			if _, ferr := g.fleet.git.runCtx(ctx, mirror, cred, "fetch", "origin", head); ferr != nil {
+				return fmt.Errorf("factory: %s is not in the mirror", factorySeedShortSHA(head))
+			}
+		}
+		if _, ferr := g.git(ctx, mirror, "cat-file", "-e", head+"^{commit}"); ferr != nil {
+			return fmt.Errorf("factory: %s is not in the mirror", factorySeedShortSHA(head))
+		}
+		return nil
+	}
+	effectLine := "Marshal-Effect: " + effectID
+	remote, err := g.remoteHead(ctx, mirror, item.Branch, cred)
+	if err != nil {
+		return "", "", err
+	}
+	if remote != head {
+		if remote == "" {
+			return "", "", fmt.Errorf("factory: branch stands on %s, not the expected commit %s", factorySeedShortSHA(remote), factorySeedShortSHA(head))
+		}
+		if err := fetchBranch(); err != nil {
+			return "", "", err
+		}
+		if _, err := g.git(ctx, mirror, "cat-file", "-e", remote+"^{commit}"); err != nil {
+			return "", "", fmt.Errorf("factory: %s is not in the mirror", factorySeedShortSHA(remote))
+		}
+		parents, perr := g.git(ctx, mirror, "rev-list", "--parents", "-n", "1", remote)
+		message, merr := g.git(ctx, mirror, "log", "-1", "--format=%B", remote)
+		match := false
+		if perr == nil && merr == nil {
+			fields := strings.Fields(parents)
+			if len(fields) == 2 && fields[1] == head {
+				for _, line := range strings.Split(message, "\n") {
+					if strings.TrimSpace(line) == effectLine {
+						match = true
+						break
+					}
+				}
+			}
+		}
+		if !match {
+			return "", "", fmt.Errorf("factory: branch stands on %s, not the expected commit %s", factorySeedShortSHA(remote), factorySeedShortSHA(head))
+		}
+		if err := fetchHead(); err != nil {
+			return "", "", err
+		}
+		remoteTree, terr := g.git(ctx, mirror, "rev-parse", "--verify", remote+"^{tree}")
+		if terr != nil {
+			return "", "", terr
+		}
+		oldTree, oerr := g.git(ctx, mirror, "rev-parse", "--verify", head+"^{tree}")
+		if oerr != nil {
+			return "", "", oerr
+		}
+		if remoteTree != oldTree {
+			return "", "", fmt.Errorf("factory: branch stands on %s with a tree that is not %s's", factorySeedShortSHA(remote), factorySeedShortSHA(head))
+		}
+		return remote, remoteTree, nil
+	}
+	if err := fetchHead(); err != nil {
+		return "", "", err
+	}
+	oldTree, err := g.git(ctx, mirror, "rev-parse", "--verify", head+"^{tree}")
+	if err != nil {
+		return "", "", err
+	}
+	message := "Run the checks again\n\n" + effectLine
+	commit, err := g.git(ctx, mirror, factoryGitArgs("commit-tree", oldTree, "-p", head, "-m", message)...)
+	if err != nil {
+		return "", "", err
+	}
+	pushed, pushedTree, err := g.pushRefAt(ctx, mirror, commit, item, commit, oldTree, head, false)
+	if err != nil {
+		return "", "", err
+	}
+	return pushed, pushedTree, nil
+}
+
 // factoryGitAbortTimeout bounds the cleanup git commands a cancelled rebase or
 // merge still has to run: the caller's context may already be cancelled, and an
 // abort that inherits it fails immediately with context.Canceled, leaving

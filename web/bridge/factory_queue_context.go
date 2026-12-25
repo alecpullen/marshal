@@ -1230,6 +1230,12 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	// answered, and nothing else names a reason, so the scheduler is about to
 	// derive the item's next step and the item is the worker's (design D6).
 	if waiting == "ci" || i.State == "checking" {
+		if check, ok := q.awaitedCheck(i); ok {
+			if check.StartedAt != nil && !check.StartedAt.IsZero() {
+				return contract.FactoryWaitingPerson, *check.StartedAt
+			}
+			return contract.FactoryWaitingPerson, since
+		}
 		if q.checksAnswered(i, since, now) {
 			return contract.FactoryWaitingWorker, since
 		}
@@ -1287,6 +1293,26 @@ func (q *factoryQueueContext) checksAnswered(i FactoryItem, since, now time.Time
 	}
 	_, e, err := advanceFactory(q.needView(), i, obs, now)
 	return err == nil && e == nil
+}
+
+// awaitedCheck is factoryAwaitedCheck over the controller's last observation of i, or the
+// round's own evidence when there is none for its head. It answers false for an item that is
+// not in checking.
+func (q *factoryQueueContext) awaitedCheck(i FactoryItem) (FactoryCheck, bool) {
+	if q == nil || q.c == nil || i.State != "checking" || len(i.Rounds) == 0 {
+		return FactoryCheck{}, false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	head := r.HeadSHA
+	obs, _, ok := q.c.LastObservation(i.ID)
+	if !ok {
+		obs = FactoryObservation{}
+	}
+	ci := r.CI
+	if obs.CI != nil && obs.CI.HeadSHA == head {
+		ci = obs.CI
+	}
+	return factoryAwaitedCheck(i, ci)
 }
 
 // checksAnsweredReason says, in words, what the scheduler is about to do for an

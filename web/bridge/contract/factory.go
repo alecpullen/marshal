@@ -742,6 +742,13 @@ type FactoryCheck struct {
 	// the report in place. It is omitted when empty, so a record journalled
 	// before it existed replays unchanged.
 	RunBase string `json:"runBase,omitempty"`
+	// StartedAt is when the forge created the report, when it says. Only commit statuses
+	// carry it. It is omitted when unknown, so an older record replays unchanged.
+	StartedAt *time.Time `json:"startedAt,omitempty"`
+	// Awaits is the check's own words when it waits for a person's decision, such as
+	// "328 added — waiting for your decision". Such a check has Status "pending" and an
+	// empty Conclusion. It is empty for every other check.
+	Awaits string `json:"awaits,omitempty"`
 }
 
 type FactoryCI struct {

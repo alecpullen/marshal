@@ -730,3 +730,296 @@ func TestFactoryTickErrorBackoffIsBounded(t *testing.T) {
 		}
 	}
 }
+
+// queuedResilienceItem is an approved item that has not started: queued, with
+// no base, workers, pull requests, rounds or effects.
+func queuedResilienceItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
+	t.Helper()
+	return resilienceItem(t, s, request, func(dst *FactoryItem) {
+		dst.State = "queued"
+		dst.BaseSHA = ""
+		dst.Workers = nil
+		dst.PRs = nil
+		dst.Rounds = nil
+		dst.Effects = nil
+	})
+}
+
+func TestFactoryQueuedItemAsksWhenTheForgeRefusesTheRepository(t *testing.T) {
+	for _, status := range []int{401, 403, 404} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			fae := &forgeAPIError{statusCode: status, message: "denied"}
+			x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+				return FactoryObservation{Error: fae.Error(), ErrorCause: fae}, nil
+			})
+			i := queuedResilienceItem(t, x.s, "plan")
+			x.tick(t)
+			got := x.item(t, i.ID)
+			if got.State != "needs_input" || got.Decision == nil || got.Decision.Kind != "ci_unavailable" {
+				t.Fatalf("%d left the item %s with decision %+v", status, got.State, got.Decision)
+			}
+			if !strings.HasPrefix(got.Decision.Reason, factoryRepositoryUnreadablePrefix) || !strings.Contains(got.Decision.Reason, fae.Error()) {
+				t.Fatalf("%d raised reason %q", status, got.Decision.Reason)
+			}
+		})
+	}
+}
+
+func TestFactoryQueuedItemAsksOnceForARefusedRepository(t *testing.T) {
+	fae := &forgeAPIError{statusCode: 404, message: "Not Found"}
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: fae.Error(), ErrorCause: fae}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	raised := x.item(t, i.ID)
+	if raised.Decision == nil {
+		t.Fatal("the first refused read asked nothing")
+	}
+	for n := 0; n < 3; n++ {
+		x.clock.advance(factoryWaitingObserveEvery)
+		x.tick(t)
+	}
+	if again := x.item(t, i.ID); again.Version != raised.Version || again.Decision == nil || again.Decision.ID != raised.Decision.ID {
+		t.Fatalf("a repeated refusal rewrote the question: version %d -> %d, decision %+v", raised.Version, again.Version, again.Decision)
+	}
+}
+
+func TestFactoryQueuedItemAsksWhenTheTargetBranchIsMissing(t *testing.T) {
+	x := newResilienceFixture(t, func(_ int, it FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{BaseMissing: true}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	got := x.item(t, i.ID)
+	if got.State != "needs_input" || got.Decision == nil || got.Decision.Kind != "ci_unavailable" {
+		t.Fatalf("a missing branch left the item %s with decision %+v", got.State, got.Decision)
+	}
+	if !strings.HasPrefix(got.Decision.Reason, factoryRepositoryUnreadablePrefix) || !strings.Contains(got.Decision.Reason, "main") {
+		t.Fatalf("the reason does not name the branch: %q", got.Decision.Reason)
+	}
+}
+
+// A journal written by the previous build can hold a not-started item in
+// `checking` (an old transient clear) or `repairing` (an old retry). It still
+// needs its base read, so a missing branch asks for it as for a queued one.
+func TestFactoryNotStartedItemOutsideTheQueueAsksWhenTheTargetBranchIsMissing(t *testing.T) {
+	for _, state := range []string{"checking", "repairing"} {
+		t.Run(state, func(t *testing.T) {
+			x := newResilienceFixture(t, func(_ int, it FactoryItem) (FactoryObservation, error) {
+				return FactoryObservation{BaseMissing: true}, nil
+			})
+			i := queuedResilienceItem(t, x.s, "plan")
+			if _, err := x.s.Update(i.ID, "legacy_state", i.Version, json.RawMessage(`{"fixture":true}`), func(dst *FactoryItem) error {
+				dst.State = state
+				return nil
+			}, x.clock.now()); err != nil {
+				t.Fatalf("place the item in %s: %v", state, err)
+			}
+			x.tick(t)
+			got := x.item(t, i.ID)
+			if got.State != "needs_input" || got.Decision == nil || got.Decision.Kind != "ci_unavailable" {
+				t.Fatalf("a missing branch left a %s item %s with decision %+v", state, got.State, got.Decision)
+			}
+			if !strings.HasPrefix(got.Decision.Reason, factoryRepositoryUnreadablePrefix) || !strings.Contains(got.Decision.Reason, "main") {
+				t.Fatalf("the reason does not name the branch: %q", got.Decision.Reason)
+			}
+		})
+	}
+}
+
+func TestFactoryQueuedItemWaitsOutAnUnclearReadFailure(t *testing.T) {
+	unclear := errors.New("git ls-remote: exit status 128")
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: unclear.Error(), ErrorCause: unclear}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	if got := x.item(t, i.ID); got.Decision != nil {
+		t.Fatalf("the first unclear failure raised %+v", got.Decision)
+	}
+	x.clock.advance(factoryTransientWindow - time.Minute)
+	x.tick(t)
+	if got := x.item(t, i.ID); got.Decision != nil {
+		t.Fatalf("an unclear failure inside the window raised %+v", got.Decision)
+	}
+	x.clock.advance(2 * time.Minute)
+	x.tick(t)
+	raised := x.item(t, i.ID)
+	if raised.Decision == nil || raised.Decision.Kind != "ci_unavailable" || !factoryTransientDecision(raised.Decision) {
+		t.Fatalf("a sustained unclear failure raised %+v", raised.Decision)
+	}
+}
+
+func TestFactoryHeldQueuedItemAsksNothing(t *testing.T) {
+	fae := &forgeAPIError{statusCode: 404, message: "Not Found"}
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: fae.Error(), ErrorCause: fae}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	i, err := x.s.Update(i.ID, "hold", i.Version, json.RawMessage(`{"fixture":true}`), func(dst *FactoryItem) error {
+		dst.Hold = heldFact()
+		return nil
+	}, x.clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.tick(t)
+	if got := x.item(t, i.ID); got.Decision != nil || got.Version != i.Version {
+		t.Fatalf("a held item asked %+v (version %d -> %d)", got.Decision, i.Version, got.Version)
+	}
+}
+
+func TestFactoryQueuedItemWithNoBaseAndNoFailureStaysQueued(t *testing.T) {
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	if got := x.item(t, i.ID); got.Decision != nil || got.State != "queued" || got.Version != i.Version {
+		t.Fatalf("an empty observation changed the item: state=%s decision=%+v version %d -> %d", got.State, got.Decision, i.Version, got.Version)
+	}
+}
+
+func TestFactoryUnreadableRepositoryClearsWhenTheBaseIsRead(t *testing.T) {
+	fae := &forgeAPIError{statusCode: 404, message: "Not Found"}
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: fae.Error(), ErrorCause: fae}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	raised := x.item(t, i.ID)
+	if raised.Decision == nil || !factoryRepositoryUnreadable(raised.Decision) {
+		t.Fatalf("the refused read raised %+v", raised.Decision)
+	}
+	x.f.setScript(func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{BaseSHA: "base-sha"}, nil
+	})
+	x.clock.advance(factoryWaitingObserveEvery + time.Minute)
+	x.tick(t)
+	got := x.item(t, i.ID)
+	if got.Decision != nil {
+		t.Fatalf("a successful base read kept the question: %+v", got.Decision)
+	}
+	if got.BaseSHA != "base-sha" {
+		t.Fatalf("the item's base is %q, want base-sha", got.BaseSHA)
+	}
+	if !itemHasEvent(got, "ci_unavailable_cleared") {
+		t.Fatalf("clearing left no history: %+v", got.History)
+	}
+	if len(got.Effects) == 0 || got.Effects[len(got.Effects)-1].Kind != "spawn" {
+		t.Fatalf("the item did not go on to its first spawn: %+v", got.Effects)
+	}
+}
+
+func TestFactoryUnreadableRepositoryStaysWhileTheReadFails(t *testing.T) {
+	fae := &forgeAPIError{statusCode: 404, message: "Not Found"}
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: fae.Error(), ErrorCause: fae}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	raised := x.item(t, i.ID)
+	x.clock.advance(factoryWaitingObserveEvery + time.Minute)
+	x.tick(t)
+	again := x.item(t, i.ID)
+	if again.Decision == nil || again.Decision.ID != raised.Decision.ID || again.Version != raised.Version {
+		t.Fatalf("a repeated refusal changed the question: %+v (version %d -> %d)", again.Decision, raised.Version, again.Version)
+	}
+}
+
+func TestFactoryTransientStartFailureReturnsToTheQueue(t *testing.T) {
+	unclear := errors.New("git ls-remote: exit status 128")
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: unclear.Error(), ErrorCause: unclear}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	x.clock.advance(factoryTransientWindow - time.Minute)
+	x.tick(t)
+	x.clock.advance(2 * time.Minute)
+	x.tick(t)
+	raised := x.item(t, i.ID)
+	if raised.Decision == nil || !factoryTransientDecision(raised.Decision) {
+		t.Fatalf("the outage raised %+v", raised.Decision)
+	}
+	x.f.setScript(func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{BaseSHA: "base-sha"}, nil
+	})
+	x.clock.advance(factoryTransientBackoffMax)
+	x.tick(t)
+	got := x.item(t, i.ID)
+	if got.Decision != nil {
+		t.Fatalf("the transient decision did not clear: %+v", got.Decision)
+	}
+	if !itemHasEvent(got, "ci_unavailable_cleared") {
+		t.Fatalf("clearing left no history: %+v", got.History)
+	}
+	if got.BaseSHA != "base-sha" {
+		t.Fatalf("the item's base is %q, want base-sha", got.BaseSHA)
+	}
+	if len(got.Effects) == 0 || got.Effects[len(got.Effects)-1].Kind != "spawn" {
+		t.Fatalf("the item did not go on to its first spawn: %+v", got.Effects)
+	}
+}
+
+func TestFactoryRetryBeforeStartReturnsToTheQueue(t *testing.T) {
+	fae := &forgeAPIError{statusCode: 404, message: "Not Found"}
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: fae.Error(), ErrorCause: fae}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	raised := x.item(t, i.ID)
+	if raised.Decision == nil {
+		t.Fatal("the refused read asked nothing")
+	}
+	retried, err := x.c.Command(context.Background(), i.ID, FactoryCommand{
+		Kind: "retry", RequestID: "retry", ExpectedVersion: raised.Version,
+		DecisionID: raised.Decision.ID, Reason: "try again",
+	})
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if retried.State != "queued" || retried.Decision != nil {
+		t.Fatalf("a retry before start left the item %s with decision %+v, want queued", retried.State, retried.Decision)
+	}
+	if len(retried.Effects) != 0 {
+		t.Fatalf("a retry before start prepared an effect: %+v", retried.Effects)
+	}
+	x.f.setScript(func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{BaseMissing: true}, nil
+	})
+	x.clock.advance(factoryWaitingObserveEvery + time.Minute)
+	x.tick(t)
+	got := x.item(t, i.ID)
+	if len(got.Effects) != 0 {
+		t.Fatalf("a spawn was prepared before a base was read: %+v", got.Effects)
+	}
+	if got.Decision == nil || !factoryRepositoryUnreadable(got.Decision) {
+		t.Fatalf("the missing branch did not ask again: %+v", got.Decision)
+	}
+}
+
+func TestFactoryRetryAfterStartStillRepairs(t *testing.T) {
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{}, nil
+	})
+	i := resilienceItem(t, x.s, "plan", func(dst *FactoryItem) {
+		factoryDecision(dst, "worker_failed", "the worker failed", time.Now())
+	})
+	stopped := x.item(t, i.ID)
+	if stopped.Decision == nil {
+		t.Fatal("the fixture has no decision")
+	}
+	retried, err := x.c.Command(context.Background(), i.ID, FactoryCommand{
+		Kind: "retry", RequestID: "retry", ExpectedVersion: stopped.Version,
+		DecisionID: stopped.Decision.ID, Reason: "try again",
+	})
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if retried.State != "repairing" {
+		t.Fatalf("a retry after start left the item %s, want repairing", retried.State)
+	}
+}

@@ -2897,11 +2897,12 @@ class FactoryStore extends ChangeNotifier {
   /// Merges the reviewed pull request and completes the item.
   ///
   /// The reviewed identity is the item's own record of the pull request the
-  /// person was shown — the node id, the reviewed head and the base it lands
-  /// on — never a value the surface assembled (F6 decision 5). The bridge
-  /// refuses a blank node id (400) and a merge that leaves the item's active
-  /// run undecided (409), so both are resolved here: [mergeTargetOf] finds the
-  /// identity, and [runActiveOfItem] says whether one of [mergeRunStop] or
+  /// person was shown — the forge's id for it (the node id is what GitHub also
+  /// gives), the reviewed head and the base it lands on — never a value the
+  /// surface assembled (F6 decision 5). The bridge refuses a pull request with
+  /// no identity (400) and a merge that leaves the item's active run undecided
+  /// (409), so both are resolved here: [mergeTargetOf] finds the identity, and
+  /// [runActiveOfItem] says whether one of [mergeRunStop] or
   /// [mergeRunContinue] has to be named with it.
   ///
   /// [runChoice] is the person's own answer, asked by the item page while the
@@ -2935,6 +2936,7 @@ class FactoryStore extends ChangeNotifier {
               'repoId': target.repoID,
               'number': target.number,
               'nodeId': target.nodeID,
+              if (target.forgeID.isNotEmpty) 'forgeId': target.forgeID,
               'headSha': target.headSHA,
               'baseRef': target.baseRef,
             },

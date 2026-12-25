@@ -30,6 +30,30 @@ func verifyShellAdmits(in Input) (PolicyReason, bool) {
 	return PolicyReason{}, true
 }
 
+// verifyContains reports whether a command verify refuses may run contained:
+// in.Shell.Input.Contain is set and no operation publishes or changes the
+// environment (reviewer sandbox B1, B2).
+func verifyContains(in Input) bool {
+	if in.Shell == nil || !in.Shell.Input.Contain {
+		return false
+	}
+	for i := range in.Shell.Operations {
+		op := &in.Shell.Operations[i]
+		if op.Effects&(ShellPublish|ShellEnvironment|ShellPrivilege|ShellCatastrophic) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// PathIgnoredByRepo reports whether a resolved path inside the workspace is
+// ignored by the repository's own .gitignore rules. It is the exported form of
+// the check a verify decision uses, for the launch path that keeps
+// .marshal/ui-shots writable through the throwaway sandbox (B5).
+func PathIgnoredByRepo(workspaceRoot, path string) bool {
+	return pathIgnoredByRepo(workspaceRoot, path)
+}
+
 // Bounds for reading a repository script. A decision reads the source a command
 // runs; it does not read a large file or follow a script that runs a script that
 // runs a script.

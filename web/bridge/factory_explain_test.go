@@ -415,6 +415,23 @@ func TestFactoryCauseOf(t *testing.T) {
 	}
 }
 
+// TestFactoryExplainNamesAnUnreadableRepository proves a repository_unreadable
+// stop says the repository couldn't be read, not that a pull request's checks
+// couldn't be confirmed: there is no pull request yet.
+func TestFactoryExplainNamesAnUnreadableRepository(t *testing.T) {
+	i := explainItem("ci_unavailable", factoryRepositoryUnreadablePrefix+"forge API returned 404")
+	got := factoryExplain(i, []string{"retry", "stop"}, nil)
+	if got == nil {
+		t.Fatal("an unreadable repository explained nothing")
+	}
+	if got.What != "The item's repository couldn't be read." {
+		t.Fatalf("what = %q", got.What)
+	}
+	if strings.Contains(strings.ToLower(got.What), "pull request") {
+		t.Fatalf("what mentions a pull request: %q", got.What)
+	}
+}
+
 // TestFactoryExplainConflictKindsOnlyFromActions proves every recommendation
 // and alternative is an admitted action and the raw reason is never rewritten:
 // the Detail is the decision's own words, unchanged.

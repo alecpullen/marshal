@@ -12251,6 +12251,8 @@ class FactoryCheck {
     required this.observedAt,
     this.completedAt,
     this.runBase,
+    this.startedAt,
+    this.awaits,
   });
 
   final FactoryCheckKey key;
@@ -12281,6 +12283,13 @@ class FactoryCheck {
   /// the report in place. It is omitted when empty, so a record journalled
   /// before it existed replays unchanged.
   final String? runBase;
+  /// StartedAt is when the forge created the report, when it says. Only commit statuses
+  /// carry it. It is omitted when unknown, so an older record replays unchanged.
+  final String? startedAt;
+  /// Awaits is the check's own words when it waits for a person's decision, such as
+  /// "328 added — waiting for your decision". Such a check has Status "pending" and an
+  /// empty Conclusion. It is empty for every other check.
+  final String? awaits;
 
   factory FactoryCheck.fromJson(Map<String, dynamic> json) {
     return FactoryCheck(
@@ -12298,6 +12307,8 @@ class FactoryCheck {
       observedAt: json['observedAt'] as String,
       completedAt: json['completedAt'] as String?,
       runBase: json['runBase'] as String?,
+      startedAt: json['startedAt'] as String?,
+      awaits: json['awaits'] as String?,
     );
   }
 
@@ -12319,6 +12330,12 @@ class FactoryCheck {
     }
     if (runBase != null) {
       json['runBase'] = runBase;
+    }
+    if (startedAt != null) {
+      json['startedAt'] = startedAt;
+    }
+    if (awaits != null) {
+      json['awaits'] = awaits;
     }
     return json;
   }
@@ -20849,6 +20866,7 @@ class FactoryItemStatus {
     required this.waitingSince,
     this.waitingItems,
     this.waitingReason,
+    this.awaitedCheck,
     this.route,
     this.routeReason,
     this.asks,
@@ -20937,6 +20955,9 @@ class FactoryItemStatus {
   /// it is waiting on checks that have already answered. It is empty for every
   /// other wait, whose reason is the WaitingOn vocabulary itself.
   final String? waitingReason;
+  /// AwaitedCheck is the check a person has to decide on, when that is all the item
+  /// waits for. It is nil otherwise.
+  final FactoryAwaitedCheck? awaitedCheck;
   /// Route is the route the item's implementer turn runs on when its
   /// approved implementer pool admitted the turn on one: the canonical model
   /// reference and optional effort the effect selected (factory provider
@@ -21037,6 +21058,10 @@ class FactoryItemStatus {
         (value) => value as String,
       ),
       waitingReason: json['waitingReason'] as String?,
+      awaitedCheck: _objectOrNull(
+        json['awaitedCheck'],
+        FactoryAwaitedCheck.fromJson,
+      ),
       route: _objectOrNull(
         json['route'],
         FactoryProviderPoolRoute.fromJson,
@@ -21128,6 +21153,9 @@ class FactoryItemStatus {
     if (waitingReason != null) {
       json['waitingReason'] = waitingReason;
     }
+    if (awaitedCheck != null) {
+      json['awaitedCheck'] = awaitedCheck!.toJson();
+    }
     if (route != null) {
       json['route'] = route!.toJson();
     }
@@ -21171,6 +21199,39 @@ class FactoryItemStatus {
     }
     if (explain != null) {
       json['explain'] = explain!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryAwaitedCheck is a check that waits for a person's decision outside Marshal.
+class FactoryAwaitedCheck {
+  const FactoryAwaitedCheck({
+    required this.name,
+    required this.detail,
+    this.url,
+  });
+
+  final String name;
+  /// Detail is the check's own words.
+  final String detail;
+  /// URL is where the person decides, or empty when the check carries no link.
+  final String? url;
+
+  factory FactoryAwaitedCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryAwaitedCheck(
+      name: json['name'] as String,
+      detail: json['detail'] as String,
+      url: json['url'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['detail'] = detail;
+    if (url != null) {
+      json['url'] = url;
     }
     return json;
   }

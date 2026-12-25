@@ -72,6 +72,12 @@ func RunSetupPlan(ctx context.Context, plan worktree.SetupPlan, reg *registry.Re
 		if strings.TrimSpace(facts.Command) != command {
 			return warnings, fmt.Errorf("setup hook %q prepared different bytes (%q)", command, facts.Command)
 		}
+		// A setup hook establishes the fresh worktree the command is about to
+		// run in, so its changes must persist: the throwaway sandbox, which
+		// discards every change to the checkout, is the wrong place for it.
+		// Setup never runs a hook contained; a hook the verify grant refuses
+		// keeps today's refusal.
+		facts.Contain = false
 		attempt := policy.CommandAttempt{InvocationID: invocationID, ToolName: "shell.run", Input: facts}
 		proof, evaluation, err := authorizer.Evaluate(ctx, policy.Call{
 			InvocationID: invocationID,

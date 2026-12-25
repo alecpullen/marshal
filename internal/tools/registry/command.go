@@ -42,6 +42,10 @@ type CommandFacts struct {
 	// intentionally empty list — means this captured list is the environment.
 	// It is json:"-" and is never logged, audited or fingerprinted as a whole.
 	Environment []string `json:"-"`
+	// Contain says the caller can run this command in the throwaway sandbox,
+	// and will when the evaluation says Contained. Only Marshal's own shell
+	// tools set it: anyone else would run the command for real.
+	Contain bool
 }
 
 // CommandPreparer prepares the actual native command a tool call would run.

@@ -8,6 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"marshal/internal/sandbox/envutil"
 	"marshal/internal/tools/native"
@@ -35,6 +36,12 @@ type Restricted struct {
 	// Config is copied into the struct.
 	denySet map[string]bool
 	logger  *slog.Logger
+	// The throwaway sandbox readiness answer, tried once and kept for the
+	// life of the runner.
+	containMu      sync.Mutex
+	containChecked bool
+	containOK      bool
+	bwrapPath      string
 }
 
 // newRestricted constructs a Restricted backend with precomputed env filter.
@@ -62,6 +69,9 @@ func (r *Restricted) Capabilities() Capabilities {
 func (r *Restricted) SupportsLinkedWorktrees() bool { return true }
 
 func (r *Restricted) Run(ctx context.Context, req native.CommandRequest) (native.CommandResult, error) {
+	if req.Contain != nil {
+		return r.runContained(ctx, req)
+	}
 	if strings.TrimSpace(req.Command) == "" {
 		return native.CommandResult{Meta: metaFor(r.Capabilities(), r.cfg)}, errEmptyCommand
 	}

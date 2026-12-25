@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/backlog_picks.dart';
+import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/talk_page.dart';
 import 'package:marshal_app/src/ui/marshal/talk_unsent.dart';
 import 'package:marshal_app/src/ui/shared/agent_permission_box.dart';
@@ -303,5 +307,135 @@ void main() {
     );
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+
+  Finder bubble(String words) =>
+      find.descendant(of: find.byType(TurnPrompt), matching: find.text(words));
+
+  testWidgets('a first message shows at once, and on its thread’s page', (
+    tester,
+  ) async {
+    final script = TalkScript(thread: _idleThread())
+      ..creating = Completer<void>();
+    final desk = TalkDesk(
+      store: TalkFixtureStore(),
+      clientFor: script.client,
+      threads: script.threads,
+    );
+    final made = <String>[];
+    desk.onStarted = (host, thread) => made.add(thread.id);
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1440 - 32,
+        height: 900 - 32,
+        child: NewTalkPage(
+          desk: desk,
+          onOpen: (place) => made.add(place.talk ?? ''),
+        ),
+      ),
+      width: 1440,
+      height: 900,
+    );
+    await _settle(tester);
+
+    await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+
+    expect(bubble('Fix the login'), findsOneWidget);
+    expect(find.text('What should we build?'), findsNothing);
+    final field = tester.widget<EditableText>(find.byType(EditableText));
+    expect(field.controller.text, '');
+    await tester.enterText(find.byType(EditableText), 'and the logout');
+
+    script.creating!.complete();
+    await _settle(tester);
+    expect(made, ['t-1']);
+    expect(desk.draft.draft, '');
+
+    await pumpThread(tester, script, desk: desk);
+    expect(bubble('Fix the login'), findsOneWidget);
+    final next = tester.widget<EditableText>(find.byType(EditableText));
+    expect(next.controller.text, 'and the logout');
+  });
+
+  testWidgets('a thread that cannot be made gives the box back as it was', (
+    tester,
+  ) async {
+    final script = TalkScript()
+      ..creating = Completer<void>()
+      ..createRefusal = 'the host is out of room';
+    final desk = await _pumpNew(tester, script);
+    desk.picks.set(desk.start().place!.key, const [
+      BacklogPick(id: 'b-1', title: 'Tidy the fixtures'),
+    ]);
+    await tester.pump();
+    desk.blank.attach('notes.txt', Uint8List.fromList(utf8.encode('one')));
+    await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(find.text('What should we build?'), findsNothing);
+
+    script.creating!.complete();
+    await _settle(tester);
+    expect(find.text('What should we build?'), findsOneWidget);
+    final field = tester.widget<EditableText>(find.byType(EditableText));
+    expect(field.controller.text, 'Fix the login');
+    expect(desk.blank.attachments.single.name, 'notes.txt');
+    expect(desk.picks.of(desk.start().place!.key), hasLength(1));
+    expect(find.textContaining('the host is out of room'), findsOneWidget);
+  });
+
+  testWidgets('a message not sent keeps to the transcript’s column', (
+    tester,
+  ) async {
+    final script = TalkScript(thread: talkUnsentThread());
+    final desk = TalkFixtureDesk(
+      store: TalkFixtureStore(),
+      clientFor: script.client,
+      threads: script.threads,
+      readPreference: (_) => null,
+      writePreference: (_, _) {},
+    );
+    for (final width in [390.0, 1440.0]) {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: width - 32,
+          height: 900 - 32,
+          child: TalkPage(
+            key: ValueKey(width),
+            desk: desk,
+            host: 'local',
+            id: 't-1',
+            now: talkNow,
+            storeFor: (_) => StackStore.seeded(talkWaitingTranscript),
+            onOpen: (_) {},
+          ),
+        ),
+        width: width,
+        height: 900,
+      );
+      await settle(tester);
+
+      final edges = [
+        for (final words in [
+          talkWaitingTranscript.nodes[1].message!.content,
+          talkUnsentThread().unsent!.text,
+        ])
+          tester
+              .getRect(
+                find
+                    .ancestor(
+                      of: bubble(words),
+                      matching: find.byType(DecoratedBox),
+                    )
+                    .first,
+              )
+              .right,
+      ];
+      expect(edges[1], edges[0], reason: 'at $width wide');
+    }
   });
 }

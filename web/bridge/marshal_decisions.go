@@ -214,7 +214,7 @@ func marshalMergeCommand(item FactoryItem, requestID, reason string) (FactoryCom
 		if pr.State != "open" || pr.Draft {
 			continue
 		}
-		if strings.TrimSpace(pr.NodeID) == "" || strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
+		if factoryForgeID(pr) == "" || strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
 			continue
 		}
 		runChoice := ""

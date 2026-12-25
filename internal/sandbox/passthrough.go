@@ -17,6 +17,9 @@ type Passthrough struct {
 }
 
 func (p *Passthrough) Run(ctx context.Context, req native.CommandRequest) (native.CommandResult, error) {
+	if req.Contain != nil {
+		return native.CommandResult{}, native.ErrCannotContain
+	}
 	runCtx, cancel := runWithTimeout(ctx, req)
 	defer cancel()
 

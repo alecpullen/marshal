@@ -2783,6 +2783,16 @@ class _GalleryState extends State<Gallery> {
           ),
           TurnPrompt(text: 'Two lines\nstay two lines', speaker: 'You'),
           TranscriptSpeaker('Agent'),
+          PendingMessage(
+            message: TurnPrompt(text: 'And check the callers.'),
+            status: 'Waiting for the current step',
+          ),
+          PendingMessage(
+            message: TurnPrompt(text: 'Then write the test.'),
+            status: 'Not sent. The daemon could not be reached.',
+            failed: true,
+            actions: [Btn('Dismiss', onTap: _noop)],
+          ),
         ],
       ),
     ),

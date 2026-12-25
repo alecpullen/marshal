@@ -19,7 +19,8 @@ import 'thread_ref.dart';
 
 // A stop's explain reaches its card through the model, so `ui/` reads
 // `model/` and never `client/` (test/boundary_test.dart).
-export '../client/contract.g.dart' show FactoryExplain, FactoryExplainAction;
+export '../client/contract.g.dart'
+    show FactoryExplain, FactoryExplainAction, FactoryAwaitedCheck;
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
 /// is the wait on CI between the implementer's push and the reviewer: an item
@@ -1358,6 +1359,11 @@ String _recoveryStepWords(String kind) {
   return words == trimmed ? 'a step' : words;
 }
 
+/// The bridge's cause for a stop whose repository it cannot read. It is told
+/// with the project's access token, not with a pull request, because the item
+/// has not started.
+const repositoryUnreadableCause = 'repository_unreadable';
+
 /// The words for a stop, from its decision kind and the bridge's cause
 /// (factory-legibility D2, D3).
 ///
@@ -1407,6 +1413,13 @@ StopCopy stopCopyOf(
       return const StopCopy(
         "The forge can't be reached",
         "The factory couldn't read the pull request or its checks.",
+      );
+    case repositoryUnreadableCause:
+      return const StopCopy(
+        "The repository can't be read",
+        "The project's access token may not cover it, or the target branch "
+            'may not exist. Check the token in Settings › Connections. The '
+            'item starts by itself once the repository can be read.',
       );
     case 'checks_blocked':
       return const StopCopy(
@@ -4300,6 +4313,7 @@ class WorkItemView {
     required this.decisionKind,
     this.decisionReason = '',
     this.stoppedByCause = false,
+    this.stopCause = '',
     this.mergePhase,
     this.listedReady = false,
     this.questionChoices = const [],
@@ -4323,6 +4337,7 @@ class WorkItemView {
     required this.now,
     required this.asks,
     this.workerAsks = const [],
+    this.awaitedCheck,
     required this.proposals,
     this.planChange,
     this.convergence,
@@ -4508,6 +4523,7 @@ class WorkItemView {
       decisionKind: item.decision?.kind ?? '',
       decisionReason: item.decision?.reason ?? '',
       stoppedByCause: isStoppedByCause(item, status),
+      stopCause: (status?.cause ?? '').trim(),
       listedReady: mergePhase == null && isListedReady(item, status),
       criteria: _criteriaOf(item, approval, round),
       questionChoices: questionChoicesOf(item),
@@ -4632,6 +4648,7 @@ class WorkItemView {
         for (final request in status?.asks ?? const <FactoryWorkerAsk?>[])
           if (request != null) WorkItemWorkerAsk.of(item, request),
       ],
+      awaitedCheck: status?.awaitedCheck,
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       mergeOrder: mergeOrderOf(item, items: items),
@@ -4838,6 +4855,14 @@ class WorkItemView {
   /// cause, and nobody paused it.
   final bool stoppedByCause;
 
+  /// The cause the bridge gave the stop, or "": what the card reads when a
+  /// stop carries its own copy beside the served explanation.
+  final String stopCause;
+
+  /// Whether the stop is the repository the factory cannot read: the card
+  /// keeps the token guidance even when the bridge serves an explanation.
+  bool get repositoryUnreadableStop => stopCause == repositoryUnreadableCause;
+
   /// Whether the lists show this item under *Ready to merge*.
   final bool listedReady;
 
@@ -4916,6 +4941,10 @@ class WorkItemView {
   /// status reports them, in its order. They are drawn where the item is
   /// shown, not as rows of [asks] (factory reliability finding 7).
   final List<WorkItemWorkerAsk> workerAsks;
+
+  /// The check outside Marshal that waits for the person's decision, when the
+  /// bridge's status names one (spec W5).
+  final FactoryAwaitedCheck? awaitedCheck;
 
   /// The reviewed pull request its merge names, or null when the item holds
   /// no open one. A merge with no identity is drawn disabled rather than

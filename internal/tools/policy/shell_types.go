@@ -188,6 +188,8 @@ type Evaluation struct {
 	Required             CapabilityRequirement
 	Reasons              []PolicyReason
 	ExactCommandApproval bool
+	// Contained allows the command only inside the throwaway sandbox.
+	Contained bool
 }
 
 // ConfigSource returns the current config, session rules, session permission

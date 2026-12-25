@@ -21722,6 +21722,7 @@ class FactoryHealth {
     this.pause,
     this.providerHolds,
     this.providerPools,
+    this.poolChoices,
     required this.failingItems,
     required this.idleItems,
     this.restart,
@@ -21784,6 +21785,9 @@ class FactoryHealth {
   /// read from the shared slot lease state, and when a temporary capacity
   /// wait lifts. None at all is omitted.
   final List<FactoryProviderPoolStatus>? providerPools;
+  /// PoolChoices is what each host pool would do with new work now, by
+  /// priority. Absent when the host defines no pool.
+  final List<FactoryPoolChoice>? poolChoices;
   /// FailingItems is how many items are in a run of consecutive failed
   /// observations: items the factory cannot read right now but keeps trying.
   final int failingItems;
@@ -21828,6 +21832,10 @@ class FactoryHealth {
       providerPools: _listOrNull(
         json['providerPools'],
         (value) => _object(value, FactoryProviderPoolStatus.fromJson),
+      ),
+      poolChoices: _listOrNull(
+        json['poolChoices'],
+        (value) => _object(value, FactoryPoolChoice.fromJson),
       ),
       failingItems: (json['failingItems'] as num).toInt(),
       idleItems: (json['idleItems'] as num).toInt(),
@@ -21879,6 +21887,11 @@ class FactoryHealth {
         for (final value in providerPools!) value.toJson(),
       ];
     }
+    if (poolChoices != null) {
+      json['poolChoices'] = [
+        for (final value in poolChoices!) value.toJson(),
+      ];
+    }
     json['failingItems'] = failingItems;
     json['idleItems'] = idleItems;
     if (restart != null) {
@@ -21888,6 +21901,83 @@ class FactoryHealth {
       json['signals'] = [
         for (final value in signals!) value.toJson(),
       ];
+    }
+    return json;
+  }
+}
+
+/// FactoryPoolChoice is what one host pool would do with a new turn of one
+/// priority now: its rows in the order they are tried.
+class FactoryPoolChoice {
+  const FactoryPoolChoice({
+    required this.pool,
+    required this.tier,
+    required this.rows,
+  });
+
+  final String pool;
+  /// Tier is "high", "normal" or "low". Urgent follows high.
+  final String tier;
+  final List<FactoryPoolChoiceRow> rows;
+
+  factory FactoryPoolChoice.fromJson(Map<String, dynamic> json) {
+    return FactoryPoolChoice(
+      pool: json['pool'] as String,
+      tier: json['tier'] as String,
+      rows: _list(
+        json['rows'],
+        (value) => _object(value, FactoryPoolChoiceRow.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['pool'] = pool;
+    json['tier'] = tier;
+    json['rows'] = [
+      for (final value in rows) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryPoolChoiceRow is one route of a FactoryPoolChoice.
+class FactoryPoolChoiceRow {
+  const FactoryPoolChoiceRow({
+    required this.model,
+    required this.state,
+    this.next,
+    this.until,
+  });
+
+  /// Model is the route's reference, as the pool states it.
+  final String model;
+  final String state;
+  /// Next is true for the one row the next turn would take. No row has it
+  /// when every one is closed.
+  final bool? next;
+  /// Until is when a paused row opens again, or absent when that is not known.
+  final String? until;
+
+  factory FactoryPoolChoiceRow.fromJson(Map<String, dynamic> json) {
+    return FactoryPoolChoiceRow(
+      model: json['model'] as String,
+      state: json['state'] as String,
+      next: json['next'] as bool?,
+      until: json['until'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    json['state'] = state;
+    if (next != null) {
+      json['next'] = next;
+    }
+    if (until != null) {
+      json['until'] = until;
     }
     return json;
   }

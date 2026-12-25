@@ -465,6 +465,9 @@ type FactoryHealth struct {
 	// read from the shared slot lease state, and when a temporary capacity
 	// wait lifts. None at all is omitted.
 	ProviderPools []FactoryProviderPoolStatus `json:"providerPools,omitempty"`
+	// PoolChoices is what each host pool would do with new work now, by
+	// priority. Absent when the host defines no pool.
+	PoolChoices []FactoryPoolChoice `json:"poolChoices,omitempty"`
 	// FailingItems is how many items are in a run of consecutive failed
 	// observations: items the factory cannot read right now but keeps trying.
 	FailingItems int `json:"failingItems"`
@@ -482,4 +485,34 @@ type FactoryHealth struct {
 	// model whose turns keep failing, or a reviewer model whose clean reviews
 	// fail CI. Computed read-only from the journal plus statfs, cached for 60s.
 	Signals []FactorySignal `json:"signals,omitempty"`
+}
+
+// The states a provider's row can be in for one priority.
+const (
+	FactoryPoolOpen   = "open"   // a turn would start on it now
+	FactoryPoolSlower = "slower" // it would start beyond its full-speed lanes
+	FactoryPoolKept   = "kept"   // its plan is past the share kept for high priority
+	FactoryPoolFull   = "full"   // it has no lane free
+	FactoryPoolPaused = "paused" // it is limited, or its plan is at the host's threshold
+)
+
+// FactoryPoolChoice is what one host pool would do with a new turn of one
+// priority now: its rows in the order they are tried.
+type FactoryPoolChoice struct {
+	Pool string `json:"pool"`
+	// Tier is "high", "normal" or "low". Urgent follows high.
+	Tier string                 `json:"tier"`
+	Rows []FactoryPoolChoiceRow `json:"rows"`
+}
+
+// FactoryPoolChoiceRow is one route of a FactoryPoolChoice.
+type FactoryPoolChoiceRow struct {
+	// Model is the route's reference, as the pool states it.
+	Model string `json:"model"`
+	State string `json:"state"`
+	// Next is true for the one row the next turn would take. No row has it
+	// when every one is closed.
+	Next bool `json:"next,omitempty"`
+	// Until is when a paused row opens again, or absent when that is not known.
+	Until *time.Time `json:"until,omitempty"`
 }

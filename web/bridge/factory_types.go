@@ -240,6 +240,11 @@ type (
 	// FactoryProviderBudget is contract.FactoryProviderBudget: the host-scoped
 	// turn and request caps of one provider profile.
 	FactoryProviderBudget = contract.FactoryProviderBudget
+	// FactoryPoolChoice is contract.FactoryPoolChoice: one host pool's rows
+	// for a priority and which one the next turn would take.
+	FactoryPoolChoice = contract.FactoryPoolChoice
+	// FactoryPoolChoiceRow is contract.FactoryPoolChoiceRow.
+	FactoryPoolChoiceRow = contract.FactoryPoolChoiceRow
 	// FactoryHostSettingsState is contract.FactoryHostSettingsState.
 	FactoryHostSettingsState = contract.FactoryHostSettingsState
 	// FactoryQueueStatus is contract.FactoryQueueStatus.

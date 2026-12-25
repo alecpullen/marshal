@@ -784,6 +784,11 @@ func selectLines(content string, startLine int, endLine int) (string, int, int) 
 	if startLine > len(lines) {
 		return "", startLine, endLine
 	}
+	if endLine < startLine-1 {
+		// A reversed range with no lines between its ends; callers swap a
+		// reversed range first, and this keeps a direct caller from panicking.
+		return "", startLine, endLine
+	}
 	selected := strings.Join(lines[startLine-1:endLine], "\n")
 	if endLine == len(lines) && strings.HasSuffix(content, "\n") {
 		selected += "\n"

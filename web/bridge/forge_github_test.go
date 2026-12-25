@@ -430,3 +430,59 @@ func TestGitHubListChecksWithSSHCredentialIsUnavailable(t *testing.T) {
 		t.Fatal("the forge API was called with a credential that cannot call it")
 	}
 }
+
+// actionsRefusedChecksServer answers check-runs with GitHub's refusal to a
+// fine-grained token and serves the same checks as Actions jobs.
+func actionsRefusedChecksServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/you/r/commits/abc/check-runs":
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"Resource not accessible by personal access token"}`)
+		case "/repos/you/r/actions/runs":
+			fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"id":55,"head_sha":"abc","pull_requests":[]}]}`)
+		case "/repos/you/r/actions/runs/55/jobs":
+			fmt.Fprint(w, `{"total_count":2,"jobs":[
+				{"id":777,"name":"build","head_sha":"abc","status":"completed","conclusion":"failure","html_url":"https://github.com/you/r/actions/runs/55/job/777"},
+				{"id":778,"name":"lint","head_sha":"abc","status":"completed","conclusion":"success","html_url":"https://github.com/you/r/actions/runs/55/job/778"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestGitHubListChecksReadsActionsWhenChecksAreRefused(t *testing.T) {
+	srv := actionsRefusedChecksServer(t)
+	checks, err := newGitHubForge(srv.Client()).ListChecks(context.Background(),
+		Repo{URL: "https://github.com/you/r.git", APIBase: srv.URL}, "abc", Credential{Kind: "pat", literal: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []contract.PullCheck{
+		{Name: "build", State: contract.CheckFailed, URL: "https://github.com/you/r/actions/runs/55/job/777"},
+		{Name: "lint", State: contract.CheckPassed, URL: "https://github.com/you/r/actions/runs/55/job/778"},
+	}
+	if !reflect.DeepEqual(checks, want) {
+		t.Fatalf("checks = %+v\nwant: %+v", checks, want)
+	}
+}
+
+func TestGitHubListFailedChecksReadsActionsWhenChecksAreRefused(t *testing.T) {
+	srv := actionsRefusedChecksServer(t)
+	checks, err := newGitHubForge(srv.Client()).ListFailedChecks(context.Background(),
+		Repo{URL: "https://github.com/you/r.git", APIBase: srv.URL}, "abc", Credential{literal: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checks) != 1 {
+		t.Fatalf("checks = %+v, want only the failure", checks)
+	}
+	if checks[0].Name != "build" || checks[0].JobID != 777 || checks[0].Ref != "abc" ||
+		checks[0].URL != "https://github.com/you/r/actions/runs/55/job/777" {
+		t.Fatalf("check = %+v", checks[0])
+	}
+}

@@ -121,7 +121,8 @@ func workKindOf(ev registry.AuditEvent) workKind {
 	case name == "file.write" || name == "file.edit" || name == "file.write_patch" ||
 		name == "ext.edit" || name == "ext.delete" || name == "ext.move" || strings.HasPrefix(name, "patch."):
 		return workEdit
-	case name == "git.diff" || name == "git.log" || name == "git.status" || name == "git.blame":
+	case name == "git.diff" || name == "git.log" || name == "git.status" || name == "git.blame" ||
+		name == "git.branches" || name == "git.show" || name == "git.search":
 		return workChanges
 	case name == "test.run":
 		return workTests

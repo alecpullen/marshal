@@ -28,6 +28,8 @@ import (
 // is why one implementation serves both kinds without contortion. Where the
 // two products have diverged from each other, the small readers in
 // forge_forgejo.go are the Forgejo side of it (design F6).
+var _ BranchPRForge = (*giteaForge)(nil)
+
 type giteaForge struct {
 	client *http.Client
 	// product is the kind this forge was declared as: gitea or forgejo. The
@@ -227,12 +229,17 @@ type giteaPR struct {
 	Mergeable *bool     `json:"mergeable"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Head      struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref    string `json:"ref"`
+		SHA    string `json:"sha"`
+		RepoID int64  `json:"repo_id"`
+		Repo   *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref    string `json:"ref"`
+		SHA    string `json:"sha"`
+		RepoID int64  `json:"repo_id"`
 	} `json:"base"`
 	User struct {
 		Login string `json:"login"`

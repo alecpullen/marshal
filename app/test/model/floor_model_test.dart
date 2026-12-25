@@ -902,9 +902,12 @@ void main() {
       String refused = '',
       List<FactoryProviderPause>? providerPauses,
       List<FactoryProviderPoolStatus>? providerPools,
+      List<FactorySignal>? signals,
+      DaemonRestart? restart,
     }) => FactoryHealth(
       providerPauses: providerPauses,
       providerPools: providerPools,
+      signals: signals,
       scheduler: scheduler,
       lastPassAt: '2026-11-17T09:55:00Z',
       passStartedAt: passStartedAt,
@@ -914,13 +917,15 @@ void main() {
       forgePausedTil: forgePausedTil,
       failingItems: failingItems,
       idleItems: 0,
-      restart: waitingFor.isEmpty && refused.isEmpty
-          ? null
-          : DaemonRestart(
-              reasons: const ['new build'],
-              waitingFor: waitingFor,
-              refused: refused,
-            ),
+      restart:
+          restart ??
+          (waitingFor.isEmpty && refused.isEmpty
+              ? null
+              : DaemonRestart(
+                  reasons: const ['new build'],
+                  waitingFor: waitingFor,
+                  refused: refused,
+                )),
     );
 
     test('a healthy factory has no health rows', () {
@@ -930,35 +935,46 @@ void main() {
       expect(factoryHealthRows('local', null, now), isEmpty);
     });
 
-    test('a stopped scheduler says nothing moves', () {
+    test('a stopped factory shows the restart command', () {
       final rows = factoryHealthRows(
         'studio',
         health(scheduler: 'stopped'),
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'Scheduler');
-      expect(rows.single.description, contains('has stopped on studio'));
-      expect(rows.single.description, contains('Nothing moves'));
-      expect(rows.single.value, isNull);
+      final row = rows.single;
+      expect(row.title, 'The factory has stopped');
+      expect(
+        row.detail,
+        'Nothing moves until Marshal restarts. Run this on studio:',
+      );
+      expect(row.tone, HealthTone.stopped);
+      expect(row.command, 'marshal daemon restart');
     });
 
-    test('floor health reports a stuck scheduler', () {
+    test('a stuck factory has one row, with its last error', () {
       final rows = factoryHealthRows(
         'studio',
         health(
           scheduler: 'stuck',
           lastError: 'the factory pass has been stuck for 15m0s; it restarted itself 2 times this hour, so a person must look: see /tmp/stuck.txt',
+          passStartedAt: now
+              .subtract(const Duration(minutes: 30))
+              .toIso8601String(),
         ),
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'Scheduler');
+      final row = rows.single;
+      expect(row.title, 'The factory is stuck');
       expect(
-        rows.single.description,
-        contains('is stuck on studio and stopped restarting itself'),
+        row.detail,
+        'Nothing moves until Marshal restarts. The error: the factory pass '
+        'has been stuck for 15m0s; it restarted itself 2 times this hour, so '
+        'a person must look: see /tmp/stuck.txt. Run this on studio:',
       );
-      expect(rows.single.description, contains('/tmp/stuck.txt'));
+      expect(row.tone, HealthTone.stopped);
+      expect(row.command, 'marshal daemon restart');
     });
 
     // A pass that never returns (reliability finding 2): the scheduler is
@@ -972,13 +988,14 @@ void main() {
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'Scheduler');
+      final row = rows.single;
+      expect(row.title, 'No new work is starting');
       expect(
-        rows.single.description,
-        'The scheduler has been in one pass since '
-        '${exactTimeLabel(started)}, so no work is being started.',
+        row.detail,
+        'The factory has been on one step since ${exactTimeLabel(started)}.',
       );
-      expect(rows.single.value, relativeAge(started, now));
+      expect(row.tone, HealthTone.warning);
+      expect(row.age, relativeAge(started, now));
     });
 
     test('a pass one second inside the threshold is not called stuck', () {
@@ -1008,238 +1025,211 @@ void main() {
       );
     });
 
-    test('a forge pause names the time', () {
-      final rows = factoryHealthRows(
-        'local',
-        health(forgePausedTil: '2026-11-17T10:15:00Z'),
-        now,
-      );
-      expect(rows, hasLength(1));
-      expect(rows.single.name, 'Forge');
-      expect(rows.single.value, 'paused');
-      expect(
-        rows.single.description,
-        contains(exactTimeLabel(DateTime.utc(2026, 11, 17, 10, 15))),
-      );
-    });
-
-    // A model provider's usage limit holds its turns: the Floor says which
-    // provider, until when and in the provider's own words.
     String hhmm(DateTime at) {
       final local = at.toLocal();
       String two(int v) => v.toString().padLeft(2, '0');
       return '${two(local.hour)}:${two(local.minute)}';
     }
 
-    test('a paused provider names the time and the provider’s reason', () {
-      final until = now.add(const Duration(minutes: 70));
-      final rows = factoryHealthRows(
-        'local',
-        health(
-          providerPauses: [
-            FactoryProviderPause(
-              provider: 'ollama-cloud',
-              until: until.toIso8601String(),
-              reason:
-                  'HTTP 429: {"error":"you have reached your weekly usage '
-                  'limit, upgrade for higher limits"}',
-            ),
-          ],
-        ),
-        now,
-      );
-      expect(rows, hasLength(1));
-      expect(rows.single.name, 'Ollama Cloud');
+    test('a forge pause is a wait and not a row', () {
+      final until = DateTime.utc(2026, 11, 17, 10, 15);
       expect(
-        rows.single.description,
-        'Paused until ${hhmm(until)} — you have reached your weekly usage '
-        'limit, upgrade for higher limits',
-      );
-      expect(rows.single.value, 'paused');
-    });
-
-    test('a long or plain reason is clipped to a line', () {
-      final until = now.add(const Duration(minutes: 5));
-      final rows = factoryHealthRows(
-        'local',
-        health(
-          providerPauses: [
-            FactoryProviderPause(
-              provider: 'acme',
-              until: until.toIso8601String(),
-              reason: 'HTTP 429: ${'slow down ' * 40}\nsecond line',
-            ),
-          ],
+        factoryHealthRows(
+          'local',
+          health(forgePausedTil: until.toIso8601String()),
+          now,
         ),
-        now,
+        isEmpty,
       );
-      final text = rows.single.description;
-      expect(text, endsWith('…'));
-      expect(text, isNot(contains('second line')));
-      expect(text.length, lessThan(130));
+      expect(
+        factoryWaits(health(forgePausedTil: until.toIso8601String()), now),
+        ['Checks resume at ${hhmm(until)}'],
+      );
     });
 
-    test(
-      'a pause that has lifted draws nothing, and no pauses draw nothing',
-      () {
-        expect(
-          factoryHealthRows(
-            'local',
-            health(
-              providerPauses: [
-                FactoryProviderPause(
-                  provider: 'ollama-cloud',
-                  until: now
-                      .subtract(const Duration(minutes: 1))
-                      .toIso8601String(),
-                  reason: 'HTTP 429: limit',
-                ),
-              ],
-            ),
-            now,
+    test('a waiting provider is a wait, and a paused one is neither', () {
+      final until = now.add(const Duration(minutes: 70));
+      final retry = now.add(const Duration(minutes: 12));
+      final both = health(
+        providerPauses: [
+          FactoryProviderPause(
+            provider: 'acme',
+            until: until.toIso8601String(),
+            reason: 'HTTP 429: limit',
           ),
-          isEmpty,
-        );
-        expect(
-          factoryHealthRows('local', health(providerPauses: []), now),
-          isEmpty,
-        );
-      },
-    );
-
-    // A provider with work adds nothing: work simply goes elsewhere, and an
-    // item that has to wait says so in its own row (Q1).
-    test('a provider with work adds no row', () {
-      final rows = factoryHealthRows(
-        'local',
-        health(
-          providerPools: [
-            const FactoryProviderPoolStatus(
-              provider: 'openscale',
-              turns: 6,
-              reserved: 1,
-              requests: 6,
-              inFlight: 1,
-              inFlightKnown: true,
-            ),
-          ],
-        ),
-        now,
+        ],
+        providerPools: [
+          FactoryProviderPoolStatus(
+            provider: 'acme',
+            turns: 8,
+            reserved: 8,
+            inFlight: 0,
+            inFlightKnown: true,
+            retryAt: retry.toIso8601String(),
+          ),
+          FactoryProviderPoolStatus(
+            provider: 'openscale',
+            turns: 8,
+            reserved: 8,
+            requests: 8,
+            inFlight: 8,
+            inFlightKnown: true,
+            retryAt: retry.toIso8601String(),
+          ),
+          FactoryProviderPoolStatus(
+            provider: 'ollama-cloud',
+            turns: 4,
+            reserved: 4,
+            inFlight: 0,
+            inFlightKnown: true,
+            retryAt: now.subtract(const Duration(minutes: 1)).toIso8601String(),
+          ),
+        ],
       );
-      expect(rows, isEmpty);
+      expect(factoryHealthRows('local', both, now), isEmpty);
+      expect(factoryWaits(both, now), [
+        'Openscale takes more work at ${hhmm(retry)}',
+      ]);
     });
 
-    test('a provider with every place taken adds no row', () {
-      final rows = factoryHealthRows(
-        'local',
-        health(
-          providerPools: [
-            const FactoryProviderPoolStatus(
-              provider: 'openscale',
-              turns: 8,
-              reserved: 8,
-              requests: 8,
-              inFlight: 3,
-              inFlightKnown: true,
-            ),
-          ],
-        ),
-        now,
-      );
-      expect(rows, isEmpty);
-    });
-
-    // A provider whose turns wait until a known time says so; a wait that has
-    // passed says nothing (Q2).
-    test('a wait names when it lifts and fades when it passes', () {
-      final retry = now.add(const Duration(minutes: 12));
-      final rows = factoryHealthRows(
-        'local',
-        health(
-          providerPools: [
-            FactoryProviderPoolStatus(
-              provider: 'openscale',
-              turns: 8,
-              reserved: 8,
-              requests: 8,
-              inFlight: 8,
-              inFlightKnown: true,
-              retryAt: retry.toIso8601String(),
-            ),
-            FactoryProviderPoolStatus(
-              provider: 'ollama-cloud',
-              turns: 4,
-              reserved: 4,
-              inFlight: 0,
-              inFlightKnown: true,
-              retryAt: now
-                  .subtract(const Duration(minutes: 1))
-                  .toIso8601String(),
-            ),
-          ],
-        ),
-        now,
-      );
-      expect(rows, hasLength(1));
-      expect(rows.single.name, 'Openscale');
+    test('a wait whose time has passed is gone', () {
       expect(
-        rows.single.description,
-        'Waiting until ${hhmm(retry)} before it takes more work',
+        factoryWaits(
+          health(
+            forgePausedTil: now
+                .subtract(const Duration(minutes: 1))
+                .toIso8601String(),
+            providerPools: [
+              FactoryProviderPoolStatus(
+                provider: 'openscale',
+                turns: 8,
+                reserved: 8,
+                requests: 8,
+                inFlight: 8,
+                inFlightKnown: true,
+                retryAt: now
+                    .subtract(const Duration(minutes: 1))
+                    .toIso8601String(),
+              ),
+            ],
+          ),
+          now,
+        ),
+        isEmpty,
       );
-      expect(rows.single.value, 'waiting');
+      expect(factoryWaits(null, now), isEmpty);
     });
 
-    // A pause and a wait for the same provider are one row: the pause's (Q2).
-    test('a paused provider that also waits has one row', () {
-      final until = now.add(const Duration(minutes: 70));
-      final retry = now.add(const Duration(minutes: 12));
+    test('a host signal is a row with what it means', () {
       final rows = factoryHealthRows(
         'local',
         health(
-          providerPauses: [
-            FactoryProviderPause(
-              provider: 'acme',
-              until: until.toIso8601String(),
-              reason: 'HTTP 429: limit',
+          signals: const [
+            FactorySignal(
+              kind: 'tmp_space',
+              text: 'Temporary storage is 91% full',
+              severity: 'warn',
             ),
-          ],
-          providerPools: [
-            FactoryProviderPoolStatus(
-              provider: 'acme',
-              turns: 8,
-              reserved: 8,
-              inFlight: 0,
-              inFlightKnown: true,
-              retryAt: retry.toIso8601String(),
+            FactorySignal(
+              kind: 'model_failures',
+              text: 'vendor/flaky failed 4 turns in the last hour',
+              severity: 'warn',
+            ),
+            FactorySignal(
+              kind: 'review_escape',
+              text:
+                  '40% of the work vendor/sloppy passed then failed its checks',
+              severity: 'warn',
+            ),
+            FactorySignal(
+              kind: 'round_budget',
+              text: '1 repair round left',
+              severity: 'info',
+            ),
+            FactorySignal(
+              kind: 'a_newer_signal',
+              text: 'Something new',
+              severity: 'warn',
             ),
           ],
         ),
         now,
       );
-      expect(rows, hasLength(1));
-      expect(rows.single.name, 'Acme');
-      expect(rows.single.value, 'paused');
-      expect(rows.single.description, startsWith('Paused until'));
+      final byTitle = {for (final row in rows) row.title: row};
+      expect(
+        byTitle['Temporary storage is 91% full']!.detail,
+        'Builds may start to fail.',
+      );
+      expect(
+        byTitle['vendor/flaky failed 4 turns in the last hour']!.detail,
+        'The factory tries them again, so work is slower.',
+      );
+      expect(
+        byTitle['40% of the work vendor/sloppy passed then failed its checks']!
+            .detail,
+        'Its reviews may be missing problems.',
+      );
+      expect(byTitle['1 repair round left']!.detail, '');
+      expect(byTitle['1 repair round left']!.tone, HealthTone.note);
+      expect(byTitle['Something new']!.detail, '');
+      expect(byTitle['Something new']!.tone, HealthTone.warning);
     });
 
-    test('an unreadable request count adds no row', () {
+    test('rows come worst first and keep their order among equals', () {
       final rows = factoryHealthRows(
         'local',
         health(
-          providerPools: [
-            const FactoryProviderPoolStatus(
-              provider: 'ollama-cloud',
-              turns: 4,
-              reserved: 1,
-              requests: 4,
-              inFlight: 0,
-              inFlightKnown: false,
+          scheduler: 'running',
+          failures: 2,
+          lastError: 'tick failed',
+          failingItems: 2,
+          restart: const DaemonRestart(
+            reasons: ['new build'],
+            waitingFor: 'a running turn',
+          ),
+          signals: const [
+            FactorySignal(
+              kind: 'tmp_space',
+              text: 'Temporary storage is 91% full',
+              severity: 'warn',
             ),
           ],
         ),
         now,
       );
-      expect(rows, isEmpty);
+      expect(rows.map((row) => row.tone).toList(), [
+        HealthTone.warning,
+        HealthTone.warning,
+        HealthTone.warning,
+        HealthTone.note,
+      ]);
+      expect(rows[0].title, 'The factory hit an error 2 times in a row');
+      expect(rows[1].title, "Checks can't be read for 2 items");
+      expect(rows[2].title, 'Temporary storage is 91% full');
+      expect(rows[3].title, 'A new build is ready');
+
+      final stopped = factoryHealthRows(
+        'local',
+        health(scheduler: 'stopped', failures: 1, failingItems: 1),
+        now,
+      );
+      expect(stopped.first.tone, HealthTone.stopped);
+      expect(stopped.first.title, 'The factory has stopped');
+      expect(stopped.last.tone, HealthTone.warning);
+    });
+
+    test('a row on one of several hosts names it in the title', () {
+      final row = factoryHealthRows(
+        'studio',
+        health(scheduler: 'stopped'),
+        now,
+      ).single.onHost('studio');
+      expect(row.title, 'The factory has stopped on studio');
+      expect(
+        row.detail,
+        'Nothing moves until Marshal restarts. Run this on studio:',
+      );
+      expect(row.command, 'marshal daemon restart');
     });
 
     // A provider configured as a web address is named without its ending, and
@@ -1257,12 +1247,15 @@ void main() {
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'Daemon');
-      expect(rows.single.description, contains('waiting for: a running turn'));
+      final row = rows.single;
+      expect(row.title, 'A new build is ready');
       expect(
-        rows.single.description,
-        contains('`marshal daemon restart` on studio'),
+        row.detail,
+        'It loads when nothing is running (waiting for: a running turn). '
+        'To load it now, run this on studio:',
       );
+      expect(row.tone, HealthTone.note);
+      expect(row.command, 'marshal daemon restart');
     });
 
     test('a refused build says it failed', () {
@@ -1272,11 +1265,10 @@ void main() {
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'Daemon');
-      expect(
-        rows.single.description,
-        'The new build failed to start: exit status 1',
-      );
+      final row = rows.single;
+      expect(row.title, 'The new build failed to start');
+      expect(row.detail, 'exit status 1');
+      expect(row.tone, HealthTone.warning);
     });
 
     test('a failing scheduler carries the age of its last error', () {
@@ -1286,11 +1278,22 @@ void main() {
         now,
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'Scheduler');
-      expect(rows.single.description, contains('The last 3 passes failed'));
-      expect(rows.single.description, contains('tick: item item-1 failed'));
+      final row = rows.single;
+      expect(row.title, 'The factory hit an error 3 times in a row');
+      expect(
+        row.detail,
+        'It keeps trying. The error: tick: item item-1 failed',
+      );
       // 09:56 to 10:00 is four minutes.
-      expect(rows.single.value, '4m');
+      expect(row.age, '4m');
+
+      final one = factoryHealthRows(
+        'local',
+        health(failures: 1, lastError: ''),
+        now,
+      ).single;
+      expect(one.title, 'The factory hit an error');
+      expect(one.detail, 'It keeps trying.');
     });
   });
 
@@ -1518,11 +1521,12 @@ void main() {
         ),
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'Daemon');
-      expect(rows.single.description, contains('Restarting to 0.9.2'));
-      expect(rows.single.description, contains('agents keep running'));
-      expect(rows.single.value, '4m');
-      expect(rows.single.host, 'studio');
+      final row = rows.single;
+      expect(row.title, 'Restarting to 0.9.2');
+      expect(row.detail, contains('Agents keep running'));
+      expect(row.tone, HealthTone.note);
+      expect(row.age, '4m');
+      expect(row.host, 'studio');
     });
 
     test('a full drain row names its reason', () {
@@ -1537,9 +1541,9 @@ void main() {
         ),
       );
       expect(rows, hasLength(1));
-      expect(rows.single.description, contains('waiting for 2 running turns'));
+      expect(rows.single.detail, contains('Waiting for 2 running turns'));
       expect(
-        rows.single.description,
+        rows.single.detail,
         contains('the staged pair names no daemon–agent control level'),
       );
     });
@@ -1566,11 +1570,8 @@ void main() {
         drain: drain(kind: ''),
       );
       expect(rows, hasLength(1));
-      expect(rows.single.name, 'Daemon');
-      expect(
-        rows.single.description,
-        contains('A new build is waiting to load'),
-      );
+      expect(rows.single.title, 'A new build is ready');
+      expect(rows.single.detail, contains('It loads when nothing is running'));
       expect(rows.single.pause, isNull);
       expect(rows.single.host, isNull);
     });
@@ -1610,7 +1611,7 @@ void main() {
         workerAgents: workers,
       );
       expect(fleet.single.pause, isNull);
-      expect(fleet.single.description, contains('waiting for 3 running turns'));
+      expect(fleet.single.detail, contains('Waiting for 3 running turns'));
       // A worker's turns beside another owner's are counted as the sheet names
       // them, and the row still says what the whole drain waits for.
       final mixed = factoryHealthRows(
@@ -1628,7 +1629,7 @@ void main() {
       );
       expect(mixed.single.pause, isNotNull);
       expect(mixed.single.pause!.turns, 2);
-      expect(mixed.single.description, contains('waiting for 3 running turns'));
+      expect(mixed.single.detail, contains('Waiting for 3 running turns'));
 
       // A hand-over keeps the agents running: there is nothing to pause.
       expect(
@@ -1712,7 +1713,7 @@ void main() {
         ),
         workerAgents: workers,
       );
-      expect(asked.single.description, contains('pausing 2 turns'));
+      expect(asked.single.detail, contains('Pausing 2 turns'));
       expect(asked.single.pause, isNull);
 
       final reported = factoryHealthRows(
@@ -1727,10 +1728,7 @@ void main() {
         ),
         workerAgents: workers,
       );
-      expect(
-        reported.single.description,
-        contains('waiting for 2 running turns'),
-      );
+      expect(reported.single.detail, contains('Waiting for 2 running turns'));
       expect(reported.single.pause, isNull);
     });
   });

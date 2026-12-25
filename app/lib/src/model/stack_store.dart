@@ -50,15 +50,6 @@ enum StackStatus {
   gone,
 }
 
-/// One session transcript's tree, as the bridge relays it.
-///
-/// The tree is built by the agent (`internal/viewmodel`) and never regrouped
-/// here: this store holds the node map and the root order, applies the patches
-/// whose base revision is the one it holds, and refetches the snapshot for
-/// anything else — a revision gap, a stream replay gap, a reconnect.
-///
-/// It is a [ChangeNotifier] and imports nothing from Flutter beyond
-/// `foundation.dart`, so its rules are plain unit tests (model/README.md).
 /// What the agent's side puts before a mid-turn steer so the model can tell
 /// it from a fresh goal (`steeringEnvelope`, internal/agent/chat.go).
 const steeringEnvelope = '[user steering, mid-turn]: ';
@@ -83,6 +74,15 @@ class _Cached {
   final DateTime at;
 }
 
+/// One session transcript's tree, as the bridge relays it.
+///
+/// The tree is built by the agent (`internal/viewmodel`) and never regrouped
+/// here: this store holds the node map and the root order, applies the patches
+/// whose base revision is the one it holds, and refetches the snapshot for
+/// anything else — a revision gap, a stream replay gap, a reconnect.
+///
+/// It is a [ChangeNotifier] and imports nothing from Flutter beyond
+/// `foundation.dart`, so its rules are plain unit tests (model/README.md).
 class StackStore extends ChangeNotifier {
   /// Holds one transcript: the parent's when [subagentId] is 0, a child's
   /// otherwise.

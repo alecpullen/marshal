@@ -57,7 +57,37 @@ const (
 	// failure raised, or one the person has been asked: only the first clears
 	// itself.
 	factoryTransientReasonPrefix = "forge evidence unavailable (transient, retrying): "
+	// factoryRepositoryUnreadablePrefix starts the reason of a `ci_unavailable`
+	// decision raised for an item that has not started because its base commit
+	// cannot be read. A later read that finds the base clears it.
+	factoryRepositoryUnreadablePrefix = "the repository can't be read: "
 )
+
+// factoryRepositoryUnreadable reports whether the decision is the one raised
+// for an item whose base commit could not be read.
+func factoryRepositoryUnreadable(d *FactoryDecision) bool {
+	return d != nil && d.Kind == "ci_unavailable" && strings.HasPrefix(d.Reason, factoryRepositoryUnreadablePrefix)
+}
+
+// factoryNotStarted reports whether the item has done nothing yet: it has an
+// approval, and no base, stack, effect, round or pull request. Its next step
+// starts by reading the target branch's head, so it belongs in `queued`.
+func factoryNotStarted(i FactoryItem) bool {
+	return len(i.Approvals) > 0 && i.BaseSHA == "" && i.Stack == nil &&
+		len(i.Effects) == 0 && len(i.Rounds) == 0 && len(i.PRs) == 0
+}
+
+// factoryForgeRefused reports whether the failure is the forge's own refusal of
+// the repository: a forgeAPIError with status 401, 403 or 404.
+func factoryForgeRefused(err error) bool {
+	var fae *forgeAPIError
+	if !errors.As(err, &fae) {
+		return false
+	}
+	return fae.statusCode == http.StatusUnauthorized ||
+		fae.statusCode == http.StatusForbidden ||
+		fae.statusCode == http.StatusNotFound
+}
 
 type factoryObserveClass int
 

@@ -2455,6 +2455,44 @@ void main() {
       expect(copy.explanation, contains('pull request'));
     });
 
+    test('an unreadable repository stop points at the token', () {
+      final copy = stopCopyOf('ci_unavailable', repositoryUnreadableCause);
+      expect(copy.title, "The repository can't be read");
+      expect(copy.explanation, contains('Settings › Connections'));
+      expect(copy.explanation, contains('target branch'));
+      expect(copy.explanation, isNot(contains('pull request')));
+      expect(copy.explanation, isNot(contains('checks')));
+    });
+
+    test('the item view knows its stop is an unreadable repository', () {
+      FactoryItemStatus status(String cause) => FactoryItemStatus(
+        itemID: 'item-1',
+        cause: cause,
+        retryNeedsRounds: false,
+        unpushed: 0,
+        unpushedKnown: false,
+        observedAt: '',
+        waitingSince: '',
+      );
+      expect(
+        WorkItemView.of(
+          'local',
+          factoryItem(),
+          status: status(repositoryUnreadableCause),
+        ).repositoryUnreadableStop,
+        isTrue,
+      );
+      expect(
+        WorkItemView.of(
+          'local',
+          factoryItem(),
+          status: status('forge_unreachable'),
+        ).repositoryUnreadableStop,
+        isFalse,
+      );
+      expect(WorkItemView.of('local', factoryItem()).stopCause, isEmpty);
+    });
+
     test('a retrying forge stop says it carries on by itself', () {
       final copy = stopCopyOf('ci_unavailable', 'forge_retrying');
       expect(

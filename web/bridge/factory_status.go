@@ -21,13 +21,14 @@ import (
 // other kind is its own cause, so a client switches on one closed vocabulary
 // and never parses the bridge's prose.
 const (
-	factoryCauseWorkerStopped    = "worker_stopped"
-	factoryCausePublishFailed    = "publish_failed"
-	factoryCauseReportRejected   = "report_rejected"
-	factoryCauseStepFailed       = "step_failed"
-	factoryCauseChecksBlocked    = "checks_blocked"
-	factoryCauseForgeRetrying    = "forge_retrying"
-	factoryCauseForgeUnreachable = "forge_unreachable"
+	factoryCauseWorkerStopped        = "worker_stopped"
+	factoryCausePublishFailed        = "publish_failed"
+	factoryCauseReportRejected       = "report_rejected"
+	factoryCauseStepFailed           = "step_failed"
+	factoryCauseChecksBlocked        = "checks_blocked"
+	factoryCauseForgeRetrying        = "forge_retrying"
+	factoryCauseForgeUnreachable     = "forge_unreachable"
+	factoryCauseRepositoryUnreadable = "repository_unreadable"
 	// A recovery stop whose effect recorded which failure held it says so
 	// rather than the catch-all recovery: the review was on an older checkout,
 	// or the worker's outcome could not be confirmed (factory stop recovery
@@ -110,6 +111,8 @@ func factoryStopCause(i FactoryItem) string {
 			// clears the decision itself on the next good read, so the person
 			// is told to keep trying rather than to repair anything.
 			return factoryCauseForgeRetrying
+		case factoryRepositoryUnreadable(i.Decision):
+			return factoryCauseRepositoryUnreadable
 		default:
 			return factoryCauseForgeUnreachable
 		}

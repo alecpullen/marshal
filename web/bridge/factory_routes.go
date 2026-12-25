@@ -128,20 +128,14 @@ func factoryRouteChangeFor(c *FactoryController, item FactoryItem, sel factoryRo
 		if len(dst.Approvals) == 0 {
 			return fmt.Errorf("%w: no approved configuration to change", errFactoryConfig)
 		}
-		previous := dst.Approvals[len(dst.Approvals)-1]
 		next := approval
 		next.Revision = uint64(len(dst.Approvals) + 1)
-		// The approved work is carried over, not re-derived: a route change
-		// moves a model, not what was approved.
-		next.EditSnapshot = factoryCloneSnapshot(previous.EditSnapshot)
-		next.ImplementerSubagents = previous.ImplementerSubagents
-		next.ReviewerSubagents = previous.ReviewerSubagents
-		dst.Approvals = append(dst.Approvals, next)
-		dst.History = append(dst.History, FactoryEvent{
-			At:      c.now(),
-			Kind:    "route_changed",
-			Message: factoryRouteChangeMessage(previous.Config, next.Config),
-		})
+		// The approved work is carried over, not re-derived, and the revision is
+		// marked route-only: the reviews and checks written against the one
+		// before it still stand.
+		at := c.now()
+		next.ApprovedAt = at
+		factoryAppendRouteApproval(dst, next, true, at)
 		return nil
 	})
 	if err != nil {

@@ -17,7 +17,7 @@ import 'floor_list_model.dart'
         floorNowLine,
         floorWaitGroupOf,
         rowPriorityOf;
-import 'floor_model.dart' show FloorOrderSummary;
+import 'floor_model.dart' show FloorOrderSummary, awaitedCheckWords;
 import 'inbox_model.dart' show Ask;
 import 'merge_phase.dart';
 import 'nav_model.dart' show projectName;
@@ -261,8 +261,13 @@ List<NowGroup> nowGroups({
         ready.add(entry._in(NowGroupKind.ready));
       case FloorWaitGroup.merged:
         doneToday.add(entry._in(NowGroupKind.doneToday));
-      case FloorWaitGroup.you ||
-          FloorWaitGroup.queued ||
+      case FloorWaitGroup.you:
+        // A check waiting for a person outside Marshal lists the item under
+        // Needs you; any other person wait is shown through its ask only.
+        if (awaitedCheckWords(status) != null) {
+          needsYou.add(entry._in(NowGroupKind.needsYou));
+        }
+      case FloorWaitGroup.queued ||
           FloorWaitGroup.working ||
           FloorWaitGroup.checks ||
           FloorWaitGroup.ready ||

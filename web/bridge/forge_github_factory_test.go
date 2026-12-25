@@ -601,3 +601,40 @@ func TestObserveFactoryCIStableOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestGitHubStatusWaitingForAPersonIsPending: a failed commit status whose words
+// say a person has to decide is read as pending with its words and its time by
+// both the observation and the single-check read.
+func TestGitHubStatusWaitingForAPersonIsPending(t *testing.T) {
+	const words = "328 added — waiting for your decision"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "check-runs") {
+			fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+			return
+		}
+		fmt.Fprintf(w, `[{"id":7,"context":"argos","state":"failure","description":%q,"target_url":"https://argos.example.com/a/7","created_at":"2026-12-12T09:00:00Z"}]`, words)
+	}))
+	defer srv.Close()
+	g := &githubForge{client: srv.Client()}
+	repo := Repo{URL: "https://github.com/o/r", APIBase: srv.URL}
+
+	ci, err := g.ObserveFactoryCI(context.Background(), repo, "sha", Credential{})
+	if err != nil || !ci.Complete || len(ci.Checks) != 1 {
+		t.Fatalf("ci=%+v err=%v", ci, err)
+	}
+	c := ci.Checks[0]
+	if c.Status != "pending" || c.Conclusion != "" || c.Awaits != words {
+		t.Fatalf("status=%q conclusion=%q awaits=%q, want pending with no conclusion and the words", c.Status, c.Conclusion, c.Awaits)
+	}
+	if c.StartedAt == nil || c.StartedAt.IsZero() {
+		t.Fatalf("startedAt=%v, want the status's creation time", c.StartedAt)
+	}
+	if c.URL != "https://argos.example.com/a/7" {
+		t.Fatalf("url=%q", c.URL)
+	}
+
+	got, found, err := g.ReadFactoryCheck(context.Background(), repo, "target", FactoryCheckKey{Kind: "commit_status", Name: "argos"}, Credential{})
+	if err != nil || !found || got != "" {
+		t.Fatalf("waiting status on target = %q found=%v err=%v, want empty conclusion and found", got, found, err)
+	}
+}

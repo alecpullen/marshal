@@ -12251,6 +12251,8 @@ class FactoryCheck {
     required this.observedAt,
     this.completedAt,
     this.runBase,
+    this.startedAt,
+    this.awaits,
   });
 
   final FactoryCheckKey key;
@@ -12281,6 +12283,13 @@ class FactoryCheck {
   /// the report in place. It is omitted when empty, so a record journalled
   /// before it existed replays unchanged.
   final String? runBase;
+  /// StartedAt is when the forge created the report, when it says. Only commit statuses
+  /// carry it. It is omitted when unknown, so an older record replays unchanged.
+  final String? startedAt;
+  /// Awaits is the check's own words when it waits for a person's decision, such as
+  /// "328 added — waiting for your decision". Such a check has Status "pending" and an
+  /// empty Conclusion. It is empty for every other check.
+  final String? awaits;
 
   factory FactoryCheck.fromJson(Map<String, dynamic> json) {
     return FactoryCheck(
@@ -12298,6 +12307,8 @@ class FactoryCheck {
       observedAt: json['observedAt'] as String,
       completedAt: json['completedAt'] as String?,
       runBase: json['runBase'] as String?,
+      startedAt: json['startedAt'] as String?,
+      awaits: json['awaits'] as String?,
     );
   }
 
@@ -12319,6 +12330,12 @@ class FactoryCheck {
     }
     if (runBase != null) {
       json['runBase'] = runBase;
+    }
+    if (startedAt != null) {
+      json['startedAt'] = startedAt;
+    }
+    if (awaits != null) {
+      json['awaits'] = awaits;
     }
     return json;
   }

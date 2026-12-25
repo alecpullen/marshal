@@ -10,6 +10,7 @@ import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
 import 'fleet_store.dart' show FleetStore, describeFailure;
+import 'request_id.dart';
 import 'thread_ref.dart';
 
 export '../client/contract.g.dart'
@@ -187,6 +188,17 @@ class ThreadsModel extends ChangeNotifier {
 
   Future<void> send(String host, String id, PromptRequest message) async {
     _keep(host, await _clientFor(host).sendThreadMessage(id, message));
+  }
+
+  /// Sends the thread's failed message again under a new request ID.
+  Future<void> resend(String host, String id) async {
+    _keep(
+      host,
+      await _clientFor(host).resendThreadMessage(
+        id,
+        ThreadResendRequest(requestID: mintRequestId('talk')),
+      ),
+    );
   }
 
   /// Starts the thread's agent so its transcript can be read.

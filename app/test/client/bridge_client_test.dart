@@ -2140,6 +2140,36 @@ void main() {
       ),
     );
   });
+
+  test('a permission refusal carries its agent and projects', () async {
+    fake.reply(
+      'POST',
+      '/api/threads/thread-1/resend',
+      const FakeReply(
+        403,
+        body:
+            '{"error":"Claude may not run in /home/u/alpha yet.",'
+            '"code":"agent_not_allowed","agent":"Claude",'
+            '"projects":["/home/u/alpha","/home/u/beta"]}',
+      ),
+    );
+
+    await expectLater(
+      client.resendThreadMessage(
+        'thread-1',
+        const ThreadResendRequest(requestID: 'talk-1'),
+      ),
+      throwsA(
+        isA<BridgeFailure>()
+            .having((failure) => failure.code, 'code', 'agent_not_allowed')
+            .having((failure) => failure.agent, 'agent', 'Claude')
+            .having((failure) => failure.projects, 'projects', [
+              '/home/u/alpha',
+              '/home/u/beta',
+            ]),
+      ),
+    );
+  });
 }
 
 /// One backlog entry as the bridge answers it: every field a screen reads, so

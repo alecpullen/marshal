@@ -119,6 +119,22 @@ func (r *Restricted) runContained(ctx context.Context, req native.CommandRequest
 	return executeCommand(runCtx, cmd, req, metaFor(caps, r.cfg))
 }
 
+// socketPath returns the path column of one /proc/net/unix line. The first
+// seven columns are separate fields and the path is the rest of the line, so
+// spaces inside it are kept.
+func socketPath(line string) string {
+	rest := line
+	for i := 0; i < 7; i++ {
+		rest = strings.TrimLeft(rest, " \t")
+		idx := strings.IndexAny(rest, " \t")
+		if idx < 0 {
+			return ""
+		}
+		rest = rest[idx:]
+	}
+	return strings.TrimLeft(rest, " \t")
+}
+
 // currentSockets returns the absolute paths of the local sockets that exist,
 // read from /proc/net/unix. Abstract sockets (not file paths) are skipped.
 func currentSockets() []string {
@@ -129,11 +145,7 @@ func currentSockets() []string {
 	seen := make(map[string]bool)
 	var sockets []string
 	for _, line := range strings.Split(string(raw), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 8 {
-			continue
-		}
-		path := fields[7]
+		path := socketPath(line)
 		if !strings.HasPrefix(path, "/") || !filepath.IsAbs(path) || seen[path] {
 			continue
 		}

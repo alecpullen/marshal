@@ -366,6 +366,52 @@ func TestThrowawayHidesSockets(t *testing.T) {
 	}
 }
 
+func TestSocketPathKeepsSpaces(t *testing.T) {
+	cases := []struct {
+		line string
+		want string
+	}{
+		{"0000000000000000: 00000002 00000000 00010000 0001 01 12345 /tmp/my dir/x.sock", "/tmp/my dir/x.sock"},
+		{"0000000000000000: 00000002 00000000 00010000 0001 01 12345 /run/user/1000/bus", "/run/user/1000/bus"},
+		{"0000000000000000: 00000002 00000000 00010000 0001 01 12345", ""},
+		// The header's path column is "Path"; currentSockets skips it as not absolute.
+		{"Num       RefCount Protocol Flags    Type St Inode Path", "Path"},
+	}
+	for _, c := range cases {
+		if got := socketPath(c.line); got != c.want {
+			t.Errorf("socketPath(%q) = %q, want %q", c.line, got, c.want)
+		}
+	}
+}
+
+func TestThrowawayHidesSocketWithSpace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	workspace := t.TempDir()
+	spacedHome := filepath.Join(home, "dir with space")
+	if err := os.MkdirAll(spacedHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := requireThrowaway(t, workspace)
+	sock := filepath.Join(spacedHome, "x.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	res, err := r.Run(context.Background(), native.CommandRequest{
+		Command: "test -S " + quoteShell(sock) + " && echo reachable || echo gone",
+		Dir:     workspace,
+		Contain: &native.Containment{Workspace: workspace},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v\n%s%s", err, res.Stdout, res.Stderr)
+	}
+	if strings.Contains(res.Stdout, "reachable") {
+		t.Fatalf("a socket with a space in its path was reachable: %s", res.Stdout)
+	}
+}
+
 // TestThrowawayHidesSymlinkedCredentials: a command cannot read a file behind
 // a symlinked ~/.ssh inside the sandbox (B4).
 func TestThrowawayHidesSymlinkedCredentials(t *testing.T) {

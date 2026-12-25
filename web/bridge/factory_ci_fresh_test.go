@@ -1323,3 +1323,290 @@ func TestFactoryPendingFreshRunThatNeverComesIsRepaired(t *testing.T) {
 		t.Fatalf("a second fresh run was derived: %+v", got.Effects)
 	}
 }
+
+// unchangedCIRepairParkedItem is a parked-reviewer item whose newest round is a
+// repair of the round before it that left the tree unchanged while the same
+// check still fails. The failed check ran against no known base, as a Gitea or
+// Forgejo check does.
+func unchangedCIRepairParkedItem(t *testing.T, at time.Time) FactoryItem {
+	t.Helper()
+	i, _ := parkedDeliveryItem(60)
+	failed := func() *FactoryCI {
+		return &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{
+			Key: conflictCheck, SHA: "head", Status: "completed", Conclusion: "failure", LogTail: "the suite failed",
+		}}}
+	}
+	i.Rounds[0].CI = failed()
+	i.Rounds = append(i.Rounds, FactoryRound{
+		Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head", TreeSHA: "tree",
+		CI: failed(),
+	})
+	reviewParked(t, &i, at)
+	return i
+}
+
+// freshCommitObservation is the observation of an unchanged repair whose failed
+// check the forge can neither re-run nor ask for a fresh run of, but whose
+// branch the factory can push an empty commit to.
+func freshCommitObservation(i FactoryItem) FactoryObservation {
+	obs := ciObservation(i, "failed")
+	obs.CheckReRunnable = false
+	obs.CheckFreshRunnable = false
+	obs.CheckFreshCommit = true
+	return obs
+}
+
+func TestFactoryUnchangedRepairAsksForAFreshCommit(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairParkedItem(t, at)
+	obs := freshCommitObservation(i)
+
+	got, e, err := AdvanceFactory(i, obs, at.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none", got.Decision)
+	}
+	if e == nil || e.Kind != "freshrun" {
+		t.Fatalf("an unchanged repair with no fresh-run API derived %+v, want freshrun", e)
+	}
+}
+
+func TestFactoryFreshCommitDoesNotWaitForOtherChecks(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairParkedItem(t, at)
+	obs := freshCommitObservation(i)
+	obs.CI.Checks = append(obs.CI.Checks, FactoryCheck{
+		Key: FactoryCheckKey{Kind: "check_run", Name: "other", AppID: 2}, SHA: "head", Status: "in_progress",
+	})
+
+	got, e, err := AdvanceFactory(i, obs, at.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none", got.Decision)
+	}
+	if e == nil || e.Kind != "freshrun" {
+		t.Fatalf("a pending sibling check blocked the fresh commit: derived %+v, want freshrun", e)
+	}
+}
+
+func TestFactoryFirstCIFailureAsksForNoFreshCommit(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	i.Rounds[0].CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{
+		Key: conflictCheck, SHA: "head", Status: "completed", Conclusion: "failure", LogTail: "the suite failed",
+	}}}
+	reviewParked(t, &i, published)
+	obs := freshCommitObservation(i)
+
+	got, e, err := AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none", got.Decision)
+	}
+	if e == nil || !freshRunRepair(got, e) {
+		t.Fatalf("the first failure of a check derived %+v, want the implementer sent back", e)
+	}
+	if freshRunOutcomes(got) != 0 {
+		t.Fatalf("the first failure of a check derived a fresh run: %+v", got.Effects)
+	}
+}
+
+// pushFreshCommit executes the freshrun effect with a seam that pushes an empty
+// commit holding the round's tree, and completes it. It returns the completed
+// item and the pushed head.
+func pushFreshCommit(t *testing.T, got FactoryItem, e *FactoryEffect, at time.Time) (FactoryItem, string) {
+	t.Helper()
+	for n := range got.Effects {
+		if got.Effects[n].ID == e.ID {
+			got.Effects[n].Status = "dispatched"
+		}
+	}
+	f := &factoryForgeCore{}
+	pushed := 0
+	effects := &factoryEffects{
+		openForge: openForgeWith(f, f),
+		freshCommit: func(_ context.Context, item FactoryItem, head, effectID string) (string, string, error) {
+			pushed++
+			if effectID != e.ID {
+				t.Errorf("fresh commit for effect %q, want %q", effectID, e.ID)
+			}
+			if len(item.Rounds) == 0 {
+				t.Fatalf("fresh commit without a round")
+			}
+			r := item.Rounds[len(item.Rounds)-1]
+			if head != r.HeadSHA {
+				t.Errorf("fresh commit on %q, want the round's head %q", head, r.HeadSHA)
+			}
+			return "empty-head", r.TreeSHA, nil
+		},
+	}
+	out, err := effects.Execute(context.Background(), got, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pushed != 1 {
+		t.Fatalf("the fresh commit seam ran %d times, want once", pushed)
+	}
+	if out.HeadSHA != "empty-head" || out.TreeSHA != "tree" || out.BaseSHA != "base" || !out.Confirmed {
+		t.Fatalf("fresh commit outcome = %+v, want the empty commit's head, tree and base", out)
+	}
+	completed, err := CompleteFactoryEffect(got, e.ID, out, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return completed, "empty-head"
+}
+
+func TestFactoryFreshCommitCarriesTheReview(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairParkedItem(t, at)
+	got, e, err := AdvanceFactory(i, freshCommitObservation(i), at.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "freshrun" {
+		t.Fatalf("effect = %+v err=%v, want freshrun", e, err)
+	}
+	completed, head := pushFreshCommit(t, got, e, at.Add(2*time.Minute))
+	r := completed.Rounds[len(completed.Rounds)-1]
+	if r.HeadSHA != head {
+		t.Fatalf("round head = %q, want %q", r.HeadSHA, head)
+	}
+	if !factoryRoundHadFreshRun(r, conflictCheck) {
+		t.Fatalf("the round lost its fresh run: %+v", r.FreshRuns)
+	}
+	if !factoryRoundReviewed(completed, r) {
+		t.Fatalf("the review no longer covers the round after the empty commit: carriedFrom=%q reviewHead=%q", r.CarriedReviewFrom, r.Review.HeadSHA)
+	}
+	message := ""
+	for _, ev := range completed.History {
+		if ev.Kind == factoryEventChecksStarted {
+			message = ev.Message
+		}
+	}
+	if message != "the factory pushed an empty commit to run the checks again; the item waits on its checks" {
+		t.Fatalf("checks_started message = %q, want the empty commit's", message)
+	}
+
+	passing := ciObservation(completed, "passed")
+	passing.CheckReRunnable = false
+	passing.CheckFreshRunnable = false
+	passing.CheckFreshCommit = true
+	next, e2, err := AdvanceFactory(completed, passing, at.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Decision != nil || e2 == nil || e2.Kind != "set_ready" {
+		t.Fatalf("passing checks with a carried review derived effect=%+v decision=%+v, want set_ready", e2, next.Decision)
+	}
+}
+
+func TestFactoryFreshCommitFailingAgainStops(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairParkedItem(t, at)
+	got, e, err := AdvanceFactory(i, freshCommitObservation(i), at.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "freshrun" {
+		t.Fatalf("effect = %+v err=%v, want freshrun", e, err)
+	}
+	completed, _ := pushFreshCommit(t, got, e, at.Add(2*time.Minute))
+
+	failing := ciObservation(completed, "failed")
+	failing.CheckReRunnable = false
+	failing.CheckFreshRunnable = false
+	failing.CheckFreshCommit = true
+	next, e2, err := AdvanceFactory(completed, failing, at.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2 == nil || e2.Kind == "freshrun" {
+		t.Fatalf("a check failing after its empty commit derived %+v, want no second fresh run", e2)
+	}
+	if freshRunOutcomes(next) != 1 {
+		t.Fatalf("a second fresh run was derived: %+v", next.Effects)
+	}
+	if e2.Kind != "resume" || e2.WorkerRole != "implementer" {
+		t.Fatalf("a check failing after its empty commit derived %+v, want the implementer resumed", e2)
+	}
+
+	// The resumed implementer has run and left the tree unchanged; the next
+	// pass stops with no_progress rather than opening a third round.
+	afterResume, err := CompleteFactoryEffect(next, e2.ID, FactoryOutcome{EffectID: e2.ID, Confirmed: true}, at.Add(4*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped, e3, err := AdvanceFactory(afterResume, failing, at.Add(5*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e3 != nil || stopped.Decision == nil || stopped.Decision.Kind != "no_progress" {
+		t.Fatalf("effect = %+v decision = %+v, want no_progress", e3, stopped.Decision)
+	}
+	if len(stopped.Rounds) != 2 {
+		t.Fatalf("the item opened a third round: %d rounds", len(stopped.Rounds))
+	}
+}
+
+// TestFactoryFreshCommitAsksOncePerRound is spec R4: a check failing for the
+// first time on the empty commit's head goes back to the implementer, and the
+// round does not push a second empty commit for it.
+func TestFactoryFreshCommitAsksOncePerRound(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairParkedItem(t, at)
+	got, e, err := AdvanceFactory(i, freshCommitObservation(i), at.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "freshrun" {
+		t.Fatalf("effect = %+v err=%v, want freshrun", e, err)
+	}
+	completed, head := pushFreshCommit(t, got, e, at.Add(2*time.Minute))
+
+	failing := ciObservation(completed, "failed")
+	failing.CheckReRunnable = false
+	failing.CheckFreshRunnable = false
+	failing.CheckFreshCommit = true
+	failing.CI.Checks = append(failing.CI.Checks, FactoryCheck{
+		Key: FactoryCheckKey{Kind: "check_run", Name: "other", AppID: 2},
+		SHA: head, Status: "completed", Conclusion: "failure", LogTail: "the suite failed",
+	})
+	next, e2, err := AdvanceFactory(completed, failing, at.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2 == nil || e2.Kind == "freshrun" {
+		t.Fatalf("a new check failing on the empty commit's head derived %+v, want no second empty commit", e2)
+	}
+	if freshRunOutcomes(next) != 1 {
+		t.Fatalf("a second fresh run was derived in the same round: %+v", next.Effects)
+	}
+	if e2.Kind != "resume" || e2.WorkerRole != "implementer" {
+		t.Fatalf("a new check failing on the empty commit's head derived %+v, want the implementer resumed", e2)
+	}
+}
+
+func TestFactoryFreshCommitWithoutAReviewIsReviewed(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairParkedItem(t, at)
+	i.Rounds[1].Review = nil
+	got, e, err := AdvanceFactory(i, freshCommitObservation(i), at.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "freshrun" {
+		t.Fatalf("effect = %+v err=%v, want freshrun", e, err)
+	}
+	completed, head := pushFreshCommit(t, got, e, at.Add(2*time.Minute))
+	if r := completed.Rounds[len(completed.Rounds)-1]; r.CarriedReviewFrom != "" || r.Review != nil {
+		t.Fatalf("a round without a review carried one: carriedFrom=%q review=%+v", r.CarriedReviewFrom, r.Review)
+	}
+	passing := ciObservation(completed, "passed")
+	passing.CheckReRunnable = false
+	passing.CheckFreshRunnable = false
+	passing.CheckFreshCommit = true
+	next, e2, err := AdvanceFactory(completed, passing, at.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2 == nil {
+		t.Fatalf("passing checks with no review derived no step (decision %+v)", next.Decision)
+	}
+	if e2.Kind != "review" && !(e2.Kind == "spawn" && e2.WorkerRole == "reviewer") && !(e2.Kind == "resume" && e2.WorkerRole == "reviewer") {
+		t.Fatalf("passing checks on the empty commit without a review derived %+v, want a reviewer on head %q", e2, head)
+	}
+}

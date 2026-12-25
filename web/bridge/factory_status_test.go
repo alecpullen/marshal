@@ -181,6 +181,7 @@ func TestFactoryStopCauseSplitsCIUnavailable(t *testing.T) {
 		want   string
 	}{
 		{"a blocked check", factoryChecksBlockedReason, factoryCauseChecksBlocked},
+		{"an unreadable repository", factoryRepositoryUnreadablePrefix + "forge API returned 404", factoryCauseRepositoryUnreadable},
 		{"a retrying forge", factoryTransientReasonPrefix + "forge API returned 502", factoryCauseForgeRetrying},
 		{"an unreachable forge", "forge API returned 502", factoryCauseForgeUnreachable},
 	}

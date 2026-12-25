@@ -207,6 +207,9 @@ func TestHostSignalTmpSpace(t *testing.T) {
 		if s.Kind == "tmp_space" && s.Severity != "warn" {
 			t.Fatalf("tmp_space severity = %q, want warn", s.Severity)
 		}
+		if s.Kind == "tmp_space" && s.Text != "Temporary storage is 91% full" {
+			t.Fatalf("tmp_space text = %q, want %q", s.Text, "Temporary storage is 91% full")
+		}
 	}
 	if got := factoryHostSignals(nil, factoryDiskUse{UsedPercent: 85, OK: true}, now); hasSignal(got, "tmp_space") {
 		t.Fatalf("85%% used raised tmp_space: %+v", got)
@@ -243,6 +246,9 @@ func TestHostSignalModelFailures(t *testing.T) {
 	}
 	if failure.Severity != "warn" {
 		t.Fatalf("model_failures severity = %q, want warn", failure.Severity)
+	}
+	if failure.Text != "vendor/flaky failed 4 turns in the last hour" {
+		t.Fatalf("model_failures text = %q, want %q", failure.Text, "vendor/flaky failed 4 turns in the last hour")
 	}
 
 	// Three in the last hour is not more than 3.
@@ -370,6 +376,9 @@ func TestHostSignalReviewEscape(t *testing.T) {
 	for _, s := range got {
 		if s.Kind == "review_escape" && s.Severity != "warn" {
 			t.Fatalf("review_escape severity = %q, want warn", s.Severity)
+		}
+		if s.Kind == "review_escape" && s.Text != "40% of the work vendor/sloppy passed then failed its checks" {
+			t.Fatalf("review_escape text = %q, want %q", s.Text, "40% of the work vendor/sloppy passed then failed its checks")
 		}
 	}
 	// One of five is 20%, below 35%.

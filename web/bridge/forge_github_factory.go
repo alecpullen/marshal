@@ -108,6 +108,54 @@ func (r factoryRun) factoryRunBase() string {
 	return ""
 }
 
+// checkRuns reads a commit's check runs. When GitHub refuses them to a personal
+// access token on github.com, it reads the commit's Actions jobs in their place
+// and returns the refusal wrapped with errGitHubChecksRefused, so a caller knows
+// which checks are missing and can stop on one another app reports.
+func (g *githubForge) checkRuns(ctx context.Context, repo Repo, root, sha string, cred Credential) (runs []factoryRun, refused error, err error) {
+	path := root + "/commits/" + url.PathEscape(sha) + "/check-runs?per_page=100&filter=all"
+	visited := map[string]bool{}
+	pages := 0
+	count, total := 0, 0
+	for path != "" {
+		if visited[path] {
+			return nil, nil, fmt.Errorf("pagination cycle")
+		}
+		visited[path] = true
+		pages++
+		var page struct {
+			Total int          `json:"total_count"`
+			Runs  []factoryRun `json:"check_runs"`
+		}
+		next, e := g.factoryPage(ctx, repo, path, cred, &page)
+		if e != nil {
+			if pages == 1 && githubChecksRefused(e) && githubActionsReadable(repo) {
+				actions, aerr := githubActionsRuns(ctx, func(ctx context.Context, p string, out any) (string, error) {
+					return g.factoryPage(ctx, repo, p, cred, out)
+				}, root, sha)
+				if aerr != nil {
+					return nil, nil, aerr
+				}
+				return actions, fmt.Errorf("%w: %w", errGitHubChecksRefused, e), nil
+			}
+			return nil, nil, e
+		}
+		if page.Runs == nil {
+			return nil, nil, fmt.Errorf("missing check_runs evidence")
+		}
+		count += len(page.Runs)
+		if page.Total > total {
+			total = page.Total
+		}
+		runs = append(runs, page.Runs...)
+		path = next
+	}
+	if count < total {
+		return nil, nil, fmt.Errorf("truncated check runs: got %d of %d", count, total)
+	}
+	return runs, nil, nil
+}
+
 func (g *githubForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha string, cred Credential) (FactoryCI, error) {
 	ci := FactoryCI{HeadSHA: sha, ObservedAt: time.Now().UTC()}
 	root, err := factoryRepoPath(repo)
@@ -117,43 +165,19 @@ func (g *githubForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha strin
 	if sha == "" {
 		return ci, fmt.Errorf("missing head SHA")
 	}
-	runs := map[FactoryCheckKey]factoryRun{}
-	path := root + "/commits/" + url.PathEscape(sha) + "/check-runs?per_page=100&filter=all"
-	visited := map[string]bool{}
-	count := 0
-	total := 0
-	for path != "" {
-		if visited[path] {
-			return ci, fmt.Errorf("pagination cycle")
-		}
-		visited[path] = true
-		var page struct {
-			Total int          `json:"total_count"`
-			Runs  []factoryRun `json:"check_runs"`
-		}
-		next, e := g.factoryPage(ctx, repo, path, cred, &page)
-		if e != nil {
-			return ci, e
-		}
-		if page.Runs == nil {
-			return ci, fmt.Errorf("missing check_runs evidence")
-		}
-		count += len(page.Runs)
-		if page.Total > total {
-			total = page.Total
-		}
-		for _, r := range page.Runs {
-			k := FactoryCheckKey{Kind: "check_run", Name: r.Name, AppID: r.App.ID}
-			old, ok := runs[k]
-			// Check run IDs reflect creation order; a queued retry may not have started_at yet.
-			if !ok || r.ID > old.ID {
-				runs[k] = r
-			}
-		}
-		path = next
+	rawRuns, refused, err := g.checkRuns(ctx, repo, root, sha, cred)
+	if err != nil {
+		return ci, err
 	}
-	if count < total {
-		return ci, fmt.Errorf("truncated check runs: got %d of %d", count, total)
+	ci.ChecksRefused = refused
+	runs := map[FactoryCheckKey]factoryRun{}
+	for _, r := range rawRuns {
+		k := FactoryCheckKey{Kind: "check_run", Name: r.Name, AppID: r.App.ID}
+		old, ok := runs[k]
+		// Check run IDs reflect creation order; a queued retry may not have started_at yet.
+		if !ok || r.ID > old.ID {
+			runs[k] = r
+		}
 	}
 	for k, r := range runs {
 		c := FactoryCheck{Key: k, ID: strconv.FormatInt(r.ID, 10), SHA: r.SHA, Status: r.Status, Conclusion: r.Conclusion, URL: r.URL, ObservedAt: ci.ObservedAt, CompletedAt: r.Completed, RunBase: r.factoryRunBase()}
@@ -179,8 +203,8 @@ func (g *githubForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha strin
 		Created     time.Time `json:"created_at"`
 	}
 	statuses := map[string]status{}
-	path = root + "/commits/" + url.PathEscape(sha) + "/statuses?per_page=100"
-	visited = map[string]bool{}
+	path := root + "/commits/" + url.PathEscape(sha) + "/statuses?per_page=100"
+	visited := map[string]bool{}
 	for path != "" {
 		if visited[path] {
 			return ci, fmt.Errorf("pagination cycle")
@@ -313,6 +337,46 @@ func (g *githubForge) FindFactoryPR(ctx context.Context, repo Repo, head, base s
 	}
 	return found, nil
 }
+
+// BranchPRs lists the pull requests from head in this repository, in every
+// state, newest first, at most 10. It asks GitHub once, filtered by owner and
+// head branch, and keeps only the pull requests whose head repository is this
+// one.
+func (g *githubForge) BranchPRs(ctx context.Context, repo Repo, head string, cred Credential) ([]FactoryPR, error) {
+	head = strings.TrimSpace(head)
+	if head == "" {
+		return nil, fmt.Errorf("github: listing pull requests needs a branch")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	owner, name, err := parseOwnerRepo(repo.URL)
+	if err != nil {
+		return nil, err
+	}
+	path := root + "/pulls?state=all&sort=updated&direction=desc&per_page=30&head=" + url.QueryEscape(owner+":"+head)
+	var page []factoryGitHubPR
+	if _, err := g.factoryPage(ctx, repo, path, cred, &page); err != nil {
+		return nil, err
+	}
+	fullName := owner + "/" + name
+	out := make([]FactoryPR, 0, 10)
+	for _, p := range page {
+		if p.Head.Ref != head {
+			continue
+		}
+		if p.Head.Repo.FullName != "" && !strings.EqualFold(p.Head.Repo.FullName, fullName) {
+			continue
+		}
+		out = append(out, p.factory())
+		if len(out) >= 10 {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (g *githubForge) GetFactoryPR(ctx context.Context, repo Repo, number int, cred Credential) (FactoryPR, error) {
 	root, err := factoryRepoPath(repo)
 	if err != nil {
@@ -680,42 +744,18 @@ func (g *githubForge) ReadFactoryCheck(ctx context.Context, repo Repo, sha strin
 			return "", true, nil
 		}
 	}
-	newest, found := factoryRun{}, false
-	count, total := 0, 0
-	path := root + "/commits/" + url.PathEscape(sha) + "/check-runs?per_page=100&filter=all"
-	visited := map[string]bool{}
-	for path != "" {
-		if visited[path] {
-			return "", false, fmt.Errorf("pagination cycle")
-		}
-		visited[path] = true
-		var page struct {
-			Total int          `json:"total_count"`
-			Runs  []factoryRun `json:"check_runs"`
-		}
-		next, e := g.factoryPage(ctx, repo, path, cred, &page)
-		if e != nil {
-			return "", false, e
-		}
-		if page.Runs == nil {
-			return "", false, fmt.Errorf("missing check_runs evidence")
-		}
-		count += len(page.Runs)
-		if page.Total > total {
-			total = page.Total
-		}
-		for _, r := range page.Runs {
-			if r.Name != key.Name || r.App.ID != key.AppID {
-				continue
-			}
-			if !found || r.ID > newest.ID {
-				newest, found = r, true
-			}
-		}
-		path = next
+	rawRuns, _, err := g.checkRuns(ctx, repo, root, sha, cred)
+	if err != nil {
+		return "", false, err
 	}
-	if count < total {
-		return "", false, fmt.Errorf("truncated check runs: got %d of %d", count, total)
+	newest, found := factoryRun{}, false
+	for _, r := range rawRuns {
+		if r.Name != key.Name || r.App.ID != key.AppID {
+			continue
+		}
+		if !found || r.ID > newest.ID {
+			newest, found = r, true
+		}
 	}
 	if !found {
 		return "", false, nil

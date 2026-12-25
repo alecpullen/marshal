@@ -46,6 +46,44 @@ func (s *Server) factoryProjectIdentityOf(ctx context.Context, root string) fact
 	return identity
 }
 
+// connectedRepo is the connected repository a project's origin names, and
+// whether there is one.
+func (s *Server) connectedRepo(ctx context.Context, root string) (Repo, bool) {
+	root = strings.TrimSpace(root)
+	if root == "" || s == nil || s.fleet == nil || s.fleet.ws == nil || s.fleet.git == nil {
+		return Repo{}, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, factoryRemoteTimeout)
+	defer cancel()
+	out, err := s.fleet.git.runCtx(ctx, root, Credential{}, "remote", "get-url", "origin")
+	if err != nil {
+		return Repo{}, false
+	}
+	name, ok := factoryRemoteName(string(out))
+	if !ok {
+		return Repo{}, false
+	}
+	var found Repo
+	have := false
+	for _, repo := range s.fleet.ws.Repos() {
+		if strings.TrimSpace(repo.Forge) == "" {
+			continue
+		}
+		repoName, ok := factoryRemoteName(repo.URL)
+		if !ok || !strings.EqualFold(name, repoName) {
+			continue
+		}
+		if !have || repo.ID < found.ID {
+			found = repo
+			have = true
+		}
+	}
+	return found, have
+}
+
 // factoryRemoteName answers "host/owner/repo" for an HTTPS or SSH remote URL,
 // with the host in lower case and without a user, password, port or ".git".
 // ok is false for a local path and for anything it cannot read.

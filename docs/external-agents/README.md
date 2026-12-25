@@ -496,6 +496,18 @@ commands waits for a person to answer its requests unless the item has Auto on.
 A change to the agent or its options starts a new worker, as a route change
 already does.
 
+A host's pool, the priority lists on the Order page, may also hold an agent
+route such as `agent:claude/haiku`, with `thinking` as the agent's effort. This
+is for builds only: an implementer's start chooses the agent when the pool
+offers it and it has room, and keeps that worker on it for its life. When the
+agent runs out, a new implementer on another route takes the round, and the
+unfinished commits and changes in the first worker's checkout are carried into
+its checkout. An agent route runs with Auto on, whatever the item says, because
+an agent without it stops at its first command. A project must be trusted or
+allowed for the route to be used; otherwise the route is left out of the
+approval, and the pool's other routes stand. See
+[`docs/provider-lists/feature-spec.md`](../provider-lists/feature-spec.md).
+
 ## What answering its requests does and does not protect
 
 The agent is kept in a mode where it asks, and Marshal decides, from the

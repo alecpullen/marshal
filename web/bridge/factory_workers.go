@@ -318,6 +318,11 @@ func factoryWorkerTurnRoute(effect FactoryEffect) json.RawMessage {
 	if effect.PoolRoute == nil || strings.TrimSpace(effect.PoolRoute.Model) == "" {
 		return nil
 	}
+	if _, isAgent := factoryPoolAgentRoute(*effect.PoolRoute); isAgent {
+		// An agent's session takes no model routing: the agent runs on the
+		// options it was started with (provider lists L6).
+		return nil
+	}
 	raw, err := json.Marshal(map[string]string{"model": effect.PoolRoute.Model, "thinking": effect.PoolRoute.Thinking})
 	if err != nil {
 		return nil
@@ -466,6 +471,17 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 	mode := "act"
 	auto := conf.ImplementerAuto
 	routing := conf.ImplementerRouting
+	if role == "implementer" {
+		// A pool that chose an agent for this spawn starts the worker on it
+		// (provider lists L5). The agent runs with Auto on whatever the item
+		// says, since an agent without it stops at its first command (L11).
+		if pooled := factoryEffectPoolRoute(item, effectID); pooled != nil {
+			if _, isAgent := factoryPoolAgentRoute(*pooled); isAgent {
+				routing = factoryPoolAgentRouting(*pooled)
+				auto = true
+			}
+		}
+	}
 	// verify is the build-and-test grant beside the starting tuple. Only a
 	// reviewer carries it: running a check is ordinary review work, and without
 	// the grant its only way to run one is a mode request that also grants
@@ -537,7 +553,14 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 		return FactoryWorker{}, fmt.Errorf("factory: spawned worker has no saved session")
 	}
 	host := factoryItemHost(item)
-	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents, Host: host, Agent: factoryRouteAgentLabel(routing)}, nil
+	worker := FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents, Host: host, Agent: factoryRouteAgentLabel(routing)}
+	if role == "implementer" {
+		// A new implementer that replaces an agent's worker takes its unfinished
+		// work before its first turn (provider lists L8). A failure is logged and
+		// does not fail the spawn.
+		f.handOverUnfinishedWork(ctx, item, worker)
+	}
+	return worker, nil
 }
 
 // builtOnNeeds answers what a stacked item's reviewer is told it builds on:
@@ -1118,7 +1141,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	// a checkout left behind the branch would be refused, so the checkout is
 	// fast-forwarded first, and what it could not be fast-forwarded onto is
 	// named in the prompt below.
-	checkoutBehind := ""
+	checkoutBehind, handedOver := "", ""
 	if effect.Kind == "implement" && worker.Role == "implementer" {
 		git := newFactoryGit(w.fleet)
 		moved, err := git.syncAdoptedHead(ctx, item, worker)
@@ -1144,6 +1167,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			// and catches it up itself.
 			checkoutBehind = factoryCheckoutBehindSection(remote, head, item.Branch)
 		}
+		handedOver = git.handedOverPrompt(ctx, item, worker)
 	}
 	// A stored check holds only a chosen excerpt of its log and the ref naming
 	// the blob with the whole log; the prompt's round-causes section hydrates
@@ -1165,7 +1189,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		}
 	}
 	picturesSeeded := w.pictures != nil && w.pictures.dir != ""
-	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, reviewOwnBase, picturesSeeded)
+	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, handedOver, reviewOwnBase, picturesSeeded)
 	if err != nil {
 		return result, err
 	}

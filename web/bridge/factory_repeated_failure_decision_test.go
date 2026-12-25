@@ -35,7 +35,7 @@ func repeatedRestackItem(t *testing.T) (FactoryItem, time.Time) {
 func TestThirdIdenticalRestackFailureRaisesRepeatedFailure(t *testing.T) {
 	i, now := repeatedRestackItem(t)
 	// Without the rule this is what the derivation does: a fourth restack.
-	if _, unguarded, err := deriveFactoryEffect(nil, i, waitingObservation(i, "conflicting", "new-main"), now, nil); err != nil || unguarded == nil || unguarded.Kind != "restack" {
+	if _, unguarded, err := deriveFactoryEffect(nil, i, waitingObservation(i, "conflicting", "new-main"), now, nil, nil); err != nil || unguarded == nil || unguarded.Kind != "restack" {
 		t.Fatalf("the scripted item does not derive the restack the rule is for: %+v err=%v", unguarded, err)
 	}
 

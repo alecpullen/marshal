@@ -327,20 +327,23 @@ func (l *liveServer) clone(t *testing.T) {
 	l.mustGit("checkout", "--quiet", "-B", "main", "origin/main")
 }
 
-// seedBranches gives the repository the two branches the suite's behaviours
-// stand on: the default branch, and the release branch a retarget moves a pull
-// request onto.
+// seedBranches gives the repository the branches the suite's behaviours stand
+// on: the default branch, the release branch a retarget moves a pull request
+// onto, and the next branch a second pull request from one head is opened onto.
 func (l *liveServer) seedBranches(t *testing.T) {
 	t.Helper()
 	// base.txt is the file the conflicting arrangement changes on both sides.
 	l.pushFiles(t, "main", "main", map[string]string{
 		"base.txt": "the line both branches start from\n",
 	}, "conformance: the base both branches start from")
-	l.call(t, http.MethodPost, l.repoPath()+"/branches", map[string]any{
-		"new_branch_name": "release",
-		"old_branch_name": "main",
-	}, http.StatusCreated)
-	l.mustGit("fetch", "--quiet", "origin", "release")
+	for _, branch := range []string{"release", "next"} {
+		l.call(t, http.MethodPost, l.repoPath()+"/branches", map[string]any{
+			"new_branch_name": branch,
+			"old_branch_name": "main",
+		}, http.StatusCreated)
+		l.mustGit("fetch", "--quiet", "origin", branch)
+		l.mustGit("branch", "--quiet", "--force", branch, "origin/"+branch)
+	}
 }
 
 // remote is where git pushes: the instance's own HTTP address for the scratch
@@ -518,7 +521,10 @@ func (l *liveServer) Mergeable(number int, state string) {
 	defer l.mu.Unlock()
 	switch state {
 	case "clean":
-		// The head changes a file of its own, so there is nothing to arrange.
+		// The head changes a file of its own, so there is nothing to arrange. A
+		// pull request just opened has no computed answer yet, though, and that
+		// window is the "unknown" state this behaviour must not read.
+		l.awaitMergeable(number, true)
 	case "conflicting":
 		head := l.prs[number]
 		if head == "" {
@@ -535,7 +541,7 @@ func (l *liveServer) Mergeable(number int, state string) {
 		// until it has, it reports the answer it held before — a true, which is
 		// the state this behaviour must not read. Arranging the conflict is
 		// therefore not done until the instance says it has seen one.
-		l.awaitNotMergeable(number)
+		l.awaitMergeable(number, false)
 	default:
 		l.t.Errorf("mergeability %q cannot be arranged on a live instance", state)
 	}
@@ -547,18 +553,18 @@ func (l *liveServer) Mergeable(number int, state string) {
 // than a behaviour it silently passes.
 const mergeableTimeout = 60 * time.Second
 
-// awaitNotMergeable waits until the instance says the pull request no longer
-// merges cleanly, which is how the conflict a behaviour arranged is confirmed
-// to have been computed rather than assumed.
-func (l *liveServer) awaitNotMergeable(number int) {
+// awaitMergeable waits until the instance says whether the pull request merges
+// cleanly is want, which is how the state a behaviour arranged is confirmed to
+// have been computed rather than assumed.
+func (l *liveServer) awaitMergeable(number int, want bool) {
 	deadline := time.Now().Add(mergeableTimeout)
 	for {
 		pr := l.readPR(l.t, number)
-		if pr.Mergeable != nil && !*pr.Mergeable {
+		if pr.Mergeable != nil && *pr.Mergeable == want {
 			return
 		}
 		if time.Now().After(deadline) {
-			l.t.Fatalf("the instance did not compute a conflict for pull request #%d within %s (mergeable=%v)", number, mergeableTimeout, pr.Mergeable)
+			l.t.Fatalf("the instance did not compute mergeable=%v for pull request #%d within %s (mergeable=%v)", want, number, mergeableTimeout, pr.Mergeable)
 		}
 		time.Sleep(time.Second)
 	}

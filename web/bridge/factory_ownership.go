@@ -425,6 +425,12 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	if previous.Role == "reviewer" {
 		route = factoryReviewerRouteFor(item, approval.Revision, 0, conf)
 	}
+	// An implementer the pool started on an agent resumes on that same agent,
+	// and runs with Auto on as its spawn did (provider lists L5, L11).
+	seat, onSeat := factoryWorkerSeat(item, &previous)
+	if onSeat {
+		route = factoryPoolAgentRouting(seat)
+	}
 	workerAgent, onAgent, err := factoryWorkerAgent(ctx, f, conf, previous.Role, route)
 	if err != nil {
 		return FactoryWorker{}, err
@@ -500,6 +506,9 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 		return FactoryWorker{}, err
 	}
 	mode, auto := "act", conf.ImplementerAuto
+	if onSeat {
+		auto = true
+	}
 	// A recovered reviewer is started exactly as a spawned one is: Ask with the
 	// build-and-test grant, so a recovered reviewer does not lose verify and
 	// start asking the person for Act (design D3). An implementer sends no

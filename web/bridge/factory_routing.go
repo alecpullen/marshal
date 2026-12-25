@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"reflect"
@@ -295,6 +296,11 @@ func factoryReportRoute(conf FactoryConfig) json.RawMessage {
 // configuration that selected a pool carries no pinned implementer route.
 func factoryReportRouteWithPool(conf FactoryConfig, poolRoutes []FactoryProviderPoolRoute) json.RawMessage {
 	for _, route := range poolRoutes {
+		if _, isAgent := factoryPoolAgentRoute(route); isAgent {
+			// A report is structured on a Marshal model (provider lists L9): a
+			// pool's agent route is passed over.
+			continue
+		}
 		model := strings.TrimSpace(route.Model)
 		if model == "" {
 			continue
@@ -394,7 +400,7 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 		if len(factoryUnsetRoute(c.ImplementerRouting)) != 0 {
 			return factoryConfigRefusal("config.implementerPool", "select either implementerPool or an implementer routing, not both", nil)
 		}
-		resolved, err := a.factoryResolvePoolRoutes(modelConfig, pool, "config.implementerPool", "implementer")
+		resolved, err := a.factoryResolvePoolRoutes(ctx, modelConfig, c, pool, "config.implementerPool", "implementer")
 		if err != nil {
 			return err
 		}
@@ -406,7 +412,7 @@ func (a *factoryAPI) factoryValidateRoutes(ctx context.Context, c FactoryConfig)
 				return factoryConfigRefusal("config.reviewerPool", "an external agent reviews on its own; remove the reviewer pool", nil)
 			}
 		}
-		if _, err := a.factoryResolvePoolRoutes(modelConfig, reviewerPool, "config.reviewerPool", "reviewer"); err != nil {
+		if _, err := a.factoryResolvePoolRoutes(ctx, modelConfig, c, reviewerPool, "config.reviewerPool", "reviewer"); err != nil {
 			return err
 		}
 	}
@@ -607,7 +613,12 @@ func factoryValidateRouteModel(modelConfig factoryModelConfig, field, role, mode
 // is, engine support included. A pool the host does not define, or one whose
 // routes the catalog refuses, is the configuration's refusal, never a silent
 // skip.
-func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, name, field, role string) ([]FactoryProviderPoolRoute, error) {
+//
+// An external agent route (factory provider lists, L2 and L3) is left out of a
+// reviewer's pool, and an implementer's is checked as a pinned agent route is.
+// One that fails its check is left out and the others stand; a pool left with
+// nothing answers the last such refusal.
+func (a *factoryAPI) factoryResolvePoolRoutes(ctx context.Context, modelConfig factoryModelConfig, conf FactoryConfig, name, field, role string) ([]FactoryProviderPoolRoute, error) {
 	if a == nil || a.store == nil {
 		return nil, fmt.Errorf("%w: host provider pools unavailable", ErrFactoryUnavailable)
 	}
@@ -625,8 +636,12 @@ func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, na
 	if role == "reviewer" {
 		// A model that must not review is left out of the reviewer's pool
 		// (priority routing R10): the local model is never drawn for a review.
+		// An agent is left out too (provider lists L2).
 		usable := make([]FactoryProviderPoolRoute, 0, len(routes))
 		for _, route := range routes {
+			if _, isAgent := factoryPoolAgentRoute(route); isAgent {
+				continue
+			}
 			provider, _, ok := parseBridgeModelRef(strings.TrimSpace(route.Model))
 			if ok {
 				if p, known := modelConfig.Providers[provider]; known && factoryProviderIsLocal(p.BaseURL) {
@@ -640,12 +655,29 @@ func (a *factoryAPI) factoryResolvePoolRoutes(modelConfig factoryModelConfig, na
 		}
 		routes = usable
 	}
+	var refusal error
+	kept := make([]FactoryProviderPoolRoute, 0, len(routes))
 	for _, route := range routes {
+		if _, isAgent := factoryPoolAgentRoute(route); isAgent {
+			if err := a.factoryValidateAgentRoute(ctx, role, field, factoryPoolAgentRouting(route), conf); err != nil {
+				if errors.Is(err, errFactoryConfig) {
+					refusal = err
+					continue
+				}
+				return nil, err
+			}
+			kept = append(kept, route)
+			continue
+		}
 		if err := factoryValidateRouteModel(modelConfig, field, role, strings.TrimSpace(route.Model), strings.TrimSpace(route.Thinking), true); err != nil {
 			return nil, err
 		}
+		kept = append(kept, route)
 	}
-	return factoryClonePoolRoutes(routes), nil
+	if len(kept) == 0 && refusal != nil {
+		return nil, refusal
+	}
+	return factoryClonePoolRoutes(kept), nil
 }
 
 // factoryProviderIsLocal reports whether a provider's base URL targets the
@@ -691,6 +723,43 @@ func (a *factoryAPI) factoryFreezeProviderPools(ctx context.Context, c FactoryCo
 		}
 		budgets = settings.ProviderBudgets
 	}
+	// An agent route runs on the approver's own account of that agent when the
+	// project says so (provider lists L4): the route is written with that
+	// account's name. An account the approver lacks leaves the route out, and
+	// a pool left with none answers the last such refusal.
+	approverRoutes := func(routes []FactoryProviderPoolRoute) ([]FactoryProviderPoolRoute, error) {
+		out := make([]FactoryProviderPoolRoute, 0, len(routes))
+		var refusal error
+		for _, route := range routes {
+			agent, isAgent := factoryPoolAgentRoute(route)
+			if !isAgent {
+				out = append(out, route)
+				continue
+			}
+			probe := factoryCloneConfig(c)
+			probe.ImplementerRouting = factoryPoolAgentRouting(route)
+			probe.ReviewerRouting = nil
+			probe.FollowUpReviewerRouting = nil
+			moved, changed, err := a.factoryApproverConfig(ctx, probe, by)
+			if err != nil {
+				if errors.Is(err, errFactoryConfig) {
+					refusal = err
+					continue
+				}
+				return nil, err
+			}
+			if changed {
+				if chosen, ok := factoryAgentRouteOf(moved.ImplementerRouting); ok {
+					route.Model = factoryAgentProvider(chosen.Agent, agent.Options["model"])
+				}
+			}
+			out = append(out, route)
+		}
+		if len(out) == 0 && refusal != nil {
+			return nil, refusal
+		}
+		return out, nil
+	}
 	openRoutes := func(routes []FactoryProviderPoolRoute, pool, field string) ([]FactoryProviderPoolRoute, error) {
 		open := make([]FactoryProviderPoolRoute, 0, len(routes))
 		for _, route := range routes {
@@ -705,8 +774,11 @@ func (a *factoryAPI) factoryFreezeProviderPools(ctx context.Context, c FactoryCo
 		return factoryClonePoolRoutes(open), nil
 	}
 	if implementerName != "" {
-		implementer, err = a.factoryResolvePoolRoutes(modelConfig, implementerName, "config.implementerPool", "implementer")
+		implementer, err = a.factoryResolvePoolRoutes(ctx, modelConfig, c, implementerName, "config.implementerPool", "implementer")
 		if err != nil {
+			return nil, nil, err
+		}
+		if implementer, err = approverRoutes(implementer); err != nil {
 			return nil, nil, err
 		}
 		if implementer, err = openRoutes(implementer, implementerName, "config.implementerPool"); err != nil {
@@ -714,7 +786,7 @@ func (a *factoryAPI) factoryFreezeProviderPools(ctx context.Context, c FactoryCo
 		}
 	}
 	if reviewerName != "" {
-		reviewer, err = a.factoryResolvePoolRoutes(modelConfig, reviewerName, "config.reviewerPool", "reviewer")
+		reviewer, err = a.factoryResolvePoolRoutes(ctx, modelConfig, c, reviewerName, "config.reviewerPool", "reviewer")
 		if err != nil {
 			return nil, nil, err
 		}

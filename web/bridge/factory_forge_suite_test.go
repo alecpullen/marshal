@@ -318,9 +318,10 @@ func (g *githubFakeServer) prJSON(pr *fakePR, withMergeable bool) map[string]any
 }
 
 // servePullList answers the pull request search the factory finds one with.
+// GitHub sorts newest first when asked to, which the fake mirrors by number.
 func (g *githubFakeServer) servePullList(w http.ResponseWriter) {
 	out := []map[string]any{}
-	for n := 100; n < g.next; n++ {
+	for n := g.next - 1; n >= 100; n-- {
 		if pr, ok := g.prs[n]; ok {
 			out = append(out, g.prJSON(pr, false))
 		}

@@ -24,6 +24,7 @@ import '../kit/kit.dart';
 import '../shared/new_menu.dart';
 import '../shared/phone_back.dart';
 import '../shared/phone_filters_sheet.dart';
+import 'floor_health.dart';
 import 'floor_item_view.dart';
 import 'floor_list.dart';
 import 'floor_plan_changes.dart';
@@ -1827,51 +1828,15 @@ class _FloorScreenState extends State<FloorScreen> {
   /// D8): nothing at all when there are no rows, because a healthy factory has
   /// nothing to say and a bridge that does not report health is not shown as
   /// either health or trouble.
-  ///
-  /// [maxHeight] caps it and makes it scroll inside that cap, for the one place
-  /// it is not already inside a scroll view. Everywhere else it is page content
-  /// and scrolls with the page, which is what keeps a tall block at a doubled
-  /// text scale from pushing the line out of the layout.
-  Widget _healthSection(FloorModel model, {double? maxHeight}) {
+  Widget _healthSection(FloorModel model) {
     if (model.health.isEmpty) return const SizedBox.shrink();
-    final content = Padding(
-      padding: const EdgeInsets.fromLTRB(Space.s16, 0, Space.s16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox(height: Space.s12),
-          const Label('Factory health'),
-          const SizedBox(height: Space.s4),
-          Rows([
-            for (final row in model.health)
-              RowItem(
-                name: row.name,
-                description: row.description,
-                value: row.value,
-                onTap: row.host == null || widget.onOpenHostUpdate == null
-                    ? null
-                    : () => widget.onOpenHostUpdate!(row.host!),
-              ),
-          ]),
-          for (final row in model.health)
-            if (row.pause != null && widget.onPauseRunningWork != null) ...[
-              const SizedBox(height: Space.s8),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Btn(
-                  'Pause running work now',
-                  onTap: () => _pauseRunningWork(row.pause!),
-                ),
-              ),
-            ],
-        ],
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(Space.s16, Space.s12, Space.s16, 0),
+      child: FloorHealthCards(
+        rows: model.health,
+        onOpenHostUpdate: widget.onOpenHostUpdate,
+        onPause: widget.onPauseRunningWork == null ? null : _pauseRunningWork,
       ),
-    );
-    if (maxHeight == null) return content;
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      child: SingleChildScrollView(child: content),
     );
   }
 

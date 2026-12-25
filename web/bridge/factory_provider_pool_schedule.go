@@ -61,7 +61,7 @@ func factoryPooledTurn(kind string) bool {
 func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if !factoryPooledTurn(e.Kind) {
+		if !factoryPoolChoosesAt(e) {
 			continue
 		}
 		if e.PoolRoute == nil {
@@ -78,7 +78,7 @@ func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 func factoryItemPoolReason(item FactoryItem) string {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if !factoryPooledTurn(e.Kind) {
+		if !factoryPoolChoosesAt(e) {
 			continue
 		}
 		if e.PoolRoute == nil {
@@ -333,8 +333,8 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 			if until, ok := c.obs.routeCapacityUntil[profile]; ok {
 				cap.Until = until
 			}
-			if p := c.obs.providers[profile]; p != nil && now.Before(p.until) && p.until.After(cap.Until) {
-				cap.Until = p.until
+			if until, held := c.poolRoutePausedLocked(route, now); held && until.After(cap.Until) {
+				cap.Until = until
 			}
 			out[profile] = cap
 		}

@@ -32,6 +32,8 @@ type restackEffects struct {
 	// mergeable is what the forge says about merging the delivery pull request.
 	mergeable string
 	seen      []string
+	// done ends a worker's turn that is still running when the test is over.
+	done chan struct{}
 }
 
 func (e *restackEffects) Observe(_ context.Context, i FactoryItem) (FactoryObservation, error) {
@@ -84,6 +86,15 @@ func (e *restackEffects) Execute(ctx context.Context, i FactoryItem, effect Fact
 			pr.BaseSHA = e.observedBase
 		}
 		return FactoryOutcome{EffectID: effect.ID, Confirmed: true, PR: &pr}, nil
+	case "implement", "review", "describe":
+		// No worker runs here, so the turn has no report to give. It stays
+		// under way: an answer without one is a recovery decision, and whether
+		// a test saw that depended on how soon the answer landed.
+		select {
+		case <-ctx.Done():
+		case <-e.done:
+		}
+		return FactoryOutcome{}, fmt.Errorf("the test ended while the %s turn was under way", effect.Kind)
 	}
 	return FactoryOutcome{EffectID: effect.ID, Confirmed: true}, nil
 }
@@ -151,11 +162,14 @@ func newRestackJournal(t *testing.T) *restackFixture {
 	}
 	t.Cleanup(func() { store.Close() })
 	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
-	effects := &restackEffects{t: t, fleet: fleet, mergeable: "clean"}
+	effects := &restackEffects{t: t, fleet: fleet, mergeable: "clean", done: make(chan struct{})}
 	effects.real = NewFactoryEffects(fleet).(*factoryEffects)
 	c := NewFactoryController(store, effects, func() time.Time { return now })
 	c.admitAfterRecovery()
 	t.Cleanup(func() { _ = c.Quiesce() })
+	// Cleanups run last first, so a turn still under way ends before Quiesce
+	// waits for it.
+	t.Cleanup(func() { close(effects.done) })
 	return &restackFixture{t: t, fleet: fleet, store: store, ctrl: c, effects: effects, bare: bare, work: work, base: base, now: now}
 }
 

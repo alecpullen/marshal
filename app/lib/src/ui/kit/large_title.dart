@@ -164,14 +164,20 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
             height: Sizes.touch + Space.s8,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: Space.s16),
-              child: Stack(
-                alignment: Alignment.center,
+              // Beside each other, never one over the other: a gauge that has
+              // something to say leaves no room for a centred title.
+              child: Row(
                 children: [
-                  Text(widget.title, style: e.barTitle),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: _buttons(actions),
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: e.barTitle,
+                    ),
                   ),
+                  const SizedBox(width: Space.s12),
+                  _buttons(actions),
                 ],
               ),
             ),

@@ -479,6 +479,13 @@ var (
 	// advertise — a capability that was never granted rather than one that was
 	// lost.
 	ErrMarshalStudioUnknown = errors.New("marshal studio: unknown tool")
+	// ErrMarshalStudioRefused marks a call the Studio understood and refused: a setting or
+	// an operation it does not support. The tool exists.
+	ErrMarshalStudioRefused = errors.New("marshal studio: refused")
+	// ErrMarshalStudioNotFound is a built-in call the Studio understood and found no
+	// answer to: the item, project or worker it names is absent or not visible to this
+	// session. The tool exists.
+	ErrMarshalStudioNotFound = errors.New("marshal studio: not found")
 )
 
 // MarshalStudioOptions is one session's built-in client: where it dials, what it
@@ -591,10 +598,10 @@ func marshalStudioError(err error) error {
 	return err
 }
 
-// marshalStudioFailure labels a built-in tool's failure payload with the cause a
-// caller acts on: not authorized, unavailable, or unknown. The factory's own
-// words stay in the message; the class is what a model and a transcript can
-// reason about without parsing text.
+// marshalStudioFailure labels a built-in tool's failure payload with the cause
+// a caller acts on: not authorized, unavailable, refused, not found, or an
+// unclassified answer. The factory's own words stay in the message; the class
+// is what a model and a transcript can reason about without parsing text.
 func marshalStudioFailure(payload string) error {
 	trimmed := strings.TrimSpace(payload)
 	var refusal struct {
@@ -621,8 +628,12 @@ func marshalStudioFailure(payload string) error {
 		return fmt.Errorf("%w: this operation needs the user's direction and was not directed: %s", ErrMarshalStudioUnauthorized, reason)
 	case "unavailable":
 		return fmt.Errorf("%w: %s", ErrMarshalStudioUnavailable, reason)
-	case "not_found", "unsupported":
-		return fmt.Errorf("%w: %s", ErrMarshalStudioUnknown, reason)
+	case "not_found":
+		// The tool exists and answered that the thing it was understood to look
+		// for is absent: a refusal of the call, never an unknown tool.
+		return fmt.Errorf("%w: %s", ErrMarshalStudioNotFound, reason)
+	case "unsupported":
+		return fmt.Errorf("%w: %s", ErrMarshalStudioRefused, reason)
 	default:
 		return fmt.Errorf("marshal studio: %s", reason)
 	}

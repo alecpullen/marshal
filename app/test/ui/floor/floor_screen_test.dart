@@ -1464,7 +1464,7 @@ void main() {
       height: 900,
     );
 
-    expect(find.text('Factory health'), findsNothing);
+    expect(find.byType(AlertCard), findsNothing);
   });
 
   testWidgets('an unwell factory shows its rows above the assembly line', (
@@ -1476,14 +1476,17 @@ void main() {
         model: sampleFloor(
           health: const [
             HealthRow(
-              'Scheduler',
-              'The factory has stopped on studio-box. '
-                  'Nothing moves until the daemon restarts.',
+              'The factory has stopped',
+              'Nothing moves until Marshal restarts. Run this on studio-box:',
+              tone: HealthTone.stopped,
+              command: 'marshal daemon restart',
             ),
             HealthRow(
-              'Daemon',
-              'A new build is waiting to load. '
-                  'Run `marshal daemon restart` on studio-box to load it now.',
+              'A new build is ready',
+              'It loads when nothing is running. To load it now, run this on '
+                  'studio-box:',
+              tone: HealthTone.note,
+              command: 'marshal daemon restart',
             ),
           ],
         ),
@@ -1493,17 +1496,17 @@ void main() {
       height: 900,
     );
 
-    expect(find.text('Factory health'), findsOneWidget);
+    expect(find.text('The factory has stopped'), findsOneWidget);
     expect(
       find.text(
-        'The factory has stopped on studio-box. '
-        'Nothing moves until the daemon restarts.',
+        'Nothing moves until Marshal restarts. Run this on studio-box:',
       ),
       findsOneWidget,
     );
-    // The block sits above the list it is about: its label is above the rows,
-    // not beside or below them.
-    final healthTop = tester.getTopLeft(find.text('Factory health')).dy;
+    // The block sits above the list it is about.
+    final healthTop = tester
+        .getTopLeft(find.text('The factory has stopped'))
+        .dy;
     final listTop = tester.getTopLeft(find.byType(FloorList)).dy;
     expect(healthTop, lessThan(listTop));
   });
@@ -1692,8 +1695,9 @@ void main() {
         model: sampleFloor(
           health: const [
             HealthRow(
-              'Daemon',
-              'Restarting to 1.1.0 — waiting for 2 running turns.',
+              'Restarting to 1.1.0',
+              'Waiting for 2 running turns.',
+              tone: HealthTone.note,
               pause: HealthPause(
                 host: 'studio-box',
                 drainId: 'op-1',
@@ -1737,8 +1741,9 @@ void main() {
         model: sampleFloor(
           health: const [
             HealthRow(
-              'Daemon',
-              'Restarting to 1.1.0 — waiting for 1 running turn.',
+              'Restarting to 1.1.0',
+              'Waiting for 1 running turn.',
+              tone: HealthTone.note,
               pause: HealthPause(
                 host: 'studio-box',
                 drainId: 'op-1',

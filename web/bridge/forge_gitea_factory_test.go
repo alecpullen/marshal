@@ -127,7 +127,11 @@ type giteaFakeServer struct {
 	// lastMerge is the body of the last merge the fake answered, so a test can
 	// read the guard the forge sent.
 	lastMerge map[string]any
-	shape     struct {
+	// maxPageItems, when positive, caps how many items the fake serves per page
+	// regardless of the limit asked for: Gitea's MAX_RESPONSE_ITEMS can be set
+	// lower than the 50 the forge requests.
+	maxPageItems int
+	shape        struct {
 		pull  map[string]any
 		stat  map[string]any
 		run   map[string]any
@@ -532,8 +536,8 @@ func (f *giteaFakeServer) prJSON(pr *giteaFakePR, withMergeable bool) map[string
 	m["merged"] = pr.merged
 	m["draft"] = f.isDraft(pr)
 	m["html_url"] = fmt.Sprintf("https://code.example.com/%s/pulls/%d", fakeRepoName, pr.number)
-	m["head"] = map[string]any{"ref": pr.head, "sha": pr.headSHA}
-	m["base"] = map[string]any{"ref": pr.base, "sha": pr.baseSHA}
+	m["head"] = map[string]any{"ref": pr.head, "sha": pr.headSHA, "repo_id": 1, "repo": map[string]any{"full_name": fakeRepoName}}
+	m["base"] = map[string]any{"ref": pr.base, "sha": pr.baseSHA, "repo_id": 1}
 	if withMergeable {
 		// Gitea's mergeable is a boolean: false is both "conflicts" and "has not
 		// computed it yet", which is the whole reason the factory confirms a
@@ -590,11 +594,16 @@ func (f *giteaFakeServer) servePullList(w http.ResponseWriter, r *http.Request) 
 	if limit < 1 {
 		limit = 50
 	}
+	if f.maxPageItems > 0 && limit > f.maxPageItems {
+		limit = f.maxPageItems
+	}
 	numbers := make([]int, 0, len(f.prs))
 	for number := range f.prs {
 		numbers = append(numbers, number)
 	}
-	sort.Ints(numbers)
+	// Newest first, as a list sorted by recent update is: the fake's pull
+	// request numbers grow with creation.
+	sort.Sort(sort.Reverse(sort.IntSlice(numbers)))
 	start := (page - 1) * limit
 	if start > len(numbers) {
 		start = len(numbers)
@@ -1511,5 +1520,37 @@ func TestGiteaTargetStatusWaitingForAPersonIsNotAFailure(t *testing.T) {
 	got, found, err := reader.ReadFactoryCheck(context.Background(), fake.repo(), "target-head", bridge.FactoryCheckKey{Kind: "commit_status", Name: checkName}, bridge.Credential{Kind: "pat"})
 	if err != nil || !found || got != "" {
 		t.Fatalf("waiting status on target = %q found=%v err=%v, want empty conclusion and found", got, found, err)
+	}
+}
+
+// TestGiteaBranchPRsReadsPastAShortPage: an instance whose MAX_RESPONSE_ITEMS is
+// smaller than the 50 the forge asks for serves a short first page that is not
+// the last one; the list read must keep paging to the count Gitea reports.
+func TestGiteaBranchPRsReadsPastAShortPage(t *testing.T) {
+	fake := newGiteaFake(t)
+	fake.mu.Lock()
+	fake.maxPageItems = 1
+	fake.mu.Unlock()
+	first, _ := fake.Open("feat/two", "main", "sha-one")
+	second, _ := fake.Open("feat/two", "main", "sha-two")
+	fake.Open("other", "main", "sha-three")
+	fake.Open("other", "main", "sha-four")
+	lister, ok := fake.forge(t).(bridge.BranchPRForge)
+	if !ok {
+		t.Fatal("Gitea's forge cannot list a branch's pull requests")
+	}
+	prs, err := lister.BranchPRs(context.Background(), fake.repo(), "feat/two", bridge.Credential{Kind: "pat"})
+	if err != nil {
+		t.Fatalf("list a branch's pull requests across short pages: %v", err)
+	}
+	if len(prs) != 2 {
+		t.Fatalf("pulls from feat/two = %+v, want 2", prs)
+	}
+	numbers := map[int]bool{}
+	for _, pr := range prs {
+		numbers[pr.Number] = true
+	}
+	if !numbers[first] || !numbers[second] {
+		t.Fatalf("pulls from feat/two = %+v, want numbers %d and %d", prs, first, second)
 	}
 }

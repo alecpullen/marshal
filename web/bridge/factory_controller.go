@@ -8287,7 +8287,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			return updateErr
 		}
 	case observeOK:
-		if factoryNotStarted(i) && i.Decision == nil && i.State == "queued" && obs.BaseMissing {
+		if factoryNotStarted(i) && i.Decision == nil && obs.BaseMissing {
 			branch := i.Approvals[len(i.Approvals)-1].Config.TargetBranch
 			return c.startUnreadable(i, fmt.Sprintf("it has no branch named %q", branch))
 		}

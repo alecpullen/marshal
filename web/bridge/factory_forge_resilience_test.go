@@ -800,6 +800,34 @@ func TestFactoryQueuedItemAsksWhenTheTargetBranchIsMissing(t *testing.T) {
 	}
 }
 
+// A journal written by the previous build can hold a not-started item in
+// `checking` (an old transient clear) or `repairing` (an old retry). It still
+// needs its base read, so a missing branch asks for it as for a queued one.
+func TestFactoryNotStartedItemOutsideTheQueueAsksWhenTheTargetBranchIsMissing(t *testing.T) {
+	for _, state := range []string{"checking", "repairing"} {
+		t.Run(state, func(t *testing.T) {
+			x := newResilienceFixture(t, func(_ int, it FactoryItem) (FactoryObservation, error) {
+				return FactoryObservation{BaseMissing: true}, nil
+			})
+			i := queuedResilienceItem(t, x.s, "plan")
+			if _, err := x.s.Update(i.ID, "legacy_state", i.Version, json.RawMessage(`{"fixture":true}`), func(dst *FactoryItem) error {
+				dst.State = state
+				return nil
+			}, x.clock.now()); err != nil {
+				t.Fatalf("place the item in %s: %v", state, err)
+			}
+			x.tick(t)
+			got := x.item(t, i.ID)
+			if got.State != "needs_input" || got.Decision == nil || got.Decision.Kind != "ci_unavailable" {
+				t.Fatalf("a missing branch left a %s item %s with decision %+v", state, got.State, got.Decision)
+			}
+			if !strings.HasPrefix(got.Decision.Reason, factoryRepositoryUnreadablePrefix) || !strings.Contains(got.Decision.Reason, "main") {
+				t.Fatalf("the reason does not name the branch: %q", got.Decision.Reason)
+			}
+		})
+	}
+}
+
 func TestFactoryQueuedItemWaitsOutAnUnclearReadFailure(t *testing.T) {
 	unclear := errors.New("git ls-remote: exit status 128")
 	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {

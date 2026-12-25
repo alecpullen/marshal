@@ -227,7 +227,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 |---|---|---|
 | `Box` | A bordered group | The only container with a border. Border colour is `border`, `attention` or `failing`. No fill, no shadow |
 | `Hairline` | A one-pixel divider | Between rows in a `Box`, between regions of the shell |
-| `Btn` | A text button | Primary or plain. **At most one primary in any group of actions**; it is first. Destructive actions are plain and confirm |
+| `Btn` | A text button | Primary or plain. **At most one primary in any group of actions**; it is first. Destructive actions are plain and confirm. `opens` draws a chevron after the label, for a button that shows a value and opens a `Menu` of the others |
 | `IconBtn` | An icon-only button | Tooltip is required by its constructor |
 | `SplitBtn` | A button and its menu in one outline | The main part does what its label says, or what was asked last; the chevron opens a `Menu` of the other choices, with the current one marked. The two parts are one control high inside one border, split by a line; on a phone each still takes the 44 target. An empty `label` draws the icon alone, named by `semanticLabel`. It is a wide window's *New* control (see "The top bar above every page" in §10) |
 | `NewButton`, `NewScope` | A phone's *New* | One button with a plus, tooltip "New", that opens a `wide` `Menu` at its right edge: the page's own default first. It is a `TitleButton` (never primary) in a large title's row and an `IconBtn` in a compact `TopBar`, at the far end of the title's row. A `LargeTitleScaffold` under a `NewScope` ends its row with it |
@@ -249,6 +249,8 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Lanes` | A run's tasks by role | One row per task, one column per lane — Implement, Verify, Review, Commit. Every cell is a status dot and its word, never colour alone; a cell with an action opens that role's conversation and one without is a fact |
 | `TaskGraph` | A plan's tasks as a dependency graph | Tasks laid out in dependency layers, left to right, with straight `border` edges and no free dragging. A plan that declares no dependency is drawn as one chain, in order, because that is the work it describes |
 | `ActivityRow` | One entry of a thread's activity | Who acted, in words, and what they did, with the event's own kind small beneath it and its age at the right. A timeline, not a transcript. Its age may carry the exact time in a `Tip` (§8) |
+| `AccountRow` | One sign-in in a list of accounts (`kit/account_row.dart`) | An initial, whose it is, a line about it, a week's usage as a `Meter` when it is known, where it stands in words, one button and a menu. Below `AccountRow.narrowAt` the usage and status move under the name and the button takes the menu's place. See "Accounts" in §10 |
+| `ActionRow` | The last row of a list in a `Box`: one thing to do with it | A verb phrase in `accent`, the whole row pressed. Never the primary button of a page |
 | `Meter` | A labelled bar | Capacity and quota. Bar is `muted` unless it reports a fault. `onTap` opens what it summarises |
 | `Spark` | A small line | One series, `fg`, no axes |
 | `TimeTrack` | One item's time by kind on a shared axis | A fill per kind, a now line, and a label on every span. `person` and `lost` are hatched as well as coloured, `queued` is a dashed line and `merged` a diamond, so the kinds differ by more than hue. The range is the caller's: no scrolling, pinching or zooming inside it. Never a progress bar (`Segments`, `Meter`) or a chart of counts (`Chart`) — see §10 |
@@ -1242,6 +1244,22 @@ What it must not be used for:
 selection shows). It fades in only, so there are never two of anything. It is
 not for loading giving way to content, which is a first load, nor for text that
 changes while it is being read, such as streaming output.
+
+### Accounts (added for team accounts)
+
+The accounts of an external agent (`docs/team-accounts/`) are people's
+sign-ins, and a list of them is not `Rows`: each has a face, a week's usage and
+sometimes a button.
+
+- **`AccountRow`** and **`ActionRow`** stand in a `Box.flush` with a `Hairline`
+  between rows. A sign-in that is missing says so in words and in `warn`, never
+  by colour alone, and its usage is left out rather than drawn as empty.
+- **`Menu(sheetTitle:)`** (and `ComposerPick.sheetTitle`) opens the choices in
+  a titled `Sheet` below `Layout.narrow`, for a pick whose explanations a
+  person compares, such as who runs a piece of work.
+- **`PageBody(parentLabel:, onParent:)`** is a page opened from another in the
+  same place: a wide window names the way back in the bar's path, and a phone
+  draws Back.
 
 ## 11. Enforcement
 

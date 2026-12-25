@@ -63,11 +63,16 @@ class ComposerPick {
     required this.tooltip,
     required this.choices,
     this.tail = '',
+    this.sheetTitle,
   });
 
   final String label;
   final String tooltip;
   final List<MenuChoice> choices;
+
+  /// The title of the sheet a narrow window shows the choices in; see
+  /// `Menu.sheetTitle`.
+  final String? sheetTitle;
 
   /// Words after [label] that never shorten — a joined model and effort pick's
   /// effort (" · High"). Only [label] is cut when the row is tight.
@@ -253,12 +258,14 @@ class Composer extends StatelessWidget {
     BuildContext context,
     Widget pill,
     List<MenuChoice>? choices,
-    VoidCallback? onTap,
-  ) {
+    VoidCallback? onTap, {
+    String? sheetTitle,
+  }) {
     if (choices == null || choices.isEmpty) return _chip(context, pill, onTap);
     return Menu(
       choices: choices,
       footer: menuFooter,
+      sheetTitle: sheetTitle,
       anchor: (context, toggle) => _chip(context, pill, toggle),
     );
   }
@@ -391,6 +398,7 @@ class Composer extends StatelessWidget {
             _pick(e, pick, horizontal: pad),
             pick.choices,
             null,
+            sheetTitle: pick.sheetTitle,
           ),
           label: pick.label,
           tail: pick.tail,

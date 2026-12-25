@@ -158,6 +158,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('PicturePair', _picturePairs()),
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
+        ..._section('AccountRow, ActionRow', _accountRows()),
         ..._section('GaugeButton', _gaugeButtons()),
         ..._section('ProviderBlock', _providerBlocks()),
         ..._section('InferencePanel', _inferencePanels()),
@@ -2541,6 +2542,52 @@ class _GalleryState extends State<Gallery> {
       ),
     ),
   ];
+
+  /// Accounts as their list shows them, wide and as a phone does.
+  List<Widget> _accountRows() {
+    Widget list() => Box.flush(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AccountRow(
+            name: 'You',
+            initial: 'alex@example.com',
+            detail: 'The sign-in this machine already had',
+            used: 0.45,
+            usedWords: '45% of the week',
+            onTap: _nothing,
+            menu: IconBtn(
+              Glyphs.ellipsis,
+              tooltip: 'Actions for You',
+              onTap: _nothing,
+            ),
+          ),
+          const Hairline(),
+          AccountRow(
+            name: 'Sam',
+            detail: 'sam@example.com',
+            status: 'Not signed in',
+            warn: true,
+            selected: true,
+            onTap: _nothing,
+            action: Btn('Sign in', onTap: _nothing),
+            menu: IconBtn(
+              Glyphs.ellipsis,
+              tooltip: 'Actions for Sam',
+              onTap: _nothing,
+            ),
+          ),
+          const Hairline(),
+          ActionRow('Add an account', onTap: _nothing),
+        ],
+      ),
+    );
+    return [
+      list(),
+      _narrow(Layout.sidebar, list()),
+      _row([Btn('Everyone', opens: true, onTap: _nothing)]),
+    ];
+  }
 
   List<Widget> _menus() => [
     _row([

@@ -33,6 +33,7 @@ export 'package:flutter/widgets.dart'
         TextStyle;
 
 export '../tokens.dart';
+export 'account_row.dart';
 export 'action_bar.dart';
 export 'activity_row.dart';
 export 'announcer.dart';

@@ -118,6 +118,7 @@ func TestThreadStartsOnAnAccount(t *testing.T) {
 		},
 		"detected": []any{},
 		"projects": []any{},
+		"allowed":  true,
 		"keyStore": "keychain",
 	}
 	fx.f.newProjectChild = func(root, socket string) (*Child, error) {

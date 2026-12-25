@@ -5,6 +5,7 @@ import '../../model/drafts_model.dart';
 import '../../model/nav_model.dart' show projectName;
 import '../../model/new_work_model.dart';
 import '../kit/kit.dart';
+import '../shared/agent_permission_box.dart';
 import '../shared/start_frame.dart';
 
 /// The project composer (agent-first Studio, task 2): the one entry a person
@@ -215,9 +216,16 @@ class _ProjectComposerState extends State<ProjectComposer> {
           ],
           // D5's permission is a question, not a failure, and it is asked
           // where the work starts: in place, above the button that asked.
-          if (model.needsPermission != null) ...[
+          if (model.needsPermission case final needed?) ...[
             const SizedBox(height: Space.s12),
-            AgentPermissionBox(model: model),
+            AgentPermissionBox(
+              projects: [needed.project],
+              agent: needed.agent,
+              action: 'Allow and start',
+              busy: model.starting,
+              onAllow: () => unawaited(model.allowAndStart()),
+              onDecline: model.declinePermission,
+            ),
           ],
           const SizedBox(height: Space.s12),
           // A host that cannot run an agent yet is not a host to press Start
@@ -357,7 +365,15 @@ class _ProjectComposerState extends State<ProjectComposer> {
             'request is resolved first, so it will not start a second agent.',
             style: e.small.tint(e.muted),
           ),
-        if (model.needsPermission != null) AgentPermissionBox(model: model),
+        if (model.needsPermission case final needed?)
+          AgentPermissionBox(
+            projects: [needed.project],
+            agent: needed.agent,
+            action: 'Allow and start',
+            busy: model.starting,
+            onAllow: () => unawaited(model.allowAndStart()),
+            onDecline: model.declinePermission,
+          ),
         if (model.startBlocker case final blocker?)
           Text(blocker, style: e.small.tint(e.muted)),
         if (model.starting) Text('Starting…', style: e.small.tint(e.muted)),
@@ -624,61 +640,6 @@ class _ProjectComposerState extends State<ProjectComposer> {
           ),
         },
       ],
-    );
-  }
-}
-
-/// The question a start refused for D5's permission asks (external agents,
-/// EA-2 task 11), drawn where the work starts rather than in a sheet of its
-/// own: what the permission means, and `Allow and start` as the one primary
-/// action.
-///
-/// `Not now` closes it and changes nothing else — the draft is exactly as it
-/// was, so the person can start Marshal's own instead.
-class AgentPermissionBox extends StatelessWidget {
-  const AgentPermissionBox({super.key, required this.model});
-
-  final NewWorkModel model;
-
-  @override
-  Widget build(BuildContext context) {
-    final needed = model.needsPermission;
-    if (needed == null) return const SizedBox.shrink();
-    final e = Ember.of(context);
-    return Box(
-      tone: BoxTone.attention,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            'Allow external agents in ${projectName(needed.project)}?',
-            style: e.bodyStrong,
-          ),
-          const SizedBox(height: Space.s4),
-          Text(
-            '${needed.agent} reads this project\'s own agent settings and '
-            'hooks, and runs on this machine as you. Allow it only in a '
-            'project you trust.',
-            style: e.small.tint(e.muted),
-          ),
-          const SizedBox(height: Space.s12),
-          Wrap(
-            spacing: Space.s8,
-            runSpacing: Space.s8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Btn.primary(
-                'Allow and start',
-                onTap: model.starting
-                    ? null
-                    : () => unawaited(model.allowAndStart()),
-              ),
-              Btn('Not now', onTap: model.declinePermission),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }

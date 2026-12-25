@@ -189,6 +189,7 @@ until the work it names lands.
 | PATCH | `/api/threads/X` | renameThread | rename a thread (T12) |
 | DELETE | `/api/threads/X` | deleteThread | delete a thread (T12) |
 | POST | `/api/threads/X/messages` | sendThreadMessage | say something in a thread (T7) |
+| POST | `/api/threads/X/resend` | resendThreadMessage | send a thread's failed message again (thread-agent-permission P4) |
 | POST | `/api/threads/X/open` | openThread | open a thread's session before reading its transcript (T11) |
 | POST | `/api/threads/X/close` | closeThread | close a thread (T12) |
 | GET | `/api/threads/X` | thread | one thread, read again after a press on its card (T26) |

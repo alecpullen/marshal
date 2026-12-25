@@ -62,7 +62,9 @@ not a block folded inside the one conversation. Section 10 lists what it replace
     It may be left as *Any project*: Marshal then works out which, and asks if
     unsure.
   - *Who runs it* lists Marshal and each external agent that can plan safely (T19).
-    Others are listed, disabled, with the reason.
+    Others are listed, disabled, with the reason. A runner that is an external
+    agent asks for each project's permission when the first message is sent
+    ([permission spec](../thread-agent-permission/feature-spec.md)).
   - *Model* and *effort* offer what that runner offers. For Marshal they start at
     `[models] marshal`, falling back to the default model. The last choice per
     runner is remembered on this device.
@@ -231,6 +233,8 @@ remembered the thread after its program was restarted.
   documents, the decisions and the last messages, and a line in the thread says so.
 - **T37. At a usage limit** the thread stops with the reason and the time it
   resets, and offers another model. It never switches by itself.
+- **A message that failed** is shown with its reason and *Send again*
+  ([spec](../thread-agent-permission/feature-spec.md)).
 - **T38. Stop** ends the current turn. *Close thread*, in its menu, stops it for
   good and ends its access; items already submitted carry on. *Delete* is offered
   only when nothing was submitted.

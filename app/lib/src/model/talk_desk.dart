@@ -15,6 +15,7 @@ import 'request_id.dart';
 import 'session_access_model.dart';
 import 'stack_store.dart';
 import 'talk_start_model.dart';
+import 'talk_permission.dart';
 import 'thread_paper.dart';
 import 'thread_press.dart';
 import 'thread_progress.dart';
@@ -54,6 +55,31 @@ class TalkDesk extends ChangeNotifier {
   final _papers = <String, ThreadPaper>{};
   final _presses = <String, ThreadPress>{};
   final _progress = <String, ThreadProgressModel>{};
+  final _permissions = <String, TalkPermission>{};
+
+  /// The question of the thread not started.
+  late final TalkPermission startPermission = TalkPermission(_allowProject);
+
+  /// The question of one thread. It outlives the page.
+  TalkPermission permissionFor(String host, String threadId) =>
+      _permissions['$host/$threadId'] ??= TalkPermission(_allowProject);
+
+  Future<void> _allowProject(String host, String root) =>
+      _clientFor(host)
+          .allowExternalAgents(ExternalAgentsAllow(root: root, allowed: true));
+
+  /// Sends a thread's failed message again, asking for a permission first when the host
+  /// needs one. Throws a [TalkRefusal] in words.
+  Future<void> resend(String host, String threadId) async {
+    final permission = permissionFor(host, threadId);
+    try {
+      await permission.guard(host, () => threads.resend(host, threadId));
+    } on TalkRefusal {
+      rethrow;
+    } catch (error) {
+      throw TalkRefusal(talkFailureWords(error));
+    }
+  }
 
   TalkStartModel? _start;
   ThreadViewState? _draft;
@@ -245,7 +271,13 @@ class TalkDesk extends ChangeNotifier {
       if (host == null) {
         throw StateError('no host to start a thread on');
       }
-      final thread = await threads.create(host, chips.request(message));
+      // Build the request once, before the guard, so a retry after allowing sends
+      // the same project and runner even if the chips changed meanwhile.
+      final request = chips.request(message);
+      final thread = await startPermission.guard(
+        host,
+        () => threads.create(host, request),
+      );
       // The next New starts a box of its own: this one is sending.
       _blank = null;
       onStarted?.call(host, thread);
@@ -256,9 +288,11 @@ class TalkDesk extends ChangeNotifier {
   ComposerModel composerFor(String host, Thread thread, ThreadViewState view) {
     final sessionId = thread.sessionID ?? '';
     final client = _clientFor(host);
+    final permission = permissionFor(host, thread.id);
     return _composer(
       view: view,
       send: (message) => threads.send(host, thread.id, message),
+      guard: (run) => permission.guard(host, run),
       steer: (text) => client.steer(sessionId, SteerRequest(text: text)),
       cancel: () => client.cancel(sessionId),
       running: thread.state == ThreadState.threadWorking,
@@ -274,6 +308,7 @@ class TalkDesk extends ChangeNotifier {
   ComposerModel _composer({
     required ThreadViewState view,
     required Future<void> Function(PromptRequest message) send,
+    Future<void> Function(Future<void> Function() run)? guard,
     Future<void> Function(String text)? steer,
     Future<void> Function()? cancel,
     bool running = false,
@@ -290,15 +325,16 @@ class TalkDesk extends ChangeNotifier {
         requestID = mintRequestId('talk');
         pending = content;
       }
+      final request = PromptRequest(
+        text: message.text,
+        requestID: requestID,
+        links: message.links,
+        attachments: message.attachments,
+      );
       try {
-        await send(
-          PromptRequest(
-            text: message.text,
-            requestID: requestID,
-            links: message.links,
-            attachments: message.attachments,
-          ),
-        );
+        await (guard ?? (run) => run())(() => send(request));
+      } on TalkRefusal {
+        rethrow;
       } catch (error) {
         throw TalkRefusal(talkFailureWords(error));
       }
@@ -377,6 +413,10 @@ class TalkDesk extends ChangeNotifier {
     }
     for (final press in _presses.values) {
       press.dispose();
+    }
+    startPermission.dispose();
+    for (final permission in _permissions.values) {
+      permission.dispose();
     }
     _start?.dispose();
     _blank?.dispose();

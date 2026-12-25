@@ -1320,6 +1320,13 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
       const PromptRequest(text: 'hi', requestID: 'talk-2'),
     ),
   );
+  await r.call(
+    'resendThreadMessage',
+    () => c.resendThreadMessage(
+      'thread-1',
+      const ThreadResendRequest(requestID: 'talk-3'),
+    ),
+  );
   await r.call('openThread', () => c.openThread('thread-1'));
   await r.call('thread', () => c.thread('thread-1'));
   await r.call('threadDocuments', () => c.threadDocuments('thread-1'));

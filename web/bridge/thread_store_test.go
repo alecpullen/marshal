@@ -361,3 +361,75 @@ func TestThreadStoreFirstTitle(t *testing.T) {
 		t.Fatalf("title is %d runes, want %d", got, threadFirstTitleLen+1)
 	}
 }
+
+func TestUnsentIsKeptAndCleared(t *testing.T) {
+	store, dir, now := newThreadStoreFixture(t)
+	rec, _, err := store.Create(contract.ThreadCreateRequest{
+		Message: contract.PromptRequest{RequestID: "req-1", Text: "first"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	first := contract.PromptRequest{
+		RequestID: "req-a",
+		Text:      "the failed message",
+		Links:     []contract.PromptLink{{Path: "a.go"}},
+		Attachments: []contract.PromptFile{
+			{Name: "a.txt", Text: "a"},
+		},
+	}
+	if err := store.PutUnsent(rec.ID, first); err != nil {
+		t.Fatalf("PutUnsent: %v", err)
+	}
+	got, ok, err := store.Unsent(rec.ID)
+	if err != nil || !ok || got.Text != "the failed message" || got.RequestID != "req-a" {
+		t.Fatalf("Unsent = (%+v, %v, %v), want the kept message", got, ok, err)
+	}
+	if len(got.Links) != 1 || len(got.Attachments) != 1 || got.Attachments[0].Name != "a.txt" {
+		t.Fatalf("Unsent kept = %+v, want links and attachments", got)
+	}
+	second := contract.PromptRequest{RequestID: "req-b", Text: "the second failure"}
+	if err := store.PutUnsent(rec.ID, second); err != nil {
+		t.Fatalf("PutUnsent replace: %v", err)
+	}
+	got, ok, err = store.Unsent(rec.ID)
+	if err != nil || !ok || got.RequestID != "req-b" || got.Text != "the second failure" {
+		t.Fatalf("Unsent after replace = (%+v, %v, %v), want the second message", got, ok, err)
+	}
+	reopened, err := openThreadStore(dir, now)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	got, ok, err = reopened.Unsent(rec.ID)
+	if err != nil || !ok || got.RequestID != "req-b" {
+		t.Fatalf("reopened Unsent = (%+v, %v, %v), want the kept message", got, ok, err)
+	}
+	if err := reopened.ClearUnsent(rec.ID); err != nil {
+		t.Fatalf("ClearUnsent: %v", err)
+	}
+	if _, ok, err := reopened.Unsent(rec.ID); err != nil || ok {
+		t.Fatalf("Unsent after clear = (%v, %v), want none", ok, err)
+	}
+	if err := reopened.ClearUnsent(rec.ID); err != nil {
+		t.Fatalf("ClearUnsent with none: %v", err)
+	}
+}
+
+func TestAnUpdateIsNotKeptAsUnsent(t *testing.T) {
+	store, _, _ := newThreadStoreFixture(t)
+	rec, _, err := store.Create(contract.ThreadCreateRequest{
+		Message: contract.PromptRequest{RequestID: "req-1", Text: "first"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := store.PutUnsent(rec.ID, contract.PromptRequest{
+		RequestID: threadUpdateIDPrefix + "abc",
+		Text:      "an update",
+	}); err != nil {
+		t.Fatalf("PutUnsent update: %v", err)
+	}
+	if msg, ok, err := store.Unsent(rec.ID); err != nil || ok {
+		t.Fatalf("Unsent = (%+v, %v, %v), want no update kept", msg, ok, err)
+	}
+}

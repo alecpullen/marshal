@@ -29,6 +29,9 @@ type Thread struct {
 	State     ThreadState `json:"state"`
 	// Line says in one sentence where it stands.
 	Line string `json:"line"`
+	// Unsent is the person's last message when it failed, so it can be read and sent
+	// again. It is nil when the last message did not fail, and for a closed thread.
+	Unsent *ThreadUnsent `json:"unsent,omitempty"`
 	// Pending is the request the thread's agent is waiting on while State is asking,
 	// so a list outside the thread can show the same ask and answer it.
 	Pending *PendingRequest `json:"pending,omitempty"`
@@ -129,6 +132,30 @@ type ThreadCreateRequest struct {
 	// Options are the first choices of model and effort: agent option id to value.
 	Options map[string]string `json:"options,omitempty"`
 	Message PromptRequest     `json:"message"`
+}
+
+// ThreadUnsent is a message of a thread that failed.
+type ThreadUnsent struct {
+	// Text is the message, cut to 4 KiB for display. Sending it again sends all of it.
+	Text string `json:"text"`
+	// Attachments is how many files it carried.
+	Attachments int `json:"attachments,omitempty"`
+}
+
+// ThreadResendRequest is POST /api/threads/{id}/resend: sends the failed message again
+// under a new request ID.
+type ThreadResendRequest struct {
+	RequestID string `json:"requestId"`
+}
+
+// ThreadPermissionRefusal is the 403 body of a thread's start, message or resend refused
+// because external agents may not run in one of its projects. Code is SpawnAgentNotAllowed.
+type ThreadPermissionRefusal struct {
+	Error string `json:"error"` // a sentence
+	Code  string `json:"code"`
+	Agent string `json:"agent"` // the agent's title
+	// Projects are the roots that are not allowed, in the thread's order; never empty.
+	Projects []string `json:"projects"`
 }
 
 // ThreadRenameRequest is PATCH /api/threads/{id}.

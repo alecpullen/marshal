@@ -3,7 +3,7 @@ import 'dart:async';
 import '../../model/drafts_model.dart';
 import '../../model/new_work_model.dart';
 import '../kit/kit.dart';
-import 'project_composer.dart' show AgentPermissionBox;
+import '../shared/agent_permission_box.dart';
 
 /// The new-work dialog (spec decision 11) as the kit's `Sheet`, ready for
 /// `Sheet.show`:
@@ -245,9 +245,16 @@ class _NewWorkFormState extends State<NewWorkForm> {
             ],
             // A start refused for D5's permission asks it here, in the dialog
             // that started it (external agents, EA-2 task 11).
-            if (model.needsPermission != null) ...[
+            if (model.needsPermission case final needed?) ...[
               const SizedBox(height: Space.s16),
-              AgentPermissionBox(model: model),
+              AgentPermissionBox(
+                projects: [needed.project],
+                agent: needed.agent,
+                action: 'Allow and start',
+                busy: model.starting,
+                onAllow: () => unawaited(model.allowAndStart()),
+                onDecline: model.declinePermission,
+              ),
             ],
           ],
         );

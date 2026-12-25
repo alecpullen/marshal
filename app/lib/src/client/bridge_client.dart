@@ -232,6 +232,15 @@ class BridgeClient {
         body: message,
       );
 
+  /// POST /api/threads/{id}/resend: sends the thread's failed message again.
+  Future<Thread> resendThreadMessage(String id, ThreadResendRequest request) =>
+      _objectOf(
+        '/api/threads/${Uri.encodeComponent(id)}/resend',
+        Thread.fromJson,
+        method: 'POST',
+        body: request,
+      );
+
   /// POST /api/threads/{id}/open: starts the thread's agent so its transcript
   /// can be read. It runs no turn.
   Future<Thread> openThread(String id) => _objectOf(

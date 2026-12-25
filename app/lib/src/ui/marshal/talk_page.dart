@@ -11,6 +11,7 @@ import '../../model/place.dart';
 import '../../model/session_access_model.dart';
 import '../../model/stack_store.dart';
 import '../../model/talk_desk.dart';
+import '../../model/talk_permission.dart';
 import '../../model/talk_start_model.dart';
 import '../../model/thread_paper.dart';
 import '../../model/thread_press.dart';
@@ -21,6 +22,7 @@ import '../../model/transcript_reading.dart' show spanWords;
 import '../../model/threads_model.dart';
 import '../inbox/answerable_ask.dart' show AnswerAsk;
 import '../kit/kit.dart';
+import '../shared/agent_permission_box.dart';
 import '../shared/item_link.dart';
 import '../shared/start_frame.dart';
 import '../thread/thread_composer.dart';
@@ -31,6 +33,7 @@ import 'talk_documents.dart';
 import 'talk_items.dart';
 import 'talk_list.dart';
 import 'talk_plans.dart';
+import 'talk_unsent.dart';
 
 /// A thread that has not started (marshal-threads T6 to T8): three ways in
 /// and the box, with the chips the first message fixes. Nothing reaches a
@@ -93,6 +96,7 @@ class _NewTalkPageState extends State<NewTalkPage> {
   void dispose() {
     _picked.removeListener(_word);
     _start.removeListener(_word);
+    widget.desk.startPermission.decline();
     if (widget.desk.onStarted == _started) widget.desk.onStarted = null;
     super.dispose();
   }
@@ -196,8 +200,14 @@ class _NewTalkPageState extends State<NewTalkPage> {
   Widget build(BuildContext context) {
     final state = widget.state;
     final host = _start.place?.host ?? '';
+    final permission = widget.desk.startPermission;
     return ListenableBuilder(
-      listenable: Listenable.merge([_start, widget.desk.draft, _picked]),
+      listenable: Listenable.merge([
+        _start,
+        widget.desk.draft,
+        _picked,
+        permission,
+      ]),
       builder: (context, _) {
         final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
         final attach = [
@@ -235,6 +245,15 @@ class _NewTalkPageState extends State<NewTalkPage> {
                   'Try again',
                   onTap: () => unawaited(_start.load()),
                 ),
+              ),
+            if (permission.asking case final ask?)
+              AgentPermissionBox(
+                projects: ask.projects,
+                agent: ask.agent,
+                action: 'Allow and send',
+                busy: permission.allowing,
+                onAllow: () => unawaited(permission.allow()),
+                onDecline: permission.decline,
               ),
           ],
           composer: ThreadComposer(
@@ -349,6 +368,7 @@ class _TalkPageState extends State<TalkPage> {
   ThreadPaper? _paper;
   ThreadPress? _press;
   ThreadProgressModel? _progress;
+  TalkPermission? _permission;
 
   /// Moves on when the items a sheet may be showing are drawn again.
   final _drawn = ValueNotifier<int>(0);
@@ -372,6 +392,7 @@ class _TalkPageState extends State<TalkPage> {
   void dispose() {
     _threads.removeListener(_changed);
     _release();
+    _permission?.decline();
     _typing.dispose();
     _drawn.dispose();
     super.dispose();
@@ -418,6 +439,10 @@ class _TalkPageState extends State<TalkPage> {
     final (host: host, thread: thread) = entry;
     _paper ??= widget.desk.paperFor(host, thread.id);
     _press ??= widget.desk.pressFor(host, thread.id);
+    _permission ??= widget.desk.permissionFor(host, thread.id);
+    // A closed thread draws no question, so a waiting send would never be
+    // answered.
+    if (thread.state == ThreadState.threadClosed) _permission?.decline();
     final progress = _progress ??= widget.desk.progressFor(host, thread.id);
     progress.follow(thread);
     final session = thread.sessionID ?? '';
@@ -462,6 +487,7 @@ class _TalkPageState extends State<TalkPage> {
       ?_paper,
       ?_press,
       ?_progress,
+      ?_permission,
     ]),
     builder: (context, _) => LayoutBuilder(
       builder: (context, box) => _page(
@@ -884,7 +910,8 @@ class _TalkPageState extends State<TalkPage> {
       if (thread.restartedAt != null)
         'This thread was started again, and its earlier turns are gone.',
       if (thread.state == ThreadState.threadFailed &&
-          thread.line != storeReason)
+          thread.line != storeReason &&
+          thread.unsent == null)
         thread.line,
     ];
     final opening =
@@ -920,7 +947,12 @@ class _TalkPageState extends State<TalkPage> {
                   padding: const EdgeInsets.all(Space.s24),
                   child: thread.state == ThreadState.threadWorking
                       ? const StateMessage.loading()
-                      : card ?? StateMessage.empty(message: thread.line),
+                      : card ??
+                            StateMessage.empty(
+                              message: thread.unsent != null
+                                  ? 'Nothing has run yet.'
+                                  : thread.line,
+                            ),
                 )
               : Transcript(
                   defaultLayout: TranscriptLayout.conversation,
@@ -975,6 +1007,14 @@ class _TalkPageState extends State<TalkPage> {
                     Text(line, style: e.small.tint(e.muted)),
                     const SizedBox(height: Space.s8),
                   ],
+                  if (!closed && thread.unsent != null) ...[
+                    TalkUnsent(
+                      reason: thread.line,
+                      unsent: thread.unsent!,
+                      onResend: () => widget.desk.resend(host, thread.id),
+                    ),
+                    const SizedBox(height: Space.s8),
+                  ],
                   if (held && storeReason != null) ...[
                     Row(
                       children: [
@@ -1021,34 +1061,49 @@ class _TalkPageState extends State<TalkPage> {
                       'This thread is closed. It can be read.',
                       style: e.small.tint(e.muted),
                     )
-                  else if (composer != null && view != null)
-                    ThreadComposer(
-                      model: composer,
-                      view: view,
-                      hint: 'Message Marshal',
-                      talk: true,
-                      agentOptions: _options,
-                      focusRequests: _typing,
-                      onSend: _press?.clearNote,
-                      quotes: [
-                        for (final c in paper?.unsent ?? const [])
-                          ComposerQuote(
-                            on: _capital(paper!.nameOf(c.document)),
-                            quote: plainWords(c.quote),
-                            text: c.text,
-                            onRemove: () => paper.resolve(c.id),
-                          ),
-                      ],
-                      quoted: paper == null
-                          ? null
-                          : () {
-                              final quoted = paper.quoted;
-                              return (
-                                text: quoted.text,
-                                sent: () => paper.markSent(quoted.ids),
-                              );
-                            },
-                    ),
+                  else ...[
+                    // Drawn even before a session exists: Send again on a failed
+                    // start can ask for a project's permission with no composer yet.
+                    if (_permission?.asking case final ask?) ...[
+                      AgentPermissionBox(
+                        projects: ask.projects,
+                        agent: ask.agent,
+                        action: 'Allow and send',
+                        busy: _permission!.allowing,
+                        onAllow: () => unawaited(_permission!.allow()),
+                        onDecline: _permission!.decline,
+                      ),
+                      const SizedBox(height: Space.s8),
+                    ],
+                    if (composer != null && view != null)
+                      ThreadComposer(
+                        model: composer,
+                        view: view,
+                        hint: 'Message Marshal',
+                        talk: true,
+                        agentOptions: _options,
+                        focusRequests: _typing,
+                        onSend: _press?.clearNote,
+                        quotes: [
+                          for (final c in paper?.unsent ?? const [])
+                            ComposerQuote(
+                              on: _capital(paper!.nameOf(c.document)),
+                              quote: plainWords(c.quote),
+                              text: c.text,
+                              onRemove: () => paper.resolve(c.id),
+                            ),
+                        ],
+                        quoted: paper == null
+                            ? null
+                            : () {
+                                final quoted = paper.quoted;
+                                return (
+                                  text: quoted.text,
+                                  sent: () => paper.markSent(quoted.ids),
+                                );
+                              },
+                      ),
+                  ],
                 ],
               ),
             ),

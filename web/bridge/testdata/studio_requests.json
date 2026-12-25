@@ -1960,6 +1960,15 @@
     "body": []
   },
   {
+    "method": "resendThreadMessage",
+    "http": "POST",
+    "path": "/api/threads/thread-1/resend",
+    "query": [],
+    "body": [
+      "requestId"
+    ]
+  },
+  {
     "method": "resolveReviewComment",
     "http": "POST",
     "path": "/api/agents/agent-1/review/comments/comment-1/resolve",

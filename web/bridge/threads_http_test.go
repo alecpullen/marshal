@@ -406,6 +406,7 @@ func threadAgentsResult() map[string]any {
 		},
 		"detected": []any{},
 		"projects": []any{},
+		"allowed":  true,
 		"keyStore": "keychain",
 	}
 }

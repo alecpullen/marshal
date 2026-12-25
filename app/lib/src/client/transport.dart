@@ -67,6 +67,8 @@ class BridgeFailure implements Exception {
     this.field,
     this.stale = false,
     this.code,
+    this.agent,
+    this.projects = const [],
   });
 
   final int status;
@@ -99,6 +101,12 @@ class BridgeFailure implements Exception {
   /// refusal from another without reading prose, and it is parsed here because
   /// only this lane reads a body.
   final String? code;
+
+  /// The agent a permission refusal names, or null.
+  final String? agent;
+
+  /// The project folders a permission refusal names, else empty.
+  final List<String> projects;
 
   @override
   String toString() => 'HTTP $status: $message';
@@ -192,6 +200,8 @@ BridgeFailure bridgeFailure(int status, String body) {
   String? field;
   String? error;
   String? code;
+  String? agent;
+  List<String> projects = const [];
   var stale = false;
   if (text.startsWith('{')) {
     try {
@@ -202,6 +212,13 @@ BridgeFailure bridgeFailure(int status, String body) {
         field = _wordsOf(decoded['field']);
         error = _wordsOf(decoded['error']);
         code = _wordsOf(decoded['code']);
+        agent = _wordsOf(decoded['agent']);
+        final list = decoded['projects'];
+        projects = [
+          if (list is List)
+            for (final item in list)
+              if (item is String) item,
+        ];
         stale = decoded['stale'] == true;
       }
     } catch (_) {
@@ -218,6 +235,8 @@ BridgeFailure bridgeFailure(int status, String body) {
     field: field,
     stale: stale,
     code: code,
+    agent: agent,
+    projects: projects,
   );
 }
 

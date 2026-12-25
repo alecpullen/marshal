@@ -469,15 +469,8 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		}
 		return updated
 	}
-	projectIDs := current.ProjectIDs
-	if len(projectIDs) == 0 && s.fleet.ws != nil {
-		// Empty projectIds means every project registered on this daemon.
-		for _, root := range s.fleet.ws.Projects() {
-			if id, ok := s.fleet.ws.ProjectID(root); ok {
-				projectIDs = append(projectIDs, id)
-			}
-		}
-	}
+	// Empty projectIds means every project registered on this daemon.
+	projectIDs := s.threadProjectIDs(current.ProjectIDs)
 	additional := s.projectRootsForSession(projectIDs)
 	runner := strings.TrimSpace(current.Runner)
 	// A Marshal thread reads clean copies of its projects' code, prepared
@@ -795,20 +788,21 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 			return
 		}
 	}
-	if admission.dispatch != nil {
-		requestID := msg.RequestID
-		go func() {
-			admission.dispatch()
-			s.threadTurnEnded(id, current.SessionID, requestID)
-		}()
+	// The earlier failure is cleared before the turn starts, so a turn that is refused
+	// at once cannot have its own failure cleared behind it. The message is still pending
+	// here, so a crash before the dispatch sends it again.
+	failure := ""
+	if admission.dispatch == nil {
+		// A replay runs nothing: what became of the send is already in its receipt.
+		failure = s.threadSendFailure(current.SessionID, msg.RequestID)
 	}
 	if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
 		if r.Closed {
 			return false
 		}
 		changed := false
-		if r.Failure != "" {
-			r.Failure = ""
+		if r.Failure != failure {
+			r.Failure = failure
 			changed = true
 		}
 		r.ActiveAt = svc.now().UTC()
@@ -816,6 +810,19 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 		return changed
 	}); uerr != nil {
 		slog.Default().Warn("webbridge: thread activity could not be recorded", "thread", id, "err", uerr)
+	}
+	if failure != "" {
+		s.threadKeepUnsent(svc, id, current.SessionID, msg)
+	} else if uerr := svc.store.ClearUnsent(id); uerr != nil {
+		slog.Default().Warn("webbridge: thread failed message could not be cleared", "thread", id, "err", uerr)
+	}
+	if admission.dispatch != nil {
+		requestID := msg.RequestID
+		go func() {
+			admission.dispatch()
+			s.threadKeepUnsent(svc, id, current.SessionID, msg)
+			s.threadTurnEnded(id, current.SessionID, requestID)
+		}()
 	}
 	if update {
 		// Record that the update was handed to the thread before the pending
@@ -836,6 +843,95 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	s.threadUpdated()
 }
 
+// threadFailureWords is a failure's reason without the transport's own words: it removes a
+// leading "jsonrpc error <code>: ", "server error: " and "turn failed: ", in that order,
+// each only when it is there. Anything else is answered as it is.
+func threadFailureWords(reason string) string {
+	s := reason
+	if rest, ok := strings.CutPrefix(s, "jsonrpc error "); ok {
+		if idx := strings.Index(rest, ": "); idx >= 0 && isThreadErrorCode(rest[:idx]) {
+			s = rest[idx+2:]
+		}
+	}
+	s = strings.TrimPrefix(s, "server error: ")
+	s = strings.TrimPrefix(s, "turn failed: ")
+	return s
+}
+
+// isThreadErrorCode reports whether s is a JSON-RPC error code: an optional minus and digits.
+func isThreadErrorCode(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s[0] == '-' {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// threadSendFailure is why the send's receipt says it failed, "" when it did not or when
+// there is no receipt.
+func (s *Server) threadSendFailure(sessionID, requestID string) string {
+	if s == nil || sessionID == "" || requestID == "" {
+		return ""
+	}
+	receipt, ok := s.receipts.lookup(sessionID, contract.SendOperationPrompt, requestID)
+	if !ok {
+		return ""
+	}
+	switch receipt.State {
+	case contract.SendRefused, contract.SendUnknown:
+		return receipt.Reason
+	}
+	return ""
+}
+
+// threadKeepUnsent keeps msg as the thread's failed message when its receipt says it
+// failed. A write that fails is logged.
+func (s *Server) threadKeepUnsent(svc *threadService, id, sessionID string, msg contract.PromptRequest) {
+	if s.threadSendFailure(sessionID, msg.RequestID) == "" {
+		return
+	}
+	if err := svc.store.PutUnsent(id, msg); err != nil {
+		slog.Default().Warn("webbridge: thread failed message could not be kept", "thread", id, "err", err)
+	}
+}
+
+// threadUnsent is the failed message a view shows: the person's message still waiting for
+// an agent that did not start, else the kept one. nil unless rec has a Failure and is open.
+func (s *Server) threadUnsent(rec threadRecord) *contract.ThreadUnsent {
+	if rec.Closed || rec.Failure == "" {
+		return nil
+	}
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return nil
+	}
+	if pending, ok, err := svc.store.Pending(rec.ID); err == nil && ok && !threadIsUpdateID(pending.RequestID) {
+		return threadUnsentView(pending)
+	}
+	if msg, ok, err := svc.store.Unsent(rec.ID); err == nil && ok {
+		return threadUnsentView(msg)
+	}
+	return nil
+}
+
+// threadUnsentView is a message as the wire shows the failed one.
+func threadUnsentView(msg contract.PromptRequest) *contract.ThreadUnsent {
+	return &contract.ThreadUnsent{
+		Text:        truncateThreadText(msg.Text, threadRecentLimit),
+		Attachments: len(msg.Attachments),
+	}
+}
+
 // threadTurnEnded records what the send's receipt says and the thread's new
 // activity, takes the generated session title when the person has not named the
 // thread, and wakes delivery for a message waiting behind the turn.
@@ -844,13 +940,7 @@ func (s *Server) threadTurnEnded(id, sessionID, requestID string) {
 	if err != nil {
 		return
 	}
-	failure := ""
-	if receipt, ok := s.receipts.lookup(sessionID, contract.SendOperationPrompt, requestID); ok {
-		switch receipt.State {
-		case contract.SendRefused, contract.SendUnknown:
-			failure = receipt.Reason
-		}
-	}
+	failure := s.threadSendFailure(sessionID, requestID)
 	title := ""
 	if rec, gerr := svc.store.Get(id); gerr == nil && !rec.TitleByUser {
 		rec.SessionID = sessionID
@@ -1005,6 +1095,7 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 		view.Done = threadItemsDone(items)
 	}
 	view.State, view.Line = s.threadState(rec)
+	view.Unsent = s.threadUnsent(rec)
 	if view.State == contract.ThreadAsking {
 		if reg, ok := s.threadRegistry(rec); ok {
 			if req, ok := reg.PendingRequest(rec.SessionID); ok {
@@ -1036,7 +1127,7 @@ func (s *Server) threadState(rec threadRecord) (contract.ThreadState, string) {
 		}
 	}
 	if rec.Failure != "" {
-		return contract.ThreadFailed, rec.Failure
+		return contract.ThreadFailed, threadFailureWords(rec.Failure)
 	}
 	if svc, err := s.threadAvailable(); err == nil {
 		if _, ok, err := svc.store.Pending(rec.ID); err == nil && ok {
@@ -1134,6 +1225,7 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("GET /api/threads/{id}/progress", s.threadProgress)
 	s.mux.HandleFunc("GET /api/threads/{id}/documents/{document}", s.threadDocumentGet)
 	s.mux.HandleFunc("POST /api/threads/{id}/messages", s.threadMessage)
+	s.mux.HandleFunc("POST /api/threads/{id}/resend", s.threadResend)
 	s.mux.HandleFunc("POST /api/threads/{id}/open", s.threadOpen)
 	s.mux.HandleFunc("POST /api/threads/{id}/close", s.threadClose)
 	s.mux.HandleFunc("DELETE /api/threads/{id}", s.threadDelete)
@@ -1186,10 +1278,19 @@ func (s *Server) validateThreadRunner(ctx context.Context, runner string) error 
 func writeThreadError(w http.ResponseWriter, err error) {
 	status, code := http.StatusBadRequest, "invalid_input"
 	var accountOwner ErrAccountOwner
+	var threadPermission ErrThreadPermission
 	var unsupported ErrUnsupported
 	switch {
 	case errors.As(err, &accountOwner):
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": accountOwner.Error(), "code": "account_owner"})
+		return
+	case errors.As(err, &threadPermission):
+		writeJSON(w, http.StatusForbidden, contract.ThreadPermissionRefusal{
+			Error:    threadPermission.Error(),
+			Code:     contract.SpawnAgentNotAllowed,
+			Agent:    threadPermission.Title,
+			Projects: threadPermission.Roots,
+		})
 		return
 	case errors.As(err, &unsupported) && unsupported.Feature == "external_agents":
 		// The control agent cannot answer the external agents list (an older
@@ -1283,13 +1384,16 @@ func (s *Server) threadCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// A thread starts with a message, so its account's owner is asked before
-	// the thread is stored, as threadMessage asks for every later one (T8).
-	if s.fleet != nil {
-		if err := s.fleet.checkAccountOwner(r.Context(), body.Runner, requestActor(r.Context())); err != nil {
-			writeThreadError(w, err)
-			return
-		}
+	// A thread starts with a message, so its account's owner and the projects'
+	// permission are asked before the thread is stored, as threadMessage asks
+	// for every later one (T8).
+	var projectIDs []string
+	if projectID := strings.TrimSpace(body.ProjectID); projectID != "" {
+		projectIDs = []string{projectID}
+	}
+	if err := s.checkThreadSender(r.Context(), body.Runner, projectIDs, requestActor(r.Context())); err != nil {
+		writeThreadError(w, err)
+		return
 	}
 	rec, created, err := svc.store.Create(body, requestActor(r.Context()))
 	if err != nil {
@@ -1372,13 +1476,13 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	// A thread's runner is fixed at creation, so whose account it uses can be
-	// checked before the per-thread lock: the control-agent read must not stall
-	// this thread's delivery while it runs.
+	// A thread's runner is fixed at creation, so whose account it uses and the
+	// projects' permission can be checked before the per-thread lock: the
+	// control-agent reads must not stall this thread's delivery while they run.
 	pre, preErr := svc.store.Get(id)
-	var ownerErr error
-	if preErr == nil && s.fleet != nil {
-		ownerErr = s.fleet.checkAccountOwner(r.Context(), pre.Runner, requestActor(r.Context()))
+	var senderErr error
+	if preErr == nil {
+		senderErr = s.checkThreadSender(r.Context(), pre.Runner, pre.ProjectIDs, requestActor(r.Context()))
 	}
 	release := svc.lockThread(id)
 	defer release()
@@ -1391,11 +1495,11 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 		writeThreadError(w, errThreadClosed)
 		return
 	}
-	if ownerErr == nil && preErr != nil && s.fleet != nil {
-		ownerErr = s.fleet.checkAccountOwner(r.Context(), rec.Runner, requestActor(r.Context()))
+	if senderErr == nil && preErr != nil {
+		senderErr = s.checkThreadSender(r.Context(), rec.Runner, rec.ProjectIDs, requestActor(r.Context()))
 	}
-	if ownerErr != nil {
-		writeThreadError(w, ownerErr)
+	if senderErr != nil {
+		writeThreadError(w, senderErr)
 		return
 	}
 	if err := svc.store.PutPending(id, msg); err != nil {
@@ -1409,6 +1513,93 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 		writeThreadError(w, err)
 		return
 	}
+	writeJSON(w, http.StatusAccepted, s.threadView(rec))
+}
+
+// threadResend is POST /api/threads/{id}/resend.
+func (s *Server) threadResend(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	raw, readErr := readBoundedBodyLimit(r, maxPromptBodyBytes)
+	var body contract.ThreadResendRequest
+	if readErr != nil || decodeInto(raw, &body) != nil {
+		writeThreadError(w, fmt.Errorf("%w: invalid JSON body", errThreadInput))
+		return
+	}
+	requestID := strings.TrimSpace(body.RequestID)
+	if !validCoordinatorRequestID(requestID) {
+		writeThreadError(w, fmt.Errorf("%w: requestId is required", errThreadInput))
+		return
+	}
+	id := r.PathValue("id")
+	pre, preErr := svc.store.Get(id)
+	var senderErr error
+	if preErr == nil {
+		senderErr = s.checkThreadSender(r.Context(), pre.Runner, pre.ProjectIDs, requestActor(r.Context()))
+	}
+	release := svc.lockThread(id)
+	defer release()
+	rec, err := svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if rec.Closed {
+		writeThreadError(w, errThreadClosed)
+		return
+	}
+	if senderErr == nil && preErr != nil {
+		senderErr = s.checkThreadSender(r.Context(), rec.Runner, rec.ProjectIDs, requestActor(r.Context()))
+	}
+	if senderErr != nil {
+		writeThreadError(w, senderErr)
+		return
+	}
+	pending, hasPending, err := svc.store.Pending(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if hasPending && !threadIsUpdateID(pending.RequestID) {
+		// A person's message is still pending: leave it there.
+	} else if msg, ok, uerr := svc.store.Unsent(id); uerr != nil {
+		writeThreadError(w, uerr)
+		return
+	} else if ok {
+		msg.RequestID = requestID
+		if err := svc.store.PutPending(id, msg); err != nil {
+			writeThreadError(w, err)
+			return
+		}
+		if err := svc.store.ClearUnsent(id); err != nil {
+			writeThreadError(w, err)
+			return
+		}
+	} else {
+		// Nothing to send: a repeated press is safe.
+		if rec, err = svc.store.Get(id); err != nil {
+			writeThreadError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.threadView(rec))
+		return
+	}
+	if rec, err = svc.store.Update(id, func(r *threadRecord) bool {
+		if r.Closed || r.Failure == "" {
+			return false
+		}
+		r.Failure = ""
+		return true
+	}); err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	svc.reset(id)
+	s.threadUpdated()
+	s.threadWake()
 	writeJSON(w, http.StatusAccepted, s.threadView(rec))
 }
 

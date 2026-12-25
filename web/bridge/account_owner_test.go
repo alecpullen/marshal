@@ -22,7 +22,7 @@ func ownerAgentEntry(title, person string, ownerOnly bool) map[string]any {
 
 func ownerExternalAgents(agents map[string]any) map[string]any {
 	return map[string]any{
-		"agents": agents, "detected": []any{}, "projects": []any{}, "keyStore": "keychain",
+		"agents": agents, "detected": []any{}, "projects": []any{}, "allowed": true, "keyStore": "keychain",
 	}
 }
 

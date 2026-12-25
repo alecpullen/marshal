@@ -970,8 +970,12 @@ class DefaultsTab extends StatelessWidget {
   /// name.
   String _pictureReviewWords(ProjectDraft draft) {
     if (!draft.pictureReviewEnabled) return 'Off';
-    final name = model.pictureReviewModelName;
-    return name.isEmpty ? 'On' : name;
+    final ref = draft.pictureReviewModel.trim();
+    final slash = ref.indexOf('/');
+    final name = slash >= 0 && slash < ref.length - 1
+        ? ref.substring(slash + 1)
+        : ref;
+    return name.isEmpty ? 'Off' : name;
   }
 
   /// What the Picture review row says beneath it: what it looks for, or the

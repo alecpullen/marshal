@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/model_choices.dart';
 import '../../model/project_model.dart';
 import '../kit/kit.dart';
@@ -57,18 +58,31 @@ class _PictureReviewState extends ChangeNotifier {
   String modelRef = '';
   bool saving = false;
   bool replacing = false;
+  bool _disposed = false;
   String? error;
 
   final url = TextEditingController();
   final token = TextEditingController();
 
-  String get tokenRef => model.draft?.pictureReviewTokenRef.trim() ?? '';
+  String get storedTokenRef => model.draft?.pictureReviewTokenRef.trim() ?? '';
+
+  /// The stored token reference, when it belongs to the project the address
+  /// names now. An address changed to another project leaves the old token
+  /// stale, so the sheet asks for the new project's token.
+  String get tokenRef {
+    final held = storedTokenRef;
+    if (held.isEmpty) return '';
+    return held == pictureReviewTokenRef(projectUrl) ? held : '';
+  }
 
   /// Tells the sheet's listeners that a local field changed.
-  void changed() => notifyListeners();
+  void changed() {
+    if (!_disposed) notifyListeners();
+  }
 
   @override
   void dispose() {
+    _disposed = true;
     url.dispose();
     token.dispose();
     super.dispose();
@@ -81,8 +95,13 @@ class _PictureReviewState extends ChangeNotifier {
     if (tokenRef.isEmpty && token.text.trim().isEmpty) {
       return 'The Argos token is missing.';
     }
-    if (modelRef.trim().isEmpty) {
+    final modelRef_ = modelRef.trim();
+    if (modelRef_.isEmpty) {
       return 'The model that looks at the pictures is missing.';
+    }
+    final (provider, name) = ModelChoice.split(modelRef_);
+    if (provider.isEmpty || name.isEmpty) {
+      return 'The model must be named provider/model.';
     }
     return null;
   }
@@ -102,7 +121,7 @@ class _PictureReviewState extends ChangeNotifier {
       model.setPictureReviewModel(modelRef);
       if (context.mounted) Navigator.maybePop(context);
     } catch (cause) {
-      error = '$cause';
+      error = describeFailure(cause);
       saving = false;
       changed();
     }

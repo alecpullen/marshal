@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -214,7 +215,7 @@ func (s *bytesSource) add(path string) (schema.ImageRef, error) {
 	if info.Size() > maxPictureBytes {
 		return schema.ImageRef{}, fmt.Errorf("picturelook: %s is larger than %d bytes", path, maxPictureBytes)
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(io.LimitReader(f, maxPictureBytes+1))
 	if err != nil {
 		return schema.ImageRef{}, fmt.Errorf("picturelook: read %s: %w", path, err)
 	}

@@ -1354,7 +1354,13 @@ func (f *factoryEffects) freshRun(ctx context.Context, item FactoryItem, e Facto
 		return out, fmt.Errorf("%w: fresh run without a round", ErrFactoryRefused)
 	}
 	r := item.Rounds[len(item.Rounds)-1]
-	failed := factoryRoundFailedChecks(r)
+	var failed []FactoryCheck
+	for _, c := range factoryRoundFailedChecks(r) {
+		if factoryPictureCheck(c.Key) {
+			continue
+		}
+		failed = append(failed, c)
+	}
 	if len(failed) == 0 {
 		return out, fmt.Errorf("%w: fresh run without a failed check", ErrFactoryRefused)
 	}

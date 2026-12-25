@@ -663,6 +663,34 @@ func (f *field) required() bool {
 	return !f.omitempty && !f.desc.nullable
 }
 
+// keepUnknownDirective on a Go struct asks the generated Dart class to keep
+// the JSON members this build does not name, so a newer host's extra member
+// survives a read and a save.
+const keepUnknownDirective = "dartgen:keep-unknown"
+
+// takeDirective removes a generator directive line from a doc comment and
+// reports whether it was present.
+func takeDirective(doc *ast.CommentGroup, directive string) (*ast.CommentGroup, bool) {
+	if doc == nil {
+		return nil, false
+	}
+	found := false
+	var list []*ast.Comment
+	for _, c := range doc.List {
+		if !strings.Contains(c.Text, directive) {
+			list = append(list, c)
+			continue
+		}
+		found = true
+		text := strings.TrimSpace(strings.ReplaceAll(c.Text, directive, ""))
+		if text == "" || text == "//" || text == "/* */" {
+			continue
+		}
+		list = append(list, &ast.Comment{Slash: c.Slash, Text: text})
+	}
+	return &ast.CommentGroup{List: list}, found
+}
+
 // structClass emits one Dart class for a Go struct.
 func (g *generator) structClass(name string, st *ast.StructType, doc *ast.CommentGroup) (string, error) {
 	fields, err := g.fields(st)
@@ -675,6 +703,8 @@ func (g *generator) structClass(name string, st *ast.StructType, doc *ast.Commen
 			hasEnums = true
 		}
 	}
+	doc, keepUnknown := takeDirective(doc, keepUnknownDirective)
+	keepUnknown = keepUnknown && len(fields) > 0
 
 	var b strings.Builder
 	writeDoc(&b, doc, "")
@@ -694,6 +724,9 @@ func (g *generator) structClass(name string, st *ast.StructType, doc *ast.Commen
 		if hasEnums {
 			b.WriteString("    this.rawEnums = const {},\n")
 		}
+		if keepUnknown {
+			b.WriteString("    this.unknown = const {},\n")
+		}
 		b.WriteString("  });\n\n")
 	}
 
@@ -712,10 +745,29 @@ func (g *generator) structClass(name string, st *ast.StructType, doc *ast.Commen
 		b.WriteString("  /// for, keyed by JSON name, so a round trip keeps it.\n")
 		b.WriteString("  final Map<String, String> rawEnums;\n\n")
 	}
+	if keepUnknown {
+		b.WriteString("  /// JSON members this build does not name, kept so a round trip\n")
+		b.WriteString("  /// writes back what the bridge said.\n")
+		b.WriteString("  final Map<String, dynamic> unknown;\n\n")
+	}
 
 	b.WriteString("  factory " + name + ".fromJson(Map<String, dynamic> json) {\n")
 	if hasEnums {
 		b.WriteString("    final rawEnums = <String, String>{};\n")
+	}
+	if keepUnknown {
+		b.WriteString("    final unknown = <String, dynamic>{};\n")
+		b.WriteString("    const known = <String>{")
+		for i, f := range fields {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString("'" + f.jsonName + "'")
+		}
+		b.WriteString("};\n")
+		b.WriteString("    for (final entry in json.entries) {\n")
+		b.WriteString("      if (!known.contains(entry.key)) unknown[entry.key] = entry.value;\n")
+		b.WriteString("    }\n")
 	}
 	for _, f := range fields {
 		if f.desc.kind != typeEnum {
@@ -738,12 +790,19 @@ func (g *generator) structClass(name string, st *ast.StructType, doc *ast.Commen
 		if hasEnums {
 			b.WriteString("      rawEnums: rawEnums,\n")
 		}
+		if keepUnknown {
+			b.WriteString("      unknown: unknown,\n")
+		}
 		b.WriteString("    );\n")
 	}
 	b.WriteString("  }\n\n")
 
 	b.WriteString("  Map<String, dynamic> toJson() {\n")
-	b.WriteString("    final json = <String, dynamic>{};\n")
+	if keepUnknown {
+		b.WriteString("    final json = <String, dynamic>{...unknown};\n")
+	} else {
+		b.WriteString("    final json = <String, dynamic>{};\n")
+	}
 	for _, f := range fields {
 		for _, line := range g.encodeLines(f) {
 			b.WriteString(line)

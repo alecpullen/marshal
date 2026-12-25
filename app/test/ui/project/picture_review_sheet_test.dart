@@ -148,7 +148,8 @@ void main() {
   ) async {
     final model = await _open(
       tester,
-      putSecret: (ref, value) async => throw StateError('no vault'),
+      putSecret: (ref, value) async =>
+          throw const PictureReviewError('no vault'),
     );
     await tester.tap(find.byType(Toggle));
     await tester.pump();
@@ -164,10 +165,36 @@ void main() {
     await tester.tap(find.widgetWithText(Btn, 'Done'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('no vault'), findsOneWidget);
+    expect(find.text('no vault'), findsOneWidget);
     expect(find.widgetWithText(Btn, 'Done'), findsOneWidget);
     expect(model.draft!.pictureReviewTokenRef, '');
     expect(model.draft!.pictureReviewEnabled, isFalse);
+  });
+
+  testWidgets('changing the project address asks for the new token', (
+    tester,
+  ) async {
+    final model = await _open(
+      tester,
+      pictureReview: {
+        'enabled': true,
+        'projectUrl': 'https://app.argos-ci.com/team/site',
+        'tokenRef': 'vault:argos/team-site',
+        'model': 'test/vision',
+      },
+    );
+    expect(find.text('Token: Stored'), findsOneWidget);
+    await tester.enterText(
+      find.byType(EditableText).first,
+      'https://app.argos-ci.com/team/other',
+    );
+    await tester.pump();
+    expect(find.text('Token: Stored'), findsNothing);
+    expect(find.text('Read-only project token'), findsOneWidget);
+    expect(find.text('The Argos token is missing.'), findsOneWidget);
+    final done = tester.widget<Btn>(find.widgetWithText(Btn, 'Done'));
+    expect(done.onTap, isNull);
+    expect(model.draft!.pictureReviewProjectUrl, contains('team/site'));
   });
 
   testWidgets('Done waits for every part', (tester) async {
@@ -179,7 +206,10 @@ void main() {
     await tester.tap(find.byType(Toggle));
     await tester.pump();
     expect(done().onTap, isNull);
-    expect(find.textContaining('Argos project address'), findsWidgets);
+    expect(
+      find.text('The Argos project address is not an https project page.'),
+      findsOneWidget,
+    );
 
     await tester.enterText(
       find.byType(EditableText).at(0),
@@ -187,12 +217,15 @@ void main() {
     );
     await tester.pump();
     expect(done().onTap, isNull);
-    expect(find.textContaining('token is missing'), findsOneWidget);
+    expect(find.text('The Argos token is missing.'), findsOneWidget);
 
     await tester.enterText(find.byType(EditableText).at(1), 'the-secret');
     await tester.pump();
     expect(done().onTap, isNull);
-    expect(find.textContaining('model'), findsWidgets);
+    expect(
+      find.text('The model that looks at the pictures is missing.'),
+      findsOneWidget,
+    );
 
     await _pickModel(tester, 'test/vision');
     expect(done().onTap, isNotNull);

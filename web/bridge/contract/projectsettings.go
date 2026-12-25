@@ -131,6 +131,8 @@ type ProjectSettings struct {
 }
 
 // PictureReview is a project's picture review settings (spec P1).
+//
+// dartgen:keep-unknown
 type PictureReview struct {
 	Enabled bool `json:"enabled"`
 	// ProjectURL is the Argos project's page, such as

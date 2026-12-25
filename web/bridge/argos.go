@@ -53,7 +53,7 @@ func parseArgosProject(raw string) (argosProject, error) {
 			return argosProject{}, fmt.Errorf("must name a project as <owner>/<project>")
 		}
 	}
-	site := "https://" + u.Host
+	site := "https://" + strings.ToLower(u.Host)
 	api := site + "/v2"
 	if strings.EqualFold(u.Hostname(), "app.argos-ci.com") {
 		api = "https://api.argos-ci.com/v2"
@@ -68,7 +68,7 @@ func (p argosProject) buildNumber(checkURL string) (int, bool) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return 0, false
 	}
-	if "https://"+u.Host != p.Site {
+	if !strings.EqualFold("https://"+u.Host, p.Site) {
 		return 0, false
 	}
 	prefix := "/" + p.Path + "/builds/"
@@ -163,8 +163,9 @@ func argosNoCrossHostRedirect(req *http.Request, via []*http.Request) error {
 }
 
 func (c *argosClient) buildURL(number int, diffs bool) string {
-	owner, project, _ := strings.Cut(c.project.Path, "/")
-	u := c.project.API + "/projects/" + url.PathEscape(owner) + "/" + url.PathEscape(project) + "/builds/" + strconv.Itoa(number)
+	// Path holds the already-escaped "owner/project" segments parseArgosProject
+	// read from the project's page address, so escape them no further.
+	u := c.project.API + "/projects/" + c.project.Path + "/builds/" + strconv.Itoa(number)
 	if diffs {
 		return u + "/diffs"
 	}

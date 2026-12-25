@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show ProjectSettingsVersion;
@@ -1307,7 +1309,8 @@ void main() {
     });
 
     test('members this build does not know are kept', () async {
-      final fixture = Scripted(settings: stored(pictureReview: full));
+      final withExtra = {...full, 'futureMember': 'kept'};
+      final fixture = Scripted(settings: stored(pictureReview: withExtra));
       final model = fixture.model();
       addTearDown(model.dispose);
       await model.load();
@@ -1316,7 +1319,7 @@ void main() {
       await model.save();
 
       final written = fixture.writes.single.settings.toJson();
-      expect(written['pictureReview'], full);
+      expect(written['pictureReview'], withExtra);
       expect((written['routing'] as Map<String, dynamic>)['model'], 'kept');
     });
 
@@ -1363,7 +1366,8 @@ void main() {
 
       expect(stored_, [('vault:argos/team-site', 'the-secret')]);
       expect(model.draft!.pictureReviewTokenRef, 'vault:argos/team-site');
-      expect(model.draft!.pictureReviewProjectUrl, isNot(contains('secret')));
+      final draftJson = model.draft!.toJson(fixture.current);
+      expect(jsonEncode(draftJson), isNot(contains('the-secret')));
     });
 
     test(

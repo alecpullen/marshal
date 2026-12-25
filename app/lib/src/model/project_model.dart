@@ -77,11 +77,15 @@ List<String>? _argosSegments(String raw) {
   final uri = Uri.tryParse(raw.trim());
   if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
   if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) return null;
-  final segments = [
-    for (final segment in uri.pathSegments)
-      if (segment.isNotEmpty) segment,
-  ];
-  if (segments.length != 2) return null;
+  // A single trailing slash is allowed, as the bridge allows it; an empty
+  // segment inside the path is not.
+  final rawSegments = uri.pathSegments;
+  final segments = rawSegments.length == 3 && rawSegments.last.isEmpty
+      ? rawSegments.sublist(0, 2)
+      : rawSegments;
+  if (segments.length != 2 || segments.any((segment) => segment.isEmpty)) {
+    return null;
+  }
   return segments;
 }
 
@@ -118,7 +122,18 @@ String? pictureReviewProjectName(String projectUrl) {
 String? pictureReviewSite(String projectUrl) {
   final segments = _argosSegments(projectUrl);
   if (segments == null) return null;
-  return Uri.tryParse(projectUrl.trim())?.host;
+  final uri = Uri.tryParse(projectUrl.trim());
+  if (uri == null) return null;
+  return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+}
+
+/// A picture review setting that cannot be saved as it stands, in plain words.
+class PictureReviewError implements Exception {
+  const PictureReviewError(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
 }
 
 /// One project's settings as a person is editing them.
@@ -1625,11 +1640,13 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       projectUrl ?? draft.pictureReviewProjectUrl,
     );
     if (ref.isEmpty) {
-      throw StateError('The Argos project address is not readable.');
+      throw const PictureReviewError(
+        'The Argos project address is not readable.',
+      );
     }
     final put = _putSecret;
     if (put == null) {
-      throw StateError('This host cannot store secrets.');
+      throw const PictureReviewError('This host cannot store secrets.');
     }
     await put(ref, token);
     _edit((draft) => draft.copyWith(pictureReviewTokenRef: ref));

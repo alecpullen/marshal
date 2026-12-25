@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -388,14 +389,15 @@ func (p *factoryPictureReviews) check(ctx context.Context, item FactoryItem, ci 
 		return p.checkFromRun(project, run), true
 	}
 	// Hold a build that is not ready for 60 seconds before asking Argos again.
+	// The hold check, the running check and claiming the slot all happen under
+	// one lock, so two concurrent passes cannot both start a review.
 	p.mu.Lock()
 	if until, ok := p.holds[holdKey(item.ID, buildNumber)]; ok && p.now().Before(until) {
 		p.mu.Unlock()
 		return FactoryCheck{}, false
 	}
-	running := p.running[item.ID]
-	p.mu.Unlock()
-	if running {
+	if p.running[item.ID] {
+		p.mu.Unlock()
 		if run, ok := p.runningRun(item.ID, head, buildNumber); ok {
 			return p.checkFromRun(project, run), true
 		}
@@ -403,7 +405,6 @@ func (p *factoryPictureReviews) check(ctx context.Context, item FactoryItem, ci 
 	}
 	started := p.now().UTC()
 	run := factoryPictureRun{Build: buildNumber, HeadSHA: head, State: "running", StartedAt: started}
-	p.mu.Lock()
 	p.running[item.ID] = true
 	p.mu.Unlock()
 	if err := p.putRun(item.ID, run, false); err != nil {
@@ -549,30 +550,10 @@ func clampLogTail(s string) string {
 		return s
 	}
 	cut := s[:limit]
-	for len(cut) > 0 && !utf8Valid(cut) {
+	for len(cut) > 0 && !utf8.ValidString(cut) {
 		cut = cut[:len(cut)-1]
 	}
 	return cut
-}
-
-func utf8Valid(s string) bool {
-	for i := 0; i < len(s); {
-		r, size := decodeRune(s[i:])
-		if r == '\uFFFD' && size == 1 {
-			return false
-		}
-		i += size
-	}
-	return true
-}
-
-func decodeRune(s string) (rune, int) {
-	for i, r := range s {
-		if i == 0 {
-			return r, len(string(r))
-		}
-	}
-	return '\uFFFD', 1
 }
 
 // recordPath is one item's record file.

@@ -30491,6 +30491,7 @@ class PictureReview {
     required this.projectURL,
     required this.tokenRef,
     required this.model,
+    this.unknown = const {},
   });
 
   final bool enabled;
@@ -30502,17 +30503,27 @@ class PictureReview {
   /// Model is the provider/model that looks at the pictures.
   final String model;
 
+  /// JSON members this build does not name, kept so a round trip
+  /// writes back what the bridge said.
+  final Map<String, dynamic> unknown;
+
   factory PictureReview.fromJson(Map<String, dynamic> json) {
+    final unknown = <String, dynamic>{};
+    const known = <String>{'enabled', 'projectUrl', 'tokenRef', 'model'};
+    for (final entry in json.entries) {
+      if (!known.contains(entry.key)) unknown[entry.key] = entry.value;
+    }
     return PictureReview(
       enabled: json['enabled'] as bool,
       projectURL: json['projectUrl'] as String,
       tokenRef: json['tokenRef'] as String,
       model: json['model'] as String,
+      unknown: unknown,
     );
   }
 
   Map<String, dynamic> toJson() {
-    final json = <String, dynamic>{};
+    final json = <String, dynamic>{...unknown};
     json['enabled'] = enabled;
     json['projectUrl'] = projectURL;
     json['tokenRef'] = tokenRef;

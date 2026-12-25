@@ -763,7 +763,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         held != null ||
         why != null ||
         widget.workerAsks.isNotEmpty ||
-        item.awaitedCheck != null ||
+        (live && item.awaitedCheck != null) ||
         item.planChange?.awaitingPerson == true ||
         (!ready && (item.asks.isNotEmpty || item.completionReceipt != null));
     final column = <Widget>[

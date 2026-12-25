@@ -265,6 +265,9 @@ List<NowGroup> nowGroups({
         // A check waiting for a person outside Marshal lists the item under
         // Needs you; any other person wait is shown through its ask only.
         if (awaitedCheckWords(status) != null) {
+          // The item's own asks belong to this entry: listing them again in
+          // Needs you would show the item twice and double the badge.
+          asksForOrder(order);
           needsYou.add(entry._in(NowGroupKind.needsYou));
         }
       case FloorWaitGroup.queued ||

@@ -45,6 +45,16 @@ func factoryAwaitedCheck(i FactoryItem, ci *FactoryCI) (FactoryCheck, bool) {
 	if head == "" || ci.HeadSHA != head {
 		return FactoryCheck{}, false
 	}
+	hasAwaited := false
+	for _, c := range ci.Checks {
+		if c.Awaits != "" {
+			hasAwaited = true
+			break
+		}
+	}
+	if !hasAwaited {
+		return FactoryCheck{}, false
+	}
 	// The evidence passed in is never changed: the copy holds the awaited checks as passed
 	// so the evaluation can say whether everything else would let the item go on.
 	cp := *ci
@@ -58,9 +68,6 @@ func factoryAwaitedCheck(i FactoryItem, ci *FactoryCI) (FactoryCheck, bool) {
 		}
 		awaited = append(awaited, *c)
 		c.Status, c.Conclusion = "completed", "success"
-	}
-	if len(awaited) == 0 {
-		return FactoryCheck{}, false
 	}
 	approval := i.Approvals[len(i.Approvals)-1]
 	state, _ := EvaluateFactoryCI(cp, approval.Config.ExpectedChecks, approval.Config.NoRequiredCIAcknowledged)

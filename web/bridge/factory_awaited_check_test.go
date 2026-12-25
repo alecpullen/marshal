@@ -251,3 +251,56 @@ func TestStatusCarriesTheAwaitedCheck(t *testing.T) {
 		t.Fatalf("awaitedCheck = %+v, want the check's name, words and URL", st.AwaitedCheck)
 	}
 }
+
+// TestAwaitedCheckIsNotNamedWhileAWorkerAsks proves the status names the
+// awaited check only when it is the sole wait: a live worker parked on a
+// question is the thing the person answers, and st.Asks carries it.
+func TestAwaitedCheckIsNotNamedWhileAWorkerAsks(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	fleet := NewFleet(NewWorkspace(t.TempDir()), "", nil, t.TempDir(), Limits{}, "")
+	t.Cleanup(fleet.Close)
+	fixed := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	ctl := NewFactoryController(store, nil, func() time.Time { return fixed })
+	fleet.SetFactoryController(ctl)
+	srv := NewServer(fleet)
+	srv.factoryRoutes(NewFactoryAPI(store, ctl, fleet))
+
+	started := fixed.Add(-10 * time.Minute)
+	checks := []FactoryCheck{
+		{Key: conflictCheck, SHA: "head", Status: "completed", Conclusion: "success"},
+		awaitedPersonCheck(started),
+	}
+	item := awaitedCheckingItem(t, store, "awaited-ask", checks, started)
+	if _, err := store.Update(item.ID, "awaited-ask-worker", item.Version, json.RawMessage(`{"fixture":true}`), func(dst *FactoryItem) error {
+		dst.Workers = []FactoryWorker{{AgentID: "agent-reviewer", Role: "reviewer"}}
+		return nil
+	}, fixed); err != nil {
+		t.Fatal(err)
+	}
+	ctl.SetWorkerAsk(func(agentID string) (FactoryWorkerAsk, bool) {
+		if agentID != "agent-reviewer" {
+			return FactoryWorkerAsk{}, false
+		}
+		return FactoryWorkerAsk{Kind: contract.PendingApproval, RequestID: "req-1", Text: "Approve?", Since: started}, true
+	})
+
+	resp := doReq(t, srv, http.MethodGet, "/api/factory/statuses", nil, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("statuses answered %d %s", resp.Code, resp.Body.String())
+	}
+	var all FactoryStatuses
+	if err := json.Unmarshal(resp.Body.Bytes(), &all); err != nil {
+		t.Fatalf("decode statuses: %v\n%s", err, resp.Body.String())
+	}
+	st := all.Statuses[item.ID]
+	if len(st.Asks) == 0 {
+		t.Fatalf("status carries no worker ask: %+v", st)
+	}
+	if st.AwaitedCheck != nil {
+		t.Fatalf("awaitedCheck = %+v, want nil while a worker asks the person", st.AwaitedCheck)
+	}
+}

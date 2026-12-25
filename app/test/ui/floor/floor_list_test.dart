@@ -744,7 +744,7 @@ void main() {
       width: 1440,
       height: 900,
     );
-    expect(find.text('Paused'), findsOneWidget);
+    expect(find.text('Stopped'), findsOneWidget);
     expect(find.text('Lost now 2'), findsOneWidget);
 
     // A read that failed: the state replaces the content, not the health line.
@@ -766,7 +766,7 @@ void main() {
         height: 900,
       );
       expect(
-        find.text('Paused'),
+        find.text('Stopped'),
         findsOneWidget,
         reason: 'the health line is missing in the $state state',
       );
@@ -797,7 +797,7 @@ void main() {
 
     // Always present (D9): the scheduler and lost items, but a free lane is
     // not a fact worth a place on the line (Q4).
-    expect(find.text('Paused'), findsOneWidget);
+    expect(find.text('Stopped'), findsOneWidget);
     expect(find.text('Lost now 1'), findsOneWidget);
     expect(find.textContaining('lanes'), findsNothing);
     // No timeline has been read, so no lost time is claimed (task 2).

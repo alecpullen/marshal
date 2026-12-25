@@ -15,6 +15,7 @@
 ///   that needs one has found a gap in the kit (§10).
 library;
 
+export 'alert_card.dart';
 export 'attention_line.dart';
 
 export 'package:flutter/widgets.dart'

@@ -619,3 +619,41 @@ func TestAProcessRestartRestoresTheMode(t *testing.T) {
 		t.Fatalf("plain session resumed with policy %v (present %v), want none", got, ok)
 	}
 }
+
+// TestAPooledSeatRestoresWithAuto: an implementer the pool started on an agent
+// is loaded with Auto on, whatever the item says, as its spawn ran it; a worker
+// on a model keeps the item's own Auto.
+func TestAPooledSeatRestoresWithAuto(t *testing.T) {
+	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	created, err := s.Create(factoryReq(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals := loopItem().Approvals
+	approvals[0].Config.ImplementerAuto = false
+	seat := FactoryProviderPoolRoute{Model: "agent:claude/haiku", Thinking: "low"}
+	item, err := s.Update(created.ID, "prepare", created.Version, json.RawMessage(`{"kind":"prepare"}`), func(dst *FactoryItem) error {
+		dst.State = "repairing"
+		dst.Approvals = approvals
+		dst.Effects = []FactoryEffect{{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", PoolRoute: &seat}}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.f.SetFactoryController(NewFactoryController(s, nil, time.Now))
+
+	seated := Agent{FactoryItemID: item.ID, FactoryRole: "implementer", FactorySpawnEffectID: "spawn-1"}
+	if got := fx.f.factoryRestorePolicy(seated); got == nil || got.Auto == nil || !*got.Auto || got.Mode != "act" {
+		t.Fatalf("a pooled seat's restore policy = %+v, want act with Auto on", got)
+	}
+	modelled := Agent{FactoryItemID: item.ID, FactoryRole: "implementer", FactorySpawnEffectID: "spawn-2"}
+	if got := fx.f.factoryRestorePolicy(modelled); got == nil || got.Auto == nil || *got.Auto {
+		t.Fatalf("a model worker's restore policy = %+v, want Auto off as the item says", got)
+	}
+}

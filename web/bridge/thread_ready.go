@@ -705,11 +705,19 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		checked = append(checked, threadReadyCheckedPlan{args: a, doc: doc, text: text, projectID: projectID, title: doc.Title, key: key})
 	}
 
-	// A key: need on a plan of another project is refused.
+	// A plan names another plan of the card by its key alone or with the "key:"
+	// prefix; write both as the prefix, before the cross-project check and
+	// everything after it reads the edges.
 	byIndexKey := map[string]int{}
 	for at, p := range checked {
 		byIndexKey[p.key] = at
 	}
+	for at := range checked {
+		checked[at].args.Needs = threadReadyEdges(checked[at].args.Needs, byIndexKey)
+		checked[at].args.NotAlongside = threadReadyEdges(checked[at].args.NotAlongside, byIndexKey)
+	}
+
+	// A key: need on a plan of another project is refused.
 	for _, p := range checked {
 		for _, need := range p.args.Needs {
 			target, isKey := factorySubmissionKeyTarget(need)
@@ -774,13 +782,105 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		return contract.ThreadReady{}, threadReadyInvalid("The card was not made:\n- " + strings.Join(problems, "\n- "))
 	}
 
-	// Resolve each plan: proposal, edges, prepare, and the CI choice settled.
+	// Resolve each plan: proposal, edges, the project's defaults and every
+	// missing setting, and only then prepare and settle the CI choice.
 	resolved := make([]FactoryCreate, len(checked))
-	for at, p := range checked {
+	asksPerson := false
+	// The project's repositories are read once per project, and only for a plan
+	// that states none: an intake lookup can fall through to the origin remote.
+	projectRepos := map[string][]string{}
+	for at := range checked {
+		p := &checked[at]
+		// The plan's configuration is decoded strictly, filled with the repository
+		// that has one answer, and stored back into the arguments the card keeps
+		// so the press sends the same settings the check read.
+		config, derr := decodeFactoryToolConfig(p.args.Config)
+		if derr != nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(derr)))
+			continue
+		}
+		if strings.TrimSpace(config.RepoID) == "" {
+			repos, cached := projectRepos[p.projectID]
+			if !cached {
+				repos = s.threadReadyProjectRepos(ctx, p.projectID)
+				projectRepos[p.projectID] = repos
+			}
+			config = s.threadReadyFillRepo(config, repos)
+		}
+		raw, merr := threadReadyRawConfig(config)
+		if merr != nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(merr)))
+			continue
+		}
+		p.args.Config = raw
 		req, perr := s.factoryToolProposal(p.projectID, rec.ID+":"+p.key, p.title, p.text, specText, "",
 			nil, nil, p.args.Config, p.args.Needs, p.args.NotAlongside, p.args.AcceptanceCriteria, nil)
 		if perr != nil {
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(perr)))
+			continue
+		}
+		// An edge that names neither a plan on this card nor an item of this
+		// project is named here with the plan that wrote it, before the journal's
+		// own check answers an unknown item id for both.
+		edgeProblems := append(
+			s.threadReadyEdgeProblems("needs", p.args.Needs, byIndexKey, p.projectID),
+			s.threadReadyEdgeProblems("not-alongside", p.args.NotAlongside, byIndexKey, p.projectID)...,
+		)
+		for _, sentence := range edgeProblems {
+			problems = append(problems, fmt.Sprintf("Plan %q %s.", p.key, sentence))
+		}
+		// Lay the project's defaults under the filled configuration and list
+		// every setting the plan still lacks, before PrepareDraft runs.
+		resolvedConfig, missing, rerr := s.threadReadyPlanConfig(req)
+		if rerr != nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(rerr)))
+			continue
+		}
+		// Fill what still has one answer only after the project's defaults are
+		// under the plan: a workspace the project states at either precedence
+		// level is a workspace, and native beside it would conflict. The branch
+		// comes from its repository's default only when neither the plan nor the
+		// project states one, and native only when neither native nor a workspace
+		// is resolved.
+		filled := false
+		if strings.TrimSpace(resolvedConfig.TargetBranch) == "" {
+			if before := req.Config.TargetBranch; before == "" {
+				req.Config = s.threadReadyFillBranch(req.Config)
+				if req.Config.TargetBranch != before {
+					filled = true
+				}
+			}
+		}
+		if !resolvedConfig.Native && strings.TrimSpace(resolvedConfig.Workspace) == "" {
+			req.Config.Native = true
+			filled = true
+		}
+		if filled {
+			raw, merr = threadReadyRawConfig(req.Config)
+			if merr != nil {
+				problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(merr)))
+				continue
+			}
+			p.args.Config = raw
+			_, missing, rerr = s.threadReadyPlanConfig(req)
+			if rerr != nil {
+				problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(rerr)))
+				continue
+			}
+		}
+		if len(missing) > 0 {
+			phrases := make([]string, 0, len(missing))
+			for _, m := range missing {
+				phrases = append(phrases, m.phrase)
+				switch m.field {
+				case "implementerRouting", "reviewerRouting", "expectedChecks":
+					asksPerson = true
+				}
+			}
+			problems = append(problems, fmt.Sprintf("Plan %q still needs: %s.", p.key, strings.Join(phrases, ", ")))
+			continue
+		}
+		if len(edgeProblems) > 0 {
 			continue
 		}
 		if eerr := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID},
@@ -805,6 +905,9 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		checked[at].config = prepared.Config
 	}
 	if len(problems) > 0 {
+		if asksPerson {
+			problems = append(problems, "Ask the person which to use. They can also set them for the project on the project page's Defaults tab.")
+		}
 		return contract.ThreadReady{}, threadReadyInvalid("The card was not made:\n- " + strings.Join(problems, "\n- "))
 	}
 
@@ -891,7 +994,11 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 			Unchecked:    uncheckedByPlan[at],
 		})
 	}
-	record := threadReadyRecord{Version: 1, Card: card, Args: append([]threadReadyPlanArgs(nil), plans...), Settings: settings}
+	storedArgs := make([]threadReadyPlanArgs, len(checked))
+	for at, p := range checked {
+		storedArgs[at] = p.args
+	}
+	record := threadReadyRecord{Version: 1, Card: card, Args: storedArgs, Settings: settings}
 	digestPlans := threadReadyDigestSubmissions(record)
 	digests := map[string]string{}
 	for _, projectID := range groupOrder {
@@ -908,6 +1015,178 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	}
 	s.threadUpdated()
 	return record.Card, nil
+}
+
+// threadReadyEdges answers a plan's edges with each bare name that is the key of a plan
+// on the card written as a "key:" edge. An edge that already has the prefix, and a name
+// that is no key of the card, are returned as they are. keys holds the card's keys.
+func threadReadyEdges(edges []string, keys map[string]int) []string {
+	if len(edges) == 0 {
+		return nil
+	}
+	out := make([]string, len(edges))
+	for i, edge := range edges {
+		if _, isKey := factorySubmissionKeyTarget(edge); isKey {
+			out[i] = edge
+			continue
+		}
+		name := strings.TrimSpace(edge)
+		if _, ok := keys[name]; ok {
+			out[i] = factorySubmissionKeyPrefix + name
+			continue
+		}
+		out[i] = edge
+	}
+	return out
+}
+
+// threadReadyEdgeProblems answers one sentence for each edge that is neither a key of
+// the card nor an item of the plan's own project: `needs "x", which is not a plan on this
+// card or a work item of this project`. An item of another project gets the same words, so
+// the answer does not say whether it exists.
+func (s *Server) threadReadyEdgeProblems(kind string, edges []string, keys map[string]int, projectID string) []string {
+	if len(edges) == 0 {
+		return nil
+	}
+	root := ""
+	if s != nil && s.fleet != nil && s.fleet.ws != nil {
+		root, _ = s.fleet.ws.ProjectRootByID(projectID)
+	}
+	// Read the journal on the first edge that is not a key of the card, so a
+	// plan whose edges are all valid keys reads nothing; one read answers every
+	// later edge of this call.
+	var itemProjects map[string]string
+	var out []string
+	for _, edge := range edges {
+		name := strings.TrimSpace(edge)
+		if target, isKey := factorySubmissionKeyTarget(name); isKey {
+			if _, ok := keys[target]; ok {
+				continue
+			}
+		}
+		if itemProjects == nil {
+			itemProjects = s.threadReadyItemProjects()
+		}
+		if itemRoot, ok := itemProjects[name]; ok && itemRoot == root {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %q, which is not a plan on this card or a work item of this project", kind, name))
+	}
+	return out
+}
+
+// threadReadyItemProjects answers every item the journal holds, live or
+// archived, by its id and project root: one copy of the journal per call that
+// needs to look an edge up.
+func (s *Server) threadReadyItemProjects() map[string]string {
+	out := map[string]string{}
+	if s == nil || s.factory == nil {
+		return out
+	}
+	var items []FactoryItem
+	if reader, ok := s.factory.(factoryListAllReader); ok {
+		items = reader.ListAll()
+	} else {
+		items = s.factory.List()
+	}
+	for _, item := range items {
+		if item.ID != "" {
+			out[item.ID] = item.ProjectRoot
+		}
+	}
+	return out
+}
+
+// threadReadyConfigResolver is the part of the factory a card asks for a plan's
+// configuration after the project's defaults are laid under it and the settings
+// it still lacks.
+type threadReadyConfigResolver interface {
+	ThreadResolvePlanConfig(FactoryCreate) (FactoryConfig, []factoryMissingSetting, error)
+}
+
+func (s *Server) threadReadyPlanConfig(req FactoryCreate) (FactoryConfig, []factoryMissingSetting, error) {
+	if resolver, ok := s.factory.(threadReadyConfigResolver); ok && resolver != nil {
+		return resolver.ThreadResolvePlanConfig(req)
+	}
+	return req.Config, nil, nil
+}
+
+// threadReadyFillRepo fills the repository when repoIDs holds exactly one and c
+// states none. It runs before resolution, because the project's defaults are
+// chosen by the project and the repository only bounds what the plan sends.
+func (s *Server) threadReadyFillRepo(c FactoryConfig, repoIDs []string) FactoryConfig {
+	if strings.TrimSpace(c.RepoID) == "" && len(repoIDs) == 1 {
+		c.RepoID = repoIDs[0]
+	}
+	return c
+}
+
+// threadReadyRepoBranch answers the default branch of a registered repository, or
+// "" when it is unknown or has none.
+func (s *Server) threadReadyRepoBranch(repoID string) string {
+	if strings.TrimSpace(repoID) == "" || s == nil || s.fleet == nil || s.fleet.ws == nil {
+		return ""
+	}
+	if repo, ok := s.fleet.ws.Repo(strings.TrimSpace(repoID)); ok {
+		return strings.TrimSpace(repo.Branch)
+	}
+	return ""
+}
+
+// threadReadyFillBranch fills an unstated target branch from its repository's default.
+func (s *Server) threadReadyFillBranch(c FactoryConfig) FactoryConfig {
+	if strings.TrimSpace(c.TargetBranch) == "" {
+		c.TargetBranch = s.threadReadyRepoBranch(c.RepoID)
+	}
+	return c
+}
+
+// threadReadyProjectRepos answers the registered repositories that belong to a
+// plan's project: the one the project's intake names, or else every registered
+// repository whose URL names the project's own origin remote, as factory_defaults
+// and factory_projects read it. A project that names neither answers none; the
+// only repository on the host is never taken for the project's.
+func (s *Server) threadReadyProjectRepos(ctx context.Context, projectID string) []string {
+	if s == nil || s.fleet == nil || s.fleet.ws == nil {
+		return nil
+	}
+	root, ok := s.fleet.ws.ProjectRootByID(projectID)
+	if !ok || root == "" {
+		return nil
+	}
+	if intake := strings.TrimSpace(s.fleet.ws.ProjectSettingsFor(root).Intake.RepoID); intake != "" {
+		if _, ok := s.fleet.ws.Repo(intake); ok {
+			return []string{intake}
+		}
+		return nil
+	}
+	identity := s.factoryProjectIdentityOf(ctx, root)
+	if identity.Repository == "" {
+		return nil
+	}
+	var out []string
+	for _, repo := range s.fleet.ws.Repos() {
+		if name, ok := factoryRemoteName(repo.URL); ok && strings.EqualFold(name, identity.Repository) {
+			out = append(out, repo.ID)
+		}
+	}
+	return out
+}
+
+// threadReadyRawConfig encodes a filled configuration back as tool arguments,
+// without projectRoot: a caller's projectRoot is refused by
+// decodeFactoryToolConfig, and the bridge resolves it from the project.
+func threadReadyRawConfig(c FactoryConfig) (json.RawMessage, error) {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "projectRoot")
+	return json.Marshal(fields)
 }
 
 // threadReadyNeededTexts returns the texts of the plans key waits for, directly
@@ -1338,11 +1617,11 @@ func threadReadyToolDefinitions() []map[string]any {
 						"type": "object",
 						"properties": map[string]any{
 							"document":     map[string]any{"type": "string", "description": "A plan document's id"},
-							"key":          map[string]any{"type": "string", "description": "Names this plan in another plan's needs"},
+							"key":          map[string]any{"type": "string", "description": "A short name for this plan: a-z, 0-9 and -"},
 							"projectId":    map[string]any{"type": "string", "description": "The project; may be left out with one project"},
 							"config":       map[string]any{"type": "object", "description": "As factory_create_draft takes it"},
-							"needs":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-							"notAlongside": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+							"needs":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys of plans on this card, listed earlier, or work item ids, that must finish first"},
+							"notAlongside": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys of plans on this card, or work item ids, that must not run at the same time"},
 							"acceptanceCriteria": map[string]any{
 								"type":  "array",
 								"items": map[string]any{"type": "object"},

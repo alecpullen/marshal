@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -636,5 +637,142 @@ func TestGitHubStatusWaitingForAPersonIsPending(t *testing.T) {
 	got, found, err := g.ReadFactoryCheck(context.Background(), repo, "target", FactoryCheckKey{Kind: "commit_status", Name: "argos"}, Credential{})
 	if err != nil || !found || got != "" {
 		t.Fatalf("waiting status on target = %q found=%v err=%v, want empty conclusion and found", got, found, err)
+	}
+}
+
+// factoryActionsCIServer serves one commit's checks and, on refusal, the
+// Actions jobs GitHub makes for them.
+func factoryActionsCIServer(t *testing.T, refused bool, conclusion string, actionsRuns *atomic.Int64) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/actions/runs") && actionsRuns != nil {
+			actionsRuns.Add(1)
+		}
+		switch r.URL.Path {
+		case "/repos/o/r/commits/sha/check-runs":
+			if refused {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"message":"Resource not accessible by personal access token"}`)
+				return
+			}
+			fmt.Fprintf(w, `{"total_count":1,"check_runs":[{"id":777,"name":"build","head_sha":"sha","status":"completed","conclusion":%q,"started_at":"2026-01-02T03:04:05Z","completed_at":"2026-01-02T03:05:05Z","details_url":"https://github.com/o/r/actions/runs/50/job/777","app":{"id":15368},"pull_requests":[{"number":1,"base":{"ref":"main","sha":"base-sha"}}]}]}`, conclusion)
+		case "/repos/o/r/commits/sha/statuses":
+			fmt.Fprint(w, `[]`)
+		case "/repos/o/r/actions/runs":
+			fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"id":50,"head_sha":"sha","pull_requests":[{"number":1,"base":{"ref":"main","sha":"base-sha"}}]}]}`)
+		case "/repos/o/r/actions/runs/50/jobs":
+			fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":777,"name":"build","head_sha":"sha","status":"completed","conclusion":%q,"html_url":"https://github.com/o/r/actions/runs/50/job/777","started_at":"2026-01-02T03:04:05Z","completed_at":"2026-01-02T03:05:05Z"}]}`, conclusion)
+		case "/repos/o/r/actions/jobs/777/logs":
+			fmt.Fprint(w, "the failure tail")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestObserveFactoryCIReadsActionsWhenChecksAreRefused(t *testing.T) {
+	refusedSrv := factoryActionsCIServer(t, true, "failure", nil)
+	readSrv := factoryActionsCIServer(t, false, "failure", nil)
+	ctx := context.Background()
+	refused, err := (&githubForge{client: refusedSrv.Client()}).ObserveFactoryCI(ctx, Repo{URL: "https://github.com/o/r", APIBase: refusedSrv.URL}, "sha", Credential{})
+	if err != nil || !refused.Complete {
+		t.Fatalf("refused read: ci=%+v err=%v", refused, err)
+	}
+	if refused.ChecksRefused == nil {
+		t.Fatal("the refusal was not recorded")
+	}
+	readable, err := (&githubForge{client: readSrv.Client()}).ObserveFactoryCI(ctx, Repo{URL: "https://github.com/o/r", APIBase: readSrv.URL}, "sha", Credential{})
+	if err != nil || !readable.Complete {
+		t.Fatalf("check-run read: ci=%+v err=%v", readable, err)
+	}
+	if readable.ChecksRefused != nil {
+		t.Fatal("a readable check-run answer carried a refusal")
+	}
+	if len(refused.Checks) != len(readable.Checks) || len(refused.Checks) == 0 {
+		t.Fatalf("checks = %+v, want the same keys as %+v", refused.Checks, readable.Checks)
+	}
+	for i := range readable.Checks {
+		if refused.Checks[i].Key != readable.Checks[i].Key ||
+			refused.Checks[i].Status != readable.Checks[i].Status ||
+			refused.Checks[i].Conclusion != readable.Checks[i].Conclusion ||
+			refused.Checks[i].URL != readable.Checks[i].URL ||
+			refused.Checks[i].RunBase != readable.Checks[i].RunBase ||
+			refused.Checks[i].LogTail != readable.Checks[i].LogTail {
+			t.Fatalf("actions check = %+v\ncheck run = %+v", refused.Checks[i], readable.Checks[i])
+		}
+	}
+}
+
+func TestObserveFactoryCIAsksActionsNothingWhenChecksAreReadable(t *testing.T) {
+	var actionsRuns atomic.Int64
+	srv := factoryActionsCIServer(t, false, "success", &actionsRuns)
+	ci, err := (&githubForge{client: srv.Client()}).ObserveFactoryCI(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: srv.URL}, "sha", Credential{})
+	if err != nil || !ci.Complete || ci.ChecksRefused != nil {
+		t.Fatalf("ci=%+v err=%v", ci, err)
+	}
+	if got := actionsRuns.Load(); got != 0 {
+		t.Fatalf("actions runs asked %d times, want none when checks are readable", got)
+	}
+}
+
+func TestObserveFactoryCIReadsAFailedActionsJobsLog(t *testing.T) {
+	srv := factoryActionsCIServer(t, true, "failure", nil)
+	ci, err := (&githubForge{client: srv.Client()}).ObserveFactoryCI(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: srv.URL}, "sha", Credential{})
+	if err != nil || len(ci.Checks) != 1 {
+		t.Fatalf("ci=%+v err=%v", ci, err)
+	}
+	if !strings.Contains(ci.Checks[0].LogTail, "the failure tail") {
+		t.Fatalf("log tail = %q, want the job's log", ci.Checks[0].LogTail)
+	}
+}
+
+func TestObserveFactoryCIKeepsARateLimit(t *testing.T) {
+	var actionsRuns atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/actions/runs") {
+			actionsRuns.Add(1)
+		}
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"API rate limit exceeded for user"}`)
+	}))
+	defer srv.Close()
+	_, err := (&githubForge{client: srv.Client()}).ObserveFactoryCI(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: srv.URL}, "sha", Credential{})
+	if err == nil {
+		t.Fatal("a rate limit was read as success")
+	}
+	var fae *forgeAPIError
+	if !errors.As(err, &fae) || fae.statusCode != http.StatusForbidden {
+		t.Fatalf("err = %v, want the 403 rate limit", err)
+	}
+	if got := actionsRuns.Load(); got != 0 {
+		t.Fatalf("actions runs asked %d times after a rate limit, want none", got)
+	}
+}
+
+func TestObserveFactoryCIKeepsTheRefusalOffGitHubDotCom(t *testing.T) {
+	var actionsRuns atomic.Int64
+	srv := factoryActionsCIServer(t, true, "failure", &actionsRuns)
+	_, err := (&githubForge{client: srv.Client()}).ObserveFactoryCI(context.Background(), Repo{URL: "https://code.example.com/o/r", APIBase: srv.URL}, "sha", Credential{})
+	if err == nil {
+		t.Fatal("a refusal off github.com was read as success")
+	}
+	var fae *forgeAPIError
+	if !errors.As(err, &fae) || fae.statusCode != http.StatusForbidden {
+		t.Fatalf("err = %v, want the 403 refusal", err)
+	}
+	if got := actionsRuns.Load(); got != 0 {
+		t.Fatalf("actions runs asked %d times off github.com, want none", got)
+	}
+}
+
+func TestReadFactoryCheckReadsActionsWhenChecksAreRefused(t *testing.T) {
+	srv := factoryActionsCIServer(t, true, "failure", nil)
+	got, found, err := (&githubForge{client: srv.Client()}).ReadFactoryCheck(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: srv.URL}, "sha", FactoryCheckKey{Kind: "check_run", Name: "build", AppID: githubActionsAppID}, Credential{})
+	if err != nil || !found || got != "failure" {
+		t.Fatalf("check = %q found=%v err=%v, want failure from Actions", got, found, err)
 	}
 }

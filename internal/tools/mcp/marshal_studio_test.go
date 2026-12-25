@@ -67,6 +67,11 @@ var studioTestTools = []studioTestTool{
 		description: "Refuses with a failure that is not about user direction.",
 		schema:      `{"type":"object","properties":{"projectId":{"type":"string"}}}`,
 	},
+	{
+		name:        "refuse_unsupported",
+		description: "Refuses a setting or operation the instance does not support.",
+		schema:      `{"type":"object","properties":{"projectId":{"type":"string"}}}`,
+	},
 }
 
 // studioTestAccess is the authority the fixture grants a call.
@@ -334,6 +339,8 @@ func (f *studioTestFixture) callTool(w http.ResponseWriter, id json.RawMessage, 
 		f.writeToolResult(w, id, `{"items":[{"id":"i1","title":"Add the thing"}]}`, false)
 	case "refuse_loudly":
 		f.writeToolResult(w, id, `{"code":"refused","message":"the factory declined"}`, true)
+	case "refuse_unsupported":
+		f.writeToolResult(w, id, `{"code":"unsupported","message":"native is not a workspace"}`, true)
 	case "approve_and_queue":
 		f.mu.Lock()
 		access := f.access
@@ -553,6 +560,7 @@ func TestMarshalStudioToolsReadDefault(t *testing.T) {
 		"mcp." + MarshalStudioServerName + ".approve_and_queue",
 		"mcp." + MarshalStudioServerName + ".list_items",
 		"mcp." + MarshalStudioServerName + ".refuse_loudly",
+		"mcp." + MarshalStudioServerName + ".refuse_unsupported",
 	}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("registered tools = %v, want %v", names, want)
@@ -905,5 +913,57 @@ func TestMarshalStudioToolsChildCeiling(t *testing.T) {
 	}
 	if tool, ok := child.Lookup(approve); !ok || tool.Risk != parentTool.Risk {
 		t.Fatal("a second inheritance changed the inherited tool")
+	}
+}
+
+// TestStudioRefusalIsNotAnUnknownTool: an unsupported answer is a refusal of a
+// setting or operation the instance understood, not a missing tool: it keeps
+// the instance's message, matches ErrMarshalStudioRefused, and neither matches
+// ErrMarshalStudioUnknown nor says "unknown tool".
+func TestStudioRefusalIsNotAnUnknownTool(t *testing.T) {
+	fixture := newStudioTestFixture(t)
+	credential := newStudioTestCredential(t, fixture, studioTestSessionID)
+	_, reg := studioTestRegistry(t, credential)
+
+	_, err := dispatch(t, reg, "mcp."+MarshalStudioServerName+".refuse_unsupported", map[string]any{
+		"projectId": studioTestProjectID,
+	})
+	if err == nil {
+		t.Fatal("an unsupported answer reported success")
+	}
+	if !errors.Is(err, ErrMarshalStudioRefused) {
+		t.Fatalf("refusal = %v, want ErrMarshalStudioRefused", err)
+	}
+	if errors.Is(err, ErrMarshalStudioUnknown) {
+		t.Fatalf("refusal = %v, must not match ErrMarshalStudioUnknown", err)
+	}
+	if !strings.Contains(err.Error(), "native is not a workspace") {
+		t.Fatalf("refusal = %q, want the instance's message", err.Error())
+	}
+	if strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("refusal = %q, must not say unknown tool", err.Error())
+	}
+}
+
+// TestStudioNotFoundIsNotAnUnknownTool: a not_found answer is a refusal of a call
+// the Studio understood, not an unknown tool: it keeps the instance's message,
+// matches ErrMarshalStudioNotFound, and neither matches ErrMarshalStudioUnknown
+// nor says "unknown tool".
+func TestStudioNotFoundIsNotAnUnknownTool(t *testing.T) {
+	err := marshalStudioFailure(`{"code":"not_found","message":"the item is not here"}`)
+	if err == nil {
+		t.Fatal("a not_found answer reported success")
+	}
+	if !errors.Is(err, ErrMarshalStudioNotFound) {
+		t.Fatalf("not_found = %v, want ErrMarshalStudioNotFound", err)
+	}
+	if errors.Is(err, ErrMarshalStudioUnknown) {
+		t.Fatalf("not_found = %v, must not match ErrMarshalStudioUnknown", err)
+	}
+	if !strings.Contains(err.Error(), "the item is not here") {
+		t.Fatalf("not_found = %q, want the instance's message", err.Error())
+	}
+	if strings.Contains(err.Error(), "unknown tool") {
+		t.Fatalf("not_found = %q, must not say unknown tool", err.Error())
 	}
 }

@@ -5,7 +5,8 @@ A submission stores drafts. Nothing runs until a person approves them in the Stu
 1. **Commit the spec and the plans on a branch.** Tell the person the branch's name and that you will push it. Push it
    when they agree. Do not put them on the default branch.
 2. **Call `factory_defaults`** for the project. State only the fields it lists as required. Leave models to the
-   project's defaults unless the person named one. Use only repository ids and models it lists.
+   project's defaults unless the person named one. Use only repository ids and models it lists. Native is
+   `config.native: true`, never a workspace name in `config.workspace`.
 3. **Call `factory_submit_plans` with `dryRun: true`.** Send:
    - `specSource` once for the submission, and a `planSource` for each plan, each with the full commit id as `ref`;
    - `expectedPlans`, the number of plans you mean to send;

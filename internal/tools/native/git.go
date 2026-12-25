@@ -84,6 +84,7 @@ func (t *toolSet) runReadOnlyCommand(ctx context.Context, command string, timeou
 type gitLogArgs struct {
 	Path  string `json:"path"`
 	Limit int    `json:"limit"`
+	Ref   string `json:"ref"`
 }
 
 type gitBlameArgs struct {
@@ -101,8 +102,8 @@ const (
 func (t *toolSet) gitLogTool() registry.Tool {
 	tool := registry.Tool{
 		Name:        "git.log",
-		Description: "Show recent git history (hash, date, author, subject), newest first. Optionally scoped to a workspace-relative file path. Use for 'what changed lately' / 'when did this change' questions.",
-		Schema:      json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Optional workspace-relative file path to scope history to"},"limit":{"type":"integer","description":"Max commits to show (default 20, max 100)"}},"additionalProperties":false}`),
+		Description: "Show recent git history (hash, date, author, subject), newest first, optionally for a path or ref. Use for 'what changed lately' / 'when did this change'.",
+		Schema:      json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Optional path to scope history to"},"limit":{"type":"integer","description":"Max commits (default 20, max 100)"},"ref":{"type":"string","description":"Branch or commit to start at"}},"additionalProperties":false}`),
 		Risk:        registry.RiskReadOnly,
 	}
 	tool.Handler = func(ctx context.Context, call registry.ToolCall) (registry.ToolResult, error) {
@@ -118,6 +119,13 @@ func (t *toolSet) gitLogTool() registry.Tool {
 			limit = gitLogMaxLimit
 		}
 		command := fmt.Sprintf("git log --format='%%h %%ad %%an %%s' --date=short -n %d", limit)
+		if args.Ref != "" {
+			commit, err := t.resolveRef(ctx, args.Ref)
+			if err != nil {
+				return registry.ToolResult{}, fmt.Errorf("git.log: %w", err)
+			}
+			command += " " + shellQuote(commit)
+		}
 		if args.Path != "" {
 			path, err := resolveWorkspacePath(t.activeRoot(), args.Path)
 			if err != nil {

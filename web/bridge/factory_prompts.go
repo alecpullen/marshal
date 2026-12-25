@@ -1408,7 +1408,7 @@ func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children [
 }
 
 func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff string) (string, error) {
-	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "", true)
+	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "", "", true)
 }
 
 // buildFactoryPromptWithCheckout is buildFactoryPrompt with the sections a
@@ -1417,7 +1417,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 // is sent (publish never rewinds a branch), and for a review the own base the
 // item's change is read from when its branch merged the target (D5). Every
 // other caller passes none, so its prompt is byte for byte what it was.
-func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, reviewOwnBase string, picturesSeeded bool) (string, error) {
+func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, handedOver, reviewOwnBase string, picturesSeeded bool) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -1511,6 +1511,9 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		}
 		b.WriteString(factoryHoldContinueSection(item))
 		b.WriteString(checkoutBehind)
+		// A new implementer is told the unfinished work its checkout now holds
+		// (provider lists L8). The sentence is empty for every other worker.
+		b.WriteString(handedOver)
 		if effect.Round > 1 {
 			b.WriteString("Write a clear plain-markdown engineering report for the pull request description. The report replaces the pull request's description: it must describe the whole change against its base as approved, keeps what is still true, and updates what this round changed. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 			if current := factoryCurrentDescription(item); current != "" {
@@ -1522,9 +1525,12 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		} else {
 			b.WriteString("Write a clear plain-markdown engineering report for the pull request description. Cover the issue and the proposed solution (the issue and approach are required), the existing behaviour the change alters, the alternatives and trade-offs you considered, the implementation choice you made, how you verified it (the commands and tests you ran and their outcomes), and the change's limitations — naming every subagent you discarded, if you delegated. Short code excerpts are welcome, each under its repository-relative file path.\n")
 		}
-		if _, isAgent := factoryAgentRouteOf(a.Config.ImplementerRouting); !isAgent {
-			// Marshal's subagent settings do not reach an external agent (D7):
-			// its prompt has no delegation section.
+		_, isAgent := factoryAgentRouteOf(a.Config.ImplementerRouting)
+		_, onSeat := factoryWorkerSeat(item, effect.Worker)
+		if !isAgent && !onSeat {
+			// Marshal's subagent settings do not reach an external agent (D7),
+			// and a worker the pool started on one (provider lists L5) gets no
+			// delegation section either: its prompt has none.
 			b.WriteString(factoryImplementerDelegationSection(a.ImplementerSubagents))
 		}
 		if checkoutBehind == "" {

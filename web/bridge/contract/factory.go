@@ -756,6 +756,10 @@ type FactoryCI struct {
 	Checks     []FactoryCheck `json:"checks"`
 	Complete   bool           `json:"complete"`
 	ObservedAt time.Time      `json:"observedAt"`
+	// ChecksRefused is set when the forge refused the commit's checks and they were
+	// read from its Actions jobs, so a check another app reports is not among them.
+	// It is bridge-internal and never serialized.
+	ChecksRefused error `json:"-"`
 }
 
 // FactoryChoice is one way forward a worker offers with a needs_input report

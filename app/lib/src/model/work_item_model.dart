@@ -1409,6 +1409,13 @@ StopCopy stopCopyOf(
         "The forge can't be reached",
         "The factory couldn't read the pull request or its checks.",
       );
+    case 'repository_unreadable':
+      return const StopCopy(
+        "The repository can't be read",
+        "The project's access token may not cover it, or the target branch "
+            'may not exist. Check the token in Settings › Connections. The '
+            'item starts by itself once the repository can be read.',
+      );
     case 'checks_blocked':
       return const StopCopy(
         "The checks can't pass as they are",

@@ -2455,6 +2455,12 @@ void main() {
       expect(copy.explanation, contains('pull request'));
     });
 
+    test('an unreadable repository stop points at the token', () {
+      final copy = stopCopyOf('ci_unavailable', 'repository_unreadable');
+      expect(copy.title, "The repository can't be read");
+      expect(copy.explanation, contains('Settings › Connections'));
+    });
+
     test('a retrying forge stop says it carries on by itself', () {
       final copy = stopCopyOf('ci_unavailable', 'forge_retrying');
       expect(

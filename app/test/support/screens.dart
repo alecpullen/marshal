@@ -6521,6 +6521,30 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  // A queued item whose repository can't be read: the stop card names the
+  // repository and the token, never a pull request's checks.
+  ScreenCase(
+    name: 'work item · repository unreadable',
+    ready: () => _workItemScreen(
+      decisionKind: 'ci_unavailable',
+      decisionText: "the repository can't be read: forge API returned 404",
+      legible: true,
+      status: _workItemStatus(cause: 'repository_unreadable', next: 'spawn'),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _workItemScreen(
+          state: state,
+          decisionKind: 'ci_unavailable',
+          decisionText: "the repository can't be read: forge API returned 404",
+          legible: true,
+          status: _workItemStatus(
+            cause: 'repository_unreadable',
+            next: 'spawn',
+          ),
+        ),
+    },
+  ),
   ScreenCase(
     name: 'work item · rounds used up',
     ready: () => _workItemScreen(

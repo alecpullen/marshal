@@ -1225,6 +1225,7 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("GET /api/threads/{id}/progress", s.threadProgress)
 	s.mux.HandleFunc("GET /api/threads/{id}/documents/{document}", s.threadDocumentGet)
 	s.mux.HandleFunc("POST /api/threads/{id}/messages", s.threadMessage)
+	s.mux.HandleFunc("POST /api/threads/{id}/resend", s.threadResend)
 	s.mux.HandleFunc("POST /api/threads/{id}/open", s.threadOpen)
 	s.mux.HandleFunc("POST /api/threads/{id}/close", s.threadClose)
 	s.mux.HandleFunc("DELETE /api/threads/{id}", s.threadDelete)
@@ -1512,6 +1513,93 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 		writeThreadError(w, err)
 		return
 	}
+	writeJSON(w, http.StatusAccepted, s.threadView(rec))
+}
+
+// threadResend is POST /api/threads/{id}/resend.
+func (s *Server) threadResend(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	raw, readErr := readBoundedBodyLimit(r, maxPromptBodyBytes)
+	var body contract.ThreadResendRequest
+	if readErr != nil || decodeInto(raw, &body) != nil {
+		writeThreadError(w, fmt.Errorf("%w: invalid JSON body", errThreadInput))
+		return
+	}
+	requestID := strings.TrimSpace(body.RequestID)
+	if !validCoordinatorRequestID(requestID) {
+		writeThreadError(w, fmt.Errorf("%w: requestId is required", errThreadInput))
+		return
+	}
+	id := r.PathValue("id")
+	pre, preErr := svc.store.Get(id)
+	var senderErr error
+	if preErr == nil {
+		senderErr = s.checkThreadSender(r.Context(), pre.Runner, pre.ProjectIDs, requestActor(r.Context()))
+	}
+	release := svc.lockThread(id)
+	defer release()
+	rec, err := svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if rec.Closed {
+		writeThreadError(w, errThreadClosed)
+		return
+	}
+	if senderErr == nil && preErr != nil {
+		senderErr = s.checkThreadSender(r.Context(), rec.Runner, rec.ProjectIDs, requestActor(r.Context()))
+	}
+	if senderErr != nil {
+		writeThreadError(w, senderErr)
+		return
+	}
+	pending, hasPending, err := svc.store.Pending(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if hasPending && !threadIsUpdateID(pending.RequestID) {
+		// A person's message is still pending: leave it there.
+	} else if msg, ok, uerr := svc.store.Unsent(id); uerr != nil {
+		writeThreadError(w, uerr)
+		return
+	} else if ok {
+		msg.RequestID = requestID
+		if err := svc.store.PutPending(id, msg); err != nil {
+			writeThreadError(w, err)
+			return
+		}
+		if err := svc.store.ClearUnsent(id); err != nil {
+			writeThreadError(w, err)
+			return
+		}
+	} else {
+		// Nothing to send: a repeated press is safe.
+		if rec, err = svc.store.Get(id); err != nil {
+			writeThreadError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.threadView(rec))
+		return
+	}
+	if rec, err = svc.store.Update(id, func(r *threadRecord) bool {
+		if r.Closed || r.Failure == "" {
+			return false
+		}
+		r.Failure = ""
+		return true
+	}); err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	svc.reset(id)
+	s.threadUpdated()
+	s.threadWake()
 	writeJSON(w, http.StatusAccepted, s.threadView(rec))
 }
 

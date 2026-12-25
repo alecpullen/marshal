@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"errors"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -191,4 +192,189 @@ func mustThread(t *testing.T, fx *threadFixture, id string) threadRecord {
 		t.Fatalf("get thread: %v", err)
 	}
 	return rec
+}
+
+// waitUnsent waits until a thread's failed message is kept and shown.
+func waitUnsent(t *testing.T, fx *threadFixture, id string) threadRecord {
+	t.Helper()
+	var rec threadRecord
+	waitFor(t, 5*time.Second, "the failed message to be kept", func() bool {
+		current, err := fx.store().Get(id)
+		if err != nil || current.Failure == "" {
+			return false
+		}
+		rec = current
+		return fx.srv.threadView(current).Unsent != nil
+	})
+	return rec
+}
+
+func TestResendSendsTheWholeMessage(t *testing.T) {
+	fx := newThreadFixture(t)
+	fx.refuseThreadPrompt(-32000, "boom")
+	long := strings.Repeat("x", 5000)
+	msg := contract.PromptRequest{
+		RequestID:   "req-1",
+		Text:        long,
+		Links:       []contract.PromptLink{{Path: "notes.txt"}},
+		Attachments: []contract.PromptFile{{Name: "a.txt", Text: "the attachment"}},
+	}
+	rec, _, err := fx.store().Create(contract.ThreadCreateRequest{
+		ProjectID: fx.projectA,
+		Message:   msg,
+	}, nil)
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+	_, sessionID, workDir := deliverThread(t, fx, rec)
+	waitUnsent(t, fx, rec.ID)
+	fx.acceptThreadPrompt(workDir)
+
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/resend",
+		contract.ThreadResendRequest{RequestID: "req-retry"}, nil)
+	if resp.Code != http.StatusAccepted {
+		t.Fatalf("POST resend = %d %s, want 202", resp.Code, resp.Body.String())
+	}
+	fx.srv.threadPass(ctlContext(t))
+	waitFor(t, 5*time.Second, "the resent prompt", func() bool {
+		return len(fx.child(workDir).calls("session/prompt")) == 2
+	})
+	prompts := fx.child(workDir).calls("session/prompt")
+	blocks, _ := paramsOf(t, prompts[1])["prompt"].([]any)
+	if len(blocks) != 3 {
+		t.Fatalf("resent prompt has %d blocks, want the text, attachment and link", len(blocks))
+	}
+	first, _ := blocks[0].(map[string]any)
+	if text, _ := first["text"].(string); text != long {
+		t.Fatalf("resent text is %d bytes, want the whole %d-byte message", len(text), len(long))
+	}
+	second, _ := blocks[1].(map[string]any)
+	if text, _ := second["text"].(string); !strings.Contains(text, "a.txt") || !strings.Contains(text, "the attachment") {
+		t.Fatalf("resent attachment = %q, want the attachment", text)
+	}
+	third, _ := blocks[2].(map[string]any)
+	if third["type"] != "resource_link" || third["name"] != "notes.txt" {
+		t.Fatalf("resent link = %v, want the resource link to notes.txt", third)
+	}
+	waitFor(t, 5*time.Second, "the resend's receipt", func() bool {
+		receipt, ok := fx.srv.receiptStore().lookup(sessionID, contract.SendOperationPrompt, "req-retry")
+		return ok && receipt.State == contract.SendCompleted
+	})
+}
+
+func TestResendTwiceSendsOnce(t *testing.T) {
+	fx := newThreadFixture(t)
+	fx.refuseThreadPrompt(-32000, "boom")
+	rec := fx.createThread(fx.projectA, "first", "req-1")
+	_, _, workDir := deliverThread(t, fx, rec)
+	waitUnsent(t, fx, rec.ID)
+	fx.acceptThreadPrompt(workDir)
+
+	first := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/resend",
+		contract.ThreadResendRequest{RequestID: "req-a"}, nil)
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first resend = %d %s, want 202", first.Code, first.Body.String())
+	}
+	fx.srv.threadPass(ctlContext(t))
+	waitFor(t, 5*time.Second, "the resent prompt to clear", func() bool {
+		if len(fx.child(workDir).calls("session/prompt")) != 2 {
+			return false
+		}
+		_, pending, err := fx.store().Pending(rec.ID)
+		if err != nil || pending {
+			return false
+		}
+		_, kept, err := fx.store().Unsent(rec.ID)
+		return err == nil && !kept
+	})
+	second := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/resend",
+		contract.ThreadResendRequest{RequestID: "req-b"}, nil)
+	if second.Code != http.StatusOK {
+		t.Fatalf("second resend = %d %s, want 200", second.Code, second.Body.String())
+	}
+	if got := len(fx.child(workDir).calls("session/prompt")); got != 2 {
+		t.Fatalf("session/prompt sent %d times, want 2", got)
+	}
+}
+
+func TestResendWakesAWaitingMessage(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	rec := fx.createThread(fx.projectA, "hello", "req-1")
+	workDir := fx.workDir(rec.ID)
+	fx.failRoot(workDir, errors.New("the thread child could not start"))
+	fx.srv.threadPass(ctx)
+	waitFor(t, 5*time.Second, "the failed start", func() bool {
+		current, err := fx.store().Get(rec.ID)
+		return err == nil && current.Failure != ""
+	})
+	fx.failRoot(workDir, nil)
+	// The retry backoff still holds: an ordinary pass starts nothing.
+	fx.srv.threadPass(ctx)
+	if pc := fx.f.projectChild(workDir); pc != nil {
+		t.Fatalf("a pass before the backoff elapsed started a child: %+v", pc)
+	}
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/resend",
+		contract.ThreadResendRequest{RequestID: "req-2"}, nil)
+	if resp.Code != http.StatusAccepted {
+		t.Fatalf("POST resend = %d %s, want 202", resp.Code, resp.Body.String())
+	}
+	fx.srv.threadPass(ctx)
+	waitFor(t, 5*time.Second, "the waiting message to be sent", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+}
+
+func TestResendAsksForTheProjectsPermission(t *testing.T) {
+	fx := newThreadFixture(t)
+	rec, _, err := fx.store().Create(contract.ThreadCreateRequest{
+		ProjectID: fx.projectA,
+		Runner:    "claude",
+		Message:   contract.PromptRequest{RequestID: "req-1", Text: "hello"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+	if err := fx.store().PutUnsent(rec.ID, contract.PromptRequest{RequestID: "req-1", Text: "hello"}); err != nil {
+		t.Fatalf("PutUnsent: %v", err)
+	}
+	fx.ctl.results["config/external_agents"] = threadPermissionResult(nil, false)
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/resend",
+		contract.ThreadResendRequest{RequestID: "req-2"}, nil)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("POST resend = %d %s, want 403", resp.Code, resp.Body.String())
+	}
+	var refusal contract.ThreadPermissionRefusal
+	decodeBody(t, resp, &refusal)
+	if refusal.Code != contract.SpawnAgentNotAllowed {
+		t.Errorf("code = %q, want %q", refusal.Code, contract.SpawnAgentNotAllowed)
+	}
+	if refusal.Agent != "Claude Code" || len(refusal.Projects) != 1 || refusal.Projects[0] != fx.rootA {
+		t.Errorf("refusal = %+v", refusal)
+	}
+	if msg, ok, err := fx.store().Unsent(rec.ID); err != nil || !ok || msg.Text != "hello" {
+		t.Fatalf("refused resend changed the kept message: (%+v, %v, %v)", msg, ok, err)
+	}
+}
+
+func TestResendOnAClosedThread(t *testing.T) {
+	fx := newThreadFixture(t)
+	rec := fx.createThread(fx.projectA, "hello", "req-1")
+	closeRec := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/close", nil, nil)
+	if closeRec.Code != http.StatusOK {
+		t.Fatalf("close = %d %s", closeRec.Code, closeRec.Body.String())
+	}
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/resend",
+		contract.ThreadResendRequest{RequestID: "req-2"}, nil)
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("POST resend on a closed thread = %d %s, want 409", resp.Code, resp.Body.String())
+	}
+	var body map[string]string
+	decodeBody(t, resp, &body)
+	if body["error"] != "closed" {
+		t.Fatalf("resend on a closed thread error = %q, want closed", body["error"])
+	}
 }

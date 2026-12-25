@@ -134,6 +134,7 @@ var auditFragments = map[string]auditFragment{
 	// Threads (threads.go, plan 1).
 	"POST /api/threads":               {Fragment: "started a thread"},
 	"POST /api/threads/{id}/messages": {Fragment: "sent a message to a thread"},
+	"POST /api/threads/{id}/resend":   {Fragment: "sent a thread's failed message again"},
 	"PATCH /api/threads/{id}":         {Fragment: "renamed a thread"},
 	"POST /api/threads/{id}/open":     {Fragment: "opened a thread"},
 	"POST /api/threads/{id}/close":    {Fragment: "closed a thread"},

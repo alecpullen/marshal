@@ -54,6 +54,34 @@ func TestAccountResolvesWithItsOwnFolder(t *testing.T) {
 	}
 }
 
+// TestResolvedAccountCarriesItsOwner: the copy that runs an account answers
+// whose account it is and whether only that person may send on it, not the
+// agent's own sign-in's.
+func TestResolvedAccountCarriesItsOwner(t *testing.T) {
+	cfg := Default()
+	agent := claudeWithAccounts()
+	agent.Person = "me@example.com"
+	agent.Accounts["sam"] = ExternalAgentAccount{
+		Label: "Sam", Person: "sam@example.com", Dir: "/accounts/sam", OwnerOnly: true,
+	}
+	cfg.ExternalAgents = map[string]ExternalAgentConfig{"claude": agent}
+
+	resolved, err := cfg.ExternalAgent("claude@sam")
+	if err != nil {
+		t.Fatalf("ExternalAgent(claude@sam): %v", err)
+	}
+	if resolved.Person != "sam@example.com" || !resolved.OwnerOnly {
+		t.Fatalf("resolved account = person %q ownerOnly %v, want sam@example.com true", resolved.Person, resolved.OwnerOnly)
+	}
+	own, err := cfg.ExternalAgent("claude")
+	if err != nil {
+		t.Fatalf("ExternalAgent(claude): %v", err)
+	}
+	if own.Person != "me@example.com" || own.OwnerOnly {
+		t.Fatalf("the agent's own sign-in = person %q ownerOnly %v", own.Person, own.OwnerOnly)
+	}
+}
+
 func TestAccountDoesNotChangeTheAgentsEnvironment(t *testing.T) {
 	cfg := Default()
 	original := claudeWithAccounts()

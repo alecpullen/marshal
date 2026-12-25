@@ -1191,9 +1191,10 @@ func writeThreadError(w http.ResponseWriter, err error) {
 	case errors.As(err, &accountOwner):
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": accountOwner.Error(), "code": "account_owner"})
 		return
-	case errors.As(err, &unsupported):
+	case errors.As(err, &unsupported) && unsupported.Feature == "external_agents":
 		// The control agent cannot answer the external agents list (an older
-		// marshal), as validateThreadRunner reports the same case.
+		// marshal), as validateThreadRunner reports the same case. Any other
+		// unsupported feature keeps its own answer below.
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error":   "unsupported_runner",
 			"message": "This daemon's marshal cannot run external agents yet.",

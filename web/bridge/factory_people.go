@@ -49,14 +49,17 @@ func (a *factoryAPI) factoryCheckRoutePeople(ctx context.Context, c FactoryConfi
 		loaded      bool
 	)
 	for _, spec := range []struct {
-		role   string
-		field  string
-		route  json.RawMessage
-		pooled bool
+		role string
+		// override is the key a preset-era route resolves its override under,
+		// the worker role: the follow-up reviewer's is "reviewer" too.
+		override string
+		field    string
+		route    json.RawMessage
+		pooled   bool
 	}{
-		{"implementer", "config.implementerRouting", c.ImplementerRouting, strings.TrimSpace(c.ImplementerPool) != ""},
-		{"reviewer", "config.reviewerRouting", c.ReviewerRouting, strings.TrimSpace(c.ReviewerPool) != ""},
-		{"follow-up reviewer", "config.followUpReviewerRouting", c.FollowUpReviewerRouting, false},
+		{"implementer", "implementer", "config.implementerRouting", c.ImplementerRouting, strings.TrimSpace(c.ImplementerPool) != ""},
+		{"reviewer", "reviewer", "config.reviewerRouting", c.ReviewerRouting, strings.TrimSpace(c.ReviewerPool) != ""},
+		{"follow-up reviewer", "reviewer", "config.followUpReviewerRouting", c.FollowUpReviewerRouting, false},
 	} {
 		if spec.pooled || len(spec.route) == 0 {
 			continue
@@ -73,9 +76,9 @@ func (a *factoryAPI) factoryCheckRoutePeople(ctx context.Context, c FactoryConfi
 			if strings.TrimSpace(read.Profile) == "" {
 				continue
 			}
-			// The preset-era route: it resolves to its own role's override,
+			// The preset-era route: it resolves to its worker role's override,
 			// else the configuration's default model, which is what runs.
-			if model = strings.TrimSpace(read.Overrides[spec.role]); model == "" {
+			if model = strings.TrimSpace(read.Overrides[spec.override]); model == "" {
 				if !loaded {
 					modelConfig, err = a.factoryModelConfigFor(ctx)
 					if err != nil {

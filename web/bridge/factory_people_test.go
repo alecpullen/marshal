@@ -255,6 +255,32 @@ func TestAPresetEraProfileRouteChecksItsProvider(t *testing.T) {
 	}
 }
 
+// TestFollowUpReviewerOverrideUsesTheReviewerKey: a preset-era follow-up
+// reviewer route resolves its override under "reviewer", the key stored
+// presets use and the effective-routing view reads, so the provider it names
+// is the one checked.
+func TestFollowUpReviewerOverrideUsesTheReviewerKey(t *testing.T) {
+	f := newFactoryPeopleFixture(t, nil, nil)
+	catalog := factoryPoolModelConfig()
+	catalog["models"].(map[string]any)["default"] = "beta/model"
+	f.agent.results["config/get"] = catalog
+
+	req := f.handoff("create-follow-up-profile", f.root)
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerRouting = factoryDefaultsRouting()
+	req.Config.ReviewerRouting = factoryDefaultsRouting()
+	req.Config.FollowUpReviewerRouting = json.RawMessage(`{"profile":"single","overrides":{"reviewer":"alpha/model"}}`)
+	item := f.created(t, req)
+
+	if _, err := approveAs(t, f, item, "bob@example.com", "approve-bob"); err == nil ||
+		!strings.Contains(err.Error(), "alpha is for other people") {
+		t.Fatalf("follow-up reviewer approval as bob = %v, want the override's route refusal", err)
+	}
+	if _, err := approveAs(t, f, item, "sam@example.com", "approve-sam"); err != nil {
+		t.Fatalf("follow-up reviewer approval as sam = %v, want success", err)
+	}
+}
+
 func TestPeopleAreValidated(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

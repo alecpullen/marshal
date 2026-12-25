@@ -350,6 +350,71 @@ func TestThreadMessageUnsupportedAccountsIsARunnerRefusal(t *testing.T) {
 	}
 }
 
+// TestAnUnrelatedUnsupportedErrorIsNotARunnerRefusal: only the unsupported
+// external agents list reads as an unsupported runner; another feature's
+// unsupported error keeps its own answer.
+func TestAnUnrelatedUnsupportedErrorIsNotARunnerRefusal(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeThreadError(rec, ErrUnsupported{Feature: "hold"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unrelated unsupported = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	decodeBody(t, rec, &body)
+	if body["error"] != "invalid_input" || body["message"] != "" {
+		t.Fatalf("unrelated unsupported body = %v, want invalid_input with no runner message", body)
+	}
+}
+
+// TestMCPSendReadFailureIsNotInvalidParams: a control agent that cannot be
+// read is the daemon's fault, not the MCP client's arguments.
+func TestMCPSendReadFailureIsNotInvalidParams(t *testing.T) {
+	s, f, ctl := libraryServer(t)
+	ctl.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method == "config/external_agents" {
+			return nil, &rpcError{Code: -32000, Message: "control agent down"}, true
+		}
+		return nil, nil, false
+	}
+	plain, hash, err := NewClientToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := MCPClient{ID: "c1", OwnerID: DefaultOwnerID, TokenHash: hash}
+	if err := f.ws.PutClient(client); err != nil {
+		t.Fatalf("put client: %v", err)
+	}
+	const agentID = "agent-mcp-down"
+	if err := f.ws.PutAgent(Agent{
+		ID: agentID, Origin: OriginMCP, ClientID: client.ID, ExternalAgent: "claude@sam",
+		Project: t.TempDir(),
+	}); err != nil {
+		t.Fatalf("put agent: %v", err)
+	}
+	f.mu.Lock()
+	f.runtimes[agentID] = &agentRuntime{id: agentID, sessionID: "sess-mcp-down"}
+	f.mu.Unlock()
+
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{"agentId":"` +
+		agentID + `","text":"hi"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+plain)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	var out struct {
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v (%s)", err, rec.Body)
+	}
+	if out.Error == nil || out.Error.Code != rpcInternalError {
+		t.Fatalf("mcp send read failure = %+v, want an internal error", out.Error)
+	}
+}
+
 func TestFactoryTurnsIgnoreTheOwnerLimit(t *testing.T) {
 	// Marshal's own delivery of a stored thread message is not a person's send:
 	// it carries on even where only another person may send.

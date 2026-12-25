@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -304,7 +305,14 @@ func (s *Server) mcpSend(w http.ResponseWriter, r *http.Request, c MCPClient, id
 	}
 	if rec, ok := s.fleet.ws.Agent(a.AgentID); ok {
 		if err := s.fleet.checkAccountOwner(r.Context(), rec.ExternalAgent, &Actor{Kind: ActorClient, Name: c.ID}); err != nil {
-			writeRPC(w, id, nil, &rpcError{rpcInvalidParams, err.Error()})
+			var refused ErrAccountOwner
+			if errors.As(err, &refused) {
+				writeRPC(w, id, nil, &rpcError{rpcInvalidParams, refused.Error()})
+			} else {
+				// The list could not be read: the daemon's fault, not the
+				// client's arguments.
+				writeRPC(w, id, nil, &rpcError{rpcInternalError, err.Error()})
+			}
 			return
 		}
 	}

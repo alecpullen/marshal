@@ -1252,6 +1252,10 @@ func resolveExternalAgentAccount(agentName string, a ExternalAgentConfig, accoun
 		label = accountName
 	}
 	a.Label = fmt.Sprintf("%s (%s)", a.Title(agentName), label)
+	// The copy runs this account, so it answers whose account it is and
+	// whether only that person may send on it.
+	a.Person = account.Person
+	a.OwnerOnly = account.OwnerOnly
 	a.Accounts = nil
 	return a, nil
 }

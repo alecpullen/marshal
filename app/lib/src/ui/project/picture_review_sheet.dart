@@ -134,11 +134,16 @@ class _PictureReviewState extends ChangeNotifier {
     // Capture what Done saves before the store awaits, so a field edited, or
     // the sheet dismissed, during the store cannot rewrite what was chosen.
     final wantEnabled = enabled;
-    final wantUrl = projectUrl;
-    final wantModel = modelRef;
+    final wantUrl = projectUrl.trim();
+    final wantModel = modelRef.trim();
     final wantRef = pictureReviewTokenRef(wantUrl);
     final startDraft = model.draft;
+    final storedRef = startDraft?.pictureReviewTokenRef.trim() ?? '';
     final typed = showTokenField ? token.text.trim() : '';
+    // A stored token belongs to the project it was stored for: an address
+    // changed to another project (or cleared) drops it, so one project's
+    // token is never sent to another.
+    var wantTokenRef = storedRef == wantRef ? storedRef : '';
     saving = true;
     error = null;
     changed();
@@ -156,21 +161,33 @@ class _PictureReviewState extends ChangeNotifier {
           return;
         }
         token.clear();
-        model.setPictureReviewTokenRef(wantRef);
+        wantTokenRef = wantRef;
       }
       if (_disposed) return;
-      if (startDraft == null || model.draft == null) {
+      final current = model.draft;
+      if (current == null) {
         if (context.mounted) Navigator.maybePop(context);
         return;
       }
-      if (typed.isEmpty && !identical(model.draft, startDraft)) {
+      if (typed.isEmpty && !identical(current, startDraft)) {
         // A reload or project switch replaced the draft while we waited.
         if (context.mounted) Navigator.maybePop(context);
         return;
       }
-      model.setPictureReviewEnabled(wantEnabled);
-      model.setPictureReviewProjectUrl(wantUrl);
-      model.setPictureReviewModel(wantModel);
+      // Only what differs is set, so opening the sheet and pressing Done
+      // without a change leaves the project clean.
+      if (current.pictureReviewEnabled != wantEnabled) {
+        model.setPictureReviewEnabled(wantEnabled);
+      }
+      if (current.pictureReviewProjectUrl != wantUrl) {
+        model.setPictureReviewProjectUrl(wantUrl);
+      }
+      if (current.pictureReviewTokenRef != wantTokenRef) {
+        model.setPictureReviewTokenRef(wantTokenRef);
+      }
+      if (current.pictureReviewModel != wantModel) {
+        model.setPictureReviewModel(wantModel);
+      }
       if (context.mounted) Navigator.maybePop(context);
     } catch (cause) {
       if (_disposed) return;

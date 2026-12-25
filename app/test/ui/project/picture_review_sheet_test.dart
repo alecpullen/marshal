@@ -414,6 +414,68 @@ void main() {
     ]);
   });
 
+  testWidgets('an off address change drops the old stored token', (
+    tester,
+  ) async {
+    final model = await _open(
+      tester,
+      pictureReview: {
+        'enabled': true,
+        'projectUrl': 'https://app.argos-ci.com/team/site',
+        'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+        'model': 'test/vision',
+      },
+    );
+    await tester.tap(find.byType(Toggle));
+    await tester.pump();
+    await tester.enterText(
+      find.byType(EditableText).first,
+      'https://app.argos-ci.com/team/other',
+    );
+    await tester.pump();
+    Btn done() => tester.widget<Btn>(find.widgetWithText(Btn, 'Done'));
+    expect(done().onTap, isNotNull);
+
+    await tester.tap(find.widgetWithText(Btn, 'Done'));
+    await tester.pumpAndSettle();
+
+    expect(model.draft!.pictureReviewEnabled, isFalse);
+    expect(
+      model.draft!.pictureReviewProjectUrl,
+      'https://app.argos-ci.com/team/other',
+    );
+    // The old project's token reference must not ride along to the new one.
+    expect(model.draft!.pictureReviewTokenRef, '');
+  });
+
+  testWidgets('Done without a change leaves the project clean', (tester) async {
+    final model = await _open(
+      tester,
+      pictureReview: {
+        'enabled': true,
+        'projectUrl': 'https://app.argos-ci.com/team/site',
+        'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+        'model': 'test/vision',
+      },
+    );
+    expect(model.dirty, isFalse);
+
+    await tester.tap(find.widgetWithText(Btn, 'Done'));
+    await tester.pumpAndSettle();
+
+    expect(model.dirty, isFalse);
+    expect(model.draft!.pictureReviewEnabled, isTrue);
+    expect(
+      model.draft!.pictureReviewProjectUrl,
+      'https://app.argos-ci.com/team/site',
+    );
+    expect(
+      model.draft!.pictureReviewTokenRef,
+      'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+    );
+    expect(model.draft!.pictureReviewModel, 'test/vision');
+  });
+
   testWidgets('it fits a 390 px phone', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;

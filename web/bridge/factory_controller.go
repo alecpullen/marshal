@@ -3617,6 +3617,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// parked worker: the resume that reloads its saved session comes first,
 	// exactly as a set_ready whose evidence changed already derives it
 	// (spec §3.3).
+	// stepBeforeResume is the step the parked worker's resume stands for: a
+	// restack or an update that the resume turns into is not an implement turn,
+	// so the agent move below never takes it (provider lists L7).
+	stepBeforeResume := kind
 	if kind == "implement" || kind == "publish" || kind == "seed" || kind == "restack" || kind == "update" || kind == "describe" {
 		if w := factoryWorker(i, "implementer"); w != nil && w.Parked {
 			if kind == "implement" && directCI != nil && factoryImplementerRouteChanged(i) {
@@ -3673,6 +3677,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// round (provider lists L7). A resume that leads to a restack, an update, a
 	// describe, a conflict repair or a check repair waits for its agent instead.
 	if mustMove != nil && kind == "resume" && role == "implementer" &&
+		stepBeforeResume != "restack" && stepBeforeResume != "update" &&
 		(resumeTo == "" || resumeTo == "implement") && base == "" && directCI == nil &&
 		conflictRepair == "" && factoryUnpublishedRoundStep(i) == "" &&
 		(factoryParkedResumeTo(i) == "" || factoryParkedResumeTo(i) == "implement") && mustMove(i) {

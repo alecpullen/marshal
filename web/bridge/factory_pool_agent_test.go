@@ -1044,3 +1044,31 @@ func parkAgentWorker(t *testing.T, store *FactoryStore, c *FactoryController, it
 	}
 	return got
 }
+
+// TestARestackWaitsForItsAgent pins that a restack which becomes due while an
+// agent's implementer is parked is not moved to a new worker: the restack is
+// the step the item owes, and it waits for the agent to have room (L7). The
+// move turns only a resume of the implement turn into a spawn, never a restack.
+func TestARestackWaitsForItsAgent(t *testing.T) {
+	i, published := stackedOnMergedNeed()
+	now := published.Add(time.Hour)
+	i.Stack.State = factoryStackRestacking
+	seat := agentPoolHaiku
+	if i.Workers[0].SpawnEffectID == "" {
+		i.Workers[0].SpawnEffectID = "spawn-agent"
+	}
+	i.Workers[0].Parked = true
+	i.Effects = append([]FactoryEffect{{ID: i.Workers[0].SpawnEffectID, Kind: "spawn", Status: "completed", WorkerRole: "implementer", PoolRoute: &seat}}, i.Effects...)
+	moved := func(FactoryItem) bool { return true }
+
+	next, e, err := advanceFactoryGated(emptyJournalView, i, movedBaseObservation(i), now, nil, moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e != nil && e.Kind == "spawn" {
+		t.Fatalf("a restack due on a parked agent's worker was moved to a new worker: %+v (decision %+v)", e, next.Decision)
+	}
+	if e == nil || e.Kind != "resume" {
+		t.Fatalf("derived %+v, want the parked worker resumed for the restack", e)
+	}
+}

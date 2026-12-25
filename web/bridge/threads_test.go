@@ -504,6 +504,13 @@ func TestThreadResumesAfterTheDaemonRestarts(t *testing.T) {
 		fx.mu.Unlock()
 		return child != nil && len(child.calls("session/prompt")) == 1
 	})
+	// The first daemon is gone, so it delivers nothing more: here it is still in
+	// this process, and the turn that ended may yet look for the next message.
+	gone, err := fx.srv.threadAvailable()
+	if err != nil {
+		t.Fatalf("threads unavailable: %v", err)
+	}
+	defer gone.lockThread(rec.ID)()
 	// The child is gone with the daemon that ran it.
 	pc := fx.f.projectChild(workDir)
 	pc.stop()

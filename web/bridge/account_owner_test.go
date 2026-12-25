@@ -199,6 +199,51 @@ func TestRefusedThreadMessageIsNotStored(t *testing.T) {
 	}
 }
 
+func TestOnlyTheOwnerStartsAThreadOnTheirAccount(t *testing.T) {
+	fx := newOwnerSendFixture(t)
+	before := len(fx.store().List())
+	body := map[string]any{
+		"projectId": fx.projectA, "runner": "claude@sam",
+		"message": map[string]string{"requestId": "req-start", "text": "first message"},
+	}
+	rec := doReq(t, fx.srv, http.MethodPost, "/api/threads", body, fx.person("bob"))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "account_owner") {
+		t.Fatalf("another person's thread = %d %s, want 403 account_owner", rec.Code, rec.Body.String())
+	}
+	if after := len(fx.store().List()); after != before {
+		t.Fatalf("a refused start stored a thread: %d threads, want %d", after, before)
+	}
+	rec = doReq(t, fx.srv, http.MethodPost, "/api/threads", body, fx.person("sam@example.com"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("owner's thread = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOnlyTheOwnerStartsAConversationOnTheirAccount(t *testing.T) {
+	f, srv, root, ctl, _ := spawnAgentEnv(t, nil)
+	answer := ownerExternalAgents(map[string]any{
+		"claude@sam": ownerAgentEntry("Claude Agent (Sam)", "sam@example.com", true),
+	})
+	answer["allowed"] = true
+	answerConfig(ctl, "config/external_agents", answer)
+	srv.SetWebIdentity(WebIdentity{Network: "unix", Header: "X-Auth-User"})
+	start := func(person string) *httptest.ResponseRecorder {
+		return doReq(t, srv, http.MethodPost, "/api/agents",
+			map[string]any{"project": root, "agent": "claude@sam", "prompt": "first message"},
+			map[string]string{"X-Auth-User": person})
+	}
+	rec := start("bob")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "account_owner") {
+		t.Fatalf("another person's start = %d %s, want 403 account_owner", rec.Code, rec.Body.String())
+	}
+	if n := len(f.ws.Agents()); n != 0 {
+		t.Fatalf("a refused start made %d agents, want none", n)
+	}
+	if rec = start("sam@example.com"); rec.Code != http.StatusCreated {
+		t.Fatalf("owner's start = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+}
+
 func TestRefusedPromptLeavesNoReceipt(t *testing.T) {
 	fx := newOwnerSendFixture(t)
 	const requestID = "req-refused"

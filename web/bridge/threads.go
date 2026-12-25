@@ -469,15 +469,8 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		}
 		return updated
 	}
-	projectIDs := current.ProjectIDs
-	if len(projectIDs) == 0 && s.fleet.ws != nil {
-		// Empty projectIds means every project registered on this daemon.
-		for _, root := range s.fleet.ws.Projects() {
-			if id, ok := s.fleet.ws.ProjectID(root); ok {
-				projectIDs = append(projectIDs, id)
-			}
-		}
-	}
+	// Empty projectIds means every project registered on this daemon.
+	projectIDs := s.threadProjectIDs(current.ProjectIDs)
 	additional := s.projectRootsForSession(projectIDs)
 	runner := strings.TrimSpace(current.Runner)
 	// A Marshal thread reads clean copies of its projects' code, prepared
@@ -1186,10 +1179,19 @@ func (s *Server) validateThreadRunner(ctx context.Context, runner string) error 
 func writeThreadError(w http.ResponseWriter, err error) {
 	status, code := http.StatusBadRequest, "invalid_input"
 	var accountOwner ErrAccountOwner
+	var threadPermission ErrThreadPermission
 	var unsupported ErrUnsupported
 	switch {
 	case errors.As(err, &accountOwner):
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": accountOwner.Error(), "code": "account_owner"})
+		return
+	case errors.As(err, &threadPermission):
+		writeJSON(w, http.StatusForbidden, contract.ThreadPermissionRefusal{
+			Error:    threadPermission.Error(),
+			Code:     contract.SpawnAgentNotAllowed,
+			Agent:    threadPermission.Title,
+			Projects: threadPermission.Roots,
+		})
 		return
 	case errors.As(err, &unsupported) && unsupported.Feature == "external_agents":
 		// The control agent cannot answer the external agents list (an older
@@ -1283,13 +1285,16 @@ func (s *Server) threadCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// A thread starts with a message, so its account's owner is asked before
-	// the thread is stored, as threadMessage asks for every later one (T8).
-	if s.fleet != nil {
-		if err := s.fleet.checkAccountOwner(r.Context(), body.Runner, requestActor(r.Context())); err != nil {
-			writeThreadError(w, err)
-			return
-		}
+	// A thread starts with a message, so its account's owner and the projects'
+	// permission are asked before the thread is stored, as threadMessage asks
+	// for every later one (T8).
+	var projectIDs []string
+	if projectID := strings.TrimSpace(body.ProjectID); projectID != "" {
+		projectIDs = []string{projectID}
+	}
+	if err := s.checkThreadSender(r.Context(), body.Runner, projectIDs, requestActor(r.Context())); err != nil {
+		writeThreadError(w, err)
+		return
 	}
 	rec, created, err := svc.store.Create(body, requestActor(r.Context()))
 	if err != nil {
@@ -1372,13 +1377,13 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	// A thread's runner is fixed at creation, so whose account it uses can be
-	// checked before the per-thread lock: the control-agent read must not stall
-	// this thread's delivery while it runs.
+	// A thread's runner is fixed at creation, so whose account it uses and the
+	// projects' permission can be checked before the per-thread lock: the
+	// control-agent reads must not stall this thread's delivery while they run.
 	pre, preErr := svc.store.Get(id)
-	var ownerErr error
-	if preErr == nil && s.fleet != nil {
-		ownerErr = s.fleet.checkAccountOwner(r.Context(), pre.Runner, requestActor(r.Context()))
+	var senderErr error
+	if preErr == nil {
+		senderErr = s.checkThreadSender(r.Context(), pre.Runner, pre.ProjectIDs, requestActor(r.Context()))
 	}
 	release := svc.lockThread(id)
 	defer release()
@@ -1391,11 +1396,11 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 		writeThreadError(w, errThreadClosed)
 		return
 	}
-	if ownerErr == nil && preErr != nil && s.fleet != nil {
-		ownerErr = s.fleet.checkAccountOwner(r.Context(), rec.Runner, requestActor(r.Context()))
+	if senderErr == nil && preErr != nil {
+		senderErr = s.checkThreadSender(r.Context(), rec.Runner, rec.ProjectIDs, requestActor(r.Context()))
 	}
-	if ownerErr != nil {
-		writeThreadError(w, ownerErr)
+	if senderErr != nil {
+		writeThreadError(w, senderErr)
 		return
 	}
 	if err := svc.store.PutPending(id, msg); err != nil {

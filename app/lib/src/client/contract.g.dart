@@ -36517,6 +36517,7 @@ class Thread {
     this.sessionID,
     required this.state,
     required this.line,
+    this.unsent,
     this.pending,
     this.restartedAt,
     this.startedBy,
@@ -36544,6 +36545,9 @@ class Thread {
   final ThreadState state;
   /// Line says in one sentence where it stands.
   final String line;
+  /// Unsent is the person's last message when it failed, so it can be read and sent
+  /// again. It is nil when the last message did not fail, and for a closed thread.
+  final ThreadUnsent? unsent;
   /// Pending is the request the thread's agent is waiting on while State is asking,
   /// so a list outside the thread can show the same ask and answer it.
   final PendingRequest? pending;
@@ -36589,6 +36593,10 @@ class Thread {
       sessionID: json['sessionId'] as String?,
       state: state,
       line: json['line'] as String,
+      unsent: _objectOrNull(
+        json['unsent'],
+        ThreadUnsent.fromJson,
+      ),
       pending: _objectOrNull(
         json['pending'],
         PendingRequest.fromJson,
@@ -36633,6 +36641,9 @@ class Thread {
     }
     json['state'] = rawEnums['state'] ?? state.wire;
     json['line'] = line;
+    if (unsent != null) {
+      json['unsent'] = unsent!.toJson();
+    }
     if (pending != null) {
       json['pending'] = pending!.toJson();
     }
@@ -36998,6 +37009,97 @@ class ThreadCreateRequest {
       json['options'] = options!;
     }
     json['message'] = message.toJson();
+    return json;
+  }
+}
+
+/// ThreadUnsent is a message of a thread that failed.
+class ThreadUnsent {
+  const ThreadUnsent({
+    required this.text,
+    this.attachments,
+  });
+
+  /// Text is the message, cut to 4 KiB for display. Sending it again sends all of it.
+  final String text;
+  /// Attachments is how many files it carried.
+  final int? attachments;
+
+  factory ThreadUnsent.fromJson(Map<String, dynamic> json) {
+    return ThreadUnsent(
+      text: json['text'] as String,
+      attachments: (json['attachments'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['text'] = text;
+    if (attachments != null) {
+      json['attachments'] = attachments;
+    }
+    return json;
+  }
+}
+
+/// ThreadResendRequest is POST /api/threads/{id}/resend: sends the failed message again
+/// under a new request ID.
+class ThreadResendRequest {
+  const ThreadResendRequest({
+    required this.requestID,
+  });
+
+  final String requestID;
+
+  factory ThreadResendRequest.fromJson(Map<String, dynamic> json) {
+    return ThreadResendRequest(
+      requestID: json['requestId'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    return json;
+  }
+}
+
+/// ThreadPermissionRefusal is the 403 body of a thread's start, message or resend refused
+/// because external agents may not run in one of its projects. Code is SpawnAgentNotAllowed.
+class ThreadPermissionRefusal {
+  const ThreadPermissionRefusal({
+    required this.error,
+    required this.code,
+    required this.agent,
+    required this.projects,
+  });
+
+  /// a sentence
+  final String error;
+  final String code;
+  /// the agent's title
+  final String agent;
+  /// Projects are the roots that are not allowed, in the thread's order; never empty.
+  final List<String> projects;
+
+  factory ThreadPermissionRefusal.fromJson(Map<String, dynamic> json) {
+    return ThreadPermissionRefusal(
+      error: json['error'] as String,
+      code: json['code'] as String,
+      agent: json['agent'] as String,
+      projects: _list(
+        json['projects'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['error'] = error;
+    json['code'] = code;
+    json['agent'] = agent;
+    json['projects'] = projects;
     return json;
   }
 }

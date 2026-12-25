@@ -1270,7 +1270,7 @@ void main() {
     final full = {
       'enabled': true,
       'projectUrl': 'https://app.argos-ci.com/team/site',
-      'tokenRef': 'vault:argos/team-site',
+      'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
       'model': 'ollama-cloud/glm-5.4',
     };
 
@@ -1286,7 +1286,10 @@ void main() {
         draft.pictureReviewProjectUrl,
         'https://app.argos-ci.com/team/site',
       );
-      expect(draft.pictureReviewTokenRef, 'vault:argos/team-site');
+      expect(
+        draft.pictureReviewTokenRef,
+        'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+      );
       expect(draft.pictureReviewModel, 'ollama-cloud/glm-5.4');
       expect(model.pictureReviewModelName, 'glm-5.4');
       expect(model.sourceOf(ProjectField.pictureReview), FieldSource.inherited);
@@ -1303,7 +1306,7 @@ void main() {
       expect(written['pictureReview'], {
         'enabled': false,
         'projectUrl': 'https://app.argos-ci.com/team/site',
-        'tokenRef': 'vault:argos/team-site',
+        'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
         'model': 'test/vision',
       });
     });
@@ -1339,7 +1342,19 @@ void main() {
     test('the token reference names the project in lower case', () {
       expect(
         pictureReviewTokenRef('https://argos.example.com/Team One/My_Site'),
-        'vault:argos/team-one-my-site',
+        'vault:argos/argos-2e-example-2e-com/team-20-one/my-5f-site',
+      );
+      // Two sites with the same project path, and two projects that would
+      // collapse under a lossy slug, still name distinct secrets.
+      expect(
+        pictureReviewTokenRef('https://app.argos-ci.com/team/site'),
+        isNot(
+          pictureReviewTokenRef('https://argos.internal.example/team/site'),
+        ),
+      );
+      expect(
+        pictureReviewTokenRef('https://argos.example.com/a-b/c'),
+        isNot(pictureReviewTokenRef('https://argos.example.com/a/b-c')),
       );
       expect(
         pictureReviewProjectName('https://app.argos-ci.com/team/site'),
@@ -1364,8 +1379,13 @@ void main() {
 
       await model.storePictureReviewToken('the-secret');
 
-      expect(stored_, [('vault:argos/team-site', 'the-secret')]);
-      expect(model.draft!.pictureReviewTokenRef, 'vault:argos/team-site');
+      expect(stored_, [
+        ('vault:argos/app-2e-argos-2d-ci-2e-com/team/site', 'the-secret'),
+      ]);
+      expect(
+        model.draft!.pictureReviewTokenRef,
+        'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+      );
       final draftJson = model.draft!.toJson(fixture.current);
       expect(jsonEncode(draftJson), isNot(contains('the-secret')));
     });

@@ -71,9 +71,9 @@ enum ProjectField {
   pictureReview,
 }
 
-/// The Argos project address's two path segments, when the address is an https
-/// project page with exactly two of them; null otherwise.
-List<String>? _argosSegments(String raw) {
+/// The Argos project page: its site and its two path segments, when the
+/// address is an https project page with exactly two of them; null otherwise.
+({String site, List<String> segments})? _argosProject(String raw) {
   final uri = Uri.tryParse(raw.trim());
   if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
   if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) return null;
@@ -86,45 +86,60 @@ List<String>? _argosSegments(String raw) {
   if (segments.length != 2 || segments.any((segment) => segment.isEmpty)) {
     return null;
   }
-  return segments;
+  final site = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+  return (site: site, segments: segments);
 }
 
+/// A vault-path-safe, injective slug: letters and digits stay as they are and
+/// anything else becomes `-<hex>-`, so two different names never slug alike.
 String _argosSlug(String part) {
   final out = StringBuffer();
   for (final rune in part.toLowerCase().runes) {
     final letter = rune >= 0x61 && rune <= 0x7a;
     final digit = rune >= 0x30 && rune <= 0x39;
-    out.write(
-      letter || digit || rune == 0x2d ? String.fromCharCode(rune) : '-',
-    );
+    if (letter || digit) {
+      out.writeCharCode(rune);
+    } else {
+      out.write('-${rune.toRadixString(16)}-');
+    }
   }
   return out.toString();
 }
 
 /// The vault reference a picture review token is stored under, as
-/// `vault:argos/<owner>-<project>` in lower case with anything but letters,
-/// digits and dashes made a dash. Empty when the address is not a project page.
+/// `vault:argos/<site>/<owner>/<project>`: the site is named so a token for
+/// one Argos site is never sent to another, and each segment is injectively
+/// slugged. Empty when the address is not a project page.
 String pictureReviewTokenRef(String projectUrl) {
-  final segments = _argosSegments(projectUrl);
-  if (segments == null) return '';
-  return 'vault:argos/${_argosSlug(segments[0])}-${_argosSlug(segments[1])}';
+  final project = _argosProject(projectUrl);
+  if (project == null) return '';
+  final segments = project.segments;
+  return 'vault:argos/${_argosSlug(project.site)}/'
+      '${_argosSlug(segments[0])}/${_argosSlug(segments[1])}';
 }
 
 /// The Argos project the address names, as "owner/project", or null when the
 /// address is not a project page.
 String? pictureReviewProjectName(String projectUrl) {
-  final segments = _argosSegments(projectUrl);
-  return segments == null ? null : '${segments[0]}/${segments[1]}';
+  final project = _argosProject(projectUrl);
+  return project == null
+      ? null
+      : '${project.segments[0]}/${project.segments[1]}';
 }
 
 /// The site the address names: its host, or null when the address is not a
 /// project page.
-String? pictureReviewSite(String projectUrl) {
-  final segments = _argosSegments(projectUrl);
-  if (segments == null) return null;
-  final uri = Uri.tryParse(projectUrl.trim());
-  if (uri == null) return null;
-  return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+String? pictureReviewSite(String projectUrl) => _argosProject(projectUrl)?.site;
+
+/// What the Picture review row shows for a model reference: the model's own
+/// half of it, or the whole reference when it names no provider.
+String pictureReviewModelNameOf(String ref) {
+  final model = ref.trim();
+  if (model.isEmpty) return '';
+  final slash = model.indexOf('/');
+  return slash >= 0 && slash < model.length - 1
+      ? model.substring(slash + 1)
+      : model;
 }
 
 /// A picture review setting that cannot be saved as it stands, in plain words.
@@ -1636,6 +1651,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   }) async {
     final draft = _draft;
     if (draft == null) return;
+    final secret = token.trim();
+    if (secret.isEmpty) {
+      throw const PictureReviewError('The Argos token is missing.');
+    }
     final ref = pictureReviewTokenRef(
       projectUrl ?? draft.pictureReviewProjectUrl,
     );
@@ -1648,20 +1667,21 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     if (put == null) {
       throw const PictureReviewError('This host cannot store secrets.');
     }
-    await put(ref, token);
-    _edit((draft) => draft.copyWith(pictureReviewTokenRef: ref));
+    await put(ref, secret);
+    // The draft must be the one this token was stored for: a reload or a
+    // project switch during the store leads elsewhere.
+    if (_draft == null || !identical(_draft, draft)) return;
+    if (pictureReviewTokenRef(draft.pictureReviewProjectUrl) != ref &&
+        projectUrl == null) {
+      return;
+    }
+    _edit((current) => current.copyWith(pictureReviewTokenRef: ref));
   }
 
   /// The model name the picture review row shows: the model's own half of the
   /// reference, or the whole reference when it names no provider.
-  String get pictureReviewModelName {
-    final model = (_draft?.pictureReviewModel ?? '').trim();
-    if (model.isEmpty) return '';
-    final slash = model.indexOf('/');
-    return slash >= 0 && slash < model.length - 1
-        ? model.substring(slash + 1)
-        : model;
-  }
+  String get pictureReviewModelName =>
+      pictureReviewModelNameOf(_draft?.pictureReviewModel ?? '');
 
   /// The Open Code Review profiles the host offered on the settings read, as
   /// safe descriptors: alias, digest, destination origin, model and whether it

@@ -12521,7 +12521,7 @@ Widget _pictureReviewSheet({
           ? {
               'enabled': true,
               'projectUrl': 'https://app.argos-ci.com/team/site',
-              'tokenRef': 'vault:argos/team-site',
+              'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
               'model': 'ollama-cloud/glm-5.4',
             }
           : null);

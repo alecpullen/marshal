@@ -80,7 +80,7 @@ void main() {
       pictureReview: {
         'enabled': true,
         'projectUrl': 'https://app.argos-ci.com/team/site',
-        'tokenRef': 'vault:argos/team-site',
+        'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
         'model': 'test/vision',
       },
     );
@@ -132,9 +132,14 @@ void main() {
     await tester.tap(find.widgetWithText(Btn, 'Done'));
     await tester.pumpAndSettle();
 
-    expect(calls, [('vault:argos/team-site', 'the-secret')]);
+    expect(calls, [
+      ('vault:argos/app-2e-argos-2d-ci-2e-com/team/site', 'the-secret'),
+    ]);
     expect(refDuringStore, '');
-    expect(model.draft!.pictureReviewTokenRef, 'vault:argos/team-site');
+    expect(
+      model.draft!.pictureReviewTokenRef,
+      'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+    );
     expect(model.draft!.pictureReviewEnabled, isTrue);
     expect(
       model.draft!.pictureReviewProjectUrl,
@@ -179,7 +184,7 @@ void main() {
       pictureReview: {
         'enabled': true,
         'projectUrl': 'https://app.argos-ci.com/team/site',
-        'tokenRef': 'vault:argos/team-site',
+        'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
         'model': 'test/vision',
       },
     );
@@ -240,7 +245,7 @@ void main() {
       pictureReview: {
         'enabled': true,
         'projectUrl': 'https://app.argos-ci.com/team/site',
-        'tokenRef': 'vault:argos/team-site',
+        'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
         'model': 'test/vision',
       },
     );

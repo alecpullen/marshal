@@ -705,6 +705,13 @@ func (g *generator) structClass(name string, st *ast.StructType, doc *ast.Commen
 	}
 	doc, keepUnknown := takeDirective(doc, keepUnknownDirective)
 	keepUnknown = keepUnknown && len(fields) > 0
+	if keepUnknown {
+		for _, f := range fields {
+			if f.dartName == "unknown" {
+				return "", g.unsupported(st.Pos(), fmt.Sprintf("field name collision: field %q maps to the Dart name \"unknown\" that %s declares", f.jsonName, keepUnknownDirective))
+			}
+		}
+	}
 
 	var b strings.Builder
 	writeDoc(&b, doc, "")

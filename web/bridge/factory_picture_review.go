@@ -819,13 +819,10 @@ func (p *factoryPictureReviews) review(ctx context.Context, item FactoryItem, se
 		}
 		first := bySHA[sha][0]
 		key := factoryPictureLookKey(settings.Model, "first", "", sha, "")
-		ans, cached, err := p.cachedLook(item.ID, key)
+		ans, cached := p.cachedLook(item.ID, key)
 		if !cached {
-			if err != nil {
-				neutral("the picture review could not read its record")
-				return
-			}
 			req := factoryLookRequest{Model: settings.Model, After: first.afterPath}
+			var err error
 			ans, err = p.lookWithRetry(ctx, req)
 			if err != nil {
 				if errors.Is(err, errPictureLookUnsupported) {
@@ -885,17 +882,14 @@ func (p *factoryPictureReviews) review(ctx context.Context, item FactoryItem, se
 		report := s.afterLook.Problem
 		beforeSHA := s.beforeSHA
 		secondKey := factoryPictureLookKey(settings.Model, "second", beforeSHA, s.afterSHA, report)
-		second, cached, err := p.cachedLook(item.ID, secondKey)
+		second, cached := p.cachedLook(item.ID, secondKey)
 		if !cached {
-			if err != nil {
-				neutral("the picture review could not read its record")
-				return
-			}
 			if expired() {
 				neutral("the picture review did not finish within 15 minutes")
 				return
 			}
 			req := factoryLookRequest{Model: settings.Model, After: s.afterPath, Before: s.beforePath, Report: report}
+			var err error
 			second, err = p.lookWithRetry(ctx, req)
 			if err != nil {
 				if errors.Is(err, errPictureLookUnsupported) {
@@ -983,15 +977,15 @@ func (p *factoryPictureReviews) review(ctx context.Context, item FactoryItem, se
 }
 
 // cachedLook reads one remembered answer.
-func (p *factoryPictureReviews) cachedLook(itemID, key string) (factoryLookAnswer, bool, error) {
+func (p *factoryPictureReviews) cachedLook(itemID, key string) (factoryLookAnswer, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	rec := p.readRecord(itemID)
 	look, ok := rec.Looks[key]
 	if !ok {
-		return factoryLookAnswer{}, false, nil
+		return factoryLookAnswer{}, false
 	}
-	return factoryLookAnswer{Fault: look.Fault, Problem: look.Problem}, true, nil
+	return factoryLookAnswer{Fault: look.Fault, Problem: look.Problem}, true
 }
 
 // storeLook remembers one answer, saving the record.

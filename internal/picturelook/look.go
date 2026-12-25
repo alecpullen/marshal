@@ -223,6 +223,9 @@ func (s *bytesSource) add(path string) (schema.ImageRef, error) {
 		return schema.ImageRef{}, fmt.Errorf("picturelook: %s is larger than %d bytes", path, maxPictureBytes)
 	}
 	mime := detectMime(data, path)
+	if mime == "" {
+		return schema.ImageRef{}, fmt.Errorf("picturelook: %s is not a PNG, JPEG or WebP picture", path)
+	}
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
 	s.images[hash] = storedImage{data: data, mime: mime}
@@ -245,5 +248,5 @@ func detectMime(data []byte, path string) string {
 	case strings.HasSuffix(lower, ".webp"):
 		return "image/webp"
 	}
-	return http.DetectContentType(data)
+	return ""
 }

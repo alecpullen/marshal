@@ -42,20 +42,24 @@ class TranscriptSpeaker extends StatelessWidget {
   }
 }
 
-/// The user's prompt, with the same reading role in either transcript layout.
+/// What a person typed: in a chat their bubble on the right, or — given a
+/// [speaker] — a named full-width row of a log.
 class TurnPrompt extends StatelessWidget {
   const TurnPrompt({
     super.key,
     required this.text,
-    this.bubble = false,
     this.speaker,
     this.at,
+    this.note,
   });
 
   final String text;
-  final bool bubble;
   final String? speaker;
   final DateTime? at;
+
+  /// Words over a bubble that say what kind of message it is, such as
+  /// "You steered". A row with a [speaker] says it there instead.
+  final String? note;
 
   @override
   Widget build(BuildContext context) {
@@ -75,26 +79,89 @@ class TurnPrompt extends StatelessWidget {
         ),
       );
     }
+    final note = this.note;
     return Align(
       alignment: Alignment.centerRight,
       child: Padding(
         padding: const EdgeInsets.only(left: Space.s32, bottom: Space.s16),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: bubble ? e.card : null,
-            border: bubble
-                ? null
-                : Border.all(color: e.border, width: Sizes.border),
-            borderRadius: BorderRadius.circular(
-              bubble ? Radii.sheet : Radii.control,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (note != null)
+              MetaData(
+                metaData: const NotCopied(),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: Space.s2),
+                  child: Text(note, style: e.small.tint(e.muted)),
+                ),
+              ),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: Layout.bubble),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: e.selected,
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(Radii.sheet),
+                    topRight: Radius.circular(Radii.sheet),
+                    bottomLeft: Radius.circular(Radii.sheet),
+                    bottomRight: Radius.circular(Radii.bar),
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Space.s16,
+                    vertical: Space.s8,
+                  ),
+                  child: Text(text, style: e.reading),
+                ),
+              ),
             ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Space.s12,
-              vertical: Space.s8,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// What the agent said, in a chat: its bubble on the left, outlined on `card`
+/// so it is never taken for the person's own.
+///
+/// The bubble pads its top and sides only: what it holds (`Narration`, a
+/// `StepHeader`) ends with its own space.
+class AgentBubble extends StatelessWidget {
+  const AgentBubble({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.only(right: Space.s24, bottom: Space.s8),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: Layout.bubble),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: e.card,
+              border: Border.all(color: e.border, width: Sizes.border),
+              borderRadius: const BorderRadius.only(
+                topLeft: Radius.circular(Radii.sheet),
+                topRight: Radius.circular(Radii.sheet),
+                bottomRight: Radius.circular(Radii.sheet),
+                bottomLeft: Radius.circular(Radii.bar),
+              ),
             ),
-            child: Text(text, style: e.reading),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.s16,
+                Space.s12,
+                Space.s16,
+                0,
+              ),
+              child: child,
+            ),
           ),
         ),
       ),

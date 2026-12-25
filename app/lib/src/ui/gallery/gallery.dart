@@ -2770,9 +2770,16 @@ class _GalleryState extends State<Gallery> {
       const Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TurnPrompt(
-            text: 'Clean up test fixtures nobody uses any more.',
-            bubble: true,
+          TurnPrompt(text: 'Clean up test fixtures nobody uses any more.'),
+          AgentBubble(
+            child: Narration(text: 'Twelve of them are read by nothing.'),
+          ),
+          TurnPrompt(text: 'Keep the golden ones.', note: 'You steered'),
+          WorkLine(
+            quiet: true,
+            words: 'Worked for 2 min · 3 steps',
+            open: false,
+            onTap: _noop,
           ),
           TurnPrompt(text: 'Two lines\nstay two lines', speaker: 'You'),
           TranscriptSpeaker('Agent'),

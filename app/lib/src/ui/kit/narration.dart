@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -164,11 +166,67 @@ class _NarrationState extends State<Narration> {
               ),
           ],
         );
+      case 'table':
+        return _table(context, node);
       case 'hr':
         return const Hairline();
       default:
         return Text(node.textContent, style: e.reading);
     }
+  }
+
+  /// A table whose columns share the width there is, so a cell wraps and the
+  /// table never overflows what holds it.
+  Widget _table(BuildContext context, md.Element node) {
+    final e = Ember.of(context);
+    final rows = [
+      for (final part
+          in node.children?.whereType<md.Element>() ?? const <md.Element>[])
+        for (final row
+            in part.children?.whereType<md.Element>() ?? const <md.Element>[])
+          (
+            head: part.tag == 'thead',
+            cells:
+                row.children?.whereType<md.Element>().toList() ??
+                const <md.Element>[],
+          ),
+    ];
+    final columns = rows.fold(
+      0,
+      (most, row) => math.max(most, row.cells.length),
+    );
+    if (columns == 0) return const SizedBox.shrink();
+    final rule = BorderSide(color: e.border, width: Sizes.border);
+    return Table(
+      border: TableBorder(top: rule, bottom: rule, horizontalInside: rule),
+      children: [
+        for (final row in rows)
+          TableRow(
+            children: [
+              for (var i = 0; i < columns; i++)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    0,
+                    Space.s4,
+                    Space.s8,
+                    Space.s4,
+                  ),
+                  child: Text.rich(
+                    TextSpan(
+                      children: i < row.cells.length
+                          ? _inline(
+                              context,
+                              row.cells[i].children,
+                              row.head ? e.bodyStrong : null,
+                            )
+                          : const [],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+      ],
+    );
   }
 
   /// The spans of one inline run, each role taken from the tokens.

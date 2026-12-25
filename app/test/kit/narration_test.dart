@@ -103,4 +103,24 @@ void main() {
     expect(words.style!.color, tokens().reading.color);
     expect(words.recognizer, isNull);
   });
+
+  testWidgets('a table is drawn in columns that wrap, not as run-on words', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 200,
+        child: Narration(
+          text:
+              '| Setting | Effect |\n|---|---|\n'
+              '| attempts | Every job of every project on this daemon |',
+        ),
+      ),
+    );
+    expect(find.byType(Table), findsOneWidget);
+    expect(find.text('Setting', findRichText: true), findsOneWidget);
+    expect(find.text('attempts', findRichText: true), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

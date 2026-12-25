@@ -358,12 +358,17 @@ class TalkDesk extends ChangeNotifier {
     );
   }
 
+  /// The threads' transcripts as they were last shown.
+  final stacks = StackCache();
+
   /// The transcript of a thread. Its agent is started first, since an idle
   /// one is closed.
   StackStore storeFor(String host, String threadId, String sessionId) =>
       StackStore(
         _clientFor(host),
         sessionId,
+        cache: stacks,
+        host: host,
         opener: () => threads.open(host, threadId),
       );
 

@@ -591,6 +591,42 @@ enum TranscriptKind {
   worker,
 }
 
+/// How far a message sent from here has got.
+enum OutgoingState { sending, sent, queued, failed }
+
+/// One message the person sent that the transcript does not hold yet.
+class Outgoing {
+  Outgoing({required this.text, required this.steer, required this.at});
+
+  /// The words as they were sent.
+  final String text;
+
+  /// Whether it joins a running turn.
+  final bool steer;
+
+  final DateTime at;
+
+  /// The ID it was admitted under, where the daemon records sends.
+  String? requestID;
+
+  OutgoingState state = OutgoingState.sending;
+
+  /// Why it was not sent, when it [failed].
+  String? why;
+
+  /// Whether the transcript may still receive it: false once it was refused.
+  bool mayArrive = true;
+
+  /// The person's messages the transcript held before this one was sent, so
+  /// that an equal earlier message is never taken for it.
+  Set<String>? seen;
+
+  /// Whether the transcript had not been read when it was sent.
+  bool unread = false;
+
+  bool get failed => state == OutgoingState.failed;
+}
+
 /// What one thread's screen remembers between rebuilds and between visits:
 /// the density, where the browse cursor is, whether the view follows the live
 /// end, which nodes the user folded, where the transcript was scrolled to,
@@ -720,6 +756,10 @@ class ThreadViewState extends ChangeNotifier {
   void rememberScroll(double offset) {
     _scrollOffset = offset;
   }
+
+  /// The row a long transcript is laid out from, kept with the scroll offset
+  /// that is measured from it; null when it is laid out from the top.
+  String? listOrigin;
 
   /// Where the transcript's top edge sits on its rows, or null before the
   /// transcript has read it. It is the reading place a relayout keeps, so an
@@ -857,11 +897,82 @@ class ThreadViewState extends ChangeNotifier {
   set draft(String value) {
     if (_draft == value) return;
     _draft = value;
+    _draftRevision++;
     // Typing is what a debounced save follows; a draft this device set
     // programmatically (an adopted shared text, a clear after a send) is
     // handled by the callers that know what it means.
     _scheduleSave();
+    _notifyComposer();
+  }
+
+  /// Moves with every change to [draft].
+  int get draftRevision => _draftRevision;
+  int _draftRevision = 0;
+
+  /// The revision of a draft that is on its way, or null.
+  int? _sendingRevision;
+
+  /// What the field shows: nothing while the draft is on its way, so a send
+  /// empties it at once. The draft itself is kept until the send is answered.
+  String get fieldText => _sendingRevision == _draftRevision ? '' : _draft;
+
+  /// Takes the draft out of the field while it is sent.
+  void holdDraft() {
+    _sendingRevision = _draftRevision;
+    _notifyComposer();
+  }
+
+  /// Puts whatever the draft still holds back in the field.
+  void releaseDraft() {
+    if (_sendingRevision == null) return;
+    _sendingRevision = null;
+    _notifyComposer();
+  }
+
+  /// Moves with every change a transcript has to draw, and never with typing.
+  int get readingRevision => _readingRevision;
+  int _readingRevision = 0;
+
+  @override
+  void notifyListeners() {
+    _readingRevision++;
+    super.notifyListeners();
+  }
+
+  void _notifyComposer() => super.notifyListeners();
+
+  /// The messages sent from here that the transcript does not hold yet, in
+  /// the order they were sent.
+  List<Outgoing> get outgoing => _outgoing;
+  List<Outgoing> _outgoing = const [];
+
+  void addOutgoing(Outgoing message) {
+    _outgoing = [
+      // Sent again: the earlier failure has been answered.
+      for (final earlier in _outgoing)
+        if (!(earlier.failed && earlier.text == message.text)) earlier,
+      message,
+    ];
     notifyListeners();
+  }
+
+  void removeOutgoing(Outgoing message) {
+    _outgoing = [
+      for (final other in _outgoing)
+        if (!identical(other, message)) other,
+    ];
+    notifyListeners();
+  }
+
+  /// Tells the screens that an [Outgoing] changed.
+  void outgoingChanged() => notifyListeners();
+
+  /// Drops the messages the transcript now holds, while it is being drawn.
+  void outgoingArrived(Set<Outgoing> arrived) {
+    _outgoing = [
+      for (final message in _outgoing)
+        if (!arrived.contains(message)) message,
+    ];
   }
 
   /// The send this thread's draft was last posted as, while the bridge has not

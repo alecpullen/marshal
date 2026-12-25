@@ -155,6 +155,23 @@ Added 2026-12-25. The two layouts first looked almost the same, so:
   coding sessions and other subagents open in Flat. The person's choice is kept
   on the device, one for chats and one for coding sessions.
 
+### 4.8 Sending and opening
+
+- **T24. A sent message is drawn at once,** at the end, in the layout's look,
+  in the frame after Send; the field empties in that frame and the list goes to
+  it. "Sending" is said only after a second. The draft is kept until the send
+  is answered, and put back in the field when it failed; a message that was
+  refused or not confirmed says so under itself. The real message replaces it:
+  it is the first of the person's messages the transcript did not hold at the
+  send, with the same words, and no two sends take the same one.
+- **T25. A steer is the person's words.** The agent's side stores it behind
+  `[user steering, mid-turn]: `; the Studio's model takes that off, once, for
+  every place that reads it. A steer not yet taken up says "Waiting for the
+  current step".
+- **T26. A transcript opened again is drawn at once** from what it showed,
+  marked old until it is read again. A list of more than 200 rows is laid out
+  from near its end, so opening it builds what it shows.
+
 ## 5. Marshal's page
 
 ### 5.1 Stories

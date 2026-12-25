@@ -162,7 +162,7 @@ class ThreadComposer extends StatefulWidget {
 
 class _ThreadComposerState extends State<ThreadComposer> {
   late final TextEditingController _text = TextEditingController(
-    text: widget.view.draft,
+    text: widget.view.fieldText,
   );
   final _focus = FocusNode(debugLabel: 'composer');
 
@@ -225,9 +225,9 @@ class _ThreadComposerState extends State<ThreadComposer> {
   /// rest, so the person types on from the end. A sync that would not change
   /// the text does nothing, so a caret moved while typing stays put.
   void _syncFromThread() {
-    if (_text.text == widget.view.draft) return;
+    if (_text.text == widget.view.fieldText) return;
     _text
-      ..text = widget.view.draft
+      ..text = widget.view.fieldText
       ..selection = TextSelection.collapsed(offset: _text.text.length);
   }
 
@@ -236,7 +236,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
     // change: a "/" at the start opens the command menu, and typing after it
     // filters what that menu lists.
     widget.model.draftChanged(_text.text);
-    if (widget.view.draft == _text.text) return;
+    if (widget.view.fieldText == _text.text) return;
     widget.view.draft = _text.text;
   }
 

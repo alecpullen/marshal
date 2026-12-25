@@ -485,3 +485,42 @@ func (w *Worker) retryBudget(ctx context.Context, job Job) (attempts int, pause 
 
 The path is /home/u/projects/marshal/internal/queue/testdata/retries/very_long_fixture_name_with_no_break.json.
 """;
+
+/// A running turn the person steered, stored as the agent stores it.
+StackSnapshot steeredSnapshot() => const StackSnapshot(
+  sessionID: 's-steer',
+  rev: 1,
+  roots: ['turn:1'],
+  nodes: [
+    WireNode(
+      id: 'turn:1',
+      kind: 'turn',
+      children: ['msg:1', 'step:1', 'msg:2'],
+    ),
+    WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content: 'Why are jobs running twice?',
+      ),
+    ),
+    WireNode(
+      id: 'step:1',
+      kind: 'step',
+      parent: 'turn:1',
+      step: WireStep(headline: 'Reading the queue', startedAt: 1000),
+    ),
+    WireNode(
+      id: 'msg:2',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        contentType: 'steering',
+        content: '[user steering, mid-turn]: Look at the worker first.',
+      ),
+    ),
+  ],
+);

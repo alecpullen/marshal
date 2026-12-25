@@ -975,6 +975,7 @@ class _TalkPageState extends State<TalkPage> {
                   workHeading: (ids, duration) => _saved(ids, duration, beside),
                   store: store,
                   view: view,
+                  unsentText: thread.unsent?.text,
                   asks: asks,
                   asksFlush: true,
                   asksNameHost: widget.desk.store.hosts.length > 1,

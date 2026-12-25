@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
@@ -51,15 +53,28 @@ class TurnPrompt extends StatelessWidget {
     this.speaker,
     this.at,
     this.note,
+    this.maxLines,
   });
 
   final String text;
+
+  /// The most lines of [text] shown, where the words are only a reminder of
+  /// what was sent.
+  final int? maxLines;
+
   final String? speaker;
   final DateTime? at;
 
   /// Words over a bubble that say what kind of message it is, such as
   /// "You steered". A row with a [speaker] says it there instead.
   final String? note;
+
+  Widget _words(Ember e) => Text(
+    text,
+    style: e.reading,
+    maxLines: maxLines,
+    overflow: maxLines == null ? null : TextOverflow.ellipsis,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -74,7 +89,7 @@ class TurnPrompt extends StatelessWidget {
             const Hairline(),
             const SizedBox(height: Space.s12),
             TranscriptSpeaker(speaker, at: at),
-            Text(text, style: e.reading),
+            _words(e),
           ],
         ),
       );
@@ -112,7 +127,7 @@ class TurnPrompt extends StatelessWidget {
                     horizontal: Space.s16,
                     vertical: Space.s8,
                   ),
-                  child: Text(text, style: e.reading),
+                  child: _words(e),
                 ),
               ),
             ),
@@ -165,6 +180,115 @@ class AgentBubble extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// A message sent from here that the transcript does not hold yet: the
+/// [message] as it will be drawn, what is happening to it under it, and, when
+/// it [failed], a way to put it away. The one look for a message not yet
+/// sent or not sent, wherever it is shown (design-system.md §5).
+class PendingMessage extends StatefulWidget {
+  const PendingMessage({
+    super.key,
+    required this.message,
+    this.bubble = true,
+    this.status,
+    this.slow,
+    this.failed = false,
+    this.details = const [],
+    this.actions = const [],
+  });
+
+  final Widget message;
+
+  /// Whether [message] is a bubble, so the words under it sit on its side.
+  final bool bubble;
+
+  /// What is happening, said at once.
+  final String? status;
+
+  /// What is said only once it has taken more than a second.
+  final String? slow;
+
+  final bool failed;
+
+  /// Quieter lines under the status: what goes with the message, or why
+  /// trying again did not work.
+  final List<String> details;
+
+  /// What can be done about it, under the words.
+  final List<Widget> actions;
+
+  @override
+  State<PendingMessage> createState() => _PendingMessageState();
+}
+
+class _PendingMessageState extends State<PendingMessage> {
+  Timer? _timer;
+  bool _late = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.slow == null) return;
+    _timer = Timer(const Duration(seconds: 1), () {
+      if (mounted) setState(() => _late = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final status = widget.status ?? (_late ? widget.slow : null);
+    final side = widget.bubble
+        ? CrossAxisAlignment.end
+        : CrossAxisAlignment.start;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        widget.message,
+        if (status != null ||
+            widget.details.isNotEmpty ||
+            widget.actions.isNotEmpty)
+          MetaData(
+            metaData: const NotCopied(),
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: Space.s12),
+              child: Column(
+                crossAxisAlignment: side,
+                children: [
+                  // The words and what can be done share a line where there
+                  // is room, so a failed message takes little of a phone.
+                  Wrap(
+                    alignment: widget.bubble
+                        ? WrapAlignment.end
+                        : WrapAlignment.start,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: Space.s8,
+                    runSpacing: Space.s4,
+                    children: [
+                      if (status != null)
+                        Text(
+                          status,
+                          style: e.small.tint(widget.failed ? e.err : e.muted),
+                        ),
+                      ...widget.actions,
+                    ],
+                  ),
+                  for (final line in widget.details)
+                    Text(line, style: e.small.tint(e.muted)),
+                ],
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

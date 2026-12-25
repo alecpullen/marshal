@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart'
@@ -349,6 +350,40 @@ class Composer extends StatelessWidget {
     ),
   );
 
+  /// Whether Return is the on-screen keyboard's new line.
+  static bool get _softKeyboard =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
+
+  /// Enter does what the Send button does; Shift+Enter is left to the field
+  /// for a new line, as every key is while an input method is composing.
+  KeyEventResult _sendKey(FocusNode node, KeyEvent event) {
+    if (event.logicalKey != LogicalKeyboardKey.enter &&
+        event.logicalKey != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
+    final keys = HardwareKeyboard.instance;
+    final chord = keys.isControlPressed || keys.isMetaPressed;
+    if (keys.isShiftPressed || keys.isAltPressed) return KeyEventResult.ignored;
+    if (!chord && _softKeyboard) return KeyEventResult.ignored;
+    // While a menu is open Enter picks from it.
+    if (suggestions != null) return KeyEventResult.ignored;
+    if (controller.value.composing.isValid) {
+      return KeyEventResult.ignored;
+    }
+    // Handled even when nothing is sent, so Enter never leaves a stray line.
+    if (event is KeyDownEvent && controller.text.trim().isNotEmpty) {
+      onSend?.call();
+    }
+    return KeyEventResult.handled;
+  }
+
+  /// [send] under the words that say which keys do it, where keys are typed.
+  Widget _sendTip(BuildContext context, Widget send) =>
+      _softKeyboard || MediaQuery.sizeOf(context).width < Layout.narrow
+      ? send
+      : Tip(message: 'Enter to send, Shift+Enter for a new line', child: send);
+
   Widget _paperclip() {
     if (attachChoices.isEmpty) {
       return IconBtn(
@@ -641,18 +676,23 @@ class Composer extends StatelessWidget {
                         const SingleActivator(LogicalKeyboardKey.escape): () =>
                             onSuggestionDismiss?.call(),
                       },
-                child: TextField(
-                  controller: controller,
-                  focusNode: focusNode,
-                  autofocus: autofocus,
-                  minLines: talk && picks.isNotEmpty ? 3 : 1,
-                  maxLines: 6,
-                  style: e.body,
-                  cursorColor: e.accent,
-                  onSubmitted: (_) => onSend?.call(),
-                  decoration: InputDecoration.collapsed(
-                    hintText: hint,
-                    hintStyle: e.body.tint(e.faint),
+                child: Focus(
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: _sendKey,
+                  child: TextField(
+                    controller: controller,
+                    focusNode: focusNode,
+                    autofocus: autofocus,
+                    minLines: talk && picks.isNotEmpty ? 3 : 1,
+                    maxLines: 6,
+                    style: e.body,
+                    cursorColor: e.accent,
+                    onSubmitted: (_) => onSend?.call(),
+                    decoration: InputDecoration.collapsed(
+                      hintText: hint,
+                      hintStyle: e.body.tint(e.faint),
+                    ),
                   ),
                 ),
               ),
@@ -686,20 +726,22 @@ class Composer extends StatelessWidget {
                   children: [
                     if (running && onStop != null)
                       Btn('Stop', icon: Glyphs.stop, onTap: onStop),
-                    if (talk)
-                      Btn.primary(
-                        '',
-                        icon: Glyphs.arrow_up,
-                        semanticLabel:
-                            sendBlocked ?? (running ? 'Steer' : 'Send'),
-                        onTap: onSend,
-                      )
-                    else
-                      Btn.primary(
-                        running ? 'Steer' : 'Send',
-                        icon: Glyphs.arrow_up,
-                        onTap: onSend,
-                      ),
+                    _sendTip(
+                      context,
+                      talk
+                          ? Btn.primary(
+                              '',
+                              icon: Glyphs.arrow_up,
+                              semanticLabel:
+                                  sendBlocked ?? (running ? 'Steer' : 'Send'),
+                              onTap: onSend,
+                            )
+                          : Btn.primary(
+                              running ? 'Steer' : 'Send',
+                              icon: Glyphs.arrow_up,
+                              onTap: onSend,
+                            ),
+                    ),
                   ],
                 ),
               ],

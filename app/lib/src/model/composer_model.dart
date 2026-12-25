@@ -1119,8 +1119,33 @@ class ComposerModel extends ChangeNotifier {
     _draftReceipt = null;
     _lastReceiptState = null;
     final request = _requestFor(message);
+    // Drawn and taken out of the field before anything is waited for.
+    final out = Outgoing(text: message, steer: _running, at: DateTime.now());
+    view.addOutgoing(out);
+    view.holdDraft();
+    final revision = view.draftRevision;
+    try {
+      await _post(out, request, clearLine: clearLine, revision: revision);
+    } finally {
+      _settleOutgoing(out);
+      view.releaseDraft();
+    }
+  }
+
+  Future<void> _post(
+    Outgoing out,
+    PromptRequest request, {
+    required String clearLine,
+    required int revision,
+  }) async {
+    final message = request.text;
     if (await _records()) {
-      await _sendRecorded(request, clearLine: clearLine);
+      await _sendRecorded(
+        out,
+        request,
+        clearLine: clearLine,
+        revision: revision,
+      );
       return;
     }
     final steer = _running;
@@ -1143,7 +1168,7 @@ class ComposerModel extends ChangeNotifier {
       }
       // Only a prompt transmits the chips: a steer carries text alone, so its
       // chips stay for the send that will carry them.
-      _clearDraft(clearLine, sent: steer ? null : request);
+      _clearDraft(clearLine, sent: steer ? null : request, revision: revision);
     } catch (error) {
       _failure = _words(error);
     }
@@ -1172,11 +1197,14 @@ class ComposerModel extends ChangeNotifier {
   /// attachments in that snapshot are consumed: a chip added while the request
   /// was in flight was not sent, and a chip on a line that never transmitted it
   /// — a steer, a headless command — is not the send's either.
-  void _clearDraft(String acknowledged, {PromptRequest? sent}) {
+  void _clearDraft(String acknowledged, {PromptRequest? sent, int? revision}) {
     // Compared without surrounding whitespace: a send trims what it posts, so
     // a draft that differs only by a trailing space is still the text the
     // daemon just acknowledged.
-    if (view.draft.trim() == acknowledged.trim()) {
+    // And only if nobody typed since: the same words typed again while the
+    // first were on their way are the next message.
+    if ((revision == null || view.draftRevision == revision) &&
+        view.draft.trim() == acknowledged.trim()) {
       view.draft = '';
       unawaited(view.clearSharedDraft());
     }
@@ -1195,8 +1223,10 @@ class ComposerModel extends ChangeNotifier {
   /// reuses the ID, so it resolves the send already made instead of making a
   /// second one.
   Future<void> _sendRecorded(
+    Outgoing out,
     PromptRequest request, {
     required String clearLine,
+    required int revision,
   }) async {
     final steer = _running;
     final record = steer ? _recordSteer : _recordPrompt;
@@ -1226,6 +1256,7 @@ class ComposerModel extends ChangeNotifier {
       links: steer ? const [] : request.links ?? const [],
       attachments: steer ? const [] : request.attachments ?? const [],
     );
+    out.requestID = pending.requestID;
     view.pendingSend = pending;
     notifyListeners();
     try {
@@ -1233,7 +1264,7 @@ class ComposerModel extends ChangeNotifier {
           ? await recordRequest(request, pending.requestID)
           : await record!(message, pending.requestID);
       if (_disposed) return;
-      _takeReply(pending, reply, clearLine: clearLine);
+      _takeReply(pending, reply, clearLine: clearLine, revision: revision);
     } catch (error) {
       if (_disposed) return;
       // The answer never arrived. Whether the bridge admitted the send is
@@ -1259,6 +1290,7 @@ class ComposerModel extends ChangeNotifier {
     PendingSend pending,
     SendReply reply, {
     required String clearLine,
+    int? revision,
   }) {
     final receipt = reply.receipt;
     // Every answer supersedes the last receipt: what a previous send became is
@@ -1276,7 +1308,7 @@ class ComposerModel extends ChangeNotifier {
         drainID: reply.drainID,
       );
       view.pendingSend = null;
-      _clearDraft(clearLine, sent: pending.request);
+      _clearDraft(clearLine, sent: pending.request, revision: revision);
       return;
     }
     if (reply.draining) {
@@ -1340,10 +1372,56 @@ class ComposerModel extends ChangeNotifier {
     view.pendingSend = pending.withStanding(
       reply.replayed ? SendStanding.replayed : SendStanding.accepted,
     );
-    _clearDraft(clearLine, sent: pending.request);
+    _clearDraft(clearLine, sent: pending.request, revision: revision);
     if (!pending.steer) {
       _running = true;
       _cancellationRequested = false;
+    }
+  }
+
+  /// Says what became of [out]: by its own request ID where the daemon
+  /// records sends, and by the call's own end where it does not.
+  void _settleOutgoing(Outgoing out) {
+    final pending = view.pendingSend;
+    final mine = out.requestID != null && pending?.requestID == out.requestID;
+    out.mayArrive = true;
+    out.why = null;
+    if (mine) {
+      switch (pending!.standing) {
+        case SendStanding.sending:
+          out.state = OutgoingState.sending;
+        case SendStanding.accepted:
+        case SendStanding.replayed:
+          out.state = OutgoingState.sent;
+        case SendStanding.refused:
+        case SendStanding.conflict:
+          out.state = OutgoingState.failed;
+          out.mayArrive = false;
+          out.why = 'Not sent. ${_failure ?? 'The daemon did not take it.'}';
+        case SendStanding.unknown:
+          out.state = OutgoingState.failed;
+          out.why =
+              'Not confirmed. ${_failure ?? 'No answer says it arrived.'}';
+      }
+    } else if (out.requestID != null && _draftReceipt != null) {
+      out.state = OutgoingState.queued;
+    } else if (_failure != null) {
+      out.state = OutgoingState.failed;
+      out.why = 'Not sent. $_failure';
+    } else {
+      out.state = OutgoingState.sent;
+    }
+    view.outgoingChanged();
+  }
+
+  /// Settles the message the pending send drew, after a retry or a reconcile.
+  void _settlePending() {
+    final id = view.pendingSend?.requestID;
+    for (final out in view.outgoing) {
+      if (id != null && out.requestID == id) {
+        _settleOutgoing(out);
+        return;
+      }
     }
   }
 
@@ -1391,6 +1469,7 @@ class ComposerModel extends ChangeNotifier {
       }
     }
     view.pendingSend = pending.withStanding(SendStanding.sending);
+    _settlePending();
     notifyListeners();
     try {
       final reply = recordRequest != null
@@ -1406,6 +1485,7 @@ class ComposerModel extends ChangeNotifier {
       view.pendingSend = pending.withStanding(SendStanding.unknown);
     }
     if (_disposed) return;
+    _settlePending();
     notifyListeners();
   }
 
@@ -1432,6 +1512,7 @@ class ComposerModel extends ChangeNotifier {
         // No record of it: the bridge never admitted this send, so it cannot
         // have run. The draft is safe to send again.
         view.pendingSend = pending.withStanding(SendStanding.refused);
+        _settlePending();
         return;
       }
       view.pendingSend = pending.withStanding(_standingOf(receipt));
@@ -1454,6 +1535,7 @@ class ComposerModel extends ChangeNotifier {
       if (_disposed) return;
       _failure = _words(error);
     }
+    _settlePending();
     notifyListeners();
   }
 

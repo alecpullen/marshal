@@ -3,7 +3,7 @@
 │ Draft the queue view                                        3h ││ Merge the queue view           │
 │   ▰▱▱▱▱ Ship the plan?                          ⏎ Review plans ││ #412                           │
 │ Build the queue view                                        2h ││                                │
-│   ▰▱▱▱▱ Waits for draft the queue view                         ││ The work is ready to finish    │
+│   ▰▱▱▱▱ Waits for “Draft the queue view”                       ││ The work is ready to finish    │
 │ Other work items (4)                                           ││ 1 pull request                 │
 │ Land the queue view                                     1h 30m ││ [1] Complete                   │
 │   ▰▰▱▱▱ Implementing                                           ││ [2] Merge and complete         │

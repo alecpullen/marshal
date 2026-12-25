@@ -774,7 +774,7 @@ String _nowLine(
       final title = titles[need.itemID];
       return title == null
           ? 'Ready to merge after $short'
-          : 'Ready to merge after ${_lower(title)} ($short)';
+          : 'Ready to merge after ${_quoted(title)} ($short)';
     case FloorWaitGroup.you:
       // A plan change waiting for its authorization is what the person has to
       // answer, and the row says so rather than "Waits for you": the change
@@ -890,22 +890,18 @@ String _queuedNowLine(
       if (title == null) return 'Waiting for another work item to finish';
       final rest = partners.length - 1;
       final more = rest > 0 ? ' and $rest more' : '';
-      return 'Waiting for ${_lower(title)}$more to finish';
+      return 'Waiting for ${_quoted(title)}$more to finish';
     case 'need':
       // The bridge names the holder of a held need (D9).
       final held = waitingOnHeldWords(status);
       if (held.isNotEmpty) return held;
-      if (needs.isEmpty) return 'Waits for a need';
-      final title = titles[needs.first];
-      return title == null ? 'Waits for a need' : 'Waits for ${_lower(title)}';
+      final title = _neededTitle(status, needs, titles);
+      return title == null ? 'Waits for a need' : 'Waits for ${_quoted(title)}';
   }
   // No status, or a party a newer bridge named: the item's own needs are the
   // only evidence there is, and an absent one is not a free lane.
-  if (needs.isNotEmpty) {
-    final title = titles[needs.first];
-    return title == null ? 'Waits for a need' : 'Waits for ${_lower(title)}';
-  }
-  return 'Waits for its turn';
+  final title = _neededTitle(null, needs, titles);
+  return title == null ? 'Waits for its turn' : 'Waits for ${_quoted(title)}';
 }
 
 /// Whether the item waits on its worker, the one party a reason beside the
@@ -941,9 +937,26 @@ String _firstLine(String text) {
   return '';
 }
 
-/// A title that reads inside a sentence: "Waits for the queue view".
-String _lower(String title) =>
-    title.isEmpty ? title : title[0].toLowerCase() + title.substring(1);
+/// A work item's title inside a sentence, as written and in quotes:
+/// "Waits for “Claude's plan usage”".
+String _quoted(String title) => '\u201C$title\u201D';
+
+/// The title of the item a need wait names: the first of the status's
+/// `waitingItems`, else the first of [needs]. Null when neither names one, or
+/// when [titles] does not hold it.
+String? _neededTitle(
+  FactoryItemStatus? status,
+  List<String> needs,
+  Map<String, String> titles,
+) {
+  final names = status?.waitingItems ?? const <String>[];
+  final id = names.isNotEmpty
+      ? names.first
+      : needs.isNotEmpty
+      ? needs.first
+      : null;
+  return id == null ? null : titles[id];
+}
 
 /// `"<programme> · <n of m> · #<pr>"`, parts left out when unknown.
 ///

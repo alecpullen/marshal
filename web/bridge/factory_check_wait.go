@@ -104,3 +104,66 @@ func factoryMarkChecks(ci *FactoryCI, expected, chosen []FactoryCheckKey, never 
 		}
 	}
 }
+
+// NeverReports reports whether key is known not to report in repoID (spec N1),
+// from the rounds of every item the store holds, archived ones included. It reads
+// them under the store's lock and copies nothing.
+func (s *FactoryStore) NeverReports(repoID string, key FactoryCheckKey, now time.Time) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	heads := map[string]bool{}
+	for _, i := range s.items {
+		if i.RepoID != repoID {
+			continue
+		}
+		for _, r := range i.Rounds {
+			if r.CI == nil {
+				continue
+			}
+			for _, c := range r.CI.Checks {
+				if c.Key != key {
+					continue
+				}
+				if c.Status == "completed" {
+					if !r.CI.ObservedAt.IsZero() && now.Sub(r.CI.ObservedAt) <= factoryCheckIdleReset {
+						return false
+					}
+					continue
+				}
+				if c.Idle || factoryCheckIdle(*r.CI, c) {
+					head := r.CI.HeadSHA
+					if head == "" {
+						head = r.HeadSHA
+					}
+					if head != "" {
+						heads[head] = true
+					}
+				}
+			}
+		}
+	}
+	return len(heads) >= factoryCheckIdleHeads
+}
+
+// markChecks is factoryMarkChecks with item's own plan, project settings and
+// repository. Settings that cannot be read choose nothing. A nil ci, or an item
+// with no approval, is left as it is.
+func (c *FactoryController) markChecks(item FactoryItem, ci *FactoryCI) {
+	if c == nil || ci == nil || len(item.Approvals) == 0 {
+		return
+	}
+	expected := item.Approvals[len(item.Approvals)-1].Config.ExpectedChecks
+	var chosen []FactoryCheckKey
+	if c.projectSettings != nil {
+		if ps, ok := c.projectSettings(item.ProjectRoot); ok && ps.FactoryDefaults != nil {
+			chosen = ps.FactoryDefaults.ChecksNotWaited
+		}
+	}
+	never := func(k FactoryCheckKey) bool {
+		return c.store != nil && c.store.NeverReports(item.RepoID, k, c.now())
+	}
+	factoryMarkChecks(ci, expected, chosen, never)
+}

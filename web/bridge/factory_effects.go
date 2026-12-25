@@ -94,6 +94,9 @@ type factoryEffects struct {
 	// candidate. Nil uses session/verification_run on the worker's own session;
 	// a test states the typed evidence through this seam.
 	acceptance factoryAcceptanceExecutor
+	// markChecks stamps what is known about pending checks on evidence just
+	// read from the forge. Nil stamps nothing.
+	markChecks func(item FactoryItem, ci *FactoryCI)
 }
 
 func NewFactoryEffects(fleet *Fleet) FactoryEffects {
@@ -131,6 +134,15 @@ func (f *factoryEffects) setPictureStore(p *factoryPictureStore) {
 			local.git.pictures = p
 		}
 	}
+}
+
+// setMarkChecks installs the controller's stamp for evidence read from the
+// forge. A nil fn stamps nothing.
+func (f *factoryEffects) setMarkChecks(fn func(item FactoryItem, ci *FactoryCI)) {
+	if f == nil {
+		return
+	}
+	f.markChecks = fn
 }
 
 // CheckpointWorkerWorktree commits a stalled worker's uncommitted worktree
@@ -608,6 +620,9 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			o.setError(e)
 			return o, e
 		} else {
+			if f.markChecks != nil {
+				f.markChecks(item, &ci)
+			}
 			o.CI = &ci
 		}
 	}
@@ -1293,6 +1308,9 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 		if !draft {
 			ci, ciErr := forge.ObserveFactoryCI(ctx, repo, e.ExpectedHead, cred)
+			if ciErr == nil && f.markChecks != nil {
+				f.markChecks(item, &ci)
+			}
 			conf := item.Approvals[len(item.Approvals)-1].Config
 			ciState, _ := EvaluateFactoryCI(ci, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
 			if !factoryPRMatches(item, after) || after.State != "open" || after.HeadSHA != e.ExpectedHead || after.BaseSHA != e.ExpectedBase || ciErr != nil || ciState != "passed" {

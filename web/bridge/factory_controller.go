@@ -5480,6 +5480,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	if store != nil {
 		if fx, ok := effects.(*factoryEffects); ok && fx != nil {
 			fx.setPictureStore(&store.pictures)
+			fx.setMarkChecks(c.markChecks)
 		}
 	}
 	if store != nil {

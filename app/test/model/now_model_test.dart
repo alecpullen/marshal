@@ -368,6 +368,32 @@ void main() {
     );
   });
 
+  test('an awaited check attaches its own ask instead of dropping it', () {
+    const awaited = FactoryAwaitedCheck(
+      name: 'Approval within Argos',
+      detail: '328 added — waiting for your decision',
+      url: 'https://argos.example.com/approval/1',
+    );
+    final orders = ordersOf([order('item-1', state: 'checking')]);
+    final statuses = {
+      ('strix', 'item-1'): statusOf(
+        id: 'item-1',
+        waitingOn: 'person',
+        awaitedCheck: awaited,
+      ),
+    };
+    final groups = nowGroups(
+      asks: [askOf('item-1:worker', title: 'A worker question')],
+      orders: orders,
+      statuses: statuses,
+      now: now,
+    );
+    final needs = groups.firstWhere((g) => g.kind == NowGroupKind.needsYou);
+    expect(needs.entries.length, 1);
+    expect(needs.entries.single.id, 'item-1');
+    expect(needs.entries.single.ask?.id, 'item-1:worker');
+  });
+
   test('a person wait with no awaited check and no ask is not listed', () {
     final orders = ordersOf([order('item-1', state: 'checking')]);
     final statuses = {

@@ -2560,6 +2560,54 @@ class FactoryStore extends ChangeNotifier {
     }
   }
 
+  /// Adds [check] to the checks [projectRoot] does not wait for. It changes
+  /// nothing when the check is already there. A settings document somebody else
+  /// changed meanwhile is read again and tried once more; any other failure is
+  /// thrown.
+  Future<void> doNotWaitFor(
+    String host,
+    String projectRoot,
+    FactoryCheckKey check,
+  ) async {
+    final owner = _ownerOf(host);
+    if (owner == null) throw StateError('no host named $host');
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final current = await owner.client.projectSettings(projectRoot);
+      final settings = current.settings;
+      final existing =
+          settings.factoryDefaults?.checksNotWaited ??
+          const <FactoryCheckKey>[];
+      if (existing.any(
+        (each) =>
+            each.kind == check.kind &&
+            each.name == check.name &&
+            each.appID == check.appID,
+      )) {
+        return;
+      }
+      final json = settings.toJson();
+      final factory = <String, dynamic>{
+        ...?(json['factoryDefaults'] as Map<String, dynamic>?),
+      };
+      factory['checksNotWaited'] = [
+        for (final each in existing) each.toJson(),
+        check.toJson(),
+      ];
+      json['factoryDefaults'] = factory;
+      final next = ProjectSettings.fromJson(json);
+      try {
+        await owner.client.putProjectSettings(
+          projectRoot,
+          next,
+          etag: current.etag,
+        );
+        return;
+      } on BridgeFailure catch (failure) {
+        if (failure.status != 412 || attempt > 0) rethrow;
+      }
+    }
+  }
+
   /// Says the work counts as done.
   Future<FactoryItem> complete(String host, String id) =>
       command(host, id, _command({'kind': 'complete'}));

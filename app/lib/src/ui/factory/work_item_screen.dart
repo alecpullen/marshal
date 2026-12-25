@@ -26,6 +26,7 @@ import '../shared/phone_back.dart';
 import 'activity_block.dart';
 import 'agents_tab.dart';
 import 'awaited_check_block.dart';
+import 'optional_check_block.dart';
 import '../now/now_asks.dart' show ItemPageHold, NowAskDesk;
 import 'item_asks.dart';
 import 'overview_sections.dart';
@@ -209,6 +210,7 @@ class WorkItemScreen extends StatefulWidget {
     this.workerAsks = const [],
     this.warnings = const [],
     this.onAnswerWorkerAsk,
+    this.onDoNotWait,
     this.usage,
     this.onRetryUsage,
     this.onAuthorizePlanChange,
@@ -459,6 +461,10 @@ class WorkItemScreen extends StatefulWidget {
   /// Answers a worker's request, the way the inbox answers one. Null leaves the
   /// card drawn without a control that would do nothing.
   final AnswerAsk? onAnswerWorkerAsk;
+
+  /// Adds the optional check the item waits for to its project's settings, so
+  /// the factory stops waiting for it. Null leaves the block with no button.
+  final Future<void> Function()? onDoNotWait;
 
   /// The item's measured cost and time breakdown by phase, when the host
   /// reports it. Null leaves the section off: a caller that wired no usage
@@ -764,6 +770,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         why != null ||
         widget.workerAsks.isNotEmpty ||
         (live && item.awaitedCheck != null) ||
+        (live && item.optionalCheck != null) ||
         item.planChange?.awaitingPerson == true ||
         (!ready && (item.asks.isNotEmpty || item.completionReceipt != null));
     final column = <Widget>[
@@ -799,6 +806,14 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       if (why != null) ...[why, const SizedBox(height: Space.s16)],
       if (live && item.awaitedCheck != null) ...[
         AwaitedCheckBlock(check: item.awaitedCheck!),
+        const SizedBox(height: Space.s16),
+      ],
+      if (live && item.optionalCheck != null) ...[
+        OptionalCheckBlock(
+          check: item.optionalCheck!,
+          now: _now,
+          onDoNotWait: widget.onDoNotWait,
+        ),
         const SizedBox(height: Space.s16),
       ],
       // One stop is freezing this many queued items (blast radius design

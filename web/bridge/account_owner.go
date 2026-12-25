@@ -83,9 +83,16 @@ func (s *Server) checkSessionOwner(ctx context.Context, id string, by *Actor) er
 			return s.fleet.checkAccountOwner(ctx, a.ExternalAgent, by)
 		}
 	}
+	if s.threads == nil {
+		// A daemon without threads has no thread sessions to look in.
+		return nil
+	}
 	svc, err := s.threadAvailable()
 	if err != nil {
-		return nil
+		// The thread store could not answer, so we cannot tell whether this
+		// session belongs to a thread with an owner limit: refuse rather than
+		// let the message through.
+		return fmt.Errorf("%w: %v", ErrCoordinatorUnavailable, err)
 	}
 	for _, rec := range svc.store.List() {
 		if rec.SessionID == id {

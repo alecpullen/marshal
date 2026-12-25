@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -302,6 +303,24 @@ func TestMarshalsOwnAgentReadsNoAccounts(t *testing.T) {
 	}
 	if calls := ctl.calls("config/external_agents"); len(calls) != 0 {
 		t.Fatalf("Marshal's own agent and ActorOwner read accounts: %v", calls)
+	}
+}
+
+// TestSessionOwnerFailsClosedWhenThreadStoreIsUnavailable: when the thread
+// store cannot answer, the owner limit must not be dropped for a session that
+// may belong to a thread; the send is refused as unavailable.
+func TestSessionOwnerFailsClosedWhenThreadStoreIsUnavailable(t *testing.T) {
+	fx := newOwnerSendFixture(t)
+	fx.srv.threads.openErr = errors.New("thread store unreadable")
+	rec := doReq(t, fx.srv, http.MethodPost, "/api/sessions/"+fx.session+"/prompt",
+		map[string]string{"text": "hello", "requestId": "req-owner-open"}, fx.person("bob"))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("prompt with an unreadable thread store = %d %s, want 503", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	decodeBody(t, rec, &body)
+	if body["code"] != "unavailable" {
+		t.Errorf("code = %q, want unavailable", body["code"])
 	}
 }
 

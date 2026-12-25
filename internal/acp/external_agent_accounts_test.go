@@ -178,6 +178,7 @@ func TestOwnerOnlyNeedsAPerson(t *testing.T) {
 
 	for _, call := range []string{
 		`{"name":"claude","account":"bob","ownerOnly":true}`,
+		`{"name":"claude","account":"bob","person":"   ","ownerOnly":true}`,
 		`{"name":"claude","ownerOnly":true}`,
 		`{"name":"claude","account":"sam","person":""}`,
 	} {

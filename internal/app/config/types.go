@@ -1083,7 +1083,7 @@ func ValidExternalAgentName(name string) bool {
 // CheckExternalAgentOwner refuses a sign-in limited to its owner that does not
 // say whose it is.
 func CheckExternalAgentOwner(person string, ownerOnly bool) error {
-	if ownerOnly && person == "" {
+	if ownerOnly && strings.TrimSpace(person) == "" {
 		return errors.New("say whose account this is before limiting it to them")
 	}
 	return nil

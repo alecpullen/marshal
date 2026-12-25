@@ -237,3 +237,17 @@ func TestOwnerOnlySurvivesASave(t *testing.T) {
 		t.Fatal("an account with no limit came back limited")
 	}
 }
+
+// TestOwnerLimitRefusesAWhitespaceOwner: a whitespace-only person is no person,
+// so limiting a sign-in to it would lock it to nobody.
+func TestOwnerLimitRefusesAWhitespaceOwner(t *testing.T) {
+	if err := CheckExternalAgentOwner(" \t", true); err == nil {
+		t.Fatal("a whitespace-only owner was accepted")
+	}
+	if err := CheckExternalAgentOwner("", true); err == nil {
+		t.Fatal("an empty owner was accepted")
+	}
+	if err := CheckExternalAgentOwner("sam@example.com", true); err != nil {
+		t.Fatalf("a named owner = %v", err)
+	}
+}

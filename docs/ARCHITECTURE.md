@@ -249,6 +249,36 @@ lifetime; the tool call only *waits* for it. Design:
   noninteractive path (`Runtime.Quiesce`/`Close`) runs the same stop/join pass
   with `RequireDisplayed:false`, so a headless shutdown prompts nobody.
 
+## Reviewer throwaway sandbox
+
+A factory reviewer runs in Ask with the verify grant. A shell command Marshal
+cannot admit — one it cannot analyse, or one that writes, deletes or restores
+files — runs in a throwaway sandbox instead of being refused (B1,
+`docs/reviewer-sandbox/feature-spec.md`).
+
+- **The sandbox.** The restricted runner runs bubblewrap (Linux, version 0.11
+  or newer) with a read-only root, a throwaway overlay over the checkout and
+  the home folder, and a private network, PID and IPC namespace. Changes to
+  the checkout and home are discarded; the session's scratch folders (and
+  `.marshal/ui-shots` when the repository ignores it) are bound through.
+  Marshal's data/config folders, SSH, GnuPG and GitHub credentials, keyrings
+  and every existing local socket are hidden.
+- **Never faked.** Whether bubblewrap can contain is tried once on the
+  workspace and remembered for the life of the runner. Off Linux, or without
+  bubblewrap, today's verify refusals stand, and a command meant for the
+  sandbox answers `ErrCannotContain` rather than running outside it. Publishing,
+  environment changes, `sudo`, catastrophe and deny/confirm rules are never
+  contained.
+- **What the reader sees.** A contained result and a settled background job
+  say they ran in a throwaway sandbox with no network and discarded changes.
+  The verify prompt tells the reviewer that, so it combines work that must
+  happen together into one command.
+- **Packages and external agents.** The factory writes the newest implementer's
+  checkout path of the same approval into `marshal-packages` in the reviewer
+  checkout's git directory; the sandbox mounts its installed `node_modules`
+  when the lockfiles match. An external agent or a workspace agent is skipped:
+  external agents run their own commands and are unchanged (B8, B9).
+
 ## Design principles
 
 - **Local-friendly** — defaults assume no built-in providers; remote providers are opt-in.

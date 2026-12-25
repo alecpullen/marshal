@@ -258,6 +258,9 @@ type CommandRequest struct {
 	// os.Stdin, never a PTY, so the secret cannot be echoed or captured. The
 	// caller MUST zero the slice after Run returns.
 	Stdin []byte
+	// Contain runs the command in the throwaway sandbox. A runner that cannot
+	// answers ErrCannotContain and starts nothing.
+	Contain *Containment
 }
 
 type CommandResult struct {

@@ -128,6 +128,7 @@ func (t *toolSet) prepareCommand(_ context.Context, call registry.ToolCall) (reg
 		ReadRoots:     t.commandReadRoots(),
 		Env:           known,
 		Environment:   environment,
+		Contain:       t.canContain(call.Name, workspace),
 	}
 	// A scratch grant only means anything together with the home-directory
 	// carve-out that bounds it. A process with no home directory to name gets

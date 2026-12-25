@@ -74,6 +74,9 @@ func newContainer(cfg Config, runtime, runtimePath string, logger *slog.Logger) 
 }
 
 func (c *Container) Run(ctx context.Context, req native.CommandRequest) (native.CommandResult, error) {
+	if req.Contain != nil {
+		return native.CommandResult{}, native.ErrCannotContain
+	}
 	if strings.TrimSpace(req.Command) == "" {
 		return native.CommandResult{Meta: metaFor(c.Capabilities(), c.cfg)}, errEmptyCommand
 	}

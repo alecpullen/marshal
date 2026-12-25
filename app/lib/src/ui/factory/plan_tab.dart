@@ -112,7 +112,7 @@ class _PlanTabState extends State<PlanTab> {
         if (plan.isEmpty)
           Text('No plan text.', style: e.body.tint(e.muted))
         else
-          Narration(text: plan),
+          Narration(text: plan, document: true),
         if (item.needs.isNotEmpty ||
             item.neededBy.isNotEmpty ||
             item.stack != null) ...[

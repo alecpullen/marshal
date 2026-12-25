@@ -1,0 +1,124 @@
+package extagent_test
+
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	"marshal/internal/acpwire"
+	"marshal/internal/app/config"
+	"marshal/internal/extagent/extagenttest"
+)
+
+// runWorkerTurn runs one turn that carries a factory step's driver, so the
+// engine opens its session the way a factory worker's is opened.
+func runWorkerTurn(t *testing.T, f *fixture, goal string) error {
+	t.Helper()
+	ctx := acpwire.WithUsageDriver(context.Background(), acpwire.UsageDriver{ItemID: "item-1"})
+	return f.waitTurn(t, f.runAsync(ctx, goal))
+}
+
+// workerOptions is the options a factory worker's Claude session is sent.
+func workerOptions() map[string]any {
+	return map[string]any{"claudeCode": map[string]any{"options": map[string]any{
+		"settingSources":  []any{"project", "local"},
+		"strictMcpConfig": true,
+	}}}
+}
+
+// expectedWorkerParams is the whole params map a factory worker's session call
+// sends: Marshal's one server and the worker's options.
+func expectedWorkerParams(cwd, sessionID string) map[string]any {
+	params := expectedServerParams(cwd, sessionID)
+	params["_meta"] = workerOptions()
+	return params
+}
+
+func TestWorkerLoadsOnlyTheProjectsSetup(t *testing.T) {
+	f := newServerFixture(t, nil)
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+
+	if err := runWorkerTurn(t, f, "first"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := expectedWorkerParams(f.dir, "")
+	if got := paramsOf(t, f.agent, "session/new", 0); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session/new params =\n%v\nwant\n%v", got, want)
+	}
+}
+
+func TestWorkerOptionsAreSentOnLoad(t *testing.T) {
+	f := newServerFixture(t, nil)
+	f.agent.LoadSession = true
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+
+	if err := runWorkerTurn(t, f, "first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	// A changed argument makes the next turn start a new process, which loads
+	// the stored session.
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { cfg.Args = []string{"--restarted"} })
+	if err := runWorkerTurn(t, f, "second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	want := expectedWorkerParams(f.dir, "s1")
+	if got := paramsOf(t, f.agent, "session/load", 0); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session/load params =\n%v\nwant\n%v", got, want)
+	}
+}
+
+func TestPersonsSessionKeepsTheirSetup(t *testing.T) {
+	f := newServerFixture(t, nil)
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+
+	if err := f.run("first"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := expectedServerParams(f.dir, "")
+	if got := paramsOf(t, f.agent, "session/new", 0); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session/new params =\n%v\nwant\n%v", got, want)
+	}
+}
+
+func TestWorkerOnAnotherAgentIsUnchanged(t *testing.T) {
+	f := newServerFixture(t, nil)
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { cfg.Command = "codex-acp" })
+	f.agent.Version = "0.119.2"
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+
+	if err := runWorkerTurn(t, f, "first"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := expectedServerParams(f.dir, "")
+	if got := paramsOf(t, f.agent, "session/new", 0); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session/new params =\n%v\nwant\n%v", got, want)
+	}
+}
+
+func TestLimitsWinOverWorker(t *testing.T) {
+	f := newLimitedFixture(t, nil)
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+
+	if err := runWorkerTurn(t, f, "first"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := expectedLimitsParams(f.dir, "")
+	if got := paramsOf(t, f.agent, "session/new", 0); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session/new params =\n%v\nwant\n%v", got, want)
+	}
+}

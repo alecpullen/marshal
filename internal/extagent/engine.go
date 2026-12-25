@@ -370,6 +370,10 @@ func (e *Engine) ensure(ctx context.Context) error {
 	// adapter the limits were proved on, and its version must be new enough.
 	limited := e.deps.Limits != nil
 	server := e.deps.Server
+	// A turn that runs for a factory step is a worker's: its session loads the
+	// project's own setup and not the person's.
+	driver, _ := acpwire.UsageDriverFromContext(ctx)
+	worker := driver.ItemID != ""
 	kind := ""
 	var known Known
 	if limited {
@@ -382,10 +386,11 @@ func (e *Engine) ensure(ctx context.Context) error {
 		}
 		known = found
 		kind = found.Limits
-	} else if server != nil {
+	} else if server != nil || worker {
 		// An ordinary session keeps the agent's own tools. Its limits form is
 		// still read when the agent has one, so a Marshal tool's own name can
-		// be read from the adapter's _meta.
+		// be read from the adapter's _meta, and a worker needs the form its
+		// options take even with no server.
 		if found, ok := CatalogFor(cfg.Command); ok {
 			kind = found.Limits
 		}
@@ -476,6 +481,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 		return errClosed
 	}
 	c := newConn(transport, title, e.handlers())
+	c.worker = worker
 
 	// initialize is bounded by the engine's own lifetime as well as its caller:
 	// a close aborts it, rather than waiting out the 60-second bound with a

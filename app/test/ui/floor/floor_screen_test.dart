@@ -1464,7 +1464,7 @@ void main() {
       height: 900,
     );
 
-    expect(find.text('Factory health'), findsNothing);
+    expect(find.byType(AlertCard), findsNothing);
   });
 
   testWidgets('an unwell factory shows its rows above the assembly line', (

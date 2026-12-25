@@ -5565,6 +5565,24 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
     },
   ),
+  // Health cards (health cards H3): two items whose checks cannot be read, and
+  // several troubles at once with the rest behind *Show 1 more*.
+  ScreenCase(
+    name: "floor · checks can't be read",
+    ready: () => _floorChecksCantBeRead(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorChecksCantBeRead(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · several troubles',
+    ready: () => _floorSeveralTroubles(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorSeveralTroubles(state: kind),
+    },
+  ),
   // A restart on its way (fast restart, R8): the Floor's health block says
   // what build it is moving to, how it ends and what it waits on, and offers
   // to pause the turns a full drain is waiting for.
@@ -14661,6 +14679,75 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,
   onRetry: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+);
+
+/// The Floor with two items whose checks cannot be read (health cards H3).
+Widget _floorChecksCantBeRead({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: factoryHealthRows(
+      'studio-box',
+      contract.FactoryHealth(
+        scheduler: 'running',
+        lastPassAt: shellNow.toIso8601String(),
+        failures: 0,
+        lastErrorAt: '',
+        forgePausedTil: '',
+        failingItems: 2,
+        idleItems: 0,
+      ),
+      shellNow,
+    ),
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onOpenHostUpdate: (_) {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+);
+
+/// The Floor with several troubles at once (health cards H4): a stopped
+/// scheduler, a full temporary disk and two items whose checks cannot be read,
+/// with the third card behind *Show 1 more*.
+Widget _floorSeveralTroubles({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: factoryHealthRows(
+      'studio-box',
+      contract.FactoryHealth(
+        scheduler: 'stopped',
+        lastPassAt: shellNow.toIso8601String(),
+        failures: 0,
+        lastErrorAt: '',
+        forgePausedTil: '',
+        failingItems: 2,
+        idleItems: 0,
+        signals: const [
+          contract.FactorySignal(
+            kind: 'tmp_space',
+            text: 'Temporary storage is 91% full',
+            severity: 'warn',
+          ),
+        ],
+      ),
+      shellNow,
+    ),
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onOpenHostUpdate: (_) {},
   onNewWorkOrder: () {},
   onSelectOrder: (_, _) {},
   onSelectProject: (_) {},

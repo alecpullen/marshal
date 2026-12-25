@@ -235,8 +235,12 @@ func (a *factoryAPI) factoryDefaultsRequired(settings ProjectSettings, res defau
 	}
 	if unset("workspace") {
 		// Native is never inherited, so an unset workspace means neither was
-		// stated: preflight refuses a handoff with neither.
-		add("workspace", "select native or a published workspace")
+		// stated: preflight refuses a handoff with neither. The sentence already
+		// names the two settings, so it carries no "; name one in ..." ending.
+		required = append(required, FactoryRequiredField{
+			Field:  "config.workspace",
+			Reason: "set config.native to true, or name a published workspace in config.workspace",
+		})
 	}
 	return required
 }

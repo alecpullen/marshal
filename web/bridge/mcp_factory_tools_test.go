@@ -3545,3 +3545,31 @@ func TestFactoryActItemResumeContinuesTheItem(t *testing.T) {
 		t.Fatalf("an item-scoped resume released the host's pause: %+v", settings.Settings)
 	}
 }
+
+// TestFactoryNativeIsNotAWorkspace: a workspace named "native" is refused before
+// the workspace reference is parsed, naming config.workspace and telling the
+// caller to set config.native instead.
+func TestFactoryNativeIsNotAWorkspace(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, fullGrant())
+	for _, value := range []string{"native", "Native", " native "} {
+		args := f.proposal("native-workspace-" + strings.TrimSpace(value))
+		config := args["config"].(map[string]any)
+		config["workspace"] = value
+		delete(config, "native")
+		args["dryRun"] = true
+		reply, failure := runFactoryTool(t, f.srv, f.token, factoryToolCreateDraft, args)
+		if !reply.IsError {
+			t.Fatalf("workspace %q was accepted: %v", value, failure)
+		}
+		if failure["code"] != factoryCodeUnsupported {
+			t.Fatalf("workspace %q code = %v, want %s", value, failure["code"], factoryCodeUnsupported)
+		}
+		if failure["field"] != "config.workspace" {
+			t.Fatalf("workspace %q field = %v, want config.workspace", value, failure["field"])
+		}
+		message, _ := failure["message"].(string)
+		if !strings.Contains(message, factoryNativeWorkspaceReason) {
+			t.Fatalf("workspace %q message = %q, want %q", value, message, factoryNativeWorkspaceReason)
+		}
+	}
+}

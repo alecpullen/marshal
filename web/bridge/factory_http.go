@@ -46,6 +46,10 @@ type factoryAPI struct {
 var errFactoryConfig = errors.New("factory configuration or capability unsupported")
 var errFactoryInput = errors.New("invalid factory input")
 
+// factoryNativeWorkspaceReason answers a workspace named "native", which is the
+// word for running without one and never a workspace.
+const factoryNativeWorkspaceReason = "native is not a workspace: set config.native to true and leave config.workspace out"
+
 // errFactoryTooLarge is a factory request body past factoryRequestLimit, the
 // 413 too_large class the sibling decoders answer (factory-polish R12).
 var errFactoryTooLarge = errors.New("factory request body too large")
@@ -1288,9 +1292,12 @@ func (a *factoryAPI) preflight(ctx context.Context, c FactoryConfig, requestID s
 		return factoryConfigRefusal("config.projectRoot", "trusted registered project required", nil)
 	}
 	if !c.Native && c.Workspace == "" {
-		return factoryConfigRefusal("config.workspace", "select native or a published workspace", nil)
+		return factoryConfigRefusal("config.workspace", "set config.native to true, or name a published workspace in config.workspace", nil)
 	}
 	if c.Workspace != "" {
+		if strings.EqualFold(strings.TrimSpace(c.Workspace), "native") {
+			return factoryConfigRefusal("config.workspace", factoryNativeWorkspaceReason, nil)
+		}
 		ref, err := ParseWSRef(c.Workspace)
 		if err != nil {
 			return factoryConfigRefusal("config.workspace", "invalid workspace reference", nil)

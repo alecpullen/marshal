@@ -479,6 +479,9 @@ var (
 	// advertise — a capability that was never granted rather than one that was
 	// lost.
 	ErrMarshalStudioUnknown = errors.New("marshal studio: unknown tool")
+	// ErrMarshalStudioRefused marks a call the Studio understood and refused: a setting or
+	// an operation it does not support. The tool exists.
+	ErrMarshalStudioRefused = errors.New("marshal studio: refused")
 )
 
 // MarshalStudioOptions is one session's built-in client: where it dials, what it
@@ -621,8 +624,10 @@ func marshalStudioFailure(payload string) error {
 		return fmt.Errorf("%w: this operation needs the user's direction and was not directed: %s", ErrMarshalStudioUnauthorized, reason)
 	case "unavailable":
 		return fmt.Errorf("%w: %s", ErrMarshalStudioUnavailable, reason)
-	case "not_found", "unsupported":
+	case "not_found":
 		return fmt.Errorf("%w: %s", ErrMarshalStudioUnknown, reason)
+	case "unsupported":
+		return fmt.Errorf("%w: %s", ErrMarshalStudioRefused, reason)
 	default:
 		return fmt.Errorf("marshal studio: %s", reason)
 	}

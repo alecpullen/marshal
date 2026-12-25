@@ -110,6 +110,7 @@ not a block folded inside the one conversation. Section 10 lists what it replace
   | May | May not |
   |---|---|
   | Read and search code, history and blame in its projects | Read any other file on the machine |
+  | Read its projects' branches and pull requests ([spec](../thread-branches/feature-spec.md)) | |
   | Read the factory's items, queue, health and transcripts in its projects | Run commands or edit the repository |
   | Write its own spec and plans (T22) | Write anywhere else |
   | Check plans, and create or revise its own drafts | Touch a draft it did not make |

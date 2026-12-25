@@ -8,6 +8,9 @@ import '../client/transport.dart';
 import 'agent_accounts.dart' show callerPerson;
 import 'fleet_store.dart' show describeFailure;
 import 'inference_model.dart';
+import 'model_choices.dart';
+import 'model_words.dart';
+import 'provider_words.dart';
 
 /// The priorities a list on the Order tab is kept for. An urgent turn follows
 /// high's list, so it has none of its own here.
@@ -16,6 +19,75 @@ const orderTiers = ['high', 'normal', 'low'];
 /// The share of a window past which normal and low work leaves a metered
 /// provider, when the host settings name none (`providerSpillPercent`).
 const defaultSpillPercent = 50;
+
+/// Which of a host's two sets of lists the Order tab shows.
+enum OrderSide { builds, reviews }
+
+/// One row of a list: a route, and what it is doing now.
+@immutable
+class OrderRow {
+  const OrderRow({
+    required this.model,
+    required this.provider,
+    required this.detail,
+    this.state = '',
+    this.tight = false,
+    this.next = false,
+  });
+
+  /// The route's reference.
+  final String model;
+
+  /// The provider as a person reads it.
+  final String provider;
+
+  /// "DeepSeek V4.1 Flash, low effort".
+  final String detail;
+
+  /// "65% of the week used", "Full until 3:20 am", or "" when nothing is known.
+  final String state;
+
+  /// Whether [state] is drawn as a warning.
+  final bool tight;
+  final bool next;
+}
+
+/// One provider or agent the add sheet offers.
+@immutable
+class OrderAddition {
+  const OrderAddition({
+    required this.id,
+    required this.name,
+    required this.fact,
+    required this.models,
+    this.agent = false,
+    this.listed = false,
+    this.model = '',
+    this.thinking = '',
+    this.problem = '',
+  });
+
+  /// The provider profile, or "agent:claude".
+  final String id;
+  final String name;
+
+  /// How full it is, or "".
+  final String fact;
+
+  /// What it can run, each with the efforts it offers.
+  final List<ModelChoice> models;
+  final bool agent;
+
+  /// Already in the list being added to, so it cannot be chosen.
+  final bool listed;
+
+  /// The model and effort another list of this side already gives it.
+  final String model;
+  final String thinking;
+
+  /// Why it cannot be used now, in the host's words, or "".
+  final String problem;
+}
 
 /// The order [pool] is tried in for [tier]: the one it states, else the one the
 /// bridge follows — its routes whose provider takes the tier, and for normal
@@ -95,6 +167,7 @@ class OrderPools {
     this.implementer = const [],
     this.reviewer = const [],
     this.choices = const [],
+    this.side = OrderSide.builds,
   });
 
   /// The pools builders are taken from, and the ones reviewers are.
@@ -105,10 +178,18 @@ class OrderPools {
   /// several.
   final List<String> choices;
 
-  /// The pool the lists show.
-  FactoryProviderPool? get shown => implementer.firstOrNull;
+  /// The side the lists show.
+  final OrderSide side;
 
-  static OrderPools of(InferenceRouting routing, String chosen) {
+  /// The pool the lists show: the first of the shown side's.
+  FactoryProviderPool? get shown =>
+      (side == OrderSide.reviews ? reviewer : implementer).firstOrNull;
+
+  static OrderPools of(
+    InferenceRouting routing,
+    String chosen, {
+    OrderSide side = OrderSide.builds,
+  }) {
     final pools =
         routing.settings?.settings.providerPools ??
         const <FactoryProviderPool>[];
@@ -127,6 +208,7 @@ class OrderPools {
       implementer: implementer,
       reviewer: reviewer,
       choices: choices,
+      side: side,
     );
   }
 }
@@ -166,7 +248,11 @@ class OrderModel extends ChangeNotifier {
     this.stale = false,
     this.identity,
     this.accountOwners = const [],
-  }) : _client = null,
+    Map<String, ExternalAgent> agents = const {},
+  }) : // Dart has no private named parameter.
+       // ignore: prefer_initializing_formals
+       _agents = agents,
+       _client = null,
        _projects = null,
        _projectsError = null,
        _changes = null,
@@ -203,6 +289,12 @@ class OrderModel extends ChangeNotifier {
   CallerIdentity? identity;
   List<String> accountOwners = const [];
 
+  /// The host's external agents, by their configured names.
+  Map<String, ExternalAgent> _agents = const {};
+
+  /// The side the user chose. Ignored while the two sides share a pool.
+  OrderSide _side = OrderSide.builds;
+
   bool loading = false;
   String? error;
 
@@ -224,8 +316,32 @@ class OrderModel extends ChangeNotifier {
   Map<String, FactoryProviderBudget> get budgets =>
       settings?.providerBudgets ?? const {};
 
-  OrderPools get pools =>
+  OrderPools get _both =>
       _routing == null ? const OrderPools() : OrderPools.of(_routing!, _chosen);
+
+  /// Whether each side has a pool of its own, so the switch is drawn: both
+  /// sides have pools and share none.
+  bool get hasSides {
+    final both = _both;
+    if (both.implementer.isEmpty || both.reviewer.isEmpty) return false;
+    return !both.reviewer.any(
+      (pool) => both.implementer.any((other) => other.name == pool.name),
+    );
+  }
+
+  /// The side the lists show. Always builds when the two share a pool or no
+  /// project names a reviewer pool.
+  OrderSide get side => hasSides ? _side : OrderSide.builds;
+
+  void chooseSide(OrderSide side) {
+    _side = side;
+    _notify();
+  }
+
+  /// The pools of the shown side.
+  OrderPools get pools => _routing == null
+      ? OrderPools(side: side)
+      : OrderPools.of(_routing!, _chosen, side: side);
 
   void choosePool(String name) {
     _chosen = name;
@@ -292,8 +408,10 @@ class OrderModel extends ChangeNotifier {
       identity = await client.identity();
     } catch (_) {}
     try {
+      final agents = (await client.externalAgents()).agents;
+      _agents = agents;
       accountOwners = [
-        for (final agent in (await client.externalAgents()).agents.values)
+        for (final agent in agents.values)
           if ((agent.person ?? '').isNotEmpty) agent.person!,
       ];
     } catch (_) {}
@@ -312,15 +430,264 @@ class OrderModel extends ChangeNotifier {
     return pool == null ? const [] : effectiveOrder(pool, budgets, tier);
   }
 
-  /// The shown pool's models [tier]'s list does not have.
-  List<String> addable(String tier) {
+  /// [tier]'s rows on the shown side, with each one's state from [usage].
+  List<OrderRow> rows(String tier, InferenceModel usage) {
     final pool = pools.shown;
     if (pool == null) return const [];
-    final have = order(tier).toSet();
+    final choices = usage.healthFor(host)?.poolChoices ?? const [];
+    final choice = choices
+        .where((c) => c.pool == pool.name && c.tier == tier)
+        .firstOrNull;
+    final byModel = {
+      for (final row in choice?.rows ?? const []) row.model: row,
+    };
+    final providers = {for (final p in usage.providersOn(host)) p.id: p};
     return [
-      for (final route in pool.routes)
-        if (!have.contains(route.model)) route.model,
+      for (final model in order(tier))
+        _rowFor(
+          model,
+          pool,
+          byModel[model],
+          providers[providerOfModel(model)],
+          usage.now,
+        ),
     ];
+  }
+
+  OrderRow _rowFor(
+    String model,
+    FactoryProviderPool pool,
+    FactoryPoolChoiceRow? row,
+    InferenceProvider? provider,
+    DateTime now,
+  ) {
+    final thinking =
+        pool.routes
+            .where((r) => r.model == model)
+            .map((r) => r.thinking ?? '')
+            .firstOrNull ??
+        '';
+    final detail = [
+      modelDisplayName(modelName(model)),
+      if (thinking.isNotEmpty) '$thinking effort',
+    ].join(', ');
+    final fullest = provider?.fullest;
+    final warn = fullest?.nearLimit ?? false;
+    final id = providerOfModel(model);
+    final state = row?.state;
+    final String words;
+    var tight = false;
+    switch (state) {
+      case 'paused':
+        final until = DateTime.tryParse(row?.until ?? '');
+        words = until == null
+            ? 'Paused'
+            : 'Full until ${resetWhen(until, now).replaceFirst('at ', '')}';
+        tight = true;
+      case 'full':
+        words = 'No lane free';
+      case 'kept':
+        tight = true;
+        final used = fullest == null ? '' : '${_percent(fullest.used)}% used, ';
+        words = '${used}kept for high priority';
+      case 'slower':
+        words = _slowerWords(fullSpeedTurns(id));
+      default:
+        words = _openWords(provider);
+        tight = warn;
+    }
+    return OrderRow(
+      model: model,
+      provider: inferenceProviderName(id, models),
+      detail: detail,
+      state: words,
+      tight: tight,
+      next: row?.next ?? false,
+    );
+  }
+
+  static int _percent(double used) => (used * 100).round();
+
+  String _openWords(InferenceProvider? provider) {
+    final fullest = provider?.fullest;
+    if (fullest != null) {
+      return '${_percent(fullest.used)}% of the ${fullest.label.toLowerCase()} used';
+    }
+    if (provider != null && provider.lanes > 0 && provider.working > 0) {
+      return '${provider.working} of ${provider.lanes} working';
+    }
+    return '';
+  }
+
+  static String _slowerWords(int lanes) => switch (lanes) {
+    2 => 'Both full-speed lanes busy, runs slower',
+    1 => 'Full-speed lane busy, runs slower',
+    _ => 'All full-speed lanes busy, runs slower',
+  };
+
+  /// What can be added to [tier] on the shown side, the host's own order first.
+  List<OrderAddition> additions(String tier, InferenceModel usage) {
+    final config = models;
+    if (config == null) return const [];
+    final pool = pools.shown;
+    final reviews = side == OrderSide.reviews;
+    final listed = {for (final m in order(tier)) providerOfModel(m)};
+    final onSide = {
+      for (final r in pool?.routes ?? const <FactoryProviderPoolRoute>[])
+        providerOfModel(r.model): r,
+    };
+    final providers = {for (final p in usage.providersOn(host)) p.id: p};
+    final choices = <String, List<ModelChoice>>{};
+    for (final choice in modelChoicesOf(config)) {
+      choices.putIfAbsent(choice.provider, () => []).add(choice);
+    }
+    final ids = <String>[
+      for (final r in pool?.routes ?? const <FactoryProviderPoolRoute>[])
+        providerOfModel(r.model),
+      ...([...choices.keys]..sort()),
+    ];
+    final out = <OrderAddition>[];
+    final seen = <String>{};
+    for (final id in ids) {
+      if (id.isEmpty || id.startsWith('agent:') || !seen.add(id)) continue;
+      final offered = choices[id] ?? const <ModelChoice>[];
+      if (offered.isEmpty) continue;
+      if (reviews && isLocalAddress(config.providers[id]?.baseURL ?? '')) {
+        continue;
+      }
+      final fullest = providers[id]?.fullest;
+      final route = onSide[id];
+      out.add(
+        OrderAddition(
+          id: id,
+          name: inferenceProviderName(id, config),
+          fact: fullest == null
+              ? ''
+              : '${_percent(fullest.used)}% of the ${fullest.label.toLowerCase()} used',
+          models: offered,
+          listed: listed.contains(id),
+          model: route?.model ?? '',
+          thinking: route?.thinking ?? '',
+        ),
+      );
+    }
+    if (!reviews) {
+      for (final entry in _agents.entries) {
+        final id = 'agent:${entry.key}';
+        final options = entry.value.options ?? const <AgentOption>[];
+        final offered = [
+          for (final value in _optionValues(options, 'model'))
+            ModelChoice(
+              ref: '$id/$value',
+              provider: id,
+              model: value,
+              thinkingLevels: _optionValues(options, 'effort'),
+            ),
+        ];
+        if (offered.isEmpty) continue;
+        final route = onSide[id];
+        out.add(
+          OrderAddition(
+            id: id,
+            name: providerDisplayName(id),
+            fact: '',
+            models: offered,
+            agent: true,
+            listed: listed.contains(id),
+            model: route?.model ?? '',
+            thinking: route?.thinking ?? '',
+            problem: entry.value.problem ?? '',
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  static List<String> _optionValues(List<AgentOption> options, String id) => [
+    for (final option in options)
+      if (option.id == id)
+        for (final value in option.values) value.value,
+  ];
+
+  /// Puts [model] at the end of [tier], and gives its provider this model and
+  /// effort in every list of the side.
+  Future<void> addRoute(String tier, String model, String thinking) =>
+      _writeRoute(providerOfModel(model), model, thinking, addTo: tier);
+
+  /// Changes the model and effort of [from]'s provider in every list of the
+  /// side, keeping its places.
+  Future<void> changeRoute(String from, String model, String thinking) =>
+      _writeRoute(providerOfModel(from), model, thinking);
+
+  /// The side's pools, with [provider]'s route set to [model] and [thinking]
+  /// and its reference renamed in every stated order. With [addTo], the tier
+  /// gets [provider] at its end, its own order written first when it stated
+  /// none; every other stated order gets it too.
+  Future<void> _writeRoute(
+    String provider,
+    String model,
+    String thinking, {
+    String? addTo,
+  }) {
+    final from = pools.shown;
+    if (from == null || provider.isEmpty) return Future.value();
+    final names = {for (final pool in _writing) pool.name};
+    return _save((held) {
+      final budgets = held.providerBudgets ?? const {};
+      final out = <FactoryProviderPool>[];
+      for (final pool in held.providerPools ?? const <FactoryProviderPool>[]) {
+        if (!names.contains(pool.name)) {
+          out.add(pool);
+          continue;
+        }
+        final routes = [...pool.routes];
+        final at = routes.indexWhere(
+          (r) => providerOfModel(r.model) == provider,
+        );
+        final route = FactoryProviderPoolRoute(
+          model: model,
+          thinking: thinking.isEmpty ? null : thinking,
+        );
+        if (at >= 0) {
+          routes[at] = route;
+        } else {
+          routes.add(route);
+        }
+        final orders = {...?pool.orders};
+        // A new provider goes into the one list it was added to. Every other
+        // tier keeps the order it is tried in now, so it is written out before
+        // the route changes.
+        if (addTo != null) {
+          for (final tier in orderTiers) {
+            if ((orders[tier] ?? const []).isNotEmpty) continue;
+            final current = effectiveOrder(pool, budgets, tier);
+            if (current.isNotEmpty) orders[tier] = current;
+          }
+        }
+        for (final tier in orderTiers) {
+          final stated = orders[tier] ?? const <String>[];
+          if (stated.isEmpty && tier != addTo) continue;
+          final next = [
+            for (final m in stated) providerOfModel(m) == provider ? model : m,
+          ];
+          if (tier == addTo && !next.contains(model)) next.add(model);
+          orders[tier] = next;
+        }
+        out.add(_pool(pool, routes: routes, orders: orders));
+      }
+      return {
+        'providerPools': [for (final p in out) p.toJson()],
+      };
+    });
+  }
+
+  /// The pools a write of the shown side changes: both sides when the two
+  /// share a pool, which is the one list both show.
+  List<FactoryProviderPool> get _writing {
+    final both = _both;
+    if (!hasSides) return [...both.implementer, ...both.reviewer];
+    return side == OrderSide.reviews ? both.reviewer : both.implementer;
   }
 
   String providerName(String reference) =>
@@ -466,19 +833,15 @@ class OrderModel extends ChangeNotifier {
     return _setOrder(tier, next);
   }
 
-  Future<void> add(String tier, String model) =>
-      _setOrder(tier, [...order(tier), model]);
-
   Future<void> _setOrder(String tier, List<String> wanted) {
     final chosen = pools;
     final from = chosen.shown;
     if (from == null) return Future.value();
+    final writing = {for (final p in _writing) p.name};
     return _save((held) {
-      final building = {for (final p in chosen.implementer) p.name};
-      final reviewing = {for (final p in chosen.reviewer) p.name};
       final out = <FactoryProviderPool>[];
       for (final pool in held.providerPools ?? const <FactoryProviderPool>[]) {
-        if (!building.contains(pool.name) && !reviewing.contains(pool.name)) {
+        if (!writing.contains(pool.name)) {
           out.add(pool);
           continue;
         }
@@ -621,6 +984,15 @@ class OrderModel extends ChangeNotifier {
   /// What uses the lists, in words.
   String get poolWords {
     final p = pools;
+    if (hasSides) {
+      final agent = (p.shown?.routes ?? const <FactoryProviderPoolRoute>[]).any(
+        (r) => providerOfModel(r.model).startsWith('agent:'),
+      );
+      return agent
+          ? 'Work you approve from now on can use a provider you add. An item '
+                'already on Claude stays there unless Claude runs out.'
+          : 'Work you approve from now on can use a provider you add.';
+    }
     if (p.reviewer.isNotEmpty) {
       return 'Builds and reviews both use this order.';
     }

@@ -75,7 +75,7 @@ void main() {
     expect(find.text('80%'), findsOneWidget);
     expect(find.text('Never review on this machine'), findsNothing);
     expect(
-      find.text('Builds and reviews both use this order.'),
+      find.text('Work you approve from now on can use a provider you add.'),
       findsOneWidget,
     );
   });

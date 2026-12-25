@@ -150,50 +150,55 @@ ProviderUsageModel inferencePlans(
   ],
 );
 
-FactoryHealth inferenceHealth(DateTime now, {bool paused = false}) =>
-    FactoryHealth(
-      scheduler: 'running',
-      lastPassAt: _at(now),
-      failures: 0,
-      lastErrorAt: '',
-      forgePausedTil: '',
-      failingItems: 0,
-      idleItems: 0,
-      providerPools: const [
-        FactoryProviderPoolStatus(
-          provider: 'ollama-cloud',
-          reserved: 1,
-          turns: 3,
-          inFlight: 1,
-          inFlightKnown: true,
-        ),
-        FactoryProviderPoolStatus(
-          provider: 'openscale.so',
-          reserved: 2,
-          turns: 6,
-          fullSpeedTurns: 2,
-          inFlight: 2,
-          inFlightKnown: true,
-        ),
-      ],
-      providerPauses: [
-        if (paused)
-          FactoryProviderPause(
-            provider: 'ollama-cloud',
-            until: _at(now.add(const Duration(hours: 2))),
-          ),
-      ],
-    );
+FactoryHealth inferenceHealth(
+  DateTime now, {
+  bool paused = false,
+  List<FactoryPoolChoice>? poolChoices,
+}) => FactoryHealth(
+  poolChoices: poolChoices,
+  scheduler: 'running',
+  lastPassAt: _at(now),
+  failures: 0,
+  lastErrorAt: '',
+  forgePausedTil: '',
+  failingItems: 0,
+  idleItems: 0,
+  providerPools: const [
+    FactoryProviderPoolStatus(
+      provider: 'ollama-cloud',
+      reserved: 1,
+      turns: 3,
+      inFlight: 1,
+      inFlightKnown: true,
+    ),
+    FactoryProviderPoolStatus(
+      provider: 'openscale.so',
+      reserved: 2,
+      turns: 6,
+      fullSpeedTurns: 2,
+      inFlight: 2,
+      inFlightKnown: true,
+    ),
+  ],
+  providerPauses: [
+    if (paused)
+      FactoryProviderPause(
+        provider: 'ollama-cloud',
+        until: _at(now.add(const Duration(hours: 2))),
+      ),
+  ],
+);
 
 InferenceModel inferenceFixture(
   DateTime now, {
   ProviderUsageModel? plans,
   bool paused = false,
   InferenceRouting? routing,
+  List<FactoryPoolChoice>? choices,
 }) => InferenceModel.fixture(
   usage: plans ?? inferencePlans(now),
   routing: {'local': routing ?? inferenceRouting()},
-  health: {'local': inferenceHealth(now, paused: paused)},
+  health: {'local': inferenceHealth(now, paused: paused, poolChoices: choices)},
   now: () => now,
 );
 

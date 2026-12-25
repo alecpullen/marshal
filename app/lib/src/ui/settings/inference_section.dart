@@ -457,12 +457,15 @@ class InferenceSection extends StatelessWidget {
           onRemove: busy ? null : (i) => unawaited(order.remove(tier, i)),
           additions: [
             if (!busy)
-              for (final model in order.addable(tier))
-                MenuChoice(
-                  order.providerName(model),
-                  modelName(model),
-                  onSelect: () => unawaited(order.add(tier, model)),
-                ),
+              for (final addition in order.additions(tier, model))
+                if (!addition.listed)
+                  MenuChoice(
+                    addition.name,
+                    addition.fact,
+                    onSelect: () => unawaited(
+                      order.addRoute(tier, addition.models.first.ref, ''),
+                    ),
+                  ),
           ],
         ),
       ],

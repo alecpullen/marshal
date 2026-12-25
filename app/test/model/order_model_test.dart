@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/inference_model.dart';
 import 'package:marshal_app/src/model/order_model.dart';
 
 import '../support/inference.dart';
@@ -12,6 +13,29 @@ import '../support/inference.dart';
 const _ollama = 'ollama-cloud/deepseek-v4.1-flash';
 const _openscale = 'openscale.so/deepseek-v4.1-flash';
 const _local = 'local/qwen3-coder';
+
+final _claudeAgent = ExternalAgent(
+  command: 'claude',
+  title: 'Claude',
+  plans: false,
+  options: const [
+    AgentOption(
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      values: [
+        AgentOptionValue(value: 'haiku', name: 'Haiku'),
+        AgentOptionValue(value: 'sonnet', name: 'Sonnet'),
+      ],
+    ),
+    AgentOption(
+      id: 'effort',
+      category: 'thought_level',
+      name: 'Effort',
+      values: [AgentOptionValue(value: 'low', name: 'Low')],
+    ),
+  ],
+);
 
 /// The factory routes the Order tab reads and writes, over one stored set of
 /// settings.
@@ -103,16 +127,147 @@ void main() {
     expect(model.order('normal'), [_openscale, _local, _ollama]);
   });
 
-  test('a move is written to both pools, and nothing else changes', () async {
+  test('builds and reviews are written apart', () async {
+    expect(model.hasSides, isTrue);
+    expect(model.poolWords, startsWith('Work you approve from now on'));
     await model.move('high', 1, 0);
     final wanted = [_openscale, _ollama, _local];
     expect(bridge.pool('factory').orders!['high'], wanted);
-    expect(bridge.pool('reviews').orders!['high'], wanted);
+    expect(bridge.pool('reviews').orders, isNull);
     expect(bridge.pool('factory').orders!.keys, ['high']);
     expect(bridge.writes.single.headers['If-Match'], '"1"');
     expect(bridge.stored.lanes, 2);
     expect(bridge.stored.providerSpillPercent, 80);
     expect(bridge.stored.providerBudgets!.length, 3);
+
+    model.chooseSide(OrderSide.reviews);
+    expect(model.order('high'), [_ollama, _openscale, _local]);
+    await model.move('high', 0, 1);
+    expect(bridge.pool('reviews').orders!['high'], [
+      _openscale,
+      _ollama,
+      _local,
+    ]);
+    expect(bridge.pool('factory').orders!['high'], wanted);
+  });
+
+  test('a shared pool has no sides and writes both', () async {
+    bridge.named = {'implementerPool': 'factory', 'reviewerPool': 'factory'};
+    await model.load();
+    expect(model.hasSides, isFalse);
+    model.chooseSide(OrderSide.reviews);
+    expect(model.side, OrderSide.builds);
+    expect(model.poolWords, 'Builds and reviews both use this order.');
+    await model.move('low', 0, 1);
+    expect(bridge.pool('factory').orders!['low'], isNotEmpty);
+  });
+
+  test('adding to one list leaves the others as they were', () async {
+    final before = {
+      for (final tier in ['normal', 'low']) tier: model.order(tier),
+    };
+    final usage = inferenceFixture(DateTime.utc(2026, 12, 26, 10));
+    addTearDown(usage.dispose);
+    await model.addRoute('high', 'opencode-go/glm-5', '');
+    final factory = bridge.pool('factory');
+    expect(factory.routes.map((r) => r.model), contains('opencode-go/glm-5'));
+    expect(factory.orders!['high']!.last, 'opencode-go/glm-5');
+    for (final tier in ['normal', 'low']) {
+      expect(factory.orders![tier], before[tier]);
+      expect(model.order(tier), isNot(contains('opencode-go/glm-5')));
+    }
+  });
+
+  test('a provider\'s model changes in every list of its side', () async {
+    await model.move('high', 1, 0);
+    await model.move('normal', 0, 1);
+    await model.changeRoute(_ollama, 'ollama-cloud/glm-5', 'low');
+    final factory = bridge.pool('factory');
+    expect(factory.orders!['high'], [_openscale, 'ollama-cloud/glm-5', _local]);
+    expect(factory.orders!['normal'], [
+      _local,
+      _openscale,
+      'ollama-cloud/glm-5',
+    ]);
+    expect(factory.routes.first.model, 'ollama-cloud/glm-5');
+    expect(factory.routes.first.thinking, 'low');
+    expect(bridge.pool('reviews').routes.first.model, _ollama);
+  });
+
+  test('agents and this machine are not offered for reviews', () async {
+    final base = inferenceRouting();
+    final withLocal = InferenceRouting(
+      settings: base.settings,
+      defaults: base.defaults,
+      models: ModelsConfig(
+        budgets: inferenceModels.budgets,
+        customAgents: const [],
+        providers: inferenceModels.providers,
+        models: const ModelSlots(default_: _ollama, fast: _local),
+        overrides: const {},
+        discovered: const {},
+      ),
+    );
+    final agented = OrderModel.fixture(
+      host: 'local',
+      routing: withLocal,
+      agents: {'claude': _claudeAgent},
+      identity: null,
+    );
+    addTearDown(agented.dispose);
+    final usage = inferenceFixture(DateTime.utc(2026, 12, 26, 10));
+    addTearDown(usage.dispose);
+    final claude = agented
+        .additions('high', usage)
+        .firstWhere((a) => a.agent, orElse: () => throw StateError('no agent'));
+    final builds = [for (final a in agented.additions('high', usage)) a.id];
+    expect(builds, contains('agent:claude'));
+    expect(builds, contains('local'));
+    agented.chooseSide(OrderSide.reviews);
+    final reviews = [for (final a in agented.additions('high', usage)) a.id];
+    expect(reviews, isNot(contains('agent:claude')));
+    expect(reviews, isNot(contains('local')));
+    expect(claude.models.map((m) => m.model), ['haiku', 'sonnet']);
+  });
+
+  test('each state has its words', () {
+    final now = DateTime.utc(2026, 12, 26, 10);
+    final usage = inferenceFixture(
+      now,
+      choices: [
+        FactoryPoolChoice(
+          pool: 'factory',
+          tier: 'high',
+          rows: const [
+            FactoryPoolChoiceRow(
+              model: _ollama,
+              state: 'paused',
+              until: '2026-12-26T12:00:00Z',
+            ),
+            FactoryPoolChoiceRow(model: _openscale, state: 'slower'),
+            FactoryPoolChoiceRow(model: _local, state: 'full'),
+          ],
+        ),
+      ],
+    );
+    addTearDown(usage.dispose);
+    final rows = model.rows('high', usage);
+    expect(rows.map((r) => r.state), [
+      startsWith('Full until'),
+      'Both full-speed lanes busy, runs slower',
+      'No lane free',
+    ]);
+    expect(rows.map((r) => r.tight), [true, false, false]);
+    expect(rows.map((r) => r.next), [false, false, false]);
+  });
+
+  test('an older daemon shows usage and no next', () {
+    final usage = inferenceFixture(DateTime.utc(2026, 12, 26, 10));
+    addTearDown(usage.dispose);
+    final rows = model.rows('high', usage);
+    expect(rows.first.state, '82% of the week used');
+    expect(rows.first.tight, isTrue);
+    expect(rows.every((r) => !r.next), isTrue);
   });
 
   test('a stale write is not made and the settings are read again', () async {
@@ -171,6 +326,7 @@ void main() {
       'reviewer.',
     );
     expect(shared.poolWords, 'Builds and reviews both use this order.');
+    expect(model.poolWords, contains('Work you approve from now on'));
   });
 
   test(
@@ -218,7 +374,7 @@ void main() {
   });
 
   test(
-    'a real host: Normal is written to both pools and nothing else',
+    'a real host: Normal is written to the builders\' pool and nothing else',
     () async {
       bridge
         ..settings =
@@ -229,18 +385,13 @@ void main() {
       expect(model.spillPercent, 80);
       await model.move('normal', 1, 0);
 
-      final sent = jsonDecode(
-        jsonEncode(bridge.writes.single.body),
-      ) as Map<String, dynamic>;
-      for (final pool in sent['providerPools'] as List) {
-        expect((pool as Map).remove('orders'), {
-          'normal': [
-            'ollama-cloud/deepseek-v4.1-flash:1214',
-            'openscale.so/deepseek/deepseek-v4.1-flash',
-          ],
-        });
-      }
-      expect(sent, realHostSettings);
+      expect(bridge.pool('by-priority').orders!['normal'], [
+        'ollama-cloud/deepseek-v4.1-flash:1214',
+        'openscale.so/deepseek/deepseek-v4.1-flash',
+      ]);
+      expect(bridge.pool('reviews').orders, isNull);
+      expect(bridge.stored.lanes, 2);
+      expect(bridge.stored.providerSpillPercent, 80);
     },
   );
 }

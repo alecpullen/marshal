@@ -521,6 +521,21 @@ func (f *factoryEffects) ObserveWorkers(ctx context.Context, item FactoryItem) (
 	return host.ObserveWorkers(ctx, item)
 }
 
+// factoryExpectedChecksNeedAnotherApp reports whether the newest approval expects
+// a check run of an app other than GitHub Actions, which a read replaced by
+// Actions jobs cannot see.
+func factoryExpectedChecksNeedAnotherApp(item FactoryItem) bool {
+	if len(item.Approvals) == 0 {
+		return false
+	}
+	for _, k := range item.Approvals[len(item.Approvals)-1].Config.ExpectedChecks {
+		if k.Kind == "check_run" && k.AppID != 0 && k.AppID != githubActionsAppID {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (FactoryObservation, error) {
 	host, err := f.hostForItem(item)
 	if err != nil {
@@ -609,9 +624,15 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 		if e != nil {
 			o.setError(e)
 			return o, e
-		} else {
-			o.CI = &ci
 		}
+		if ci.ChecksRefused != nil {
+			if factoryExpectedChecksNeedAnotherApp(item) {
+				o.setError(ci.ChecksRefused)
+				return o, ci.ChecksRefused
+			}
+			ci.ChecksRefused = nil
+		}
+		o.CI = &ci
 	}
 	// A round whose checks failed may be failing on the head of the branch its
 	// delivery pull request merges into as well: read the same check there so

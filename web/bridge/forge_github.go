@@ -341,6 +341,13 @@ func (g *githubForge) newRequest(repo Repo, method, path string, body io.Reader,
 	return req, nil
 }
 
+// actionsPage reads one Actions page through the forge's paginated request.
+func (g *githubForge) actionsPage(repo Repo, cred Credential) githubPageFunc {
+	return func(ctx context.Context, path string, out any) (string, error) {
+		return g.factoryPage(ctx, repo, path, cred, out)
+	}
+}
+
 func (g *githubForge) ListPRs(ctx context.Context, repo Repo, q PRQuery, cred Credential) ([]PRInfo, error) {
 	owner, name, err := parseOwnerRepo(repo.URL)
 	if err != nil {
@@ -425,6 +432,24 @@ func (g *githubForge) ListFailedChecks(ctx context.Context, repo Repo, ref strin
 		} `json:"check_runs"`
 	}
 	if err := doJSON(ctx, g.client, req, &resp); err != nil {
+		if githubChecksRefused(err) && githubActionsReadable(repo) {
+			runs, aerr := githubActionsRuns(ctx, g.actionsPage(repo, cred), "/repos/"+owner+"/"+name, ref)
+			if aerr != nil {
+				return nil, aerr
+			}
+			var out []CheckInfo
+			for _, r := range newestActionsRunPerName(runs) {
+				if r.Conclusion != "failure" {
+					continue
+				}
+				ci := CheckInfo{ID: r.ID, Name: r.Name, Conclusion: r.Conclusion, URL: r.URL, Ref: ref}
+				if m := githubJobRe.FindStringSubmatch(r.URL); m != nil {
+					ci.JobID, _ = strconv.ParseInt(m[1], 10, 64)
+				}
+				out = append(out, ci)
+			}
+			return out, nil
+		}
 		return nil, err
 	}
 	var out []CheckInfo
@@ -464,6 +489,18 @@ func (g *githubForge) ListChecks(ctx context.Context, repo Repo, ref string, cre
 		} `json:"check_runs"`
 	}
 	if err := doJSON(ctx, g.client, req, &resp); err != nil {
+		if githubChecksRefused(err) && githubActionsReadable(repo) {
+			runs, aerr := githubActionsRuns(ctx, g.actionsPage(repo, cred), "/repos/"+owner+"/"+name, ref)
+			if aerr != nil {
+				return nil, aerr
+			}
+			out := make([]contract.PullCheck, 0, len(runs))
+			for _, r := range newestActionsRunPerName(runs) {
+				out = append(out, contract.PullCheck{Name: r.Name, State: githubCheckState(r.Status, r.Conclusion), URL: r.URL})
+			}
+			sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+			return out, nil
+		}
 		return nil, err
 	}
 	out := make([]contract.PullCheck, 0, len(resp.CheckRuns))

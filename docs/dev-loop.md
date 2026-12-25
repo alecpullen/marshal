@@ -675,10 +675,14 @@ mid-flight.
    ```
 
    The run builds the Studio into `share/marshal/studio` with `flutter build
-   web`, generates gzip sidecars for large JavaScript and WebAssembly files,
-   builds both binaries, writes the unit, enables and starts it. For a manual
-   Flutter build, run `sh scripts/compress-studio.sh share/marshal/studio`
-   from the repository root to generate the same sidecars.
+   web`, generates compressed sidecars for large `.js`, `.wasm`, `.ttf` and
+   `.otf` files, builds both binaries, writes the unit, enables and starts it.
+   Gzip copies are always written; Brotli copies (`.br`) are written too when
+   the `brotli` package is installed, and are what a browser that accepts
+   Brotli downloads. Without the program the script prints one line saying so
+   and leaves the Studio served with gzip only. For a manual Flutter build, run
+   `sh scripts/compress-studio.sh share/marshal/studio` from the repository
+   root to generate the same sidecars.
    `--install` implies a start; no separate `start` is needed.
    `--dev-image` adds the agent image in the same run. This is the one path
    that still publishes in place, and it is only for a host with no unit: once

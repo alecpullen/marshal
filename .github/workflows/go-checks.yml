@@ -704,6 +704,14 @@ jobs:
       # is `/`, and `--no-web-resources-cdn` makes the build fetch the CanvasKit
       # engine from this server instead of gstatic, so a private network that
       # cannot reach the CDN still starts it.
+      # Brotli sidecars are what a browser that accepts them downloads instead
+      # of gzip; compress-studio.sh writes them when the brotli program is
+      # installed and says so when it is not.
+      - name: Install brotli for the Studio's sidecars
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends brotli
       - name: Build the Studio for /
         if: needs.changes.outputs.app == 'true'
         run: |
@@ -737,6 +745,10 @@ jobs:
             test "$#" -eq 1 && test -s "$1" || { echo "Expected one hashed Studio .$ext entrypoint" >&2; exit 1; }
           done
           test -s "$studio/canvaskit/skwasm.wasm"
+          # The compressed sidecars a returning browser downloads instead.
+          test -s "$studio/canvaskit/skwasm.wasm.br"
+          set -- "$studio"/main.dart.????????.wasm.br
+          test "$#" -eq 1 && test -s "$1" || { echo "Expected one hashed Studio .wasm.br sidecar" >&2; exit 1; }
           engine="$studio/canvaskit/canvaskit.wasm"
           if [ ! -f "$engine" ]; then
             echo "the Studio build ships no local CanvasKit engine: $engine is not a regular file, so the Studio fetches its engine from a CDN at run time. Build it with:" >&2
@@ -990,6 +1002,8 @@ jobs:
         run: shellcheck scripts/install.sh
       - name: Test the installer's uninstall gate
         run: sh scripts/install_test.sh
+      - name: Test the Studio compressor
+        run: sh scripts/compress-studio_test.sh
       - name: Install GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:

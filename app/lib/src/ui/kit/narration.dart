@@ -1,12 +1,15 @@
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../tokens.dart';
 import 'hairline.dart';
+import 'icon_btn.dart';
 import 'output_block.dart';
+import 'vocabulary.dart';
 
 /// What the agent said, in prose (design-system.md §5).
 ///
@@ -175,58 +178,29 @@ class _NarrationState extends State<Narration> {
     }
   }
 
-  /// A table whose columns share the width there is, so a cell wraps and the
-  /// table never overflows what holds it.
   Widget _table(BuildContext context, md.Element node) {
     final e = Ember.of(context);
-    final rows = [
-      for (final part
-          in node.children?.whereType<md.Element>() ?? const <md.Element>[])
-        for (final row
-            in part.children?.whereType<md.Element>() ?? const <md.Element>[])
-          (
-            head: part.tag == 'thead',
-            cells:
-                row.children?.whereType<md.Element>().toList() ??
-                const <md.Element>[],
-          ),
-    ];
-    final columns = rows.fold(
-      0,
-      (most, row) => math.max(most, row.cells.length),
-    );
+    final rows = <List<InlineSpan>>[];
+    for (final part
+        in node.children?.whereType<md.Element>() ?? const <md.Element>[]) {
+      for (final row
+          in part.children?.whereType<md.Element>() ?? const <md.Element>[]) {
+        rows.add([
+          for (final cell
+              in row.children?.whereType<md.Element>() ?? const <md.Element>[])
+            TextSpan(
+              children: _inline(
+                context,
+                cell.children,
+                part.tag == 'thead' ? e.bodyStrong : null,
+              ),
+            ),
+        ]);
+      }
+    }
+    final columns = rows.fold(0, (most, row) => math.max(most, row.length));
     if (columns == 0) return const SizedBox.shrink();
-    final rule = BorderSide(color: e.border, width: Sizes.border);
-    return Table(
-      border: TableBorder(top: rule, bottom: rule, horizontalInside: rule),
-      children: [
-        for (final row in rows)
-          TableRow(
-            children: [
-              for (var i = 0; i < columns; i++)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    0,
-                    Space.s4,
-                    Space.s8,
-                    Space.s4,
-                  ),
-                  child: Text.rich(
-                    TextSpan(
-                      children: i < row.cells.length
-                          ? _inline(
-                              context,
-                              row.cells[i].children,
-                              row.head ? e.bodyStrong : null,
-                            )
-                          : const [],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-      ],
-    );
+    return _ProseTable(rows: rows, columns: columns);
   }
 
   /// The spans of one inline run, each role taken from the tokens.
@@ -279,5 +253,192 @@ class _NarrationState extends State<Narration> {
       }
     }
     return spans;
+  }
+}
+
+/// A table in prose (design-system.md §5): each column is at least as wide as
+/// its longest word and the rest of the width is shared by what the cells
+/// hold. When the words alone are wider than the space, the table pans inside
+/// its own frame, as a `DagCanvas` does: the page never scrolls sideways.
+class _ProseTable extends StatefulWidget {
+  const _ProseTable({required this.rows, required this.columns});
+
+  final List<List<InlineSpan>> rows;
+  final int columns;
+
+  @override
+  State<_ProseTable> createState() => _ProseTableState();
+}
+
+class _ProseTableState extends State<_ProseTable> {
+  double _offset = 0;
+
+  /// The least and the most each column would take, its gap included.
+  (List<double>, List<double>) _measure(BuildContext context) {
+    final least = List.filled(widget.columns, Space.s8);
+    final most = List.filled(widget.columns, Space.s8);
+    final painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    final base = DefaultTextStyle.of(context).style;
+    for (final row in widget.rows) {
+      for (final (i, span) in row.indexed) {
+        painter
+          ..text = TextSpan(style: base, children: [span])
+          ..layout();
+        least[i] = math.max(
+          least[i],
+          painter.minIntrinsicWidth.ceilToDouble() + Space.s8 + 1,
+        );
+        most[i] = math.max(
+          most[i],
+          painter.maxIntrinsicWidth.ceilToDouble() + Space.s8 + 1,
+        );
+      }
+    }
+    painter.dispose();
+    return (least, most);
+  }
+
+  static List<double> _share(
+    List<double> least,
+    List<double> most,
+    double space,
+  ) {
+    double sum(List<double> of) => of.fold(0, (a, b) => a + b);
+    final narrow = sum(least);
+    final wide = sum(most);
+    if (space >= wide) {
+      return [for (final w in most) w * space / wide];
+    }
+    if (space <= narrow) return least;
+    final spare = (space - narrow) / (wide - narrow);
+    return [
+      for (var i = 0; i < least.length; i++)
+        least[i] + (most[i] - least[i]) * spare,
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final (least, most) = _measure(context);
+    final rule = BorderSide(color: e.border, width: Sizes.border);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final widths = _share(least, most, box.maxWidth);
+        final width = widths.fold<double>(0, (a, b) => a + b);
+        final over = math.max<double>(0, width - box.maxWidth);
+        final offset = math.min(_offset, over);
+        final table = Table(
+          columnWidths: {
+            for (final (i, w) in widths.indexed) i: FixedColumnWidth(w),
+          },
+          border: TableBorder(top: rule, bottom: rule, horizontalInside: rule),
+          children: [
+            for (final row in widget.rows)
+              TableRow(
+                children: [
+                  for (var i = 0; i < widget.columns; i++)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        0,
+                        Space.s4,
+                        Space.s8,
+                        Space.s4,
+                      ),
+                      child: i < row.length
+                          ? Text.rich(row[i])
+                          : const SizedBox.shrink(),
+                    ),
+                ],
+              ),
+          ],
+        );
+        // Half a pixel of rounding is not a table that needs to pan.
+        if (over < 1) return table;
+        void pan(double by) =>
+            setState(() => _offset = (offset + by).clamp(0, over).toDouble());
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Listener(
+              onPointerSignal: (event) {
+                if (event is PointerScrollEvent && event.scrollDelta.dx != 0) {
+                  GestureBinding.instance.pointerSignalResolver.register(
+                    event,
+                    (_) => pan(event.scrollDelta.dx),
+                  );
+                }
+              },
+              child: GestureDetector(
+                // A mouse drag selects the words; a finger or a trackpad pans.
+                supportedDevices: const {
+                  PointerDeviceKind.touch,
+                  PointerDeviceKind.trackpad,
+                  PointerDeviceKind.stylus,
+                },
+                onHorizontalDragUpdate: (drag) => pan(-drag.delta.dx),
+                child: ClipRect(
+                  child: _Panned(offset: offset, child: table),
+                ),
+              ),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconBtn(
+                  Glyphs.chevron_left,
+                  tooltip: 'Show the columns before',
+                  onTap: offset > 0 ? () => pan(-box.maxWidth / 2) : null,
+                ),
+                IconBtn(
+                  Glyphs.chevron_right,
+                  tooltip: 'Show more columns',
+                  onTap: offset < over ? () => pan(box.maxWidth / 2) : null,
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Its child at its own width, drawn [offset] to the left of a box as wide as
+/// the space there is.
+class _Panned extends SingleChildRenderObjectWidget {
+  const _Panned({required this.offset, required super.child});
+
+  final double offset;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderPanned(offset);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderPanned renderObject) =>
+      renderObject.offset = offset;
+}
+
+class _RenderPanned extends RenderShiftedBox {
+  _RenderPanned(this._offset) : super(null);
+
+  double _offset;
+
+  set offset(double value) {
+    if (value == _offset) return;
+    _offset = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    final child = this.child!;
+    child.layout(const BoxConstraints(), parentUsesSize: true);
+    size = constraints.constrain(Size(constraints.maxWidth, child.size.height));
+    (child.parentData! as BoxParentData).offset = Offset(-_offset, 0);
   }
 }

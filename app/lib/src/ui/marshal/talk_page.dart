@@ -440,6 +440,9 @@ class _TalkPageState extends State<TalkPage> {
     _paper ??= widget.desk.paperFor(host, thread.id);
     _press ??= widget.desk.pressFor(host, thread.id);
     _permission ??= widget.desk.permissionFor(host, thread.id);
+    // A closed thread draws no question, so a waiting send would never be
+    // answered.
+    if (thread.state == ThreadState.threadClosed) _permission?.decline();
     final progress = _progress ??= widget.desk.progressFor(host, thread.id);
     progress.follow(thread);
     final session = thread.sessionID ?? '';

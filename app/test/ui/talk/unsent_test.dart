@@ -112,6 +112,60 @@ void main() {
     expect(find.text('Allow and send'), findsOneWidget);
   });
 
+  testWidgets('closing the thread answers the open question', (tester) async {
+    final thread = talkUnsentThread();
+    final script = TalkScript(thread: thread)
+      ..refusePermission = const ['/home/u/marshal'];
+    final desk = TalkFixtureDesk(
+      store: TalkFixtureStore(),
+      clientFor: script.client,
+      threads: script.threads,
+      readPreference: (_) => null,
+      writePreference: (_, _) {},
+    );
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1440 - 32,
+        height: 900 - 32,
+        child: TalkPage(
+          desk: desk,
+          host: 'local',
+          id: 't-1',
+          now: talkNow,
+          onOpen: (_) {},
+        ),
+      ),
+      width: 1440,
+      height: 900,
+    );
+    await settle(tester);
+
+    await tester.tap(find.text('Send again'), warnIfMissed: false);
+    await settle(tester);
+    expect(find.text('Allow and send'), findsOneWidget);
+    expect(desk.permissionFor('local', 't-1').asking, isNotNull);
+
+    script.change(
+      Thread(
+        id: thread.id,
+        title: thread.title,
+        projectIDs: thread.projectIDs,
+        runner: thread.runner,
+        state: ThreadState.threadClosed,
+        line: thread.line,
+        unsent: thread.unsent,
+        sessionID: thread.sessionID,
+        revision: 2,
+        createdAt: thread.createdAt,
+        activeAt: thread.activeAt,
+      ),
+    );
+    await settle(tester);
+    expect(desk.permissionFor('local', 't-1').asking, isNull);
+    expect(find.text('Allow and send'), findsNothing);
+  });
+
   testWidgets('the reason is said once', (tester) async {
     final thread = talkUnsentThread();
     final script = TalkScript(thread: thread);

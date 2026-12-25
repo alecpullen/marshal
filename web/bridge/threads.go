@@ -1185,7 +1185,11 @@ func (s *Server) validateThreadRunner(ctx context.Context, runner string) error 
 // writeThreadError maps a thread error onto the statuses a client distinguishes.
 func writeThreadError(w http.ResponseWriter, err error) {
 	status, code := http.StatusBadRequest, "invalid_input"
+	var accountOwner ErrAccountOwner
 	switch {
+	case errors.As(err, &accountOwner):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": accountOwner.Error(), "code": "account_owner"})
+		return
 	case errors.Is(err, errThreadNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, errThreadConflict):
@@ -1360,6 +1364,12 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 	if rec.Closed {
 		writeThreadError(w, errThreadClosed)
 		return
+	}
+	if s.fleet != nil {
+		if err := s.fleet.checkAccountOwner(r.Context(), rec.Runner, requestActor(r.Context())); err != nil {
+			writeThreadError(w, err)
+			return
+		}
 	}
 	if err := svc.store.PutPending(id, msg); err != nil {
 		writeThreadError(w, err)

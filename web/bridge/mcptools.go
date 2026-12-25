@@ -302,6 +302,12 @@ func (s *Server) mcpSend(w http.ResponseWriter, r *http.Request, c MCPClient, id
 		writeRPC(w, id, nil, &rpcError{rpcInvalidParams, "agent not found"})
 		return
 	}
+	if rec, ok := s.fleet.ws.Agent(a.AgentID); ok {
+		if err := s.fleet.checkAccountOwner(r.Context(), rec.ExternalAgent, &Actor{Kind: ActorClient, Name: c.ID}); err != nil {
+			writeRPC(w, id, nil, &rpcError{rpcInvalidParams, err.Error()})
+			return
+		}
+	}
 	go func() {
 		// Use a detached context: r.Context() is cancelled as soon as
 		// the handler returns, which would abort the prompt before it

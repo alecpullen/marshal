@@ -183,6 +183,10 @@ func (s *Server) addReviewComment(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
+	if err := s.checkSessionOwner(r.Context(), r.PathValue("id"), requestActor(r.Context())); err != nil {
+		writeErr(w, err)
+		return
+	}
 	c, err := s.fleet.AddReviewComment(r.Context(), r.PathValue("id"), ReviewComment{
 		Path: body.Path, Line: body.Line, Side: body.Side, Quote: body.Quote, Body: body.Body,
 	})

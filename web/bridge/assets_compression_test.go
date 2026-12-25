@@ -126,3 +126,54 @@ func TestStudioGzipNegotiation(t *testing.T) {
 		})
 	}
 }
+
+// TestAStudioSidecarHasItsOwnTag pins that two encodings of one file do not
+// share a content tag: each answers its own conditional request with a 304.
+func TestAStudioSidecarHasItsOwnTag(t *testing.T) {
+	dir, srv := writeStudio(t)
+	const name = "main.dart.js"
+	body := strings.Repeat("Flutter studio asset\n", 4096)
+	source := filepath.Join(dir, name)
+	if err := os.WriteFile(source, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var encoded bytes.Buffer
+	gz := gzip.NewWriter(&encoded)
+	if _, err := io.WriteString(gz, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source+".gz", encoded.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	request := func(headers http.Header) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+		req.Header = headers
+		rec := httptest.NewRecorder()
+		srv.studioHandler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	plain := request(http.Header{})
+	gzipped := request(http.Header{"Accept-Encoding": {"gzip"}})
+	if plain.Code != http.StatusOK || gzipped.Code != http.StatusOK {
+		t.Fatalf("status = %d and %d, want 200 and 200", plain.Code, gzipped.Code)
+	}
+	plainTag, gzipTag := plain.Header().Get("ETag"), gzipped.Header().Get("ETag")
+	if plainTag == "" || gzipTag == "" {
+		t.Fatalf("ETag = %q plain, %q gzip; want both", plainTag, gzipTag)
+	}
+	if plainTag == gzipTag {
+		t.Fatalf("both encodings share the tag %q", plainTag)
+	}
+
+	if rec := request(http.Header{"If-None-Match": {plainTag}}); rec.Code != http.StatusNotModified {
+		t.Errorf("plain conditional: status = %d, want 304", rec.Code)
+	}
+	if rec := request(http.Header{"Accept-Encoding": {"gzip"}, "If-None-Match": {gzipTag}}); rec.Code != http.StatusNotModified {
+		t.Errorf("gzip conditional: status = %d, want 304", rec.Code)
+	}
+}

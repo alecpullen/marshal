@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"html"
 	"io"
 	"io/fs"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -121,7 +124,7 @@ func (s *Server) studioHandler() http.Handler {
 			writeNoStudio(w, s.studioLooked)
 			return
 		}
-		serveFrom(w, r, os.DirFS(s.studioDir), r.URL.Path, "index.html not found in the Studio's directory")
+		serveFrom(w, r, os.DirFS(s.studioDir), s.studioDir, &s.studioTags, r.URL.Path, "index.html not found in the Studio's directory")
 	})
 }
 
@@ -156,7 +159,7 @@ func writeNoStudio(w http.ResponseWriter, looked []string) {
 
 // serveFrom writes the file [urlPath] names in [root], falling back to the
 // tree's index.html so a client-side route renders.
-func serveFrom(w http.ResponseWriter, r *http.Request, root fs.FS, urlPath, missing string) {
+func serveFrom(w http.ResponseWriter, r *http.Request, root fs.FS, dir string, tags *studioTags, urlPath, missing string) {
 	p := path.Clean("/" + urlPath)[1:]
 	if p == "" || p == "." {
 		p = "index.html"
@@ -169,7 +172,7 @@ func serveFrom(w http.ResponseWriter, r *http.Request, root fs.FS, urlPath, miss
 		// so the index answers below.
 		info, statErr := f.Stat()
 		if statErr == nil && info.Mode().IsRegular() {
-			serveFile(w, r, root, p, f)
+			serveFile(w, r, root, dir, tags, p, f)
 			return
 		}
 		f.Close()
@@ -179,13 +182,66 @@ func serveFrom(w http.ResponseWriter, r *http.Request, root fs.FS, urlPath, miss
 		http.Error(w, missing, http.StatusInternalServerError)
 		return
 	}
-	serveFile(w, r, root, "index.html", f)
+	serveFile(w, r, root, dir, tags, "index.html", f)
+}
+
+// studioTagKey names one version of a file on disk.
+type studioTagKey struct {
+	dir, name string
+	size      int64
+	modTime   time.Time
+}
+
+// studioTags remembers the content tag of each Studio file the server has read,
+// keyed by file and version, so a file is hashed once for each build. It is
+// safe for concurrent use.
+type studioTags struct {
+	mu   sync.Mutex
+	tags map[studioTagKey]string
+}
+
+// tag answers the content tag of the file name in root: the first 32
+// hexadecimal characters of its SHA-256. dir is root's directory. Adding a
+// version forgets the other versions of the same file. A file that cannot be
+// read has the tag "".
+func (t *studioTags) tag(dir string, root fs.FS, name string, info fs.FileInfo) string {
+	key := studioTagKey{dir: dir, name: name, size: info.Size(), modTime: info.ModTime()}
+	t.mu.Lock()
+	if t.tags != nil {
+		if tag, ok := t.tags[key]; ok {
+			t.mu.Unlock()
+			return tag
+		}
+	}
+	t.mu.Unlock()
+
+	tag := ""
+	if f, err := root.Open(name); err == nil {
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err == nil {
+			tag = hex.EncodeToString(h.Sum(nil))[:32]
+		}
+		f.Close()
+	}
+
+	t.mu.Lock()
+	if t.tags == nil {
+		t.tags = make(map[studioTagKey]string)
+	}
+	for k := range t.tags {
+		if k.dir == dir && k.name == name {
+			delete(t.tags, k)
+		}
+	}
+	t.tags[key] = tag
+	t.mu.Unlock()
+	return tag
 }
 
 // serveFile writes a single file with a sensible content type and cache
 // policy. index.html is never cached; hashed asset filenames are cached
 // immutably.
-func serveFile(w http.ResponseWriter, r *http.Request, root fs.FS, name string, f fs.File) {
+func serveFile(w http.ResponseWriter, r *http.Request, root fs.FS, dir string, tags *studioTags, name string, f fs.File) {
 	defer f.Close()
 
 	info, err := f.Stat()
@@ -213,6 +269,12 @@ func serveFile(w http.ResponseWriter, r *http.Request, root fs.FS, name string, 
 		// rebuilt Studio's old code for hours after a redeploy, past a plain
 		// reload. Last-Modified makes the check a 304 when nothing changed.
 		w.Header().Set("Cache-Control", "no-cache")
+		// A build gives every file a new date without changing most of them, so
+		// a date alone makes the browser download the whole Studio again. The
+		// content tag makes an unchanged file a 304 after a rebuild.
+		if tag := tags.tag(dir, root, name, info); tag != "" {
+			w.Header().Set("ETag", `"`+tag+`"`)
+		}
 	}
 
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && studioCompressible(name) {
@@ -274,6 +336,11 @@ func serveStudioGzip(w http.ResponseWriter, r *http.Request, root fs.FS, name st
 		r.Header.Del("Range")
 	}
 	w.Header().Set("Content-Encoding", "gzip")
+	// Two encodings of one file must not share a tag, and the plain tag was
+	// set before the sidecar was known to be usable.
+	if etag := w.Header().Get("ETag"); etag != "" {
+		w.Header().Set("ETag", `"`+strings.Trim(etag, `"`)+`-gzip"`)
+	}
 	http.ServeContent(w, r, name, info.ModTime(), rs)
 	return true
 }

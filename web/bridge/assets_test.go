@@ -192,6 +192,150 @@ func TestAnUnhashedStudioFileIsRevalidated(t *testing.T) {
 	}
 }
 
+// writeStudioFile writes one file of a test Studio, making its parent
+// directories.
+func writeStudioFile(t *testing.T, dir, name, body string) {
+	t.Helper()
+	file := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatalf("make the directory for %s: %v", name, err)
+	}
+	if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+}
+
+// TestARebuiltStudioFileWithTheSameContentIsNotSentAgain pins R1: a new build
+// gives every file a new date, and a browser that already holds the same bytes
+// must be told so instead of downloading them again.
+func TestARebuiltStudioFileWithTheSameContentIsNotSentAgain(t *testing.T) {
+	dir, srv := writeStudio(t)
+	const name = "canvaskit/skwasm.wasm"
+	const body = "the drawing engine"
+	writeStudioFile(t, dir, name, body)
+
+	first := serve(srv, "/"+name)
+	if first.Code != http.StatusOK {
+		t.Fatalf("GET /%s: status = %d, want 200", name, first.Code)
+	}
+	etag := first.Header().Get("ETag")
+	lastMod := first.Header().Get("Last-Modified")
+	if etag == "" || lastMod == "" {
+		t.Fatalf("GET /%s: ETag = %q, Last-Modified = %q, want both", name, etag, lastMod)
+	}
+
+	// The rebuild replaces the file with the same bytes at a later date.
+	when, err := http.ParseTime(lastMod)
+	if err != nil {
+		t.Fatalf("parse Last-Modified %q: %v", lastMod, err)
+	}
+	later := when.Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, filepath.FromSlash(name)), later, later); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+	req.Header.Set("If-None-Match", etag)
+	req.Header.Set("If-Modified-Since", lastMod)
+	srv.studioHandler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("GET /%s after rebuild: status = %d, want 304", name, rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("a 304 carried %d bytes of body", rec.Body.Len())
+	}
+}
+
+// TestARebuiltStudioFileWithNewContentIsSent pins the other half: the tag is
+// made from the content, so changed bytes are sent and get another tag.
+func TestARebuiltStudioFileWithNewContentIsSent(t *testing.T) {
+	dir, srv := writeStudio(t)
+	const name = "canvaskit/skwasm.wasm"
+	const oldBody = "the drawing engine"
+	const newBody = "THE DRAWING ENGINE" // the same length
+	writeStudioFile(t, dir, name, oldBody)
+
+	first := serve(srv, "/"+name)
+	etag := first.Header().Get("ETag")
+	lastMod := first.Header().Get("Last-Modified")
+	if etag == "" || lastMod == "" {
+		t.Fatalf("GET /%s: ETag = %q, Last-Modified = %q, want both", name, etag, lastMod)
+	}
+
+	when, err := http.ParseTime(lastMod)
+	if err != nil {
+		t.Fatalf("parse Last-Modified %q: %v", lastMod, err)
+	}
+	writeStudioFile(t, dir, name, newBody)
+	later := when.Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, filepath.FromSlash(name)), later, later); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+	req.Header.Set("If-None-Match", etag)
+	req.Header.Set("If-Modified-Since", lastMod)
+	srv.studioHandler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /%s after rebuild: status = %d, want 200", name, rec.Code)
+	}
+	if rec.Body.String() != newBody {
+		t.Errorf("body = %q, want the new content", rec.Body.String())
+	}
+	if got := rec.Header().Get("ETag"); got == "" || got == etag {
+		t.Errorf("ETag = %q, want another tag than %q", got, etag)
+	}
+}
+
+// TestStudioIndexAndHashedFilesHaveNoTag pins what keeps its existing policy:
+// the index is never cached, and a file whose name carries its hash is kept
+// for good, so neither needs a content tag.
+func TestStudioIndexAndHashedFilesHaveNoTag(t *testing.T) {
+	_, srv := writeStudio(t)
+	for _, name := range []string{"index.html", "assets/index-CPIn_Y0W.js"} {
+		rec := serve(srv, "/"+name)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /%s: status = %d, want 200", name, rec.Code)
+		}
+		if etag := rec.Header().Get("ETag"); etag != "" {
+			t.Errorf("GET /%s: ETag = %q, want none", name, etag)
+		}
+	}
+}
+
+// TestStudioTagsForgetOldVersions pins that the tag cache holds one entry per
+// file, not one per build it has seen.
+func TestStudioTagsForgetOldVersions(t *testing.T) {
+	dir := t.TempDir()
+	const name = "main.dart.js"
+	var tags studioTags
+	root := os.DirFS(dir)
+	for i, body := range []string{"first", "second", "third"} {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Now().Add(time.Duration(i) * time.Hour)
+		if err := os.Chtimes(file, when, when); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tag := tags.tag(dir, root, name, info); tag == "" {
+			t.Fatalf("version %d has no tag", i)
+		}
+	}
+	if len(tags.tags) != 1 {
+		t.Errorf("the cache holds %d entries for one file, want 1", len(tags.tags))
+	}
+}
+
 func TestFlutterContentHashedAssetsAreImmutable(t *testing.T) {
 	dir, srv := writeStudio(t)
 	for _, asset := range []struct {

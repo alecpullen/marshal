@@ -32,6 +32,12 @@ class TalkScript extends TalkTransport {
   /// Holds a press's answer until it completes.
   Completer<void>? gate;
 
+  /// Holds the answer to making a thread until it completes.
+  Completer<void>? creating;
+
+  /// Refuses to make a thread, in these words.
+  String? createRefusal;
+
   /// What a press and *Keep talking* answer: the status, and for a refusal its
   /// code. Null as a status loses the answer.
   int? status = 200;
@@ -93,6 +99,10 @@ class TalkScript extends TalkTransport {
       sent.add(request);
       if (_permissionRefusal() case final refusal?) return refusal;
       if (path == '/api/threads') {
+        await creating?.future;
+        if (createRefusal case final words?) {
+          return Response(status: 400, body: jsonEncode({'error': words}));
+        }
         thread = after ?? thread;
         return Response(status: 201, body: jsonEncode(thread.toJson()));
       }

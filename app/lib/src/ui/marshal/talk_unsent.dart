@@ -55,41 +55,23 @@ class _TalkUnsentState extends State<TalkUnsent> {
 
   @override
   Widget build(BuildContext context) {
-    final e = Ember.of(context);
     final unsent = widget.unsent;
     final attachments = unsent.attachments ?? 0;
-    return Box(
-      tone: BoxTone.attention,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(widget.reason, style: e.bodyStrong),
-          const SizedBox(height: Space.s4),
-          Text(
-            unsent.text,
-            style: e.small.tint(e.muted),
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-          ),
-          if (attachments > 0) ...[
-            const SizedBox(height: Space.s4),
-            Text(
-              attachments == 1 ? '1 attachment' : '$attachments attachments',
-              style: e.small.tint(e.muted),
-            ),
-          ],
-          const SizedBox(height: Space.s12),
-          Btn(
-            _sending ? 'Sending' : 'Send again',
-            onTap: _sending ? null : () => unawaited(_resend()),
-          ),
-          if (_failure case final failure?) ...[
-            const SizedBox(height: Space.s8),
-            Text(failure, style: e.small.tint(e.err)),
-          ],
-        ],
-      ),
+    return PendingMessage(
+      message: TurnPrompt(text: unsent.text, maxLines: 2),
+      failed: true,
+      status: widget.reason,
+      details: [
+        if (attachments > 0)
+          attachments == 1 ? '1 attachment' : '$attachments attachments',
+        ?_failure,
+      ],
+      actions: [
+        Btn(
+          _sending ? 'Sending' : 'Send again',
+          onTap: _sending ? null : () => unawaited(_resend()),
+        ),
+      ],
     );
   }
 }

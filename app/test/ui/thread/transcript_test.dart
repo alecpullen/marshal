@@ -298,7 +298,8 @@ void main() {
             parent: 'turn:1',
             message: WireMessage(
               role: 'user',
-              content: 'stop and check the callers first',
+              content:
+                  '[user steering, mid-turn]: stop and check the callers first',
               contentType: 'steering',
             ),
           ),

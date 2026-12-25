@@ -1283,6 +1283,14 @@ func (s *Server) threadCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A thread starts with a message, so its account's owner is asked before
+	// the thread is stored, as threadMessage asks for every later one (T8).
+	if s.fleet != nil {
+		if err := s.fleet.checkAccountOwner(r.Context(), body.Runner, requestActor(r.Context())); err != nil {
+			writeThreadError(w, err)
+			return
+		}
+	}
 	rec, created, err := svc.store.Create(body, requestActor(r.Context()))
 	if err != nil {
 		writeThreadError(w, err)

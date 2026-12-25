@@ -1456,6 +1456,14 @@ func (s *Server) spawnAgent(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
+		// The first prompt is a message on that account like any later one, so
+		// its owner is asked here too (T8). A start with no prompt sends nothing.
+		if strings.TrimSpace(body.Prompt) != "" {
+			if err := s.fleet.checkAccountOwner(r.Context(), body.Agent, requestActor(r.Context())); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
 		agentTitle = title
 	}
 	// The claim is taken before the spawn has any side effect, so a retried

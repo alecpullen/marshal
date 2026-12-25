@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -1342,7 +1343,16 @@ void main() {
     test('the token reference names the project in lower case', () {
       expect(
         pictureReviewTokenRef('https://argos.example.com/Team One/My_Site'),
-        'vault:argos/argos-2e-example-2e-com/team-20-one/my-5f-site',
+        'vault:argos/argos-2e-example-2e-com/-54-eam-20--4f-ne/-4d-y-5f--53-ite',
+      );
+      // The site is matched without case, the project path with it.
+      expect(
+        pictureReviewTokenRef('https://ARGOS.Example.com/Team/Site'),
+        pictureReviewTokenRef('https://argos.example.com/Team/Site'),
+      );
+      expect(
+        pictureReviewTokenRef('https://argos.example.com/Team/Site'),
+        isNot(pictureReviewTokenRef('https://argos.example.com/team/site')),
       );
       // Two sites with the same project path, and two projects that would
       // collapse under a lossy slug, still name distinct secrets.
@@ -1380,11 +1390,11 @@ void main() {
       await model.storePictureReviewToken('the-secret');
 
       expect(stored_, [
-        ('vault:argos/app-2e-argos-2d-ci-2e-com/team/site', 'the-secret'),
+        ('vault:argos/app-2e-argos-2d-ci-2e-com/-54-eam/-53-ite', 'the-secret'),
       ]);
       expect(
         model.draft!.pictureReviewTokenRef,
-        'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+        'vault:argos/app-2e-argos-2d-ci-2e-com/-54-eam/-53-ite',
       );
       final draftJson = model.draft!.toJson(fixture.current);
       expect(jsonEncode(draftJson), isNot(contains('the-secret')));
@@ -1408,5 +1418,22 @@ void main() {
         expect(model.draft!.pictureReviewTokenRef, '');
       },
     );
+
+    test('a token stored while the draft changes is not applied', () async {
+      final gate = Completer<void>();
+      final fixture = Scripted();
+      final model = fixture.model(putSecret: (ref, value) => gate.future);
+      addTearDown(model.dispose);
+      await model.load();
+      model.setPictureReviewProjectUrl('https://app.argos-ci.com/team/site');
+
+      final pending = model.storePictureReviewToken('the-secret');
+      // Another edit replaces the draft while the secret store awaits.
+      model.setRounds('5');
+      gate.complete();
+
+      expect(await pending, isFalse);
+      expect(model.draft!.pictureReviewTokenRef, '');
+    });
   });
 }

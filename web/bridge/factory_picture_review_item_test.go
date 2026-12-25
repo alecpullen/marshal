@@ -134,6 +134,53 @@ func TestPictureFaultAsksForNoFreshRun(t *testing.T) {
 	}
 }
 
+// A round whose failures are a picture review and a forge check keeps the
+// forge's confirmation handling: the picture check is not a forge run, but it
+// must not short-circuit the re-run or fresh-run the forge check is owed.
+func TestPictureFaultBesideAForgeFailureKeepsConfirmation(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	obs := ciObservation(i, "failed")
+	obs.CheckReRunnable = true
+	obs.CheckFreshRunnable = true
+	obs.CI.Checks = append(obs.CI.Checks, pictureReviewTestCheck("head", 5, "completed", "failure", pictureFaultLog(), published.Add(time.Minute)))
+
+	got, e, err := AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if e == nil || e.Kind != "freshrun" {
+		t.Fatalf("effect = %+v, want a freshrun the forge check is owed", e)
+	}
+	for _, eff := range got.Effects {
+		if eff.Kind == "resume" {
+			t.Fatalf("derived a resume while the forge check owed confirmation: %+v", eff)
+		}
+	}
+}
+
+// A forge failure the target branch also has still parks on the target when a
+// picture review failed alongside it.
+func TestPictureFaultBesideATargetFailureWaitsOnTheTarget(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	obs := ciObservation(i, "failed")
+	obs.TargetCheckHead = "target-head"
+	obs.TargetFailed = []FactoryCheckKey{conflictCheck}
+	obs.CI.Checks = append(obs.CI.Checks, pictureReviewTestCheck("head", 5, "completed", "failure", pictureFaultLog(), published.Add(time.Minute)))
+
+	got, e, err := AdvanceFactory(i, obs, published.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if e != nil {
+		t.Fatalf("effect = %+v, want the item waiting on the target", e)
+	}
+	if r := got.Rounds[len(got.Rounds)-1]; r.TargetWait == nil {
+		t.Fatal("no target wait recorded for the shared forge failure")
+	}
+}
+
 func TestRunningPictureReviewComesBeforeThePerson(t *testing.T) {
 	x := newWaitingFixture(t)
 	started := x.fixed.Add(-5 * time.Second)

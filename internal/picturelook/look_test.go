@@ -55,9 +55,21 @@ func lookConfig(baseURL string) config.Config {
 	return cfg
 }
 
+const pngSignature = "\x89PNG\r\n\x1a\n"
+
+// pictureB64 is the base64 of the bytes writePicture writes for content.
+func pictureB64(content string) string {
+	return base64.StdEncoding.EncodeToString([]byte(pngSignature + content))
+}
+
 func writePicture(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
+	// Every picture carries the PNG signature so the bytes alone name it; a
+	// file is never trusted by its extension.
+	if !strings.HasPrefix(content, pngSignature) {
+		content = pngSignature + content
+	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +107,7 @@ func TestLookFirst(t *testing.T) {
 	if !strings.Contains(s.bodies[0], "verdict") || strings.Contains(s.bodies[0], "confirmed") {
 		t.Fatalf("first look did not send the first prompt: %s", s.bodies[0])
 	}
-	if strings.Contains(s.bodies[0], base64.StdEncoding.EncodeToString([]byte("\x89PNG-after"))) == false {
+	if strings.Contains(s.bodies[0], pictureB64("\x89PNG-after")) == false {
 		t.Fatalf("first look did not send the picture: %s", s.bodies[0])
 	}
 }
@@ -104,8 +116,8 @@ func TestLookSecond(t *testing.T) {
 	dir := t.TempDir()
 	before := writePicture(t, dir, "before.png", "\x89PNG-before")
 	after := writePicture(t, dir, "after.png", "\x89PNG-after")
-	beforeB64 := base64.StdEncoding.EncodeToString([]byte("\x89PNG-before"))
-	afterB64 := base64.StdEncoding.EncodeToString([]byte("\x89PNG-after"))
+	beforeB64 := pictureB64("\x89PNG-before")
+	afterB64 := pictureB64("\x89PNG-after")
 
 	s := newLookServer(t, `{"confirmed":true,"why":"the button is cut off"}`)
 	ans, err := Look(context.Background(), lookConfig(s.URL), provider.DefaultAuthResolver(), t.TempDir(), Request{
@@ -225,6 +237,24 @@ func TestLookRefusesBigPicture(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("big picture: no error")
+	}
+	if len(s.bodies) != 0 {
+		t.Fatalf("sent %d requests, want 0", len(s.bodies))
+	}
+}
+
+func TestLookRefusesNonPicture(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "page.png")
+	if err := os.WriteFile(path, []byte("<html>not a picture</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newLookServer(t, `{"verdict":"pass"}`)
+	_, err := Look(context.Background(), lookConfig(s.URL), provider.DefaultAuthResolver(), t.TempDir(), Request{
+		Model: "test/vision", After: path,
+	})
+	if err == nil {
+		t.Fatal("non-picture: no error")
 	}
 	if len(s.bodies) != 0 {
 		t.Fatalf("sent %d requests, want 0", len(s.bodies))

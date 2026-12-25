@@ -75,6 +75,10 @@ class _PictureReviewState extends ChangeNotifier {
     return held == pictureReviewTokenRef(projectUrl) ? held : '';
   }
 
+  /// Whether the token field is shown: when no token belongs to the address,
+  /// or the person chose to replace the stored one.
+  bool get showTokenField => tokenRef.isEmpty || replacing;
+
   /// Tells the sheet's listeners that a local field changed.
   void changed() {
     if (!_disposed) notifyListeners();
@@ -108,17 +112,46 @@ class _PictureReviewState extends ChangeNotifier {
 
   Future<void> done(BuildContext context) async {
     if (saving) return;
+    // Capture what Done saves before the store awaits, so a field edited or a
+    // sheet dismissed during the store cannot rewrite what was chosen.
+    final wantEnabled = enabled;
+    final wantUrl = projectUrl;
+    final wantModel = modelRef;
+    var baseDraft = model.draft;
+    final typed = showTokenField ? token.text.trim() : '';
     saving = true;
     error = null;
     changed();
     try {
-      final typed = token.text.trim();
-      if (typed.isNotEmpty) {
-        await model.storePictureReviewToken(typed, projectUrl: projectUrl);
+      if (typed.isNotEmpty &&
+          (wantEnabled || pictureReviewTokenRef(wantUrl).isNotEmpty)) {
+        final stored = await model.storePictureReviewToken(
+          typed,
+          projectUrl: wantUrl,
+        );
+        if (!stored) {
+          if (!_disposed && context.mounted) {
+            error =
+                'The project changed while the token was being stored. '
+                'Open the sheet and try again.';
+            saving = false;
+            changed();
+          }
+          return;
+        }
+        token.clear();
+        // The store put the reference into a fresh copy of the draft.
+        baseDraft = model.draft;
       }
-      model.setPictureReviewEnabled(enabled);
-      model.setPictureReviewProjectUrl(projectUrl);
-      model.setPictureReviewModel(modelRef);
+      if (baseDraft == null ||
+          model.draft == null ||
+          !identical(model.draft, baseDraft)) {
+        if (!_disposed && context.mounted) Navigator.maybePop(context);
+        return;
+      }
+      model.setPictureReviewEnabled(wantEnabled);
+      model.setPictureReviewProjectUrl(wantUrl);
+      model.setPictureReviewModel(wantModel);
       if (context.mounted) Navigator.maybePop(context);
     } catch (cause) {
       error = describeFailure(cause);
@@ -143,8 +176,7 @@ class _PictureReviewBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    final tokenRef = state.tokenRef;
-    final showField = tokenRef.isEmpty || state.replacing;
+    final showField = state.showTokenField;
     final missing = state.missingPart;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -170,7 +202,15 @@ class _PictureReviewBody extends StatelessWidget {
           hint: 'https://argos.example.com/team/site',
           controller: state.url,
           onChanged: (value) {
-            state.projectUrl = value.trim();
+            final next = value.trim();
+            if (pictureReviewTokenRef(next) !=
+                pictureReviewTokenRef(state.projectUrl)) {
+              // A token typed for the old project must not ride along to the
+              // new one, and a stored token for the new one is shown again.
+              state.token.clear();
+              state.replacing = false;
+            }
+            state.projectUrl = next;
             state.changed();
           },
         ),
@@ -294,7 +334,12 @@ class _ModelPickerState extends State<_ModelPicker> {
         if (needle.isEmpty || choice.ref.toLowerCase().contains(needle)) choice,
     ];
     final (provider, model) = ModelChoice.split(typed);
-    final useTyped = provider.isNotEmpty && model.isNotEmpty ? typed : null;
+    final useTyped =
+        provider.isNotEmpty &&
+            model.isNotEmpty &&
+            !visible.any((choice) => choice.ref == typed)
+        ? typed
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

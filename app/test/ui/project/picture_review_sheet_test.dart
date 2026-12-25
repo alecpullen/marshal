@@ -148,6 +148,47 @@ void main() {
     expect(model.draft!.pictureReviewModel, 'test/vision');
   });
 
+  testWidgets(
+    'fields changed during the store do not rewrite what Done saves',
+    (tester) async {
+      final gate = Completer<void>();
+      final model = _model(putSecret: (ref, value) => gate.future);
+      addTearDown(model.dispose);
+      await model.load();
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Center(child: _Opener(model)),
+        ),
+      );
+      await tester.tap(find.text('Open picture review'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(Toggle));
+      await tester.pump();
+      await tester.enterText(
+        find.byType(EditableText).at(0),
+        'https://app.argos-ci.com/team/site',
+      );
+      await tester.pump();
+      await tester.enterText(find.byType(EditableText).at(1), 'the-secret');
+      await tester.pump();
+      await _pickModel(tester, 'test/vision');
+
+      await tester.tap(find.widgetWithText(Btn, 'Done'));
+      await tester.pump();
+      // The person turns it off while the secret store is still awaiting.
+      await tester.tap(find.byType(Toggle));
+      await tester.pump();
+      gate.complete();
+      await tester.pumpAndSettle();
+
+      expect(model.draft!.pictureReviewTokenRef, contains('team/site'));
+      expect(model.draft!.pictureReviewEnabled, isTrue);
+      expect(model.draft!.pictureReviewModel, 'test/vision');
+    },
+  );
+
   testWidgets('a token that cannot be stored keeps the sheet open', (
     tester,
   ) async {

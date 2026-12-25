@@ -222,7 +222,7 @@ func (s *bytesSource) add(path string) (schema.ImageRef, error) {
 	if len(data) > maxPictureBytes {
 		return schema.ImageRef{}, fmt.Errorf("picturelook: %s is larger than %d bytes", path, maxPictureBytes)
 	}
-	mime := detectMime(data, path)
+	mime := detectMime(data)
 	if mime == "" {
 		return schema.ImageRef{}, fmt.Errorf("picturelook: %s is not a PNG, JPEG or WebP picture", path)
 	}
@@ -232,21 +232,13 @@ func (s *bytesSource) add(path string) (schema.ImageRef, error) {
 	return schema.ImageRef{Hash: hash, MIME: mime, Bytes: len(data)}, nil
 }
 
-// detectMime names the picture's type from its bytes, falling back to its
-// extension.
-func detectMime(data []byte, path string) string {
+// detectMime names the picture's type from its bytes, or empty when the bytes
+// are not a PNG, JPEG or WebP picture. A non-image file is refused rather than
+// forwarded to the model under an image name.
+func detectMime(data []byte) string {
 	switch m := http.DetectContentType(data); {
 	case m == "image/png", m == "image/jpeg", m == "image/webp":
 		return m
-	}
-	lower := strings.ToLower(path)
-	switch {
-	case strings.HasSuffix(lower, ".png"):
-		return "image/png"
-	case strings.HasSuffix(lower, ".jpg"), strings.HasSuffix(lower, ".jpeg"):
-		return "image/jpeg"
-	case strings.HasSuffix(lower, ".webp"):
-		return "image/webp"
 	}
 	return ""
 }

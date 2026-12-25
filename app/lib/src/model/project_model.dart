@@ -86,15 +86,17 @@ enum ProjectField {
   if (segments.length != 2 || segments.any((segment) => segment.isEmpty)) {
     return null;
   }
-  final site = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+  final host = uri.host.toLowerCase();
+  final site = uri.hasPort ? '$host:${uri.port}' : host;
   return (site: site, segments: segments);
 }
 
-/// A vault-path-safe, injective slug: letters and digits stay as they are and
-/// anything else becomes `-<hex>-`, so two different names never slug alike.
+/// A vault-path-safe, injective slug: lower-case letters and digits stay as
+/// they are and anything else, including an upper-case letter, becomes
+/// `-<hex>-`, so two different names never slug alike, even across case.
 String _argosSlug(String part) {
   final out = StringBuffer();
-  for (final rune in part.toLowerCase().runes) {
+  for (final rune in part.runes) {
     final letter = rune >= 0x61 && rune <= 0x7a;
     final digit = rune >= 0x30 && rune <= 0x39;
     if (letter || digit) {
@@ -1643,14 +1645,17 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _edit((draft) => draft.copyWith(pictureReviewModel: model.trim()));
 
   /// Stores [token] as the project's read-only Argos token and puts its
-  /// reference in the draft. The token itself never enters the draft, a log or
-  /// an error.
-  Future<void> storePictureReviewToken(
+  /// reference in the draft, answering whether the reference was applied. The
+  /// token itself never enters the draft, a log or an error.
+  ///
+  /// Answers false when the draft is no longer the one this token was stored
+  /// for: a reload or a project switch during the store leads elsewhere.
+  Future<bool> storePictureReviewToken(
     String token, {
     String? projectUrl,
   }) async {
     final draft = _draft;
-    if (draft == null) return;
+    if (draft == null) return false;
     final secret = token.trim();
     if (secret.isEmpty) {
       throw const PictureReviewError('The Argos token is missing.');
@@ -1668,14 +1673,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       throw const PictureReviewError('This host cannot store secrets.');
     }
     await put(ref, secret);
-    // The draft must be the one this token was stored for: a reload or a
-    // project switch during the store leads elsewhere.
-    if (_draft == null || !identical(_draft, draft)) return;
-    if (pictureReviewTokenRef(draft.pictureReviewProjectUrl) != ref &&
-        projectUrl == null) {
-      return;
-    }
+    if (_draft == null || !identical(_draft, draft)) return false;
     _edit((current) => current.copyWith(pictureReviewTokenRef: ref));
+    return true;
   }
 
   /// The model name the picture review row shows: the model's own half of the

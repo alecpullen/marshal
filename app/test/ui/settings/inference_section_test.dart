@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/order_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/settings/inference_section.dart';
 
@@ -39,8 +41,10 @@ void main() {
     for (final tier in ['High', 'Normal', 'Low']) {
       expect(find.text(tier), findsOneWidget);
     }
-    expect(find.text('Never review on this machine'), findsOneWidget);
-    expect(find.byType(Toggle), findsNWidgets(2));
+    expect(find.text('Never review on this machine'), findsNothing);
+    expect(find.text('Builds'), findsOneWidget);
+    expect(find.text('Reviews'), findsOneWidget);
+    expect(find.byType(Toggle), findsOneWidget);
   });
 
   testWidgets('a real host: the metered rule, and nothing about this machine', (
@@ -68,15 +72,170 @@ void main() {
       width: 1100,
       height: 1700,
     );
-    expect(
-      find.text('Keep some of Ollama Cloud for high priority'),
-      findsOneWidget,
-    );
+    expect(find.text('Keep some for high priority'), findsOneWidget);
     expect(find.text('80%'), findsOneWidget);
     expect(find.text('Never review on this machine'), findsNothing);
     expect(
       find.text('Work you approve from now on can use a provider you add.'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('the switch shows each side\'s own lists', (tester) async {
+    final model = inferenceFixture(now);
+    final usage = usageFixture(now);
+    final order = orderFixture();
+    addTearDown(model.dispose);
+    addTearDown(usage.dispose);
+    addTearDown(order.dispose);
+    model.tab.value = 1;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1000,
+        height: 1600,
+        child: InferenceSection(
+          model: model,
+          usage: usage,
+          order: order,
+          host: 'local',
+        ),
+      ),
+      width: 1100,
+      height: 1700,
+    );
+    expect(order.side, OrderSide.builds);
+    await tester.tap(find.text('Reviews'));
+    await tester.pumpAndSettle();
+    expect(order.side, OrderSide.reviews);
+    expect(find.text('Never review on this machine'), findsNothing);
+  });
+
+  testWidgets('a shared pool has no switch and says so', (tester) async {
+    final model = inferenceFixture(now);
+    final usage = usageFixture(now);
+    final order = orderFixture(
+      routing: inferenceRouting(reviewerPool: 'factory'),
+    );
+    addTearDown(model.dispose);
+    addTearDown(usage.dispose);
+    addTearDown(order.dispose);
+    model.tab.value = 1;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1000,
+        height: 1600,
+        child: InferenceSection(
+          model: model,
+          usage: usage,
+          order: order,
+          host: 'local',
+        ),
+      ),
+      width: 1100,
+      height: 1700,
+    );
+    expect(find.text('Builds'), findsNothing);
+    expect(
+      find.text('Builds and reviews both use this order.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a full agent is not next', (tester) async {
+    final model = inferenceFixture(
+      now,
+      choices: [
+        for (final tier in ['high', 'normal', 'low'])
+          FactoryPoolChoice(
+            pool: 'factory',
+            tier: tier,
+            rows: const [
+              FactoryPoolChoiceRow(model: 'agent:claude/haiku', state: 'full'),
+              FactoryPoolChoiceRow(
+                model: 'ollama-cloud/deepseek-v4.1-flash',
+                state: 'open',
+                next: true,
+              ),
+            ],
+          ),
+      ],
+    );
+    final usage = usageFixture(now);
+    final order = orderFixture(
+      routing: inferenceRouting(
+        settings: FactoryHostSettings.fromJson({
+          ...inferenceSettings.toJson(),
+          'providerPools': [
+            {
+              'name': 'factory',
+              'routes': [
+                {'model': 'agent:claude/haiku', 'thinking': 'low'},
+                {'model': 'ollama-cloud/deepseek-v4.1-flash'},
+              ],
+            },
+            {
+              'name': 'reviews',
+              'routes': [
+                {'model': 'ollama-cloud/deepseek-v4.1-flash'},
+              ],
+            },
+          ],
+        }),
+      ),
+      agents: {'claude': claudeAgent},
+    );
+    addTearDown(model.dispose);
+    addTearDown(usage.dispose);
+    addTearDown(order.dispose);
+    model.tab.value = 1;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1000,
+        height: 1600,
+        child: InferenceSection(
+          model: model,
+          usage: usage,
+          order: order,
+          host: 'local',
+        ),
+      ),
+      width: 1100,
+      height: 1700,
+    );
+    expect(find.text('No lane free'), findsWidgets);
+    expect(find.text('Next'), findsWidgets);
+  });
+
+  testWidgets('a phone puts the switch under the line', (tester) async {
+    final model = inferenceFixture(now);
+    final usage = usageFixture(now);
+    final order = orderFixture();
+    addTearDown(model.dispose);
+    addTearDown(usage.dispose);
+    addTearDown(order.dispose);
+    model.tab.value = 1;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 390,
+        height: 1600,
+        child: InferenceSection(
+          model: model,
+          usage: usage,
+          order: order,
+          host: 'local',
+        ),
+      ),
+      width: 390,
+      height: 1700,
+    );
+    final line = tester.getTopLeft(
+      find.text('Work goes to the first in its list that has room.'),
+    );
+    final switcher = tester.getTopLeft(find.text('Reviews'));
+    expect(switcher.dy, greaterThan(line.dy + 10));
   });
 }

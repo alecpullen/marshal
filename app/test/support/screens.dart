@@ -187,6 +187,7 @@ import 'package:marshal_app/src/ui/settings/network_section.dart';
 import 'package:marshal_app/src/ui/settings/secrets_section.dart';
 import 'package:marshal_app/src/model/disk_model.dart';
 import 'package:marshal_app/src/model/inference_model.dart';
+import 'package:marshal_app/src/model/order_model.dart';
 import 'package:marshal_app/src/ui/inference/inference_button.dart';
 import 'package:marshal_app/src/ui/settings/inference_section.dart';
 import 'package:marshal_app/src/model/agent_accounts_model.dart';
@@ -3898,8 +3899,11 @@ Widget _settings({
   int inferenceTab = 0,
   AgentAccountsModel? accounts,
   InferenceRouting? routing,
+  List<contract.FactoryPoolChoice>? choices,
+  OrderSide? side,
+  Map<String, contract.ExternalAgent> externalAgents = const {},
 }) {
-  final inference = inferenceFixture(shellNow, plans: plans);
+  final inference = inferenceFixture(shellNow, plans: plans, choices: choices);
   inference.tab.value = inferenceTab;
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
@@ -4304,7 +4308,11 @@ Widget _settings({
       SettingsSectionKind.inference: (state) => InferenceSection(
         model: inference,
         usage: usage,
-        order: orderFixture(routing: routing),
+        order: orderFixture(
+          routing: routing,
+          agents: externalAgents,
+          side: side,
+        ),
         host: 'local',
         state: state,
       ),
@@ -7646,6 +7654,94 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 4, state: kind),
     },
   ),
+  ScreenCase(
+    name: 'Inference order',
+    ready: () => _inferenceOrder(agent: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _inferenceOrder(agent: true, state: kind),
+    },
+  ),
+  for (final (name, args) in const [
+    (
+      'reviews',
+      (
+        side: OrderSide.reviews,
+        agent: false,
+        full: false,
+        allClosed: false,
+        shared: false,
+        older: false,
+      ),
+    ),
+    (
+      'agent full',
+      (
+        side: OrderSide.builds,
+        agent: true,
+        full: true,
+        allClosed: false,
+        shared: false,
+        older: false,
+      ),
+    ),
+    (
+      'every row closed',
+      (
+        side: OrderSide.builds,
+        agent: true,
+        full: false,
+        allClosed: true,
+        shared: false,
+        older: false,
+      ),
+    ),
+    (
+      'one shared pool',
+      (
+        side: OrderSide.builds,
+        agent: false,
+        full: false,
+        allClosed: false,
+        shared: true,
+        older: false,
+      ),
+    ),
+    (
+      'older daemon',
+      (
+        side: OrderSide.builds,
+        agent: false,
+        full: false,
+        allClosed: false,
+        shared: false,
+        older: true,
+      ),
+    ),
+  ])
+    ScreenCase(
+      name: 'Inference order · $name',
+      ready: () => _inferenceOrder(
+        side: args.side,
+        agent: args.agent,
+        full: args.full,
+        allClosed: args.allClosed,
+        shared: args.shared,
+        older: args.older,
+      ),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _inferenceOrder(
+            side: args.side,
+            agent: args.agent,
+            full: args.full,
+            allClosed: args.allClosed,
+            shared: args.shared,
+            older: args.older,
+            state: kind,
+          ),
+      },
+    ),
   ScreenCase(
     name: 'settings · inference · order',
     ready: () => _settings(section: 4, inferenceTab: 1),
@@ -12270,6 +12366,90 @@ Widget _signInSheet({StateKind? state}) {
     },
     child: _settings(section: 5, state: state, accounts: accounts),
   );
+}
+
+/// The Order tab as the screen registry names it: [side] shown, Claude in the
+/// factory pool when [agent], [full] or [allClosed] states its rows, a shared
+/// pool when [shared], and no pool states when [older].
+Widget _inferenceOrder({
+  StateKind? state,
+  OrderSide side = OrderSide.builds,
+  bool agent = false,
+  bool full = false,
+  bool allClosed = false,
+  bool shared = false,
+  bool older = false,
+}) {
+  final rows = [
+    if (agent)
+      ('agent:claude/haiku', allClosed ? 'paused' : (full ? 'full' : 'open')),
+    ('openscale.so/deepseek-v4.1-flash', allClosed ? 'paused' : 'slower'),
+    ('ollama-cloud/deepseek-v4.1-flash', allClosed ? 'full' : 'open'),
+    ('local/qwen3-coder', allClosed ? 'full' : 'open'),
+  ];
+  final next = rows.indexWhere((r) => r.$2 == 'open');
+  final until = shellNow
+      .add(const Duration(hours: 3))
+      .toUtc()
+      .toIso8601String();
+  final choices = older
+      ? null
+      : [
+          for (final tier in orderTiers)
+            contract.FactoryPoolChoice(
+              pool: 'factory',
+              tier: tier,
+              rows: [
+                for (final (i, (model, state)) in rows.indexed)
+                  contract.FactoryPoolChoiceRow(
+                    model: model,
+                    state: state,
+                    next: i == next,
+                    until: state == 'paused' ? until : null,
+                  ),
+              ],
+            ),
+        ];
+  return _settings(
+    section: 4,
+    inferenceTab: 1,
+    state: state,
+    side: side,
+    choices: choices,
+    externalAgents: agent ? {'claude': claudeAgent} : const {},
+    routing: shared
+        ? inferenceRouting(reviewerPool: 'factory')
+        : agent
+        ? inferenceRouting(settings: _agentSettings())
+        : null,
+  );
+}
+
+/// The inference settings with Claude's haiku added to the factory pool, at
+/// low effort, on a metered budget of its own.
+contract.FactoryHostSettings _agentSettings() {
+  final json = inferenceSettings.toJson();
+  final pools = [
+    for (final pool in json['providerPools'] as List)
+      if ((pool as Map)['name'] == 'factory')
+        {
+          ...Map<String, dynamic>.from(pool),
+          'routes': [
+            ...pool['routes'] as List,
+            {'model': 'agent:claude/haiku', 'thinking': 'low'},
+          ],
+        }
+      else
+        pool,
+  ];
+  return contract.FactoryHostSettings.fromJson({
+    ...json,
+    'providerPools': pools,
+    'providerBudgets': {
+      ...Map<String, dynamic>.from(json['providerBudgets'] as Map),
+      'agent:claude': {'turns': 2, 'kind': 'metered'},
+    },
+  });
 }
 
 /// Inference › Order with a provider kept to one person.

@@ -14,29 +14,6 @@ const _ollama = 'ollama-cloud/deepseek-v4.1-flash';
 const _openscale = 'openscale.so/deepseek-v4.1-flash';
 const _local = 'local/qwen3-coder';
 
-final _claudeAgent = ExternalAgent(
-  command: 'claude',
-  title: 'Claude',
-  plans: false,
-  options: const [
-    AgentOption(
-      id: 'model',
-      category: 'model',
-      name: 'Model',
-      values: [
-        AgentOptionValue(value: 'haiku', name: 'Haiku'),
-        AgentOptionValue(value: 'sonnet', name: 'Sonnet'),
-      ],
-    ),
-    AgentOption(
-      id: 'effort',
-      category: 'thought_level',
-      name: 'Effort',
-      values: [AgentOptionValue(value: 'low', name: 'Low')],
-    ),
-  ],
-);
-
 /// The factory routes the Order tab reads and writes, over one stored set of
 /// settings.
 class _Bridge implements Transport {
@@ -211,7 +188,7 @@ void main() {
     final agented = OrderModel.fixture(
       host: 'local',
       routing: withLocal,
-      agents: {'claude': _claudeAgent},
+      agents: {'claude': claudeAgent},
       identity: null,
     );
     addTearDown(agented.dispose);
@@ -394,4 +371,21 @@ void main() {
       expect(bridge.stored.providerSpillPercent, 80);
     },
   );
+
+  test('adding Claude stores its route and its place', () async {
+    await model.addRoute('high', 'agent:claude/haiku', 'low');
+    final factory = bridge.pool('factory');
+    expect(
+      factory.routes
+          .firstWhere((r) => r.model == 'agent:claude/haiku')
+          .thinking,
+      'low',
+    );
+    expect(factory.orders!['high']!.last, 'agent:claude/haiku');
+    expect(factory.orders!['normal'], isNot(contains('agent:claude/haiku')));
+    expect(
+      bridge.pool('reviews').routes.map((r) => r.model),
+      isNot(contains('agent:claude/haiku')),
+    );
+  });
 }

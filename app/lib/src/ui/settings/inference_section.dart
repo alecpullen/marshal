@@ -35,6 +35,8 @@ class InferenceSection extends StatelessWidget {
     onOpen: () {
       unawaited(usage.load());
       unawaited(order.load());
+      // The states on the Order tab are only as new as the health report.
+      unawaited(model.refresh());
     },
     child: _page(context),
   );
@@ -355,10 +357,25 @@ class InferenceSection extends StatelessWidget {
       ];
     }
     return [
-      Text(
-        'Work goes to the first provider in its list that has room. Drag to '
-        'change the order.',
-        style: e.body.tint(e.muted),
+      Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: Space.s16,
+        runSpacing: Space.s8,
+        children: [
+          Text(
+            'Work goes to the first in its list that has room.',
+            style: e.body.tint(e.muted),
+          ),
+          if (order.hasSides)
+            Segmented(
+              labels: const ['Builds', 'Reviews'],
+              index: order.side == OrderSide.reviews ? 1 : 0,
+              onChanged: (i) => order.chooseSide(
+                i == 1 ? OrderSide.reviews : OrderSide.builds,
+              ),
+            ),
+        ],
       ),
       const SizedBox(height: Space.s16),
       if (order.stale) ...[
@@ -416,7 +433,14 @@ class InferenceSection extends StatelessWidget {
         },
       ),
       const SizedBox(height: Space.s8),
-      Text(order.poolWords, style: e.small.tint(e.muted)),
+      Text(
+        [
+          if (order.side == OrderSide.reviews && order.hasLocalModel)
+            'The model on this machine never reviews.',
+          order.poolWords,
+        ].join(' '),
+        style: e.small.tint(e.muted),
+      ),
       const SizedBox(height: Space.s32),
       const Label('When a provider is busy'),
       const SizedBox(height: Space.s8),
@@ -510,10 +534,8 @@ class InferenceSection extends StatelessWidget {
     final rows = <Widget>[
       if (order.metered.isNotEmpty)
         _Rule(
-          title:
-              'Keep some of ${order.metered.map(order.profileName).join(' and ')} '
-              'for high priority',
-          detail: 'Normal and low work stops using it at this much of the week',
+          title: 'Keep some for high priority',
+          detail: 'Normal and low work stops using a provider at this much of its week',
           control: _pick(
             tooltip: 'Change the share kept for high priority',
             value: '${order.spillPercent}%',
@@ -559,7 +581,7 @@ class InferenceSection extends StatelessWidget {
           ),
       ],
       for (final profile in order.providers) _worksFor(context, profile),
-      if (order.hasLocalModel)
+      if (order.hasLocalModel && !order.hasSides)
         _Rule(
           title: 'Never review on this machine',
           detail:

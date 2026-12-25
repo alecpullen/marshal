@@ -202,8 +202,46 @@ InferenceModel inferenceFixture(
   now: () => now,
 );
 
-OrderModel orderFixture({InferenceRouting? routing}) =>
-    OrderModel.fixture(host: 'local', routing: routing ?? inferenceRouting());
+/// Claude as the host's external agent: Haiku and Sonnet, each at its efforts.
+final claudeAgent = ExternalAgent(
+  command: 'claude',
+  title: 'Claude',
+  plans: false,
+  options: const [
+    AgentOption(
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      values: [
+        AgentOptionValue(value: 'haiku', name: 'Haiku'),
+        AgentOptionValue(value: 'sonnet', name: 'Sonnet'),
+      ],
+    ),
+    AgentOption(
+      id: 'effort',
+      category: 'thought_level',
+      name: 'Effort',
+      values: [
+        AgentOptionValue(value: 'low', name: 'Low'),
+        AgentOptionValue(value: 'high', name: 'High'),
+      ],
+    ),
+  ],
+);
+
+OrderModel orderFixture({
+  InferenceRouting? routing,
+  Map<String, ExternalAgent> agents = const {},
+  OrderSide? side,
+}) {
+  final order = OrderModel.fixture(
+    host: 'local',
+    routing: routing ?? inferenceRouting(),
+    agents: agents,
+  );
+  if (side != null) order.chooseSide(side);
+  return order;
+}
 
 UsageReport _report(List<UsagePoint> series) => UsageReport(
   range: '7d',

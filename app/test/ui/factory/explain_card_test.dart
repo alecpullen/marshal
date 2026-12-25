@@ -48,6 +48,7 @@ void main() {
       ),
     ],
     String? waiting,
+    String detail = reason,
   }) => FactoryExplain(
     what: what,
     cause: cause,
@@ -61,15 +62,17 @@ void main() {
             reason: recommendReason,
           ),
     alternatives: waiting != null ? null : alternatives,
-    detail: reason,
+    detail: detail,
     waiting: waiting,
   );
 
   FactoryItemStatus status({
     FactoryExplain? explain,
     bool retryNeedsRounds = false,
+    String cause = '',
   }) => FactoryItemStatus(
     itemID: 'item-1',
+    cause: cause.isEmpty ? null : cause,
     retryNeedsRounds: retryNeedsRounds,
     unpushed: 0,
     unpushedKnown: false,
@@ -314,4 +317,61 @@ void main() {
     expect(find.text('Stop the worker and record it stopped?'), findsOneWidget);
     expect(stoppedWorker, 0);
   });
+
+  testWidgets(
+    'an unreadable repository keeps the token copy beside a served explain',
+    (tester) async {
+      const repositoryReason =
+          "the repository can't be read: forge API returned 404";
+      final item = factoryItem(
+        state: 'needs_input',
+        decision: FactoryDecision.fromJson({
+          'id': 'decision-repo',
+          'kind': 'ci_unavailable',
+          'question': '',
+          'reason': repositoryReason,
+          'effectId': '',
+          'createdAt': '2026-12-21T09:00:00Z',
+        }),
+        history: [factoryEvent(1, 'ci_unavailable', repositoryReason)],
+      );
+      await pump(
+        tester,
+        item,
+        status(
+          cause: repositoryUnreadableCause,
+          explain: explain(
+            what: "The item's repository couldn't be read.",
+            cause: 'external',
+            tried: null,
+            recommendReason: '',
+            alternatives: const [
+              FactoryExplainAction(
+                kind: 'stop',
+                label: 'Pause',
+                consequence: 'ends the item; its branch stays',
+              ),
+            ],
+            detail: repositoryReason,
+          ),
+        ),
+      );
+      // The served explain names no token and its body is empty here: the
+      // card keeps the repository copy the Studio has for this cause.
+      expect(find.text("The repository can't be read"), findsOneWidget);
+      expect(
+        find.textContaining('Check the token in Settings › Connections'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('pull request'), findsNothing);
+      expect(find.textContaining('checks'), findsNothing);
+      expect(
+        find.text("The item's repository couldn't be read."),
+        findsNothing,
+      );
+      final buttons = tester.widgetList<Btn>(find.byType(Btn)).toList();
+      expect([for (final button in buttons) button.label], ['Retry', 'Pause']);
+      expect(buttons.first.primary, isTrue);
+    },
+  );
 }

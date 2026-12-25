@@ -1359,6 +1359,11 @@ String _recoveryStepWords(String kind) {
   return words == trimmed ? 'a step' : words;
 }
 
+/// The bridge's cause for a stop whose repository it cannot read. It is told
+/// with the project's access token, not with a pull request, because the item
+/// has not started.
+const repositoryUnreadableCause = 'repository_unreadable';
+
 /// The words for a stop, from its decision kind and the bridge's cause
 /// (factory-legibility D2, D3).
 ///
@@ -1409,7 +1414,7 @@ StopCopy stopCopyOf(
         "The forge can't be reached",
         "The factory couldn't read the pull request or its checks.",
       );
-    case 'repository_unreadable':
+    case repositoryUnreadableCause:
       return const StopCopy(
         "The repository can't be read",
         "The project's access token may not cover it, or the target branch "
@@ -4308,6 +4313,7 @@ class WorkItemView {
     required this.decisionKind,
     this.decisionReason = '',
     this.stoppedByCause = false,
+    this.stopCause = '',
     this.mergePhase,
     this.listedReady = false,
     this.questionChoices = const [],
@@ -4517,6 +4523,7 @@ class WorkItemView {
       decisionKind: item.decision?.kind ?? '',
       decisionReason: item.decision?.reason ?? '',
       stoppedByCause: isStoppedByCause(item, status),
+      stopCause: (status?.cause ?? '').trim(),
       listedReady: mergePhase == null && isListedReady(item, status),
       criteria: _criteriaOf(item, approval, round),
       questionChoices: questionChoicesOf(item),
@@ -4847,6 +4854,14 @@ class WorkItemView {
   /// Whether the lists show this item under *Stopped*: the bridge gave it a
   /// cause, and nobody paused it.
   final bool stoppedByCause;
+
+  /// The cause the bridge gave the stop, or "": what the card reads when a
+  /// stop carries its own copy beside the served explanation.
+  final String stopCause;
+
+  /// Whether the stop is the repository the factory cannot read: the card
+  /// keeps the token guidance even when the bridge serves an explanation.
+  bool get repositoryUnreadableStop => stopCause == repositoryUnreadableCause;
 
   /// Whether the lists show this item under *Ready to merge*.
   final bool listedReady;

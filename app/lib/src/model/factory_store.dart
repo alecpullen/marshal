@@ -2601,6 +2601,8 @@ class FactoryStore extends ChangeNotifier {
           next,
           etag: current.etag,
         );
+        if (!_disposed) notifyListeners();
+        if (_started) unawaited(refresh(host));
         return;
       } on BridgeFailure catch (failure) {
         if (failure.status != 412 || attempt > 0) rethrow;

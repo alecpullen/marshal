@@ -810,6 +810,11 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       ],
       if (live && item.optionalCheck != null) ...[
         OptionalCheckBlock(
+          key: ValueKey(
+            'optional-check-${item.optionalCheck!.key.kind}:'
+            '${item.optionalCheck!.key.name}:'
+            '${item.optionalCheck!.key.appID}',
+          ),
           check: item.optionalCheck!,
           now: _now,
           onDoNotWait: widget.onDoNotWait,

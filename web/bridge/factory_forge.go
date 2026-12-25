@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // FactoryForge is optional: unsupported forges must not simulate successful evidence.
@@ -437,7 +438,30 @@ func FactoryPRMergerFor(f Forge) (FactoryPRMerger, error) {
 	return v, nil
 }
 
+// factoryOptionalPendingLimit is how long a check that is not expected may stay pending
+// before it stops holding an item (spec W6).
+const factoryOptionalPendingLimit = time.Hour
+
+// factoryOptionalPendingSpent reports whether c is pending, is not in required, waits for
+// nobody, and was created more than factoryOptionalPendingLimit before observed. It answers
+// false when required is empty or c has no StartedAt.
+func factoryOptionalPendingSpent(c FactoryCheck, required map[FactoryCheckKey]bool, observed time.Time) bool {
+	if len(required) == 0 || c.StartedAt == nil || c.Awaits != "" {
+		return false
+	}
+	if c.Status != "pending" || required[c.Key] {
+		return false
+	}
+	return observed.Sub(*c.StartedAt) > factoryOptionalPendingLimit
+}
+
 // EvaluateFactoryCI never treats incomplete or revision-mismatched evidence as passing.
+//
+// An expected check always holds the item while it is pending, but a check outside the
+// plan's expected checks that has been pending for over an hour stops holding it: a job
+// that runs only when a pull request closes can report pending for as long as the pull
+// request is open. A pending check that waits for a person always holds, and an optional
+// check that failed still counts as a failure.
 func EvaluateFactoryCI(ci FactoryCI, expected []FactoryCheckKey, acknowledged bool) (string, []FactoryCheck) {
 	if !ci.Complete || ci.HeadSHA == "" {
 		return "unavailable", nil
@@ -467,6 +491,9 @@ func EvaluateFactoryCI(ci FactoryCI, expected []FactoryCheckKey, acknowledged bo
 		}
 		seen[c.Key] = true
 		if c.Status != "completed" {
+			if factoryOptionalPendingSpent(c, required, ci.ObservedAt) {
+				continue
+			}
 			mark("waiting", c)
 			continue
 		}

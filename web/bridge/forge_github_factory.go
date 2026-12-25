@@ -171,11 +171,12 @@ func (g *githubForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha strin
 		ci.Checks = append(ci.Checks, c)
 	}
 	type status struct {
-		ID      int64     `json:"id"`
-		Context string    `json:"context"`
-		State   string    `json:"state"`
-		URL     string    `json:"target_url"`
-		Created time.Time `json:"created_at"`
+		ID          int64     `json:"id"`
+		Context     string    `json:"context"`
+		State       string    `json:"state"`
+		Description string    `json:"description"`
+		URL         string    `json:"target_url"`
+		Created     time.Time `json:"created_at"`
 	}
 	statuses := map[string]status{}
 	path = root + "/commits/" + url.PathEscape(sha) + "/statuses?per_page=100"
@@ -208,7 +209,15 @@ func (g *githubForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha strin
 			state = "pending"
 			conclusion = ""
 		}
-		ci.Checks = append(ci.Checks, FactoryCheck{Key: FactoryCheckKey{Kind: "commit_status", Name: name}, ID: strconv.FormatInt(s.ID, 10), SHA: sha, Status: state, Conclusion: conclusion, URL: s.URL, ObservedAt: ci.ObservedAt})
+		check := FactoryCheck{Key: FactoryCheckKey{Kind: "commit_status", Name: name}, ID: strconv.FormatInt(s.ID, 10), SHA: sha, Status: state, Conclusion: conclusion, URL: s.URL, ObservedAt: ci.ObservedAt}
+		if !s.Created.IsZero() {
+			created := s.Created
+			check.StartedAt = &created
+		}
+		if awaits := factoryStatusAwaits(s.State, s.Description); awaits != "" {
+			check.Status, check.Conclusion, check.Awaits = "pending", "", awaits
+		}
+		ci.Checks = append(ci.Checks, check)
 	}
 	factorySortChecks(ci.Checks)
 	ci.Complete = true
@@ -624,10 +633,11 @@ func (g *githubForge) ReadFactoryCheck(ctx context.Context, repo Repo, sha strin
 	}
 	if key.Kind == "commit_status" {
 		type status struct {
-			ID      int64     `json:"id"`
-			Context string    `json:"context"`
-			State   string    `json:"state"`
-			Created time.Time `json:"created_at"`
+			ID          int64     `json:"id"`
+			Context     string    `json:"context"`
+			State       string    `json:"state"`
+			Description string    `json:"description"`
+			Created     time.Time `json:"created_at"`
 		}
 		newest, found := status{}, false
 		path := root + "/commits/" + url.PathEscape(sha) + "/statuses?per_page=100"
@@ -657,6 +667,9 @@ func (g *githubForge) ReadFactoryCheck(ctx context.Context, repo Repo, sha strin
 		}
 		if !found {
 			return "", false, nil
+		}
+		if factoryStatusAwaits(newest.State, newest.Description) != "" {
+			return "", true, nil
 		}
 		switch newest.State {
 		case "success", "warning":

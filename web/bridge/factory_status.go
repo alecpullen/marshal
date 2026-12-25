@@ -806,6 +806,18 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		// worker's request.
 		if st.WaitingOn == contract.FactoryWaitingPerson && item.Decision == nil {
 			st.Asks = a.controller.factoryWorkersAsking(item)
+			// The awaited check is named only when it is the sole wait: a
+			// worker ask or a plan change waiting for the person is the thing
+			// they answer, and the contract says awaitedCheck is nil otherwise.
+			if item.State == "checking" && len(st.Asks) == 0 && st.PendingRevision == nil {
+				if check, ok := queue.awaitedCheck(item); ok {
+					st.AwaitedCheck = &contract.FactoryAwaitedCheck{
+						Name:   check.Key.Name,
+						Detail: check.Awaits,
+						URL:    check.URL,
+					}
+				}
+			}
 		}
 		if obs, at, ok := a.controller.LastObservation(item.ID); ok {
 			if obs.PR != nil {

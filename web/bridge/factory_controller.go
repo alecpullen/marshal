@@ -479,6 +479,9 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	}
 	if fresh {
 		if !observed.CheckFreshRunnable {
+			if observed.CheckFreshCommit && factoryRepairLeftTree(*i) {
+				return false, "freshrun"
+			}
 			return false, factoryConfirmStepUnavailable
 		}
 		if factoryRoundChecksRunning(*r) {
@@ -3025,6 +3028,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 							// (design C3, decision 4).
 							kind = "review"
 							role = "reviewer"
+						case ciState == "passed" && r.Review == nil:
+							// The checks pass on the head the round stands on, and no
+							// review describes it yet: the reviewer reads it next.
+							kind = "review"
+							role = "reviewer"
 						case r.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i):
 							kind = "spawn"
 							role = "implementer"
@@ -4935,7 +4943,11 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 			i.State = "checking"
 			break
 		}
-		factoryRoundHeadsMoved(&i, outcome, now, effectID, "the fresh run merged the target branch's head and pushed it; the item waits on its checks")
+		message := "the fresh run merged the target branch's head and pushed it; the item waits on its checks"
+		if outcome.TreeSHA == r.TreeSHA {
+			message = "the factory pushed an empty commit to run the checks again; the item waits on its checks"
+		}
+		factoryRoundHeadsMoved(&i, outcome, now, effectID, message)
 	case "create_pr":
 		if outcome.PR == nil || outcome.PR.Number <= 0 || !outcome.PR.Draft {
 			return item, fmt.Errorf("factory: missing draft PR")

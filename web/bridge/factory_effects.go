@@ -83,6 +83,9 @@ type factoryEffects struct {
 	// no worker checkout holds (design D6, fresh-ci-run). Nil uses the home's
 	// own git; a test states the tree through this seam.
 	freshTree func(ctx context.Context, item FactoryItem, head string) (string, error)
+	// freshCommit pushes the empty commit that starts a fresh run on a forge that offers
+	// none. Nil uses the home's own git; a test states the pushed head through this seam.
+	freshCommit func(ctx context.Context, item FactoryItem, head, effectID string) (newHead, tree string, err error)
 	// prePublish runs one approved verification profile before a push. Nil uses
 	// session/verification_run on the worker's own session; a test states the
 	// typed evidence through this seam.
@@ -539,6 +542,8 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 	}
 	if _, ferr := FactoryCheckFreshRunnerFor(baseForge); ferr == nil {
 		o.CheckFreshRunnable = true
+	} else if f.freshCommit != nil || f.git != nil {
+		o.CheckFreshCommit = true
 	}
 	if item.Branch != "" && o.RemoteHead == "" && f.fleet.git != nil {
 		gitRepo, ok := f.fleet.ws.Repo(item.RepoID)
@@ -1328,10 +1333,7 @@ func (f *factoryEffects) freshRun(ctx context.Context, item FactoryItem, e Facto
 	if err != nil {
 		return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
 	}
-	runner, err := FactoryCheckFreshRunnerFor(baseForge)
-	if err != nil {
-		return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
-	}
+	runner, runnerErr := FactoryCheckFreshRunnerFor(baseForge)
 	if len(item.Rounds) == 0 || len(item.PRs) == 0 {
 		return out, fmt.Errorf("%w: fresh run without a round", ErrFactoryRefused)
 	}
@@ -1339,6 +1341,35 @@ func (f *factoryEffects) freshRun(ctx context.Context, item FactoryItem, e Facto
 	failed := factoryRoundFailedChecks(r)
 	if len(failed) == 0 {
 		return out, fmt.Errorf("%w: fresh run without a failed check", ErrFactoryRefused)
+	}
+	if runnerErr != nil {
+		// The forge has no way to ask for a fresh run: push an empty commit to
+		// the item's branch so the forge runs the same tree's checks again. A
+		// review that already describes the tree describes this head too.
+		commit := f.freshCommit
+		if commit == nil && f.git != nil {
+			commit = f.git.FreshCommit
+		}
+		if commit == nil {
+			return out, fmt.Errorf("%w: %v", ErrFactoryRefused, runnerErr)
+		}
+		head, tree, cerr := commit(ctx, item, r.HeadSHA, e.ID)
+		if cerr != nil {
+			return out, fmt.Errorf("%w: fresh commit: %v", ErrFactoryUncertain, cerr)
+		}
+		out.HeadSHA, out.TreeSHA, out.BaseSHA = head, tree, r.BaseSHA
+		if factoryRoundReviewCovers(item, r) && r.Review != nil {
+			out.Report = &FactoryReport{
+				OperationID:      e.ID,
+				Outcome:          "complete",
+				BaseSHA:          r.BaseSHA,
+				HeadSHA:          r.Review.HeadSHA,
+				InputsAccessible: true,
+				Summary:          "the empty commit carries the review of the same tree",
+			}
+		}
+		out.Confirmed = true
+		return out, nil
 	}
 	// One fresh run tests the item's head as a whole, so one request serves
 	// every failed check of the round.

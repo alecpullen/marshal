@@ -3996,6 +3996,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       now: widget.services.fleet.store.now,
       density: widget.services.preferences.density,
       parkedTranscriptFor: widget.services.fleet.parkedTranscriptFor,
+      // The Order tab of Settings › Inference, as the page's own *Order*
+      // route opens it.
+      onOpenOrder: () {
+        widget.services.attention.inference?.tab.value = 1;
+        _go(const Place(PlaceKind.settings, section: 'inference'));
+      },
       // A plan change a thread proposed names that thread and opens it, as
       // Now's card does: the same thread lookup and the same move.
       planChangeThreadTitle: (threadID) =>

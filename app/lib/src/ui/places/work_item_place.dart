@@ -12,6 +12,8 @@ import '../../model/inbox_model.dart';
 import '../../model/item_overview_store.dart';
 import '../../model/item_pictures_model.dart';
 import '../../model/model_choices.dart';
+import '../../model/model_words.dart';
+import '../../model/factory_priority.dart';
 import '../../model/parked_transcript_store.dart';
 import '../../model/pulls_model.dart';
 import '../../model/revision_model.dart';
@@ -27,6 +29,7 @@ import '../factory/work_item_screen.dart';
 import '../floor/worker_page.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
+import '../scope/studio_scope.dart';
 import '../now/now_asks.dart' show NowAskDesk;
 import '../pulls/fix_control.dart' show pullCardActions;
 import 'work_place.dart' show TranscriptModalBody;
@@ -48,6 +51,7 @@ class WorkItemPlace extends StatefulWidget {
     this.density = Density.reading,
     this.onRetry,
     this.onOpenItem,
+    this.onOpenOrder,
     this.readModels,
     this.onSetEdges,
     this.onOpenAudit,
@@ -115,6 +119,10 @@ class WorkItemPlace extends StatefulWidget {
   /// Opens another work item's thread, on this host: what a need and a merge
   /// that waits for one do (factory-queue decision 6).
   final void Function(String itemID)? onOpenItem;
+
+  /// Opens the Order tab of Settings › Inference, from the priority menu's
+  /// *Change the order*. The shell's own route to that tab.
+  final VoidCallback? onOpenOrder;
 
   /// Builds the item's project's backlog (queue spec §6.4). Null leaves a
   /// finding as a fact, with no action that could only fail.
@@ -418,7 +426,17 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
                 ? relativeAge(usageReadAt, widget.now ?? DateTime.now())
                 : null,
           );
+    // Where a priority's work goes is only said for an item on a host pool,
+    // and only once the host's routing has been read.
+    final routing = StudioScope.maybeOf(context)?.attention.inference
+        ?.routingFor(host);
+    final pool = view.implementerPool;
+    final orderOf = routing == null || pool.isEmpty
+        ? null
+        : (FactoryPriority tier) => orderWords(routing, pool, tier.name);
     return WorkItemScreen(
+      orderOf: orderOf,
+      onOrder: orderOf == null ? null : widget.onOpenOrder,
       warnings: signalSentences(widget.factory.signalsOf(host, item.id)),
       askDraft: widget.askDraft,
       desk: widget.desk,

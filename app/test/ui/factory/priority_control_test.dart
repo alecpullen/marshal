@@ -189,4 +189,63 @@ void main() {
     final size = tester.getSize(find.byType(Btn));
     expect(size.height, greaterThanOrEqualTo(Sizes.touch));
   });
+
+  testWidgets('each priority says its order', (tester) async {
+    var opened = false;
+    await pumpKit(
+      tester,
+      PriorityPickerMenu(
+        info: info('high'),
+        onSelect: (_) {},
+        orderOf: (tier) => switch (tier) {
+          FactoryPriority.high =>
+            'Claude agent, then Ollama Cloud, then Openscale',
+          FactoryPriority.normal => 'Openscale, then Ollama Cloud',
+          _ => 'On this machine, then Openscale, then Ollama Cloud',
+        },
+        onOrder: () => opened = true,
+      ),
+    );
+    await tester.tap(find.byType(Btn));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Claude agent, then Ollama Cloud, then Openscale'),
+      findsOneWidget,
+    );
+    expect(find.text('Openscale, then Ollama Cloud'), findsOneWidget);
+    expect(
+      find.text('On this machine, then Openscale, then Ollama Cloud'),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Glyphs.checkmark), findsOneWidget);
+    await tester.tap(find.text('Change the order'));
+    expect(opened, isTrue);
+  });
+
+  testWidgets('urgent follows high', (tester) async {
+    await pumpKit(
+      tester,
+      PriorityPickerMenu(
+        info: info('normal'),
+        onSelect: (_) {},
+        orderOf: (_) => 'Openscale',
+      ),
+    );
+    await tester.tap(find.byType(Btn));
+    await tester.pumpAndSettle();
+    expect(find.text('Same list as High, ahead of everything'), findsOneWidget);
+  });
+
+  testWidgets('without an order the menu keeps the plain explanations', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      PriorityPickerMenu(info: info('normal'), onSelect: (_) {}),
+    );
+    await tester.tap(find.byType(Btn));
+    await tester.pumpAndSettle();
+    expect(find.text('Change the order'), findsNothing);
+    expect(find.text('Same list as High, ahead of everything'), findsNothing);
+  });
 }

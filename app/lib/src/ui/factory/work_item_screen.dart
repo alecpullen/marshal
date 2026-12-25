@@ -190,6 +190,8 @@ class WorkItemScreen extends StatefulWidget {
     this.onDropNeed,
     this.onSetPriority,
     this.onOpenItem,
+    this.orderOf,
+    this.onOrder,
     this.onOpenWorker,
     this.onProposeChange,
     this.onRefreshSources,
@@ -372,6 +374,13 @@ class WorkItemScreen extends StatefulWidget {
   /// Opens another work item's thread: what a need ("Builds on") and a merge
   /// that waits for one ("Merge *need* first") do.
   final void Function(String itemID)? onOpenItem;
+
+  /// The order a priority's work goes to, in words, drawn in the priority menu.
+  /// Null when the item has no host pool, or the Order tab's rows are unknown.
+  final String Function(FactoryPriority tier)? orderOf;
+
+  /// Opens the Order tab from the priority menu. Null offers no change.
+  final VoidCallback? onOrder;
 
   /// Opens a worker's own conversation (F6 plan 1, task 5).
   final void Function(WorkItemWorker worker)? onOpenWorker;
@@ -1936,6 +1945,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         info: info,
         onSelect: canSet ? widget.onSetPriority : null,
         compact: true,
+        orderOf: widget.orderOf,
+        onOrder: widget.onOrder,
       ),
       if (info.inherited) ...[
         const SizedBox(height: Space.s6),

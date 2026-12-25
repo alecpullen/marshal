@@ -734,6 +734,13 @@ String _targetBranchOf(FactoryItem item) {
   return (approval?.config ?? item.draft.config).targetBranch.trim();
 }
 
+/// The host pool [item]'s implementer draws from, as its approved configuration
+/// names it, else its draft's; "" when it pins a route or names none.
+String _implementerPoolOf(FactoryItem item) {
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  return ((approval?.config ?? item.draft.config).implementerPool ?? '').trim();
+}
+
 /// One line of the Now block: a name, its words, and an optional value.
 @immutable
 class NowRow {
@@ -4348,6 +4355,7 @@ class WorkItemView {
     this.projectRoot = '',
     this.acceptanceCriteria = const [],
     this.priority = const PriorityInfo.normal(),
+    this.implementerPool = '',
     this.canSetPriority = false,
     this.blockedQueuedCount = 0,
     this.canSoftStart = false,
@@ -4396,6 +4404,10 @@ class WorkItemView {
   /// The item's own priority and the effective tier the bridge derived for it
   /// (factory queue priority D2), never re-derived here.
   final PriorityInfo priority;
+
+  /// The host pool the item's implementer draws from, or "" when it pins one
+  /// route. Its order says where a priority's work goes.
+  final String implementerPool;
 
   /// Whether the item admits a `set_priority` command (D5): false for an item
   /// that is stopping, stopped, closed or discarded.
@@ -4609,6 +4621,7 @@ class WorkItemView {
       leftForPerson: item.leftForPerson ?? const [],
       partOf: item.submission?.title.trim() ?? '',
       priority: _priorityOfItem(item, status, byID),
+      implementerPool: _implementerPoolOf(item),
       canSetPriority: !const {
         'stopping',
         'stopped',

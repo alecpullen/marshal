@@ -5883,6 +5883,37 @@ final screens = <ScreenCase>[
   ),
   // A check outside Marshal that waits for the person (checks-waiting spec W5):
   // the item's page names the check, its own words and its link.
+  // The priority menu says each tier's order, and ends with *Change the order*
+  // (provider lists S7): the words are the Order tab's for this item's pool.
+  ScreenCase(
+    name: 'work item · priority order',
+    ready: () => _workItemScreen(
+      orderOf: (tier) => switch (tier) {
+        FactoryPriority.urgent => '',
+        FactoryPriority.high =>
+          'Claude agent, then Ollama Cloud, then Openscale',
+        FactoryPriority.normal => 'Openscale, then Ollama Cloud',
+        FactoryPriority.low =>
+          'On this machine, then Openscale, then Ollama Cloud',
+      },
+      onOrder: () {},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          orderOf: (tier) => switch (tier) {
+            FactoryPriority.urgent => '',
+            FactoryPriority.high =>
+              'Claude agent, then Ollama Cloud, then Openscale',
+            FactoryPriority.normal => 'Openscale, then Ollama Cloud',
+            FactoryPriority.low =>
+              'On this machine, then Openscale, then Ollama Cloud',
+          },
+          onOrder: () {},
+        ),
+    },
+  ),
   ScreenCase(
     name: 'work item · a check waits for you',
     ready: () => _awaitedCheckScreen(),
@@ -10722,10 +10753,14 @@ Widget _workItemScreen({
   HoldCommands? holds,
   ItemPicturesModel? pictures,
   int tab = 0,
+  String Function(FactoryPriority tier)? orderOf,
+  VoidCallback? onOrder,
 }) => WorkItemScreen(
   holds: holds,
   pictures: pictures,
   initialTab: tab,
+  orderOf: orderOf,
+  onOrder: onOrder,
   item: wmodel.WorkItemView.of(
     'local',
     _withHold(

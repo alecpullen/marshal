@@ -1784,9 +1784,14 @@ class _TranscriptState extends State<Transcript> {
                                 0,
                               ),
                               sliver: SliverList.builder(
-                                itemCount: split,
-                                itemBuilder: (context, index) =>
-                                    row(context, split - 1 - index),
+                                // A sliver out of sight still builds its
+                                // first child, at every patch: a sliver of
+                                // space costs nothing where a row does. It
+                                // has a height, or the list builds past it.
+                                itemCount: split + 1,
+                                itemBuilder: (context, index) => index == 0
+                                    ? const SizedBox(height: Space.s2)
+                                    : row(context, split - index),
                               ),
                             ),
                             SliverPadding(

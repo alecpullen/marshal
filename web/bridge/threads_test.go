@@ -695,7 +695,7 @@ func TestThreadKeepsAMessageItCouldNotDeliver(t *testing.T) {
 		t.Fatalf("pending after a failed start = (%+v, %v, %v), want it waiting", msg, ok, err)
 	}
 	view := fx.srv.threadView(current)
-	if view.State != contract.ThreadFailed || view.Line != current.Failure {
+	if view.State != contract.ThreadFailed || view.Line != threadFailureWords(current.Failure) {
 		t.Fatalf("view state = %q line %q, want failed with the reason", view.State, view.Line)
 	}
 
@@ -749,7 +749,7 @@ func TestThreadRefusesAReusedRequestID(t *testing.T) {
 	if current.Failure == "" {
 		t.Fatal("failure was not recorded for the reused request id")
 	}
-	if view := fx.srv.threadView(current); view.State != contract.ThreadFailed || view.Line != current.Failure {
+	if view := fx.srv.threadView(current); view.State != contract.ThreadFailed || view.Line != threadFailureWords(current.Failure) {
 		t.Fatalf("view = %q %q, want failed with the reason", view.State, view.Line)
 	}
 	recent, err := fx.store().Recent(rec.ID)

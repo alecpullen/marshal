@@ -33,6 +33,7 @@ const (
 	threadRecordName    = "thread.json"
 	threadPendingName   = "pending.json"
 	threadRecentName    = "recent.json"
+	threadUnsentName    = "unsent.json"
 	threadWorkName      = "work"
 	threadVersion       = 1
 	threadRecentCount   = 20
@@ -475,6 +476,63 @@ func (s *threadStore) DropPending(id, requestID string) error {
 	path := filepath.Join(s.dir, id, threadPendingName)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%w: remove pending message: %v", ErrCoordinatorUnavailable, err)
+	}
+	return nil
+}
+
+// PutUnsent keeps msg as the thread's failed message, replacing an earlier one. An update
+// the daemon wrote (threadIsUpdateID) is not kept.
+func (s *threadStore) PutUnsent(id string, msg contract.PromptRequest) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.records[id]; !ok {
+		return errThreadNotFound
+	}
+	if threadIsUpdateID(msg.RequestID) {
+		return nil
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("%w: encode unsent message: %v", ErrCoordinatorUnavailable, err)
+	}
+	return coordinatorWriteAtomic(filepath.Join(s.dir, id, threadUnsentName), data)
+}
+
+// Unsent returns the thread's failed message, if one is kept.
+func (s *threadStore) Unsent(id string) (msg contract.PromptRequest, ok bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, held := s.records[id]; !held {
+		return contract.PromptRequest{}, false, errThreadNotFound
+	}
+	return s.readUnsentLocked(id)
+}
+
+func (s *threadStore) readUnsentLocked(id string) (contract.PromptRequest, bool, error) {
+	data, err := os.ReadFile(filepath.Join(s.dir, id, threadUnsentName))
+	if errors.Is(err, os.ErrNotExist) {
+		return contract.PromptRequest{}, false, nil
+	}
+	if err != nil {
+		return contract.PromptRequest{}, false, fmt.Errorf("%w: read unsent message: %v", ErrCoordinatorUnavailable, err)
+	}
+	var msg contract.PromptRequest
+	if err := json.Unmarshal(data, &msg); err != nil {
+		return contract.PromptRequest{}, false, fmt.Errorf("%w: decode unsent message: %v", ErrCoordinatorUnavailable, err)
+	}
+	return msg, true, nil
+}
+
+// ClearUnsent forgets the failed message. Having none is not an error.
+func (s *threadStore) ClearUnsent(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.records[id]; !ok {
+		return errThreadNotFound
+	}
+	path := filepath.Join(s.dir, id, threadUnsentName)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: remove unsent message: %v", ErrCoordinatorUnavailable, err)
 	}
 	return nil
 }

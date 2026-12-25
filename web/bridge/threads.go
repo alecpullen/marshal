@@ -788,20 +788,21 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 			return
 		}
 	}
-	if admission.dispatch != nil {
-		requestID := msg.RequestID
-		go func() {
-			admission.dispatch()
-			s.threadTurnEnded(id, current.SessionID, requestID)
-		}()
+	// The earlier failure is cleared before the turn starts, so a turn that is refused
+	// at once cannot have its own failure cleared behind it. The message is still pending
+	// here, so a crash before the dispatch sends it again.
+	failure := ""
+	if admission.dispatch == nil {
+		// A replay runs nothing: what became of the send is already in its receipt.
+		failure = s.threadSendFailure(current.SessionID, msg.RequestID)
 	}
 	if _, uerr := svc.store.Update(id, func(r *threadRecord) bool {
 		if r.Closed {
 			return false
 		}
 		changed := false
-		if r.Failure != "" {
-			r.Failure = ""
+		if r.Failure != failure {
+			r.Failure = failure
 			changed = true
 		}
 		r.ActiveAt = svc.now().UTC()
@@ -809,6 +810,19 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 		return changed
 	}); uerr != nil {
 		slog.Default().Warn("webbridge: thread activity could not be recorded", "thread", id, "err", uerr)
+	}
+	if failure != "" {
+		s.threadKeepUnsent(svc, id, current.SessionID, msg)
+	} else if uerr := svc.store.ClearUnsent(id); uerr != nil {
+		slog.Default().Warn("webbridge: thread failed message could not be cleared", "thread", id, "err", uerr)
+	}
+	if admission.dispatch != nil {
+		requestID := msg.RequestID
+		go func() {
+			admission.dispatch()
+			s.threadKeepUnsent(svc, id, current.SessionID, msg)
+			s.threadTurnEnded(id, current.SessionID, requestID)
+		}()
 	}
 	if update {
 		// Record that the update was handed to the thread before the pending
@@ -829,6 +843,95 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 	s.threadUpdated()
 }
 
+// threadFailureWords is a failure's reason without the transport's own words: it removes a
+// leading "jsonrpc error <code>: ", "server error: " and "turn failed: ", in that order,
+// each only when it is there. Anything else is answered as it is.
+func threadFailureWords(reason string) string {
+	s := reason
+	if rest, ok := strings.CutPrefix(s, "jsonrpc error "); ok {
+		if idx := strings.Index(rest, ": "); idx >= 0 && isThreadErrorCode(rest[:idx]) {
+			s = rest[idx+2:]
+		}
+	}
+	s = strings.TrimPrefix(s, "server error: ")
+	s = strings.TrimPrefix(s, "turn failed: ")
+	return s
+}
+
+// isThreadErrorCode reports whether s is a JSON-RPC error code: an optional minus and digits.
+func isThreadErrorCode(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s[0] == '-' {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// threadSendFailure is why the send's receipt says it failed, "" when it did not or when
+// there is no receipt.
+func (s *Server) threadSendFailure(sessionID, requestID string) string {
+	if s == nil || sessionID == "" || requestID == "" {
+		return ""
+	}
+	receipt, ok := s.receipts.lookup(sessionID, contract.SendOperationPrompt, requestID)
+	if !ok {
+		return ""
+	}
+	switch receipt.State {
+	case contract.SendRefused, contract.SendUnknown:
+		return receipt.Reason
+	}
+	return ""
+}
+
+// threadKeepUnsent keeps msg as the thread's failed message when its receipt says it
+// failed. A write that fails is logged.
+func (s *Server) threadKeepUnsent(svc *threadService, id, sessionID string, msg contract.PromptRequest) {
+	if s.threadSendFailure(sessionID, msg.RequestID) == "" {
+		return
+	}
+	if err := svc.store.PutUnsent(id, msg); err != nil {
+		slog.Default().Warn("webbridge: thread failed message could not be kept", "thread", id, "err", err)
+	}
+}
+
+// threadUnsent is the failed message a view shows: the person's message still waiting for
+// an agent that did not start, else the kept one. nil unless rec has a Failure and is open.
+func (s *Server) threadUnsent(rec threadRecord) *contract.ThreadUnsent {
+	if rec.Closed || rec.Failure == "" {
+		return nil
+	}
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return nil
+	}
+	if pending, ok, err := svc.store.Pending(rec.ID); err == nil && ok && !threadIsUpdateID(pending.RequestID) {
+		return threadUnsentView(pending)
+	}
+	if msg, ok, err := svc.store.Unsent(rec.ID); err == nil && ok {
+		return threadUnsentView(msg)
+	}
+	return nil
+}
+
+// threadUnsentView is a message as the wire shows the failed one.
+func threadUnsentView(msg contract.PromptRequest) *contract.ThreadUnsent {
+	return &contract.ThreadUnsent{
+		Text:        truncateThreadText(msg.Text, threadRecentLimit),
+		Attachments: len(msg.Attachments),
+	}
+}
+
 // threadTurnEnded records what the send's receipt says and the thread's new
 // activity, takes the generated session title when the person has not named the
 // thread, and wakes delivery for a message waiting behind the turn.
@@ -837,13 +940,7 @@ func (s *Server) threadTurnEnded(id, sessionID, requestID string) {
 	if err != nil {
 		return
 	}
-	failure := ""
-	if receipt, ok := s.receipts.lookup(sessionID, contract.SendOperationPrompt, requestID); ok {
-		switch receipt.State {
-		case contract.SendRefused, contract.SendUnknown:
-			failure = receipt.Reason
-		}
-	}
+	failure := s.threadSendFailure(sessionID, requestID)
 	title := ""
 	if rec, gerr := svc.store.Get(id); gerr == nil && !rec.TitleByUser {
 		rec.SessionID = sessionID
@@ -998,6 +1095,7 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 		view.Done = threadItemsDone(items)
 	}
 	view.State, view.Line = s.threadState(rec)
+	view.Unsent = s.threadUnsent(rec)
 	if view.State == contract.ThreadAsking {
 		if reg, ok := s.threadRegistry(rec); ok {
 			if req, ok := reg.PendingRequest(rec.SessionID); ok {
@@ -1029,7 +1127,7 @@ func (s *Server) threadState(rec threadRecord) (contract.ThreadState, string) {
 		}
 	}
 	if rec.Failure != "" {
-		return contract.ThreadFailed, rec.Failure
+		return contract.ThreadFailed, threadFailureWords(rec.Failure)
 	}
 	if svc, err := s.threadAvailable(); err == nil {
 		if _, ok, err := svc.store.Pending(rec.ID); err == nil && ok {

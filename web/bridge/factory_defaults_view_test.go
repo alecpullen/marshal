@@ -216,6 +216,11 @@ func TestDefaultsViewReportsABadDefault(t *testing.T) {
 	// The record is refused by preflight, so nothing is inherited from any of
 	// it: the fields it does state are not reported as values either.
 	assertDefaultField(t, view, "targetBranch", factorySourceUnset, "")
+	// The poisoned record answers no required list: a list built from the empty
+	// resolved configuration would name settings the project does state.
+	if len(view.Required) != 0 {
+		t.Fatalf("required = %+v, want none for a stored default that does not validate", view.Required)
+	}
 }
 
 // TestDefaultsViewListsOnlyKeyedProviders: the models list is every provider the

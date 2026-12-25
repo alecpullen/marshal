@@ -599,7 +599,8 @@ func marshalStudioError(err error) error {
 }
 
 // marshalStudioFailure labels a built-in tool's failure payload with the cause a
-// caller acts on: not authorized, unavailable, or unknown. The factory's own
+// caller acts on: not authorized, unavailable, refused, not found, or unknown.
+// The factory's own
 // words stay in the message; the class is what a model and a transcript can
 // reason about without parsing text.
 func marshalStudioFailure(payload string) error {

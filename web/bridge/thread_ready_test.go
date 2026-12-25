@@ -886,16 +886,28 @@ func TestThreadReadyFillsTheOnlyRepository(t *testing.T) {
 	}
 }
 
-// TestThreadReadyKeepsAStatedWorkspace: a stated workspace is left as it is and
-// native is not set beside it, and a stated repository is not replaced.
+// TestThreadReadyKeepsAStatedWorkspace: a plan that states a workspace keeps it
+// and native is never set beside it. The fixture has no such workspace to
+// resolve, so preflight refuses it as unavailable — never as the cross-source
+// native/workspace conflict a filled native would cause.
 func TestThreadReadyKeepsAStatedWorkspace(t *testing.T) {
 	fx := newThreadReadyFixture(t)
-	got := fx.srv.threadReadyFillConfig(FactoryConfig{Workspace: "ws://published", RepoID: "other", TargetBranch: "release"}, []string{"repo-1"})
-	if got.Workspace != "ws://published" || got.Native {
-		t.Fatalf("fills = %+v, want the stated workspace kept and native unset", got)
+	fx.putSettings(t, fx.root, ProjectSettings{Intake: ProjectIntake{RepoID: "repo-1"}})
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	config := threadReadyPlanConfig()
+	config["workspace"] = "example"
+	config["native"] = false
+	failure := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Workspace",
+		"plans": []map[string]any{readyPlan(plan1, "one", map[string]any{"config": config})},
+	})
+	if strings.Contains(failure, "mutually exclusive") {
+		t.Fatalf("refusal = %q, want no native/workspace conflict", failure)
 	}
-	if got.RepoID != "other" || got.TargetBranch != "release" {
-		t.Fatalf("fills = %+v, want the stated repository and branch kept", got)
+	if !strings.Contains(failure, "workspace unavailable") {
+		t.Fatalf("refusal = %q, want the stated workspace refused as unavailable", failure)
 	}
 }
 

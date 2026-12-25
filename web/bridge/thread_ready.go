@@ -786,6 +786,9 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	// missing setting, and only then prepare and settle the CI choice.
 	resolved := make([]FactoryCreate, len(checked))
 	asksPerson := false
+	// The project's repositories are read once per project, and only for a plan
+	// that states none: an intake lookup can fall through to the origin remote.
+	projectRepos := map[string][]string{}
 	for at := range checked {
 		p := &checked[at]
 		// The plan's configuration is decoded strictly, filled with the repository
@@ -796,7 +799,14 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(derr)))
 			continue
 		}
-		config = s.threadReadyFillRepo(config, s.threadReadyProjectRepos(ctx, p.projectID))
+		if strings.TrimSpace(config.RepoID) == "" {
+			repos, cached := projectRepos[p.projectID]
+			if !cached {
+				repos = s.threadReadyProjectRepos(ctx, p.projectID)
+				projectRepos[p.projectID] = repos
+			}
+			config = s.threadReadyFillRepo(config, repos)
+		}
 		raw, merr := threadReadyRawConfig(config)
 		if merr != nil {
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(merr)))
@@ -834,9 +844,11 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		// is resolved.
 		filled := false
 		if strings.TrimSpace(resolvedConfig.TargetBranch) == "" {
-			if branch := s.threadReadyRepoBranch(req.Config.RepoID); branch != "" {
-				req.Config.TargetBranch = branch
-				filled = true
+			if before := req.Config.TargetBranch; before == "" {
+				req.Config = s.threadReadyFillBranch(req.Config)
+				if req.Config.TargetBranch != before {
+					filled = true
+				}
 			}
 		}
 		if !resolvedConfig.Native && strings.TrimSpace(resolvedConfig.Workspace) == "" {
@@ -1040,6 +1052,9 @@ func (s *Server) threadReadyEdgeProblems(kind string, edges []string, keys map[s
 	if s != nil && s.fleet != nil && s.fleet.ws != nil {
 		root, _ = s.fleet.ws.ProjectRootByID(projectID)
 	}
+	// One read of the journal answers every edge of this call, not one copy per
+	// edge.
+	itemProjects := s.threadReadyItemProjects()
 	var out []string
 	for _, edge := range edges {
 		name := strings.TrimSpace(edge)
@@ -1048,7 +1063,7 @@ func (s *Server) threadReadyEdgeProblems(kind string, edges []string, keys map[s
 				continue
 			}
 		}
-		if itemRoot, ok := s.threadReadyItemProject(name); ok && itemRoot == root {
+		if itemRoot, ok := itemProjects[name]; ok && itemRoot == root {
 			continue
 		}
 		out = append(out, fmt.Sprintf("%s %q, which is not a plan on this card or a work item of this project", kind, name))
@@ -1056,11 +1071,13 @@ func (s *Server) threadReadyEdgeProblems(kind string, edges []string, keys map[s
 	return out
 }
 
-// threadReadyItemProject answers the project root of an item the journal holds,
-// whether it is live or archived.
-func (s *Server) threadReadyItemProject(id string) (string, bool) {
-	if s == nil || s.factory == nil || id == "" {
-		return "", false
+// threadReadyItemProjects answers every item the journal holds, live or
+// archived, by its id and project root: one copy of the journal for a whole
+// card's edge checks.
+func (s *Server) threadReadyItemProjects() map[string]string {
+	out := map[string]string{}
+	if s == nil || s.factory == nil {
+		return out
 	}
 	var items []FactoryItem
 	if reader, ok := s.factory.(factoryListAllReader); ok {
@@ -1069,11 +1086,11 @@ func (s *Server) threadReadyItemProject(id string) (string, bool) {
 		items = s.factory.List()
 	}
 	for _, item := range items {
-		if item.ID == id {
-			return item.ProjectRoot, true
+		if item.ID != "" {
+			out[item.ID] = item.ProjectRoot
 		}
 	}
-	return "", false
+	return out
 }
 
 // threadReadyConfigResolver is the part of the factory a card asks for a plan's
@@ -1088,18 +1105,6 @@ func (s *Server) threadReadyPlanConfig(req FactoryCreate) (FactoryConfig, []fact
 		return resolver.ThreadResolvePlanConfig(req)
 	}
 	return req.Config, nil, nil
-}
-
-// threadReadyFillConfig fills the settings of c that have one answer: the repository when
-// repoIDs holds exactly one, the branch from that repository's default, and native when
-// neither native nor a workspace is stated. It changes nothing that is stated.
-func (s *Server) threadReadyFillConfig(c FactoryConfig, repoIDs []string) FactoryConfig {
-	c = s.threadReadyFillRepo(c, repoIDs)
-	c = s.threadReadyFillBranch(c)
-	if !c.Native && strings.TrimSpace(c.Workspace) == "" {
-		c.Native = true
-	}
-	return c
 }
 
 // threadReadyFillRepo fills the repository when repoIDs holds exactly one and c

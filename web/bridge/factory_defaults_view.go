@@ -279,8 +279,16 @@ func (a *factoryAPI) ThreadResolvePlanConfig(req FactoryCreate) (FactoryConfig, 
 // when no layer fills it and preflight would refuse the handoff without it:
 // both routes, the target branch when the project's repository has no default
 // branch, the expected checks, and native-or-workspace when neither is stated.
+//
+// A stored default that does not validate leaves the resolved configuration
+// empty; the view already reports the spoiled fields with the refusal's reason,
+// and a required list built from that empty configuration would name settings
+// the project does state, contradicting its own repositories list.
 func (a *factoryAPI) factoryDefaultsRequired(res defaultResolution) []FactoryRequiredField {
 	required := []FactoryRequiredField{}
+	if len(res.problems) > 0 {
+		return required
+	}
 	for _, m := range a.factoryMissingSettings(res.config) {
 		reason := m.reason
 		if m.field != "workspace" {

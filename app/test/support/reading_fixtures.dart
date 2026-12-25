@@ -437,3 +437,51 @@ StackSnapshot inlineTranscriptSnapshot() => StackSnapshot(
     ),
   ],
 );
+
+/// A chat whose answer holds what is hard to fit in a bubble: a long line of
+/// code, a wide table and a word with no place to break.
+StackSnapshot longAnswerSnapshot() => const StackSnapshot(
+  sessionID: 'long-answer',
+  rev: 1,
+  roots: ['turn:1'],
+  nodes: [
+    WireNode(id: 'turn:1', kind: 'turn', children: ['msg:ask', 'msg:answer']),
+    WireNode(
+      id: 'msg:ask',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content:
+            'Where does the retry budget come from, and what would it take '
+            'to make it a setting per project rather than one for the daemon?',
+        at: 1765357200000,
+      ),
+    ),
+    WireNode(
+      id: 'msg:answer',
+      kind: 'final',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'assistant',
+        content: _longAnswer,
+        at: 1765357260000,
+      ),
+    ),
+  ],
+);
+
+const _longAnswer = """
+The budget is a constant in the worker. It is read in one place:
+
+```go
+func (w *Worker) retryBudget(ctx context.Context, job Job) (attempts int, pause time.Duration) { return w.cfg.MaxAttempts, w.cfg.Backoff }
+```
+
+| Setting | Where it is read | Default | What changing it affects |
+|---|---|---|---|
+| `max_attempts` | `queue/worker.go` | 3 | Every job of every project on this daemon |
+| `backoff` | `queue/backoff.go` | 2s | The pause before the next attempt |
+
+The path is /home/u/projects/marshal/internal/queue/testdata/retries/very_long_fixture_name_with_no_break.json.
+""";

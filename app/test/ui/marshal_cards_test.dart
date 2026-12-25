@@ -83,6 +83,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Transcript(
+          kind: TranscriptKind.coding,
           store: store,
           view: view,
           now: now,
@@ -326,7 +327,12 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         brightness: Brightness.light,
-        home: Transcript(store: store, view: view, now: now),
+        home: Transcript(
+          kind: TranscriptKind.coding,
+          store: store,
+          view: view,
+          now: now,
+        ),
       ),
     );
     await tester.pumpAndSettle();

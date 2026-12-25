@@ -23,6 +23,7 @@ Future<void> _pump(
   bool running = false,
   FactoryJob? job,
   Size size = const Size(900, 700),
+  TranscriptKind kind = TranscriptKind.coding,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -32,7 +33,13 @@ Future<void> _pump(
   addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
   await tester.pumpWidget(
     EmberApp(
-      home: Transcript(store: store, view: view, running: running, job: job),
+      home: Transcript(
+        kind: kind,
+        store: store,
+        view: view,
+        running: running,
+        job: job,
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -86,11 +93,13 @@ void main() {
       expect(find.byType(TurnPrompt), findsNothing);
       expect(find.textContaining('passed'), findsNothing);
 
+      // A worker’s transcript is a log: its steps are in line, and its work
+      // line folds them.
       await tester.tap(
         find.text('Worked for 13 min · 4 steps', findRichText: true),
       );
       await tester.pumpAndSettle();
-      expect(view.openChoice('work:turn:1'), isTrue);
+      expect(view.openChoice('work:turn:1'), isFalse);
       await tester.pumpWidget(const SizedBox.shrink());
       store.dispose();
       view.dispose();
@@ -158,11 +167,17 @@ void main() {
   testWidgets('a turn that finishes at the live end folds', (tester) async {
     final store = readingStore(runningSnapshot());
     final view = ThreadViewState();
-    await _pump(tester, store: store, view: view, running: true);
+    await _pump(
+      tester,
+      store: store,
+      view: view,
+      running: true,
+      kind: TranscriptKind.chat,
+    );
     expect(find.byType(WorkLine), findsOneWidget);
-    expect(find.text('2 earlier steps', findRichText: true), findsOneWidget);
+    expect(find.text('7 earlier steps', findRichText: true), findsOneWidget);
     final done = readingStore(runningSnapshot(answered: true));
-    await _pump(tester, store: done, view: view);
+    await _pump(tester, store: done, view: view, kind: TranscriptKind.chat);
     expect(view.held('turn:1'), isFalse);
     expect(find.text('Finished step 7'), findsNothing);
     store.dispose();
@@ -188,6 +203,7 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         home: Transcript(
+          kind: TranscriptKind.coding,
           store: store,
           view: view,
           running: false,
@@ -224,11 +240,13 @@ void main() {
       },
     );
     final store = readingStore(reviewSnapshot());
-    final view = ThreadViewState();
+    // The log opens with a turn's work shown, so it is folded first.
+    final view = ThreadViewState()..setOpen('work:turn:1', false);
     final selection = TranscriptSelection(textOf: store.plainText);
     await tester.pumpWidget(
       EmberApp(
         home: Transcript(
+          kind: TranscriptKind.coding,
           store: store,
           view: view,
           selection: selection,
@@ -315,6 +333,7 @@ void main() {
           open: opened.add,
           factory: factory,
           child: Transcript(
+            kind: TranscriptKind.coding,
             factory: factory,
             store: store,
             view: view,

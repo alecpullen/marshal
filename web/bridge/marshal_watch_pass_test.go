@@ -3,6 +3,7 @@ package bridge
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,6 +32,8 @@ type watcherFixture struct {
 	now time.Time
 	// session is the conversation's session, when a test installed one.
 	session string
+	// fake is the conversation's fake agent, when a test installed one.
+	fake *fakeAgent
 }
 
 func newWatcherFixture(t *testing.T) *watcherFixture {
@@ -473,5 +476,253 @@ func TestWatcherSchedulerSaidOnce(t *testing.T) {
 	}
 	if state.SchedulerSaid != state.Held[0].Detail {
 		t.Fatalf("said %q for held %+v, want the episode's words", state.SchedulerSaid, state.Held[0])
+	}
+}
+
+// commit starts one open commitment watching the named items.
+func (fx *watcherFixture) commit(title string, ids ...string) {
+	fx.t.Helper()
+	svc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		fx.t.Fatal(err)
+	}
+	if _, err := svc.watch.PutCommitment(contract.MarshalCommitment{
+		Title: title, ItemIDs: ids,
+	}); err != nil {
+		fx.t.Fatalf("put commitment: %v", err)
+	}
+}
+
+// TestWatcherOneUpdateForAWholeRun pins the acceptance case: a committed item
+// that walks through a whole run wakes one update, which says where it ended
+// up, rather than one per step (W1–W3).
+func TestWatcherOneUpdateForAWholeRun(t *testing.T) {
+	fx := newWatcherFixture(t)
+	session := fx.watchConversation()
+	item := fx.item("run-a", "Ship the parser fix", "draft")
+	fx.pass()
+	fx.commit("Watch the parser fix", item.ID)
+
+	for _, state := range []string{"checking", "reviewing", "repairing", "checking", "ready"} {
+		fx.now = fx.now.Add(10 * time.Minute)
+		fx.move(item.ID, func(dst *FactoryItem) error { dst.State = state; return nil })
+		fx.pass()
+		if _, watching := fx.state(); len(watching.Updates) != 0 || watching.Held != 0 && state != "ready" {
+			t.Fatalf("at %s the watch sent %+v and showed %d held, want it quiet until ready",
+				state, watching.Updates, watching.Held)
+		}
+	}
+
+	// The ready step wakes one update, after the ordinary gather.
+	fx.now = fx.now.Add(marshalGather + time.Second)
+	fx.pass()
+	fx.settleTurn()
+	_, watching := fx.state()
+	if len(watching.Updates) != 1 {
+		t.Fatalf("updates = %+v, want one for the whole run", watching.Updates)
+	}
+	if len(watching.Updates[0].Items) != 1 || watching.Updates[0].Items[0] != item.ID {
+		t.Fatalf("update items = %+v, want the one item", watching.Updates[0].Items)
+	}
+	if receipts := fx.watchReceipts(session); len(receipts) != 1 {
+		t.Fatalf("receipts = %+v, want one prompt", receipts)
+	}
+	if calls := fx.fake.calls("session/prompt"); len(calls) != 1 ||
+		!strings.Contains(calls[0], "its pull request is ready for review") {
+		t.Fatalf("the update prompt = %v, want it to say the item is ready", calls)
+	}
+}
+
+// TestWatcherAnsweredQuestionBecomesRoutine pins the merge's recompute: a held
+// "needs input" the person answered and moved on turns routine, and no longer
+// wakes the model (W2).
+func TestWatcherAnsweredQuestionBecomesRoutine(t *testing.T) {
+	fx := newWatcherFixture(t)
+	_ = fx.watchConversation()
+	item := fx.item("answered-a", "Ship the parser fix", "checking")
+	fx.pass()
+	fx.commit("Watch the parser fix", item.ID)
+
+	fx.move(item.ID, func(dst *FactoryItem) error { dst.State = "needs_input"; return nil })
+	fx.pass()
+	if state, _ := fx.state(); len(state.Held) != 1 || state.Held[0].Routine || state.Held[0].Quiet {
+		t.Fatalf("held %+v, want the unanswered question loud", state.Held)
+	}
+
+	// The person answers; the factory goes on repairing.
+	fx.move(item.ID, func(dst *FactoryItem) error {
+		dst.State = "repairing"
+		dst.History = append(dst.History, FactoryEvent{Kind: "answer", At: fx.now})
+		return nil
+	})
+	fx.pass()
+	state, watching := fx.state()
+	if len(state.Held) != 1 || !state.Held[0].Routine || !state.Held[0].Quiet {
+		t.Fatalf("held %+v, want the answered question routine and quiet", state.Held)
+	}
+	if watching.Held != 0 {
+		t.Fatalf("visible held = %d, want the answered question counted quiet", watching.Held)
+	}
+	if !state.RoutineHeldAt.IsZero() {
+		t.Fatalf("routineHeldAt = %v, want zero for a quiet hold", state.RoutineHeldAt)
+	}
+	fx.now = fx.now.Add(2 * marshalGather)
+	fx.pass()
+	fx.settleTurn()
+	if _, watching := fx.state(); len(watching.Updates) != 0 {
+		t.Fatalf("updates = %+v, want none for the answered question", watching.Updates)
+	}
+}
+
+// TestWatcherFinishedCommitmentWakes pins W1: closing the last item of an open
+// commitment wakes an update even though closing is otherwise routine.
+func TestWatcherFinishedCommitmentWakes(t *testing.T) {
+	fx := newWatcherFixture(t)
+	session := fx.watchConversation()
+	item := fx.item("finished-a", "Ship the parser fix", "checking")
+	fx.pass()
+	fx.commit("Watch the parser fix", item.ID)
+
+	fx.move(item.ID, func(dst *FactoryItem) error {
+		dst.State = "closed"
+		dst.History = append(dst.History, FactoryEvent{
+			Kind: "pr_closed", Message: "external PR merged #9", At: fx.now,
+		})
+		return nil
+	})
+	fx.pass()
+	state, watching := fx.state()
+	if len(state.Held) != 1 || state.Held[0].Routine || state.Held[0].Quiet || watching.Held != 1 {
+		t.Fatalf("held %+v visible %d, want the finished commitment loud", state.Held, watching.Held)
+	}
+
+	fx.now = fx.now.Add(2 * marshalGather)
+	fx.pass()
+	fx.settleTurn()
+	if _, watching := fx.state(); len(watching.Updates) != 1 {
+		t.Fatalf("updates = %+v, want the finished commitment told once", watching.Updates)
+	}
+	if receipts := fx.watchReceipts(session); len(receipts) != 1 {
+		t.Fatalf("receipts = %+v, want one prompt", receipts)
+	}
+}
+
+// TestWatcherRoutineHoldSurvivesARestart pins that the routine clock is
+// durable: a restarted bridge still tells the routine hold at its hour.
+func TestWatcherRoutineHoldSurvivesARestart(t *testing.T) {
+	fx := newWatcherFixture(t)
+	session := fx.watchConversation()
+	item := fx.item("restart-routine", "Ship the parser fix", "checking")
+	fx.pass()
+	fx.commit("Watch the parser fix", item.ID)
+
+	fx.move(item.ID, func(dst *FactoryItem) error { dst.State = "reviewing"; return nil })
+	fx.pass()
+	state, _ := fx.state()
+	if len(state.Held) != 1 || !state.Held[0].Routine || state.RoutineHeldAt.IsZero() {
+		t.Fatalf("held %+v routineHeldAt %v, want one routine hold with its clock", state.Held, state.RoutineHeldAt)
+	}
+	heldAt := state.RoutineHeldAt
+
+	fx.reopen()
+	fx.pass()
+	state, watching := fx.state()
+	if len(state.Held) != 1 || !state.Held[0].Routine || !state.RoutineHeldAt.Equal(heldAt) {
+		t.Fatalf("after restart held %+v routineHeldAt %v, want it preserved", state.Held, state.RoutineHeldAt)
+	}
+	if len(watching.Updates) != 0 {
+		t.Fatalf("updates = %+v before the hour, want none", watching.Updates)
+	}
+
+	fx.now = heldAt.Add(marshalRoutineWait)
+	fx.pass()
+	fx.settleTurn()
+	if _, watching := fx.state(); len(watching.Updates) != 1 {
+		t.Fatalf("updates = %+v after the hour, want the routine hold told", watching.Updates)
+	}
+	if receipts := fx.watchReceipts(session); len(receipts) != 1 {
+		t.Fatalf("receipts = %+v, want one prompt", receipts)
+	}
+}
+
+// TestWatcherRoutineLeavesTheStreakQuiet pins W5: a routine hold is not
+// counted as waiting to be told, and the quiet checks go on.
+func TestWatcherRoutineLeavesTheStreakQuiet(t *testing.T) {
+	fx := newWatcherFixture(t)
+	fx.watchConversation()
+	item := fx.item("streak-a", "Ship the parser fix", "checking")
+	fx.pass()
+	fx.commit("Watch the parser fix", item.ID)
+	_, before := fx.state()
+
+	fx.move(item.ID, func(dst *FactoryItem) error { dst.State = "reviewing"; return nil })
+	fx.pass()
+	state, watching := fx.state()
+	if len(state.Held) != 1 || !state.Held[0].Routine {
+		t.Fatalf("held %+v, want the one routine hold", state.Held)
+	}
+	if watching.Held != 0 {
+		t.Fatalf("visible held = %d, want 0 for a routine hold", watching.Held)
+	}
+	if !state.FirstHeldAt.IsZero() {
+		t.Fatalf("firstHeldAt = %v, want zero while only routine news waits", state.FirstHeldAt)
+	}
+	if before.QuietChecks != watching.QuietChecks {
+		t.Fatalf("the routine hold reset the quiet streak from %d to %d", before.QuietChecks, watching.QuietChecks)
+	}
+
+	// The checks keep counting past the next interval.
+	fx.now = watching.LastCheckAt.Add(marshalCheckInterval + time.Second)
+	fx.pass()
+	_, after := fx.state()
+	if after.QuietChecks != watching.QuietChecks+1 || after.QuietSince == nil {
+		t.Fatalf("quiet checks = %d (since %v), want the streak to go on", after.QuietChecks, after.QuietSince)
+	}
+	if after.Held != 0 {
+		t.Fatalf("visible held = %d, want 0", after.Held)
+	}
+}
+
+// TestHandBackStillWakes pins that a thread's hand-back is never routine: it is
+// appended after the routine flag is set, so it wakes the model.
+func TestHandBackStillWakes(t *testing.T) {
+	fx := newWatcherFixture(t)
+	session := fx.watchConversation()
+	rec := watchThread(t, fx, "watch-req-1")
+	item := watchOwnedItem(t, fx, "watch-a", "Plan item", rec.ID, "checking")
+	fx.pass()
+
+	svc, err := fx.srv.threadAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.Update(rec.ID, func(r *threadRecord) bool {
+		r.Closed = true
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fx.move(item.ID, func(dst *FactoryItem) error {
+		dst.State = "needs_input"
+		dst.Decision = &FactoryDecision{ID: "dec-1", Kind: "question", Question: "Which branch?", Reason: "r", CreatedAt: fx.now}
+		return nil
+	})
+	fx.pass()
+	state, watching := fx.state()
+	if len(state.Held) != 1 || state.Held[0].Routine || state.Held[0].Detail != "its thread could not take its question" {
+		t.Fatalf("held %+v, want the hand-back loud", state.Held)
+	}
+	if watching.Held != 1 {
+		t.Fatalf("visible held = %d, want the hand-back counted", watching.Held)
+	}
+
+	fx.now = fx.now.Add(2 * marshalGather)
+	fx.pass()
+	fx.settleTurn()
+	if _, watching := fx.state(); len(watching.Updates) != 1 {
+		t.Fatalf("updates = %+v, want the hand-back told once", watching.Updates)
+	}
+	if receipts := fx.watchReceipts(session); len(receipts) != 1 {
+		t.Fatalf("receipts = %+v, want one prompt", receipts)
 	}
 }

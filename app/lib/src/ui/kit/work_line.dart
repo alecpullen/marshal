@@ -18,7 +18,12 @@ class WorkLine extends StatelessWidget {
     required this.onTap,
     this.failed,
     this.lead,
+    this.quiet = false,
   });
+
+  /// The line as a chat draws it under an answer: no rules and no Show or
+  /// Hide, only the chevron and the words.
+  final bool quiet;
 
   /// What pressing the line does where it is not opening the fold: the fold
   /// then has its own control at the end of the line.
@@ -49,12 +54,12 @@ class WorkLine extends StatelessWidget {
         builder: (context, state) => DecoratedBox(
           decoration: BoxDecoration(
             color: state.hovered ? e.hover : null,
-            border: Border.symmetric(
-              horizontal: BorderSide(color: e.border, width: Sizes.border),
-            ),
+            border: _rules(e),
           ),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: Space.s8),
+            padding: EdgeInsets.symmetric(
+              vertical: quiet ? Space.s4 : Space.s8,
+            ),
             child: Row(
               children: [
                 Icon(
@@ -78,8 +83,10 @@ class WorkLine extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: Space.s8),
-                Text(open ? 'Hide' : 'Show', style: e.caption.tint(e.muted)),
+                if (!quiet) ...[
+                  const SizedBox(width: Space.s8),
+                  Text(open ? 'Hide' : 'Show', style: e.caption.tint(e.muted)),
+                ],
               ],
             ),
           ),
@@ -88,14 +95,16 @@ class WorkLine extends StatelessWidget {
     );
   }
 
+  Border? _rules(Ember e) => quiet
+      ? null
+      : Border.symmetric(
+          horizontal: BorderSide(color: e.border, width: Sizes.border),
+        );
+
   Widget _leading(Ember e, VoidCallback lead) => Padding(
     padding: const EdgeInsets.only(bottom: Space.s8),
     child: DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border.symmetric(
-          horizontal: BorderSide(color: e.border, width: Sizes.border),
-        ),
-      ),
+      decoration: BoxDecoration(border: _rules(e)),
       child: Row(
         children: [
           Expanded(

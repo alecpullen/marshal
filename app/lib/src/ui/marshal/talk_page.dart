@@ -955,7 +955,7 @@ class _TalkPageState extends State<TalkPage> {
                             ),
                 )
               : Transcript(
-                  defaultLayout: TranscriptLayout.conversation,
+                  kind: TranscriptKind.chat,
                   turnFooter: lines.isEmpty
                       ? null
                       : _updates(store, view, lines, items.length > 1),

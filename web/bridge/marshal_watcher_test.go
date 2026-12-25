@@ -284,3 +284,103 @@ func personChangeItem(state, kind string, auto bool, p *FactoryProvenance) Facto
 		}},
 	}
 }
+
+// TestMarshalRoutine pins W1 and W2: entering a waking state is not routine,
+// any other state is, and a change that finishes an open commitment is never
+// routine whatever state it lands in.
+func TestMarshalRoutine(t *testing.T) {
+	for _, row := range []struct {
+		state string
+		want  bool
+	}{
+		{"needs_input", false},
+		{"recovering", false},
+		{"stopped", false},
+		{"ready", false},
+		{"closed", true},
+		{"checking", true},
+		{"reviewing", true},
+		{"repairing", true},
+		{"approved", true},
+		{"draft", true},
+		{"", true},
+	} {
+		if got := marshalRoutine(row.state, false); got != row.want {
+			t.Errorf("marshalRoutine(%q, false) = %v, want %v", row.state, got, row.want)
+		}
+		if marshalRoutine(row.state, true) {
+			t.Errorf("marshalRoutine(%q, true) = true, want false: finishing a commitment wakes", row.state)
+		}
+	}
+}
+
+// TestRoutineAloneWaitsAnHour pins W3: routine news held on its own starts no
+// update until the hour is out, and does at the hour.
+func TestRoutineAloneWaitsAnHour(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	held := []marshalNotable{{ItemID: "item-a", To: "reviewing", Routine: true}}
+
+	if marshalUpdateDue(marshalPace{RoutineHeldAt: now.Add(-59 * time.Minute)}, held, now) {
+		t.Fatal("a routine change alone was due after 59 minutes")
+	}
+	if !marshalUpdateDue(marshalPace{RoutineHeldAt: now.Add(-marshalRoutineWait)}, held, now) {
+		t.Fatal("a routine change alone was not due after an hour")
+	}
+	// With no routine hold recorded it is never due on its own.
+	if marshalUpdateDue(marshalPace{FirstHeldAt: now.Add(-2 * marshalRoutineWait)}, held, now) {
+		t.Fatal("a routine change with no routine hold recorded was due")
+	}
+}
+
+// TestRoutineRidesWithAWakingChange pins W2: a routine change does not delay
+// or block an update that a waking change starts.
+func TestRoutineRidesWithAWakingChange(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	held := []marshalNotable{
+		{ItemID: "item-a", To: "ready"},
+		{ItemID: "item-b", To: "reviewing", Routine: true},
+	}
+	if got := marshalLoud(held); got != 1 {
+		t.Fatalf("marshalLoud = %d, want only the waking change counted", got)
+	}
+	// The waking change is due at the ordinary gather, long before the routine
+	// hour.
+	if !marshalUpdateDue(marshalPace{FirstHeldAt: now.Add(-marshalGather)}, held, now) {
+		t.Fatal("a waking change with a routine change beside it was not due at the gather")
+	}
+}
+
+// TestRoutineHourStillWaitsForThePerson pins W4: the routine hour skips the
+// gather, never the busy turn, the pause, the person's quiet or the gap since
+// the last update.
+func TestRoutineHourStillWaitsForThePerson(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	held := []marshalNotable{{ItemID: "item-a", To: "reviewing", Routine: true}}
+	base := func() marshalPace {
+		return marshalPace{RoutineHeldAt: now.Add(-marshalRoutineWait)}
+	}
+
+	if !marshalUpdateDue(base(), held, now) {
+		t.Fatal("a routine hour was not due with everything else clear")
+	}
+	busy := base()
+	busy.Busy = true
+	if marshalUpdateDue(busy, held, now) {
+		t.Fatal("a routine hour started while a turn was running")
+	}
+	paused := base()
+	paused.Paused = true
+	if marshalUpdateDue(paused, held, now) {
+		t.Fatal("a routine hour started while the watch was paused")
+	}
+	spoke := base()
+	spoke.LastPersonAt = now.Add(-marshalPersonQuiet + time.Second)
+	if marshalUpdateDue(spoke, held, now) {
+		t.Fatal("a routine hour talked over a person who had just spoken")
+	}
+	gap := base()
+	gap.LastUpdateAt = now.Add(-marshalUpdateGap + time.Second)
+	if marshalUpdateDue(gap, held, now) {
+		t.Fatal("a routine hour skipped the gap since the last update")
+	}
+}

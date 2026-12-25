@@ -628,6 +628,7 @@ class _MarshalPlaceState extends State<MarshalPlace> {
     final quiet = watch.quietLine;
     final e = Ember.of(context);
     return Transcript(
+      kind: TranscriptKind.chat,
       store: store,
       view: view,
       now: widget.now,

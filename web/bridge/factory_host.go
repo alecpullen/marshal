@@ -281,24 +281,32 @@ func (h *factoryLocalHost) ObserveWorkers(ctx context.Context, item FactoryItem)
 }
 
 func (h *factoryLocalHost) ExecuteTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
-	return h.workers.Execute(ctx, item, effect)
+	out, err := h.workers.Execute(ctx, item, effect)
+	return h.keepShots(item, effect, out, err)
 }
 
 func (h *factoryLocalHost) ContinueTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
-	return h.workers.Continue(ctx, item, effect)
+	out, err := h.workers.Continue(ctx, item, effect)
+	return h.keepShots(item, effect, out, err)
 }
 
 func (h *factoryLocalHost) CollectTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
 	out, err := h.workers.Collect(ctx, item, effect)
-	if err != nil || effect.Kind != "implement" {
-		return out, err
+	return h.keepShots(item, effect, out, err)
+}
+
+// keepShots runs after an implementer's turn came back from any of the three
+// turn methods, and passes the result through unchanged. It keeps the pictures
+// of a turn that completed without an error, and of no other.
+// Once an implementer's turn has completed, the before and after screens it
+// rendered are collected into the item's record beside the pictures (pictures
+// P3, P4). A missing picture never stops an item: a capture that fails is
+// logged and the outcome stands (P6).
+func (h *factoryLocalHost) keepShots(item FactoryItem, effect FactoryEffect, out FactoryOutcome, err error) (FactoryOutcome, error) {
+	if err == nil && effect.Kind == "implement" {
+		h.afterImplementTurn(item, effect)
 	}
-	// Once an implementer's turn has completed, the before and after screens it
-	// rendered are collected into the item's record beside the pictures (pictures
-	// P3, P4). A missing picture never stops an item: a capture that fails is
-	// logged and the outcome stands (P6).
-	h.afterImplementTurn(item, effect)
-	return out, nil
+	return out, err
 }
 
 // afterImplementTurn collects a completed implementer turn's pictures and logs
@@ -330,6 +338,11 @@ func (h *factoryLocalHost) collectShots(item FactoryItem, effect FactoryEffect) 
 	shots, err := factoryCollectShots(a.Project, h.git.pictures)
 	if err != nil {
 		return err
+	}
+	// A round that made no pictures keeps the last record, so an empty round
+	// never hides the round the shots came from (pictures S4).
+	if len(shots) == 0 {
+		return nil
 	}
 	return factoryWriteShots(h.git.pictures, item.ID, effect.Round, shots)
 }

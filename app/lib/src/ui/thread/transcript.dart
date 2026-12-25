@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import '../../model/age.dart';
 import '../../model/factory_job.dart';
 import '../../model/factory_store.dart';
+import '../../model/general_model.dart';
 import '../../model/place.dart';
 import '../../model/reference_links.dart';
 import '../../model/inbox_model.dart' as model;
@@ -301,8 +302,8 @@ class Transcript extends StatefulWidget {
     this.job,
     this.onOpenChanges,
     this.home,
-    this.defaultLayout = TranscriptLayout.flat,
-    this.worker = false,
+    required this.kind,
+    this.preferences,
   });
 
   /// The host and project this conversation's references are read in; a null
@@ -315,10 +316,13 @@ class Transcript extends StatefulWidget {
   /// the tree's live nodes say.
   final bool? running;
 
-  final TranscriptLayout defaultLayout;
+  /// Whose transcript this is. The transcript of a session the factory lists
+  /// as a worker's is a worker's whatever is said here.
+  final TranscriptKind kind;
 
-  /// Whether prompts in Flat are work assigned to a factory worker.
-  final bool worker;
+  /// Where the person's choice of layout is kept. Null reads the Studio's own,
+  /// when there is one above this widget.
+  final GeneralPreferences? preferences;
 
   /// Where a factory worker's work item is read from. Null reads the Studio's
   /// own, when there is one above this widget.
@@ -476,6 +480,20 @@ class _TranscriptState extends State<Transcript> {
   ({String host, String id})? _item;
   FactoryJob? _job;
 
+  /// Whether the factory lists this session as one of its workers'.
+  bool _workerSession = false;
+
+  /// Where the person's choice of layout is kept, when there is such a place.
+  GeneralPreferences? _preferences;
+
+  /// The layout the rows were last worked out for.
+  TranscriptLayout? _laidOut;
+
+  TranscriptKind get _kind =>
+      _workerSession ? TranscriptKind.worker : widget.kind;
+
+  bool get _bubbles => _presentation == TranscriptLayout.conversation;
+
   /// How a reference is followed, from the [LinkScope] above.
   void Function(Place place)? _open;
 
@@ -553,6 +571,7 @@ class _TranscriptState extends State<Transcript> {
   /// of its steps: nothing moves until they leave the thread.
   void _layout() {
     final view = widget.view;
+    _laidOut = _presentation;
     if (view.density == Density.full) {
       _runningTurn = null;
       String turn = '';
@@ -585,6 +604,8 @@ class _TranscriptState extends State<Transcript> {
       view,
       running: widget.running,
       waiting: widget.asks.isNotEmpty,
+      inline: !_bubbles,
+      answerFirst: _bubbles,
     );
     final before = _runningTurn;
     if (before != null &&
@@ -597,6 +618,8 @@ class _TranscriptState extends State<Transcript> {
         view,
         running: widget.running,
         waiting: widget.asks.isNotEmpty,
+        inline: !_bubbles,
+        answerFirst: _bubbles,
       );
     }
     _runningTurn = layout.runningTurn;
@@ -620,6 +643,12 @@ class _TranscriptState extends State<Transcript> {
   /// factory moves.
   void _readJob() {
     final factory = _factory;
+    // A subagent's store carries its parent's session, so a worker's children
+    // are a worker's too.
+    _workerSession =
+        widget.job != null ||
+        factory != null &&
+            factoryItemOfWorker(factory, widget.store.sessionId) != null;
     if (widget.job != null || factory == null || widget.store.subagentId != 0) {
       _job = widget.job;
       return;
@@ -649,8 +678,10 @@ class _TranscriptState extends State<Transcript> {
   void _onFactory() {
     final before = _job;
     _readJob();
+    final moved = _presentation != _laidOut;
+    if (moved) _recompute();
     // A read can also name a pull request the answer mentions.
-    if (before == null && _job == null && _open == null) return;
+    if (!moved && before == null && _job == null && _open == null) return;
     if (mounted) setState(() {});
   }
 
@@ -683,7 +714,27 @@ class _TranscriptState extends State<Transcript> {
       _factory = factory;
       factory?.addListener(_onFactory);
     }
+    final preferences =
+        widget.preferences ??
+        context
+            .dependOnInheritedWidgetOfExactType<StudioScope>()
+            ?.services
+            .preferences
+            .general;
+    if (preferences != _preferences) {
+      _preferences?.removeListener(_onLayoutChoice);
+      _preferences = preferences;
+      preferences?.addListener(_onLayoutChoice);
+    }
     _readJob();
+    if (_presentation != _laidOut) _recompute();
+  }
+
+  /// The person chose a layout, here or in another transcript of this kind.
+  void _onLayoutChoice() {
+    if (_presentation == _laidOut || !mounted) return;
+    setState(_recompute);
+    if (widget.view.following) _followSoon();
   }
 
   /// The list's own box: the viewport a row's offset is measured from.
@@ -917,6 +968,7 @@ class _TranscriptState extends State<Transcript> {
       widget.view.addListener(_onView);
       _recompute();
     }
+    if (old.kind != widget.kind) _recompute();
     if (old.running != widget.running) {
       _recompute();
       if (widget.running == true && _rested) {
@@ -946,6 +998,7 @@ class _TranscriptState extends State<Transcript> {
   @override
   void dispose() {
     _factory?.removeListener(_onFactory);
+    _preferences?.removeListener(_onLayoutChoice);
     _releaseItem();
     // The person has left the thread: what was held may fold.
     widget.view.releaseHeld();
@@ -1337,8 +1390,20 @@ class _TranscriptState extends State<Transcript> {
   /// The least height that has room for the layout choice above the rows.
   static const _layoutChoiceHeight = Sizes.touch * 4;
 
-  TranscriptLayout get _presentation =>
-      widget.view.transcriptLayout ?? widget.defaultLayout;
+  TranscriptLayout get _presentation {
+    final kind = _kind;
+    if (kind == TranscriptKind.worker) return TranscriptLayout.flat;
+    return _preferences?.layoutFor(kind) ??
+        widget.view.transcriptLayout ??
+        (kind == TranscriptKind.chat
+            ? TranscriptLayout.conversation
+            : TranscriptLayout.flat);
+  }
+
+  void _choose(TranscriptLayout layout) {
+    widget.view.transcriptLayout = layout;
+    _preferences?.setLayout(_kind, layout);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1365,7 +1430,9 @@ class _TranscriptState extends State<Transcript> {
               onOpenAssignment: widget.onOpenAssignment,
               onRetry: widget.onRetryAssignment,
             ),
-          if (_rows.isNotEmpty && space.maxHeight >= _layoutChoiceHeight)
+          if (_rows.isNotEmpty &&
+              _kind != TranscriptKind.worker &&
+              space.maxHeight >= _layoutChoiceHeight)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: Layout.pageSide),
               child: Align(
@@ -1376,10 +1443,8 @@ class _TranscriptState extends State<Transcript> {
                     child: Tabs(
                       tabs: const [TabItem('Bubbles'), TabItem('Flat')],
                       index: _presentation.index,
-                      onChanged: (index) {
-                        widget.view.transcriptLayout =
-                            TranscriptLayout.values[index];
-                      },
+                      onChanged: (index) =>
+                          _choose(TranscriptLayout.values[index]),
                     ),
                   ),
                 ),
@@ -1415,6 +1480,7 @@ class _TranscriptState extends State<Transcript> {
                   : Builder(
                       builder: (context) {
                         final items = _entries;
+                        final heads = _agentHeads();
                         return ListView.builder(
                           key: _listKey,
                           controller: _controller,
@@ -1447,6 +1513,17 @@ class _TranscriptState extends State<Transcript> {
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
                                   children: [
+                                    if (heads.containsKey(item.id))
+                                      TranscriptSpeaker(
+                                        _kind == TranscriptKind.worker
+                                            ? 'Worker'
+                                            : 'Agent',
+                                        at: heads[item.id],
+                                      )
+                                    // The answer stands clear of the steps.
+                                    else if (!_bubbles &&
+                                        item.kind == ReadingKind.answer)
+                                      const SizedBox(height: Space.s12),
                                     _itemWidget(item),
                                     for (final ask in pinned)
                                       _PinnedAsk(
@@ -1475,6 +1552,59 @@ class _TranscriptState extends State<Transcript> {
     );
   }
 
+  /// Where Flat signs the agent: the first row of its part of each turn, and
+  /// again after the person steers, each with the time the turn started.
+  Map<String, DateTime?> _agentHeads() {
+    if (_bubbles) return const {};
+    final heads = <String, DateTime?>{};
+    String? turn;
+    var due = true;
+    for (final item in _entries) {
+      if (item.turnId != turn) {
+        turn = item.turnId;
+        due = true;
+      }
+      final node = widget.store.node(item.id);
+      final message = node?.kind == 'message' ? node?.message : null;
+      if (message != null && message.role == 'user') {
+        // The person's words, or work assigned: what follows is the agent's.
+        if (isPromptNode(node!) ||
+            (message.contentType ?? '').trim().toLowerCase() == 'steering') {
+          due = true;
+        }
+        continue;
+      }
+      // What the harness says is not the agent's.
+      if (message?.role == 'system' || item.kind == ReadingKind.footnote) {
+        continue;
+      }
+      if (due) {
+        heads[item.id] = _turnStart(item.turnId);
+        due = false;
+      }
+    }
+    return heads;
+  }
+
+  /// When a turn started: its prompt's time, else the first time it records.
+  DateTime? _turnStart(String turnId) {
+    final root = widget.store.node(turnId);
+    final nodes = [
+      for (final id
+          in root?.kind == 'turn'
+              ? root?.children ?? const <String>[]
+              : [turnId])
+        ?widget.store.node(id),
+    ];
+    final prompt = nodes.where(isPromptNode).firstOrNull;
+    final at =
+        prompt?.message?.at ??
+        [for (final node in nodes) node.step?.startedAt ?? node.message?.at]
+            .nonNulls
+            .firstOrNull;
+    return _transcriptTime(at);
+  }
+
   /// The rows a selection passes through and the text each shows, handed to
   /// the selection so that a copy holds what is on screen and nothing folded.
   List<String> _publishShown() {
@@ -1490,6 +1620,8 @@ class _TranscriptState extends State<Transcript> {
       if (widget.store.node(item.id) == null) continue;
       order.add(item.id);
       entries[item.id] = item;
+      // The call in progress a chat draws inside the current step.
+      if (item.kind == ReadingKind.current) order.addAll(item.ids.skip(1));
     }
     _selection
       ..drawn = order
@@ -1578,7 +1710,7 @@ class _TranscriptState extends State<Transcript> {
     nodeId: item.id,
     child: _Row(
       nodeId: item.id,
-      depth: widget.flush ? 0 : depth ?? item.depth,
+      depth: widget.flush || _flushCall(item) ? 0 : depth ?? item.depth,
       turnHeader: widget.turnHeader,
       links: _links,
       store: widget.store,
@@ -1588,7 +1720,7 @@ class _TranscriptState extends State<Transcript> {
       onOpenSubagent: widget.onOpenSubagent,
       job: _jobFor(item),
       layout: _presentation,
-      worker: widget.worker,
+      worker: _kind == TranscriptKind.worker,
       now: widget.now,
       onDisclose: _disclose,
       onOpenChanges: widget.onOpenChanges,
@@ -1605,8 +1737,16 @@ class _TranscriptState extends State<Transcript> {
     return item.firstTurn || isLongPrompt(message.content) ? job : null;
   }
 
+  /// Whether a call in a log sits where the steps do, its own inset being the
+  /// one step of indent. A call inside an open group keeps a second.
+  bool _flushCall(ReadingEntry item) {
+    if (_bubbles || widget.view.density == Density.full) return false;
+    final group = _groupOf(item.id);
+    return group == null || !(group.isGrouped || group.count > 1);
+  }
+
   Widget _indented(ReadingEntry item, Widget child) =>
-      item.depth == 0 || widget.flush
+      item.depth == 0 || widget.flush || !_bubbles
       ? child
       : Padding(
           padding: const EdgeInsets.only(left: Space.s24),
@@ -1632,7 +1772,6 @@ class _TranscriptState extends State<Transcript> {
               depth: 0,
               links: _links,
               layout: _presentation,
-              worker: widget.worker,
               store: widget.store,
               view: view,
             ),
@@ -1641,6 +1780,7 @@ class _TranscriptState extends State<Transcript> {
       case ReadingKind.workLine:
         final heading = widget.workHeading?.call(item.ids, item.duration);
         return WorkLine(
+          quiet: _bubbles,
           words: heading?.words ?? item.words,
           lead: heading?.open,
           failed: item.failure,
@@ -1649,6 +1789,7 @@ class _TranscriptState extends State<Transcript> {
         );
       case ReadingKind.earlier:
         return WorkLine(
+          quiet: _bubbles,
           words: item.words,
           open: item.open,
           onTap: () => _disclose(earlierKey(item.turnId), !item.open),
@@ -1659,6 +1800,7 @@ class _TranscriptState extends State<Transcript> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             WorkLine(
+              quiet: _bubbles,
               words: item.words,
               open: item.open,
               onTap: () => _disclose(footnoteKey(item.turnId), !item.open),
@@ -1744,28 +1886,53 @@ class _TranscriptState extends State<Transcript> {
         : calls > 0
         ? (calls == 1 ? '1 call' : '$calls calls')
         : '';
-    return SelectableRow(
-      nodeId: item.id,
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (heading.isNotEmpty)
+          StepHeader(
+            headline: heading,
+            result: result,
+            resultFailed: failed > 0,
+            // The call in progress carries the running mark itself.
+            live: current && (node.live ?? false) && !running,
+            foldable: foldable,
+            folded: !item.open,
+            onTap: foldable
+                ? () => _disclose(stepKey(item.id), !item.open)
+                : widget.onOpenNode == null
+                ? null
+                : () => widget.onOpenNode!(item.id),
+          ),
+        if ((current || item.open) && rest.isNotEmpty)
+          _Row.prose(rest, widget.links),
+      ],
+    );
+    if (!current || !_bubbles) {
+      return SelectableRow(nodeId: item.id, child: body);
+    }
+    // In a chat, what the agent is doing now is its newest bubble.
+    return AgentBubble(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (heading.isNotEmpty)
-            StepHeader(
-              headline: heading,
-              result: result,
-              resultFailed: failed > 0,
-              // The call in progress carries the running mark itself.
-              live: current && (node.live ?? false) && !running,
-              foldable: foldable,
-              folded: !item.open,
-              onTap: foldable
-                  ? () => _disclose(stepKey(item.id), !item.open)
-                  : widget.onOpenNode == null
-                  ? null
-                  : () => widget.onOpenNode!(item.id),
-            ),
-          if ((current || item.open) && rest.isNotEmpty)
-            _Row.prose(rest, widget.links),
+          SelectableRow(nodeId: item.id, child: body),
+          for (final id in item.ids)
+            if (id != item.id)
+              SelectableRow(
+                nodeId: id,
+                child: _Row(
+                  nodeId: id,
+                  depth: 0,
+                  store: widget.store,
+                  view: widget.view,
+                  layout: _presentation,
+                  now: widget.now,
+                  onOpen: widget.onOpenNode,
+                  onOpenSubagent: widget.onOpenSubagent,
+                  onDisclose: _disclose,
+                ),
+              ),
         ],
       ),
     );
@@ -2157,6 +2324,7 @@ class _Row extends StatelessWidget {
   final Density density;
   final TranscriptLayout layout;
   final bool worker;
+
   final DateTime? now;
   final void Function(String nodeId)? onOpen;
   final void Function(int subagentId)? onOpenSubagent;
@@ -2193,7 +2361,13 @@ class _Row extends StatelessWidget {
           // A steer is the person's own mid-turn words: signed and drawn
           // apart from a turn's prompt, never as a failure.
           if ((message.contentType ?? '').trim().toLowerCase() == 'steering') {
-            return _SteeringRow(text: message.content);
+            final flat = layout == TranscriptLayout.flat;
+            return TurnPrompt(
+              text: message.content,
+              speaker: flat ? 'You steered' : null,
+              note: flat ? null : 'You steered',
+              at: _transcriptTime(message.at),
+            );
           }
           if (store.wakeUp(node.id) case final wake?) {
             return _WakeUp(
@@ -2218,17 +2392,9 @@ class _Row extends StatelessWidget {
         }
         if (message.content.trim().isEmpty) return const SizedBox.shrink();
         final words = prose(message.content, links);
-        if (layout == TranscriptLayout.conversation) return words;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TranscriptSpeaker(
-              worker ? 'Worker' : 'Agent',
-              at: _transcriptTime(message.at),
-            ),
-            words,
-          ],
-        );
+        return layout == TranscriptLayout.conversation
+            ? AgentBubble(child: words)
+            : words;
       case 'step':
         final step = node.step;
         if (step == null) return const SizedBox.shrink();
@@ -2432,7 +2598,6 @@ class _Row extends StatelessWidget {
     if (job == null && (conversation || !isLongPrompt(content))) {
       return TurnPrompt(
         text: content,
-        bubble: conversation,
         speaker: conversation
             ? null
             : worker
@@ -2453,7 +2618,7 @@ class _Row extends StatelessWidget {
         ),
       ),
     );
-    return TaskCard(
+    final card = TaskCard(
       title: job?.title,
       summary: job?.sentence,
       excerpt: firstParagraph(content),
@@ -2470,6 +2635,14 @@ class _Row extends StatelessWidget {
             'Changes to review',
             onTap: () => openChanges(job.host, job.itemID),
           ),
+      ],
+    );
+    if (conversation) return card;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TranscriptSpeaker(worker ? 'Task' : 'You', at: _transcriptTime(at)),
+        card,
       ],
     );
   }
@@ -2670,8 +2843,6 @@ class _SubagentLink extends StatelessWidget {
   }
 }
 
-/// A user's mid-turn steering, signed and drawn apart from a turn prompt and
-/// neutrally apart from a failure.
 /// A turn the daemon started because work items asked something
 /// (marshal-threads T31): one line in place of a prompt, which opens to what
 /// was asked. It is never drawn as the person's words.
@@ -2703,31 +2874,6 @@ class _WakeUp extends StatelessWidget {
               ),
             ),
       ],
-    );
-  }
-}
-
-class _SteeringRow extends StatelessWidget {
-  const _SteeringRow({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final e = Ember.of(context);
-    return Align(
-      alignment: Alignment.centerRight,
-      child: Padding(
-        padding: const EdgeInsets.only(left: Space.s32, bottom: Space.s12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Text('You steered', style: e.small.tint(e.muted)),
-            const SizedBox(height: Space.s2),
-            Text(text, style: e.reading),
-          ],
-        ),
-      ),
     );
   }
 }

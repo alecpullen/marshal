@@ -881,6 +881,20 @@ func (a *factoryAPI) CommandAuthorized(ctx context.Context, id string, cmd Facto
 			return FactoryItem{}, err
 		}
 		by := p.journalledActor()
+		approverConf, moved, err := a.factoryApproverConfig(ctx, conf, by)
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		conf = approverConf
+		if moved {
+			if cmd.Kind == "approve" {
+				cmd.ConfigFreeze = &conf
+			} else if cmd.Replacement != nil {
+				r := *cmd.Replacement
+				r.Config = conf
+				cmd.Replacement = &r
+			}
+		}
 		if err := a.factoryCheckRoutePeople(conf, by); err != nil {
 			return FactoryItem{}, err
 		}
@@ -1018,11 +1032,18 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if !factoryChecksSettled(item.Draft.Config) {
 			return FactoryItem{}, factoryChecksRefusal()
 		}
-		if err := a.preflight(ctx, item.Draft.Config, cmd.RequestID); err != nil {
+		by := requestActor(ctx)
+		conf, moved, err := a.factoryApproverConfig(ctx, item.Draft.Config, by)
+		if err != nil {
 			return FactoryItem{}, err
 		}
-		by := requestActor(ctx)
-		if err := a.factoryCheckRoutePeople(item.Draft.Config, by); err != nil {
+		if moved {
+			cmd.ConfigFreeze = &conf
+		}
+		if err := a.preflight(ctx, conf, cmd.RequestID); err != nil {
+			return FactoryItem{}, err
+		}
+		if err := a.factoryCheckRoutePeople(conf, by); err != nil {
 			return FactoryItem{}, err
 		}
 		// Every input the draft read from the repository must still be
@@ -1035,19 +1056,19 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		// The OCR selection the draft froze must still be the profile the host
 		// offers. A changed digest, destination or model between review and
 		// approval is a conflict rather than a silent re-resolution.
-		if err := a.factoryVerifyOCRConfig(ctx, item.Draft.Config); err != nil {
+		if err := a.factoryVerifyOCRConfig(ctx, conf); err != nil {
 			return FactoryItem{}, err
 		}
 		// The settings the approval freezes are resolved here, outside the
 		// journal's lock, and ride the append that writes the revision. The
 		// version the reviewer displayed is checked against the current one,
 		// so an approval whose settings moved after review is a conflict.
-		frozen, err := a.factoryFreezeSubagents(ctx, item.Draft.Config.ProjectRoot, item.Draft.Config, cmd.SettingsVersion)
+		frozen, err := a.factoryFreezeSubagents(ctx, conf.ProjectRoot, conf, cmd.SettingsVersion)
 		if err != nil {
 			return FactoryItem{}, err
 		}
 		cmd.ImplementerFreeze, cmd.ReviewerFreeze = &frozen.implementer, &frozen.reviewer
-		profile, err := a.factoryResolvePrePublish(ctx, item.Draft.Config.ProjectRoot, item.Draft.Config.PrePublishProfile)
+		profile, err := a.factoryResolvePrePublish(ctx, conf.ProjectRoot, conf.PrePublishProfile)
 		if err != nil {
 			return FactoryItem{}, err
 		}
@@ -1055,13 +1076,13 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		// The ordered routes a pool selection resolves to are frozen on the
 		// approval, so a later host edit cannot change an approved item's route
 		// order or add a provider to it.
-		implementerPool, reviewerPool, err := a.factoryFreezeProviderPools(ctx, item.Draft.Config, by)
+		implementerPool, reviewerPool, err := a.factoryFreezeProviderPools(ctx, conf, by)
 		if err != nil {
 			return FactoryItem{}, err
 		}
 		cmd.ImplementerPoolFreeze = implementerPool
 		cmd.ReviewerPoolFreeze = reviewerPool
-		frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, item.Draft.Config.ProjectRoot, item.Draft.AcceptanceCriteria)
+		frozenCriteria, _, err := a.factoryFreezeAcceptanceCriteria(ctx, conf.ProjectRoot, item.Draft.AcceptanceCriteria)
 		if err != nil {
 			return FactoryItem{}, err
 		}
@@ -1098,6 +1119,11 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			if named {
 				cmd.Replacement.Config = candidate
 			}
+			approverConf, _, err := a.factoryApproverConfig(ctx, cmd.Replacement.Config, requestActor(ctx))
+			if err != nil {
+				return FactoryItem{}, err
+			}
+			cmd.Replacement.Config = approverConf
 			if err := a.preflight(ctx, cmd.Replacement.Config, cmd.RequestID); err != nil {
 				return FactoryItem{}, err
 			}

@@ -293,7 +293,9 @@ func TestOwnerOnlyNeedsATrustedIdentity(t *testing.T) {
 		if rec.Code != http.StatusConflict {
 			t.Fatalf("PUT %s ownerOnly = %d %s, want 409", tc.path, rec.Code, rec.Body.String())
 		}
-		var body struct{ Error string `json:"error"` }
+		var body struct {
+			Error string `json:"error"`
+		}
 		decodeBody(t, rec, &body)
 		if !strings.Contains(body.Error, "Marshal cannot tell who is asking here, so nobody could send messages: ") {
 			t.Fatalf("PUT %s refusal = %q", tc.path, body.Error)

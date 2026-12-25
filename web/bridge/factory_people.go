@@ -1,8 +1,13 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"sort"
 	"strings"
+
+	"marshal/web/bridge/contract"
 )
 
 // factoryProviderOpenTo reports whether a provider with budget takes work by
@@ -85,4 +90,121 @@ func factoryRouteSelectionConfig(sel factoryRouteSelection) FactoryConfig {
 		c.FollowUpReviewerRouting = sel.followUpReviewer
 	}
 	return c
+}
+
+// factoryAgentRouteWithAgent returns route with only its "agent" field set to
+// agent; its options and any other field stay as they were.
+func factoryAgentRouteWithAgent(route json.RawMessage, agent string) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(route, &fields); err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(agent)
+	if err != nil {
+		return nil, err
+	}
+	fields["agent"] = encoded
+	return json.Marshal(fields)
+}
+
+// factoryApproverConfig answers c with each external agent route moved to the
+// approver's account of that agent, and whether anything moved. It answers c
+// itself when the project does not ask for it or by is ActorOwner.
+func (a *factoryAPI) factoryApproverConfig(ctx context.Context, c FactoryConfig, by *Actor) (FactoryConfig, bool, error) {
+	if a == nil || a.fleet == nil || a.fleet.ws == nil {
+		return c, false, nil
+	}
+	if a.fleet.ws.ProjectSettingsFor(c.ProjectRoot).AgentAccount != contract.AgentAccountApprover {
+		return c, false, nil
+	}
+	if by != nil && by.Kind == ActorOwner {
+		return c, false, nil
+	}
+	out := factoryCloneConfig(c)
+	routes := []struct {
+		field string
+		route *json.RawMessage
+	}{
+		{"config.implementerRouting", &out.ImplementerRouting},
+		{"config.reviewerRouting", &out.ReviewerRouting},
+		{"config.followUpReviewerRouting", &out.FollowUpReviewerRouting},
+	}
+	needAccounts := false
+	for _, spec := range routes {
+		if _, ok := factoryAgentRouteOf(*spec.route); ok {
+			needAccounts = true
+			break
+		}
+	}
+	if !needAccounts {
+		return c, false, nil
+	}
+	raw, err := a.fleet.controlCall(ctx, "config/external_agents", map[string]any{"root": c.ProjectRoot}, false)
+	if err != nil {
+		return FactoryConfig{}, false, err
+	}
+	var answer contract.ExternalAgents
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return FactoryConfig{}, false, fmt.Errorf("bridge: decode the external agents answer: %w", err)
+	}
+	moved := false
+	for _, spec := range routes {
+		parsed, ok := factoryAgentRouteOf(*spec.route)
+		if !ok {
+			continue
+		}
+		agentName, _, _ := strings.Cut(parsed.Agent, "@")
+		title := agentName
+		if entry, ok := answer.Agents[agentName]; ok && entry.Title != "" {
+			title = entry.Title
+		}
+		if by == nil || by.Kind != ActorPerson || by.Name == "" {
+			return FactoryConfig{}, false, factoryConfigRefusal(spec.field,
+				fmt.Sprintf("this project uses the approver's own %s, and Marshal cannot tell who is approving", title), nil)
+		}
+		chosen := ""
+		if strings.Contains(parsed.Agent, "@") {
+			if entry, ok := answer.Agents[parsed.Agent]; ok && samePerson(by, entry.Person) {
+				chosen = parsed.Agent
+			}
+		}
+		if chosen == "" {
+			if entry, ok := answer.Agents[agentName]; ok && samePerson(by, entry.Person) {
+				chosen = agentName
+			}
+		}
+		if chosen == "" {
+			prefix := agentName + "@"
+			var names []string
+			for name := range answer.Agents {
+				if strings.HasPrefix(name, prefix) {
+					names = append(names, name)
+				}
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				if samePerson(by, answer.Agents[name].Person) {
+					chosen = name
+					break
+				}
+			}
+		}
+		if chosen == "" {
+			return FactoryConfig{}, false, factoryConfigRefusal(spec.field,
+				fmt.Sprintf("this project uses the approver's own %s, and %s has none here", title, by.Name), nil)
+		}
+		if chosen == parsed.Agent {
+			continue
+		}
+		updated, err := factoryAgentRouteWithAgent(*spec.route, chosen)
+		if err != nil {
+			return FactoryConfig{}, false, err
+		}
+		*spec.route = updated
+		moved = true
+	}
+	if !moved {
+		return c, false, nil
+	}
+	return out, true, nil
 }

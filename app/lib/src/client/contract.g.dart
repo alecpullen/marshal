@@ -30283,6 +30283,7 @@ class ProjectSettings {
     this.auto,
     this.isolated,
     this.agent,
+    this.agentAccount,
     this.shipTarget,
     required this.intake,
     this.automations,
@@ -30305,6 +30306,9 @@ class ProjectSettings {
   /// "" is Marshal's own. A default may name an entry that has since been
   /// removed, which the composer reports rather than refuses.
   final String? agent;
+  /// AgentAccount is whose external agent account approved work uses: "" is
+  /// the one the work item names, and AgentAccountApprover the approver's own.
+  final String? agentAccount;
   final String? shipTarget;
   final ProjectIntake intake;
   final Automations? automations;
@@ -30333,6 +30337,7 @@ class ProjectSettings {
       auto: json['auto'] as bool?,
       isolated: json['isolated'] as bool?,
       agent: json['agent'] as String?,
+      agentAccount: json['agentAccount'] as String?,
       shipTarget: json['shipTarget'] as String?,
       intake: _object(
         json['intake'],
@@ -30375,6 +30380,9 @@ class ProjectSettings {
     }
     if (agent != null) {
       json['agent'] = agent;
+    }
+    if (agentAccount != null) {
+      json['agentAccount'] = agentAccount;
     }
     if (shipTarget != null) {
       json['shipTarget'] = shipTarget;

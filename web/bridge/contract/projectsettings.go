@@ -102,10 +102,13 @@ type ProjectSettings struct {
 	// Agent is the external agent a person's own start uses in this project;
 	// "" is Marshal's own. A default may name an entry that has since been
 	// removed, which the composer reports rather than refuses.
-	Agent       string        `json:"agent,omitempty"`
-	ShipTarget  string        `json:"shipTarget,omitempty"`
-	Intake      ProjectIntake `json:"intake"`
-	Automations *Automations  `json:"automations,omitempty"`
+	Agent string `json:"agent,omitempty"`
+	// AgentAccount is whose external agent account approved work uses: "" is
+	// the one the work item names, and AgentAccountApprover the approver's own.
+	AgentAccount string        `json:"agentAccount,omitempty"`
+	ShipTarget   string        `json:"shipTarget,omitempty"`
+	Intake       ProjectIntake `json:"intake"`
+	Automations  *Automations  `json:"automations,omitempty"`
 	// FactoryDefaults are the project's default factory configuration. A
 	// handoff inherits every field it leaves unset.
 	FactoryDefaults *FactoryDefaults `json:"factoryDefaults,omitempty"`
@@ -123,6 +126,9 @@ type ProjectSettings struct {
 	// the host reports none or cannot be reached.
 	OCRProfiles []FactoryOCRProfile `json:"ocrProfiles,omitempty"`
 }
+
+// AgentAccountApprover makes a work item run on its approver's account.
+const AgentAccountApprover = "approver"
 
 // MirrorHealth is whether a repository's mirror exists and how fresh it is.
 type MirrorHealth struct {

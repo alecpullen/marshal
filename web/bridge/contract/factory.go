@@ -2085,6 +2085,10 @@ type FactoryCommand struct {
 	// ReviewerPoolFreeze carries the routes an approval's reviewer pool resolved
 	// to. It is server-owned and never read from a request.
 	ReviewerPoolFreeze []FactoryProviderPoolRoute `json:"-"`
+	// ConfigFreeze is the configuration an approval stores when the project uses
+	// the approver's account, and nil when the draft's stands. It is server-owned
+	// and never read from a request.
+	ConfigFreeze *FactoryConfig `json:"-"`
 	// AcceptanceCriteriaFreeze carries the resolved acceptance criteria an
 	// approval, a revision proposal or a replacement freezes, computed outside
 	// the journal's lock and never serialised. Nil means the candidate states

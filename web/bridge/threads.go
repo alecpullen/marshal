@@ -1185,7 +1185,21 @@ func (s *Server) validateThreadRunner(ctx context.Context, runner string) error 
 // writeThreadError maps a thread error onto the statuses a client distinguishes.
 func writeThreadError(w http.ResponseWriter, err error) {
 	status, code := http.StatusBadRequest, "invalid_input"
+	var accountOwner ErrAccountOwner
+	var unsupported ErrUnsupported
 	switch {
+	case errors.As(err, &accountOwner):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": accountOwner.Error(), "code": "account_owner"})
+		return
+	case errors.As(err, &unsupported) && unsupported.Feature == "external_agents":
+		// The control agent cannot answer the external agents list (an older
+		// marshal), as validateThreadRunner reports the same case. Any other
+		// unsupported feature keeps its own answer below.
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":   "unsupported_runner",
+			"message": "This daemon's marshal cannot run external agents yet.",
+		})
+		return
 	case errors.Is(err, errThreadNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, errThreadConflict):
@@ -1350,6 +1364,14 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	// A thread's runner is fixed at creation, so whose account it uses can be
+	// checked before the per-thread lock: the control-agent read must not stall
+	// this thread's delivery while it runs.
+	pre, preErr := svc.store.Get(id)
+	var ownerErr error
+	if preErr == nil && s.fleet != nil {
+		ownerErr = s.fleet.checkAccountOwner(r.Context(), pre.Runner, requestActor(r.Context()))
+	}
 	release := svc.lockThread(id)
 	defer release()
 	rec, err := svc.store.Get(id)
@@ -1359,6 +1381,13 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if rec.Closed {
 		writeThreadError(w, errThreadClosed)
+		return
+	}
+	if ownerErr == nil && preErr != nil && s.fleet != nil {
+		ownerErr = s.fleet.checkAccountOwner(r.Context(), rec.Runner, requestActor(r.Context()))
+	}
+	if ownerErr != nil {
+		writeThreadError(w, ownerErr)
 		return
 	}
 	if err := svc.store.PutPending(id, msg); err != nil {

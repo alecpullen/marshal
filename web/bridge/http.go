@@ -994,7 +994,12 @@ func writeErr(w http.ResponseWriter, err error) {
 	var spawnAgent ErrSpawnAgent
 	var sessionRequired ErrSessionRequired
 	var refused ErrCommandRefused
+	var accountOwner ErrAccountOwner
 	switch {
+	case errors.As(err, &accountOwner):
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": accountOwner.Error(), "code": "account_owner",
+		})
 	case errors.As(err, &sessionRequired):
 		// Two parked requests carry the id, and answering either would be a
 		// guess: the caller names the session (the sessionId query
@@ -1092,6 +1097,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		// control agent's — so opening it is a conflict with its owner, not a
 		// missing session (P7 D5).
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, ErrCoordinatorUnavailable):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error(), "code": "unavailable"})
 	case errors.Is(err, ErrGone):
 		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrUnknownAgent):
@@ -1959,6 +1966,10 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if err := s.checkSessionOwner(r.Context(), id, requestActor(r.Context())); err != nil {
+		writeErr(w, err)
+		return
+	}
 	if s.fleet != nil {
 		if err := s.fleet.budgetGate(s.fleet.agentIDOf(id)); err != nil {
 			writeErr(w, err)
@@ -2072,6 +2083,10 @@ func (s *Server) sessionCommandRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if err := s.checkSessionOwner(r.Context(), r.PathValue("id"), requestActor(r.Context())); err != nil {
+		writeErr(w, err)
+		return
+	}
 	var body contract.CommandRun
 	// An empty body is a command with no arguments, which most take.
 	if raw, readErr := readBoundedBody(r); readErr != nil {
@@ -2127,6 +2142,10 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 	}
 	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
 	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.checkSessionOwner(r.Context(), r.PathValue("id"), requestActor(r.Context())); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -2224,6 +2243,10 @@ func (s *Server) steerSubagent(w http.ResponseWriter, r *http.Request) {
 	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
 	if err != nil {
 		writeSubagentErr(w, err, "subagent_steer")
+		return
+	}
+	if err := s.checkSessionOwner(r.Context(), r.PathValue("id"), requestActor(r.Context())); err != nil {
+		writeErr(w, err)
 		return
 	}
 	res, err := reg.call(r.Context(), sessionID, "session/subagent_steer", "subagent_steer", map[string]any{

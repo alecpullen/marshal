@@ -1018,6 +1018,9 @@ type ExternalAgentAccount struct {
 	// Person is the login of the person it belongs to, as the identity header
 	// names them. It is a suggestion and never access control.
 	Person string `toml:"person,omitempty" json:"person,omitempty"`
+	// OwnerOnly lets only Person send messages on this sign-in. The daemon
+	// enforces it for the Studio and its MCP clients. It is not a lock.
+	OwnerOnly bool `toml:"owner_only,omitempty" json:"ownerOnly,omitempty"`
 	// Dir is the absolute folder that holds this account's sign-in.
 	Dir string `toml:"dir" json:"dir"`
 }
@@ -1043,6 +1046,9 @@ type ExternalAgentConfig struct {
 	Secrets []string `toml:"secrets,omitempty" json:"secrets,omitempty"`
 	// Person is whose sign-in the agent's own is, as in an account.
 	Person string `toml:"person,omitempty" json:"person,omitempty"`
+	// OwnerOnly lets only Person send messages on the agent's own sign-in. The
+	// daemon enforces it for the Studio and its MCP clients. It is not a lock.
+	OwnerOnly bool `toml:"owner_only,omitempty" json:"ownerOnly,omitempty"`
 	// Accounts are its other sign-ins, by name.
 	Accounts map[string]ExternalAgentAccount `toml:"accounts,omitempty" json:"accounts,omitempty"`
 }
@@ -1072,6 +1078,15 @@ func SplitExternalAgent(name string) (agent, account string) {
 // or one of its accounts, takes.
 func ValidExternalAgentName(name string) bool {
 	return externalAgentName.MatchString(name)
+}
+
+// CheckExternalAgentOwner refuses a sign-in limited to its owner that does not
+// say whose it is.
+func CheckExternalAgentOwner(person string, ownerOnly bool) error {
+	if ownerOnly && strings.TrimSpace(person) == "" {
+		return errors.New("say whose account this is before limiting it to them")
+	}
+	return nil
 }
 
 // ExternalAgentAccountPath is the folder Marshal makes for a new account's
@@ -1186,6 +1201,9 @@ func (c Config) ExternalAgent(name string) (ExternalAgentConfig, error) {
 		return ExternalAgentConfig{}, err
 	}
 	if accountName == "" {
+		if err := CheckExternalAgentOwner(a.Person, a.OwnerOnly); err != nil {
+			return ExternalAgentConfig{}, err
+		}
 		return a, nil
 	}
 	return resolveExternalAgentAccount(agentName, a, accountName)
@@ -1209,6 +1227,9 @@ func resolveExternalAgentAccount(agentName string, a ExternalAgentConfig, accoun
 	if account.Dir == "" || !filepath.IsAbs(account.Dir) {
 		return ExternalAgentConfig{}, fmt.Errorf("external agent %q account %q: dir must be an absolute path", agentName, accountName)
 	}
+	if err := CheckExternalAgentOwner(account.Person, account.OwnerOnly); err != nil {
+		return ExternalAgentConfig{}, err
+	}
 	env := make(map[string]string, len(a.Env)+1)
 	for name, value := range a.Env {
 		if name == dirVar {
@@ -1231,6 +1252,10 @@ func resolveExternalAgentAccount(agentName string, a ExternalAgentConfig, accoun
 		label = accountName
 	}
 	a.Label = fmt.Sprintf("%s (%s)", a.Title(agentName), label)
+	// The copy runs this account, so it answers whose account it is and
+	// whether only that person may send on it.
+	a.Person = account.Person
+	a.OwnerOnly = account.OwnerOnly
 	a.Accounts = nil
 	return a, nil
 }

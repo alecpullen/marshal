@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 
 	"marshal/internal/app/config"
@@ -24,8 +25,9 @@ const agentsUsage = `usage: marshal agents <verb> [args]
   revoke [dir]   take that back
   list           print the projects external agents may run in, and the
                  configured agents with their accounts
-  account add <agent> <account> [--label NAME] [--person LOGIN]
-                 add an account of an agent, with a private folder
+  account add <agent> <account> [--label NAME] [--person LOGIN] [--owner-only]
+                 add an account of an agent, with a private folder; --owner-only
+                 lets only --person send messages on it (--owner-only=false clears it)
   account remove <agent> <account>
                  stop offering that account (its folder is kept)
   login <agent> [account]
@@ -151,7 +153,7 @@ func runAgentsAccount(args []string, stdout io.Writer) error {
 	}
 	var positional []string
 	var label, person string
-	var labelSet, personSet bool
+	var labelSet, personSet, ownerOnlySet, ownerOnly bool
 	rest := args[1:]
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
@@ -166,6 +168,14 @@ func runAgentsAccount(args []string, stdout io.Writer) error {
 			} else {
 				person, personSet = rest[i], true
 			}
+		case arg == "--owner-only":
+			ownerOnly, ownerOnlySet = true, true
+		case strings.HasPrefix(arg, "--owner-only="):
+			value, err := strconv.ParseBool(strings.TrimPrefix(arg, "--owner-only="))
+			if err != nil {
+				return fmt.Errorf("marshal agents account %s: --owner-only needs true or false", verb)
+			}
+			ownerOnly, ownerOnlySet = value, true
 		case strings.HasPrefix(arg, "--label="):
 			label, labelSet = strings.TrimPrefix(arg, "--label="), true
 		case strings.HasPrefix(arg, "--person="):
@@ -234,6 +244,9 @@ func runAgentsAccount(args []string, stdout io.Writer) error {
 	}
 	if personSet {
 		account.Person = person
+	}
+	if ownerOnlySet {
+		account.OwnerOnly = ownerOnly
 	}
 	accounts[accountName] = account
 	held.Accounts = accounts

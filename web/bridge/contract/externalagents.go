@@ -53,6 +53,8 @@ type ExternalAgent struct {
 	AccountOf string `json:"accountOf,omitempty"`
 	// Person is the login of the person whose sign-in it is, when known.
 	Person string `json:"person,omitempty"`
+	// OwnerOnly says only Person may send messages on this sign-in.
+	OwnerOnly bool `json:"ownerOnly,omitempty"`
 }
 
 // AgentOption is one choice an external agent offers for a session: its model,
@@ -179,8 +181,16 @@ type ExternalAgentSecret struct {
 // ExternalAgentAccountUpdate is PUT
 // /api/external-agents/{name}/accounts/{account}'s body.
 type ExternalAgentAccountUpdate struct {
-	Label  string `json:"label,omitempty"`
-	Person string `json:"person,omitempty"`
+	Label     string `json:"label,omitempty"`
+	Person    string `json:"person,omitempty"`
+	OwnerOnly *bool  `json:"ownerOnly,omitempty"`
+}
+
+// ExternalAgentOwnerUpdate is PUT /api/external-agents/{name}/owner's body:
+// whose the agent's own sign-in is. An omitted field is left as it was.
+type ExternalAgentOwnerUpdate struct {
+	Person    *string `json:"person,omitempty"`
+	OwnerOnly *bool   `json:"ownerOnly,omitempty"`
 }
 
 // ExternalAgentsAllow is PUT /api/external-agents/projects' body.

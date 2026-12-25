@@ -9416,6 +9416,7 @@ class ExternalAgent {
     this.plansProblem,
     this.accountOf,
     this.person,
+    this.ownerOnly,
   });
 
   /// Label is the name the person gave it; Title is what it is, which the
@@ -9458,6 +9459,8 @@ class ExternalAgent {
   final String? accountOf;
   /// Person is the login of the person whose sign-in it is, when known.
   final String? person;
+  /// OwnerOnly says only Person may send messages on this sign-in.
+  final bool? ownerOnly;
 
   factory ExternalAgent.fromJson(Map<String, dynamic> json) {
     return ExternalAgent(
@@ -9501,6 +9504,7 @@ class ExternalAgent {
       plansProblem: json['plansProblem'] as String?,
       accountOf: json['accountOf'] as String?,
       person: json['person'] as String?,
+      ownerOnly: json['ownerOnly'] as bool?,
     );
   }
 
@@ -9567,6 +9571,9 @@ class ExternalAgent {
     }
     if (person != null) {
       json['person'] = person;
+    }
+    if (ownerOnly != null) {
+      json['ownerOnly'] = ownerOnly;
     }
     return json;
   }
@@ -10103,15 +10110,18 @@ class ExternalAgentAccountUpdate {
   const ExternalAgentAccountUpdate({
     this.label,
     this.person,
+    this.ownerOnly,
   });
 
   final String? label;
   final String? person;
+  final bool? ownerOnly;
 
   factory ExternalAgentAccountUpdate.fromJson(Map<String, dynamic> json) {
     return ExternalAgentAccountUpdate(
       label: json['label'] as String?,
       person: json['person'] as String?,
+      ownerOnly: json['ownerOnly'] as bool?,
     );
   }
 
@@ -10122,6 +10132,39 @@ class ExternalAgentAccountUpdate {
     }
     if (person != null) {
       json['person'] = person;
+    }
+    if (ownerOnly != null) {
+      json['ownerOnly'] = ownerOnly;
+    }
+    return json;
+  }
+}
+
+/// ExternalAgentOwnerUpdate is PUT /api/external-agents/{name}/owner's body:
+/// whose the agent's own sign-in is. An omitted field is left as it was.
+class ExternalAgentOwnerUpdate {
+  const ExternalAgentOwnerUpdate({
+    this.person,
+    this.ownerOnly,
+  });
+
+  final String? person;
+  final bool? ownerOnly;
+
+  factory ExternalAgentOwnerUpdate.fromJson(Map<String, dynamic> json) {
+    return ExternalAgentOwnerUpdate(
+      person: json['person'] as String?,
+      ownerOnly: json['ownerOnly'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (person != null) {
+      json['person'] = person;
+    }
+    if (ownerOnly != null) {
+      json['ownerOnly'] = ownerOnly;
     }
     return json;
   }
@@ -17840,6 +17883,7 @@ class FactoryProviderBudget {
     this.kind,
     this.fullSpeedTurns,
     this.priorities,
+    this.people,
   });
 
   final int? turns;
@@ -17858,6 +17902,9 @@ class FactoryProviderBudget {
   /// Priorities are the priority tiers this provider takes work of. Empty is
   /// every tier (priority routing R5).
   final List<String>? priorities;
+  /// People are the logins whose approved work this provider takes. Empty is
+  /// everyone's.
+  final List<String>? people;
 
   factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
     return FactoryProviderBudget(
@@ -17872,6 +17919,10 @@ class FactoryProviderBudget {
       fullSpeedTurns: (json['fullSpeedTurns'] as num?)?.toInt(),
       priorities: _listOrNull(
         json['priorities'],
+        (value) => value as String,
+      ),
+      people: _listOrNull(
+        json['people'],
         (value) => value as String,
       ),
     );
@@ -17899,6 +17950,9 @@ class FactoryProviderBudget {
     }
     if (priorities != null) {
       json['priorities'] = priorities!;
+    }
+    if (people != null) {
+      json['people'] = people!;
     }
     return json;
   }
@@ -30229,6 +30283,7 @@ class ProjectSettings {
     this.auto,
     this.isolated,
     this.agent,
+    this.agentAccount,
     this.shipTarget,
     required this.intake,
     this.automations,
@@ -30251,6 +30306,9 @@ class ProjectSettings {
   /// "" is Marshal's own. A default may name an entry that has since been
   /// removed, which the composer reports rather than refuses.
   final String? agent;
+  /// AgentAccount is whose external agent account approved work uses: "" is
+  /// the one the work item names, and AgentAccountApprover the approver's own.
+  final String? agentAccount;
   final String? shipTarget;
   final ProjectIntake intake;
   final Automations? automations;
@@ -30279,6 +30337,7 @@ class ProjectSettings {
       auto: json['auto'] as bool?,
       isolated: json['isolated'] as bool?,
       agent: json['agent'] as String?,
+      agentAccount: json['agentAccount'] as String?,
       shipTarget: json['shipTarget'] as String?,
       intake: _object(
         json['intake'],
@@ -30321,6 +30380,9 @@ class ProjectSettings {
     }
     if (agent != null) {
       json['agent'] = agent;
+    }
+    if (agentAccount != null) {
+      json['agentAccount'] = agentAccount;
     }
     if (shipTarget != null) {
       json['shipTarget'] = shipTarget;

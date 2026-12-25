@@ -54,6 +54,34 @@ func TestAccountResolvesWithItsOwnFolder(t *testing.T) {
 	}
 }
 
+// TestResolvedAccountCarriesItsOwner: the copy that runs an account answers
+// whose account it is and whether only that person may send on it, not the
+// agent's own sign-in's.
+func TestResolvedAccountCarriesItsOwner(t *testing.T) {
+	cfg := Default()
+	agent := claudeWithAccounts()
+	agent.Person = "me@example.com"
+	agent.Accounts["sam"] = ExternalAgentAccount{
+		Label: "Sam", Person: "sam@example.com", Dir: "/accounts/sam", OwnerOnly: true,
+	}
+	cfg.ExternalAgents = map[string]ExternalAgentConfig{"claude": agent}
+
+	resolved, err := cfg.ExternalAgent("claude@sam")
+	if err != nil {
+		t.Fatalf("ExternalAgent(claude@sam): %v", err)
+	}
+	if resolved.Person != "sam@example.com" || !resolved.OwnerOnly {
+		t.Fatalf("resolved account = person %q ownerOnly %v, want sam@example.com true", resolved.Person, resolved.OwnerOnly)
+	}
+	own, err := cfg.ExternalAgent("claude")
+	if err != nil {
+		t.Fatalf("ExternalAgent(claude): %v", err)
+	}
+	if own.Person != "me@example.com" || own.OwnerOnly {
+		t.Fatalf("the agent's own sign-in = person %q ownerOnly %v", own.Person, own.OwnerOnly)
+	}
+}
+
 func TestAccountDoesNotChangeTheAgentsEnvironment(t *testing.T) {
 	cfg := Default()
 	original := claudeWithAccounts()
@@ -174,5 +202,52 @@ dir = "/accounts/evil"
 	}
 	if _, err := l.Merged.ExternalAgent("claude@evil"); err == nil {
 		t.Fatal("a project's account resolved")
+	}
+}
+
+// TestOwnerOnlySurvivesASave: the owner limit is stored on an account and on
+// the agent's own sign-in, and comes back as it was written.
+func TestOwnerOnlySurvivesASave(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	path := UserConfigPath(home)
+	cfg := Default()
+	claude := claudeWithAccounts()
+	claude.Person = "sam@example.com"
+	claude.OwnerOnly = true
+	sam := claude.Accounts["sam"]
+	sam.OwnerOnly = true
+	claude.Accounts["sam"] = sam
+	cfg.ExternalAgents = map[string]ExternalAgentConfig{"claude": claude}
+
+	if err := SaveUserConfigSection(path, cfg); err != nil {
+		t.Fatalf("SaveUserConfigSection: %v", err)
+	}
+	l, err := LoadLayers(LoadOptions{HomeDir: home, WorkingDir: work})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := l.Merged.ExternalAgents["claude"]
+	if !got.OwnerOnly {
+		t.Fatal("the agent's own owner limit was lost")
+	}
+	if !got.Accounts["sam"].OwnerOnly {
+		t.Fatal("the account's owner limit was lost")
+	}
+	if got.Accounts["bob"].OwnerOnly {
+		t.Fatal("an account with no limit came back limited")
+	}
+}
+
+// TestOwnerLimitRefusesAWhitespaceOwner: a whitespace-only person is no person,
+// so limiting a sign-in to it would lock it to nobody.
+func TestOwnerLimitRefusesAWhitespaceOwner(t *testing.T) {
+	if err := CheckExternalAgentOwner(" \t", true); err == nil {
+		t.Fatal("a whitespace-only owner was accepted")
+	}
+	if err := CheckExternalAgentOwner("", true); err == nil {
+		t.Fatal("an empty owner was accepted")
+	}
+	if err := CheckExternalAgentOwner("sam@example.com", true); err != nil {
+		t.Fatalf("a named owner = %v", err)
 	}
 }

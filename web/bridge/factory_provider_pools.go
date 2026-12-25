@@ -116,6 +116,20 @@ func factoryValidateProviderBudgets(budgets map[string]FactoryProviderBudget) er
 			}
 			seenPriorities[tier] = true
 		}
+		seenPeople := map[string]bool{}
+		for _, person := range budget.People {
+			if strings.TrimSpace(person) == "" {
+				return fmt.Errorf("host settings provider budget %q names a person with no login", name)
+			}
+			if strings.TrimSpace(person) != person {
+				return fmt.Errorf("host settings provider budget %q names person %q with surrounding whitespace", name, person)
+			}
+			key := strings.ToLower(person)
+			if seenPeople[key] {
+				return fmt.Errorf("host settings provider budget %q lists person %q twice", name, person)
+			}
+			seenPeople[key] = true
+		}
 		if budget.Requests < 0 {
 			return fmt.Errorf("host settings provider budget %q request limit %d, want a positive limit or absent", name, budget.Requests)
 		}

@@ -113,6 +113,8 @@ type externalAgentView struct {
 	AccountOf string `json:"accountOf,omitempty"`
 	// Person is the login of the person whose sign-in it is, when known.
 	Person string `json:"person,omitempty"`
+	// OwnerOnly says only Person may send messages on this sign-in.
+	OwnerOnly bool `json:"ownerOnly,omitempty"`
 }
 
 // detectedAgentView is one known agent as this machine has it.
@@ -333,6 +335,7 @@ func (m *ConfigManager) ExternalAgents(ctx context.Context, params json.RawMessa
 			}
 			view.AccountOf = name
 			view.Person = agent.Accounts[account].Person
+			view.OwnerOnly = agent.Accounts[account].OwnerOnly
 			res.Agents[full] = view
 		}
 	}
@@ -363,8 +366,9 @@ func (m *ConfigManager) externalAgentView(cfg config.Config, name string, agent 
 		EnvNames: sortedAgentEnvNames(agent.Env), Secrets: sortedAgentStrings(agent.Secrets),
 		Program: agent.Program, ProgramEnv: agent.ProgramEnv,
 		AskMode: agent.AskMode, ActMode: agent.ActMode,
-		Title:  agent.Title(name),
-		Person: agent.Person,
+		Title:     agent.Title(name),
+		Person:    agent.Person,
+		OwnerOnly: agent.OwnerOnly,
 	}
 	// The catalog fills in what only it knows for a command it names: the keys
 	// Marshal may hold, whether the agent signs in with its own program, and
@@ -564,19 +568,24 @@ func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMe
 // holds a person's sign-in and conversations.
 func (m *ConfigManager) SetExternalAgentAccount(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
-		Name    string  `json:"name"`
-		Account string  `json:"account"`
-		Label   *string `json:"label"`
-		Person  *string `json:"person"`
-		Remove  bool    `json:"remove"`
+		Name      string  `json:"name"`
+		Account   string  `json:"account"`
+		Label     *string `json:"label"`
+		Person    *string `json:"person"`
+		OwnerOnly *bool   `json:"ownerOnly"`
+		Remove    bool    `json:"remove"`
 	}
 	if err := decodeParams(params, &p, "config/set_external_agent_account"); err != nil {
 		return nil, invalidParamsError("%v", err)
 	}
-	if p.Name == "" || p.Account == "" {
-		return nil, invalidParamsError("config/set_external_agent_account requires name and account")
+	if p.Name == "" {
+		return nil, invalidParamsError("config/set_external_agent_account requires name")
 	}
-	if !config.ValidExternalAgentName(p.Account) {
+	if p.Account == "" {
+		if p.Label != nil || p.Remove {
+			return nil, invalidParamsError("the agent's own sign-in has no label and cannot be removed")
+		}
+	} else if !config.ValidExternalAgentName(p.Account) {
 		return nil, invalidParamsError("account name %q must be lower-case letters, digits and dashes", p.Account)
 	}
 	m.mu.Lock()
@@ -585,16 +594,41 @@ func (m *ConfigManager) SetExternalAgentAccount(ctx context.Context, params json
 	if err != nil {
 		return nil, serverErrorf("load config: %v", err)
 	}
+	if _, ok := cfg.ExternalAgents[p.Name]; !ok {
+		if strings.Contains(p.Name, "@") {
+			return nil, invalidParamsError("external agent %q names an account; address the agent itself for its own sign-in", p.Name)
+		}
+		return nil, invalidParamsError("external agent %q is not configured", p.Name)
+	}
 	if _, err := cfg.ExternalAgent(p.Name); err != nil {
 		return nil, invalidParamsError("%v", err)
 	}
 	held := cfg.ExternalAgents[p.Name]
-	if config.ExternalAgentAccountDir(held) == "" {
-		return nil, invalidParamsError("external agent %q has no account sign-in folder", p.Name)
-	}
 	next := make(map[string]config.ExternalAgentConfig, len(cfg.ExternalAgents))
 	for name, entry := range cfg.ExternalAgents {
 		next[name] = entry
+	}
+	if p.Account == "" {
+		if p.Person != nil {
+			held.Person = *p.Person
+		}
+		if p.OwnerOnly != nil {
+			held.OwnerOnly = *p.OwnerOnly
+		}
+		next[p.Name] = held
+		validate := cfg
+		validate.ExternalAgents = next
+		if _, err := validate.ExternalAgent(p.Name); err != nil {
+			return nil, invalidParamsError("%v", err)
+		}
+		if err := config.SaveUserConfigExternalAgents(m.path(), next); err != nil {
+			return nil, invalidParamsError("save external agents: %v", err)
+		}
+		m.reportWrite()
+		return map[string]any{}, nil
+	}
+	if config.ExternalAgentAccountDir(held) == "" {
+		return nil, invalidParamsError("external agent %q has no account sign-in folder", p.Name)
 	}
 	accounts := make(map[string]config.ExternalAgentAccount, len(held.Accounts)+1)
 	for name, account := range held.Accounts {
@@ -628,6 +662,9 @@ func (m *ConfigManager) SetExternalAgentAccount(ctx context.Context, params json
 	}
 	if p.Person != nil {
 		account.Person = *p.Person
+	}
+	if p.OwnerOnly != nil {
+		account.OwnerOnly = *p.OwnerOnly
 	}
 	accounts[p.Account] = account
 	held.Accounts = accounts

@@ -670,8 +670,10 @@ func factoryProviderIsLocal(baseURL string) bool {
 }
 
 // factoryFreezeProviderPools resolves both of a configuration's pools for an
-// approval. Either answer is nil when that role selects no pool.
-func (a *factoryAPI) factoryFreezeProviderPools(ctx context.Context, c FactoryConfig) (implementer, reviewer []FactoryProviderPoolRoute, err error) {
+// approval. Either answer is nil when that role selects no pool. A route whose
+// provider is not open to by is left out; a pool that leaves no routes is
+// refused.
+func (a *factoryAPI) factoryFreezeProviderPools(ctx context.Context, c FactoryConfig, by *Actor) (implementer, reviewer []FactoryProviderPoolRoute, err error) {
 	implementerName := strings.TrimSpace(c.ImplementerPool)
 	reviewerName := strings.TrimSpace(c.ReviewerPool)
 	if implementerName == "" && reviewerName == "" {
@@ -681,15 +683,42 @@ func (a *factoryAPI) factoryFreezeProviderPools(ctx context.Context, c FactoryCo
 	if err != nil {
 		return nil, nil, err
 	}
+	var budgets map[string]FactoryProviderBudget
+	if a.store != nil {
+		settings, _, serr := a.store.HostSettings()
+		if serr != nil {
+			return nil, nil, fmt.Errorf("%w: host provider budgets unavailable", ErrFactoryUnavailable)
+		}
+		budgets = settings.ProviderBudgets
+	}
+	openRoutes := func(routes []FactoryProviderPoolRoute, pool, field string) ([]FactoryProviderPoolRoute, error) {
+		open := make([]FactoryProviderPoolRoute, 0, len(routes))
+		for _, route := range routes {
+			provider, _, ok := parseBridgeModelRef(strings.TrimSpace(route.Model))
+			if !ok || factoryProviderOpenTo(budgets[provider], by) {
+				open = append(open, route)
+			}
+		}
+		if len(open) == 0 {
+			return nil, factoryConfigRefusal(field, fmt.Sprintf("every provider in %q is for other people", pool), nil)
+		}
+		return factoryClonePoolRoutes(open), nil
+	}
 	if implementerName != "" {
 		implementer, err = a.factoryResolvePoolRoutes(modelConfig, implementerName, "config.implementerPool", "implementer")
 		if err != nil {
+			return nil, nil, err
+		}
+		if implementer, err = openRoutes(implementer, implementerName, "config.implementerPool"); err != nil {
 			return nil, nil, err
 		}
 	}
 	if reviewerName != "" {
 		reviewer, err = a.factoryResolvePoolRoutes(modelConfig, reviewerName, "config.reviewerPool", "reviewer")
 		if err != nil {
+			return nil, nil, err
+		}
+		if reviewer, err = openRoutes(reviewer, reviewerName, "config.reviewerPool"); err != nil {
 			return nil, nil, err
 		}
 	}

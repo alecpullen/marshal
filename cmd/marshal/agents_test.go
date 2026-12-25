@@ -265,3 +265,44 @@ func TestAgentsLoginRunsTheConfiguredProgram(t *testing.T) {
 		t.Fatalf("login with a missing program = %v, want it to say so", err)
 	}
 }
+
+// TestAccountAddOwnerOnly: `marshal agents account add` sets the owner limit,
+// refuses it without a person, and clears it with --owner-only=false.
+func TestAccountAddOwnerOnly(t *testing.T) {
+	home := isolateHome(t)
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"claude": {
+			Label: "Claude Agent", Command: "claude-agent-acp",
+			Program: "claude", ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+		},
+	}); err != nil {
+		t.Fatalf("seed external agents: %v", err)
+	}
+
+	if _, _, err := runAgentsCmd(t, "account", "add", "claude", "sam", "--person", "sam@example.com", "--owner-only"); err != nil {
+		t.Fatalf("account add --owner-only: %v", err)
+	}
+	cfg, err := config.LoadLayers(config.LoadOptions{HomeDir: home, WorkingDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if account := cfg.Merged.ExternalAgents["claude"].Accounts["sam"]; !account.OwnerOnly || account.Person != "sam@example.com" {
+		t.Fatalf("account = %+v, want ownerOnly with sam", account)
+	}
+
+	if _, _, err := runAgentsCmd(t, "account", "add", "claude", "bob", "--owner-only"); err == nil ||
+		!strings.Contains(err.Error(), "say whose account this is before limiting it to them") {
+		t.Fatalf("account add --owner-only without a person = %v, want the refusal", err)
+	}
+
+	if _, _, err := runAgentsCmd(t, "account", "add", "claude", "sam", "--owner-only=false"); err != nil {
+		t.Fatalf("account add --owner-only=false: %v", err)
+	}
+	cfg, err = config.LoadLayers(config.LoadOptions{HomeDir: home, WorkingDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if account := cfg.Merged.ExternalAgents["claude"].Accounts["sam"]; account.OwnerOnly {
+		t.Fatalf("account = %+v, want the owner limit cleared", account)
+	}
+}

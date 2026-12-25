@@ -32,6 +32,7 @@ func (s *Server) externalAgentRoutes() {
 	s.mux.HandleFunc("DELETE /api/external-agents/{name}/secrets/{variable}", s.externalAgentSecretDelete)
 	s.mux.HandleFunc("PUT /api/external-agents/{name}/accounts/{account}", s.externalAgentAccountSet)
 	s.mux.HandleFunc("DELETE /api/external-agents/{name}/accounts/{account}", s.externalAgentAccountDelete)
+	s.mux.HandleFunc("PUT /api/external-agents/{name}/owner", s.externalAgentOwnerSet)
 	s.externalAgentRegistryRoutes()
 }
 
@@ -404,24 +405,53 @@ var externalAgentNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}(@[a-
 // what tells an omitted field from an empty one.
 func (s *Server) externalAgentAccountSet(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Label  *string `json:"label"`
-		Person *string `json:"person"`
+		Label     *string `json:"label"`
+		Person    *string `json:"person"`
+		OwnerOnly *bool   `json:"ownerOnly"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	s.setExternalAgentAccount(w, r, body.Label, body.Person, false)
+	if body.OwnerOnly != nil && *body.OwnerOnly && s.refuseUntrustedOwner(w) {
+		return
+	}
+	s.setExternalAgentAccount(w, r, body.Label, body.Person, body.OwnerOnly, false)
+}
+
+// externalAgentOwnerSet answers PUT /api/external-agents/{name}/owner: whose
+// the agent's own sign-in is. An omitted field is left as it was.
+func (s *Server) externalAgentOwnerSet(w http.ResponseWriter, r *http.Request) {
+	var body contract.ExternalAgentOwnerUpdate
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.OwnerOnly != nil && *body.OwnerOnly && s.refuseUntrustedOwner(w) {
+		return
+	}
+	s.setExternalAgentAccount(w, r, nil, body.Person, body.OwnerOnly, false)
+}
+
+// refuseUntrustedOwner writes 409 when this listener cannot tell who is asking,
+// and answers whether it did: limiting a sign-in to its owner would leave
+// nobody able to send on it.
+func (s *Server) refuseUntrustedOwner(w http.ResponseWriter) bool {
+	trusted, reason := s.webIdentity.Trusted()
+	if trusted {
+		return false
+	}
+	writeJSON(w, http.StatusConflict, map[string]string{"error": "Marshal cannot tell who is asking here, so nobody could send messages: " + reason})
+	return true
 }
 
 // externalAgentAccountDelete answers DELETE on the same path: it removes the
 // account from the config and keeps its folder.
 func (s *Server) externalAgentAccountDelete(w http.ResponseWriter, r *http.Request) {
-	s.setExternalAgentAccount(w, r, nil, nil, true)
+	s.setExternalAgentAccount(w, r, nil, nil, nil, true)
 }
 
 // setExternalAgentAccount forwards one account write and records which account
 // it was. Only the fields the caller sent are forwarded.
-func (s *Server) setExternalAgentAccount(w http.ResponseWriter, r *http.Request, label, person *string, remove bool) {
+func (s *Server) setExternalAgentAccount(w http.ResponseWriter, r *http.Request, label, person *string, ownerOnly *bool, remove bool) {
 	name, account := r.PathValue("name"), r.PathValue("account")
 	params := map[string]any{"name": name, "account": account, "remove": remove}
 	if label != nil {
@@ -429,6 +459,9 @@ func (s *Server) setExternalAgentAccount(w http.ResponseWriter, r *http.Request,
 	}
 	if person != nil {
 		params["person"] = *person
+	}
+	if ownerOnly != nil {
+		params["ownerOnly"] = *ownerOnly
 	}
 	s.fleet.routingMu.Lock()
 	raw, err := s.fleet.controlCall(r.Context(), "config/set_external_agent_account", params, false)
@@ -441,7 +474,11 @@ func (s *Server) setExternalAgentAccount(w http.ResponseWriter, r *http.Request,
 	if remove {
 		event = AuditExternalAgentAccountRemoved
 	}
-	s.fleet.auditf(AuditEvent{Event: event, OwnerID: DefaultOwnerID, Detail: name + "@" + account})
+	detail := name + "@" + account
+	if account == "" {
+		detail = name
+	}
+	s.fleet.auditf(AuditEvent{Event: event, OwnerID: DefaultOwnerID, Detail: detail})
 	writeRaw(w, raw)
 }
 

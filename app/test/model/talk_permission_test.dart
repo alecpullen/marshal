@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
 import 'package:marshal_app/src/model/talk_permission.dart';

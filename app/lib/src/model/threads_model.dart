@@ -14,7 +14,7 @@ import 'request_id.dart';
 import 'thread_ref.dart';
 
 export '../client/contract.g.dart'
-    show MarshalDecisionStatus, Thread, ThreadState;
+    show MarshalDecisionStatus, Thread, ThreadState, ThreadUnsent;
 
 /// One talk with Marshal, on the host that holds it.
 typedef TalkEntry = ({String host, Thread thread});

@@ -43,6 +43,11 @@ class TalkScript extends TalkTransport {
   /// What the thread is after a press.
   Thread? after;
 
+  /// Refuses the next send once for a project's permission, naming these
+  /// folders, then answers normally.
+  List<String>? refusePermission;
+  String refusedAgent = 'Claude Agent';
+
   int reads = 0;
 
   final changes = ChangeNotifier();
@@ -79,9 +84,22 @@ class TalkScript extends TalkTransport {
       if (unreadable) throw BridgeFailure(503, 'unavailable');
       return _json(thread.toJson());
     }
-    if (request.method == 'POST' && path.startsWith('/api/threads/')) {
+    if (request.method == 'PUT' && path == '/api/external-agents/projects') {
       sent.add(request);
-      if (path.endsWith('/messages')) return _json(thread.toJson());
+      return const Response(status: 200, body: '{}');
+    }
+    if (request.method == 'POST' &&
+        (path == '/api/threads' || path.startsWith('/api/threads/'))) {
+      sent.add(request);
+      if (_permissionRefusal() case final refusal?) return refusal;
+      if (path == '/api/threads') {
+        thread = after ?? thread;
+        return Response(status: 201, body: jsonEncode(thread.toJson()));
+      }
+      if (path.endsWith('/messages')) {
+        thread = after ?? thread;
+        return _json(thread.toJson());
+      }
       await gate?.future;
       thread = after ?? thread;
       final answer = status;
@@ -94,5 +112,20 @@ class TalkScript extends TalkTransport {
       return _json(const ThreadDocuments(documents: []).toJson());
     }
     return super.send(request);
+  }
+
+  Response? _permissionRefusal() {
+    final projects = refusePermission;
+    if (projects == null) return null;
+    refusePermission = null;
+    return Response(
+      status: 403,
+      body: jsonEncode({
+        'error': '$refusedAgent may not run in ${projects.first} yet.',
+        'code': 'agent_not_allowed',
+        'agent': refusedAgent,
+        'projects': projects,
+      }),
+    );
   }
 }

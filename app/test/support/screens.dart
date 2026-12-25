@@ -4589,6 +4589,22 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · failed message',
+    ready: () => talkFailedMessageScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkFailedMessageScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · asks to allow a project',
+    ready: () => talkPermissionScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkPermissionScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'threads · opening',
     ready: () => talkOpeningScreen(),
     states: {

@@ -12,6 +12,7 @@ import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
+import 'package:marshal_app/src/model/talk_permission.dart';
 import 'package:marshal_app/src/model/threads_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/talk_list.dart';
@@ -693,6 +694,115 @@ Widget talkGoneScreen({StateKind? state}) => TalkPage(
   storeFor: (_) => talkGoneStore(),
   onOpen: (_) {},
 );
+
+/// A thread whose last message failed, with its message kept for Send again.
+Thread talkUnsentThread({
+  String reason = 'Claude Agent may not run here yet.',
+  ThreadUnsent? unsent,
+}) => Thread(
+  id: 't-1',
+  title: 'Export to CSV',
+  projectIDs: const ['p-marshal'],
+  runner: 'Claude Agent',
+  state: ThreadState.threadFailed,
+  line: reason,
+  unsent:
+      unsent ??
+      const ThreadUnsent(
+        text:
+            'Export the report to CSV with the columns the report already '
+            'has.',
+        attachments: 2,
+      ),
+  sessionID: 's-1',
+  revision: 1,
+  createdAt: talkNow.subtract(const Duration(minutes: 2)).toIso8601String(),
+  activeAt: talkNow.subtract(const Duration(minutes: 2)).toIso8601String(),
+);
+
+/// A thread whose last message failed, showing its reason, message and Send
+/// again.
+Widget talkFailedMessageScreen({StateKind? state}) {
+  final thread = talkUnsentThread();
+  return TalkPage(
+    desk: talkDesk(state: state, threads: [thread, ...talkThreads.skip(1)]),
+    host: 'local',
+    id: thread.id,
+    state: state,
+    now: talkNow,
+    asks: const <inbox.Ask>[],
+    storeFor: (_) => StackStore.seeded(_transcript),
+    onOpen: (_) {},
+  );
+}
+
+/// A permission already asking, for the screen that draws the question.
+class _AskingPermission extends TalkPermission {
+  _AskingPermission(this._ask) : super((host, root) async {});
+
+  final TalkPermissionAsk _ask;
+
+  @override
+  TalkPermissionAsk? get asking => _ask;
+
+  @override
+  bool get allowing => false;
+
+  @override
+  Future<T> guard<T>(String host, Future<T> Function() send) => send();
+
+  @override
+  Future<void> allow() async {}
+
+  @override
+  void decline() {}
+}
+
+class _AskingDesk extends TalkDesk {
+  _AskingDesk({
+    required super.store,
+    required super.clientFor,
+    required super.threads,
+    required this.ask,
+  });
+
+  final TalkPermissionAsk ask;
+  late final TalkPermission _permission = _AskingPermission(ask);
+
+  @override
+  TalkPermission permissionFor(String host, String threadId) => _permission;
+}
+
+/// An open thread asking to allow a project before a message is sent.
+Widget talkPermissionScreen({StateKind? state}) {
+  final thread = talkThread(
+    't-1',
+    'Export to CSV',
+    ThreadState.threadIdle,
+    'Waiting for you',
+    session: 's-1',
+  );
+  final desk = _AskingDesk(
+    store: TalkFixtureStore(),
+    clientFor: talkClient,
+    threads: _FixtureThreads(state, [thread, ...talkThreads.skip(1)]),
+    ask: const (
+      host: 'local',
+      agent: 'Claude Agent',
+      projects: ['/home/u/marshal'],
+    ),
+  );
+  return TalkPage(
+    desk: desk,
+    host: 'local',
+    id: thread.id,
+    state: state,
+    now: talkNow,
+    asks: const <inbox.Ask>[],
+    storeFor: (_) => StackStore.seeded(_transcript),
+    onOpen: (_) {},
+  );
+}
 
 /// A thread whose host answered with no transcript to read.
 Widget talkNoTranscriptScreen({StateKind? state}) => TalkPage(

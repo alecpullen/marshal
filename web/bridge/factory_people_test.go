@@ -3,6 +3,9 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -198,6 +201,57 @@ func TestNoPeopleMeansEveryone(t *testing.T) {
 	}
 	if !factoryProviderOpenTo(FactoryProviderBudget{}, nil) {
 		t.Fatal("a provider naming no people refused a nil actor")
+	}
+}
+
+// TestHostSettingsFailureFailsClosed: when the host's provider budgets cannot
+// be read, neither the pinned-route check nor the pool freeze treats every
+// provider as open.
+func TestHostSettingsFailureFailsClosed(t *testing.T) {
+	f := newFactoryPeopleFixture(t, nil, nil)
+	item := f.poolDraft(t, "create-pool", "pilot")
+	if err := os.WriteFile(filepath.Join(f.store.dir, factoryHostSettingsFile), []byte(`{"lanes":`), 0600); err != nil {
+		t.Fatalf("corrupt the host settings: %v", err)
+	}
+
+	req := f.handoff("create-pinned", f.root)
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerRouting = json.RawMessage(`{"model":"alpha/model"}`)
+	req.Config.ReviewerRouting = factoryDefaultsRouting()
+	pinned := f.created(t, req)
+	if _, err := approveAs(t, f, pinned, "bob@example.com", "approve-pinned"); !errors.Is(err, ErrFactoryUnavailable) {
+		t.Fatalf("pinned approval with unreadable host settings = %v, want ErrFactoryUnavailable", err)
+	}
+	api := f.api.(*factoryAPI)
+	conf := item.Draft.Config
+	conf.ImplementerPool = "pilot"
+	conf.ImplementerRouting = nil
+	if _, _, err := api.factoryFreezeProviderPools(context.Background(), conf, &Actor{Kind: ActorPerson, Name: "bob@example.com"}); !errors.Is(err, ErrFactoryUnavailable) {
+		t.Fatalf("pool freeze with unreadable host settings = %v, want ErrFactoryUnavailable", err)
+	}
+}
+
+// TestAPresetEraProfileRouteChecksItsProvider: a route shaped as a preset-era
+// profile resolves to the default model for its provider, so a provider for
+// other people is refused there too.
+func TestAPresetEraProfileRouteChecksItsProvider(t *testing.T) {
+	f := newFactoryPeopleFixture(t, nil, nil)
+	catalog := factoryPoolModelConfig()
+	catalog["models"].(map[string]any)["default"] = "alpha/model"
+	f.agent.results["config/get"] = catalog
+
+	req := f.handoff("create-profile", f.root)
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerRouting = json.RawMessage(`{"profile":"single"}`)
+	req.Config.ReviewerRouting = factoryDefaultsRouting()
+	item := f.created(t, req)
+
+	if _, err := approveAs(t, f, item, "bob@example.com", "approve-bob"); err == nil ||
+		!strings.Contains(err.Error(), "alpha is for other people") {
+		t.Fatalf("profile route approval as bob = %v, want the pinned route refusal", err)
+	}
+	if _, err := approveAs(t, f, item, "sam@example.com", "approve-sam"); err != nil {
+		t.Fatalf("profile route approval as sam = %v, want success", err)
 	}
 }
 

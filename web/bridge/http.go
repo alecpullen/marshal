@@ -1097,6 +1097,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		// control agent's — so opening it is a conflict with its owner, not a
 		// missing session (P7 D5).
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, ErrCoordinatorUnavailable):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error(), "code": "unavailable"})
 	case errors.Is(err, ErrGone):
 		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrUnknownAgent):

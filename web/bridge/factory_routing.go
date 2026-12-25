@@ -685,9 +685,11 @@ func (a *factoryAPI) factoryFreezeProviderPools(ctx context.Context, c FactoryCo
 	}
 	var budgets map[string]FactoryProviderBudget
 	if a.store != nil {
-		if settings, _, serr := a.store.HostSettings(); serr == nil {
-			budgets = settings.ProviderBudgets
+		settings, _, serr := a.store.HostSettings()
+		if serr != nil {
+			return nil, nil, fmt.Errorf("%w: host provider budgets unavailable", ErrFactoryUnavailable)
 		}
+		budgets = settings.ProviderBudgets
 	}
 	openRoutes := func(routes []FactoryProviderPoolRoute, pool, field string) ([]FactoryProviderPoolRoute, error) {
 		open := make([]FactoryProviderPoolRoute, 0, len(routes))

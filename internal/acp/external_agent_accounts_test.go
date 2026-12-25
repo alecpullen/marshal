@@ -217,6 +217,34 @@ func TestOwnSignInTakesAnOwner(t *testing.T) {
 	}
 }
 
+// TestOwnSignInRefusesAccountQualifiedName: the own sign-in route changes only
+// a configured agent's own entry, and never writes an account-qualified name as
+// a new top-level entry.
+func TestOwnSignInRefusesAccountQualifiedName(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{"claude": claudeAccountAgent()})
+	cfgCall(t, m.SetExternalAgentAccount,
+		`{"name":"claude","account":"sam","person":"sam@example.com","ownerOnly":true}`)
+
+	for _, call := range []string{
+		`{"name":"claude@sam","ownerOnly":false}`,
+		`{"name":"claude@sam","person":"bob@example.com"}`,
+		`{"name":"claude@sam","account":"bob"}`,
+	} {
+		if err := cfgErr(t, m.SetExternalAgentAccount, call); err == nil {
+			t.Fatalf("call %s was accepted, want a refusal", call)
+		}
+	}
+	agents := loadedAgents(t, m)
+	if _, ok := agents["claude@sam"]; ok {
+		t.Fatalf("an account-qualified name became a top-level entry: %+v", agents)
+	}
+	account := agents["claude"].Accounts["sam"]
+	if account.Person != "sam@example.com" || !account.OwnerOnly {
+		t.Fatalf("the account changed by a refused call: %+v", account)
+	}
+}
+
 // TestOwnSignInRefusesALabel: the agent's own sign-in has no label and cannot
 // be removed.
 func TestOwnSignInRefusesALabel(t *testing.T) {

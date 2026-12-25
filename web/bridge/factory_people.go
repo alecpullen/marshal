@@ -33,7 +33,7 @@ func factoryProviderOpenTo(budget FactoryProviderBudget, by *Actor) bool {
 // factoryCheckRoutePeople refuses a configuration whose pinned model routes name
 // a provider that does not take by's work. A route that names an agent, or a
 // pool, is not its concern.
-func (a *factoryAPI) factoryCheckRoutePeople(c FactoryConfig, by *Actor) error {
+func (a *factoryAPI) factoryCheckRoutePeople(ctx context.Context, c FactoryConfig, by *Actor) error {
 	if by != nil && by.Kind == ActorOwner {
 		return nil
 	}
@@ -42,16 +42,21 @@ func (a *factoryAPI) factoryCheckRoutePeople(c FactoryConfig, by *Actor) error {
 	}
 	settings, _, err := a.store.HostSettings()
 	if err != nil {
-		return nil
+		return fmt.Errorf("%w: host provider budgets unavailable", ErrFactoryUnavailable)
 	}
+	var (
+		modelConfig factoryModelConfig
+		loaded      bool
+	)
 	for _, spec := range []struct {
+		role   string
 		field  string
 		route  json.RawMessage
 		pooled bool
 	}{
-		{"config.implementerRouting", c.ImplementerRouting, strings.TrimSpace(c.ImplementerPool) != ""},
-		{"config.reviewerRouting", c.ReviewerRouting, strings.TrimSpace(c.ReviewerPool) != ""},
-		{"config.followUpReviewerRouting", c.FollowUpReviewerRouting, false},
+		{"implementer", "config.implementerRouting", c.ImplementerRouting, strings.TrimSpace(c.ImplementerPool) != ""},
+		{"reviewer", "config.reviewerRouting", c.ReviewerRouting, strings.TrimSpace(c.ReviewerPool) != ""},
+		{"follow-up reviewer", "config.followUpReviewerRouting", c.FollowUpReviewerRouting, false},
 	} {
 		if spec.pooled || len(spec.route) == 0 {
 			continue
@@ -64,6 +69,26 @@ func (a *factoryAPI) factoryCheckRoutePeople(c FactoryConfig, by *Actor) error {
 			continue
 		}
 		model := strings.TrimSpace(read.Model)
+		if model == "" {
+			if strings.TrimSpace(read.Profile) == "" {
+				continue
+			}
+			// The preset-era route: it resolves to its own role's override,
+			// else the configuration's default model, which is what runs.
+			if model = strings.TrimSpace(read.Overrides[spec.role]); model == "" {
+				if !loaded {
+					modelConfig, err = a.factoryModelConfigFor(ctx)
+					if err != nil {
+						return err
+					}
+					loaded = true
+				}
+				model = strings.TrimSpace(modelConfig.Models.Default)
+			}
+			if model == "" {
+				return factoryConfigRefusal(spec.field, "explicit "+spec.role+" model required", nil)
+			}
+		}
 		provider, _, ok := parseBridgeModelRef(model)
 		if !ok {
 			continue

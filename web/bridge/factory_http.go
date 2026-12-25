@@ -895,7 +895,7 @@ func (a *factoryAPI) CommandAuthorized(ctx context.Context, id string, cmd Facto
 				cmd.Replacement = &r
 			}
 		}
-		if err := a.factoryCheckRoutePeople(conf, by); err != nil {
+		if err := a.factoryCheckRoutePeople(ctx, conf, by); err != nil {
 			return FactoryItem{}, err
 		}
 		implementerPool, reviewerPool, err := a.factoryFreezeProviderPools(ctx, conf, by)
@@ -1043,7 +1043,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if err := a.preflight(ctx, conf, cmd.RequestID); err != nil {
 			return FactoryItem{}, err
 		}
-		if err := a.factoryCheckRoutePeople(conf, by); err != nil {
+		if err := a.factoryCheckRoutePeople(ctx, conf, by); err != nil {
 			return FactoryItem{}, err
 		}
 		// Every input the draft read from the repository must still be
@@ -1127,7 +1127,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			if err := a.preflight(ctx, cmd.Replacement.Config, cmd.RequestID); err != nil {
 				return FactoryItem{}, err
 			}
-			if err := a.factoryCheckRoutePeople(cmd.Replacement.Config, requestActor(ctx)); err != nil {
+			if err := a.factoryCheckRoutePeople(ctx, cmd.Replacement.Config, requestActor(ctx)); err != nil {
 				return FactoryItem{}, err
 			}
 		case named:
@@ -1141,7 +1141,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			if err != nil {
 				return FactoryItem{}, err
 			}
-			if err := a.factoryCheckRoutePeople(factoryRouteSelectionConfig(sel), requestActor(ctx)); err != nil {
+			if err := a.factoryCheckRoutePeople(ctx, factoryRouteSelectionConfig(sel), requestActor(ctx)); err != nil {
 				return FactoryItem{}, err
 			}
 		}
@@ -1193,7 +1193,7 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if err != nil {
 			return FactoryItem{}, err
 		}
-		if err := a.factoryCheckRoutePeople(factoryRouteSelectionConfig(sel), requestActor(ctx)); err != nil {
+		if err := a.factoryCheckRoutePeople(ctx, factoryRouteSelectionConfig(sel), requestActor(ctx)); err != nil {
 			return FactoryItem{}, err
 		}
 	}

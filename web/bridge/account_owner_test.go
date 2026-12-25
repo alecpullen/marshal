@@ -305,6 +305,51 @@ func TestMarshalsOwnAgentReadsNoAccounts(t *testing.T) {
 	}
 }
 
+// TestThreadMessageAccountsReadFailureIsNotInvalidInput: a control agent that
+// cannot be read leaves a thread message unavailable, not the caller's bad
+// input.
+func TestThreadMessageAccountsReadFailureIsNotInvalidInput(t *testing.T) {
+	fx := newOwnerSendFixture(t)
+	fx.ctl.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method == "config/external_agents" {
+			return nil, &rpcError{Code: -32000, Message: "control agent down"}, true
+		}
+		return nil, nil, false
+	}
+	rec := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+fx.thread.ID+"/messages",
+		map[string]string{"requestId": "req-down", "text": "hello"}, fx.person("bob"))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("thread message with unreadable accounts = %d %s, want 503", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	decodeBody(t, rec, &body)
+	if body["error"] != "unavailable" {
+		t.Errorf("error = %q, want unavailable", body["error"])
+	}
+}
+
+// TestThreadMessageUnsupportedAccountsIsARunnerRefusal: an older marshal that
+// cannot answer the owner list is reported as unsupported, not invalid input.
+func TestThreadMessageUnsupportedAccountsIsARunnerRefusal(t *testing.T) {
+	fx := newOwnerSendFixture(t)
+	fx.ctl.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method == "config/external_agents" {
+			return nil, &rpcError{Code: -32601, Message: "method not found"}, true
+		}
+		return nil, nil, false
+	}
+	rec := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+fx.thread.ID+"/messages",
+		map[string]string{"requestId": "req-old", "text": "hello"}, fx.person("bob"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("thread message against an older marshal = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	decodeBody(t, rec, &body)
+	if body["error"] != "unsupported_runner" || !strings.Contains(body["message"], "cannot run external agents") {
+		t.Errorf("refusal = %v, want an unsupported_runner message", body)
+	}
+}
+
 func TestFactoryTurnsIgnoreTheOwnerLimit(t *testing.T) {
 	// Marshal's own delivery of a stored thread message is not a person's send:
 	// it carries on even where only another person may send.

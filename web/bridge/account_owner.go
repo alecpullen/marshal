@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -40,11 +41,18 @@ func (f *Fleet) checkAccountOwner(ctx context.Context, name string, by *Actor) e
 	}
 	raw, err := f.controlCall(ctx, "config/external_agents", map[string]any{}, false)
 	if err != nil {
-		return err
+		// An older marshal that cannot answer the list stays unsupported; a
+		// read that failed is the coordinator being unavailable, as
+		// validateThreadRunner reports the same two.
+		var unsupported ErrUnsupported
+		if errors.As(err, &unsupported) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", ErrCoordinatorUnavailable, err)
 	}
 	var answer contract.ExternalAgents
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return fmt.Errorf("bridge: decode the external agents answer: %w", err)
+		return fmt.Errorf("%w: decode the external agents answer: %v", ErrCoordinatorUnavailable, err)
 	}
 	entry, ok := answer.Agents[name]
 	if !ok || !entry.OwnerOnly {

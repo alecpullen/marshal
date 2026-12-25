@@ -579,7 +579,7 @@ func (m *ConfigManager) SetExternalAgentAccount(ctx context.Context, params json
 		return nil, invalidParamsError("%v", err)
 	}
 	if p.Name == "" {
-		return nil, invalidParamsError("config/set_external_agent_account requires name and account")
+		return nil, invalidParamsError("config/set_external_agent_account requires name")
 	}
 	if p.Account == "" {
 		if p.Label != nil || p.Remove {
@@ -593,6 +593,12 @@ func (m *ConfigManager) SetExternalAgentAccount(ctx context.Context, params json
 	cfg, err := m.load()
 	if err != nil {
 		return nil, serverErrorf("load config: %v", err)
+	}
+	if _, ok := cfg.ExternalAgents[p.Name]; !ok {
+		if strings.Contains(p.Name, "@") {
+			return nil, invalidParamsError("external agent %q names an account; address the agent itself for its own sign-in", p.Name)
+		}
+		return nil, invalidParamsError("external agent %q is not configured", p.Name)
 	}
 	if _, err := cfg.ExternalAgent(p.Name); err != nil {
 		return nil, invalidParamsError("%v", err)

@@ -212,9 +212,11 @@ func TestThreadPullsWantsOneOfTheTwo(t *testing.T) {
 	token := fx.enroll(t, rec)
 
 	for name, args := range map[string]map[string]any{
-		"neither": {"projectId": fx.projectID},
-		"both":    {"projectId": fx.projectID, "branch": "feat/x", "number": 21},
-		"zero":    {"projectId": fx.projectID, "number": 0},
+		"neither":       {"projectId": fx.projectID},
+		"both":          {"projectId": fx.projectID, "branch": "feat/x", "number": 21},
+		"zero":          {"projectId": fx.projectID, "number": 0},
+		"branch and 0":  {"projectId": fx.projectID, "branch": "feat/x", "number": 0},
+		"no project id": {"branch": "feat/x"},
 	} {
 		code := factoryToolErrorCode(t, fx.srv, token, threadToolPulls, args)
 		if code != factoryCodeInvalidInput {

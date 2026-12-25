@@ -716,13 +716,14 @@ func (g *giteaForge) BranchPRs(ctx context.Context, repo Repo, head string, cred
 	fullName := owner + "/" + name
 	basePath := root + "/pulls?state=all&sort=recentupdate"
 	out := make([]FactoryPR, 0, 10)
+	served, total := 0, -1
 	for page := 1; page <= 10 && len(out) < 10; page++ {
 		path := basePath + "&page=" + strconv.Itoa(page) + "&limit=" + strconv.Itoa(giteaPageSize)
 		req, err := g.newRequest(repo, "GET", path, nil, cred)
 		if err != nil {
 			return nil, err
 		}
-		body, _, err := g.giteaBody(ctx, req)
+		body, header, err := g.giteaBody(ctx, req)
 		if err != nil {
 			return nil, err
 		}
@@ -745,7 +746,17 @@ func (g *giteaForge) BranchPRs(ctx context.Context, repo Repo, head string, cred
 				break
 			}
 		}
-		if len(items) < giteaPageSize {
+		served += len(items)
+		if total < 0 {
+			if n, err := strconv.Atoi(strings.TrimSpace(header.Get("X-Total-Count"))); err == nil {
+				total = n
+			}
+		}
+		// The instance's own count is what says the list ended: Gitea's page
+		// size is configurable (MAX_RESPONSE_ITEMS), so a short page is not
+		// proof that it was the last one. Without a count, keep reading until
+		// an empty page or the 10-page bound.
+		if total >= 0 && served >= total {
 			break
 		}
 	}

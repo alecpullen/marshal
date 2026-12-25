@@ -28,6 +28,8 @@ import (
 // is why one implementation serves both kinds without contortion. Where the
 // two products have diverged from each other, the small readers in
 // forge_forgejo.go are the Forgejo side of it (design F6).
+var _ BranchPRForge = (*giteaForge)(nil)
+
 type giteaForge struct {
 	client *http.Client
 	// product is the kind this forge was declared as: gitea or forgejo. The

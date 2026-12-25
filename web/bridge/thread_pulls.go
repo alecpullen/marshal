@@ -25,7 +25,7 @@ const (
 type threadPullsArgs struct {
 	ProjectID string `json:"projectId"`
 	Branch    string `json:"branch"`
-	Number    int    `json:"number"`
+	Number    *int   `json:"number"`
 }
 
 // threadPull is one pull request as a thread reads it.
@@ -82,16 +82,20 @@ func (s *Server) threadPulls(w http.ResponseWriter, id json.RawMessage, rec thre
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "invalid request"})
 		return
 	}
+	if strings.TrimSpace(a.ProjectID) == "" {
+		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "projectId is required"})
+		return
+	}
 	if !s.threadHasProject(rec, a.ProjectID) {
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeNotFound, Message: "not found"})
 		return
 	}
-	if a.Number < 0 {
+	if a.Number != nil && *a.Number < 1 {
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "number must be at least 1"})
 		return
 	}
 	hasBranch := strings.TrimSpace(a.Branch) != ""
-	hasNumber := a.Number > 0
+	hasNumber := a.Number != nil
 	if hasBranch == hasNumber {
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "give exactly one of branch and number"})
 		return
@@ -100,7 +104,7 @@ func (s *Server) threadPulls(w http.ResponseWriter, id json.RawMessage, rec thre
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: "branch is not a branch name"})
 		return
 	}
-	if s.fleet == nil || s.fleet.ws == nil {
+	if s.fleet == nil || s.fleet.ws == nil || s.fleet.creds == nil {
 		writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeUnavailable, Message: "factory unavailable"})
 		return
 	}
@@ -146,7 +150,7 @@ func (s *Server) threadPulls(w http.ResponseWriter, id json.RawMessage, rec thre
 			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeUnsupported, Message: "this forge cannot read pull requests"})
 			return
 		}
-		pr, readErr := reader.GetFactoryPR(ctx, repo, a.Number, cred)
+		pr, readErr := reader.GetFactoryPR(ctx, repo, *a.Number, cred)
 		if readErr != nil {
 			if isForgeNotFound(readErr) {
 				pulls = nil

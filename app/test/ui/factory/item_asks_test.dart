@@ -240,6 +240,22 @@ void main() {
     );
   });
 
+  test('a merge of a Forgejo pull request sends its forge id', () async {
+    final subject = item(
+      state: 'ready',
+      prs: [factoryPR(nodeID: '', forgeID: '847')],
+    );
+    final started = await start(subject);
+
+    await started.store.mergeAndComplete('local', subject.id);
+
+    final completion =
+        lastCommand(started.fixture)['completion'] as Map<String, dynamic>;
+    final merged = (completion['prs'] as List).single as Map<String, dynamic>;
+    expect(merged['forgeId'], '847');
+    expect(merged['nodeId'], '');
+  });
+
   test('a merge with no reviewed pull request posts nothing', () async {
     final subject = item(state: 'ready');
     final started = await start(subject);
@@ -1143,6 +1159,37 @@ void main() {
     await tester.tap(find.text('Merge and complete'));
     await tester.pump();
     expect(calls, ['merge']);
+  });
+
+  testWidgets('a Forgejo pull request enables Merge and complete and sends '
+      'the forge id', (tester) async {
+    var merges = 0;
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: WorkItemView.of(
+          'local',
+          item(
+            state: 'ready',
+            prs: [factoryPR(nodeID: '', forgeID: '847')],
+          ),
+        ),
+        now: now,
+        onComplete: () async {},
+        onMergeAndComplete: (_) async => merges++,
+        onReopen: () async {},
+      ),
+      width: 1000,
+      height: 2000,
+    );
+
+    final merge = tester.widget<Btn>(
+      find.widgetWithText(Btn, 'Merge and complete'),
+    );
+    expect(merge.onTap, isNotNull, reason: 'a forge id is a reviewed identity');
+    await tester.tap(find.text('Merge and complete'));
+    await tester.pump();
+    expect(merges, 1);
   });
 
   testWidgets('a merge of an active run asks, stopping first, and sends the '

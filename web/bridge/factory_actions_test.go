@@ -447,3 +447,40 @@ func TestFactoryActionProbeGrantsTheMergesNeededPastTheCap(t *testing.T) {
 		t.Fatalf("probe granted %d merges, want more than one for a journal already past the cap", cmd.AdditionalMerges)
 	}
 }
+
+// TestFactoryActionsOfferAMergeWithoutANodeID proves an item ready to merge
+// offers its merge actions on a forge that gives no node id: the forge id is
+// the identity the bridge merges by.
+func TestFactoryActionsOfferAMergeWithoutANodeID(t *testing.T) {
+	store := actionStore(t)
+	item := seedMergeableItemWith(t, store, statusItem(t, store, "forge-merge", nil), func(dst *FactoryItem) {
+		dst.Completion.Links[0].RepoID = dst.RepoID
+		dst.Completion.Links[0].PR.NodeID = ""
+		dst.Completion.Links[0].PR.ForgeID = "847"
+	}, 1)
+	got := actionsOf(t, store, item.ID)
+	for _, kind := range []string{"merge_pr", "merge_and_complete"} {
+		if !factoryActionOffered(got, kind) {
+			t.Fatalf("a ready item with only a forge id offers %v, without %s", got, kind)
+		}
+	}
+}
+
+// TestFactoryActionsOfferNoMergeWithoutAnIdentity proves a pull request that
+// names neither a forge id nor a node id is offered for no merge.
+func TestFactoryActionsOfferNoMergeWithoutAnIdentity(t *testing.T) {
+	store := actionStore(t)
+	item := seedMergeableItemWith(t, store, statusItem(t, store, "no-identity", nil), func(dst *FactoryItem) {
+		dst.Completion.Links[0].RepoID = dst.RepoID
+	}, 1)
+	// The store refuses a link with neither id, so the item is judged as one
+	// read from a journal that carries neither.
+	item.Completion.Links[0].PR.NodeID = ""
+	item.Completion.Links[0].PR.ForgeID = ""
+	got := factoryAdmittedActions(item, nil, nil, time.Now().UTC())
+	for _, kind := range []string{"merge_pr", "merge_and_complete"} {
+		if factoryActionOffered(got, kind) {
+			t.Fatalf("an item whose pull request names no identity offers %s: %v", kind, got)
+		}
+	}
+}

@@ -5873,6 +5873,27 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // A ready item whose pull request is on Forgejo or Gitea names only a forge
+  // id: Merge and complete is enabled and sends it.
+  ScreenCase(
+    name: 'work item · a forge-id pull request',
+    ready: () => _workItemScreen(
+      itemState: 'ready',
+      decisionKind: null,
+      pull: true,
+      pullForgeID: true,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'ready',
+          decisionKind: null,
+          pull: true,
+          pullForgeID: true,
+        ),
+    },
+  ),
   // A check outside Marshal that waits for the person (checks-waiting spec W5):
   // the item's page names the check, its own words and its link.
   ScreenCase(
@@ -9906,6 +9927,7 @@ contract.FactoryItem _workItem({
   String itemState = 'needs_input',
   String? decisionKind = 'question',
   bool pull = false,
+  bool pullForgeID = false,
   String pullBaseRef = 'main',
   String pullState = 'open',
   contract.FactoryStack? stack,
@@ -10062,7 +10084,8 @@ contract.FactoryItem _workItem({
           {
             'number': 412,
             'url': 'https://forge.test/o/r/pull/412',
-            'nodeId': 'node-412',
+            'nodeId': pullForgeID ? '' : 'node-412',
+            if (pullForgeID) 'forgeId': '847',
             'headRef': 'factory/item-8',
             'baseRef': pullBaseRef,
             'headSha': 'head-412',
@@ -10610,6 +10633,7 @@ Widget _workItemScreen({
   contract.FactoryItemStatus? status,
   bool adoptHead = false,
   bool pull = false,
+  bool pullForgeID = false,
   String pullBaseRef = 'main',
   String pullState = 'open',
   contract.FactoryStack? stack,
@@ -10669,6 +10693,7 @@ Widget _workItemScreen({
         // Close, which the status admits.
         decisionKind: paused ? null : decisionKind,
         pull: pull || adoptHead || activeRun,
+        pullForgeID: pullForgeID,
         pullBaseRef: pullBaseRef,
         pullState: pullState,
         stack: stack,

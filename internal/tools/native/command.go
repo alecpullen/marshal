@@ -7,10 +7,13 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/interaction"
 	"marshal/internal/pathutil"
 	"marshal/internal/progress"
 	"marshal/internal/tools/policy"
@@ -258,6 +261,7 @@ func (t *toolSet) commandAttempt(ctx context.Context, toolName, invocationID, co
 			HomeDir:       home,
 			ReadRoots:     t.commandReadRoots(),
 			Env:           knownEnvironment(),
+			Contain:       t.canContain(toolName, workspace),
 		},
 	}
 	// A scratch grant only means anything together with the home-directory
@@ -289,6 +293,48 @@ func cloneShellInput(in policy.ShellInput) policy.ShellInput {
 	}
 	out.Environment = cloneEnv(in.Environment)
 	return out
+}
+
+// canContain reports whether this tool call may run in the throwaway sandbox:
+// only an ordinary shell.run/test.run in an Ask session holding the verify
+// grant, with a runner that can contain and has said it can on this workspace.
+func (t *toolSet) canContain(toolName, workspace string) bool {
+	if toolName != "shell.run" && toolName != "test.run" {
+		return false
+	}
+	if t.sessionState == nil || strings.TrimSpace(workspace) == "" {
+		return false
+	}
+	state := t.sessionState.InteractionState()
+	if state.Mode != interaction.ModeAsk || !state.Verify {
+		return false
+	}
+	runner, ok := t.runner.(ContainingRunner)
+	return ok && runner.CanContain(workspace)
+}
+
+// buildContainment captures what a contained command needs besides its
+// directory: the folders whose changes are kept, and Marshal's own data and
+// config folders to hide (B4, B5).
+func (t *toolSet) buildContainment(workspace string) *Containment {
+	home, _ := pathutil.HomeDir()
+	var hide []string
+	if home != "" {
+		hide = append(hide, config.DataDir(home), config.UserDir(home))
+	}
+	keep := append([]string(nil), t.effectiveScratchRoots()...)
+	if tmp := strings.TrimSpace(os.Getenv("TMPDIR")); tmp != "" {
+		keep = append(keep, tmp)
+	}
+	if workspace != "" {
+		shots := filepath.Join(workspace, ".marshal", "ui-shots")
+		if policy.PathIgnoredByRepo(workspace, shots) {
+			if err := os.MkdirAll(shots, 0o755); err == nil {
+				keep = append(keep, shots)
+			}
+		}
+	}
+	return &Containment{Workspace: workspace, Keep: keep, Hide: hide}
 }
 
 // knownEnvironment is the environment map the shell analysis expands against.
@@ -394,10 +440,15 @@ func (t *toolSet) runManagedCommandWithProgress(ctx context.Context, toolName, c
 	// fresh root read: a workspace or config change between preparation and
 	// insertion must not move the directory or the environment of a command that
 	// was already approved.
+	var containment *Containment
+	if accepted.Contain {
+		containment = t.buildContainment(accepted.WorkspaceRoot)
+	}
 	info, err := t.jobManager.Launch(ctx, LaunchSpec{
 		Command:        strings.TrimSpace(accepted.Command),
 		Dir:            accepted.Dir,
 		Environment:    accepted.Environment,
+		Containment:    containment,
 		Runner:         t.runner,
 		MaxOutputBytes: t.maxOutputBytes,
 		Stdout:         t.activeCallWriter(callID),
@@ -575,6 +626,9 @@ func (t *toolSet) settledCommandResult(command string, res ForegroundResult, cfg
 	}
 	if note := gitHygieneNote(command); note != "" {
 		content += "\n\n" + note
+	}
+	if res.Result.Meta.Backend == "throwaway" {
+		content = appendContainedNote(content)
 	}
 	content += progressHint(cfg, info)
 	return registry.ToolResult{

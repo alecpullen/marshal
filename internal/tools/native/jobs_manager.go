@@ -394,6 +394,10 @@ type LaunchSpec struct {
 	// keeps its workspace busy for as long as it runs. The caller releases them
 	// itself only if Launch fails.
 	WorkspaceUses []*worktree.UseLease
+	// Containment, when non-nil and the admission says Contained, is what the
+	// throwaway sandbox needs besides the directory. It is honoured only from
+	// the admission's own answer: a contained command never runs outside it.
+	Containment *Containment
 }
 
 // WaitEndReason explains why a foreground wait stopped waiting. It never
@@ -1069,6 +1073,13 @@ func (m *JobManager) Launch(ctx context.Context, spec LaunchSpec) (JobInfo, erro
 		// explicit release after the insertion still runs first on success.
 		defer admission.Release()
 	}
+	var containment *Containment
+	if admission != nil && admission.Contained() {
+		if spec.Containment == nil {
+			return JobInfo{}, ErrCannotContain
+		}
+		containment = spec.Containment
+	}
 
 	m.mu.Lock()
 	if m.closed {
@@ -1244,7 +1255,7 @@ func (m *JobManager) Launch(ctx context.Context, spec LaunchSpec) (JobInfo, erro
 	// receive a settled snapshot before the admission it settles.
 	m.notifyChange()
 
-	go m.runJob(j, jobCtx, jobDir, command, environment, runner, limit, lease)
+	go m.runJob(j, jobCtx, jobDir, command, environment, runner, limit, lease, containment)
 
 	return admitted, nil
 }
@@ -1339,11 +1350,12 @@ func (m *JobManager) runningAtLocked(root string) (string, bool) {
 	return "", false
 }
 
-func (m *JobManager) runJob(j *job, ctx context.Context, dir, command string, environment []string, runner CommandRunner, limit int, lease session.WorkLease) {
+func (m *JobManager) runJob(j *job, ctx context.Context, dir, command string, environment []string, runner CommandRunner, limit int, lease session.WorkLease, contain *Containment) {
 	req := CommandRequest{
 		Command:        command,
 		Dir:            dir,
 		Environment:    environment,
+		Contain:        contain,
 		MaxOutputBytes: limit,
 		// Managed commands never derive an execution deadline from a caller's
 		// wait budget, and they keep a bounded recent tail rather than a
@@ -1423,6 +1435,9 @@ func (m *JobManager) runJob(j *job, ctx context.Context, dir, command string, en
 	j.mu.Unlock()
 
 	output := formatCommandOutput(j.stdout.String(), j.stderr.String())
+	if result.Meta.Backend == "throwaway" {
+		output = appendContainedNote(output)
+	}
 
 	// A detached completion is the transcript's only record of it, so it goes to
 	// the exit sink, which stores it durably before anything is published. A
@@ -1499,6 +1514,18 @@ func (m *JobManager) reportSettlement(info JobInfo, ran time.Duration, output st
 	m.mu.Lock()
 	delete(m.settlements, settlementKey(info))
 	m.mu.Unlock()
+}
+
+// containedResultNote tells the reader a command ran contained and that the
+// sandbox discarded what it wrote (B6).
+const containedResultNote = "note: ran in a throwaway sandbox with no network; changes to the checkout and the home folder were discarded."
+
+// appendContainedNote adds the contained-result note on its own line.
+func appendContainedNote(content string) string {
+	if content == "" {
+		return containedResultNote
+	}
+	return content + "\n" + containedResultNote
 }
 
 // settlementKey identifies a completion for the pending-settlement ledger. It

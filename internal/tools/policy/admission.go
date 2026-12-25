@@ -47,6 +47,7 @@ type Authorization struct {
 	snapshot          interaction.Snapshot
 	call              Call
 	fingerprint       [32]byte
+	contained         bool
 	mu                sync.Mutex
 	approvedRequestID string
 	consumed          bool
@@ -57,8 +58,15 @@ type Authorization struct {
 type Admission struct {
 	lease         interaction.AdmissionLease
 	authorization *Authorization
+	contained     bool
 	committed     bool
 	release       sync.Once
+}
+
+// Contained reports whether the admitted command must run in the sandbox. It
+// is the answer of BeginTool's own evaluation, not of the earlier one.
+func (adm *Admission) Contained() bool {
+	return adm != nil && adm.contained
 }
 
 // Authorizer binds a policy engine to one live interaction authority.
@@ -98,7 +106,7 @@ func (a *Authorizer) Evaluate(ctx context.Context, call Call) (*Authorization, E
 	if err != nil {
 		return nil, Evaluation{}, err
 	}
-	auth := &Authorization{snapshot: snap, call: call, fingerprint: fingerprintCall(call)}
+	auth := &Authorization{snapshot: snap, call: call, fingerprint: fingerprintCall(call), contained: ev.Contained}
 	return auth, ev, nil
 }
 
@@ -159,6 +167,9 @@ func (a *Authorizer) BeginTool(ctx context.Context, call Call) (*Admission, erro
 	if err != nil {
 		return nil, err
 	}
+	if ev.Contained != auth.contained {
+		return nil, ErrStaleAdmission
+	}
 	if ev.Decision == DecisionDeny {
 		return nil, ErrApprovalRequired
 	}
@@ -172,7 +183,7 @@ func (a *Authorizer) BeginTool(ctx context.Context, call Call) (*Admission, erro
 	if err != nil {
 		return nil, err
 	}
-	return &Admission{lease: lease, authorization: auth}, nil
+	return &Admission{lease: lease, authorization: auth, contained: ev.Contained}, nil
 }
 
 // BeginCommand admits one managed-command attempt.

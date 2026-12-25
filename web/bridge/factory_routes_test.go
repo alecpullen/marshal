@@ -557,3 +557,72 @@ func TestAFactoryRouteChangeCarriesItsPictures(t *testing.T) {
 		t.Fatalf("the route revision's hash does not bind the pictures it holds")
 	}
 }
+
+// TestFactoryChangeRoutesKeepsTheEvidence proves a bulk route change leaves the
+// reviews and checks written against the revision before it standing, and
+// carries what that revision froze.
+func TestFactoryChangeRoutesKeepsTheEvidence(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	source := &FactorySource{Path: "docs/plan.md"}
+	item := routeChangeItem(t, f, f.root, "create-1", func(a *FactoryApproval, _ *FactoryItem) { a.PlanFrom = source })
+	c := routeChangeController(t, f)
+	for n, route := range []string{`{"model":"test/alternate"}`, `{"model":"test/another"}`} {
+		if res := c.ChangeRoutes(reviewerSelection(route), factoryRouteFilter{}, "req", "moving"); res.Changed != 1 {
+			t.Fatalf("change %d = %+v, want one changed item", n, res)
+		}
+	}
+	saved, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Approvals) != 3 || !factoryRevisionCurrent(saved, 1) || !factoryRevisionCurrent(saved, 2) {
+		t.Fatalf("revisions = %d, want 1 and 2 still current after two bulk changes", len(saved.Approvals))
+	}
+	last := saved.Approvals[2]
+	if !last.RouteOnly || last.PlanFrom == nil || last.PlanFrom.Path != source.Path {
+		t.Fatalf("approval = %+v, want it marked route-only with its plan's source", last)
+	}
+}
+
+// TestUnmarkedBulkRouteChangeStaysCurrent proves an item a bulk change moved
+// before those were marked route-only keeps its evidence, and that a retry's
+// revision, unmarked on purpose, does not.
+func TestUnmarkedBulkRouteChangeStaysCurrent(t *testing.T) {
+	at := time.Date(2026, 12, 25, 15, 38, 24, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		events  []time.Duration
+		message string
+		change  func(*FactoryApproval)
+		want    bool
+	}{
+		{name: "a bulk change", events: []time.Duration{98 * time.Millisecond}, want: true},
+		{name: "a retry", events: []time.Duration{0}},
+		{name: "a retry, then the same move again", events: []time.Duration{0, time.Second}},
+		{name: "an event long after", events: []time.Duration{2 * time.Minute}},
+		{name: "another move's event", events: []time.Duration{time.Second}, message: "reviewer route - -> x"},
+		{name: "no event"},
+		{name: "a bulk change's event and another plan", events: []time.Duration{time.Second}, change: func(a *FactoryApproval) { a.Plan = "another plan" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := setRouteItem("checking")
+			next := i.Approvals[0]
+			next.Revision, next.ApprovedAt = 2, at
+			next.Config.ReviewerRouting = json.RawMessage(setRouteNewReviewer)
+			message := tc.message
+			if message == "" {
+				message = factoryRouteChangeMessage(i.Approvals[0].Config, next.Config)
+			}
+			if tc.change != nil {
+				tc.change(&next)
+			}
+			i.Approvals = append(i.Approvals, next)
+			for _, after := range tc.events {
+				i.History = append(i.History, FactoryEvent{At: at.Add(after), Kind: "route_changed", Message: message})
+			}
+			if got := factoryRevisionCurrent(i, 1); got != tc.want {
+				t.Fatalf("revision 1 current = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

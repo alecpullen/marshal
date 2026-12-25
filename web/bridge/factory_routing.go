@@ -941,6 +941,16 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	if err != nil || !appended {
 		return false, err
 	}
+	factoryAppendRouteApproval(i, approval, routeOnly, now)
+	return true, nil
+}
+
+// factoryAppendRouteApproval appends the approval factoryRouteApproval built for
+// i, carrying over everything the previous revision froze that a route change
+// does not decide, and journals it as a `route_changed` event. The retry and
+// set_route commands and the bulk route change all write through it. i must hold
+// at least one approval.
+func factoryAppendRouteApproval(i *FactoryItem, approval FactoryApproval, routeOnly bool, now time.Time) {
 	previous := i.Approvals[len(i.Approvals)-1]
 	approval.EditSnapshot = factoryCloneSnapshot(previous.EditSnapshot)
 	// Where the approved text came from rides along with it: the route moved,
@@ -960,7 +970,6 @@ func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly 
 	approval.RouteOnly = routeOnly
 	i.Approvals = append(i.Approvals, approval)
 	i.History = append(i.History, FactoryEvent{At: now, Kind: "route_changed", Message: factoryRouteChangeMessage(previous.Config, approval.Config)})
-	return true, nil
 }
 
 // factorySetRouteRefusal is why an item takes no route change now, or nil.
@@ -1048,6 +1057,45 @@ func factoryApprovalRouteOnlyStep(prev, next FactoryApproval) bool {
 	return reflect.DeepEqual(a, b)
 }
 
+// factoryRouteOnlyStepAt reports whether i's approval at index n, which must be
+// at least 1, only moved routes. It is factoryApprovalRouteOnlyStep, and also
+// true for a revision a bulk route change appended before those were marked
+// route-only (factoryUnmarkedBulkRoute): read unmarked, one bulk change made
+// every running item repeat reviewed work.
+func factoryRouteOnlyStepAt(i FactoryItem, n int) bool {
+	prev, next := i.Approvals[n-1], i.Approvals[n]
+	if !next.RouteOnly && factoryUnmarkedBulkRoute(i, prev, next) {
+		next.RouteOnly = true
+	}
+	return factoryApprovalRouteOnlyStep(prev, next)
+}
+
+// factoryUnmarkedBulkRouteWithin bounds how long one bulk route change took to
+// reach an item after it began.
+const factoryUnmarkedBulkRouteWithin = time.Minute
+
+// factoryUnmarkedBulkRoute reports whether the journal shows that a bulk route
+// change appended next. Such a change dated every approval when it began and
+// journalled each `route_changed` event later, as it wrote that item; a retry
+// and a set_route date both the same. A retry's revision is unmarked on
+// purpose, so an event at the approval's own time answers false.
+func factoryUnmarkedBulkRoute(i FactoryItem, prev, next FactoryApproval) bool {
+	message := factoryRouteChangeMessage(prev.Config, next.Config)
+	found := false
+	for _, ev := range i.History {
+		if ev.Kind != "route_changed" || ev.Message != message {
+			continue
+		}
+		if ev.At.Equal(next.ApprovedAt) {
+			return false
+		}
+		if ev.At.After(next.ApprovedAt) && ev.At.Sub(next.ApprovedAt) <= factoryUnmarkedBulkRouteWithin {
+			found = true
+		}
+	}
+	return found
+}
+
 // factoryRevisionsAlike reports whether two approval revisions of one item
 // stand for the same approved work: they are the same revision, or every
 // revision between them moved a route and nothing else.
@@ -1068,7 +1116,7 @@ func factoryRevisionsAlike(i FactoryItem, a, b uint64) bool {
 		return false
 	}
 	for n := a; n < b; n++ {
-		if !factoryApprovalRouteOnlyStep(i.Approvals[n-1], i.Approvals[n]) {
+		if !factoryRouteOnlyStepAt(i, int(n)) {
 			return false
 		}
 	}
@@ -1085,7 +1133,7 @@ func factoryRevisionCurrent(i FactoryItem, rev uint64) bool {
 // work: the latest one, stepping back over revisions that only moved a route.
 func factoryLatestWorkApproval(i FactoryItem) FactoryApproval {
 	n := len(i.Approvals) - 1
-	for n > 0 && factoryApprovalRouteOnlyStep(i.Approvals[n-1], i.Approvals[n]) {
+	for n > 0 && factoryRouteOnlyStepAt(i, n) {
 		n--
 	}
 	return i.Approvals[n]

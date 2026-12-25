@@ -52,7 +52,9 @@ the local daemon), `fleet` (the fleet screen on the local daemon), `history`,
 `mcp` (a stdio relay to `/mcp` over the socket; `marshal mcp setup claude-code|antigravity` connects an outside agent and installs the marshal-factory skill), `plugin`, `snapshots`,
 `transcript <session>` (a stored session as a `session/stack` snapshot, read
 from the project database read-only; the bridge runs it for a parked factory
-worker's transcript), `calibrate-tokens`. Top-level flags are `--trust`,
+worker's transcript), `look` (reads one `picturelook.Request` as JSON on
+standard input and prints one `picturelook.Answer` as JSON; the bridge runs it
+to look at a picture), `calibrate-tokens`. Top-level flags are `--trust`,
 `--embedded` (run in this process, without the daemon) and `--version`.
 
 ### Web control plane
@@ -250,6 +252,7 @@ Context & knowledge
   internal/agentsetup/     connects an outside agent to the factory: its client, its server entry and the marshal-factory skill
   internal/commands/       slash commands (/plan, /sdd, /swarm, /settings, …)
   internal/history/        generation listing, transcript dump, archived-turn search
+  internal/picturelook/    one model call about one picture: a first look and a second look
   internal/{export,redact,diffview}   HTML export, secret masking, styled unified diffs
 
 SDD plan authoring

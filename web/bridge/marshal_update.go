@@ -285,6 +285,7 @@ func (s *Server) marshalSendUpdate(svc *coordinatorService, store *marshalWatchS
 		}
 		w.Watcher.Held = nil
 		w.Watcher.FirstHeldAt = time.Time{}
+		w.Watcher.RoutineHeldAt = time.Time{}
 		w.Watcher.LastUpdateAt = now
 		w.Watcher.LastUpdateID = id
 		// An update is the end of a quiet streak (D18).

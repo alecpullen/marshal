@@ -205,10 +205,12 @@ func (fx *watcherFixture) watchConversation() string {
 	if err != nil {
 		fx.t.Fatal(err)
 	}
-	child := &Child{Transport: newFakeAgent()}
+	fake := newFakeAgent()
+	child := &Child{Transport: fake}
 	if err := child.Start(); err != nil {
 		fx.t.Fatal(err)
 	}
+	fx.fake = fake
 	fx.t.Cleanup(child.Stop)
 	reg := NewRegistry(child)
 	fx.session = "coord-session"

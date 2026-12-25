@@ -89,15 +89,21 @@ On the maintainer's daemon the one existing task, from 2026-12-15, answers
 
 - **D5. Checks are code; updates are the model.** A watcher in the bridge reads
   the factory's changes since the last check. It uses no model. It starts an
-  update only when something is *notable*:
+  update only when something is *notable* (marshal-wakes-less W1):
   - an item entered `needs_input`, `recovering`, `stopped`, `ready` or `closed`;
   - an item in an open commitment changed state;
   - the factory scheduler stopped, or a pass is stuck.
   A change the person made is held and told with the next update, and does not
   start one, unless it finishes an open commitment.
+  Everything else notable — a step of the work itself such as `checking`,
+  `reviewing` or `repairing`, and other items closing — is routine (W2): it is
+  held and told with the next update rather than starting one.
 - **D6. Updates are paced.** Changes are gathered for 60 seconds, and updates
   start at least 5 minutes apart. A stopped scheduler or a stuck pass skips the
-  wait.
+  wait. A routine change alone starts an update after an hour at most (W3),
+  still under the rest of the pacing and the person's quiet. Changes that are
+  waiting this way are not counted as waiting to be told until they are due, so
+  the page can say the watch is quiet (W5).
 - **D7. Updates never talk over a person.** While a turn is running, or within 10
   minutes of the person's last message, changes are held and delivered together
   afterwards. The panel stays current in the meantime.

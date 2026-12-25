@@ -159,19 +159,20 @@ func factoryWorkerSeat(i FactoryItem, w *FactoryWorker) (route FactoryProviderPo
 
 // factorySeatRoutes is the part of routes a turn of worker w may run on: the
 // seat alone for a worker on an agent, and the Marshal models for any other
-// (L6). A nil w, which is a spawn, may use them all.
+// (L6). A nil w, which is a spawn, may use them all. The seat is the worker's
+// route whatever the latest approval's list says: a later approval that no
+// longer lists it does not let the turn run unchecked, so capacity and pauses
+// still apply to it, and a worker that cannot run on it moves (L7).
 func factorySeatRoutes(i FactoryItem, routes []FactoryProviderPoolRoute, w *FactoryWorker) []FactoryProviderPoolRoute {
 	if w == nil {
 		return routes
 	}
-	seat, onAgent := factoryWorkerSeat(i, w)
+	if seat, onAgent := factoryWorkerSeat(i, w); onAgent {
+		return []FactoryProviderPoolRoute{seat}
+	}
 	out := make([]FactoryProviderPoolRoute, 0, len(routes))
 	for _, route := range routes {
-		_, isAgent := factoryPoolAgentRoute(route)
-		switch {
-		case onAgent && route == seat:
-			out = append(out, route)
-		case !onAgent && !isAgent:
+		if _, isAgent := factoryPoolAgentRoute(route); !isAgent {
 			out = append(out, route)
 		}
 	}

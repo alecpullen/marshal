@@ -1072,3 +1072,43 @@ func TestARestackWaitsForItsAgent(t *testing.T) {
 		t.Fatalf("derived %+v, want the parked worker resumed for the restack", e)
 	}
 }
+
+// TestAnAgentWorkersSeatStaysItsRouteAfterALaterApprovalDropsIt pins that an
+// agent worker keeps its seat as its only route after a later approval's pool
+// no longer lists it: its turn is still checked for capacity and pauses, and is
+// not dispatched unreserved (L6, L7).
+func TestAnAgentWorkersSeatStaysItsRouteAfterALaterApprovalDropsIt(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentChoiceController(t, store)
+	seat := agentPoolHaiku
+	item := agentChoiceItem(t, store, "dropped-seat", true, &seat, clock.now())
+	beta := FactoryProviderPoolRoute{Model: "beta/model"}
+	if _, err := store.Update(item.ID, "approve-2-"+item.ID, item.Version, json.RawMessage(`{"approval":2}`), func(dst *FactoryItem) error {
+		next := dst.Approvals[len(dst.Approvals)-1]
+		next.Revision = 2
+		next.ImplementerPoolRoutes = []FactoryProviderPoolRoute{beta}
+		dst.Approvals = append(dst.Approvals, next)
+		return nil
+	}, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "beta", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	item = getItem(t, store, item.ID)
+
+	w := factoryWorker(item, "implementer")
+	if got := factorySeatRoutes(item, factoryApprovedPoolRoutes(item, "implement"), w); len(got) != 1 || got[0] != seat {
+		t.Fatalf("the worker's routes after the approval dropped its seat = %+v, want the seat alone", got)
+	}
+	if got := c.factoryWaitRoutes(item, "implement"); len(got) != 1 || got[0] != seat {
+		t.Fatalf("the wait names %+v, want the paused seat", got)
+	}
+	got := dispatchAgentChoice(t, c, store, item, item.Effects[1].ID)
+	if e := agentChoiceEffect(t, got, item.Effects[1].ID); e.Status != "prepared" || e.PoolRoute != nil {
+		t.Fatalf("a turn on a paused seat was dispatched: status %q, route %+v", e.Status, e.PoolRoute)
+	}
+}

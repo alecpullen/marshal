@@ -3357,7 +3357,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				role = ""
 				round = 0
 			} else if factoryNoProgressRepair(i) {
-				factoryDecision(&i, "no_progress", "repair did not change the tracked tree", now)
+				factoryDecision(&i, "no_progress", factoryNoProgressReason(i), now)
 				return i, nil, nil
 			} else if factoryRoundRepairsNothing(i, round) {
 				// The round exists only because someone granted it: the journal
@@ -3893,13 +3893,11 @@ func factoryNothingToRepairDetail(i FactoryItem, prev FactoryRound, round int) s
 		round, prHead, prev.HeadSHA, factoryRoundCIState(i, prev), review)
 }
 
-// factoryNoProgressRepair reports whether the newest round failed to make
-// progress as a repair of the immediately preceding round: both rounds must
-// share the current approval revision, the prior round must have called for a
-// repair (blocking review or failed CI), the newest round must leave the
-// tracked tree unchanged while still carrying a blocking review, and no
-// round-granting retry has arrived since the newest round finished.
-func factoryNoProgressRepair(i FactoryItem) bool {
+// factoryRepairLeftTree reports whether the newest round is a repair of the round
+// before it that left the tracked tree unchanged: both rounds stand under the
+// current approval revision, the earlier one called for a repair, and their
+// trees are equal and not empty.
+func factoryRepairLeftTree(i FactoryItem) bool {
 	if len(i.Rounds) < 2 || len(i.Approvals) == 0 {
 		return false
 	}
@@ -3909,10 +3907,54 @@ func factoryNoProgressRepair(i FactoryItem) bool {
 		factoryRevisionCurrent(i, prior.ApprovalRevision) &&
 		factoryRoundCalledForRepair(i, prior) &&
 		prev.TreeSHA != "" &&
-		prev.TreeSHA == prior.TreeSHA &&
-		prev.Review != nil &&
-		factoryRoundReviewSendsBack(i, prev) &&
-		factoryNoRoundGrantSince(i, prev.FinishedAt)
+		prev.TreeSHA == prior.TreeSHA
+}
+
+// factoryNoProgressRepair reports whether the newest round failed to make
+// progress as a repair of the immediately preceding round: it left the tracked
+// tree unchanged (factoryRepairLeftTree), it still carries a review that sends
+// the item back or a failed check on its head, and no round grant has arrived
+// since it finished.
+func factoryNoProgressRepair(i FactoryItem) bool {
+	if !factoryRepairLeftTree(i) {
+		return false
+	}
+	prev := i.Rounds[len(i.Rounds)-1]
+	if !factoryNoRoundGrantSince(i, prev.FinishedAt) {
+		return false
+	}
+	if prev.Review != nil && factoryRoundReviewSendsBack(i, prev) {
+		return true
+	}
+	return factoryRoundCIState(i, prev) == "failed" && !factoryRoundChecksStale(prev)
+}
+
+// factoryNoProgressReason says why an unchanged repair stops the item. When the
+// newest round's checks failed it names them, with the first link among them;
+// otherwise it is "repair did not change the tracked tree".
+func factoryNoProgressReason(i FactoryItem) string {
+	if len(i.Rounds) == 0 {
+		return "repair did not change the tracked tree"
+	}
+	prev := i.Rounds[len(i.Rounds)-1]
+	if factoryRoundCIState(i, prev) != "failed" {
+		return "repair did not change the tracked tree"
+	}
+	failed := factoryRoundFailedChecks(prev)
+	if len(failed) == 0 {
+		return "repair did not change the tracked tree"
+	}
+	keys := make([]FactoryCheckKey, 0, len(failed))
+	for _, c := range failed {
+		keys = append(keys, c.Key)
+	}
+	reason := fmt.Sprintf("the repair changed no files and %s still failed", factoryRoundFailedCheckNames(keys))
+	for _, c := range failed {
+		if c.URL != "" {
+			return reason + ": " + c.URL
+		}
+	}
+	return reason
 }
 
 // factoryRoundReviewRepeat reports whether the round's review is a repeat

@@ -1107,7 +1107,9 @@ func TestFactoryNotConvergingCountsOnlyFindingsThatSendBack(t *testing.T) {
 // only a blocking review or a CI failure (design C1): a nit-only previous review
 // with an unchanged tree raises no "no progress", because no repair was called
 // for. A clearing review is not a repair cause, so the next round has nothing
-// to repair and the guard stops it before no_progress is reached.
+// to repair and the guard stops it before no_progress is reached. A repair that
+// leaves the tree unchanged while a check still fails also raises no_progress,
+// not only a blocking review.
 func TestFactoryNoProgressOnlyAfterABlockingReview(t *testing.T) {
 	now := time.Now().UTC()
 	rounds := func(findings []ReviewFinding) []FactoryRound {

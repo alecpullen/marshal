@@ -74,7 +74,8 @@ Approved by the user on 2026-12-24 from `mockups/`, with the title *Inference*. 
 
 ## Left for later
 
-- Outside agents, such as Claude, in a pool. It waits until a full account can be noticed.
+- Outside agents, such as Claude, in a pool: see `docs/provider-lists/feature-spec.md` (rules L1 to L11 for the routing,
+  S1 to S8 for the screen).
 
 ## One Inference panel and page (approved 2026-12-25, pictures `mockups/usage-*.png`)
 

@@ -412,6 +412,7 @@ var mcpToolReadOnly = map[string]bool{
 
 	threadToolDocuments:    true,
 	threadToolReadDocument: true,
+	threadToolPulls:        true,
 }
 
 // mcpToolChangesState reports whether a call of name is a change.

@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -551,4 +552,59 @@ func TestFactoryEffectReadyRefusesForgeWithoutDescriptionCapability(t *testing.T
 			}
 		})
 	}
+}
+
+// refusedChecksForge answers ObserveFactoryCI with a fixed CI record.
+type refusedChecksForge struct {
+	*factoryForgeCore
+	ci FactoryCI
+}
+
+func (f *refusedChecksForge) ObserveFactoryCI(context.Context, Repo, string, Credential) (FactoryCI, error) {
+	return f.ci, nil
+}
+
+func TestFactoryObserveStopsOnACheckActionsCannotShow(t *testing.T) {
+	refusal := fmt.Errorf("%w: %w", errGitHubChecksRefused, errors.New("forge API returned 403: Resource not accessible by personal access token"))
+	ci := FactoryCI{
+		HeadSHA:       "head",
+		Complete:      true,
+		Checks:        []FactoryCheck{{Key: FactoryCheckKey{Kind: "check_run", Name: "build", AppID: githubActionsAppID}, Status: "completed", Conclusion: "success"}},
+		ChecksRefused: refusal,
+	}
+	newEffects := func() *factoryEffects {
+		forge := &refusedChecksForge{
+			factoryForgeCore: &factoryForgeCore{pr: FactoryPR{Number: 1, NodeID: "node", HeadRef: "b", BaseRef: "main", State: "open", HeadSHA: "head"}},
+			ci:               ci,
+		}
+		return &factoryEffects{
+			fleet:     &Fleet{},
+			hosts:     map[string]factoryHost{factoryHostLocal: &recordingFactoryHost{}},
+			openForge: openForgeWith(forge, forge),
+		}
+	}
+	item := func(checks []FactoryCheckKey) FactoryItem {
+		return FactoryItem{
+			ID: "item", Branch: "b", BaseSHA: "base",
+			Approvals: []FactoryApproval{{Config: FactoryConfig{ExpectedChecks: checks}}},
+		}
+	}
+	t.Run("another app's check stops the item", func(t *testing.T) {
+		o, err := newEffects().Observe(context.Background(), item([]FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: 7}}))
+		if !errors.Is(err, errGitHubChecksRefused) {
+			t.Fatalf("err = %v, want the checks refusal", err)
+		}
+		if o.Error == "" || o.CI != nil {
+			t.Fatalf("observation = %+v, want the refusal recorded and no CI", o)
+		}
+	})
+	t.Run("only Actions checks need no refusal", func(t *testing.T) {
+		o, err := newEffects().Observe(context.Background(), item([]FactoryCheckKey{{Kind: "check_run", Name: "build", AppID: githubActionsAppID}}))
+		if err != nil {
+			t.Fatalf("err = %v, want none", err)
+		}
+		if o.CI == nil || o.CI.ChecksRefused != nil {
+			t.Fatalf("CI = %+v, want it stored without the refusal", o.CI)
+		}
+	})
 }

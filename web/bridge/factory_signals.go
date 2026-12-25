@@ -408,7 +408,7 @@ func factoryHostSignals(items []FactoryItem, tmp factoryDiskUse, now time.Time) 
 	if tmp.OK && tmp.UsedPercent > 85 {
 		out = append(out, FactorySignal{
 			Kind:     "tmp_space",
-			Text:     fmt.Sprintf("temp filesystem %d%% used", tmp.UsedPercent),
+			Text:     fmt.Sprintf("Temporary storage is %d%% full", tmp.UsedPercent),
 			Severity: "warn",
 		})
 	}
@@ -453,7 +453,7 @@ func factoryHostModelFailureSignals(items []FactoryItem, now time.Time) []Factor
 	for _, model := range models {
 		out = append(out, FactorySignal{
 			Kind:     "model_failures",
-			Text:     fmt.Sprintf("%s: %d failed turns in the last hour", model, counts[model]),
+			Text:     fmt.Sprintf("%s failed %d turns in the last hour", model, counts[model]),
 			Severity: "warn",
 		})
 	}
@@ -504,7 +504,7 @@ func factoryHostReviewEscapeSignals(items []FactoryItem, now time.Time) []Factor
 		}
 		out = append(out, FactorySignal{
 			Kind:     "review_escape",
-			Text:     fmt.Sprintf("%s: %d%% of reviews failed CI", s.Model, (s.CIEscapes*100+s.Reviews/2)/s.Reviews),
+			Text:     fmt.Sprintf("%d%% of the work %s passed then failed its checks", (s.CIEscapes*100+s.Reviews/2)/s.Reviews, s.Model),
 			Severity: "warn",
 		})
 	}

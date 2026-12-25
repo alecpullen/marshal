@@ -191,12 +191,12 @@ class FloorHealthLine {
     required this.lanes,
     required this.lostRecent,
     this.lostRecentKnown = false,
-    this.signals = const [],
+    this.waits = const [],
   });
 
-  /// The host's early warnings from the bridge's health: kind, text and
-  /// whether it is a warning rather than info.
-  final List<({String kind, String text, bool warn})> signals;
+  /// Waits that end by themselves ("Checks resume at 02:51"), in the order they
+  /// are said.
+  final List<String> waits; // const []
 
   /// The scheduler's word: "running", "waiting", "stuck" or "stopped", or
   /// "unknown" when the bridge served no health at all. An absent answer is
@@ -391,7 +391,7 @@ FloorHealthLine floorHealthLine({
   int held = 0,
   Duration lostRecent = Duration.zero,
   bool lostRecentKnown = false,
-  List<({String kind, String text, bool warn})> signals = const [],
+  List<String> waits = const [],
 }) {
   final word = (scheduler ?? '').trim();
   return FloorHealthLine(
@@ -403,7 +403,7 @@ FloorHealthLine floorHealthLine({
     lanes: lanes,
     lostRecent: lostRecent,
     lostRecentKnown: lostRecentKnown,
-    signals: signals,
+    waits: waits,
   );
 }
 

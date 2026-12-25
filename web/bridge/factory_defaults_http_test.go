@@ -1062,11 +1062,39 @@ func TestFactoryNativeSuppressesAgentWorkspace(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("non-native handoff without a workspace: status %d, body %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "select native or a published workspace") {
+	if !strings.Contains(rec.Body.String(), "set config.native to true, or name a published workspace in config.workspace") {
 		t.Fatalf("error does not name the missing choice: %s", rec.Body.String())
 	}
 	if items := f.store.List(); len(items) != 1 {
 		t.Fatalf("work items = %d, want only the earlier native create", len(items))
+	}
+}
+
+// TestFactoryDefaultsRequiredNamesNative: a project with no workspace default
+// names config.native in its required list, and the entry does not tell the
+// reader to put the word "native" in config.workspace.
+func TestFactoryDefaultsRequiredNamesNative(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	rec := doReq(t, f.srv, http.MethodGet, "/api/factory/defaults?projectRoot="+url.QueryEscape(f.root), nil, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var view FactoryDefaultsView
+	decodeBody(t, rec, &view)
+	reason := ""
+	for _, field := range view.Required {
+		if field.Field == "config.workspace" {
+			reason = field.Reason
+		}
+	}
+	if reason == "" {
+		t.Fatalf("the required list does not name config.workspace: %+v", view.Required)
+	}
+	if !strings.Contains(reason, "config.native") {
+		t.Fatalf("the workspace requirement does not name config.native: %q", reason)
+	}
+	if strings.Contains(reason, "name one in config.workspace") {
+		t.Fatalf("the workspace requirement still says to name one in config.workspace: %q", reason)
 	}
 }
 

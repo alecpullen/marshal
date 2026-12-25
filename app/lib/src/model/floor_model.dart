@@ -571,38 +571,61 @@ class FloorQueueIsolated {
   final ThreadStatus status;
 }
 
-/// One line of the Floor's Factory health block (legibility spec D8): a part of
-/// the factory that is not working, in a name, a sentence and a short trailing
-/// value.
+/// How serious a [HealthRow] is (health cards H3), worst first.
+enum HealthTone {
+  /// Work has stopped.
+  stopped,
+
+  /// Work is slower, or something is failing.
+  warning,
+
+  /// Something on its way that needs nobody: a restart.
+  note,
+}
+
+/// One of the factory's own troubles, as a card says it (health cards H3).
 @immutable
 class HealthRow {
   const HealthRow(
-    this.name,
-    this.description, {
-    this.value,
+    this.title,
+    this.detail, {
+    this.tone = HealthTone.warning,
+    this.command,
+    this.age,
     this.host,
     this.pause,
   });
 
-  /// Which part of the factory the row is about: "Scheduler", "Forge" or
-  /// "Daemon".
-  final String name;
+  /// What happened, in a few words and with no full stop.
+  final String title;
 
-  /// What is wrong, in one sentence.
-  final String description;
+  /// What it means, in one or two sentences, or empty when [title] says it all.
+  final String detail;
 
-  /// A short trailing value — an age or "paused" — or null when the sentence
-  /// says it all.
-  final String? value;
+  final HealthTone tone;
 
-  /// The host the row is about, when it offers to open that host's Daemon
-  /// update — the restart row does (fast restart, R8). Null on every other
-  /// row, which has no host to open.
+  /// The command that puts it right, run on the host, or null.
+  final String? command;
+
+  /// How long ago it began ("4m"), or null when that is not known.
+  final String? age;
+
+  /// The host whose update page the card opens, or null.
   final String? host;
 
-  /// The one thing the row offers to do, when it offers anything: pausing the
-  /// Factory worker turns a full drain is waiting for (fast restart, R5).
+  /// The pause the card offers, or null.
   final HealthPause? pause;
+
+  /// This row with [name] in its title, for a Floor that shows several hosts.
+  HealthRow onHost(String name) => HealthRow(
+    '$title on $name',
+    detail,
+    tone: tone,
+    command: command,
+    age: age,
+    host: host,
+    pause: pause,
+  );
 }
 
 /// What the restart row offers: asking the host's drain to pause the running
@@ -688,18 +711,24 @@ List<HealthRow> factoryHealthRows(
   if (restartRow == null && health.scheduler == 'stopped') {
     rows.add(
       HealthRow(
-        'Scheduler',
-        'The factory has stopped on $host. '
-            'Nothing moves until the daemon restarts.',
+        'The factory has stopped',
+        'Nothing moves until Marshal restarts. Run this on $host:',
+        tone: HealthTone.stopped,
+        command: 'marshal daemon restart',
       ),
     );
   }
   if (restartRow == null && health.scheduler == 'stuck') {
+    final lastError = (health.lastError ?? '').trim();
     rows.add(
       HealthRow(
-        'Scheduler',
-        'The factory is stuck on $host and stopped restarting itself. '
-            '${health.lastError}',
+        'The factory is stuck',
+        lastError.isEmpty
+            ? 'Nothing moves until Marshal restarts. Run this on $host:'
+            : 'Nothing moves until Marshal restarts. The error: $lastError. '
+                  'Run this on $host:',
+        tone: HealthTone.stopped,
+        command: 'marshal daemon restart',
       ),
     );
   }
@@ -708,16 +737,19 @@ List<HealthRow> factoryHealthRows(
   // finding 2): the scheduler is inside one pass, so it is not starting the
   // next one, and the person is told that rather than left with a last good
   // pass that simply stops moving. The bridge reports the start; the threshold
-  // is the same one the bridge warns at, so the log and the screen agree.
+  // is the same one the bridge warns at, so the log and the screen agree. A
+  // stuck scheduler says the same thing and adds no second row.
   final passStartedAt = DateTime.tryParse(health.passStartedAt ?? '');
-  if (passStartedAt != null &&
+  if (health.scheduler != 'stuck' &&
+      passStartedAt != null &&
       now.difference(passStartedAt) >= factoryPassStuckAfter) {
     rows.add(
       HealthRow(
-        'Scheduler',
-        'The scheduler has been in one pass since '
-            '${exactTimeLabel(passStartedAt)}, so no work is being started.',
-        value: relativeAge(passStartedAt, now),
+        'No new work is starting',
+        'The factory has been on one step since '
+            '${exactTimeLabel(passStartedAt)}.',
+        tone: HealthTone.warning,
+        age: relativeAge(passStartedAt, now),
       ),
     );
   }
@@ -730,21 +762,14 @@ List<HealthRow> factoryHealthRows(
     final reported = (health.lastError ?? '').trim();
     rows.add(
       HealthRow(
-        'Scheduler',
-        'The last ${health.failures} passes failed: $reported',
-        value: at == null ? null : relativeAge(at, now),
-      ),
-    );
-  }
-
-  final pausedAt = DateTime.tryParse(health.forgePausedTil);
-  if (pausedAt != null && pausedAt.isAfter(now)) {
-    rows.add(
-      HealthRow(
-        'Forge',
-        'The forge asked the factory to slow down. '
-            'Pull requests are read again at ${exactTimeLabel(pausedAt)}',
-        value: 'paused',
+        health.failures == 1
+            ? 'The factory hit an error'
+            : 'The factory hit an error ${health.failures} times in a row',
+        reported.isEmpty
+            ? 'It keeps trying.'
+            : 'It keeps trying. The error: $reported',
+        tone: HealthTone.warning,
+        age: at == null ? null : relativeAge(at, now),
       ),
     );
   }
@@ -753,47 +778,10 @@ List<HealthRow> factoryHealthRows(
     final n = health.failingItems;
     rows.add(
       HealthRow(
-        'Forge',
-        '$n work ${n == 1 ? 'item' : 'items'} can\'t be read from the forge. '
-            'The factory keeps trying',
-      ),
-    );
-  }
-
-  // A paused model provider: its limit holds the turns on it, not the items,
-  // so the Floor says which provider, until when and in the provider's words.
-  // Only a pause still in force is drawn, so the row goes when the pause lifts.
-  final pausedProviders = <String>{};
-  for (final pause in health.providerPauses ?? const <FactoryProviderPause>[]) {
-    final until = DateTime.tryParse(pause.until);
-    if (until == null || !until.isAfter(now)) continue;
-    final reason = providerLimitWords(pause.reason);
-    pausedProviders.add(pause.provider);
-    rows.add(
-      HealthRow(
-        providerDisplayName(pause.provider),
-        'Paused until ${localClockLabel(until, now)}'
-        '${reason.isEmpty ? '' : ' — $reason'}',
-        value: 'paused',
-      ),
-    );
-  }
-
-  // A provider whose turns wait until a known time still has a row. A provider
-  // with work, or with every place taken, adds nothing: work simply goes
-  // elsewhere, and an item that has to wait says so in its own row. A provider
-  // already drawn as paused keeps the pause's row alone.
-  for (final pool
-      in health.providerPools ?? const <FactoryProviderPoolStatus>[]) {
-    if (pausedProviders.contains(pool.provider)) continue;
-    final retry = DateTime.tryParse(pool.retryAt ?? '');
-    if (retry == null || !retry.isAfter(now)) continue;
-    rows.add(
-      HealthRow(
-        providerDisplayName(pool.provider),
-        'Waiting until ${localClockLabel(retry, now)} before it takes more '
-        'work',
-        value: 'waiting',
+        "Checks can't be read for $n ${n == 1 ? 'item' : 'items'}",
+        'Their checks and merges wait. The factory keeps trying, and agents '
+            'keep working.',
+        tone: HealthTone.warning,
       ),
     );
   }
@@ -806,20 +794,85 @@ List<HealthRow> factoryHealthRows(
     rows.add(restartRow);
   } else if (restart != null) {
     final refused = (restart.refused ?? '').trim();
-    final String description;
     if (refused.isNotEmpty) {
-      description = 'The new build failed to start: $refused';
+      rows.add(
+        HealthRow(
+          'The new build failed to start',
+          refused,
+          tone: HealthTone.warning,
+        ),
+      );
     } else {
       final waitingFor = (restart.waitingFor ?? '').trim();
-      description =
-          'A new build is waiting to load'
-          '${waitingFor.isEmpty ? '' : ' (waiting for: $waitingFor)'}. '
-          'Run `marshal daemon restart` on $host to load it now.';
+      rows.add(
+        HealthRow(
+          'A new build is ready',
+          'It loads when nothing is running'
+              '${waitingFor.isEmpty ? '' : ' (waiting for: $waitingFor)'}. '
+              'To load it now, run this on $host:',
+          tone: HealthTone.note,
+          command: 'marshal daemon restart',
+        ),
+      );
     }
-    rows.add(HealthRow('Daemon', description));
   }
 
-  return List.unmodifiable(rows);
+  // The host's early warnings are cards too (health cards H6), after the
+  // factory's own rows. An older daemon sends the old words, which are drawn
+  // as the title unchanged.
+  for (final signal in health.signals ?? const <FactorySignal>[]) {
+    final detail = switch (signal.kind) {
+      'tmp_space' => 'Builds may start to fail.',
+      'model_failures' => 'The factory tries them again, so work is slower.',
+      'review_escape' => 'Its reviews may be missing problems.',
+      _ => '',
+    };
+    rows.add(
+      HealthRow(
+        signal.text,
+        detail,
+        tone: signal.severity == 'warn' ? HealthTone.warning : HealthTone.note,
+      ),
+    );
+  }
+
+  final indexed = rows.indexed.toList()
+    ..sort((a, b) {
+      final byTone = a.$2.tone.index.compareTo(b.$2.tone.index);
+      if (byTone != 0) return byTone;
+      return a.$1.compareTo(b.$1);
+    });
+  return List.unmodifiable([for (final row in indexed) row.$2]);
+}
+
+/// The waits that end by themselves, as the status line says them (health cards
+/// H2): the forge's pause, then each provider whose turns wait until a known
+/// time. A provider that is paused is left out, because the line above the list
+/// names it. Empty when [health] is null or every time has passed.
+List<String> factoryWaits(FactoryHealth? health, DateTime now) {
+  if (health == null) return const [];
+  final waits = <String>[];
+  final pausedAt = DateTime.tryParse(health.forgePausedTil);
+  if (pausedAt != null && pausedAt.isAfter(now)) {
+    waits.add('Checks resume at ${localClockLabel(pausedAt, now)}');
+  }
+  final pausedProviders = <String>{};
+  for (final pause in health.providerPauses ?? const <FactoryProviderPause>[]) {
+    final until = DateTime.tryParse(pause.until);
+    if (until == null || !until.isAfter(now)) continue;
+    pausedProviders.add(pause.provider);
+  }
+  for (final pool
+      in health.providerPools ?? const <FactoryProviderPoolStatus>[]) {
+    if (pausedProviders.contains(pool.provider)) continue;
+    final retry = DateTime.tryParse(pool.retryAt ?? '');
+    if (retry == null || !retry.isAfter(now)) continue;
+    waits.add(
+      '${providerDisplayName(pool.provider)} takes more work at '
+      '${localClockLabel(retry, now)}',
+    );
+  }
+  return List.unmodifiable(waits);
 }
 
 /// The prefix the bridge names an agent's own owner with
@@ -906,10 +959,13 @@ HealthRow? _restartRow(
   // over, and it is shown on the row so the person does not have to open the
   // host to learn why agents are not simply keeping on.
   final explanation = !handover && reason.isNotEmpty ? ' ($reason)' : '';
-  final description = 'Restarting to $to — $what$explanation.';
+  final upperWhat = what.isEmpty
+      ? what
+      : what[0].toUpperCase() + what.substring(1);
+  final detail = '$upperWhat$explanation.';
 
   final requestedAt = status.requestedAt;
-  final value = requestedAt == null || requestedAt <= 0
+  final age = requestedAt == null || requestedAt <= 0
       ? null
       : relativeAge(
           DateTime.fromMillisecondsSinceEpoch(requestedAt, isUtc: true),
@@ -922,9 +978,10 @@ HealthRow? _restartRow(
   final pause = _restartPause(drain, handover: handover, turns: pauseTurns);
 
   return HealthRow(
-    'Daemon',
-    description,
-    value: value,
+    'Restarting to $to',
+    detail,
+    tone: HealthTone.note,
+    age: age,
     host: host,
     pause: pause,
   );

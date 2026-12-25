@@ -696,6 +696,87 @@ func giteaJobFailed(conclusion string) bool {
 	return false
 }
 
+// BranchPRs lists the pull requests from head in this repository, in every
+// state, newest first, at most 10. It reads the repository's pull requests
+// sorted by recent update, up to 10 pages, and keeps only those from head
+// whose head repository is this one.
+func (g *giteaForge) BranchPRs(ctx context.Context, repo Repo, head string, cred Credential) ([]FactoryPR, error) {
+	head = strings.TrimSpace(head)
+	if head == "" {
+		return nil, fmt.Errorf("gitea: listing pull requests needs a branch")
+	}
+	root, err := factoryRepoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	owner, name, err := parseOwnerRepo(repo.URL)
+	if err != nil {
+		return nil, err
+	}
+	fullName := owner + "/" + name
+	basePath := root + "/pulls?state=all&sort=recentupdate"
+	out := make([]FactoryPR, 0, 10)
+	served, total := 0, -1
+	for page := 1; page <= 10 && len(out) < 10; page++ {
+		path := basePath + "&page=" + strconv.Itoa(page) + "&limit=" + strconv.Itoa(giteaPageSize)
+		req, err := g.newRequest(repo, "GET", path, nil, cred)
+		if err != nil {
+			return nil, err
+		}
+		body, header, err := g.giteaBody(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		var items []giteaPR
+		if err := json.Unmarshal(body, &items); err != nil {
+			return nil, fmt.Errorf("decode gitea pull requests: %w", err)
+		}
+		if len(items) == 0 {
+			break
+		}
+		for _, p := range items {
+			if p.Head.Ref != head {
+				continue
+			}
+			if !giteaHeadIsRepo(p, fullName) {
+				continue
+			}
+			out = append(out, giteaFactoryPR(p))
+			if len(out) >= 10 {
+				break
+			}
+		}
+		served += len(items)
+		if total < 0 {
+			if n, err := strconv.Atoi(strings.TrimSpace(header.Get("X-Total-Count"))); err == nil {
+				total = n
+			}
+		}
+		// The instance's own count is what says the list ended: Gitea's page
+		// size is configurable (MAX_RESPONSE_ITEMS), so a short page is not
+		// proof that it was the last one. Without a count, keep reading until
+		// an empty page or the 10-page bound.
+		if total >= 0 && served >= total {
+			break
+		}
+	}
+	return out, nil
+}
+
+// giteaHeadIsRepo reports whether a pull request's head is a branch of this
+// repository, not of a fork. The head's own repo name answers when the
+// instance sends it; otherwise the head and base repository ids agree for a
+// branch of the same repository.
+func giteaHeadIsRepo(p giteaPR, fullName string) bool {
+	if p.Head.Repo != nil && p.Head.Repo.FullName != "" {
+		return strings.EqualFold(p.Head.Repo.FullName, fullName)
+	}
+	if p.Head.RepoID != 0 && p.Base.RepoID != 0 {
+		return p.Head.RepoID == p.Base.RepoID
+	}
+	return true
+}
+
 // FindFactoryPR finds the pull request the factory made from a head onto a
 // base, and answers nil when the forge holds none: "not opened yet" is the
 // ordinary answer, not an error.

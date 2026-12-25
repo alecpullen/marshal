@@ -60,7 +60,7 @@ func (a *factoryAPI) Defaults(ctx context.Context, root string, repos func(strin
 	}
 	view := FactoryDefaultsView{
 		Fields:       factoryDefaultsFields(res, settings),
-		Required:     a.factoryDefaultsRequired(settings, res),
+		Required:     a.factoryDefaultsRequired(res),
 		Repositories: a.factoryDefaultsRepos(settings, repos),
 	}
 	models, unavailable := a.factoryDefaultsModels(ctx)
@@ -199,48 +199,84 @@ func factoryFieldValues(c FactoryConfig) map[string]json.RawMessage {
 	return values
 }
 
-// factoryDefaultsRequired answers the fields a draft must state itself, each
-// with the sentence a refusal would give it (spec 3 D1). A field is required
-// when no layer fills it and preflight would refuse the handoff without it:
-// both routes, the target branch when the project's repository has no default
-// branch, and native-or-workspace when neither is stated.
-func (a *factoryAPI) factoryDefaultsRequired(settings ProjectSettings, res defaultResolution) []FactoryRequiredField {
-	required := []FactoryRequiredField{}
-	add := func(name, reason string) {
-		required = append(required, FactoryRequiredField{
-			Field:  "config." + name,
-			Reason: reason + "; name one in config." + name,
-		})
+// factoryMissingSetting is one setting a configuration still lacks after the
+// project's defaults are laid under it: the field a refusal names, the sentence
+// the defaults view gives it, and the phrase a thread card lists it with.
+type factoryMissingSetting struct {
+	field  string
+	reason string
+	phrase string
+}
+
+// factoryMissingSettings answers the settings a configuration still lacks after
+// the project's defaults are laid under it: an implementer model (a route or a
+// pool), a reviewer model, the target branch when its repository has none, the
+// expected checks, the repository when none is named, and native-or-workspace
+// when neither is stated. It is the one rule factoryDefaultsRequired and a
+// thread card share, so the two lists cannot differ.
+func (a *factoryAPI) factoryMissingSettings(c FactoryConfig) []factoryMissingSetting {
+	missing := []factoryMissingSetting{}
+	add := func(field, reason, phrase string) {
+		missing = append(missing, factoryMissingSetting{field: field, reason: reason, phrase: phrase})
 	}
-	unset := func(name string) bool { return res.sources[name] == factorySourceUnset }
 	// An implementer pool fills the implementer side as a route does: a draft
 	// that inherits a default pool needs no route of its own, and telling a
 	// person to add one would give the item its own route, which beats the
 	// pool (priority routing R12).
-	if unset("implementerRouting") && unset("implementerPool") {
-		add("implementerRouting", "explicit implementer model required")
+	if len(c.ImplementerRouting) == 0 && strings.TrimSpace(c.ImplementerPool) == "" {
+		add("implementerRouting", "explicit implementer model required", "an implementer model (config.implementerRouting)")
 	}
-	if unset("reviewerRouting") {
-		add("reviewerRouting", "explicit reviewer model required")
+	if len(c.ReviewerRouting) == 0 {
+		add("reviewerRouting", "explicit reviewer model required", "a reviewer model (config.reviewerRouting)")
 	}
-	if unset("targetBranch") {
+	repoID := strings.TrimSpace(c.RepoID)
+	if repoID == "" {
+		add("repoId", "repository required", "a repository (config.repoId)")
+	} else if a != nil && a.fleet != nil && a.fleet.ws != nil {
 		// A repository's own default branch is the only other thing that could
-		// fill it, so it is required exactly when the project's intake names a
-		// repository and that repository has none. A project that names no
-		// repository gives no answer here: the draft picks one, and whether its
-		// branch is supplied depends on which one it picks.
-		if repo, ok := a.fleet.ws.Repo(strings.TrimSpace(settings.Intake.RepoID)); ok && repo.Branch == "" {
-			add("targetBranch", "target branch required")
+		// fill the target branch, so it is required exactly when the named
+		// repository has none.
+		if repo, ok := a.fleet.ws.Repo(repoID); ok && repo.Branch == "" && strings.TrimSpace(c.TargetBranch) == "" {
+			add("targetBranch", "target branch required", "the target branch (config.targetBranch)")
 		}
 	}
-	if unset("workspace") {
+	if len(c.ExpectedChecks) == 0 && !c.NoRequiredCIAcknowledged {
+		add("expectedChecks", "expected CI checks required", "the expected checks (config.expectedChecks)")
+	}
+	if !c.Native && strings.TrimSpace(c.Workspace) == "" {
 		// Native is never inherited, so an unset workspace means neither was
 		// stated: preflight refuses a handoff with neither. The sentence already
 		// names the two settings, so it carries no "; name one in ..." ending.
-		required = append(required, FactoryRequiredField{
-			Field:  "config.workspace",
-			Reason: "set config.native to true, or name a published workspace in config.workspace",
-		})
+		add("workspace", "set config.native to true, or name a published workspace in config.workspace", "native or a workspace (config.workspace)")
+	}
+	return missing
+}
+
+// ThreadResolvePlanConfig lays a project's defaults under one plan's
+// configuration as PrepareDraft does and answers the configuration and the
+// settings it still lacks. A thread card lists every missing setting from it
+// before calling PrepareDraft, so nothing hides behind another refusal.
+func (a *factoryAPI) ThreadResolvePlanConfig(req FactoryCreate) (FactoryConfig, []factoryMissingSetting, error) {
+	resolved, _, err := a.factoryResolveDefaultsWithSources(req)
+	if err != nil {
+		return FactoryConfig{}, nil, err
+	}
+	return resolved.Config, a.factoryMissingSettings(resolved.Config), nil
+}
+
+// factoryDefaultsRequired answers the fields a draft must state itself, each
+// with the sentence a refusal would give it (spec 3 D1). A field is required
+// when no layer fills it and preflight would refuse the handoff without it:
+// both routes, the target branch when the project's repository has no default
+// branch, the expected checks, and native-or-workspace when neither is stated.
+func (a *factoryAPI) factoryDefaultsRequired(res defaultResolution) []FactoryRequiredField {
+	required := []FactoryRequiredField{}
+	for _, m := range a.factoryMissingSettings(res.config) {
+		reason := m.reason
+		if m.field != "workspace" {
+			reason += "; name one in config." + m.field
+		}
+		required = append(required, FactoryRequiredField{Field: "config." + m.field, Reason: reason})
 	}
 	return required
 }

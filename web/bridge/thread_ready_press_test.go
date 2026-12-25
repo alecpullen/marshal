@@ -1015,3 +1015,42 @@ func TestAPressAfterAnUnrelatedSettingApproves(t *testing.T) {
 		}
 	}
 }
+
+// TestThreadReadyPressUsesTheFilledConfig: pressing a card whose plan stated
+// only its routes creates the drafts with the repository, branch and native the
+// card filled in.
+func TestThreadReadyPressUsesTheFilledConfig(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	fx.putSettings(t, fx.root, ProjectSettings{Intake: ProjectIntake{RepoID: "repo-1"}})
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+
+	result := fx.makeReadyCard(t, token, "Filled", map[string]any{
+		"document": plan1,
+		"key":      "one",
+		"config": map[string]any{
+			"implementerRouting":       json.RawMessage(`{"model":"test/model"}`),
+			"reviewerRouting":          json.RawMessage(`{"model":"test/model"}`),
+			"noRequiredCIAcknowledged": true,
+		},
+	})
+	card, _ := result["card"].(map[string]any)
+	cardID, _ := card["id"].(string)
+	if cardID == "" {
+		t.Fatalf("no card: %v", result)
+	}
+
+	resp, body := fx.pressCard(t, rec, cardID, contract.ThreadPressDrafts)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("press = %d %s", resp.Code, resp.Body.String())
+	}
+	ready, _ := body["ready"].(map[string]any)
+	if ready == nil || ready["state"] != "done" {
+		t.Fatalf("card after press = %v, want done", ready)
+	}
+	item := fx.itemByPlan(t, "do the first thing")
+	if item.Draft.Config.RepoID != "repo-1" || item.Draft.Config.TargetBranch != "main" || !item.Draft.Config.Native {
+		t.Fatalf("created draft config = %+v, want repo-1, main and native", item.Draft.Config)
+	}
+}

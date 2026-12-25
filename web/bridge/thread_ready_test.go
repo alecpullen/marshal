@@ -845,3 +845,163 @@ func TestAnOlderCardIsStillComparedByVersion(t *testing.T) {
 		t.Fatalf("older card after settings moved = %+v, want changed by version", view)
 	}
 }
+
+// TestThreadReadyFillsTheOnlyRepository: a plan that states only its routes and
+// the checks choice gets the project's registered repository, that repository's
+// default branch and native, in the card and in the arguments the press keeps.
+func TestThreadReadyFillsTheOnlyRepository(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	fx.putSettings(t, fx.root, ProjectSettings{Intake: ProjectIntake{RepoID: "repo-1"}})
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+
+	result := fx.makeReadyCard(t, token, "Filled", map[string]any{
+		"document": plan1,
+		"key":      "one",
+		"config": map[string]any{
+			"implementerRouting":       json.RawMessage(`{"model":"test/model"}`),
+			"reviewerRouting":          json.RawMessage(`{"model":"test/model"}`),
+			"noRequiredCIAcknowledged": true,
+		},
+	})
+	card, _ := result["card"].(map[string]any)
+	plans, _ := card["plans"].([]any)
+	if len(plans) != 1 {
+		t.Fatalf("card plans = %v, want 1", card["plans"])
+	}
+	config, _ := plans[0].(map[string]any)["config"].(map[string]any)
+	if config["repoId"] != "repo-1" || config["targetBranch"] != "main" || config["native"] != true {
+		t.Fatalf("filled config = %v, want repo-1, main and native", config)
+	}
+	stored, ok, err := fx.threads().store.Ready(rec.ID)
+	if err != nil || !ok {
+		t.Fatalf("stored card = (%v, %v)", ok, err)
+	}
+	var argsConfig FactoryConfig
+	if err := json.Unmarshal(stored.Args[0].Config, &argsConfig); err != nil {
+		t.Fatalf("stored args config: %v", err)
+	}
+	if argsConfig.RepoID != "repo-1" || argsConfig.TargetBranch != "main" || !argsConfig.Native {
+		t.Fatalf("stored args config = %+v, want repo-1, main and native", argsConfig)
+	}
+}
+
+// TestThreadReadyKeepsAStatedWorkspace: a stated workspace is left as it is and
+// native is not set beside it, and a stated repository is not replaced.
+func TestThreadReadyKeepsAStatedWorkspace(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	got := fx.srv.threadReadyFillConfig(FactoryConfig{Workspace: "ws://published", RepoID: "other", TargetBranch: "release"}, []string{"repo-1"})
+	if got.Workspace != "ws://published" || got.Native {
+		t.Fatalf("fills = %+v, want the stated workspace kept and native unset", got)
+	}
+	if got.RepoID != "other" || got.TargetBranch != "release" {
+		t.Fatalf("fills = %+v, want the stated repository and branch kept", got)
+	}
+}
+
+// TestThreadReadyDoesNotGuessBetweenRepositories: a project that names no
+// repository, with two registered on the host and none stated in the plan, is
+// refused naming config.repoId rather than guessing one of them.
+func TestThreadReadyDoesNotGuessBetweenRepositories(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	if err := fx.fleet.ws.PutRepo(Repo{
+		ID:      "repo-2",
+		URL:     filepath.Join(t.TempDir(), "other.git"),
+		Branch:  "develop",
+		OwnerID: DefaultOwnerID,
+		Forge:   "github",
+		CredRef: "test-pat",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+
+	failure := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Ambiguous",
+		"plans": []map[string]any{{
+			"document": plan1,
+			"key":      "one",
+			"config": map[string]any{
+				"implementerRouting":       json.RawMessage(`{"model":"test/model"}`),
+				"reviewerRouting":          json.RawMessage(`{"model":"test/model"}`),
+				"noRequiredCIAcknowledged": true,
+			},
+		}},
+	})
+	if !strings.Contains(failure, "config.repoId") {
+		t.Fatalf("refusal = %q, want config.repoId named", failure)
+	}
+}
+
+// TestThreadReadyListsEverythingMissing: a card whose plans state no configuration
+// and a project with no defaults is refused once, naming every setting each plan
+// lacks, and the settings advice appears once.
+func TestThreadReadyListsEverythingMissing(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	fx.putSettings(t, fx.root, ProjectSettings{Intake: ProjectIntake{RepoID: "repo-1"}})
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+
+	failure := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Missing",
+		"plans": []map[string]any{
+			{"document": plan1, "key": "one"},
+			{"document": plan2, "key": "two"},
+		},
+	})
+	const needs = "still needs: an implementer model (config.implementerRouting), a reviewer model (config.reviewerRouting), the expected checks (config.expectedChecks)."
+	for _, key := range []string{"one", "two"} {
+		if !strings.Contains(failure, fmt.Sprintf("Plan %q %s", key, needs)) {
+			t.Fatalf("refusal = %q, want what Plan %q needs", failure, key)
+		}
+	}
+	if got := strings.Count(failure, "Ask the person which to use."); got != 1 {
+		t.Fatalf("the settings line appears %d times, want once: %q", got, failure)
+	}
+}
+
+// TestThreadReadyUsesProjectDefaults: a plan that states no configuration is made
+// when the project's defaults supply an implementer pool, a reviewer route and
+// the expected checks.
+func TestThreadReadyUsesProjectDefaults(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	if _, _, err := fx.store.PutHostSettings(FactoryHostSettings{
+		Lanes: 4,
+		ProviderPools: []FactoryProviderPool{{
+			Name:   "pilot",
+			Routes: []FactoryProviderPoolRoute{{Model: "test/model"}},
+		}},
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	fx.putSettings(t, fx.root, ProjectSettings{
+		Intake: ProjectIntake{RepoID: "repo-1"},
+		FactoryDefaults: &FactoryDefaults{
+			ImplementerPool: "pilot",
+			ReviewerRouting: json.RawMessage(`{"model":"test/model"}`),
+			ExpectedChecks:  []FactoryCheckKey{{Kind: "commit_status", Name: "gate"}},
+		},
+	})
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+
+	result := fx.makeReadyCard(t, token, "Defaults", map[string]any{"document": plan1, "key": "one"})
+	card, _ := result["card"].(map[string]any)
+	plans, _ := card["plans"].([]any)
+	if len(plans) != 1 {
+		t.Fatalf("card plans = %v, want 1", card["plans"])
+	}
+	config, _ := plans[0].(map[string]any)["config"].(map[string]any)
+	if config["repoId"] != "repo-1" || config["implementerPool"] != "pilot" || config["native"] != true {
+		t.Fatalf("resolved config = %v, want repo-1, the pilot pool and native", config)
+	}
+	if checks, _ := config["expectedChecks"].([]any); len(checks) != 1 {
+		t.Fatalf("expectedChecks = %v, want the project's one check", config["expectedChecks"])
+	}
+}

@@ -782,9 +782,27 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		return contract.ThreadReady{}, threadReadyInvalid("The card was not made:\n- " + strings.Join(problems, "\n- "))
 	}
 
-	// Resolve each plan: proposal, edges, prepare, and the CI choice settled.
+	// Resolve each plan: proposal, edges, the project's defaults and every
+	// missing setting, and only then prepare and settle the CI choice.
 	resolved := make([]FactoryCreate, len(checked))
-	for at, p := range checked {
+	asksPerson := false
+	for at := range checked {
+		p := &checked[at]
+		// The plan's configuration is decoded strictly, filled with what has one
+		// answer, and stored back into the arguments the card keeps so the press
+		// sends the same settings the check read.
+		config, derr := decodeFactoryToolConfig(p.args.Config)
+		if derr != nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(derr)))
+			continue
+		}
+		config = s.threadReadyFillConfig(config, s.threadReadyProjectRepos(p.projectID))
+		raw, merr := threadReadyRawConfig(config)
+		if merr != nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(merr)))
+			continue
+		}
+		p.args.Config = raw
 		req, perr := s.factoryToolProposal(p.projectID, rec.ID+":"+p.key, p.title, p.text, specText, "",
 			nil, nil, p.args.Config, p.args.Needs, p.args.NotAlongside, p.args.AcceptanceCriteria, nil)
 		if perr != nil {
@@ -800,6 +818,25 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		)
 		for _, sentence := range edgeProblems {
 			problems = append(problems, fmt.Sprintf("Plan %q %s.", p.key, sentence))
+		}
+		// Lay the project's defaults under the filled configuration and list
+		// every setting the plan still lacks, before PrepareDraft runs.
+		_, missing, rerr := s.threadReadyPlanConfig(req)
+		if rerr != nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(rerr)))
+			continue
+		}
+		if len(missing) > 0 {
+			phrases := make([]string, 0, len(missing))
+			for _, m := range missing {
+				phrases = append(phrases, m.phrase)
+				switch m.field {
+				case "implementerRouting", "reviewerRouting", "expectedChecks":
+					asksPerson = true
+				}
+			}
+			problems = append(problems, fmt.Sprintf("Plan %q still needs: %s.", p.key, strings.Join(phrases, ", ")))
+			continue
 		}
 		if len(edgeProblems) > 0 {
 			continue
@@ -826,6 +863,9 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		checked[at].config = prepared.Config
 	}
 	if len(problems) > 0 {
+		if asksPerson {
+			problems = append(problems, "Ask the person which to use. They can also set them for the project on the project page's Defaults tab.")
+		}
 		return contract.ThreadReady{}, threadReadyInvalid("The card was not made:\n- " + strings.Join(problems, "\n- "))
 	}
 
@@ -1002,6 +1042,87 @@ func (s *Server) threadReadyItemProject(id string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// threadReadyConfigResolver is the part of the factory a card asks for a plan's
+// configuration after the project's defaults are laid under it and the settings
+// it still lacks.
+type threadReadyConfigResolver interface {
+	ThreadResolvePlanConfig(FactoryCreate) (FactoryConfig, []factoryMissingSetting, error)
+}
+
+func (s *Server) threadReadyPlanConfig(req FactoryCreate) (FactoryConfig, []factoryMissingSetting, error) {
+	if resolver, ok := s.factory.(threadReadyConfigResolver); ok && resolver != nil {
+		return resolver.ThreadResolvePlanConfig(req)
+	}
+	return req.Config, nil, nil
+}
+
+// threadReadyFillConfig fills the settings of c that have one answer: the repository when
+// repoIDs holds exactly one, the branch from that repository's default, and native when
+// neither native nor a workspace is stated. It changes nothing that is stated.
+func (s *Server) threadReadyFillConfig(c FactoryConfig, repoIDs []string) FactoryConfig {
+	if strings.TrimSpace(c.RepoID) == "" && len(repoIDs) == 1 {
+		c.RepoID = repoIDs[0]
+	}
+	if strings.TrimSpace(c.TargetBranch) == "" && strings.TrimSpace(c.RepoID) != "" &&
+		s != nil && s.fleet != nil && s.fleet.ws != nil {
+		if repo, ok := s.fleet.ws.Repo(strings.TrimSpace(c.RepoID)); ok {
+			c.TargetBranch = strings.TrimSpace(repo.Branch)
+		}
+	}
+	if !c.Native && strings.TrimSpace(c.Workspace) == "" {
+		c.Native = true
+	}
+	return c
+}
+
+// threadReadyProjectRepos answers the registered repositories that belong to a
+// plan's project: the one the project's intake names, or else every registered
+// repository whose URL names the project's own origin remote, as factory_defaults
+// and factory_projects read it. A project that names neither answers none; the
+// only repository on the host is never taken for the project's.
+func (s *Server) threadReadyProjectRepos(projectID string) []string {
+	if s == nil || s.fleet == nil || s.fleet.ws == nil {
+		return nil
+	}
+	root, ok := s.fleet.ws.ProjectRootByID(projectID)
+	if !ok || root == "" {
+		return nil
+	}
+	if intake := strings.TrimSpace(s.fleet.ws.ProjectSettingsFor(root).Intake.RepoID); intake != "" {
+		if _, ok := s.fleet.ws.Repo(intake); ok {
+			return []string{intake}
+		}
+		return nil
+	}
+	identity := s.factoryProjectIdentityOf(context.Background(), root)
+	if identity.Repository == "" {
+		return nil
+	}
+	var out []string
+	for _, repo := range s.fleet.ws.Repos() {
+		if name, ok := factoryRemoteName(repo.URL); ok && strings.EqualFold(name, identity.Repository) {
+			out = append(out, repo.ID)
+		}
+	}
+	return out
+}
+
+// threadReadyRawConfig encodes a filled configuration back as tool arguments,
+// without projectRoot: a caller's projectRoot is refused by
+// decodeFactoryToolConfig, and the bridge resolves it from the project.
+func threadReadyRawConfig(c FactoryConfig) (json.RawMessage, error) {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "projectRoot")
+	return json.Marshal(fields)
 }
 
 // threadReadyNeededTexts returns the texts of the plans key waits for, directly

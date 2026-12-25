@@ -117,6 +117,23 @@ void main() {
     expect(find.text('Let a thread be forked from a message'), findsNothing);
   });
 
+  testWidgets('Undo is offered after a drop and gone after it is used', (
+    tester,
+  ) async {
+    await open(tester, width: 390, height: 844);
+    await tester.tap(find.text('Let a thread be forked from a message'));
+    await settle(tester);
+    await tester.tap(find.text('Drop'));
+    await settle(tester);
+
+    expect(find.text('Undo'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await settle(tester);
+    expect(find.text('Undo'), findsNothing);
+    expect(find.textContaining('Reopened 1.'), findsOneWidget);
+    expect(find.text('Let a thread be forked from a message'), findsOneWidget);
+  });
+
   testWidgets('search and the limit are said in the sheet', (tester) async {
     await open(tester);
     await tester.enterText(find.byType(EditableText).last, 'internal');

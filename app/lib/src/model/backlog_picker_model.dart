@@ -150,6 +150,9 @@ class BacklogPickerModel extends ChangeNotifier {
   bool _busy = false;
   bool _disposed = false;
 
+  /// The picks the last drop dropped, for Undo.
+  List<BacklogPick> _lastDropped = const [];
+
   /// The request a drop was last sent under, so a retry of the same notes is
   /// a replay.
   String _closeKey = '';
@@ -241,6 +244,10 @@ class BacklogPickerModel extends ChangeNotifier {
 
   /// What the last drop did, in words.
   String? get outcome => _outcome;
+
+  /// Whether the last drop can still be undone: it dropped something, and
+  /// nothing was chosen or dropped since.
+  bool get canUndoDrop => _lastDropped.isNotEmpty && !_busy;
 
   List<BacklogPick> get chosen => List.unmodifiable(_chosen.values);
   bool isChosen(String id) => _chosen.containsKey(id);
@@ -416,6 +423,7 @@ class BacklogPickerModel extends ChangeNotifier {
       _limitHit = false;
     }
     _outcome = null;
+    _lastDropped = const [];
     notifyListeners();
   }
 
@@ -471,6 +479,7 @@ class BacklogPickerModel extends ChangeNotifier {
     }
     _limitHit = left || (full && fileRows(path) > rows.length);
     _outcome = null;
+    _lastDropped = const [];
     notifyListeners();
   }
 
@@ -487,6 +496,7 @@ class BacklogPickerModel extends ChangeNotifier {
     if (_busy || picks.isEmpty) return;
     _busy = true;
     _outcome = null;
+    _lastDropped = const [];
     notifyListeners();
     final dropped = <String>{};
     final refused = <String>[];
@@ -551,10 +561,69 @@ class BacklogPickerModel extends ChangeNotifier {
     _limitHit = false;
     _expanded = null;
     _outcome = [
-      if (dropped.isNotEmpty)
-        'Dropped ${dropped.length}. Reopen from the project\'s Backlog tab.',
+      if (dropped.isNotEmpty) 'Dropped ${dropped.length}.',
       if (refused.isNotEmpty) 'Not dropped: ${refused.join('; ')}.',
       if (failed.isNotEmpty) 'The drop did not finish. $failed',
+    ].join(' ');
+    _lastDropped = [
+      for (final pick in picks)
+        if (dropped.contains(pick.id)) pick,
+    ];
+    _busy = false;
+    notifyListeners();
+    await load();
+  }
+
+  /// Reopens what the last drop dropped, one entry at a time over its stored
+  /// version, then reads the backlog again. [outcome] says how many came back
+  /// and which did not and why. Does nothing while [busy] or when there is
+  /// nothing to undo.
+  Future<void> undoDrop() async {
+    if (_busy || _lastDropped.isEmpty) return;
+    final picks = _lastDropped;
+    _busy = true;
+    _outcome = null;
+    notifyListeners();
+    var reopened = 0;
+    final refused = <String>[];
+    var failed = '';
+    try {
+      for (final pick in picks) {
+        final ids = [pick.id, ...pick.also];
+        String? reason;
+        var ownFailed = false;
+        for (final id in ids) {
+          try {
+            final entry = await _bridge.backlogEntry(id);
+            if (entry.state == 'open') continue;
+            await _bridge.updateBacklogEntry(
+              id,
+              BacklogEntryUpdate(
+                requestID: mintRequestId('backlog-reopen'),
+                expectedVersion: entry.version,
+                state: 'open',
+              ),
+            );
+          } on BridgeFailure catch (error) {
+            if (id == pick.id) ownFailed = true;
+            reason = describeFailure(error);
+          }
+        }
+        if (ownFailed) {
+          refused.add('“${pick.title}”, because $reason');
+        } else {
+          reopened++;
+        }
+      }
+    } catch (error) {
+      failed = describeFailure(error);
+    }
+    if (_disposed) return;
+    _lastDropped = const [];
+    _outcome = [
+      'Reopened $reopened.',
+      if (refused.isNotEmpty) 'Not reopened: ${refused.join('; ')}.',
+      if (failed.isNotEmpty) 'The undo did not finish. $failed',
     ].join(' ');
     _busy = false;
     notifyListeners();

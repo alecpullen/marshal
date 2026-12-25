@@ -541,6 +541,28 @@ func TestPictureReviewNeutralAfterItsTime(t *testing.T) {
 	}
 }
 
+func TestPictureReviewCancelsLookAtItsTime(t *testing.T) {
+	f := newPictureReviewFixture(t)
+	f.addScreen("home.png", "home", "changed", 1, picturePNG(t, 4, 4, 1), picturePNG(t, 4, 4, 2))
+	f.p.timeout = 50 * time.Millisecond
+	// A model call that only returns when its context ends, like a slow one.
+	f.p.look = func(ctx context.Context, r factoryLookRequest) (factoryLookAnswer, error) {
+		<-ctx.Done()
+		return factoryLookAnswer{}, ctx.Err()
+	}
+	start := time.Now()
+	final, ok := f.review(f.item("h1"), f.ci("h1", 5, ""))
+	if !ok {
+		t.Fatal("check was false")
+	}
+	if final.Conclusion != "neutral" || !strings.Contains(final.LogTail, "15 minutes") {
+		t.Fatalf("check = %+v", final)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("the review waited %s for a look its budget cancelled", elapsed)
+	}
+}
+
 func TestPictureReviewResumesAfterARestart(t *testing.T) {
 	f := newPictureReviewFixture(t)
 	_, afterSHA, _ := f.addScreen("home.png", "home", "changed", 1, picturePNG(t, 4, 4, 1), picturePNG(t, 4, 4, 2))

@@ -379,6 +379,41 @@ void main() {
     expect(model.draft!.pictureReviewEnabled, isFalse);
   });
 
+  testWidgets('off with a typed token but no address says what it needs', (
+    tester,
+  ) async {
+    final calls = <(String, String)>[];
+    await _open(
+      tester,
+      putSecret: (ref, value) async => calls.add((ref, value)),
+    );
+    Btn done() => tester.widget<Btn>(find.widgetWithText(Btn, 'Done'));
+    // Off and empty: nothing blocks Done.
+    expect(done().onTap, isNotNull);
+
+    await tester.enterText(find.byType(EditableText).at(1), 'the-secret');
+    await tester.pump();
+    // The typed token cannot be stored without a project to name it for.
+    expect(done().onTap, isNull);
+    expect(
+      find.text('The Argos token needs the project address it belongs to.'),
+      findsOneWidget,
+    );
+
+    await tester.enterText(
+      find.byType(EditableText).at(0),
+      'https://app.argos-ci.com/team/site',
+    );
+    await tester.pump();
+    expect(done().onTap, isNotNull);
+
+    await tester.tap(find.widgetWithText(Btn, 'Done'));
+    await tester.pumpAndSettle();
+    expect(calls, [
+      ('vault:argos/app-2e-argos-2d-ci-2e-com/team/site', 'the-secret'),
+    ]);
+  });
+
   testWidgets('it fits a 390 px phone', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;

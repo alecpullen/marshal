@@ -113,11 +113,18 @@ class _PictureReviewState extends ChangeNotifier {
   }
 
   /// What still stands between the sheet and *Done*, if anything. Off, only an
-  /// address that is set and unreadable blocks: the bridge refuses one.
+  /// address that is set and unreadable blocks: the bridge refuses one — and a
+  /// typed token needs the project it belongs to, so it can be stored under a
+  /// reference rather than silently dropped.
   String? get blockingPart {
     if (enabled) return missingPart;
     if (projectUrl.trim().isNotEmpty && pictureReviewSite(projectUrl) == null) {
       return 'The Argos project address is not an https project page.';
+    }
+    if (showTokenField &&
+        token.text.trim().isNotEmpty &&
+        pictureReviewTokenRef(projectUrl).isEmpty) {
+      return 'The Argos token needs the project address it belongs to.';
     }
     return null;
   }
@@ -136,7 +143,7 @@ class _PictureReviewState extends ChangeNotifier {
     error = null;
     changed();
     try {
-      if (typed.isNotEmpty && (wantEnabled || wantRef.isNotEmpty)) {
+      if (typed.isNotEmpty && wantRef.isNotEmpty) {
         final stored = await model.storePictureReviewToken(
           typed,
           projectUrl: wantUrl,
@@ -225,10 +232,13 @@ class _PictureReviewBody extends StatelessWidget {
           controller: state.url,
           onChanged: (value) {
             final next = value.trim();
-            if (pictureReviewTokenRef(next) !=
-                pictureReviewTokenRef(state.projectUrl)) {
+            final before = pictureReviewTokenRef(state.projectUrl);
+            final after = pictureReviewTokenRef(next);
+            if (before.isNotEmpty && before != after) {
               // A token typed for the old project must not ride along to the
               // new one, and a stored token for the new one is shown again.
+              // An address typed from empty is the new project itself, so a
+              // token typed first is kept.
               state.token.clear();
               state.replacing = false;
             }

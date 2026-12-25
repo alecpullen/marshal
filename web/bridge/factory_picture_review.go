@@ -101,6 +101,9 @@ type factoryPictureReviews struct {
 	look     func(ctx context.Context, r factoryLookRequest) (factoryLookAnswer, error)
 	newArgos func(project argosProject, token string) *argosClient
 	sleep    func(ctx context.Context, d time.Duration)
+	// timeout is how long one review may take; factoryPictureReviewTime
+	// unless a test shortens it.
+	timeout time.Duration
 
 	mu      sync.Mutex
 	running map[string]bool
@@ -119,6 +122,7 @@ func newFactoryPictureReviews(fleet *Fleet, dir string, now func() time.Time) *f
 		dir:     dir,
 		fleet:   fleet,
 		now:     now,
+		timeout: factoryPictureReviewTime,
 		running: map[string]bool{},
 		holds:   map[string]time.Time{},
 		sem:     make(chan struct{}, factoryPictureReviewLooks),
@@ -421,7 +425,13 @@ func (p *factoryPictureReviews) check(ctx context.Context, item FactoryItem, ci 
 			delete(p.running, item.ID)
 			p.mu.Unlock()
 		}()
-		p.review(context.Background(), item, *settings, project, run)
+		// Enforce the time limit against work in flight too: the deadline
+		// cancels the semaphore wait, the model call and the Argos requests,
+		// not just the checks between steps.
+		remaining := run.StartedAt.Add(p.reviewTimeout()).Sub(p.now())
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(remaining))
+		defer cancel()
+		p.review(ctx, item, *settings, project, run)
 	}()
 	return p.checkFromRun(project, run), true
 }
@@ -670,9 +680,17 @@ func (p *factoryPictureReviews) runningRun(itemID, head string, build int) (fact
 	return factoryPictureRun{}, false
 }
 
+// reviewTimeout is how long one review may take.
+func (p *factoryPictureReviews) reviewTimeout() time.Duration {
+	if p.timeout > 0 {
+		return p.timeout
+	}
+	return factoryPictureReviewTime
+}
+
 // review reads one build, looks at its changed screens and records the result.
 func (p *factoryPictureReviews) review(ctx context.Context, item FactoryItem, settings PictureReview, project argosProject, run factoryPictureRun) {
-	deadline := run.StartedAt.Add(factoryPictureReviewTime)
+	deadline := run.StartedAt.Add(p.reviewTimeout())
 	expired := func() bool {
 		return p.now().After(deadline) || ctx.Err() != nil
 	}
@@ -859,6 +877,12 @@ func (p *factoryPictureReviews) review(ctx context.Context, item FactoryItem, se
 	}
 	if unsupported {
 		neutral(errPictureLookUnsupported.Error())
+		return
+	}
+	if expired() {
+		// The budget ended a look in flight: say so rather than blaming the
+		// model for the pictures it never got to.
+		neutral("the picture review did not finish within 15 minutes")
 		return
 	}
 	if skipped*2 > len(screens) && len(screens) > 0 {

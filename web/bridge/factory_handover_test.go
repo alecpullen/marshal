@@ -207,35 +207,69 @@ func TestAHandoverIsOnlyFromAPoolsAgent(t *testing.T) {
 	}
 }
 
-// TestTheNewWorkerIsToldOfTheUnfinishedWork pins that a new implementer whose
-// checkout holds the first worker's work is told so, and that no other turn is.
+// TestTheNewWorkerIsToldOfTheUnfinishedWork pins that the sentence is given only
+// when a carry was recorded in the new worker's checkout, and only to its first
+// implement turn: a turn after a completed one, a checkout that was carried
+// nothing into, and a worker that was not handed the work are all told nothing.
 func TestTheNewWorkerIsToldOfTheUnfinishedWork(t *testing.T) {
-	seat := FactoryProviderPoolRoute{Model: "agent:claude/haiku", Thinking: "low"}
-	old := FactoryWorker{AgentID: "old", SessionID: "s-old", Role: "implementer", SpawnEffectID: "spawn-old", Parked: true}
-	fresh := FactoryWorker{AgentID: "new", SessionID: "s-new", Role: "implementer", SpawnEffectID: "spawn-new"}
-	i := FactoryItem{
-		ID:      "item-1",
-		Workers: []FactoryWorker{old, fresh},
-		Effects: []FactoryEffect{{ID: "spawn-old", Kind: "spawn", Status: "completed", WorkerRole: "implementer", PoolRoute: &seat}},
+	fx := newHandoverFixture(t)
+	ctx := context.Background()
+	g := fx.g
+	if err := os.WriteFile(filepath.Join(fx.fromDir, "work.txt"), []byte("first\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	behind := factoryCheckoutBehindSection("aaa", "bbb", "marshal/factory/item-1")
-	if got := handedOverPrompt(i, fresh, behind); got != factoryHandedOverSection {
-		t.Fatalf("the new worker's handover = %q, want the unfinished-work sentence", got)
+	gitText(t, fx.fromDir, "add", "work.txt")
+	gitText(t, fx.fromDir, "commit", "-m", "the first worker")
+	item := fx.item
+	item.Workers = []FactoryWorker{fx.from, fx.to}
+	firstTurn := FactoryEffect{ID: "implement-to", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Worker: &fx.to}
+
+	// Before any carry the worker is told nothing, even on its first turn.
+	item.Effects = []FactoryEffect{firstTurn}
+	if got := g.handedOverPrompt(ctx, item, fx.to); got != "" {
+		t.Fatalf("a worker with no carry was told of a handover: %q", got)
 	}
-	if got := handedOverPrompt(i, fresh, ""); got != "" {
-		t.Fatalf("a checkout with nothing behind was told of a handover: %q", got)
+	if carried, err := g.carryUnfinishedWork(ctx, item, fx.from, fx.to, fx.to.SpawnEffectID); err != nil || !carried {
+		t.Fatalf("carry = %v, %v; want the work carried", carried, err)
 	}
-	if got := handedOverPrompt(i, old, behind); got != "" {
+	if got := g.handedOverPrompt(ctx, item, fx.to); got != factoryHandedOverSection {
+		t.Fatalf("the new worker's first turn = %q, want the unfinished-work sentence", got)
+	}
+	// The first worker is not the new worker, and a worker never handed the work
+	// is not told of it.
+	if got := g.handedOverPrompt(ctx, item, fx.from); got != "" {
 		t.Fatalf("the first worker was told of a handover: %q", got)
 	}
-	if !strings.Contains(factoryHandedOverSection, "git log and git status") {
-		t.Fatalf("the sentence does not tell the worker how to read its checkout: %q", factoryHandedOverSection)
+	// A completed implement turn of the new worker means it has already been
+	// told: later turns are not told again.
+	done := firstTurn
+	done.Status = "completed"
+	item.Effects = []FactoryEffect{done}
+	if got := g.handedOverPrompt(ctx, item, fx.to); got != "" {
+		t.Fatalf("a later turn was told of the handover again: %q", got)
 	}
 }
 
-// TestAFailedCarryDoesNotFailTheSpawn pins that a handover which cannot be made
-// is logged and does not touch the new checkout, so the spawn is not failed by
-// it and the new worker starts from the last published commit.
+// TestACleanCheckoutIsNotTold pins that a new worker whose checkout had nothing
+// to carry is not told of a handover, even when its checkout is behind.
+func TestACleanCheckoutIsNotTold(t *testing.T) {
+	fx := newHandoverFixture(t)
+	ctx := context.Background()
+	item := fx.item
+	item.Workers = []FactoryWorker{fx.from, fx.to}
+	item.Effects = []FactoryEffect{{ID: "implement-to", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Worker: &fx.to}}
+	if carried, err := fx.g.carryUnfinishedWork(ctx, item, fx.from, fx.to, fx.to.SpawnEffectID); err != nil || carried {
+		t.Fatalf("carry = %v, %v; want nothing carried", carried, err)
+	}
+	if got := fx.g.handedOverPrompt(ctx, item, fx.to); got != "" {
+		t.Fatalf("a checkout with nothing carried was told of a handover: %q", got)
+	}
+}
+
+// TestAFailedCarryDoesNotFailTheSpawn pins that a handover which is refused is
+// reported as the refusal it is, moves nothing in the new checkout, records no
+// carry, and does not fail the spawn: the new worker starts from the last
+// published commit.
 func TestAFailedCarryDoesNotFailTheSpawn(t *testing.T) {
 	fx := newHandoverFixture(t)
 	ctx := context.Background()
@@ -244,15 +278,28 @@ func TestAFailedCarryDoesNotFailTheSpawn(t *testing.T) {
 	}
 	gitText(t, fx.fromDir, "add", "work.txt")
 	gitText(t, fx.fromDir, "commit", "-m", "the first worker")
-	// The first worker's record no longer names its session: the carry is
-	// refused, and the handover answers without a failure.
+	// The first worker's record no longer names its session, so its checkout is
+	// not the item's: the carry is refused for that reason.
 	stale := fx.from
 	stale.SessionID = "s-stale"
 	item := fx.item
 	item.Workers = []FactoryWorker{stale}
-	item.Effects = []FactoryEffect{{ID: "spawn-from", Kind: "spawn", Status: "completed", WorkerRole: "implementer", PoolRoute: &FactoryProviderPoolRoute{Model: "agent:claude/haiku"}}}
+	_, err := fx.g.carryUnfinishedWork(ctx, item, stale, fx.to, fx.to.SpawnEffectID)
+	if err == nil || !strings.Contains(err.Error(), "ownership mismatch") {
+		t.Fatalf("carry error = %v, want the ownership refusal", err)
+	}
+	if head := gitText(t, fx.toDir, "rev-parse", "HEAD"); head != fx.base {
+		t.Fatalf("a refused carry moved the new checkout to %s", head)
+	}
+	if status := handoverStatus(t, fx.toDir); status != "" {
+		t.Fatalf("a refused carry left changes in the new checkout: %q", status)
+	}
+	if cfg := gitText(t, fx.toDir, "config", "--local", "--list"); strings.Contains(cfg, factoryCarriedConfigKey+"=") {
+		t.Fatalf("a refused carry recorded a carry:\n%s", cfg)
+	}
+	// The spawn hook logs the refusal and returns: it cannot fail the spawn.
 	fx.g.fleet.handOverUnfinishedWork(ctx, item, fx.to)
 	if head := gitText(t, fx.toDir, "rev-parse", "HEAD"); head != fx.base {
-		t.Fatalf("a failed handover moved the new checkout to %s", head)
+		t.Fatalf("the spawn hook moved the new checkout to %s", head)
 	}
 }

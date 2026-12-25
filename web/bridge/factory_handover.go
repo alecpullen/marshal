@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 )
 
 // Factory provider lists, L8: when an agent runs out and a new implementer takes
@@ -80,7 +79,10 @@ func (g *factoryGit) carryUnfinishedWork(ctx context.Context, item FactoryItem, 
 		return false, err
 	}
 	if _, err := g.git(ctx, fromDir, "merge-base", "--is-ancestor", toHead, head); err != nil {
-		return false, fmt.Errorf("factory: the first worker's head %s does not descend from the new worker's head %s", head, toHead)
+		if isGitExit(err, 1) {
+			return false, fmt.Errorf("factory: the first worker's head %s does not descend from the new worker's head %s", head, toHead)
+		}
+		return false, fmt.Errorf("factory: checking the first worker's head: %w", err)
 	}
 	status, err := g.git(ctx, fromDir, "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 	if err != nil {
@@ -91,15 +93,19 @@ func (g *factoryGit) carryUnfinishedWork(ctx context.Context, item FactoryItem, 
 	}
 	// The unfinished work is snapshotted on the first worker's head, under a
 	// ref of its own. The index is restored and the ref removed on every path.
+	// The cleanup runs even when the caller's context is already cancelled
+	// (quiesce, shutdown), so the parked worker's index and ref are never left
+	// behind by a cancelled spawn.
+	cleanup := context.WithoutCancel(ctx)
 	staged, kept := false, false
 	defer func() {
 		if staged {
-			if _, rerr := g.git(ctx, fromDir, "reset", "--quiet", "HEAD"); rerr != nil {
+			if _, rerr := g.git(cleanup, fromDir, "reset", "--quiet", "HEAD"); rerr != nil {
 				slog.Default().Warn("webbridge: a handover could not restore the first worker's index", "item", item.ID, "err", rerr)
 			}
 		}
 		if kept {
-			if _, rerr := g.git(ctx, fromDir, "update-ref", "-d", ref); rerr != nil {
+			if _, rerr := g.git(cleanup, fromDir, "update-ref", "-d", ref); rerr != nil {
 				slog.Default().Warn("webbridge: a handover could not remove its ref", "item", item.ID, "ref", ref, "err", rerr)
 			}
 		}
@@ -136,8 +142,18 @@ func (g *factoryGit) carryUnfinishedWork(ctx context.Context, item FactoryItem, 
 	if _, err := g.git(ctx, toDir, "reset", "--quiet", head); err != nil {
 		return false, err
 	}
+	// The carry is recorded in the new checkout, under the spawn effect that
+	// started the worker, so the worker's first turn knows it was told of the
+	// unfinished work and a turn after a failed carry is not.
+	if _, err := g.git(ctx, toDir, "config", "--local", factoryCarriedConfigKey, effectID); err != nil {
+		return true, fmt.Errorf("factory: recording the carried work: %w", err)
+	}
 	return true, nil
 }
+
+// factoryCarriedConfigKey is the git config key a new worker's checkout records
+// a carry under: the spawn effect of the worker the carry was made for.
+const factoryCarriedConfigKey = "marshal.factory-carried"
 
 // handOverUnfinishedWork gives a new implementer the unfinished work of the
 // worker an agent's limit parked, when the pool started that worker on an
@@ -149,12 +165,14 @@ func (f *Fleet) handOverUnfinishedWork(ctx context.Context, item FactoryItem, to
 		return
 	}
 	carried, err := newFactoryGit(f).carryUnfinishedWork(ctx, item, *from, to, to.SpawnEffectID)
-	if err != nil {
+	switch {
+	case err != nil && carried:
+		slog.Default().Warn("webbridge: a new worker took the first worker's unfinished work, but the carry could not be recorded; its first turn is not told of it",
+			"item", item.ID, "from", from.AgentID, "to", to.AgentID, "reason", err)
+	case err != nil:
 		slog.Default().Warn("webbridge: a new worker could not take the first worker's unfinished work; it starts from the last published commit",
 			"item", item.ID, "from", from.AgentID, "to", to.AgentID, "reason", err)
-		return
-	}
-	if carried {
+	case carried:
 		slog.Default().Info("webbridge: a new worker took the first worker's unfinished work", "item", item.ID, "from", from.AgentID, "to", to.AgentID)
 	}
 }
@@ -163,10 +181,32 @@ func (f *Fleet) handOverUnfinishedWork(ctx context.Context, item FactoryItem, to
 // left in its checkout.
 const factoryHandedOverSection = "Another worker began this round and its provider ran out. Its unfinished commits and changes are in your checkout: read them with git log and git status, keep what is right, and carry on from there.\n"
 
+// factoryFirstImplementTurn reports whether worker has completed no implement
+// turn yet: the turn being prepared for it is then the first one it is given.
+func factoryFirstImplementTurn(item FactoryItem, worker FactoryWorker) bool {
+	for _, e := range item.Effects {
+		if e.Kind == "implement" && e.Status == "completed" && e.Worker != nil && e.Worker.SpawnEffectID == worker.SpawnEffectID {
+			return false
+		}
+	}
+	return true
+}
+
 // handedOverPrompt is the handover sentence an implement turn is given, or ""
-// when the turn's worker took over no unfinished work.
-func handedOverPrompt(item FactoryItem, worker FactoryWorker, checkoutBehind string) string {
-	if strings.TrimSpace(checkoutBehind) == "" || factoryHandoverFrom(item, worker.SpawnEffectID) == nil {
+// when the turn's worker was not handed unfinished work. The sentence is given
+// only when a carry into the worker's checkout was recorded, and only to its
+// first implement turn: a carry that was refused or moved nothing records none,
+// and a later turn of the same worker is not told again.
+func (g *factoryGit) handedOverPrompt(ctx context.Context, item FactoryItem, worker FactoryWorker) string {
+	if !factoryFirstImplementTurn(item, worker) {
+		return ""
+	}
+	dst, err := g.ownedCheckout(item, worker)
+	if err != nil {
+		return ""
+	}
+	got, err := g.git(ctx, dst.Project, "config", "--local", "--get", factoryCarriedConfigKey)
+	if err != nil || got != worker.SpawnEffectID {
 		return ""
 	}
 	return factoryHandedOverSection

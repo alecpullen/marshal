@@ -1166,8 +1166,8 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			// has commits of its own — so the implementer is told both heads
 			// and catches it up itself.
 			checkoutBehind = factoryCheckoutBehindSection(remote, head, item.Branch)
-			handedOver = handedOverPrompt(item, worker, checkoutBehind)
 		}
+		handedOver = git.handedOverPrompt(ctx, item, worker)
 	}
 	// A stored check holds only a chosen excerpt of its log and the ref naming
 	// the blob with the whole log; the prompt's round-causes section hydrates

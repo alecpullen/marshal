@@ -199,6 +199,9 @@ type studioTagKey struct {
 type studioTags struct {
 	mu   sync.Mutex
 	tags map[studioTagKey]string
+	// current names the version a file had when it was last tagged, so adding
+	// a version forgets the previous one without scanning the whole cache.
+	current map[string]studioTagKey
 }
 
 // tag answers the content tag of the file name in root: the first 32
@@ -225,16 +228,17 @@ func (t *studioTags) tag(dir string, root fs.FS, name string, info fs.FileInfo) 
 		f.Close()
 	}
 
+	slot := dir + "\x00" + name
 	t.mu.Lock()
 	if t.tags == nil {
 		t.tags = make(map[studioTagKey]string)
+		t.current = make(map[string]studioTagKey)
 	}
-	for k := range t.tags {
-		if k.dir == dir && k.name == name {
-			delete(t.tags, k)
-		}
+	if previous, ok := t.current[slot]; ok && previous != key {
+		delete(t.tags, previous)
 	}
 	t.tags[key] = tag
+	t.current[slot] = key
 	t.mu.Unlock()
 	return tag
 }
@@ -325,31 +329,7 @@ type studioEncoding struct {
 // above zero and at least the plain file's. Brotli comes before gzip at equal
 // quality.
 func studioEncodings(accept []string) (try []studioEncoding, identity bool) {
-	explicit := studioAcceptedQualities(accept)
-	quality := func(name string) float64 {
-		if q, ok := explicit[name]; ok {
-			return q
-		}
-		return explicit["*"] // zero when absent
-	}
-	brQuality, gzipQuality := quality("br"), quality("gzip")
-	identityQuality, ok := explicit["identity"]
-	if !ok {
-		if wildcard, hasWildcard := explicit["*"]; !hasWildcard || wildcard != 0 {
-			// Keep identity available if no sidecar can be served. Its
-			// implicit quality is the lowest accepted coding's, so every
-			// accepted coding the client named can still be tried.
-			identityQuality = 0
-			for _, q := range []float64{brQuality, gzipQuality} {
-				if q > 0 && (identityQuality == 0 || q < identityQuality) {
-					identityQuality = q
-				}
-			}
-			if identityQuality == 0 {
-				identityQuality = 1
-			}
-		}
-	}
+	brQuality, gzipQuality, identityQuality := studioCodingQualities(accept)
 
 	candidates := []struct {
 		enc     studioEncoding
@@ -367,6 +347,37 @@ func studioEncodings(accept []string) (try []studioEncoding, identity bool) {
 		}
 	}
 	return try, identityQuality > 0
+}
+
+// studioCodingQualities answers the effective quality of each coding this
+// server knows, an unspecified one from the wildcard. An unnamed identity is
+// the fallback: available unless the wildcard refuses it, at the lowest
+// accepted compressed coding's quality so every accepted coding can still be
+// tried, or 1 when none is accepted.
+func studioCodingQualities(accept []string) (brQuality, gzipQuality, identityQuality float64) {
+	explicit := studioAcceptedQualities(accept)
+	quality := func(name string) float64 {
+		if q, ok := explicit[name]; ok {
+			return q
+		}
+		return explicit["*"] // zero when absent
+	}
+	brQuality, gzipQuality = quality("br"), quality("gzip")
+	var ok bool
+	identityQuality, ok = explicit["identity"]
+	if !ok {
+		if wildcard, hasWildcard := explicit["*"]; !hasWildcard || wildcard != 0 {
+			for _, q := range []float64{brQuality, gzipQuality} {
+				if q > 0 && (identityQuality == 0 || q < identityQuality) {
+					identityQuality = q
+				}
+			}
+			if identityQuality == 0 {
+				identityQuality = 1
+			}
+		}
+	}
+	return brQuality, gzipQuality, identityQuality
 }
 
 // A sidecar is useful only alongside the matching build asset. An older
@@ -433,22 +444,7 @@ func studioAcceptedQualities(values []string) map[string]float64 {
 // An implicit identity coding is the fallback. An explicit identity quality
 // can outrank gzip, and an explicit gzip quality overrides the wildcard.
 func studioEncodingQuality(values []string) (gzipQuality, identityQuality float64) {
-	explicit := studioAcceptedQualities(values)
-
-	gzipQuality, ok := explicit["gzip"]
-	if !ok {
-		gzipQuality = explicit["*"]
-	}
-	identityQuality, ok = explicit["identity"]
-	if !ok {
-		if wildcard, ok := explicit["*"]; !ok || wildcard != 0 {
-			// Keep identity available if the gzip sidecar cannot be served.
-			identityQuality = gzipQuality
-			if identityQuality == 0 {
-				identityQuality = 1
-			}
-		}
-	}
+	_, gzipQuality, identityQuality = studioCodingQualities(values)
 	return gzipQuality, identityQuality
 }
 

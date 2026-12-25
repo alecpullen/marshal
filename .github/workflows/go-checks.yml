@@ -699,11 +699,6 @@ jobs:
       - name: Studio drain journey (Linux, virtual display)
         if: needs.changes.outputs.app == 'true'
         run: xvfb-run -a flutter test integration_test/daemon_drain_test.dart -d linux
-      # The Studio's build is what every install ships beside the binaries, at
-      # share/marshal/studio, and what a local daemon serves at /. Its base href
-      # is `/`, and `--no-web-resources-cdn` makes the build fetch the CanvasKit
-      # engine from this server instead of gstatic, so a private network that
-      # cannot reach the CDN still starts it.
       # Brotli sidecars are what a browser that accepts them downloads instead
       # of gzip; compress-studio.sh writes them when the brotli program is
       # installed and says so when it is not.
@@ -712,6 +707,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends brotli
+      # The Studio's build is what every install ships beside the binaries, at
+      # share/marshal/studio, and what a local daemon serves at /. Its base href
+      # is `/`, and `--no-web-resources-cdn` makes the build fetch the CanvasKit
+      # engine from this server instead of gstatic, so a private network that
+      # cannot reach the CDN still starts it.
       - name: Build the Studio for /
         if: needs.changes.outputs.app == 'true'
         run: |

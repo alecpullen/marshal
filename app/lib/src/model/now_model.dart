@@ -17,7 +17,7 @@ import 'floor_list_model.dart'
         floorNowLine,
         floorWaitGroupOf,
         rowPriorityOf;
-import 'floor_model.dart' show FloorOrderSummary;
+import 'floor_model.dart' show FloorOrderSummary, awaitedCheckWords;
 import 'inbox_model.dart' show Ask;
 import 'merge_phase.dart';
 import 'nav_model.dart' show projectName;
@@ -100,8 +100,8 @@ class NowEntry {
   /// Blocks other work: sorts first in [NowGroupKind.needsYou].
   final bool blocking;
 
-  /// This entry, listed under [kind].
-  NowEntry _in(NowGroupKind kind) => NowEntry(
+  /// This entry, listed under [kind], with [ask] attached when given.
+  NowEntry _in(NowGroupKind kind, {Ask? ask}) => NowEntry(
     host: host,
     id: id,
     kind: kind,
@@ -109,7 +109,7 @@ class NowEntry {
     sentence: sentence,
     where: where,
     since: since,
-    ask: ask,
+    ask: ask ?? this.ask,
     order: order,
     item: item,
     priority: priority,
@@ -261,8 +261,22 @@ List<NowGroup> nowGroups({
         ready.add(entry._in(NowGroupKind.ready));
       case FloorWaitGroup.merged:
         doneToday.add(entry._in(NowGroupKind.doneToday));
-      case FloorWaitGroup.you ||
-          FloorWaitGroup.queued ||
+      case FloorWaitGroup.you:
+        // A check waiting for a person outside Marshal lists the item under
+        // Needs you; any other person wait is shown through its ask only.
+        if (awaitedCheckWords(status) != null) {
+          // The item's own asks belong to this entry: listing them again in
+          // Needs you would show the item twice and double the badge. The
+          // first match is attached so it can still be answered inline.
+          final matched = asksForOrder(order);
+          needsYou.add(
+            entry._in(
+              NowGroupKind.needsYou,
+              ask: matched.isEmpty ? null : matched.first,
+            ),
+          );
+        }
+      case FloorWaitGroup.queued ||
           FloorWaitGroup.working ||
           FloorWaitGroup.checks ||
           FloorWaitGroup.ready ||

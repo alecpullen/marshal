@@ -14,7 +14,11 @@ import 'factory_priority.dart';
 import 'factory_hold.dart';
 import 'inference_model.dart' show providerOfModel;
 import 'floor_model.dart'
-    show FloorOrderSummary, FloorUnreadableRow, workerAskReason;
+    show
+        FloorOrderSummary,
+        FloorUnreadableRow,
+        awaitedCheckWords,
+        workerAskReason;
 import 'merge_order.dart' show shortItemID;
 import 'merge_phase.dart';
 import 'provider_words.dart';
@@ -789,6 +793,8 @@ String _nowLine(
       if ((order.workerAsk?.text ?? '').trim().isNotEmpty) {
         return workerAskReason(order.workerAsk);
       }
+      final awaited = awaitedCheckWords(status);
+      if (awaited != null) return awaited;
       return 'Waits for you';
     case FloorWaitGroup.working:
       // The bridge's own reason comes first: while the recovery pass is

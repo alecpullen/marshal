@@ -361,6 +361,21 @@ func (f *giteaFakeServer) Checks(head string, checks ...factoryforgetest.Check) 
 	}
 }
 
+// describe sets the description on the newest status the fake holds for one
+// context on a head, which is what a forge reports for a status that waits for
+// a person.
+func (f *giteaFakeServer) describe(head, context, text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	statuses := f.statuses[head]
+	for n := len(statuses) - 1; n >= 0; n-- {
+		if statuses[n].context == context {
+			statuses[n].description = text
+			return
+		}
+	}
+}
+
 // fakeJobName is the name Gitea gives the job a status context reports: the
 // job is one part of the context, so "Build / test (push)" names a job called
 // "test". A context with no parts is its own job name.
@@ -1435,5 +1450,66 @@ func TestGiteaBranchDeleteSettlesARefusedDeleteByReadingTheBranch(t *testing.T) 
 				t.Fatalf("a branch the instance no longer holds was reported as a failure: %v", err)
 			}
 		})
+	}
+}
+
+// TestGiteaStatusWaitingForAPersonIsPending: a failed commit status whose words
+// say a person has to decide is kept as pending, carries its words, its link
+// and when it was created, and looks for no job log.
+func TestGiteaStatusWaitingForAPersonIsPending(t *testing.T) {
+	fake := newGiteaFake(t)
+	fake.Open("marshal/factory/item", "main", "head-1")
+	const checkName = "Argos / approval (pull_request)"
+	const words = "328 added — waiting for your decision"
+	fake.Checks("head-1", factoryforgetest.Check{
+		Kind: "commit_status", Name: checkName,
+		Status: "completed", Conclusion: "failure",
+		URL: "https://argos.example.com/approval/1", Log: "boom",
+	})
+	fake.describe("head-1", checkName, words)
+
+	ci, err := observeCI(t, fake, "head-1")
+	if err != nil {
+		t.Fatalf("observe CI: %v", err)
+	}
+	if !ci.Complete || len(ci.Checks) != 1 {
+		t.Fatalf("ci=%+v", ci)
+	}
+	c := ci.Checks[0]
+	if c.Status != "pending" || c.Conclusion != "" {
+		t.Fatalf("status=%q conclusion=%q, want pending with no conclusion", c.Status, c.Conclusion)
+	}
+	if c.Awaits != words {
+		t.Fatalf("awaits=%q, want %q", c.Awaits, words)
+	}
+	if c.URL != "https://argos.example.com/approval/1" {
+		t.Fatalf("url=%q", c.URL)
+	}
+	if c.StartedAt == nil || c.StartedAt.IsZero() {
+		t.Fatalf("startedAt=%v, want the status's creation time", c.StartedAt)
+	}
+	if c.LogTail != "" {
+		t.Fatalf("logTail=%q, want none: a waiting status looks for no job log", c.LogTail)
+	}
+}
+
+// TestGiteaTargetStatusWaitingForAPersonIsNotAFailure: on the target branch too,
+// a status that waits for a person is not read as a shared failure.
+func TestGiteaTargetStatusWaitingForAPersonIsNotAFailure(t *testing.T) {
+	fake := newGiteaFake(t)
+	fake.Open("marshal/factory/item", "main", "target-head")
+	const checkName = "Argos / approval (pull_request)"
+	fake.Checks("target-head", factoryforgetest.Check{
+		Kind: "commit_status", Name: checkName,
+		Status: "completed", Conclusion: "failure", Log: "boom",
+	})
+	fake.describe("target-head", checkName, "328 added — waiting for your decision")
+	reader, err := bridge.FactoryCheckReaderFor(fake.forge(t))
+	if err != nil {
+		t.Fatalf("Gitea reads a check: %v", err)
+	}
+	got, found, err := reader.ReadFactoryCheck(context.Background(), fake.repo(), "target-head", bridge.FactoryCheckKey{Kind: "commit_status", Name: checkName}, bridge.Credential{Kind: "pat"})
+	if err != nil || !found || got != "" {
+		t.Fatalf("waiting status on target = %q found=%v err=%v, want empty conclusion and found", got, found, err)
 	}
 }

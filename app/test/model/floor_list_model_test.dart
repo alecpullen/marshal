@@ -33,9 +33,11 @@ void main() {
     String? effectivePriority,
     String? inheritedFrom,
     String? route,
+    FactoryAwaitedCheck? awaitedCheck,
   }) => FactoryItemStatus(
     route: route == null ? null : FactoryProviderPoolRoute(model: route),
     itemID: id,
+    awaitedCheck: awaitedCheck,
     cause: cause,
     next: next,
     nextRound: 0,
@@ -1549,6 +1551,73 @@ void main() {
       expect(row.priority.own, FactoryPriority.high);
       expect(row.priority.effective, FactoryPriority.high);
       expect(row.priority.inherited, isFalse);
+    });
+  });
+
+  group('a check that waits for a person', () {
+    const awaited = FactoryAwaitedCheck(
+      name: 'Approval within Argos',
+      detail: '328 added — waiting for your decision',
+      url: 'https://argos.example.com/approval/1',
+    );
+
+    FloorListRow rowOf({FactoryDecision? decision}) {
+      final item = factoryItem(
+        id: 'item-1',
+        title: 'Argos',
+        state: 'checking',
+        decision: decision,
+      );
+      final orders = buildFloorModel(
+        items: [(host: 'strix', item: item)],
+        independentAgents: const [],
+        hosts: const <HostCapacity>[],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        queueHost: 'strix',
+        queueRows: [
+          QueueRow(
+            entry: FactoryQueueEntry.fromJson({
+              'itemId': 'item-1',
+              'lane': false,
+              'waiting': 'ci',
+            }),
+            item: item,
+            on: const [],
+          ),
+        ],
+      ).allOrders;
+      final statuses = {
+        ('strix', 'item-1'): statusOf(
+          id: 'item-1',
+          waitingOn: 'person',
+          awaitedCheck: awaited,
+          waitingSince: now
+              .subtract(const Duration(hours: 2))
+              .toIso8601String(),
+        ),
+      };
+      return floorListGroups(
+        orders,
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      ).expand((group) => group.rows).single;
+    }
+
+    test('an item whose check waits for a person is in Needs you and names the check', () {
+      final row = rowOf();
+
+      expect(row.group, FloorWaitGroup.you);
+      expect(row.nowLine, 'Waiting for you: Approval within Argos');
+      expect(row.action, 'Open');
+    });
+
+    test('a decision is worded before the awaited check', () {
+      final row = rowOf(decision: question('Ship it?'));
+
+      expect(row.group, FloorWaitGroup.you);
+      expect(row.nowLine, 'Ship it?');
     });
   });
 }

@@ -92,6 +92,9 @@ type FactoryItemStatus struct {
 	// it is waiting on checks that have already answered. It is empty for every
 	// other wait, whose reason is the WaitingOn vocabulary itself.
 	WaitingReason string `json:"waitingReason,omitempty"`
+	// AwaitedCheck is the check a person has to decide on, when that is all the item
+	// waits for. It is nil otherwise.
+	AwaitedCheck *FactoryAwaitedCheck `json:"awaitedCheck,omitempty"`
 	// Route is the route the item's implementer turn runs on when its
 	// approved implementer pool admitted the turn on one: the canonical model
 	// reference and optional effort the effect selected (factory provider
@@ -161,6 +164,15 @@ type FactoryItemStatus struct {
 	// person should most likely take. It is present only when the item holds a
 	// decision, and it is derived on request like the rest of the status.
 	Explain *FactoryExplain `json:"explain,omitempty"`
+}
+
+// FactoryAwaitedCheck is a check that waits for a person's decision outside Marshal.
+type FactoryAwaitedCheck struct {
+	Name string `json:"name"`
+	// Detail is the check's own words.
+	Detail string `json:"detail"`
+	// URL is where the person decides, or empty when the check carries no link.
+	URL string `json:"url,omitempty"`
 }
 
 // FactoryExplain is a stop told plainly: what happened, its cause, what the

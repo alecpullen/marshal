@@ -25,6 +25,7 @@ import '../kit/kit.dart';
 import '../shared/phone_back.dart';
 import 'activity_block.dart';
 import 'agents_tab.dart';
+import 'awaited_check_block.dart';
 import '../now/now_asks.dart' show ItemPageHold, NowAskDesk;
 import 'item_asks.dart';
 import 'overview_sections.dart';
@@ -762,6 +763,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         held != null ||
         why != null ||
         widget.workerAsks.isNotEmpty ||
+        (live && item.awaitedCheck != null) ||
         item.planChange?.awaitingPerson == true ||
         (!ready && (item.asks.isNotEmpty || item.completionReceipt != null));
     final column = <Widget>[
@@ -795,6 +797,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       // The Why region leads when the item waits on a person, has stopped
       // or has failed (D12).
       if (why != null) ...[why, const SizedBox(height: Space.s16)],
+      if (live && item.awaitedCheck != null) ...[
+        AwaitedCheckBlock(check: item.awaitedCheck!),
+        const SizedBox(height: Space.s16),
+      ],
       // One stop is freezing this many queued items (blast radius design
       // D2): the card says so concisely beside the stage.
       // With an ask, its card says it under the decision instead.

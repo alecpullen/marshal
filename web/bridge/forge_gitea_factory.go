@@ -412,6 +412,10 @@ func (g *giteaForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha string
 			URL:        s.TargetURL,
 			ObservedAt: ci.ObservedAt,
 		}
+		if !s.CreatedAt.IsZero() {
+			created := s.CreatedAt
+			check.StartedAt = &created
+		}
 		switch s.Status {
 		case "pending":
 			// Waiting is the state a check that has not concluded is in; the
@@ -426,6 +430,9 @@ func (g *giteaForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha string
 			// A state this does not name is not a conclusion: the factory
 			// waits, exactly as it does for a pending status.
 			check.Status, check.Conclusion = "pending", ""
+		}
+		if awaits := factoryStatusAwaits(s.Status, s.Description); awaits != "" {
+			check.Status, check.Conclusion, check.Awaits = "pending", "", awaits
 		}
 		if check.Conclusion == "failure" {
 			log, jobURL, logErr := g.giteaFailedStatusLog(ctx, repo, sha, s, cred)
@@ -487,6 +494,9 @@ func (g *giteaForge) ReadFactoryCheck(ctx context.Context, repo Repo, sha string
 	}
 	if !found {
 		return "", false, nil
+	}
+	if factoryStatusAwaits(newest.Status, newest.Description) != "" {
+		return "", true, nil
 	}
 	switch newest.Status {
 	case "success", "warning":

@@ -19,8 +19,10 @@ void main() {
     String? waitingOn,
     String waitingSince = '',
     String cause = '',
+    FactoryAwaitedCheck? awaitedCheck,
   }) => FactoryItemStatus(
     itemID: id,
+    awaitedCheck: awaitedCheck,
     cause: cause,
     next: '',
     nextRound: 0,
@@ -335,5 +337,74 @@ void main() {
         .expand((g) => g.rows)
         .firstWhere((r) => r.order.item.id == 'item-stopped');
     expect(entry.sentence, floorRow.nowLine);
+  });
+
+  test('an awaited check lists its item under Needs you once', () {
+    const awaited = FactoryAwaitedCheck(
+      name: 'Approval within Argos',
+      detail: '328 added — waiting for your decision',
+      url: 'https://argos.example.com/approval/1',
+    );
+    final orders = ordersOf([order('item-1', state: 'checking')]);
+    final statuses = {
+      ('strix', 'item-1'): statusOf(
+        id: 'item-1',
+        waitingOn: 'person',
+        awaitedCheck: awaited,
+      ),
+    };
+    final groups = nowGroups(
+      asks: const [],
+      orders: orders,
+      statuses: statuses,
+      now: now,
+    );
+    final needs = groups.firstWhere((g) => g.kind == NowGroupKind.needsYou);
+    expect(needs.entries.length, 1);
+    expect(needs.entries.single.id, 'item-1');
+    expect(
+      needs.entries.single.sentence,
+      'Waiting for you: Approval within Argos',
+    );
+  });
+
+  test('an awaited check attaches its own ask instead of dropping it', () {
+    const awaited = FactoryAwaitedCheck(
+      name: 'Approval within Argos',
+      detail: '328 added — waiting for your decision',
+      url: 'https://argos.example.com/approval/1',
+    );
+    final orders = ordersOf([order('item-1', state: 'checking')]);
+    final statuses = {
+      ('strix', 'item-1'): statusOf(
+        id: 'item-1',
+        waitingOn: 'person',
+        awaitedCheck: awaited,
+      ),
+    };
+    final groups = nowGroups(
+      asks: [askOf('item-1:worker', title: 'A worker question')],
+      orders: orders,
+      statuses: statuses,
+      now: now,
+    );
+    final needs = groups.firstWhere((g) => g.kind == NowGroupKind.needsYou);
+    expect(needs.entries.length, 1);
+    expect(needs.entries.single.id, 'item-1');
+    expect(needs.entries.single.ask?.id, 'item-1:worker');
+  });
+
+  test('a person wait with no awaited check and no ask is not listed', () {
+    final orders = ordersOf([order('item-1', state: 'checking')]);
+    final statuses = {
+      ('strix', 'item-1'): statusOf(id: 'item-1', waitingOn: 'person'),
+    };
+    final groups = nowGroups(
+      asks: const [],
+      orders: orders,
+      statuses: statuses,
+      now: now,
+    );
+    expect(groups.where((g) => g.kind == NowGroupKind.needsYou), isEmpty);
   });
 }

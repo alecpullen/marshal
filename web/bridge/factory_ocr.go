@@ -1348,13 +1348,13 @@ func factoryOCRStartGuard(i *FactoryItem, effectID string, run FactoryOCRRun) er
 	if run.EffectID != effectID {
 		return fmt.Errorf("%w: ocr run effect does not match", ErrFactoryConflict)
 	}
-	if len(i.Approvals) > 0 && i.Approvals[len(i.Approvals)-1].Revision != run.ApprovalRevision {
+	if len(i.Approvals) > 0 && !factoryRevisionCurrent(*i, run.ApprovalRevision) {
 		return fmt.Errorf("%w: the approval revision moved since the ocr run was keyed", ErrFactoryConflict)
 	}
-	if e.ApprovalRevision != 0 && run.ApprovalRevision != e.ApprovalRevision {
+	if e.ApprovalRevision != 0 && !factoryRevisionsAlike(*i, run.ApprovalRevision, e.ApprovalRevision) {
 		return fmt.Errorf("%w: ocr run approval revision does not match the review effect", ErrFactoryConflict)
 	}
-	if r.ApprovalRevision != 0 && run.ApprovalRevision != r.ApprovalRevision {
+	if r.ApprovalRevision != 0 && !factoryRevisionsAlike(*i, run.ApprovalRevision, r.ApprovalRevision) {
 		return fmt.Errorf("%w: ocr run approval revision does not match the round", ErrFactoryConflict)
 	}
 	if e.ExpectedBase != "" && run.BaseSHA != e.ExpectedBase {
@@ -1403,13 +1403,13 @@ func factoryOCRFinishGuard(i *FactoryItem, effectID string, run FactoryOCRRun) e
 	if run.EffectID != effectID {
 		return fmt.Errorf("%w: ocr completion effect does not match", ErrFactoryConflict)
 	}
-	if len(i.Approvals) > 0 && i.Approvals[len(i.Approvals)-1].Revision != run.ApprovalRevision {
+	if len(i.Approvals) > 0 && !factoryRevisionCurrent(*i, run.ApprovalRevision) {
 		return fmt.Errorf("%w: the approval revision moved while the ocr run was running", ErrFactoryConflict)
 	}
-	if e.ApprovalRevision != 0 && run.ApprovalRevision != e.ApprovalRevision {
+	if e.ApprovalRevision != 0 && !factoryRevisionsAlike(*i, run.ApprovalRevision, e.ApprovalRevision) {
 		return fmt.Errorf("%w: ocr completion approval revision does not match the review effect", ErrFactoryConflict)
 	}
-	if r.ApprovalRevision != 0 && run.ApprovalRevision != r.ApprovalRevision {
+	if r.ApprovalRevision != 0 && !factoryRevisionsAlike(*i, run.ApprovalRevision, r.ApprovalRevision) {
 		return fmt.Errorf("%w: ocr completion approval revision does not match the round", ErrFactoryConflict)
 	}
 	if e.ExpectedBase != "" && run.BaseSHA != e.ExpectedBase {
@@ -1584,13 +1584,13 @@ func factoryOCRSetAsideGuard(i *FactoryItem, effectID string, run FactoryOCRRun)
 	if run.EffectID != effectID {
 		return fmt.Errorf("%w: ocr set-aside effect does not match", ErrFactoryConflict)
 	}
-	if len(i.Approvals) > 0 && i.Approvals[len(i.Approvals)-1].Revision != run.ApprovalRevision {
+	if len(i.Approvals) > 0 && !factoryRevisionCurrent(*i, run.ApprovalRevision) {
 		return fmt.Errorf("%w: the approval revision moved before the ocr set-aside", ErrFactoryConflict)
 	}
-	if e.ApprovalRevision != 0 && run.ApprovalRevision != e.ApprovalRevision {
+	if e.ApprovalRevision != 0 && !factoryRevisionsAlike(*i, run.ApprovalRevision, e.ApprovalRevision) {
 		return fmt.Errorf("%w: ocr set-aside approval revision does not match the review effect", ErrFactoryConflict)
 	}
-	if r.ApprovalRevision != 0 && run.ApprovalRevision != r.ApprovalRevision {
+	if r.ApprovalRevision != 0 && !factoryRevisionsAlike(*i, run.ApprovalRevision, r.ApprovalRevision) {
 		return fmt.Errorf("%w: ocr set-aside approval revision does not match the round", ErrFactoryConflict)
 	}
 	if e.ExpectedBase != "" && run.BaseSHA != e.ExpectedBase {

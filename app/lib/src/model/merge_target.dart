@@ -25,13 +25,15 @@ const noMergeRunChoiceNote =
 
 /// The reviewed pull request a work item's merge names (F6 decision 5).
 ///
-/// It is the identity the bridge checks the batch against: the node id, the
-/// head someone reviewed, and the base it lands on.
+/// It is the identity the bridge checks the batch against: the forge's id for
+/// the pull request (or the node id, which GitHub also gives), the head
+/// someone reviewed, and the base it lands on.
 class MergeTarget {
   const MergeTarget({
     required this.repoID,
     required this.number,
     required this.nodeID,
+    required this.forgeID,
     required this.headSHA,
     required this.baseRef,
   });
@@ -39,6 +41,11 @@ class MergeTarget {
   final String repoID;
   final int number;
   final String nodeID;
+
+  /// The forge's own id for the pull request, which is what the bridge keys a
+  /// reviewed merge by. It is empty only for a record that carries a node id
+  /// alone.
+  final String forgeID;
   final String headSHA;
   final String baseRef;
 
@@ -49,21 +56,24 @@ class MergeTarget {
 /// The pull request [item]'s merge names, or null when it holds none.
 ///
 /// The item's own record is the only place a reviewed identity lives: a pull
-/// request's `nodeId`, `headSha` and `baseRef` read together from one linked
-/// entry, never assembled from separate observations, so a merge cannot name a
-/// head the item never linked. The repo is the item's own configured one, which
-/// is what the bridge compares a reviewed step against.
+/// request's forge id, `nodeId`, `headSha` and `baseRef` read together from one
+/// linked entry, never assembled from separate observations, so a merge cannot
+/// name a head the item never linked. The repo is the item's own configured
+/// one, which is what the bridge compares a reviewed step against.
 ///
 /// It is null when no linked pull request is open, non-draft, and complete
-/// enough to name — the bridge refuses a blank node id (400) and a review that
-/// no longer describes its pull request (409), so a surface with no identity
-/// disables the control instead of posting something that must fail.
+/// enough to name — the bridge refuses a pull request with no identity (400)
+/// and a review that no longer describes its pull request (409), so a surface
+/// with no identity disables the control instead of posting something that must
+/// fail.
 MergeTarget? mergeTargetOf(FactoryItem item) {
   final repoID = item.repoID.trim();
   if (repoID.isEmpty) return null;
   for (final pr in item.pRs) {
     if (pr.state != 'open' || pr.draft) continue;
-    if (pr.nodeID.trim().isEmpty ||
+    final forgeID = (pr.forgeID ?? '').trim();
+    final nodeID = pr.nodeID.trim();
+    if ((forgeID.isEmpty && nodeID.isEmpty) ||
         pr.headSHA.trim().isEmpty ||
         pr.baseRef.trim().isEmpty) {
       continue;
@@ -71,7 +81,8 @@ MergeTarget? mergeTargetOf(FactoryItem item) {
     return MergeTarget(
       repoID: repoID,
       number: pr.number,
-      nodeID: pr.nodeID,
+      nodeID: nodeID,
+      forgeID: forgeID,
       headSHA: pr.headSHA,
       baseRef: pr.baseRef,
     );

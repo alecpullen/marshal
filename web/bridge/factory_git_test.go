@@ -902,3 +902,88 @@ func TestRestackFailedRebaseWithMovedHeadStaysUncertain(t *testing.T) {
 		}
 	}
 }
+
+// freshCommitFixture is a factoryGitFixture whose item branch is pushed to the
+// bare remote at one commit, standing on the base.
+func freshCommitFixture(t *testing.T) (*factoryGit, FactoryItem, string, string, string) {
+	t.Helper()
+	g, item, _, work, bare := factoryGitFixture(t)
+	gitText(t, work, "switch", "-c", item.Branch)
+	if err := os.WriteFile(filepath.Join(work, "work.txt"), []byte("work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, work, "add", "work.txt")
+	gitText(t, work, "commit", "-m", "item work")
+	head := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "push", "origin", item.Branch)
+	return g, item, head, work, bare
+}
+
+func TestFreshCommitMovesTheBranchWithTheSameTree(t *testing.T) {
+	g, item, head, _, bare := freshCommitFixture(t)
+	oldTree := gitText(t, bare, "rev-parse", head+"^{tree}")
+
+	newHead, tree, err := g.FreshCommit(context.Background(), item, head, "fresh-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newHead == "" || newHead == head {
+		t.Fatalf("new head = %q, want a new commit on top of %s", newHead, head)
+	}
+	if tree != oldTree {
+		t.Fatalf("tree = %q, want the old head's tree %q", tree, oldTree)
+	}
+	if got := gitText(t, bare, "rev-parse", "refs/heads/"+item.Branch); got != newHead {
+		t.Fatalf("remote branch = %q, want the new head %q", got, newHead)
+	}
+	if got := gitText(t, bare, "rev-parse", newHead+"^{tree}"); got != oldTree {
+		t.Fatalf("new head's tree = %q, want %q", got, oldTree)
+	}
+	parents := strings.Fields(gitText(t, bare, "rev-list", "--parents", "-n", "1", newHead))
+	if len(parents) != 2 || parents[1] != head {
+		t.Fatalf("new head's parents = %v, want only %s", parents, head)
+	}
+	message := gitText(t, bare, "log", "-1", "--format=%B", newHead)
+	if !strings.Contains(message, "Marshal-Effect: fresh-1") {
+		t.Fatalf("the commit's message lacks the effect line:\n%s", message)
+	}
+}
+
+func TestFreshCommitIsNotPushedTwice(t *testing.T) {
+	g, item, head, _, bare := freshCommitFixture(t)
+	first, firstTree, err := g.FreshCommit(context.Background(), item, head, "fresh-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, againTree, err := g.FreshCommit(context.Background(), item, head, "fresh-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != first || againTree != firstTree {
+		t.Fatalf("second call = (%q, %q), want the first answer (%q, %q)", again, againTree, first, firstTree)
+	}
+	if got := gitText(t, bare, "rev-parse", "refs/heads/"+item.Branch); got != first {
+		t.Fatalf("remote branch = %q, want %q", got, first)
+	}
+	if count := gitText(t, bare, "rev-list", "--count", head+".."+first); count != "1" {
+		t.Fatalf("the branch gained %s commits, want one", count)
+	}
+}
+
+func TestFreshCommitRefusesAMovedBranch(t *testing.T) {
+	g, item, head, work, bare := freshCommitFixture(t)
+	if err := os.WriteFile(filepath.Join(work, "someone.txt"), []byte("theirs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, work, "add", "someone.txt")
+	gitText(t, work, "commit", "-m", "someone else's commit")
+	other := gitText(t, work, "rev-parse", "HEAD")
+	gitText(t, work, "push", "origin", item.Branch)
+
+	if _, _, err := g.FreshCommit(context.Background(), item, head, "fresh-1"); err == nil {
+		t.Fatal("a branch someone else moved accepted the empty commit")
+	}
+	if got := gitText(t, bare, "rev-parse", "refs/heads/"+item.Branch); got != other {
+		t.Fatalf("remote branch = %q, want it left on %q", got, other)
+	}
+}

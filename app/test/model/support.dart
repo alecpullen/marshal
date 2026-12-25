@@ -580,6 +580,7 @@ FactoryEffect factoryEffect(
 FactoryPR factoryPR({
   int number = 412,
   String nodeID = 'node-412',
+  String? forgeID,
   String headSHA = 'head-412',
   String baseRef = 'main',
   String state = 'open',
@@ -588,6 +589,7 @@ FactoryPR factoryPR({
   'number': number,
   'url': 'https://forge.test/o/r/pull/$number',
   'nodeId': nodeID,
+  'forgeId': ?forgeID,
   'headRef': 'factory/item-1',
   'baseRef': baseRef,
   'headSha': headSHA,

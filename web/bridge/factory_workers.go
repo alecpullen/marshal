@@ -318,6 +318,11 @@ func factoryWorkerTurnRoute(effect FactoryEffect) json.RawMessage {
 	if effect.PoolRoute == nil || strings.TrimSpace(effect.PoolRoute.Model) == "" {
 		return nil
 	}
+	if _, isAgent := factoryPoolAgentRoute(*effect.PoolRoute); isAgent {
+		// An agent's session takes no model routing: the agent runs on the
+		// options it was started with (provider lists L6).
+		return nil
+	}
 	raw, err := json.Marshal(map[string]string{"model": effect.PoolRoute.Model, "thinking": effect.PoolRoute.Thinking})
 	if err != nil {
 		return nil
@@ -466,6 +471,17 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 	mode := "act"
 	auto := conf.ImplementerAuto
 	routing := conf.ImplementerRouting
+	if role == "implementer" {
+		// A pool that chose an agent for this spawn starts the worker on it
+		// (provider lists L5). The agent runs with Auto on whatever the item
+		// says, since an agent without it stops at its first command (L11).
+		if pooled := factoryEffectPoolRoute(item, effectID); pooled != nil {
+			if _, isAgent := factoryPoolAgentRoute(*pooled); isAgent {
+				routing = factoryPoolAgentRouting(*pooled)
+				auto = true
+			}
+		}
+	}
 	// verify is the build-and-test grant beside the starting tuple. Only a
 	// reviewer carries it: running a check is ordinary review work, and without
 	// the grant its only way to run one is a mode request that also grants

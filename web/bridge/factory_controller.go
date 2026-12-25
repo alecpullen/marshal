@@ -8735,36 +8735,16 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 	// chooses again.
 	var poolRoute *FactoryProviderPoolRoute
 	var poolReason string
-	if factoryPooledTurn(e.Kind) && e.PoolRoute == nil {
-		if routes := factoryApprovedPoolRoutes(i, e.Kind); len(routes) > 0 {
-			settings, _, serr := c.store.HostSettings()
-			if serr != nil {
-				settings = FactoryHostSettings{}
-			}
-			items, now := c.store.List(), c.now()
-			tier := factoryPoolTier(i, items)
-			conf := factoryItemConfig(i)
-			poolName := conf.ImplementerPool
-			if e.Kind == "review" {
-				poolName = conf.ReviewerPool
-			}
-			order := factoryPoolOrderFor(settings, poolName, tier)
-			planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, order, settings.WaitForFullSpeed, c.factoryMaySpill(settings, now))
-			capacity := c.factoryPoolCapacityFor(routes, items, settings, now)
-			route, extra, ok := factorySelectPoolRoute(planned, capacity, now)
+	if factoryPoolChoosesAt(e) && e.PoolRoute == nil {
+		if routes := factoryDispatchPoolRoutes(i, e); len(routes) > 0 {
+			route, reason, ok := c.choosePoolRoute(i, e.Kind, routes)
 			if !ok {
 				c.mu.Unlock()
 				c.notePoolWant(i, e.Kind, e.WorkerRole)
 				return nil
 			}
 			poolRoute = &route
-			missed := ""
-			if len(planned) > 0 {
-				if first := factoryPoolRouteProfile(planned[0].Route); first != "" && first != factoryPoolRouteProfile(route) {
-					missed = first
-				}
-			}
-			poolReason = factoryPoolChoiceReason(tier, missed, extra)
+			poolReason = reason
 		}
 	}
 	// Reserve before prepared → dispatched. A drain that is installing or draining

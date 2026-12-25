@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -467,5 +468,364 @@ func TestPoolWaitNamesThePausedAgent(t *testing.T) {
 	}
 	if !until.After(clock.now()) || until.After(clock.now().Add(3*time.Minute)) {
 		t.Fatalf("the agent's wait lifts at %v, want about two minutes from now", until)
+	}
+}
+
+// agentChoiceSettings is the pooled host with an agent route in front of a
+// Marshal model, the order the agent takes first.
+func agentChoiceSettings() FactoryHostSettings {
+	return FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{{
+			Name:   "pilot",
+			Routes: []FactoryProviderPoolRoute{agentPoolHaiku, {Model: "beta/model"}},
+			Orders: map[string][]string{"normal": {"agent:claude/haiku", "beta/model"}},
+		}},
+		ProviderBudgets: map[string]FactoryProviderBudget{
+			"agent:claude": {Turns: 2, Requests: 2},
+			"beta":         {Turns: 4},
+		},
+	}
+}
+
+// agentChoiceItem journals one approved pooled item. Without spawned, its spawn
+// is prepared and no worker exists. With it, the spawn is completed on
+// spawnRoute (nil for a spawn that chose no route) and its worker is seated
+// there, with one prepared implement turn.
+func agentChoiceItem(t *testing.T, s *FactoryStore, name string, spawned bool, spawnRoute *FactoryProviderPoolRoute, now time.Time) FactoryItem {
+	t.Helper()
+	req := factoryReq()
+	req.Config.ImplementerPool = "pilot"
+	req.RequestID = "create-" + name
+	req.Title = name
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawnID := created.ID + "-1"
+	w := FactoryWorker{AgentID: "worker-" + name, SessionID: "session-" + name, Role: "implementer", SpawnEffectID: spawnID}
+	item, err := s.Update(created.ID, "shape-"+created.ID, created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.ApprovedAt = now
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now, ImplementerPoolRoutes: factoryClonePoolRoutes(agentChoiceSettings().ProviderPools[0].Routes)}}
+		dst.Grants = []FactoryGrant{{ID: "initial", AdditionalRounds: 5}}
+		dst.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, ImplementEffectID: created.ID + "-2", BaseSHA: "base", StartedAt: now}}
+		spawn := FactoryEffect{ID: spawnID, Kind: "spawn", Status: "prepared", WorkerRole: "implementer", ApprovalRevision: 1, CreatedAt: now}
+		if spawned {
+			spawn.Status = "completed"
+			spawn.Outcome = &FactoryOutcome{EffectID: spawnID, Confirmed: true, Worker: &w}
+			spawn.PoolRoute = spawnRoute
+			dst.Workers = []FactoryWorker{w}
+			dst.Effects = []FactoryEffect{spawn, {ID: created.ID + "-2", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, ApprovalRevision: 1, ExpectedBase: "base", Worker: &w, CreatedAt: now}}
+			return nil
+		}
+		dst.Effects = []FactoryEffect{spawn}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// agentChoiceController is a controller over the store that runs effects on a
+// fake fleet, with the item's clock held still.
+func agentChoiceController(t *testing.T, s *FactoryStore) (*FactoryController, *safeClock) {
+	t.Helper()
+	if _, _, err := s.PutHostSettings(agentChoiceSettings(), ""); err != nil {
+		t.Fatal(err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
+	fx := &poolFailoverEffects{obs: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	c := NewFactoryController(s, fx, clock.now)
+	c.admitAfterRecovery()
+	t.Cleanup(func() { c.Quiesce() })
+	return c, clock
+}
+
+// dispatchAgentChoice dispatches one effect of item and returns the journal's
+// item after the dispatch's own append.
+func dispatchAgentChoice(t *testing.T, c *FactoryController, s *FactoryStore, item FactoryItem, id string) FactoryItem {
+	t.Helper()
+	var e FactoryEffect
+	for _, cand := range item.Effects {
+		if cand.ID == id {
+			e = cand
+		}
+	}
+	if e.ID == "" {
+		t.Fatalf("effect %s is not on the item", id)
+	}
+	if err := c.dispatch(context.Background(), item, e); err != nil {
+		t.Fatalf("dispatch %s: %v", id, err)
+	}
+	return getItem(t, s, item.ID)
+}
+
+func agentChoiceEffect(t *testing.T, item FactoryItem, id string) FactoryEffect {
+	t.Helper()
+	for _, e := range item.Effects {
+		if e.ID == id {
+			return e
+		}
+	}
+	t.Fatalf("effect %s is not on the item", id)
+	return FactoryEffect{}
+}
+
+// TestASpawnChoosesTheAgentFirstInItsOrder pins that a spawn of a pool with an
+// agent route chooses the agent when it is first in the order, and records it.
+func TestASpawnChoosesTheAgentFirstInItsOrder(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentChoiceController(t, store)
+	item := agentChoiceItem(t, store, "spawn-agent", false, nil, clock.now())
+	got := dispatchAgentChoice(t, c, store, item, item.Effects[0].ID)
+	route := agentChoiceEffect(t, got, item.Effects[0].ID).PoolRoute
+	if route == nil || route.Model != "agent:claude/haiku" || route.Thinking != "low" {
+		t.Fatalf("the spawn chose %+v, want the agent first in its order", route)
+	}
+}
+
+// TestASpawnPassesOverAFullAgent pins that a spawn whose agent has no room takes
+// the pool's next route, here a model.
+func TestASpawnPassesOverAFullAgent(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentChoiceController(t, store)
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	item := agentChoiceItem(t, store, "spawn-full", false, nil, clock.now())
+	got := dispatchAgentChoice(t, c, store, item, item.Effects[0].ID)
+	route := agentChoiceEffect(t, got, item.Effects[0].ID).PoolRoute
+	if route == nil || route.Model != "beta/model" {
+		t.Fatalf("the spawn chose %+v, want the model past the full agent", route)
+	}
+}
+
+// TestASpawnWaitsWhenEveryRouteIsFull pins that a spawn with no route free stays
+// prepared, as a turn does, and chooses nothing.
+func TestASpawnWaitsWhenEveryRouteIsFull(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentChoiceController(t, store)
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "beta", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	item := agentChoiceItem(t, store, "spawn-wait", false, nil, clock.now())
+	got := dispatchAgentChoice(t, c, store, item, item.Effects[0].ID)
+	e := agentChoiceEffect(t, got, item.Effects[0].ID)
+	if e.Status != "prepared" || e.PoolRoute != nil {
+		t.Fatalf("a spawn with every route full is %s on %+v, want prepared with no route", e.Status, e.PoolRoute)
+	}
+}
+
+// TestAPoolWithNoAgentChoosesNothingAtItsSpawn pins that a pool with no agent
+// route leaves its spawn as it was: nothing is chosen there.
+func TestAPoolWithNoAgentChoosesNothingAtItsSpawn(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, _, err := store.PutHostSettings(FactoryHostSettings{
+		Lanes:           12,
+		ProviderPools:   []FactoryProviderPool{{Name: "pilot", Routes: []FactoryProviderPoolRoute{{Model: "beta/model"}}}},
+		ProviderBudgets: map[string]FactoryProviderBudget{"beta": {Turns: 4}},
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
+	fx := &poolFailoverEffects{obs: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	c := NewFactoryController(store, fx, clock.now)
+	c.admitAfterRecovery()
+	defer c.Quiesce()
+	req := factoryReq()
+	req.Config.ImplementerPool = "pilot"
+	req.RequestID, req.Title, req.Config.TargetBranch = "create-model-pool", "model-pool", "main"
+	created, err := store.Create(req, clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := store.Update(created.ID, "shape-"+created.ID, created.Version, json.RawMessage(`{"shape":true}`), func(dst *FactoryItem) error {
+		dst.State = "implementing"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: clock.now(), ImplementerPoolRoutes: []FactoryProviderPoolRoute{{Model: "beta/model"}}}}
+		dst.Effects = []FactoryEffect{{ID: created.ID + "-1", Kind: "spawn", Status: "prepared", WorkerRole: "implementer", ApprovalRevision: 1, CreatedAt: clock.now()}}
+		return nil
+	}, clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := dispatchAgentChoice(t, c, store, item, item.Effects[0].ID)
+	if e := agentChoiceEffect(t, got, item.Effects[0].ID); e.PoolRoute != nil {
+		t.Fatalf("a pool with no agent chose %+v at its spawn", e.PoolRoute)
+	}
+}
+
+// TestAnAgentWorkersTurnStaysOnItsAgent pins that a turn of a worker the pool
+// started on an agent never moves to a model, even when the agent is full.
+func TestAnAgentWorkersTurnStaysOnItsAgent(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentChoiceController(t, store)
+	seat := agentPoolHaiku
+	item := agentChoiceItem(t, store, "agent-turn", true, &seat, clock.now())
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	got := dispatchAgentChoice(t, c, store, item, item.Effects[1].ID)
+	if e := agentChoiceEffect(t, got, item.Effects[1].ID); e.PoolRoute != nil {
+		t.Fatalf("an agent's turn ran on %+v while its agent was paused", e.PoolRoute)
+	}
+}
+
+// TestAModelWorkersTurnNeverTakesTheAgent pins that a turn of a worker the pool
+// started on a model never takes the agent, though the agent has room.
+func TestAModelWorkersTurnNeverTakesTheAgent(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentChoiceController(t, store)
+	seat := FactoryProviderPoolRoute{Model: "beta/model"}
+	item := agentChoiceItem(t, store, "model-turn", true, &seat, clock.now())
+	got := dispatchAgentChoice(t, c, store, item, item.Effects[1].ID)
+	route := agentChoiceEffect(t, got, item.Effects[1].ID).PoolRoute
+	if route == nil || route.Model != "beta/model" {
+		t.Fatalf("a model worker's turn chose %+v, want beta/model and never the agent", route)
+	}
+}
+
+// TestAnAgentPoolTurnSendsNoModelRouting pins that a turn on an agent's route
+// sends no model routing: the agent runs on the options it started with.
+func TestAnAgentPoolTurnSendsNoModelRouting(t *testing.T) {
+	agent := FactoryEffect{Kind: "implement", PoolRoute: &FactoryProviderPoolRoute{Model: "agent:claude/haiku", Thinking: "low"}}
+	if raw := factoryWorkerTurnRoute(agent); raw != nil {
+		t.Fatalf("an agent turn sent routing %s", raw)
+	}
+	model := FactoryEffect{Kind: "implement", PoolRoute: &FactoryProviderPoolRoute{Model: "beta/model"}}
+	if raw := factoryWorkerTurnRoute(model); raw == nil {
+		t.Fatal("a model turn sent no routing")
+	}
+}
+
+// TestAPoolSpawnStartsTheAgentWithItsOptions pins that a spawn of a pool that
+// chose an agent starts the session on that agent with its options, Auto on
+// though the item's own Auto is off.
+func TestAPoolSpawnStartsTheAgentWithItsOptions(t *testing.T) {
+	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
+	approval := fx.factorySubagentWorkerFixture.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
+	approval.Config.ImplementerRouting = nil
+	approval.Config.ImplementerAuto = false
+	item := fx.item("pool-spawn", approval)
+	item.Effects = []FactoryEffect{{ID: "spawn-1", Kind: "spawn", WorkerRole: "implementer", PoolRoute: &FactoryProviderPoolRoute{Model: "agent:claude/haiku", Thinking: "low"}}}
+	worker, err := fx.f.SpawnFactoryWorker(context.Background(), item, "implementer", "spawn-1")
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	params := sentSessionNewParams(t, fx.factorySubagentWorkerFixture, worker.AgentID)
+	if params["externalAgent"] != "claude" {
+		t.Fatalf("session/new externalAgent = %v, want claude", params["externalAgent"])
+	}
+	options, _ := params["externalAgentOptions"].(map[string]any)
+	if options["model"] != "haiku" || options["effort"] != "low" {
+		t.Fatalf("session/new externalAgentOptions = %v, want model haiku and effort low", params["externalAgentOptions"])
+	}
+	policy, _ := params["policy"].(map[string]any)
+	if policy["auto"] != true {
+		t.Fatalf("session/new policy = %v, want Auto on", params["policy"])
+	}
+	if worker.Agent != "claude (haiku, low)" {
+		t.Fatalf("worker agent = %q, want the agent's label", worker.Agent)
+	}
+}
+
+// TestAPinnedAgentKeepsTheItemsAuto pins that an agent the item pinned itself
+// keeps the item's own Auto setting, unlike a pool's agent.
+func TestAPinnedAgentKeepsTheItemsAuto(t *testing.T) {
+	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
+	approval := fx.factorySubagentWorkerFixture.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
+	approval.Config.ImplementerRouting = json.RawMessage(`{"agent":"claude","options":{"model":"haiku"}}`)
+	approval.Config.ImplementerAuto = false
+	item := fx.item("pinned", approval)
+	worker, err := fx.f.SpawnFactoryWorker(context.Background(), item, "implementer", "spawn-1")
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	params := sentSessionNewParams(t, fx.factorySubagentWorkerFixture, worker.AgentID)
+	policy, _ := params["policy"].(map[string]any)
+	if policy["auto"] != false {
+		t.Fatalf("a pinned agent's policy = %v, want Auto off as the item says", params["policy"])
+	}
+}
+
+// TestAFreshResumeKeepsThePoolsAgent pins that a fresh session for a worker the
+// pool started on an agent resumes on that agent, with Auto on.
+func TestAFreshResumeKeepsThePoolsAgent(t *testing.T) {
+	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
+	approval := fx.factorySubagentWorkerFixture.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
+	approval.Config.ImplementerRouting = nil
+	approval.Config.ImplementerAuto = false
+	item := fx.item("pool-resume", approval)
+	seat := FactoryProviderPoolRoute{Model: "agent:claude/haiku", Thinking: "low"}
+	item.Effects = []FactoryEffect{{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", PoolRoute: &seat}}
+	previous := fx.recoverableWorker(t, item, "implementer", FactoryWorker{})
+	worker, err := fx.f.ResumeFactoryWorkerFresh(context.Background(), item, previous)
+	if err != nil {
+		t.Fatalf("fresh resume: %v", err)
+	}
+	params := sentSessionNewParams(t, fx.factorySubagentWorkerFixture, worker.AgentID)
+	if params["externalAgent"] != "claude" {
+		t.Fatalf("the recreated session runs %v, want claude", params["externalAgent"])
+	}
+	if policy, _ := params["policy"].(map[string]any); policy["auto"] != true {
+		t.Fatalf("the recreated session's policy = %v, want Auto on", params["policy"])
+	}
+}
+
+// TestAnAgentPoolWorkersPromptHasNoDelegation pins that a worker the pool
+// started on an agent is given no delegation section, and a model worker is.
+func TestAnAgentPoolWorkersPromptHasNoDelegation(t *testing.T) {
+	subagents := FactorySubagentSettings{Enabled: true, Concurrency: 2}
+	build := func(seat *FactoryProviderPoolRoute) string {
+		req := factoryReq()
+		req.Config.ImplementerAuto = false
+		spawnID := "spawn-prompt"
+		w := FactoryWorker{AgentID: "w", SessionID: "s", Role: "implementer", SpawnEffectID: spawnID}
+		item := FactoryItem{
+			ID: "prompt-item", Title: "prompt", BaseSHA: "base", Branch: "marshal/factory/prompt-item",
+			Approvals: []FactoryApproval{{Revision: 1, Plan: "plan", Spec: "spec", Config: req.Config, ImplementerSubagents: subagents}},
+			Rounds:    []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base"}},
+			Effects: []FactoryEffect{
+				{ID: spawnID, Kind: "spawn", Status: "completed", WorkerRole: "implementer", PoolRoute: seat},
+				{ID: "implement-1", Kind: "implement", Status: "prepared", WorkerRole: "implementer", Round: 1, Worker: &w},
+			},
+		}
+		prompt, err := buildFactoryPrompt(item, item.Effects[1], nil, nil, false, "")
+		if err != nil {
+			t.Fatalf("prompt: %v", err)
+		}
+		return prompt
+	}
+	if !strings.Contains(build(nil), "Delegation:") {
+		t.Fatal("a model worker's prompt has no delegation section")
+	}
+	agentSeat := FactoryProviderPoolRoute{Model: "agent:claude/haiku", Thinking: "low"}
+	if strings.Contains(build(&agentSeat), "Delegation:") {
+		t.Fatal("an agent worker's prompt has a delegation section")
 	}
 }

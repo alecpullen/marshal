@@ -62,7 +62,7 @@ func factoryPooledTurn(kind string) bool {
 func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if !factoryPooledTurn(e.Kind) || e.PoolRoute == nil {
+		if !factoryPoolChoosesAt(e) || e.PoolRoute == nil {
 			continue
 		}
 		route := *e.PoolRoute
@@ -76,7 +76,7 @@ func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 func factoryItemPoolReason(item FactoryItem) string {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if !factoryPooledTurn(e.Kind) || e.PoolRoute == nil {
+		if !factoryPoolChoosesAt(e) || e.PoolRoute == nil {
 			continue
 		}
 		return e.PoolReason

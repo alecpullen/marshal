@@ -249,7 +249,12 @@ func (c *FactoryController) factoryWaitRoutes(i FactoryItem, kind string) []Fact
 	if kind != "implement" || c.implementerMustMove(i) {
 		return routes
 	}
-	return factorySeatRoutes(i, routes, factoryWorker(i, "implementer"))
+	// A worker with no route of its own in the pool waits on the pool itself,
+	// so the item shows what it waits for rather than nothing (L6).
+	if own := factorySeatRoutes(i, routes, factoryWorker(i, "implementer")); len(own) > 0 {
+		return own
+	}
+	return routes
 }
 
 // parkForAgentMove settles the live implementer turn e, which found no room on

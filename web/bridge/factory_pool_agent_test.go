@@ -1112,3 +1112,41 @@ func TestAnAgentWorkersSeatStaysItsRouteAfterALaterApprovalDropsIt(t *testing.T)
 		t.Fatalf("a turn on a paused seat was dispatched: status %q, route %+v", e.Status, e.PoolRoute)
 	}
 }
+
+// TestAMarshalWorkerWithOnlyAnAgentInItsPoolWaitsUnreserved pins that a Marshal
+// worker whose latest approved pool holds only agent routes is not dispatched
+// without a route: it has no model it may run on (L6), so its turn waits as
+// having no room, and the item shows its pool as the wait.
+func TestAMarshalWorkerWithOnlyAnAgentInItsPoolWaitsUnreserved(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentChoiceController(t, store)
+	model := FactoryProviderPoolRoute{Model: "beta/model"}
+	item := agentChoiceItem(t, store, "model-only-worker", true, &model, clock.now())
+	agentOnly := agentPoolHaiku
+	if _, err := store.Update(item.ID, "approve-2-"+item.ID, item.Version, json.RawMessage(`{"approval":2}`), func(dst *FactoryItem) error {
+		next := dst.Approvals[len(dst.Approvals)-1]
+		next.Revision = 2
+		next.ImplementerPoolRoutes = []FactoryProviderPoolRoute{agentOnly}
+		dst.Approvals = append(dst.Approvals, next)
+		return nil
+	}, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	item = getItem(t, store, item.ID)
+
+	if got := factoryDispatchPoolRoutes(item, item.Effects[1]); len(got) != 0 {
+		t.Fatalf("a Marshal worker's routes with only an agent pooled = %+v, want none", got)
+	}
+	if got := c.factoryWaitRoutes(item, "implement"); len(got) != 1 || got[0] != agentOnly {
+		t.Fatalf("the wait names %+v, want the item's pool", got)
+	}
+	got := dispatchAgentChoice(t, c, store, item, item.Effects[1].ID)
+	if e := agentChoiceEffect(t, got, item.Effects[1].ID); e.Status != "prepared" || e.PoolRoute != nil {
+		t.Fatalf("a Marshal turn with no model in its pool was dispatched: status %q, route %+v", e.Status, e.PoolRoute)
+	}
+}

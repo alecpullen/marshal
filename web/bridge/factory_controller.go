@@ -8888,7 +8888,11 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 	var poolRoute *FactoryProviderPoolRoute
 	var poolReason string
 	if factoryPoolChoosesAt(e) && e.PoolRoute == nil {
-		if routes := factoryDispatchPoolRoutes(i, e); len(routes) > 0 {
+		// A pooled turn whose pool holds routes is always selected from, even
+		// when none of them is one its worker may run on: an empty candidate
+		// list is no room, so the turn waits and is never dispatched unreserved
+		// (provider lists L6).
+		if routes := factoryDispatchPoolRoutes(i, e); len(routes) > 0 || (e.Kind == "implement" && len(factoryApprovedPoolRoutes(i, "implement")) > 0) {
 			route, reason, ok := c.choosePoolRoute(i, e.Kind, routes)
 			if !ok {
 				// A live implementer whose agent has no room, while another

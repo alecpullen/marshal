@@ -1643,16 +1643,19 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _edit((draft) => draft.copyWith(pictureReviewProjectUrl: url.trim()));
   void setPictureReviewModel(String model) =>
       _edit((draft) => draft.copyWith(pictureReviewModel: model.trim()));
+  void setPictureReviewTokenRef(String ref) =>
+      _edit((draft) => draft.copyWith(pictureReviewTokenRef: ref.trim()));
 
-  /// Stores [token] as the project's read-only Argos token and puts its
-  /// reference in the draft, answering whether the reference was applied. The
-  /// token itself never enters the draft, a log or an error.
+  /// Stores [token] as the project's read-only Argos token and, when
+  /// [applyToDraft] is true, puts its reference in the draft. The token itself
+  /// never enters the draft, a log or an error.
   ///
   /// Answers false when the draft is no longer the one this token was stored
   /// for: a reload or a project switch during the store leads elsewhere.
   Future<bool> storePictureReviewToken(
     String token, {
     String? projectUrl,
+    bool applyToDraft = true,
   }) async {
     final draft = _draft;
     if (draft == null) return false;
@@ -1674,7 +1677,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     }
     await put(ref, secret);
     if (_draft == null || !identical(_draft, draft)) return false;
-    _edit((current) => current.copyWith(pictureReviewTokenRef: ref));
+    if (applyToDraft) {
+      _edit((current) => current.copyWith(pictureReviewTokenRef: ref));
+    }
     return true;
   }
 

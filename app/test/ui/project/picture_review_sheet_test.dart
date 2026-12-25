@@ -69,6 +69,8 @@ Future<void> _pickModel(WidgetTester tester, String ref) async {
   await tester.pumpAndSettle();
   await tester.enterText(find.byType(EditableText).last, ref);
   await tester.pump();
+  await tester.tap(find.text(ref).last);
+  await tester.pump();
   await tester.tap(find.widgetWithText(Btn, 'Save'));
   await tester.pumpAndSettle();
 }
@@ -275,6 +277,106 @@ void main() {
 
     await _pickModel(tester, 'test/vision');
     expect(done().onTap, isNotNull);
+  });
+
+  testWidgets('cancelling during the store leaves the settings alone', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final calls = <(String, String)>[];
+    final model = _model(
+      putSecret: (ref, value) {
+        calls.add((ref, value));
+        return gate.future;
+      },
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Center(child: _Opener(model)),
+      ),
+    );
+    await tester.tap(find.text('Open picture review'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(Toggle));
+    await tester.pump();
+    await tester.enterText(
+      find.byType(EditableText).at(0),
+      'https://app.argos-ci.com/team/site',
+    );
+    await tester.pump();
+    await tester.enterText(find.byType(EditableText).at(1), 'the-secret');
+    await tester.pump();
+    await _pickModel(tester, 'test/vision');
+
+    await tester.tap(find.widgetWithText(Btn, 'Done'));
+    await tester.pump();
+    // The sheet is dismissed while the secret store is still awaiting.
+    Navigator.of(tester.element(find.text('Picture review'))).maybePop();
+    await tester.pumpAndSettle();
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(calls, hasLength(1));
+    expect(model.draft!.pictureReviewEnabled, isFalse);
+    expect(model.draft!.pictureReviewProjectUrl, '');
+    expect(model.draft!.pictureReviewTokenRef, '');
+    expect(model.draft!.pictureReviewModel, '');
+  });
+
+  testWidgets('the picker saves the chosen model, not the filter text', (
+    tester,
+  ) async {
+    await _open(tester);
+    await tester.tap(find.byType(Toggle));
+    await tester.pump();
+    await tester.enterText(
+      find.byType(EditableText).at(0),
+      'https://app.argos-ci.com/team/site',
+    );
+    await tester.pump();
+    await tester.enterText(find.byType(EditableText).at(1), 'the-secret');
+    await tester.pump();
+
+    await tester.tap(find.text('Model'));
+    await tester.pumpAndSettle();
+    // The field filters the list; it is not itself the answer.
+    await tester.enterText(find.byType(EditableText).last, 'vision');
+    await tester.pump();
+    await tester.tap(find.text('test/vision').last);
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, 'Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('test/vision'), findsOneWidget);
+    expect(
+      find.text('The model that looks at the pictures is missing.'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('off with an unreadable address waits for a good one', (
+    tester,
+  ) async {
+    final model = await _open(tester);
+    Btn done() => tester.widget<Btn>(find.widgetWithText(Btn, 'Done'));
+    await tester.enterText(find.byType(EditableText).at(0), 'not-a-url');
+    await tester.pump();
+    expect(done().onTap, isNull);
+    expect(
+      find.text('The Argos project address is not an https project page.'),
+      findsOneWidget,
+    );
+    await tester.enterText(
+      find.byType(EditableText).at(0),
+      'https://app.argos-ci.com/team/site',
+    );
+    await tester.pump();
+    expect(done().onTap, isNotNull);
+    expect(model.draft!.pictureReviewEnabled, isFalse);
   });
 
   testWidgets('it fits a 390 px phone', (tester) async {

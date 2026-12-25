@@ -25,8 +25,7 @@ Future<void> showPictureReviewSheet(
 }
 
 Sheet _sheet(BuildContext context, _PictureReviewState state) {
-  final missing = state.missingPart;
-  final done = (!state.enabled || missing == null) && !state.saving;
+  final done = state.blockingPart == null && !state.saving;
   return Sheet(
     title: 'Picture review',
     actions: [
@@ -34,7 +33,10 @@ Sheet _sheet(BuildContext context, _PictureReviewState state) {
         'Done',
         onTap: done ? () => unawaited(state.done(context)) : null,
       ),
-      Btn('Cancel', onTap: () => Navigator.maybePop(context)),
+      Btn(
+        'Cancel',
+        onTap: state.saving ? null : () => Navigator.maybePop(context),
+      ),
     ],
     child: _PictureReviewBody(state: state),
   );
@@ -110,43 +112,53 @@ class _PictureReviewState extends ChangeNotifier {
     return null;
   }
 
+  /// What still stands between the sheet and *Done*, if anything. Off, only an
+  /// address that is set and unreadable blocks: the bridge refuses one.
+  String? get blockingPart {
+    if (enabled) return missingPart;
+    if (projectUrl.trim().isNotEmpty && pictureReviewSite(projectUrl) == null) {
+      return 'The Argos project address is not an https project page.';
+    }
+    return null;
+  }
+
   Future<void> done(BuildContext context) async {
     if (saving) return;
-    // Capture what Done saves before the store awaits, so a field edited or a
-    // sheet dismissed during the store cannot rewrite what was chosen.
+    // Capture what Done saves before the store awaits, so a field edited, or
+    // the sheet dismissed, during the store cannot rewrite what was chosen.
     final wantEnabled = enabled;
     final wantUrl = projectUrl;
     final wantModel = modelRef;
-    var baseDraft = model.draft;
+    final wantRef = pictureReviewTokenRef(wantUrl);
+    final startDraft = model.draft;
     final typed = showTokenField ? token.text.trim() : '';
     saving = true;
     error = null;
     changed();
     try {
-      if (typed.isNotEmpty &&
-          (wantEnabled || pictureReviewTokenRef(wantUrl).isNotEmpty)) {
+      if (typed.isNotEmpty && (wantEnabled || wantRef.isNotEmpty)) {
         final stored = await model.storePictureReviewToken(
           typed,
           projectUrl: wantUrl,
+          applyToDraft: false,
         );
-        if (!stored) {
-          if (!_disposed && context.mounted) {
-            error =
-                'The project changed while the token was being stored. '
-                'Open the sheet and try again.';
-            saving = false;
-            changed();
-          }
+        // Dismissed while the store awaited: cancelling cancels.
+        if (_disposed) return;
+        if (!stored || !identical(model.draft, startDraft)) {
+          if (context.mounted) _storeConflict(context);
           return;
         }
         token.clear();
-        // The store put the reference into a fresh copy of the draft.
-        baseDraft = model.draft;
+        model.setPictureReviewTokenRef(wantRef);
       }
-      if (baseDraft == null ||
-          model.draft == null ||
-          !identical(model.draft, baseDraft)) {
-        if (!_disposed && context.mounted) Navigator.maybePop(context);
+      if (_disposed) return;
+      if (startDraft == null || model.draft == null) {
+        if (context.mounted) Navigator.maybePop(context);
+        return;
+      }
+      if (typed.isEmpty && !identical(model.draft, startDraft)) {
+        // A reload or project switch replaced the draft while we waited.
+        if (context.mounted) Navigator.maybePop(context);
         return;
       }
       model.setPictureReviewEnabled(wantEnabled);
@@ -154,10 +166,20 @@ class _PictureReviewState extends ChangeNotifier {
       model.setPictureReviewModel(wantModel);
       if (context.mounted) Navigator.maybePop(context);
     } catch (cause) {
+      if (_disposed) return;
       error = describeFailure(cause);
       saving = false;
       changed();
     }
+  }
+
+  void _storeConflict(BuildContext context) {
+    if (_disposed || !context.mounted) return;
+    error =
+        'The project changed while the token was being stored. '
+        'Open the sheet and try again.';
+    saving = false;
+    changed();
   }
 
   Future<void> pickModel(BuildContext context) async {
@@ -177,7 +199,7 @@ class _PictureReviewBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final showField = state.showTokenField;
-    final missing = state.missingPart;
+    final missing = state.blockingPart;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -250,7 +272,7 @@ class _PictureReviewBody extends StatelessWidget {
           'in Argos.',
           style: e.small.tint(e.muted),
         ),
-        if (state.enabled && missing != null) ...[
+        if (missing != null) ...[
           const SizedBox(height: Space.s8),
           Text(missing, style: e.small.tint(e.warn)),
         ],
@@ -265,117 +287,85 @@ class _PictureReviewBody extends StatelessWidget {
 
 /// Picks one provider/model reference: the models the host serves, with a
 /// field that filters them or names one outright, the same shape the Default
-/// model row's picker uses.
+/// model row's picker uses. A tap chooses a row; Save stores the chosen one.
 Future<String?> _pickModel(
   BuildContext context,
   String current,
   List<ModelChoice> models,
 ) async {
-  final filter = TextEditingController(text: current);
+  final filter = TextEditingController();
   try {
+    var chosen = current;
     final answer = await Sheet.show<String>(
       context,
       Sheet(
         title: 'Picture review model',
         actions: [
-          Btn.primary(
-            'Save',
-            onTap: () => Navigator.maybePop(context, filter.text.trim()),
-          ),
+          Btn.primary('Save', onTap: () => Navigator.maybePop(context, chosen)),
         ],
-        child: _ModelPicker(filter: filter, current: current, models: models),
+        child: StatefulBuilder(
+          builder: (context, setSheet) {
+            final e = Ember.of(context);
+            final typed = filter.text.trim();
+            final needle = typed.toLowerCase();
+            final visible = [
+              for (final choice in models)
+                if (needle.isEmpty || choice.ref.toLowerCase().contains(needle))
+                  choice,
+            ];
+            final (provider, model) = ModelChoice.split(typed);
+            final useTyped =
+                provider.isNotEmpty &&
+                    model.isNotEmpty &&
+                    !visible.any((choice) => choice.ref == typed)
+                ? typed
+                : null;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Field(
+                  label: 'Model',
+                  hint: 'provider/model',
+                  controller: filter,
+                  onChanged: (_) => setSheet(() {}),
+                ),
+                const SizedBox(height: Space.s12),
+                if (visible.isEmpty && useTyped == null)
+                  Text(
+                    'No model matches. Type one as provider/model above.',
+                    style: e.small.tint(e.muted),
+                  )
+                else
+                  Rows([
+                    if (useTyped != null)
+                      RowItem(
+                        name: useTyped,
+                        description: 'Use this model as typed',
+                        mono: true,
+                        value: useTyped == chosen ? 'Current' : null,
+                        selected: useTyped == chosen,
+                        onTap: () => setSheet(() => chosen = useTyped),
+                      ),
+                    for (final choice in visible)
+                      RowItem(
+                        name: choice.ref,
+                        description: choice.thinkingLevels.isEmpty
+                            ? 'No thinking levels reported'
+                            : 'thinking ${choice.thinkingLevels.join(', ')}',
+                        mono: true,
+                        value: choice.ref == chosen ? 'Current' : null,
+                        selected: choice.ref == chosen,
+                        onTap: () => setSheet(() => chosen = choice.ref),
+                      ),
+                  ]),
+              ],
+            );
+          },
+        ),
       ),
     );
     return answer;
   } finally {
     filter.dispose();
-  }
-}
-
-class _ModelPicker extends StatefulWidget {
-  const _ModelPicker({
-    required this.filter,
-    required this.current,
-    required this.models,
-  });
-
-  final TextEditingController filter;
-  final String current;
-  final List<ModelChoice> models;
-
-  @override
-  State<_ModelPicker> createState() => _ModelPickerState();
-}
-
-class _ModelPickerState extends State<_ModelPicker> {
-  @override
-  void initState() {
-    super.initState();
-    widget.filter.addListener(_changed);
-  }
-
-  @override
-  void dispose() {
-    widget.filter.removeListener(_changed);
-    super.dispose();
-  }
-
-  void _changed() {
-    if (mounted) setState(() {});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final e = Ember.of(context);
-    final typed = widget.filter.text.trim();
-    final needle = typed.toLowerCase();
-    final visible = [
-      for (final choice in widget.models)
-        if (needle.isEmpty || choice.ref.toLowerCase().contains(needle)) choice,
-    ];
-    final (provider, model) = ModelChoice.split(typed);
-    final useTyped =
-        provider.isNotEmpty &&
-            model.isNotEmpty &&
-            !visible.any((choice) => choice.ref == typed)
-        ? typed
-        : null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Field(
-          label: 'Model',
-          hint: 'provider/model',
-          controller: widget.filter,
-        ),
-        const SizedBox(height: Space.s12),
-        if (visible.isEmpty && useTyped == null)
-          Text(
-            'No model matches. Type one as provider/model above.',
-            style: e.small.tint(e.muted),
-          )
-        else
-          Rows([
-            if (useTyped != null)
-              RowItem(
-                name: useTyped,
-                description: 'Use this model as typed',
-                mono: true,
-                value: useTyped == widget.current ? 'Current' : null,
-                onTap: () => Navigator.maybePop(context, useTyped),
-              ),
-            for (final choice in visible)
-              RowItem(
-                name: choice.ref,
-                description: choice.thinkingLevels.isEmpty
-                    ? 'No thinking levels reported'
-                    : 'thinking ${choice.thinkingLevels.join(', ')}',
-                mono: true,
-                value: choice.ref == widget.current ? 'Current' : null,
-                onTap: () => Navigator.maybePop(context, choice.ref),
-              ),
-          ]),
-      ],
-    );
   }
 }

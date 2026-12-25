@@ -1,9 +1,14 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
+
+	"marshal/web/bridge/contract"
 )
 
 // TestPoolRouteNamesAnAgent pins which pool routes name an external agent, the
@@ -186,5 +191,190 @@ func TestHostSettingsKeepAnAgentPoolRoute(t *testing.T) {
 	}}
 	if _, _, err := f.store.PutHostSettings(twice, ""); err == nil {
 		t.Fatal("a pool naming the same agent twice was stored")
+	}
+}
+
+// agentPoolFixture is the approver-account fixture with the host's pool "pilot"
+// set to routes, budgets for the agent's provider and for alpha, and an answer
+// for config/external_agents that says whether the project may run an agent.
+func agentPoolFixture(t *testing.T, ps ProjectSettings, allowed bool, routes []FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget) (*factoryDefaultsFixture, *factoryAPI) {
+	t.Helper()
+	f := newApproverAccountFixture(t, ps)
+	f.agent.results["config/external_agents"] = externalAgentsAnswer(allowed, map[string]any{
+		"claude":     approverAccountEntry("Claude Agent", "other@example.com"),
+		"claude@sam": approverAccountEntry("Claude Agent (Sam)", "sam@example.com"),
+		"claude@bob": approverAccountEntry("Claude Agent (bob)", "bob@example.com"),
+	})
+	if budgets == nil {
+		budgets = map[string]FactoryProviderBudget{
+			"agent:claude": {Turns: 2, Requests: 2},
+			"alpha":        {Turns: 4},
+		}
+	}
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes:           12,
+		ProviderPools:   []FactoryProviderPool{{Name: "pilot", Routes: routes}},
+		ProviderBudgets: budgets,
+	}, ""); err != nil {
+		t.Fatalf("seed host pool: %v", err)
+	}
+	api, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("factory API is %T", f.api)
+	}
+	return f, api
+}
+
+var (
+	agentPoolHaiku = FactoryProviderPoolRoute{Model: "agent:claude/haiku", Thinking: "low"}
+	agentPoolAlpha = FactoryProviderPoolRoute{Model: "alpha/model"}
+)
+
+// TestAnAgentPoolRouteIsFrozenAtApproval pins that an approval keeps an agent
+// route of the implementer's pool, in its pool order and as the host wrote it,
+// when the project may run the agent.
+func TestAnAgentPoolRouteIsFrozenAtApproval(t *testing.T) {
+	f, api := agentPoolFixture(t, ProjectSettings{}, true, []FactoryProviderPoolRoute{agentPoolHaiku, agentPoolAlpha}, nil)
+	conf := FactoryConfig{ProjectRoot: f.root, ImplementerPool: "pilot"}
+	implementer, reviewer, err := api.factoryFreezeProviderPools(context.Background(), conf, nil)
+	if err != nil {
+		t.Fatalf("freeze: %v", err)
+	}
+	if reviewer != nil {
+		t.Fatalf("reviewer pool = %+v, want none", reviewer)
+	}
+	if !reflect.DeepEqual(implementer, []FactoryProviderPoolRoute{agentPoolHaiku, agentPoolAlpha}) {
+		t.Fatalf("frozen implementer routes = %+v", implementer)
+	}
+}
+
+// TestAnAgentPoolRouteIsLeftOutWhereItMayNotRun pins that an agent route the
+// project may not run is left out of the approval, and the pool's model stays.
+func TestAnAgentPoolRouteIsLeftOutWhereItMayNotRun(t *testing.T) {
+	f, api := agentPoolFixture(t, ProjectSettings{}, false, []FactoryProviderPoolRoute{agentPoolHaiku, agentPoolAlpha}, nil)
+	conf := FactoryConfig{ProjectRoot: f.root, ImplementerPool: "pilot"}
+	implementer, _, err := api.factoryFreezeProviderPools(context.Background(), conf, nil)
+	if err != nil {
+		t.Fatalf("freeze: %v", err)
+	}
+	if !reflect.DeepEqual(implementer, []FactoryProviderPoolRoute{agentPoolAlpha}) {
+		t.Fatalf("frozen implementer routes = %+v, want only the model", implementer)
+	}
+}
+
+// TestAPoolOfOnlyARefusedAgentIsRefused pins that a pool whose only route is a
+// refused agent is refused at approval, with the agent's own reason in it.
+func TestAPoolOfOnlyARefusedAgentIsRefused(t *testing.T) {
+	f, api := agentPoolFixture(t, ProjectSettings{}, false, []FactoryProviderPoolRoute{agentPoolHaiku}, nil)
+	conf := FactoryConfig{ProjectRoot: f.root, ImplementerPool: "pilot"}
+	_, _, err := api.factoryFreezeProviderPools(context.Background(), conf, nil)
+	if !errors.Is(err, errFactoryConfig) {
+		t.Fatalf("error = %v, want a configuration refusal", err)
+	}
+	_, refusedErr := api.fleet.checkExternalAgent(context.Background(), f.root, "claude", "")
+	var refused ErrSpawnAgent
+	if !errors.As(refusedErr, &refused) {
+		t.Fatalf("the agent check did not refuse: %v", refusedErr)
+	}
+	if !strings.Contains(err.Error(), refused.Message) {
+		t.Fatalf("refusal %q does not carry the agent's own reason %q", err, refused.Message)
+	}
+}
+
+// TestAnAgentIsLeftOutOfTheReviewerPool pins that a reviewer's pool never takes
+// an agent route, and a reviewer pool of agents alone is refused.
+func TestAnAgentIsLeftOutOfTheReviewerPool(t *testing.T) {
+	f, api := agentPoolFixture(t, ProjectSettings{}, true, []FactoryProviderPoolRoute{agentPoolHaiku, agentPoolAlpha}, nil)
+	ctx := context.Background()
+	modelConfig, err := api.factoryModelConfigFor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := FactoryConfig{ProjectRoot: f.root, ReviewerPool: "pilot"}
+	routes, err := api.factoryResolvePoolRoutes(ctx, modelConfig, conf, "pilot", "config.reviewerPool", "reviewer")
+	if err != nil {
+		t.Fatalf("resolve reviewer pool: %v", err)
+	}
+	if !reflect.DeepEqual(routes, []FactoryProviderPoolRoute{agentPoolAlpha}) {
+		t.Fatalf("reviewer routes = %+v, want only the model", routes)
+	}
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes:           12,
+		ProviderPools:   []FactoryProviderPool{{Name: "agents", Routes: []FactoryProviderPoolRoute{agentPoolHaiku}}},
+		ProviderBudgets: map[string]FactoryProviderBudget{"agent:claude": {Turns: 2, Requests: 2}},
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err = api.factoryResolvePoolRoutes(ctx, modelConfig, conf, "agents", "config.reviewerPool", "reviewer")
+	if !errors.Is(err, errFactoryConfig) || !strings.Contains(err.Error(), "may review") {
+		t.Fatalf("an agents-only reviewer pool = %v, want a refusal that no route may review", err)
+	}
+}
+
+// TestAnAgentPoolRouteUsesTheApproversAccount pins that in a project whose work
+// uses the approver's account, the agent route is written with that account's
+// name, and is left out for an approver who has none.
+func TestAnAgentPoolRouteUsesTheApproversAccount(t *testing.T) {
+	f, api := agentPoolFixture(t, ProjectSettings{AgentAccount: contract.AgentAccountApprover}, true,
+		[]FactoryProviderPoolRoute{agentPoolHaiku, agentPoolAlpha}, nil)
+	conf := FactoryConfig{ProjectRoot: f.root, ImplementerPool: "pilot"}
+	sam := &Actor{Kind: ActorPerson, Name: "sam@example.com"}
+	implementer, _, err := api.factoryFreezeProviderPools(context.Background(), conf, sam)
+	if err != nil {
+		t.Fatalf("freeze as sam: %v", err)
+	}
+	want := []FactoryProviderPoolRoute{{Model: "agent:claude@sam/haiku", Thinking: "low"}, agentPoolAlpha}
+	if !reflect.DeepEqual(implementer, want) {
+		t.Fatalf("routes as sam = %+v, want %+v", implementer, want)
+	}
+
+	nobody := &Actor{Kind: ActorPerson, Name: "nobody@example.com"}
+	implementer, _, err = api.factoryFreezeProviderPools(context.Background(), conf, nobody)
+	if err != nil {
+		t.Fatalf("freeze as nobody: %v", err)
+	}
+	if !reflect.DeepEqual(implementer, []FactoryProviderPoolRoute{agentPoolAlpha}) {
+		t.Fatalf("routes as nobody = %+v, want the agent left out", implementer)
+	}
+}
+
+// TestAnAgentPoolRouteFollowsPeople pins that a provider's people list applies
+// to an agent route: the agent is open to the people it names, and no one else.
+func TestAnAgentPoolRouteFollowsPeople(t *testing.T) {
+	budgets := map[string]FactoryProviderBudget{
+		"agent:claude": {Turns: 2, Requests: 2, People: []string{"sam@example.com"}},
+		"alpha":        {Turns: 4},
+	}
+	f, api := agentPoolFixture(t, ProjectSettings{}, true, []FactoryProviderPoolRoute{agentPoolHaiku, agentPoolAlpha}, budgets)
+	conf := FactoryConfig{ProjectRoot: f.root, ImplementerPool: "pilot"}
+	bob := &Actor{Kind: ActorPerson, Name: "bob@example.com"}
+	implementer, _, err := api.factoryFreezeProviderPools(context.Background(), conf, bob)
+	if err != nil {
+		t.Fatalf("freeze as bob: %v", err)
+	}
+	if !reflect.DeepEqual(implementer, []FactoryProviderPoolRoute{agentPoolAlpha}) {
+		t.Fatalf("routes as bob = %+v, want the agent left out", implementer)
+	}
+	sam := &Actor{Kind: ActorPerson, Name: "sam@example.com"}
+	implementer, _, err = api.factoryFreezeProviderPools(context.Background(), conf, sam)
+	if err != nil {
+		t.Fatalf("freeze as sam: %v", err)
+	}
+	if !reflect.DeepEqual(implementer, []FactoryProviderPoolRoute{agentPoolHaiku, agentPoolAlpha}) {
+		t.Fatalf("routes as sam = %+v, want both", implementer)
+	}
+}
+
+// TestReportsSkipAnAgentPoolRoute pins that a pool's agent route does not
+// structure a report: the first Marshal model of the pool does.
+func TestReportsSkipAnAgentPoolRoute(t *testing.T) {
+	conf := FactoryConfig{}
+	withAgent := string(factoryReportRouteWithPool(conf, []FactoryProviderPoolRoute{agentPoolHaiku, {Model: "test/alpha", Thinking: "high"}}))
+	alone := string(factoryReportRouteWithPool(conf, []FactoryProviderPoolRoute{{Model: "test/alpha", Thinking: "high"}}))
+	if withAgent == "" || withAgent != alone {
+		t.Fatalf("report with an agent route = %q, want the model's %q", withAgent, alone)
+	}
+	if got := factoryReportRouteWithPool(conf, []FactoryProviderPoolRoute{agentPoolHaiku}); got != nil {
+		t.Fatalf("an agents-only pool structured a report: %s", got)
 	}
 }

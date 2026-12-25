@@ -5184,7 +5184,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'floor · host signal',
+    name: 'floor · a wait that clears itself',
     ready: () => _floorSignals(health: _floorHostSignal),
     states: {
       for (final kind in requiredStates)
@@ -5563,6 +5563,24 @@ final screens = <ScreenCase>[
     ready: () => _floorUnwell(),
     states: {
       for (final kind in requiredStates) kind: () => _floorUnwell(state: kind),
+    },
+  ),
+  // Health cards (health cards H3): two items whose checks cannot be read, and
+  // several troubles at once with the rest behind *Show 1 more*.
+  ScreenCase(
+    name: "floor · checks can't be read",
+    ready: () => _floorChecksCantBeRead(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorChecksCantBeRead(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · several troubles',
+    ready: () => _floorSeveralTroubles(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorSeveralTroubles(state: kind),
     },
   ),
   // A restart on its way (fast restart, R8): the Floor's health block says
@@ -13681,7 +13699,7 @@ const _floorHostSignal = FloorHealthLine(
   lanesBusy: 1,
   lanes: 3,
   lostRecent: Duration.zero,
-  signals: [(kind: 'tmp_space', text: 'temp filesystem 91% used', warn: true)],
+  waits: ['Checks resume at 02:51'],
 );
 
 const _floorHostNoSignals = FloorHealthLine(
@@ -14749,14 +14767,17 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
   model: _floorModel(
     health: const [
       HealthRow(
-        'Scheduler',
-        'The factory has stopped on studio-box. '
-            'Nothing moves until the daemon restarts.',
+        'The factory has stopped',
+        'Nothing moves until Marshal restarts. Run this on studio-box:',
+        tone: HealthTone.stopped,
+        command: 'marshal daemon restart',
       ),
       HealthRow(
-        'Daemon',
-        'A new build is waiting to load (waiting for: a running turn). '
-            'Run `marshal daemon restart` on studio-box to load it now.',
+        'A new build is ready',
+        'It loads when nothing is running (waiting for: a running turn). '
+            'To load it now, run this on studio-box:',
+        tone: HealthTone.note,
+        command: 'marshal daemon restart',
       ),
     ],
   ),
@@ -14764,6 +14785,75 @@ Widget _floorUnwell({StateKind? state}) => FloorScreen(
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,
   onRetry: () {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+);
+
+/// The Floor with two items whose checks cannot be read (health cards H3).
+Widget _floorChecksCantBeRead({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: factoryHealthRows(
+      'studio-box',
+      contract.FactoryHealth(
+        scheduler: 'running',
+        lastPassAt: shellNow.toIso8601String(),
+        failures: 0,
+        lastErrorAt: '',
+        forgePausedTil: '',
+        failingItems: 2,
+        idleItems: 0,
+      ),
+      shellNow,
+    ),
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onOpenHostUpdate: (_) {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+);
+
+/// The Floor with several troubles at once (health cards H4): a stopped
+/// scheduler, a full temporary disk and two items whose checks cannot be read,
+/// with the third card behind *Show 1 more*.
+Widget _floorSeveralTroubles({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: factoryHealthRows(
+      'studio-box',
+      contract.FactoryHealth(
+        scheduler: 'stopped',
+        lastPassAt: shellNow.toIso8601String(),
+        failures: 0,
+        lastErrorAt: '',
+        forgePausedTil: '',
+        failingItems: 2,
+        idleItems: 0,
+        signals: const [
+          contract.FactorySignal(
+            kind: 'tmp_space',
+            text: 'Temporary storage is 91% full',
+            severity: 'warn',
+          ),
+        ],
+      ),
+      shellNow,
+    ),
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onOpenHostUpdate: (_) {},
   onNewWorkOrder: () {},
   onSelectOrder: (_, _) {},
   onSelectProject: (_) {},

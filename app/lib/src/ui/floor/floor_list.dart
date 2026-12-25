@@ -15,27 +15,6 @@ import '../shared/work_row_parts.dart';
 import '../shell/keys.dart';
 import 'floor_wait.dart';
 
-/// The health line's early warning chips for [signals]: warnings first, up to two, and when
-/// there are more the last chip reads "+N" with a tooltip listing the rest.
-List<Widget> floorSignalPills(
-  List<({String kind, String text, bool warn})> signals,
-) {
-  if (signals.isEmpty) return const [];
-  final sorted = [...signals]
-    ..sort((a, b) => (a.warn ? 0 : 1).compareTo(b.warn ? 0 : 1));
-  if (sorted.length <= 2) {
-    return [
-      for (final s in sorted)
-        Pill(s.text, status: s.warn ? Status.needsYou : null),
-    ];
-  }
-  final rest = sorted.sublist(1);
-  return [
-    Pill(sorted.first.text, status: sorted.first.warn ? Status.needsYou : null),
-    Pill('+${rest.length}', tooltip: rest.map((s) => s.text).join('\n')),
-  ];
-}
-
 /// The Waiting on grouping, in the order the person reads it: what needs
 /// them, then what is running, then what is ready to merge, then what is
 /// queued. The model lists ready first; the order is decided where it is
@@ -1048,6 +1027,7 @@ class FloorHealthBar extends StatelessWidget {
             Text(word, style: e.small.tint(status.color(e))),
           ],
         ),
+      for (final wait in health.waits) Text(wait, style: e.small.tint(e.muted)),
       // Lanes are named only when all of them are busy: a free lane is not a
       // fact worth a place on the line (Q4).
       if (health.lanes > 0 && health.lanesBusy >= health.lanes)
@@ -1063,7 +1043,6 @@ class FloorHealthBar extends StatelessWidget {
           'Lost in 12h ${_durationLabel(health.lostRecent)}',
           style: e.monoSmall.tint(e.warn),
         ),
-      ...floorSignalPills(health.signals),
     ];
     if (parts.isEmpty) return const SizedBox.shrink();
     return Wrap(
@@ -1080,7 +1059,7 @@ class FloorHealthBar extends StatelessWidget {
       switch (health.scheduler) {
         'running' => (Status.running, 'Running'),
         'waiting' => (Status.ready, 'Waiting'),
-        'stopped' => (Status.idle, 'Paused'),
+        'stopped' => (Status.failed, 'Stopped'),
         'stuck' => (Status.failed, 'Stuck'),
         _ => (Status.idle, null),
       };

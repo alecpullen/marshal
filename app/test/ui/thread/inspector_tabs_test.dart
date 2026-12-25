@@ -599,7 +599,7 @@ void main() {
     // The panel is not visible, so the count and the path to the list stay
     // in the header (D3).
     expect(find.text('1 running'), findsOneWidget);
-    expect(find.byType(Tabs), findsNothing);
+    expect(find.widgetWithText(Tabs, 'Overview'), findsNothing);
 
     await tester.tap(find.text('1 running'));
     await tester.pumpAndSettle();

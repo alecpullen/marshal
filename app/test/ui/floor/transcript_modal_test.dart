@@ -103,27 +103,23 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets(
-    'renders title, status bar, RunningBar, transcript, and composer',
-    (tester) async {
-      await openModal(tester, composer: const Text('Composer stub'));
+  testWidgets('renders title, quiet status, transcript, and composer', (
+    tester,
+  ) async {
+    await openModal(tester, composer: const Text('Composer stub'));
 
-      expect(find.byType(Sheet), findsOneWidget);
-      expect(
-        tester.widget<Sheet>(find.byType(Sheet)).maxWidth,
-        Layout.pageList,
-      );
-      expect(find.text('Implementer · Factory floor DAG'), findsOneWidget);
-      expect(find.text('studio-box · Running step 3'), findsOneWidget);
-      expect(find.byType(Dot), findsOneWidget);
-      expect(find.byType(RunningBar), findsOneWidget);
-      expect(find.text('Transcript line 0'), findsOneWidget);
-      expect(find.text('Composer stub'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(tester.widget<Sheet>(find.byType(Sheet)).maxWidth, Layout.pageList);
+    expect(find.text('Implementer · Factory floor DAG'), findsOneWidget);
+    expect(find.text('studio-box · Running step 3'), findsOneWidget);
+    expect(find.byType(Dot), findsOneWidget);
+    expect(find.byType(RunningBar), findsNothing);
+    expect(find.text('Transcript line 0'), findsOneWidget);
+    expect(find.text('Composer stub'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
-  testWidgets('omits RunningBar when status is not running', (tester) async {
+  testWidgets('renders a status dot after a worker finishes', (tester) async {
     await openModal(tester, status: Status.ready);
 
     expect(find.byType(Dot), findsOneWidget);

@@ -334,3 +334,106 @@ FactoryItem reviewedItem({bool reviewed = true, int? pull}) {
         };
   return FactoryItem.fromJson(json);
 }
+
+/// The same live run in both transcript layouts for visual comparison.
+StackSnapshot inlineTranscriptSnapshot() => StackSnapshot(
+  sessionID: 'inline-retries',
+  rev: 1,
+  roots: const ['turn:explain', 'turn:fix'],
+  nodes: [
+    const WireNode(
+      id: 'turn:explain',
+      kind: 'turn',
+      children: ['msg:question', 'msg:answer'],
+    ),
+    WireNode(
+      id: 'msg:question',
+      kind: 'message',
+      parent: 'turn:explain',
+      message: WireMessage(
+        role: 'user',
+        content: 'Why are jobs running twice?',
+        at: DateTime.utc(2026, 12, 10, 9, 28).millisecondsSinceEpoch,
+      ),
+    ),
+    WireNode(
+      id: 'msg:answer',
+      kind: 'final',
+      parent: 'turn:explain',
+      message: WireMessage(
+        role: 'assistant',
+        content:
+            'Both the scheduler and the worker retry failed jobs. '
+            'When a job times out, each one puts it back on the queue.\n\n'
+            'I’d keep retries in the scheduler. It already tracks attempts and handles backoff.',
+        at: DateTime.utc(2026, 12, 10, 9, 28).millisecondsSinceEpoch,
+      ),
+    ),
+    const WireNode(
+      id: 'turn:fix',
+      kind: 'turn',
+      children: ['msg:fix', 'step:verify-retry'],
+    ),
+    WireNode(
+      id: 'msg:fix',
+      kind: 'message',
+      parent: 'turn:fix',
+      message: WireMessage(
+        role: 'user',
+        content: 'Make that change and test it.',
+        at: DateTime.utc(2026, 12, 10, 9, 29).millisecondsSinceEpoch,
+      ),
+    ),
+    const WireNode(
+      id: 'step:verify-retry',
+      kind: 'step',
+      parent: 'turn:fix',
+      live: true,
+      children: ['tool:edit', 'tool:test'],
+      step: WireStep(
+        headline: 'Verify the retry fix',
+        rest: 'I’ll remove the worker retry and add a test that checks a timed-out job is queued exactly once.',
+      ),
+    ),
+    const WireNode(
+      id: 'tool:edit',
+      kind: 'tool',
+      parent: 'step:verify-retry',
+      tool: WireTool(
+        name: 'file.edit',
+        display: 'Edit',
+        verb: 'Edited',
+        calls: [
+          WireCall(
+            callID: 'edit-worker',
+            target: 'queue/worker.go',
+            diffStat: '+4 −12',
+            output: '− return w.retry(ctx, job)\n+ return err',
+          ),
+        ],
+      ),
+    ),
+    WireNode(
+      id: 'tool:test',
+      kind: 'tool',
+      parent: 'step:verify-retry',
+      live: true,
+      tool: WireTool(
+        name: 'shell.run',
+        display: 'Running',
+        running: WireRunning(
+          subject: 'go test ./queue',
+          output: '=== RUN   TestTimeoutQueuesOnce',
+          startedAt: DateTime.utc(
+            2026,
+            12,
+            10,
+            9,
+            29,
+            48,
+          ).millisecondsSinceEpoch,
+        ),
+      ),
+    ),
+  ],
+);

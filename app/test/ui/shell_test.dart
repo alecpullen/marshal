@@ -3078,7 +3078,18 @@ void main() {
 
         // The status word is Running, from the step the worker resumed into,
         // not ready from the spawn that completed long ago.
-        expect(find.byType(RunningBar), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(Sheet),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Dot &&
+                  widget.status == Status.running &&
+                  widget.tooltip == Status.running.word,
+            ),
+          ),
+          findsWidgets,
+        );
         expect(find.byType(Transcript), findsOneWidget);
         expect(find.text('Parked · not live'), findsNothing);
         expect(sessionReads, isNotEmpty);

@@ -227,7 +227,7 @@ class _TranscriptModalContent extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Dot(status, tooltip: status.word),
+                    Dot(status, tooltip: status.word, pulse: false),
                     const SizedBox(width: Space.s8),
                     Expanded(
                       child: Text(
@@ -239,10 +239,6 @@ class _TranscriptModalContent extends StatelessWidget {
                     ),
                   ],
                 ),
-                if (status == Status.running) ...[
-                  const SizedBox(height: Space.s6),
-                  RunningBar(tooltip: '$title running'),
-                ],
                 if (note case final note?) ...[
                   const SizedBox(height: Space.s6),
                   Text(

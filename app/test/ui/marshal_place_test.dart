@@ -312,7 +312,7 @@ void main() {
       expect(top('Needs your call'), lessThan(top('Watching')));
       expect(top('Watching'), lessThan(top('Did on its own')));
       expect(inPanel(find.text('3 more need you in Now')), findsOneWidget);
-      expect(find.byType(Tabs), findsNothing);
+      expect(inPanel(find.byType(Tabs)), findsNothing);
       expect(
         tester.getTopLeft(inPanel(find.text('Factory'))).dy,
         lessThan(

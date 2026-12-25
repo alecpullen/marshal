@@ -98,6 +98,7 @@ class EarlierConversation extends StatelessWidget {
     final view = this.view;
     if (store != null && view != null && store.roots.isNotEmpty) {
       return Transcript(
+        defaultLayout: TranscriptLayout.conversation,
         store: store,
         view: view,
         now: now,

@@ -16,6 +16,15 @@ import 'package:marshal_app/src/model/place.dart';
 /// The Floor's popup transcript modal is a route, outside the Studio's
 /// subtree. It reads the worker again when the fleet or the factory changes:
 /// a modal opened on a running worker stops saying so when the work finishes.
+/// The running dot of the modal's own status line, which stays still.
+final _runningDot = find.byWidgetPredicate(
+  (widget) =>
+      widget is Dot &&
+      widget.status == Status.running &&
+      widget.tooltip == Status.running.word &&
+      !widget.pulse,
+);
+
 void main() {
   Future<(ModelFixture, FactoryStore)> pumpFloor(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1440, 900);
@@ -108,10 +117,7 @@ void main() {
     await tester.pump();
     final modal = find.byType(Sheet);
     expect(modal, findsOneWidget);
-    expect(
-      find.descendant(of: modal, matching: find.byType(RunningBar)),
-      findsOneWidget,
-    );
+    expect(find.descendant(of: modal, matching: _runningDot), findsOneWidget);
 
     // The work finished: the item left the implementing stage.
     final finished = factoryItem(
@@ -145,7 +151,7 @@ void main() {
 
     expect(find.byType(Sheet), findsOneWidget);
     expect(
-      find.descendant(of: modal, matching: find.byType(RunningBar)),
+      find.descendant(of: modal, matching: _runningDot),
       findsNothing,
       reason: 'the modal read the worker again',
     );

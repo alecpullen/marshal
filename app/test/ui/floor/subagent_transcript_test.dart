@@ -16,6 +16,15 @@ import 'package:marshal_app/src/model/place.dart';
 
 /// A worker's children, D5: a row opens the child's transcript in the same
 /// popup the worker's transcript uses, and opening one is a read.
+/// The running dot of the modal's own status line, which stays still.
+final _runningDot = find.byWidgetPredicate(
+  (widget) =>
+      widget is Dot &&
+      widget.status == Status.running &&
+      widget.tooltip == Status.running.word &&
+      !widget.pulse,
+);
+
 void main() {
   const projectRoot = '/home/u/marshal';
 
@@ -458,10 +467,7 @@ void main() {
     await tester.pump();
     final modal = find.byType(Sheet);
     expect(modal, findsOneWidget);
-    expect(
-      find.descendant(of: modal, matching: find.byType(RunningBar)),
-      findsOneWidget,
-    );
+    expect(find.descendant(of: modal, matching: _runningDot), findsOneWidget);
     expect(find.text('Work plan'), findsOneWidget);
 
     // The work finished: the item left the implementing stage.
@@ -496,7 +502,7 @@ void main() {
 
     expect(find.byType(Sheet), findsOneWidget);
     expect(
-      find.descendant(of: modal, matching: find.byType(RunningBar)),
+      find.descendant(of: modal, matching: _runningDot),
       findsNothing,
       reason: 'the modal read the worker again',
     );

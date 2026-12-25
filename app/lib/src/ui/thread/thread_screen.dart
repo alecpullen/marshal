@@ -1042,6 +1042,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
                         ),
                       )
               : Transcript(
+                  defaultLayout: widget.child == null && widget.thread.planning
+                      ? TranscriptLayout.conversation
+                      : TranscriptLayout.flat,
                   store: store,
                   view: widget.view,
                   selection: _selection,

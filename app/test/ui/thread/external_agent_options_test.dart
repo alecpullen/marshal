@@ -81,6 +81,15 @@ Future<void> _pump(
   });
 }
 
+/// The mark on a menu's current choice. A finished tool call's dot draws the same
+/// glyph, smaller.
+final _chosen = find.byWidgetPredicate(
+  (widget) =>
+      widget is Icon &&
+      widget.icon == Glyphs.checkmark &&
+      widget.size == Sizes.iconRow,
+);
+
 void main() {
   testWidgets('the chips name the agent\'s model and effort', (tester) async {
     final options = AgentOptionsModel(
@@ -120,7 +129,7 @@ void main() {
 
     expect(find.text('Opus 5.6'), findsOneWidget);
     expect(find.text('Most capable'), findsOneWidget);
-    expect(find.byIcon(Glyphs.checkmark), findsOneWidget);
+    expect(_chosen, findsOneWidget);
 
     await tester.tap(find.text('Opus 5.6'));
     await tester.pumpAndSettle();
@@ -174,7 +183,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Sonnet 5'), findsOneWidget);
     expect(find.text('Opus 5.6'), findsOneWidget);
-    expect(find.byIcon(Glyphs.checkmark), findsNothing);
+    expect(_chosen, findsNothing);
 
     await tester.tap(find.text('Opus 5.6'));
     await tester.pumpAndSettle();

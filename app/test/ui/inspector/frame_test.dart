@@ -68,7 +68,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(state.width, InspectorWidth.collapsed);
     // Collapsed leaves a rail with one control, and the transcript back.
-    expect(find.byType(Tabs), findsNothing);
+    expect(find.widgetWithText(Tabs, 'Overview'), findsNothing);
     expect(
       find.text('Clean up the test fixtures nobody uses any more.'),
       findsOneWidget,
@@ -77,7 +77,7 @@ void main() {
     await tester.tap(iconButton('Show the inspector'));
     await tester.pumpAndSettle();
     expect(state.width, InspectorWidth.docked);
-    expect(find.byType(Tabs), findsOneWidget);
+    expect(find.widgetWithText(Tabs, 'Overview'), findsOneWidget);
   });
 
   testWidgets('sheet below 1080', (tester) async {

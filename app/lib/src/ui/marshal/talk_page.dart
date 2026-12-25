@@ -923,6 +923,7 @@ class _TalkPageState extends State<TalkPage> {
                       : card ?? StateMessage.empty(message: thread.line),
                 )
               : Transcript(
+                  defaultLayout: TranscriptLayout.conversation,
                   turnFooter: lines.isEmpty
                       ? null
                       : _updates(store, view, lines, items.length > 1),

@@ -569,6 +569,8 @@ enum ThreadFocus {
   composer,
 }
 
+enum TranscriptLayout { conversation, flat }
+
 /// What one thread's screen remembers between rebuilds and between visits:
 /// the density, where the browse cursor is, whether the view follows the live
 /// end, which nodes the user folded, where the transcript was scrolled to,
@@ -580,6 +582,17 @@ enum ThreadFocus {
 /// standing — which is why a fold survives the row being rewritten.
 class ThreadViewState extends ChangeNotifier {
   ThreadViewState();
+
+  TranscriptLayout? _transcriptLayout;
+
+  /// The override for this open transcript, independent of reading density.
+  TranscriptLayout? get transcriptLayout => _transcriptLayout;
+
+  set transcriptLayout(TranscriptLayout? value) {
+    if (_transcriptLayout == value) return;
+    _transcriptLayout = value;
+    notifyListeners();
+  }
 
   Density _density = Density.reading;
   final _open = <String, bool>{};

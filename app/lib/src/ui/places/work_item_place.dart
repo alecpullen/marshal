@@ -430,10 +430,10 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     // and only once the host's routing has been read.
     final routing = StudioScope.maybeOf(context)?.attention.inference
         ?.routingFor(host);
-    final pool = view.implementerPool;
-    final orderOf = routing == null || pool.isEmpty
+    final words = priorityOrderWords(routing, view.implementerPool);
+    final orderOf = words == null
         ? null
-        : (FactoryPriority tier) => orderWords(routing, pool, tier.name);
+        : (FactoryPriority tier) => words(tier.name);
     return WorkItemScreen(
       orderOf: orderOf,
       onOrder: orderOf == null ? null : widget.onOpenOrder,

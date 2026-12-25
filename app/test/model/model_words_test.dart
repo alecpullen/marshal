@@ -27,6 +27,23 @@ void main() {
     });
   });
 
+  group('priorityOrderWords', () {
+    test('no routing read yet keeps the plain menu', () {
+      expect(priorityOrderWords(null, 'build'), isNull);
+    });
+
+    test('an item with no pool keeps the plain menu', () {
+      expect(priorityOrderWords(inferenceRouting(), ''), isNull);
+    });
+
+    test('an item on a pool gets its order words per tier', () {
+      final routing = inferenceRouting();
+      final words = priorityOrderWords(routing, 'build');
+      expect(words, isNotNull);
+      expect(words!('high'), orderWords(routing, 'build', 'high'));
+    });
+  });
+
   group('orderWords', () {
     final routing = inferenceRouting();
     test('a priority names its providers in order', () {

@@ -34,6 +34,17 @@ String modelDisplayName(String id) {
   return words.isEmpty ? id : words.join(' ');
 }
 
+/// The priority menu's order words for an item on [pool]: null when the host's
+/// routing has not been read or the item has no pool (its menu then keeps the
+/// plain explanations); otherwise the words for a tier name.
+String Function(String tier)? priorityOrderWords(
+  InferenceRouting? routing,
+  String pool,
+) {
+  if (routing == null || pool.isEmpty) return null;
+  return (tier) => orderWords(routing, pool, tier);
+}
+
 /// The words of a priority's order: "Claude agent, then Ollama Cloud, then
 /// Openscale". "" when [pool] is not known on the host.
 String orderWords(InferenceRouting routing, String pool, String tier) {

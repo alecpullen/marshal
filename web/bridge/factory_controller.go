@@ -164,6 +164,30 @@ func factoryRoundHadFreshRun(r FactoryRound, key FactoryCheckKey) bool {
 	return false
 }
 
+// factoryRoundHadFreshCommit reports whether the round's current head is one a
+// fresh commit pushed for it: a completed freshrun effect on the round whose
+// outcome moved the round's head. The round gets one such commit however many
+// checks fail (spec R4), so a check failing for the first time on that head goes
+// back to the implementer instead of asking for another.
+func factoryRoundHadFreshCommit(i FactoryItem, r FactoryRound) bool {
+	if r.HeadSHA == "" {
+		return false
+	}
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind != "freshrun" || e.Status != "completed" || e.Outcome == nil {
+			continue
+		}
+		if e.Outcome.FreshRunPending {
+			continue
+		}
+		if e.Outcome.HeadSHA != "" && e.Outcome.HeadSHA == r.HeadSHA {
+			return true
+		}
+	}
+	return false
+}
+
 // factoryRoundPendingFreshSince answers when the pending fresh run on the
 // round's head completed, from the newest completed freshrun effect and the
 // journal entry that recorded its completion. The wait ends from that time,
@@ -479,7 +503,7 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	}
 	if fresh {
 		if !observed.CheckFreshRunnable {
-			if observed.CheckFreshCommit && factoryRepairLeftTree(*i) {
+			if observed.CheckFreshCommit && factoryRepairLeftTree(*i) && !factoryRoundHadFreshCommit(*i, *r) {
 				return false, "freshrun"
 			}
 			return false, factoryConfirmStepUnavailable
@@ -3946,6 +3970,11 @@ func factoryNoProgressReason(i FactoryItem) string {
 	}
 	prev := i.Rounds[len(i.Rounds)-1]
 	if factoryRoundCIState(i, prev) != "failed" {
+		return "repair did not change the tracked tree"
+	}
+	if factoryRoundChecksStale(prev) {
+		// A failure that ran against an older target is not what stopped the
+		// item: the review sent it back, so the failed check is not blamed.
 		return "repair did not change the tracked tree"
 	}
 	failed := factoryRoundFailedChecks(prev)

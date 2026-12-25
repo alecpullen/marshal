@@ -1548,6 +1548,41 @@ func TestFactoryFreshCommitFailingAgainStops(t *testing.T) {
 	}
 }
 
+// TestFactoryFreshCommitAsksOncePerRound is spec R4: a check failing for the
+// first time on the empty commit's head goes back to the implementer, and the
+// round does not push a second empty commit for it.
+func TestFactoryFreshCommitAsksOncePerRound(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairParkedItem(t, at)
+	got, e, err := AdvanceFactory(i, freshCommitObservation(i), at.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "freshrun" {
+		t.Fatalf("effect = %+v err=%v, want freshrun", e, err)
+	}
+	completed, head := pushFreshCommit(t, got, e, at.Add(2*time.Minute))
+
+	failing := ciObservation(completed, "failed")
+	failing.CheckReRunnable = false
+	failing.CheckFreshRunnable = false
+	failing.CheckFreshCommit = true
+	failing.CI.Checks = append(failing.CI.Checks, FactoryCheck{
+		Key: FactoryCheckKey{Kind: "check_run", Name: "other", AppID: 2},
+		SHA: head, Status: "completed", Conclusion: "failure", LogTail: "the suite failed",
+	})
+	next, e2, err := AdvanceFactory(completed, failing, at.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2 == nil || e2.Kind == "freshrun" {
+		t.Fatalf("a new check failing on the empty commit's head derived %+v, want no second empty commit", e2)
+	}
+	if freshRunOutcomes(next) != 1 {
+		t.Fatalf("a second fresh run was derived in the same round: %+v", next.Effects)
+	}
+	if e2.Kind != "resume" || e2.WorkerRole != "implementer" {
+		t.Fatalf("a new check failing on the empty commit's head derived %+v, want the implementer resumed", e2)
+	}
+}
+
 func TestFactoryFreshCommitWithoutAReviewIsReviewed(t *testing.T) {
 	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
 	i := unchangedCIRepairParkedItem(t, at)

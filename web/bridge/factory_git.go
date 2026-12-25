@@ -1462,9 +1462,19 @@ func (g *factoryGit) FreshCommit(ctx context.Context, item FactoryItem, head, ef
 		if !match {
 			return "", "", fmt.Errorf("factory: branch stands on %s, not the expected commit %s", factorySeedShortSHA(remote), factorySeedShortSHA(head))
 		}
+		if err := fetchHead(); err != nil {
+			return "", "", err
+		}
 		remoteTree, terr := g.git(ctx, mirror, "rev-parse", "--verify", remote+"^{tree}")
 		if terr != nil {
 			return "", "", terr
+		}
+		oldTree, oerr := g.git(ctx, mirror, "rev-parse", "--verify", head+"^{tree}")
+		if oerr != nil {
+			return "", "", oerr
+		}
+		if remoteTree != oldTree {
+			return "", "", fmt.Errorf("factory: branch stands on %s with a tree that is not %s's", factorySeedShortSHA(remote), factorySeedShortSHA(head))
 		}
 		return remote, remoteTree, nil
 	}

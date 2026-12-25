@@ -63,6 +63,8 @@ const (
 	backlogOpStart  = "start"
 	// backlogOpSettle is the reconciler's correction of a started entry.
 	backlogOpSettle = "settle"
+	// backlogOpCheck is the background check's answer about a review note.
+	backlogOpCheck = "check"
 )
 
 // Entry states (spec §6.1). Only open entries can be started, and Update moves
@@ -116,6 +118,9 @@ const (
 	backlogTagRunes   = 40
 	backlogLinkCount  = 32
 	backlogRefRunes   = 512
+	// backlogNoteRunes bounds the reason a dropped entry carries, in runes so
+	// the limit means what it says in the Studio that shows it.
+	backlogNoteRunes = 500
 )
 
 // errBacklogCorrupt is a journal that cannot be trusted: a bad checksum, schema
@@ -506,6 +511,27 @@ func (s *BacklogStore) apply(p backlogPayload) error {
 				return errBacklogCorrupt
 			}
 		}
+	case backlogOpCheck:
+		if !next() || old.State != backlogOpen || !backlogIsNote(old) || e.Check == nil {
+			return errBacklogCorrupt
+		}
+		if e.State != backlogOpen && e.State != backlogDropped {
+			return errBacklogCorrupt
+		}
+		// Replay holds the same invariants RecordCheck writes: the six answer
+		// words, the two judgment words or none, and a dropped note only for
+		// an answer the check may close with.
+		if !backlogCheckAnswerValid(e.Check.Answer) {
+			return errBacklogCorrupt
+		}
+		switch e.Check.Judged {
+		case "", backlogCheckJudgedAgreed, backlogCheckJudgedRefused:
+		default:
+			return errBacklogCorrupt
+		}
+		if e.State == backlogDropped && backlogCheckCloseNote(*e.Check) == "" {
+			return errBacklogCorrupt
+		}
 	default:
 		return errBacklogCorrupt
 	}
@@ -707,6 +733,20 @@ func (s *BacklogStore) Update(id string, u BacklogEntryUpdate) (BacklogEntry, er
 			return BacklogEntry{}, e
 		}
 	}
+	// A reason says why the entry was dropped, so it is accepted only with the
+	// drop itself. It joins the digest when present, so a request that has no
+	// reason — one recorded before reasons existed — still replays.
+	var note *string
+	if u.Note != nil {
+		if u.State != backlogDropped {
+			return BacklogEntry{}, fmt.Errorf("backlog entry note is accepted only with state dropped")
+		}
+		trimmed := strings.TrimSpace(*u.Note)
+		if n := utf8.RuneCountInString(trimmed); n > backlogNoteRunes {
+			return BacklogEntry{}, fmt.Errorf("backlog entry note is %d runes, at most %d allowed", n, backlogNoteRunes)
+		}
+		note = &trimmed
+	}
 	raw, e := json.Marshal(struct {
 		Title    *string        `json:"title,omitempty"`
 		Notes    *string        `json:"notes,omitempty"`
@@ -716,7 +756,8 @@ func (s *BacklogStore) Update(id string, u BacklogEntryUpdate) (BacklogEntry, er
 		Before   string         `json:"before,omitempty"`
 		After    string         `json:"after,omitempty"`
 		Priority *string        `json:"priority,omitempty"`
-	}{u.Title, u.Notes, u.Tags, u.Links, u.State, u.Before, u.After, u.Priority})
+		Note     *string        `json:"note,omitempty"`
+	}{u.Title, u.Notes, u.Tags, u.Links, u.State, u.Before, u.After, u.Priority, note})
 	if e != nil {
 		return BacklogEntry{}, e
 	}
@@ -759,6 +800,28 @@ func (s *BacklogStore) Update(id string, u BacklogEntryUpdate) (BacklogEntry, er
 	}
 	if u.State != "" {
 		entry.State = u.State
+		if entry.State == backlogDropped {
+			if note != nil {
+				entry.Note = *note
+			}
+		} else if old.State == backlogDropped {
+			// Reopening clears the reason the drop carried. A no-op state on an
+			// open entry leaves the note the reconciler wrote.
+			entry.Note = ""
+		}
+		if entry.Check != nil && backlogIsNote(old) {
+			check := *entry.Check
+			if old.State == backlogOpen && entry.State == backlogDropped &&
+				check.Judged == "" && check.Answer != backlogCheckAnswerStill && check.Answer != backlogCheckAnswerUnsure {
+				check.Judged = backlogCheckJudgedAgreed
+				entry.Check = &check
+			}
+			if old.State == backlogDropped && entry.State == backlogOpen &&
+				check.Answer != backlogCheckAnswerStill && check.Answer != backlogCheckAnswerUnsure {
+				check.Judged = backlogCheckJudgedRefused
+				entry.Check = &check
+			}
+		}
 	}
 	if u.Before != "" || u.After != "" {
 		rank, e := s.rankForMove(old, u.Before, u.After)
@@ -773,6 +836,84 @@ func (s *BacklogStore) Update(id string, u BacklogEntryUpdate) (BacklogEntry, er
 	entry.Version = old.Version + 1
 	entry.UpdatedAt = s.now().UTC()
 	return s.append(backlogPayload{Operation: backlogOpUpdate, RequestID: u.RequestID, Digest: digest, Entry: entry})
+}
+
+// backlogCheckCloseNote is the note a check-closed review note carries: the
+// answer's own words and its reason. A reason past the note limit is cut.
+func backlogCheckCloseNote(check BacklogCheck) string {
+	var prefix string
+	switch check.Answer {
+	case backlogCheckAnswerFixed:
+		prefix = "Fixed: "
+	case backlogCheckAnswerOutdated:
+		prefix = "Out of date: "
+	case backlogCheckAnswerDuplicate:
+		prefix = "Duplicate: "
+	case backlogCheckAnswerNotWorth:
+		prefix = backlogClosedNotWorth + ": "
+	default:
+		return ""
+	}
+	note := []rune(prefix + strings.TrimSpace(check.Reason))
+	if len(note) > backlogNoteRunes {
+		note = note[:backlogNoteRunes]
+	}
+	return string(note)
+}
+
+// RecordCheck records the background check's answer about one open review note
+// under its expected version. With close, the note is also dropped with a note
+// made from the answer; an answer that is not fixed, outdated, duplicate or not
+// worth doing leaves the note open.
+func (s *BacklogStore) RecordCheck(id string, expectedVersion uint64, check BacklogCheck, close bool) (BacklogEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e := s.writable(); e != nil {
+		return BacklogEntry{}, e
+	}
+	switch check.Answer {
+	case backlogCheckAnswerFixed, backlogCheckAnswerOutdated, backlogCheckAnswerDuplicate,
+		backlogCheckAnswerNotWorth, backlogCheckAnswerStill, backlogCheckAnswerUnsure:
+	default:
+		return BacklogEntry{}, fmt.Errorf("backlog check answer %q is not one of fixed, outdated, duplicate, not_worth, still, unsure", check.Answer)
+	}
+	raw, e := json.Marshal(struct {
+		Check BacklogCheck `json:"check"`
+		Close bool         `json:"close"`
+	}{check, close})
+	if e != nil {
+		return BacklogEntry{}, e
+	}
+	// The request ID names the version the caller expected, so an identical
+	// retry replays before the version comparison rather than conflicting with
+	// the entry its own first attempt wrote.
+	requestID := fmt.Sprintf("check:%s@%d", id, expectedVersion)
+	digest := backlogDigest(backlogOpCheck, id, requestID, raw)
+	if replayed, ok, err := s.replayRequest(requestID, id, digest); ok {
+		return replayed, err
+	}
+	old, ok := s.entries[id]
+	if !ok {
+		return BacklogEntry{}, ErrFactoryNotFound
+	}
+	if !backlogIsNote(old) || old.State != backlogOpen {
+		return BacklogEntry{}, fmt.Errorf("%w: only an open review note can be checked", ErrFactoryConflict)
+	}
+	if old.Version != expectedVersion {
+		return BacklogEntry{}, fmt.Errorf("%w: expected version %d, have %d", ErrFactoryConflict, expectedVersion, old.Version)
+	}
+	entry := old
+	entry.Version = old.Version + 1
+	entry.UpdatedAt = s.now().UTC()
+	recorded := check
+	entry.Check = &recorded
+	if close {
+		if note := backlogCheckCloseNote(check); note != "" {
+			entry.State = backlogDropped
+			entry.Note = note
+		}
+	}
+	return s.append(backlogPayload{Operation: backlogOpCheck, RequestID: requestID, Digest: digest, Entry: entry})
 }
 
 // rankForMove answers the rank that puts entry beside the neighbour before or

@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'press.dart';
 import 'tip.dart';
+import 'vocabulary.dart';
 
 /// A text button (design-system.md §5): plain, or primary in `accent`.
 ///
@@ -20,6 +21,7 @@ class Btn extends StatelessWidget {
     super.key,
     this.onTap,
     this.icon,
+    this.opens = false,
     this.expand = false,
     this.selected = false,
     this.pill = false,
@@ -40,7 +42,8 @@ class Btn extends StatelessWidget {
     this.height,
     this.semanticLabel,
   }) : primary = true,
-       selected = false;
+       selected = false,
+       opens = false;
 
   final String label;
 
@@ -50,6 +53,10 @@ class Btn extends StatelessWidget {
 
   /// An optional icon before the label.
   final IconData? icon;
+
+  /// Whether the button shows a value and opens its other choices: a chevron
+  /// after the label.
+  final bool opens;
 
   /// Whether this is the group's primary action.
   final bool primary;
@@ -137,6 +144,10 @@ class Btn extends StatelessWidget {
                   style: e.body.tint(ink),
                 ),
               ),
+              if (opens) ...[
+                const SizedBox(width: Space.s6),
+                Icon(Glyphs.chevron_down, size: Sizes.iconInline, color: ink),
+              ],
             ],
           ),
         );

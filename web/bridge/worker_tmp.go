@@ -105,12 +105,17 @@ func (f *Fleet) workerTmpDir(agentID string) string {
 	return filepath.Join(f.stateDir, "tmp", agentID)
 }
 
-// workerTmpEnv returns os.Environ() with TMPDIR and GOTMPDIR pointing at dir.
-// Both keys are appended, so they win over an inherited value: os/exec keeps
+// workerTmpEnv returns os.Environ() with TMPDIR and GOTMPDIR pointing at dir,
+// and says in workerAgentEnvVar that the worker's agent is to be given GOTMPDIR.
+// The keys are appended, so they win over an inherited value: os/exec keeps
 // the last value of a duplicated key.
 func workerTmpEnv(dir string) []string {
 	env := os.Environ()
-	return append(env, "TMPDIR="+dir, "GOTMPDIR="+dir)
+	return append(env,
+		"TMPDIR="+dir,
+		"GOTMPDIR="+dir,
+		workerAgentEnvVar+"=GOTMPDIR",
+	)
 }
 
 // workerTmpRoots lists the folders that hold workers' temp roots: the short one

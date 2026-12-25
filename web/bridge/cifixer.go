@@ -301,7 +301,7 @@ func (f *Fleet) startCIFixWith(ctx context.Context, root string, ci *CIFixerSett
 		slog.Default().Warn("webbridge: CI fixer log", "repo", repo.ID, "check", check.Name, "err", err)
 		log = ""
 	}
-	tail := tailString(log, ciLogTailBytes)
+	tail := factoryCheckLogExcerpt(log, ciLogTailBytes)
 	if n := strings.TrimSpace(note); n != "" {
 		// The note rides the log excerpt's input: it reaches the same prompt,
 		// and the recipe refuses an input it does not declare.

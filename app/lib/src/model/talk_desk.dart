@@ -5,6 +5,9 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'agent_options_model.dart';
+import 'backlog_picker_model.dart';
+import 'backlog_picks.dart';
+import 'agent_accounts_model.dart' show readSendingLimit;
 import 'composer_model.dart';
 import 'fleet_store.dart' show FleetStore;
 import 'nav_model.dart' show projectName;
@@ -129,6 +132,7 @@ class TalkDesk extends ChangeNotifier {
       models: client.models,
       usage: client.planUsage,
       externalAgents: () => client.externalAgents(),
+      identity: () => store.identity(host),
       recipes: () async => [
         for (final recipe in await client.recipes())
           TalkFill(recipe.title ?? recipe.name, recipe.prompt),
@@ -145,17 +149,10 @@ class TalkDesk extends ChangeNotifier {
             TalkFill(issue.title, issue.title),
         ];
       },
-      backlog: (root) async => [
-        for (final entry in await client.backlog(root))
-          // The list also holds what was started or dropped.
-          if (entry.state == 'open')
-            TalkFill(
-              entry.title,
-              (entry.notes ?? '').trim().isEmpty
-                  ? entry.title
-                  : '${entry.title}\n\n${entry.notes}',
-            ),
-      ],
+      backlog: (root) async =>
+          (await client.writtenBacklog(root))
+              .where((entry) => entry.state == 'open')
+              .length,
     );
   }
 
@@ -222,6 +219,22 @@ class TalkDesk extends ChangeNotifier {
     return _draft = view;
   }
 
+  /// The backlog entries chosen for the thread not started.
+  late final BacklogPicks picks = BacklogPicks(
+    read: readPreference,
+    write: writePreference,
+  );
+
+  /// The picker over [root]'s backlog on [host], opened with what the thread
+  /// already holds under [key].
+  BacklogPickerModel backlogPicker(String host, String root, String key) =>
+      BacklogPickerModel(
+        _clientFor(host),
+        projectRoot: root,
+        picked: picks.of(key),
+        onDropped: picks.removeAll,
+      );
+
   /// The box of a thread not started: nothing reaches a daemon until its
   /// first message is sent.
   ComposerModel get blank => _blank ??= _composer(
@@ -250,6 +263,11 @@ class TalkDesk extends ChangeNotifier {
       cancel: () => client.cancel(sessionId),
       running: thread.state == ThreadState.threadWorking,
       host: host,
+      limitedTo: () => readSendingLimit(
+        client,
+        thread.runner ?? '',
+        () => store.identity(host),
+      ),
     );
   }
 
@@ -260,6 +278,7 @@ class TalkDesk extends ChangeNotifier {
     Future<void> Function()? cancel,
     bool running = false,
     String host = '',
+    Future<String?> Function()? limitedTo,
   }) {
     // One request ID for one message, so a retry after a lost answer is the
     // same send rather than a second one.
@@ -287,6 +306,7 @@ class TalkDesk extends ChangeNotifier {
     }
 
     return ComposerModel(
+      limitedTo: limitedTo,
       prompt: (text) => post(PromptRequest(text: text)),
       promptRequest: post,
       steer: steer ?? (text) => post(PromptRequest(text: text)),

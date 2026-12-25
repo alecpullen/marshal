@@ -97,6 +97,41 @@ type threadService struct {
 	// document.
 	pendingDocMu sync.Mutex
 	pendingDoc   map[string]string
+
+	// titleReqMu guards titleReq, the pending request ID a thread's generated
+	// title was last taken for while the request waited, so one request is not
+	// read from the session listing at every pass.
+	titleReqMu sync.Mutex
+	titleReq   map[string]string
+
+	// sources keeps the clean copies of projects that threads read.
+	sources *threadSources
+}
+
+// titleTakenFor reports whether one thread's generated title was already taken
+// for this pending request ID.
+func (svc *threadService) titleTakenFor(threadID, requestID string) bool {
+	svc.titleReqMu.Lock()
+	defer svc.titleReqMu.Unlock()
+	return svc.titleReq[threadID] == requestID
+}
+
+// markTitleTaken records the request ID a thread's generated title was taken
+// for while it waited.
+func (svc *threadService) markTitleTaken(threadID, requestID string) {
+	svc.titleReqMu.Lock()
+	if svc.titleReq == nil {
+		svc.titleReq = map[string]string{}
+	}
+	svc.titleReq[threadID] = requestID
+	svc.titleReqMu.Unlock()
+}
+
+// forgetTitleRequest drops the remembered request ID for one thread.
+func (svc *threadService) forgetTitleRequest(threadID string) {
+	svc.titleReqMu.Lock()
+	delete(svc.titleReq, threadID)
+	svc.titleReqMu.Unlock()
 }
 
 // setPendingDoc records the plan document a create call is being made from.
@@ -145,6 +180,7 @@ func newThreadService(fleet *Fleet, stateDir string, now func() time.Time) *thre
 		return svc
 	}
 	svc.store = store
+	svc.sources = newThreadSources(fleet)
 	return svc
 }
 
@@ -433,10 +469,6 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		}
 		return updated
 	}
-	pc, err := s.fleet.projectChildFor(ctx, workDir)
-	if err != nil {
-		return nil, recordFailure(err), err
-	}
 	projectIDs := current.ProjectIDs
 	if len(projectIDs) == 0 && s.fleet.ws != nil {
 		// Empty projectIds means every project registered on this daemon.
@@ -448,6 +480,25 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	}
 	additional := s.projectRootsForSession(projectIDs)
 	runner := strings.TrimSpace(current.Runner)
+	// A Marshal thread reads clean copies of its projects' code, prepared
+	// after the serving early return so a running agent's folders never change
+	// under it. A thread on an outside agent keeps the project folders: the
+	// person's permission for that agent names them.
+	if runner == "" && svc.sources != nil && len(additional) > 0 {
+		mapped := make([]string, len(additional))
+		for i, root := range additional {
+			projectID, _ := s.fleet.ws.ProjectID(root)
+			mapped[i] = svc.sources.rootFor(ctx, projectID, root)
+		}
+		additional = mapped
+	}
+	// The child starts after the copies are made. It has no session yet, so its
+	// idle timer runs from here, and a long first clone would let the timer stop
+	// it before the session opens.
+	pc, err := s.fleet.projectChildFor(ctx, workDir)
+	if err != nil {
+		return nil, recordFailure(err), err
+	}
 	// openNew opens a new session on the thread's child. A thread run by an
 	// external agent sends the agent and its first options on session/new,
 	// after checking the child advertises the capability, as Fleet's spawn
@@ -464,6 +515,8 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	if current.SessionID != "" {
 		err := pc.reg.ResumeWithAdditionalDirectories(ctx, AgentPath(workDir), current.SessionID, additional)
 		if err == nil {
+			current = s.threadStoreSources(svc, current, additional)
+			s.pruneThreadSources(svc)
 			updated := s.applyThreadOptions(ctx, pc.reg, current)
 			return pc.reg, updated, nil
 		}
@@ -477,6 +530,7 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		now := svc.now().UTC()
 		updated, uerr := svc.store.Update(current.ID, func(r *threadRecord) bool {
 			r.SessionID = replacement
+			r.Sources = append([]string(nil), additional...)
 			r.RestartedAt = &now
 			r.NoticeRequestID = ""
 			r.NoticeText = ""
@@ -489,6 +543,7 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 		if uerr != nil {
 			return nil, current, uerr
 		}
+		s.pruneThreadSources(svc)
 		slog.Default().Warn("webbridge: thread session was unknown, opened a replacement",
 			"thread", current.ID, "session", current.SessionID, "replacement", replacement)
 		updated = s.applyThreadOptions(ctx, pc.reg, updated)
@@ -500,6 +555,7 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	}
 	updated, uerr := svc.store.Update(current.ID, func(r *threadRecord) bool {
 		r.SessionID = sessionID
+		r.Sources = append([]string(nil), additional...)
 		if runner != "" {
 			// A thread on an external agent sent its first options on
 			// session/new: plan 1's SetAgentOption step has nothing left to do.
@@ -510,8 +566,55 @@ func (s *Server) threadEnsure(ctx context.Context, rec threadRecord) (*Registry,
 	if uerr != nil {
 		return nil, current, uerr
 	}
+	s.pruneThreadSources(svc)
 	updated = s.applyThreadOptions(ctx, pc.reg, updated)
 	return pc.reg, updated, nil
+}
+
+// threadStoreSources records the folders the thread's session is open on, so a
+// copy still being read is not pruned.
+func (s *Server) threadStoreSources(svc *threadService, rec threadRecord, sources []string) threadRecord {
+	same := len(rec.Sources) == len(sources)
+	if same {
+		for i := range sources {
+			if rec.Sources[i] != sources[i] {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		return rec
+	}
+	updated, err := svc.store.Update(rec.ID, func(r *threadRecord) bool {
+		r.Sources = append([]string(nil), sources...)
+		return true
+	})
+	if err != nil {
+		slog.Default().Warn("webbridge: thread sources could not be recorded", "thread", rec.ID, "err", err)
+		return rec
+	}
+	return updated
+}
+
+// pruneThreadSources removes old copies no open thread still reads. A failure
+// is logged by prune and never fails the thread.
+func (s *Server) pruneThreadSources(svc *threadService) {
+	if svc == nil || svc.sources == nil {
+		return
+	}
+	keep := map[string]bool{}
+	for _, rec := range svc.store.List() {
+		if rec.Closed {
+			continue
+		}
+		for _, source := range rec.Sources {
+			if source != "" {
+				keep[source] = true
+			}
+		}
+	}
+	svc.sources.prune(keep)
 }
 
 // threadChildRunsExternalAgents reports whether a thread's child advertised
@@ -750,17 +853,8 @@ func (s *Server) threadTurnEnded(id, sessionID, requestID string) {
 	}
 	title := ""
 	if rec, gerr := svc.store.Get(id); gerr == nil && !rec.TitleByUser {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		rows, lerr := s.fleet.listRoot(ctx, svc.store.WorkDir(id))
-		cancel()
-		if lerr == nil {
-			for _, row := range rows {
-				if row.SessionID == sessionID && strings.TrimSpace(row.Title) != "" {
-					title = strings.TrimSpace(row.Title)
-					break
-				}
-			}
-		}
+		rec.SessionID = sessionID
+		title = s.threadSessionTitle(context.Background(), svc, rec)
 	}
 	now := svc.now().UTC()
 	changed := false
@@ -789,7 +883,70 @@ func (s *Server) threadTurnEnded(id, sessionID, requestID string) {
 	go s.threadDeliver(context.Background(), id)
 }
 
-// threadPass delivers every waiting message no turn is in the way of.
+// threadSessionTitle reads the generated title of the thread's session from
+// the session listing, within a ten second limit. It answers empty when the
+// person named the thread or no title is known.
+func (s *Server) threadSessionTitle(ctx context.Context, svc *threadService, rec threadRecord) string {
+	if rec.TitleByUser || rec.SessionID == "" || s.fleet == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	rows, err := s.fleet.listRoot(ctx, svc.store.WorkDir(rec.ID))
+	if err != nil {
+		return ""
+	}
+	for _, row := range rows {
+		if row.SessionID == rec.SessionID && strings.TrimSpace(row.Title) != "" {
+			return strings.TrimSpace(row.Title)
+		}
+	}
+	return ""
+}
+
+// threadTakeTitleWhileAsking stores the generated title of a thread whose
+// session is waiting on a pending request. It reads once for each request ID,
+// and a request whose title is not generated yet is asked again on a later
+// pass.
+func (s *Server) threadTakeTitleWhileAsking(ctx context.Context, svc *threadService, rec threadRecord) {
+	if rec.SessionID == "" || rec.TitleByUser {
+		return
+	}
+	reg, ok := s.threadRegistry(rec)
+	if !ok {
+		return
+	}
+	req, ok := reg.PendingRequest(rec.SessionID)
+	if !ok {
+		svc.forgetTitleRequest(rec.ID)
+		return
+	}
+	if svc.titleTakenFor(rec.ID, req.ID) {
+		return
+	}
+	title := s.threadSessionTitle(ctx, svc, rec)
+	if title == "" {
+		return
+	}
+	svc.markTitleTaken(rec.ID, req.ID)
+	changed := false
+	if _, uerr := svc.store.Update(rec.ID, func(r *threadRecord) bool {
+		if r.Closed || r.TitleByUser || r.Title == title {
+			return false
+		}
+		r.Title = title
+		changed = true
+		return true
+	}); uerr != nil {
+		return
+	}
+	if changed {
+		s.threadUpdated()
+	}
+}
+
+// threadPass delivers every waiting message no turn is in the way of, and
+// takes a generated title for a thread waiting on a pending request.
 func (s *Server) threadPass(ctx context.Context) {
 	svc, err := s.threadAvailable()
 	if err != nil {
@@ -805,6 +962,7 @@ func (s *Server) threadPass(ctx context.Context) {
 		if !svc.due(rec.ID, svc.now()) {
 			continue
 		}
+		s.threadTakeTitleWhileAsking(ctx, svc, rec)
 		if _, ok, err := svc.store.Pending(rec.ID); err != nil || !ok {
 			continue
 		}
@@ -1027,7 +1185,21 @@ func (s *Server) validateThreadRunner(ctx context.Context, runner string) error 
 // writeThreadError maps a thread error onto the statuses a client distinguishes.
 func writeThreadError(w http.ResponseWriter, err error) {
 	status, code := http.StatusBadRequest, "invalid_input"
+	var accountOwner ErrAccountOwner
+	var unsupported ErrUnsupported
 	switch {
+	case errors.As(err, &accountOwner):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": accountOwner.Error(), "code": "account_owner"})
+		return
+	case errors.As(err, &unsupported) && unsupported.Feature == "external_agents":
+		// The control agent cannot answer the external agents list (an older
+		// marshal), as validateThreadRunner reports the same case. Any other
+		// unsupported feature keeps its own answer below.
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":   "unsupported_runner",
+			"message": "This daemon's marshal cannot run external agents yet.",
+		})
+		return
 	case errors.Is(err, errThreadNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, errThreadConflict):
@@ -1108,6 +1280,14 @@ func (s *Server) threadCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, ok := s.fleet.ws.ProjectRootByID(projectID); !ok {
 			writeThreadError(w, errThreadUnknownProject)
+			return
+		}
+	}
+	// A thread starts with a message, so its account's owner is asked before
+	// the thread is stored, as threadMessage asks for every later one (T8).
+	if s.fleet != nil {
+		if err := s.fleet.checkAccountOwner(r.Context(), body.Runner, requestActor(r.Context())); err != nil {
+			writeThreadError(w, err)
 			return
 		}
 	}
@@ -1192,6 +1372,14 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	// A thread's runner is fixed at creation, so whose account it uses can be
+	// checked before the per-thread lock: the control-agent read must not stall
+	// this thread's delivery while it runs.
+	pre, preErr := svc.store.Get(id)
+	var ownerErr error
+	if preErr == nil && s.fleet != nil {
+		ownerErr = s.fleet.checkAccountOwner(r.Context(), pre.Runner, requestActor(r.Context()))
+	}
 	release := svc.lockThread(id)
 	defer release()
 	rec, err := svc.store.Get(id)
@@ -1201,6 +1389,13 @@ func (s *Server) threadMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if rec.Closed {
 		writeThreadError(w, errThreadClosed)
+		return
+	}
+	if ownerErr == nil && preErr != nil && s.fleet != nil {
+		ownerErr = s.fleet.checkAccountOwner(r.Context(), rec.Runner, requestActor(r.Context()))
+	}
+	if ownerErr != nil {
+		writeThreadError(w, ownerErr)
 		return
 	}
 	if err := svc.store.PutPending(id, msg); err != nil {

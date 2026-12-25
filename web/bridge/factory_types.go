@@ -225,6 +225,9 @@ type (
 	FactoryMoveCommand = contract.FactoryMoveCommand
 	// FactoryHostSettings is contract.FactoryHostSettings.
 	FactoryHostSettings = contract.FactoryHostSettings
+	// FactoryBacklogCheck is contract.FactoryBacklogCheck: the background
+	// check of review notes.
+	FactoryBacklogCheck = contract.FactoryBacklogCheck
 	// FactoryHostCapacity is contract.FactoryHostCapacity: one host's answer
 	// to the home's read-only capacity call.
 	FactoryHostCapacity = contract.FactoryHostCapacity

@@ -445,6 +445,148 @@ func TestBacklogReviewsFilesAnOutsideRepairReReportOnce(t *testing.T) {
 	}
 }
 
+// openReviewNote stores one open review note about a file, as an earlier
+// review's filing would have left it.
+func openReviewNote(t *testing.T, env *backlogReconcileEnv, requestID, title, path string) BacklogEntry {
+	t.Helper()
+	entry, err := env.store.Create(BacklogEntryCreate{
+		RequestID: requestID, ProjectRoot: backlogTestRoot, Title: title,
+		Notes: backlogNoteBody("", path+":10", "nit"),
+	}, BacklogSource{Kind: backlogSourceFactory})
+	if err != nil {
+		t.Fatalf("create review note: %v", err)
+	}
+	return entry
+}
+
+// itemWithNit is an item whose review carries one nit about a file.
+func itemWithNit(id, title, path string) FactoryItem {
+	item := reviewedItem(ReviewFinding{Severity: "nit", Title: title, Path: path})
+	item.ID = id
+	return item
+}
+
+func TestReviewFilingSkipsWhatAnOpenNoteSays(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	openReviewNote(t, env, "open-note", "The retry loop never ends", "internal/x.go")
+
+	// A later finding that says the same about the same file is not filed.
+	item := itemWithNit("item-2", "Retry loop never ends on cancel", "internal/x.go")
+	env.item(item)
+	env.follow.Observe(item)
+
+	got := backlogTestTitles(t, env.store, backlogTestRoot)
+	if len(got) != 1 || got[0] != "The retry loop never ends" {
+		t.Fatalf("titles = %v, want the open note to keep the only entry", got)
+	}
+
+	// What one call files counts for the next finding of the same call too.
+	pair := reviewedItem(
+		ReviewFinding{Severity: "nit", Title: "The retry loop never ends", Path: "internal/z.go"},
+		ReviewFinding{Severity: "nit", Title: "Retry loop never ends on cancel", Path: "internal/z.go"},
+	)
+	pair.ID = "item-3"
+	env.item(pair)
+	env.follow.Observe(pair)
+
+	got = backlogTestTitles(t, env.store, backlogTestRoot)
+	if len(got) != 2 {
+		t.Fatalf("titles = %v, want the two findings about z.go filed once", got)
+	}
+}
+
+func TestReviewFilingSkipsWhatWasNotWorthDoing(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	note := openReviewNote(t, env, "open-note", "The retry loop never ends", "internal/x.go")
+	reason := backlogClosedNotWorth + " — the loop is fine"
+	if _, err := env.store.Update(note.ID, BacklogEntryUpdate{
+		RequestID: "close-note", ExpectedVersion: note.Version, State: backlogDropped, Note: &reason,
+	}); err != nil {
+		t.Fatalf("drop the note: %v", err)
+	}
+
+	item := itemWithNit("item-2", "Retry loop never ends on cancel", "internal/x.go")
+	env.item(item)
+	env.follow.Observe(item)
+
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 1 {
+		t.Fatalf("titles = %v, want the not-worth-doing note to keep the finding out", got)
+	}
+}
+
+func TestReviewFilingFilesAgainAfterAFix(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	note := openReviewNote(t, env, "open-note", "The retry loop never ends", "internal/x.go")
+	reason := "Superseded by another change"
+	if _, err := env.store.Update(note.ID, BacklogEntryUpdate{
+		RequestID: "close-note", ExpectedVersion: note.Version, State: backlogDropped, Note: &reason,
+	}); err != nil {
+		t.Fatalf("drop the note: %v", err)
+	}
+
+	item := itemWithNit("item-2", "Retry loop never ends on cancel", "internal/x.go")
+	env.item(item)
+	env.follow.Observe(item)
+
+	got := backlogTestTitles(t, env.store, backlogTestRoot)
+	if len(got) != 2 || got[1] != "Retry loop never ends on cancel" {
+		t.Fatalf("titles = %v, want the finding filed again after a drop for another reason", got)
+	}
+}
+
+func TestReviewFilingAlwaysFilesShouldFix(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	openReviewNote(t, env, "open-note", "The retry loop never ends", "internal/x.go")
+
+	// An accepted should-fix is filed even though an open nit says the same.
+	accepted := reviewedItem(ReviewFinding{
+		Severity: "should-fix", Title: "Retry loop never ends on cancel", Path: "internal/x.go",
+	})
+	accepted.ID = "item-accepted"
+	accepted.Rounds[0].Acceptance = &contract.FactoryAcceptance{
+		DecisionID: "decision-1", HeadSHA: "head-1", Reason: "accepted",
+		Findings: accepted.Rounds[0].Review.Findings,
+	}
+	env.item(accepted)
+	env.follow.Observe(accepted)
+
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 2 {
+		t.Fatalf("titles = %v, want the accepted should-fix filed beside the open note", got)
+	}
+
+	// A deferred should-fix is filed too.
+	deferred := reviewedItem(ReviewFinding{
+		Severity: "should-fix", Title: "Retry loop never ends on cancel", Path: "internal/x.go",
+	})
+	deferred.ID = "item-deferred"
+	deferred.Rounds[0].Review.Outcome = "complete"
+	deferred.Rounds[0].Review.FindingAnswers = []FindingAnswer{{ID: "1/0", Verdict: "accepted"}}
+	deferred.Rounds[0].Implementation = &FactoryReport{
+		Outcome: "complete", FindingResponses: []FindingResponse{{ID: "1/0", Status: "deferred"}},
+	}
+	env.item(deferred)
+	env.follow.Observe(deferred)
+
+	if got := backlogTestTitles(t, env.store, backlogTestRoot); len(got) != 3 {
+		t.Fatalf("titles = %v, want the deferred should-fix filed too", got)
+	}
+}
+
+func TestReviewFilingComparesWithinOneFile(t *testing.T) {
+	env := newBacklogReconcileEnv(t)
+	openReviewNote(t, env, "open-note", "The retry loop never ends", "internal/x.go")
+
+	// The same words about another file are a different note.
+	item := itemWithNit("item-2", "The retry loop never ends", "internal/y.go")
+	env.item(item)
+	env.follow.Observe(item)
+
+	got := backlogTestTitles(t, env.store, backlogTestRoot)
+	if len(got) != 2 || got[1] != "The retry loop never ends" {
+		t.Fatalf("titles = %v, want the finding about another file filed", got)
+	}
+}
+
 // A title is cut to the store's limit exactly, with no ellipsis to carry it
 // over (truncateRunes would add one and the store would refuse the entry).
 func TestBacklogCutRunesStaysWithinTheTitleLimit(t *testing.T) {

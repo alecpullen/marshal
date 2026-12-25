@@ -40,6 +40,8 @@ class _GalleryState extends State<Gallery> {
 
   static void _noop() {}
 
+  static void _choose(int _) {}
+
   @override
   void dispose() {
     _composer.dispose();
@@ -99,6 +101,8 @@ class _GalleryState extends State<Gallery> {
         ..._section('Segments', _segments()),
         ..._section('StageMarker', _stageMarkers()),
         ..._section('ChoiceRow', _choiceRow()),
+        ..._section('OptionList', _optionLists()),
+        ..._section('ChoiceMark, PickRow, GroupRow', _pickRows()),
         ..._section('Activity', _activity()),
         ..._section('Lanes', _lanes()),
         ..._section('TaskGraph', _graphs()),
@@ -106,6 +110,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Spark', _spark()),
         ..._section('TimeTrack', _timeTracks()),
         ..._section('Chart', _charts()),
+        ..._section('DayChart', _dayCharts()),
         ..._section('CheckStrip', _strips()),
         ..._section('DiffView', _diffViews()),
         ..._section('GateList', _gateLists()),
@@ -128,10 +133,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('NavRow', _navRows()),
         ..._section('NavPanel', _navPanels()),
         ..._section('BrandMark, SearchButton', _brand()),
-        ..._section(
-          'StudioBar, BrandToggle, BarFilter, LineMeter',
-          _barParts(),
-        ),
+        ..._section('StudioBar, BrandToggle, BarFilter', _barParts()),
         ..._section('SplitFrame, ListHeader', _splitFrames()),
         ..._section('HoverMenu', _hoverMenus()),
         ..._section('AskCard', _asks()),
@@ -156,7 +158,20 @@ class _GalleryState extends State<Gallery> {
         ..._section('PicturePair', _picturePairs()),
         ..._section('Field', _fields()),
         ..._section('Menu', _menus()),
-        ..._section('UsageMenu', _usageMenus()),
+        ..._section('AccountRow, ActionRow', _accountRows()),
+        ..._section('GaugeButton', _gaugeButtons()),
+        ..._section('ProviderBlock', _providerBlocks()),
+        ..._section('InferencePanel', _inferencePanels()),
+        ..._section('Segmented, Toggle', _controls()),
+        ..._section('OrderList', _orderLists()),
+        ..._section('AttentionLine', [
+          AttentionLine(
+            'Ollama is paused until 23:40. Its work is going to Openscale.',
+            action: 'See',
+            onAction: _nothing,
+          ),
+        ]),
+        ..._section('ShareList', _shares()),
         ..._section('SuggestionMenu', _suggestions()),
         ..._section('Sheet', [
           Box(child: _sheet(context)),
@@ -551,6 +566,42 @@ class _GalleryState extends State<Gallery> {
     ),
   ];
 
+  List<Widget> _pickRows() => [
+    PickRow(
+      title: 'A tunnel dial has no timeout',
+      warn: 'Should-fix',
+      meta: 'internal/tunnels/forward.go:88',
+      chosen: false,
+      onChoose: () {},
+      expanded: false,
+      onExpand: () {},
+    ),
+    PickRow(
+      title: 'The retry timer outlives a failed dial',
+      meta: 'line 118',
+      chosen: true,
+      onChoose: () {},
+      expanded: true,
+      onExpand: () {},
+      details: const Text('The timer is stopped on the success path only.'),
+    ),
+    PickRow(
+      title: 'Past the limit',
+      meta: 'line 12',
+      chosen: false,
+      onChoose: null,
+      refusal: 'One thread takes at most 25',
+      expanded: false,
+      onExpand: () {},
+    ),
+    GroupRow(
+      name: 'internal/app/tui',
+      line: '412 notes in 96 files',
+      warn: '3 should-fix',
+      onTap: () {},
+    ),
+  ];
+
   List<Widget> _choiceRow() => const [
     ChoiceRow(
       name: 'Create a draft',
@@ -569,6 +620,84 @@ class _GalleryState extends State<Gallery> {
       description: 'Answer an agent’s question',
       value: 'On, set here',
       choice: Choice.on,
+    ),
+  ];
+
+  List<Widget> _optionLists() => [
+    _narrow(
+      Layout.workList,
+      OptionList(
+        options: const [
+          OptionItem(
+            'Use the existing sign-in',
+            description: 'Keep the token that is already saved.',
+          ),
+          OptionItem(
+            'Add a second sign-in',
+            description: 'Ask for a fresh token the next time it runs.',
+          ),
+        ],
+        chosen: const {0},
+        onChoose: _choose,
+      ),
+    ),
+    _narrow(
+      Layout.workList,
+      OptionList(
+        options: const [
+          OptionItem(
+            'Clone with the saved token',
+            description: 'Read the token already in the keychain.',
+          ),
+          OptionItem(
+            'Clone with a new token',
+            description: 'Prompt for a token before cloning.',
+          ),
+          OptionItem(
+            'Reuse the local checkout',
+            description: 'Skip the clone when the folder is already here.',
+          ),
+        ],
+        chosen: const {0, 2},
+        several: true,
+        onChoose: _choose,
+      ),
+    ),
+    _narrow(
+      320,
+      OptionList(
+        options: const [
+          OptionItem(
+            'Keep the saved token for this host, and ask for a new one only '
+            'when the old one is refused',
+            description:
+                'A saved token that the server rejects is cleared so the next '
+                'run asks for one instead of failing the same way again.',
+          ),
+          OptionItem(
+            'Add a second sign-in',
+            description: 'Ask for a fresh token the next time it runs.',
+          ),
+        ],
+        chosen: const {1},
+        onChoose: _choose,
+      ),
+    ),
+    _narrow(
+      Layout.workList,
+      const OptionList(
+        options: [
+          OptionItem(
+            'Use the existing sign-in',
+            description: 'Keep the token that is already saved.',
+          ),
+          OptionItem(
+            'Add a second sign-in',
+            description: 'Ask for a fresh token the next time it runs.',
+          ),
+        ],
+        chosen: {0},
+      ),
     ),
   ];
 
@@ -2337,14 +2466,6 @@ class _GalleryState extends State<Gallery> {
         label: 'All projects',
         choices: [MenuChoice('marshal', '', onSelect: _nothing)],
       ),
-      LineMeter(
-        icon: '\u26a1',
-        value: '94%',
-        fraction: 0.94,
-        fault: true,
-        tooltip: 'Plan usage: 94%, near the limit',
-        onTap: _nothing,
-      ),
       // Draws nothing: it hands the bar what a page says.
       const PageBarEntry(PageBarData(title: 'Now')),
     ]),
@@ -2422,6 +2543,52 @@ class _GalleryState extends State<Gallery> {
     ),
   ];
 
+  /// Accounts as their list shows them, wide and as a phone does.
+  List<Widget> _accountRows() {
+    Widget list() => Box.flush(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AccountRow(
+            name: 'You',
+            initial: 'alex@example.com',
+            detail: 'The sign-in this machine already had',
+            used: 0.45,
+            usedWords: '45% of the week',
+            onTap: _nothing,
+            menu: IconBtn(
+              Glyphs.ellipsis,
+              tooltip: 'Actions for You',
+              onTap: _nothing,
+            ),
+          ),
+          const Hairline(),
+          AccountRow(
+            name: 'Sam',
+            detail: 'sam@example.com',
+            status: 'Not signed in',
+            warn: true,
+            selected: true,
+            onTap: _nothing,
+            action: Btn('Sign in', onTap: _nothing),
+            menu: IconBtn(
+              Glyphs.ellipsis,
+              tooltip: 'Actions for Sam',
+              onTap: _nothing,
+            ),
+          ),
+          const Hairline(),
+          ActionRow('Add an account', onTap: _nothing),
+        ],
+      ),
+    );
+    return [
+      list(),
+      _narrow(Layout.sidebar, list()),
+      _row([Btn('Everyone', opens: true, onTap: _nothing)]),
+    ];
+  }
+
   List<Widget> _menus() => [
     _row([
       Menu(
@@ -2455,37 +2622,123 @@ class _GalleryState extends State<Gallery> {
     ]),
   ];
 
-  /// The plan-usage popover the floor's usage indicator opens (usage UI
-  /// design §2.6): two providers' windows with one limited, and the loading
-  /// state.
-  List<Widget> _usageMenus() => [
+  /// The bar's gauge button: quiet, with today's spend, nearly full and at a
+  /// limit.
+  List<Widget> _gaugeButtons() => [
     _row([
-      UsageMenu(
-        rows: [
-          UsageMenuRow(
-            provider: 'opencode-go',
-            plan: 'Plus',
-            age: '4m',
-            windows: [
-              UsageMenuWindow(
-                label: '5 hours',
-                fraction: 0.61,
-                resetAt: '14:00',
-              ),
-              UsageMenuWindow(label: 'week', fraction: 0.94, limited: true),
-            ],
-          ),
-          UsageMenuRow(
-            provider: 'ollama-cloud',
-            age: '12m',
-            windows: [UsageMenuWindow(label: 'month', fraction: 0.28)],
-            balances: [UsageMenuBalance(label: 'included', remaining: 72.5)],
-            error: 'the balance endpoint answered 429',
-          ),
-        ],
+      GaugeButton(tooltip: 'Inference', onTap: _nothing),
+      GaugeButton(
+        tooltip: 'Inference. Spent \$4.20 today',
+        spend: '\$4.20 today',
+        onTap: _nothing,
       ),
-      const UsageMenu(rows: [], loading: true),
+      GaugeButton(
+        tooltip: 'Inference. Ollama 82%',
+        warning: 'Ollama 82%',
+        onTap: _nothing,
+      ),
+      GaugeButton(
+        tooltip: 'Inference. Claude Agent back at 03:20',
+        warning: 'Claude Agent back at 03:20',
+        fault: true,
+        onTap: _nothing,
+      ),
     ]),
+  ];
+
+  static const _quota = ProviderReading(
+    name: 'Ollama',
+    tag: '3 working',
+    bars: [
+      ProviderBar(label: '5 hours', fraction: 0.26),
+      ProviderBar(label: 'Week', fraction: 0.82, tone: Status.needsYou),
+    ],
+    notes: ['5 hours resets at 03:00, the week on Monday'],
+  );
+
+  static const _unmetered = ProviderReading(
+    name: 'Openscale',
+    tag: '2 working',
+    lanes: 2,
+    lanesBusy: 2,
+    notes: ['No usage limit'],
+  );
+
+  List<Widget> _providerBlocks() => [
+    _row([
+      const SizedBox(width: Layout.inference, child: ProviderBlock(_quota)),
+      const SizedBox(width: Layout.inference, child: ProviderBlock(_unmetered)),
+    ]),
+  ];
+
+  List<Widget> _inferencePanels() => [
+    _row([
+      InferencePanel(
+        providers: const [_quota, _unmetered],
+        unused: const [('OpenCode Go', '82% of the month')],
+        updated: 'Updated just now',
+        onAllUsage: _nothing,
+        onOrder: _nothing,
+      ),
+      const InferencePanel(loading: true),
+    ]),
+  ];
+
+  List<Widget> _controls() => [
+    _row([
+      Segmented(
+        labels: const ['7 days', '30 days'],
+        index: 0,
+        onChanged: (_) {},
+      ),
+      Toggle(value: true, tooltip: 'Wait for a lane', onChanged: (_) {}),
+      Toggle(value: false, tooltip: 'Wait for a lane', onChanged: (_) {}),
+      const Toggle(value: false, tooltip: 'Not set here', onChanged: null),
+    ]),
+  ];
+
+  List<Widget> _orderLists() => [
+    _narrow(
+      Layout.inference,
+      OrderList(
+        name: 'High',
+        items: const [
+          OrderItem(id: 'a', title: 'Ollama', detail: 'deepseek-v4.1-flash'),
+          OrderItem(id: 'b', title: 'Openscale', detail: 'deepseek-v4.1-flash'),
+        ],
+        onMove: (_, _) {},
+        onRemove: (_) {},
+        additions: [MenuChoice('On this machine', 'qwen3', onSelect: () {})],
+      ),
+    ),
+  ];
+
+  List<Widget> _shares() => const [
+    ShareList([
+      Share(name: 'deepseek-v4.1-flash', value: '5.50 bn', fraction: 1),
+      Share(name: 'claude-sonnet-5', value: '340 m', fraction: 0.06),
+    ]),
+  ];
+
+  List<Widget> _dayCharts() => const [
+    DayChart(
+      days: [
+        DayBar(label: 'Mon', value: 9, words: '900m', tip: 'Mon: 900m tokens'),
+        DayBar(
+          label: 'Tue',
+          value: 14,
+          words: '1.4bn',
+          tip: 'Tue: 1.4bn tokens',
+        ),
+        DayBar(
+          label: 'Today',
+          value: 6,
+          words: '600m',
+          tip: 'Today: 600m tokens',
+          current: true,
+        ),
+      ],
+    ),
   ];
 
   /// The suggestion list a composer opens at the caret: some items, an empty

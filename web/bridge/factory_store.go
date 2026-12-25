@@ -1786,6 +1786,28 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if err := factoryValidateProviderBudgets(v.ProviderBudgets); err != nil {
 		return err
 	}
+	if err := factoryValidateProviderPoolCoverage(v.ProviderPools, v.ProviderBudgets); err != nil {
+		return err
+	}
+	if bc := v.BacklogCheck; bc != nil {
+		if bc.Model != strings.TrimSpace(bc.Model) {
+			return fmt.Errorf("host settings backlog check model %q has surrounding whitespace", bc.Model)
+		}
+		provided, _, ok := parseBridgeModelRef(bc.Model)
+		if !ok {
+			return fmt.Errorf("host settings backlog check model %q is not <provider>/<model>", bc.Model)
+		}
+		if !factoryThinkingValid(bc.Thinking) {
+			return fmt.Errorf("host settings backlog check thinking %q has whitespace", bc.Thinking)
+		}
+		budget, ok := v.ProviderBudgets[provided]
+		if !ok || budget.Kind != contract.FactoryProviderUnlimited {
+			return fmt.Errorf("host settings backlog check model %q is not on an unlimited provider", bc.Model)
+		}
+		if bc.Daily != 0 && (bc.Daily < 1 || bc.Daily > 2000) {
+			return fmt.Errorf("host settings backlog check daily %d, want 1 to 2000", bc.Daily)
+		}
+	}
 	// Absent (0) keeps every slot available for backfill. A negative reserve
 	// is not a count of slots any host could keep free.
 	if v.ReserveSlotsForPriority < 0 {
@@ -1823,7 +1845,7 @@ func (s *FactoryStore) hostSettings() (FactoryHostSettings, string, error) {
 		if me != nil {
 			return FactoryHostSettings{}, "", me
 		}
-		return factoryDefaultHostSettings, factoryDigest(b), nil
+		return factoryCloneHostSettings(factoryDefaultHostSettings), factoryDigest(b), nil
 	}
 	if e != nil {
 		return FactoryHostSettings{}, "", e
@@ -1858,6 +1880,7 @@ func (s *FactoryStore) PutHostSettings(v FactoryHostSettings, ifMatch string) (F
 // the written one, so the fields a record names are the write's own and not a
 // prior read another writer could race (who-did-what D8).
 func (s *FactoryStore) putHostSettings(v FactoryHostSettings, ifMatch string) (FactoryHostSettings, FactoryHostSettings, string, error) {
+	v = factoryCloneHostSettings(v)
 	if v.Lanes < 1 && len(v.HostLanes) == 0 {
 		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
 	}
@@ -2249,12 +2272,12 @@ func factoryBoundCheckLogs(i *FactoryItem) {
 	}
 }
 
-// externalizeLogs moves every check log tail longer than factoryLogExcerpt out
-// of the item and into the blob store: LogTail becomes the last
-// factoryLogExcerpt bytes, and LogRef names the blob holding the whole tail.
-// A blob write that fails leaves the check unchanged, which the old limit
-// still accepts, and is logged once, so the factory keeps working and a
-// worker only gets less context (design D3).
+// externalizeLogs moves every check log longer than factoryLogExcerpt out of
+// the item and into the blob store: LogTail becomes factoryCheckLogExcerpt's
+// choice of at most factoryLogExcerpt bytes, naming what failed, and LogRef
+// names the blob holding the whole log. A blob write that fails leaves the
+// check unchanged, which the old limit still accepts, and is logged once, so
+// the factory keeps working and a worker only gets less context (design D3).
 func (s *FactoryStore) externalizeLogs(i *FactoryItem) {
 	if s.blobs.dir == "" {
 		return
@@ -2279,7 +2302,7 @@ func (s *FactoryStore) externalizeLogs(i *FactoryItem) {
 				continue
 			}
 			c.LogRef = ref
-			c.LogTail = tailString(c.LogTail, factoryLogExcerpt)
+			c.LogTail = factoryCheckLogExcerpt(c.LogTail, factoryLogExcerpt)
 		}
 	}
 }
@@ -2296,23 +2319,29 @@ func (s *FactoryStore) CheckLog(c FactoryCheck) string {
 	return c.LogTail
 }
 
-// HydrateCheckLogs answers the caller's copy of the item with the newest
-// round's check logs replaced by their full text and their LogRef cleared, so
-// a prompt is built from the whole log. Older rounds stay as stored: only the
-// newest round is read. It takes no store lock, because blobs are immutable
-// files.
+// HydrateCheckLogs answers the caller's copy of the item with full check logs
+// for the newest round that has check results, and their LogRef cleared, so a
+// prompt is built from the whole log. That is the round before the one a repair
+// has just opened, or the newest round when it has results of its own. Older
+// rounds stay as stored. It takes no store lock, because blobs are immutable.
 func (s *FactoryStore) HydrateCheckLogs(i FactoryItem) FactoryItem {
-	if len(i.Rounds) == 0 {
+	for n := len(i.Rounds) - 1; n >= 0; n-- {
+		if i.Rounds[n].CI == nil {
+			continue
+		}
+		// Copy the rounds slice, the round's CI and its checks before writing,
+		// so a caller's item is never changed through a shared pointer.
+		rounds := append([]FactoryRound(nil), i.Rounds...)
+		ci := *rounds[n].CI
+		ci.Checks = append([]FactoryCheck(nil), ci.Checks...)
+		for k := range ci.Checks {
+			c := &ci.Checks[k]
+			c.LogTail = s.CheckLog(*c)
+			c.LogRef = ""
+		}
+		rounds[n].CI = &ci
+		i.Rounds = rounds
 		return i
-	}
-	last := &i.Rounds[len(i.Rounds)-1]
-	if last.CI == nil {
-		return i
-	}
-	for k := range last.CI.Checks {
-		c := &last.CI.Checks[k]
-		c.LogTail = s.CheckLog(*c)
-		c.LogRef = ""
 	}
 	return i
 }

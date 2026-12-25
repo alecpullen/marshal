@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/transcript_reading.dart';
 
@@ -10,6 +11,73 @@ List<String> _rows(List<ReadingEntry> entries) => [
 
 ReadingEntry _only(List<ReadingEntry> entries, ReadingKind kind) =>
     entries.singleWhere((entry) => entry.kind == kind);
+
+/// Two finished turns, then a third that has work but no answer or end: what
+/// a turn looks like while it waits for a person's answer.
+StackSnapshot _waitingSnapshot() {
+  final base = reviewSnapshot(answered: false);
+  final nodes = [...base.nodes];
+  final msg2 = const WireNode(
+    id: 'msg:2',
+    kind: 'message',
+    parent: 'turn:2',
+    message: WireMessage(role: 'user', content: 'First turn.'),
+  );
+  final final2 = const WireNode(
+    id: 'final:2',
+    kind: 'final',
+    parent: 'turn:2',
+    message: WireMessage(role: 'assistant', content: 'Done.'),
+  );
+  final turn2 = const WireNode(
+    id: 'turn:2',
+    kind: 'turn',
+    children: ['msg:2', 'final:2'],
+  );
+  final turn3 = const WireNode(
+    id: 'turn:3',
+    kind: 'turn',
+    children: ['msg:3', 'step:3a'],
+  );
+  final msg3 = const WireNode(
+    id: 'msg:3',
+    kind: 'message',
+    parent: 'turn:3',
+    message: WireMessage(role: 'user', content: 'Which branch?'),
+  );
+  final step3 = WireNode(
+    id: 'step:3a',
+    kind: 'step',
+    parent: 'turn:3',
+    children: const ['tool:3a'],
+    step: const WireStep(
+      headline: 'Reading the branches',
+      label: '2 reads',
+      rest: 'Found main and next.',
+      startedAt: 2000,
+    ),
+  );
+  final tool3 = const WireNode(
+    id: 'tool:3a',
+    kind: 'tool',
+    parent: 'turn:3',
+    tool: WireTool(
+      name: 'file.read',
+      display: 'Read file',
+      verb: 'read',
+      calls: [
+        WireCall(callID: 'c-3a', target: 'docs/branches.md', summaryLine: '2'),
+      ],
+    ),
+  );
+  nodes.addAll([msg2, final2, turn2, turn3, msg3, step3, tool3]);
+  return StackSnapshot(
+    sessionID: 'sess-waiting',
+    rev: 2,
+    roots: const ['turn:1', 'turn:2', 'turn:3'],
+    nodes: nodes,
+  );
+}
 
 void main() {
   test('a finished turn is its prompt, one work line and the answer', () {
@@ -114,6 +182,94 @@ void main() {
     final entries = readingLayout(store, view, running: false).entries;
     expect(entries.any((e) => e.kind == ReadingKind.workLine), isFalse);
     expect(entries.last.kind, ReadingKind.answer);
+  });
+
+  test('a waiting turn opens its last step and does not end', () {
+    final store = readingStore(_waitingSnapshot());
+    final entries = readingLayout(
+      store,
+      ThreadViewState(),
+      running: false,
+      waiting: true,
+    ).entries;
+    expect(_rows(entries), contains('current step:3a'));
+    expect(_rows(entries), isNot(contains('workLine work:turn:3')));
+    expect(
+      entries.any(
+        (e) =>
+            e.turnId == 'turn:3' &&
+            e.kind == ReadingKind.end &&
+            e.words == 'Ended without an answer',
+      ),
+      isFalse,
+    );
+  });
+
+  test('only the last turn can wait', () {
+    final store = readingStore(_waitingSnapshot());
+    // The snapshot's first turn has no answer either, and is not last.
+    final entries = readingLayout(
+      store,
+      ThreadViewState(),
+      running: false,
+      waiting: true,
+    ).entries;
+    expect([
+      for (final e in entries)
+        if (e.turnId == 'turn:1') '${e.kind.name} ${e.id}',
+    ], contains('end end:turn:1'));
+    expect(
+      entries.where(
+        (e) => e.kind == ReadingKind.current && e.turnId != 'turn:3',
+      ),
+      isEmpty,
+    );
+  });
+
+  test('a turn that was interrupted has ended even when asked to wait', () {
+    final store = readingStore(
+      reviewSnapshot(answered: false, endNote: 'Agent turn cancelled.'),
+    );
+    final entries = readingLayout(
+      store,
+      ThreadViewState(),
+      running: false,
+      waiting: true,
+    ).entries;
+    expect(_only(entries, ReadingKind.end).words, 'Stopped by you');
+    expect(entries.any((e) => e.kind == ReadingKind.current), isFalse);
+  });
+
+  test('a waiting turn is not the running turn', () {
+    final store = readingStore(_waitingSnapshot());
+    final layout = readingLayout(
+      store,
+      ThreadViewState(),
+      running: false,
+      waiting: true,
+    );
+    expect(layout.runningTurn, isNull);
+  });
+
+  test('once answered, the finished turn folds as before', () {
+    final store = readingStore(_waitingSnapshot());
+    final waiting = readingLayout(
+      store,
+      ThreadViewState(),
+      running: false,
+      waiting: true,
+    ).entries;
+    expect(_rows(waiting), contains('current step:3a'));
+
+    final view = ThreadViewState()..setOpen(workKey('turn:3'), true);
+    final answered = readingLayout(
+      store,
+      view,
+      running: false,
+      waiting: false,
+    ).entries;
+    expect(_rows(answered), contains('workLine work:turn:3'));
+    expect(_rows(answered), isNot(contains('current step:3a')));
   });
 
   test('a long prompt is told by its length or its lines', () {

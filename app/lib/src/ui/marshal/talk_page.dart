@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/agent_options_model.dart';
+import '../../model/backlog_picks.dart';
 import '../../model/composer_model.dart';
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/marshal_watch_model.dart' show MarshalWatchModel;
@@ -24,6 +25,8 @@ import '../shared/item_link.dart';
 import '../shared/start_frame.dart';
 import '../thread/thread_composer.dart';
 import '../thread/transcript.dart';
+import 'backlog_picked.dart';
+import 'backlog_picker.dart';
 import 'talk_documents.dart';
 import 'talk_items.dart';
 import 'talk_list.dart';
@@ -51,15 +54,45 @@ class _NewTalkPageState extends State<NewTalkPage> {
   late final TalkStartModel _start = widget.desk.start();
   late final ComposerModel _composer = widget.desk.blank;
 
+  BacklogPicks get _picked => widget.desk.picks;
+
   @override
   void initState() {
     super.initState();
     widget.desk.onStarted = _started;
+    _picked.addListener(_word);
+    _start.addListener(_word);
+    _word();
+  }
+
+  /// Puts the chosen backlog entries' wording in the box of the project they
+  /// were chosen for.
+  void _word() {
+    final place = _start.place;
+    if (place != null) _picked.word(widget.desk.draft, place.key);
+  }
+
+  /// Opens the backlog of [place] and takes what the person adds.
+  Future<void> _pickBacklog(TalkPlace place) async {
+    final model = widget.desk.backlogPicker(place.host, place.root, place.key);
+    final chosen = await showBacklogPicker(
+      context,
+      model,
+      host: place.host,
+      onOpenItem: widget.onOpen == null
+          ? null
+          : (id) => widget.onOpen!(itemLink(context, place.host, id)),
+    );
+    model.dispose();
+    if (chosen != null) _picked.set(place.key, chosen);
+    unawaited(_start.reloadFills());
   }
 
   /// Only while this page is up: a person who has left is not pulled back.
   @override
   void dispose() {
+    _picked.removeListener(_word);
+    _start.removeListener(_word);
     if (widget.desk.onStarted == _started) widget.desk.onStarted = null;
     super.dispose();
   }
@@ -106,6 +139,7 @@ class _NewTalkPageState extends State<NewTalkPage> {
       ComposerPick(
         label: start.runnerName,
         tooltip: 'Who runs it: ${start.runnerName}',
+        sheetTitle: 'Who runs it',
         choices: _choices(start.runnerPicks, start.runner, start.chooseRunner),
       ),
       if (start.modelName case final model? when joined)
@@ -163,14 +197,17 @@ class _NewTalkPageState extends State<NewTalkPage> {
     final state = widget.state;
     final host = _start.place?.host ?? '';
     return ListenableBuilder(
-      listenable: Listenable.merge([_start, widget.desk.draft]),
+      listenable: Listenable.merge([_start, widget.desk.draft, _picked]),
       builder: (context, _) {
         final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
         final attach = [
           ..._fills(_start.recipes, 'Recipe'),
           ..._fills(_start.issues, 'Issue'),
         ];
-        final backlog = _start.backlog;
+        final project = _start.place;
+        final key = project?.key ?? '';
+        final picked = _picked.of(key);
+        final written = _start.backlogCount;
         return StartFrame(
           title: 'New thread',
           heading: 'What should we build?',
@@ -209,6 +246,15 @@ class _NewTalkPageState extends State<NewTalkPage> {
             picks: _picks(compact),
             note: _start.modelNote,
             attachChoices: attach,
+            referenceSlot: picked.isEmpty
+                ? null
+                : BacklogPicked(
+                    picks: picked,
+                    onRemove: (id) => _picked.remove(key, id),
+                    onRemoveAll: () => _picked.set(key, const []),
+                  ),
+            referenceBlock: () => backlogBlock(_picked.of(key)),
+            onReferenceSent: () => _picked.sent(key),
           ),
           below: [
             Btn(
@@ -234,13 +280,12 @@ class _NewTalkPageState extends State<NewTalkPage> {
               anchor: (context, toggle) =>
                   Btn('I have a plan already', onTap: toggle),
             ),
-            if (backlog.isNotEmpty)
-              Menu(
-                choices: _fills(backlog, 'From the backlog'),
-                anchor: (context, toggle) => Btn(
-                  'Pick from the backlog · ${backlog.length}',
-                  onTap: toggle,
-                ),
+            if (project != null && project.root.isNotEmpty)
+              Btn(
+                written > 0
+                    ? 'Pick from the backlog · $written'
+                    : 'Pick from the backlog',
+                onTap: () => unawaited(_pickBacklog(project)),
               ),
           ],
         );
@@ -347,7 +392,8 @@ class _TalkPageState extends State<TalkPage> {
 
   void _release() {
     _store
-      ?..stop()
+      ?..removeListener(_storeChanged)
+      ..stop()
       ..dispose();
     _composer?.dispose();
     _options?.dispose();
@@ -356,6 +402,12 @@ class _TalkPageState extends State<TalkPage> {
     _composer = null;
     _options = null;
     _view = null;
+  }
+
+  /// A store's status changed: what the page draws in place of an empty
+  /// transcript depends on it.
+  void _storeChanged() {
+    if (mounted) setState(() {});
   }
 
   /// Builds what reads the thread's session once it has one, and follows the
@@ -380,7 +432,9 @@ class _TalkPageState extends State<TalkPage> {
       final store =
           widget.storeFor?.call(session) ??
           widget.desk.storeFor(host, thread.id, session);
-      _store = store..start();
+      _store = store;
+      store.addListener(_storeChanged);
+      store.start();
       _options = widget.desk.optionsFor(host, session);
       unawaited(_options!.refresh());
     } else if (_running != running) {
@@ -814,12 +868,49 @@ class _TalkPageState extends State<TalkPage> {
     final progress = _progress;
     final lines = progress?.lines ?? const <ProgressEntry>[];
 
+    final status = store?.status;
+    // A transcript that could not be read says why wherever it is drawn: in
+    // place of an empty page, or above the composer when what is held stays
+    // (P7 decisions 6–7).
+    final storeReason = switch (status) {
+      StackStatus.error => store!.failure ?? 'This thread could not be opened.',
+      StackStatus.gone => 'This agent was closed while idle.',
+      _ => null,
+    };
+    final unsupported = status == StackStatus.unsupported;
+    final held = store != null && store.roots.isNotEmpty;
     final note = [
       if (thread.done ?? false) 'Every work item has merged or closed.',
       if (thread.restartedAt != null)
         'This thread was started again, and its earlier turns are gone.',
-      if (thread.state == ThreadState.threadFailed) thread.line,
+      if (thread.state == ThreadState.threadFailed &&
+          thread.line != storeReason)
+        thread.line,
     ];
+    final opening =
+        store != null && store.status == StackStatus.loading && !held;
+    // What stands in place of the rows when the transcript has none to draw:
+    // the reason a failed open gives, or the first read still running. The
+    // thread's card and asks are still drawn under it, so a plans approval
+    // or a pending ask does not vanish with the transcript.
+    final empty = store == null
+        ? null
+        : !held && storeReason != null
+        ? StateMessage.error(
+            message: storeReason,
+            retry: StateAction(
+              status == StackStatus.gone ? 'Reopen' : 'Try again',
+              onTap: () => unawaited(store.reopen()),
+            ),
+          )
+        : !held && unsupported
+        ? const StateMessage.unreadable(
+            what: 'This transcript',
+            reason: 'This agent has no transcript to read.',
+          )
+        : opening
+        ? const StateMessage.loading()
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -844,7 +935,11 @@ class _TalkPageState extends State<TalkPage> {
                     card: card,
                     waiting: waiting,
                   ),
-                  restAtTail: card != null || waiting.isNotEmpty,
+                  empty: empty,
+                  // A reason drawn in place of the rows leads the list, so
+                  // nothing rests it out of view at the end of a tall tail.
+                  restAtTail:
+                      empty == null && (card != null || waiting.isNotEmpty),
                   workHeading: (ids, duration) => _saved(ids, duration, beside),
                   store: store,
                   view: view,
@@ -878,6 +973,21 @@ class _TalkPageState extends State<TalkPage> {
                   ],
                   for (final line in note) ...[
                     Text(line, style: e.small.tint(e.muted)),
+                    const SizedBox(height: Space.s8),
+                  ],
+                  if (held && storeReason != null) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(storeReason, style: e.small.tint(e.err)),
+                        ),
+                        const SizedBox(width: Space.s8),
+                        Btn(
+                          status == StackStatus.gone ? 'Reopen' : 'Try again',
+                          onTap: () => unawaited(store.reopen()),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: Space.s8),
                   ],
                   if (progress?.loading ?? false) ...[

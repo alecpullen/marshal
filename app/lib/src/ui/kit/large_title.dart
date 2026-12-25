@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'gauge_button.dart';
 import 'hairline.dart';
 import 'new_button.dart';
 import 'press.dart';
@@ -124,6 +125,8 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
     final e = Ember.of(context);
     final actions = [
       ...widget.actions,
+      if (GaugeScope.maybeOf(context) case final gauge?)
+        gauge.button(context, true),
       if (NewScope.maybeOf(context) case final choices?)
         NewButton(choices, large: true),
     ];

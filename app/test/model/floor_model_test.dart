@@ -352,21 +352,26 @@ void main() {
       );
     }
 
-    FloorModel project(List<QueueRow> rows, {int lanes = 2, int held = 0}) =>
-        buildFloorModel(
-          items: [
-            for (final entry in rows)
-              if (entry.item != null) (host: 'local', item: entry.item!),
-          ],
-          independentAgents: const [],
-          hosts: [_host('local')],
-          needsYouCount: 0,
-          readyPullCount: 0,
-          queueRows: rows,
-          lanes: lanes,
-          held: held,
-          queueHost: 'local',
-        );
+    FloorModel project(
+      List<QueueRow> rows, {
+      int lanes = 2,
+      int held = 0,
+      DateTime? now,
+    }) => buildFloorModel(
+      items: [
+        for (final entry in rows)
+          if (entry.item != null) (host: 'local', item: entry.item!),
+      ],
+      independentAgents: const [],
+      hosts: [_host('local')],
+      needsYouCount: 0,
+      readyPullCount: 0,
+      queueRows: rows,
+      lanes: lanes,
+      held: held,
+      queueHost: 'local',
+      now: now,
+    );
 
     test(
       'a waiting row carries its priority, and any notable row groups it',
@@ -586,7 +591,8 @@ void main() {
     // limit, the factory paused the provider, and the items it held back had no
     // reason in the queue, so they looked idle for no cause.
     test('an order held for a paused provider says which and until when', () {
-      final until = DateTime.utc(2026, 12, 14, 1, 10);
+      final now = DateTime(2026, 12, 14, 0, 5);
+      final until = DateTime(2026, 12, 14, 1, 10);
       final waiting = queued(
         'item-2',
         title: 'Reclaim checkouts',
@@ -599,7 +605,7 @@ void main() {
           waiting: 'provider',
           extra: {'provider': 'ollama-cloud', 'until': until.toIso8601String()},
         ),
-      ]);
+      ], now: now);
 
       final order = model.allOrders.single;
       // It lifts by itself and no worker runs for it: idle, not running and
@@ -607,7 +613,7 @@ void main() {
       expect(order.status, ThreadStatus.idle);
       final words =
           'Waiting for Ollama Cloud, paused until '
-          '${localClockLabel(until, until)}';
+          '${localClockLabel(until, now)}';
       expect(order.summaryLabel, words);
       expect(model.queue.single.reason, words);
       expect(
@@ -615,6 +621,34 @@ void main() {
         isEmpty,
       );
       expect(waitsOnScheduler('provider'), isTrue);
+    });
+
+    // An external agent's pause lasts until its account's limit resets, days
+    // away. The Overview queue row must date it: a bare "01:01" read at 03:00
+    // looks like a time already past.
+    test('a multi-day agent pause shows the day it ends, not a bare clock', () {
+      final now = DateTime(2026, 12, 14, 3, 0);
+      final until = DateTime(2026, 12, 15, 1, 1);
+      final waiting = queued(
+        'item-2',
+        title: 'Reclaim checkouts',
+        state: 'reviewing',
+      );
+      final model = project([
+        row(
+          waiting,
+          rank: 'a0',
+          waiting: 'provider',
+          extra: {'provider': 'agent:claude', 'until': until.toIso8601String()},
+        ),
+      ], now: now);
+
+      final words =
+          'Waiting for Claude agent, paused until '
+          '${localClockLabel(until, now)}';
+      expect(words, contains('2026-12-15 01:01'));
+      expect(model.allOrders.single.summaryLabel, words);
+      expect(model.queue.single.reason, words);
     });
 
     // The strix pass that took every agent slot: the item's lane was free and

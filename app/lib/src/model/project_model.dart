@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart' show ProjectSettingsVersion;
 import '../client/contract.g.dart';
 import '../client/transport.dart' show BridgeFailure;
+import 'agent_accounts.dart';
 import 'expected_checks.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'handoff_model.dart' show FieldSource, OcrProfile, ocrDisclosureOf;
@@ -54,6 +55,7 @@ enum ProjectField {
   reviewerRoute,
   mode,
   agent,
+  agentAccount,
   auto,
   isolation,
   shipTarget,
@@ -82,6 +84,7 @@ class ProjectDraft {
     this.reviewerRoute = const RouteSpec(),
     this.mode = '',
     this.agent = '',
+    this.agentAccount = '',
     this.auto = AutoChoice.inherit,
     this.isolation = IsolationChoice.inherit,
     this.shipTarget = '',
@@ -123,6 +126,7 @@ class ProjectDraft {
       reviewerRoute: RouteSpec.of(factory?.reviewerRouting),
       mode: settings.mode ?? '',
       agent: settings.agent ?? '',
+      agentAccount: settings.agentAccount ?? '',
       auto: switch (settings.auto) {
         true => AutoChoice.on,
         false => AutoChoice.off,
@@ -194,6 +198,10 @@ class ProjectDraft {
   /// composer reports it, and an unrelated save must not drop it.
   final String agent;
 
+  /// Whose external agent account approved work uses: `''` the one the work
+  /// names, `approver` the approver's own (docs/team-accounts, T10).
+  final String agentAccount;
+
   final AutoChoice auto;
   final IsolationChoice isolation;
   final String shipTarget;
@@ -260,6 +268,7 @@ class ProjectDraft {
     RouteSpec? reviewerRoute,
     String? mode,
     String? agent,
+    String? agentAccount,
     AutoChoice? auto,
     IsolationChoice? isolation,
     String? shipTarget,
@@ -283,6 +292,7 @@ class ProjectDraft {
     reviewerRoute: reviewerRoute ?? this.reviewerRoute,
     mode: mode ?? this.mode,
     agent: agent ?? this.agent,
+    agentAccount: agentAccount ?? this.agentAccount,
     auto: auto ?? this.auto,
     isolation: isolation ?? this.isolation,
     shipTarget: shipTarget ?? this.shipTarget,
@@ -330,6 +340,8 @@ class ProjectDraft {
     _putRoute(json, 'routing', stored.routing, agentRoute);
     _putOrRemove(json, 'mode', mode.trim());
     _putOrRemove(json, 'agent', agent.trim());
+    // "" and "approver" are the two answers; "" is stored as nothing.
+    _putOrRemove(json, 'agentAccount', agentAccount.trim());
     switch (auto) {
       case AutoChoice.inherit:
         json.remove('auto');
@@ -806,6 +818,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     Future<List<Schedule>> Function()? readSchedules,
     Future<List<WatchInfo>> Function()? readWatches,
     Future<ExternalAgents> Function()? readAgents,
+    Future<String?> Function()? person,
     Future<List<ModelChoice>> Function()? readModels,
     Future<List<Repo>> Function()? readRepos,
     Future<CommitStatusContexts> Function(String repoID, String? branch)?
@@ -820,6 +833,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
        _readSchedules = readSchedules,
        _readWatches = readWatches,
        _readAgents = readAgents,
+       _readPerson = person,
        _readModels = readModels,
        _readRepos = readRepos,
        _readStatusContexts = readStatusContexts,
@@ -859,6 +873,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// The host's external agents, read for the Defaults tab's Agent row. Null
   /// leaves the row offering Marshal alone.
   final Future<ExternalAgents> Function()? _readAgents;
+
+  /// Who is asking on this host, for suggesting their account when the Agent
+  /// row starts on an agent they have not chosen here before.
+  final Future<String?> Function()? _readPerson;
 
   /// The models the host serves, read for the Defaults tab's model pickers.
   /// Null leaves each picker offering the ref it already holds, which is what
@@ -917,6 +935,13 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// Agent row offers them. Empty until a read answers, and after one that
   /// fails: the row then offers Marshal alone.
   List<ProjectAgent> _agents = const [];
+  Map<String, ExternalAgent> _agentEntries = const {};
+  String? _person;
+
+  /// Whether the person has chosen the project's agent on this page. A choice
+  /// keeps [shownAgent] on the draft's own value even when it names the same
+  /// agent the stored default already holds.
+  bool _agentChosen = false;
   List<ModelChoice> _models = const [];
 
   /// The Open Code Review profiles the host offered on the last settings read.
@@ -1123,6 +1148,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       ProjectField.reviewerRoute => !draft.reviewerRoute.isEmpty,
       ProjectField.mode => draft.mode != base.mode,
       ProjectField.agent => draft.agent != base.agent,
+      ProjectField.agentAccount => draft.agentAccount != base.agentAccount,
       ProjectField.auto => draft.auto != base.auto,
       ProjectField.isolation => draft.isolation != base.isolation,
       ProjectField.shipTarget => draft.shipTarget != base.shipTarget,
@@ -1164,6 +1190,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
           profile,
       ];
       _draft = ProjectDraft.of(version.settings, ocrProfiles: _ocrProfiles);
+      _agentChosen = false;
       _saveState = SaveState.clean;
       _saveError = null;
       _lastRead = _now();
@@ -1214,6 +1241,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     if (read == null) return;
     try {
       final answer = await read();
+      _agentEntries = Map.unmodifiable(answer.agents);
       _agents = List.unmodifiable(
         [
           for (final entry in answer.agents.entries)
@@ -1227,10 +1255,36 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
           (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
         ),
       );
+      String? person;
+      try {
+        person = await _readPerson?.call();
+      } catch (_) {
+        person = null;
+      }
+      _person = person;
     } catch (_) {
       _agents = const [];
+      _agentEntries = const {};
     }
     notifyListeners();
+  }
+
+  /// The agent the Defaults tab's Agent row shows and its picker starts on:
+  /// the draft's own value, except while the person has not chosen here and
+  /// the draft still holds the stored default untouched, where it is the
+  /// account that belongs to the person asking.
+  ///
+  /// It is a suggestion beside the draft, never written into it: saving an
+  /// unrelated field writes the stored default back, not one person's account.
+  String get shownAgent {
+    final draft = _draft;
+    final stored = _stored;
+    if (draft == null || stored == null) return draft?.agent ?? '';
+    final held = draft.agent.trim();
+    if (_agentChosen || held.isEmpty || held != (stored.agent ?? '').trim()) {
+      return draft.agent;
+    }
+    return preferredRunnableAccount(_agentEntries, held, _person);
   }
 
   /// Reads the project's schedules and its agents' watches, each filtered to
@@ -1340,9 +1394,21 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
 
   void setMode(String mode) => _edit((draft) => draft.copyWith(mode: mode));
 
+  /// Whether this host has a sign-in *Work on Claude uses* is about: an agent
+  /// that keeps accounts, or a choice already stored.
+  bool get offersAgentAccount =>
+      (_draft?.agentAccount ?? '').isNotEmpty ||
+      _agentEntries.values.any(supportsAccounts);
+
+  void setAgentAccount(String value) =>
+      _edit((draft) => draft.copyWith(agentAccount: value));
+
   /// Sets the external agent a new conversation starts on, by the name the
   /// settings store; "" is Marshal's own.
-  void setAgent(String agent) => _edit((draft) => draft.copyWith(agent: agent));
+  void setAgent(String agent) {
+    _agentChosen = true;
+    _edit((draft) => draft.copyWith(agent: agent));
+  }
 
   void setAuto(AutoChoice choice) =>
       _edit((draft) => draft.copyWith(auto: choice));
@@ -1516,6 +1582,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     final stored = _stored;
     if (stored == null) return;
     final base = ProjectDraft.of(stored, ocrProfiles: _ocrProfiles);
+    if (field == ProjectField.agent) _agentChosen = false;
     _edit(
       (draft) => switch (field) {
         ProjectField.agentModel => draft.copyWith(agentRoute: base.agentRoute),
@@ -1527,6 +1594,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         ),
         ProjectField.mode => draft.copyWith(mode: base.mode),
         ProjectField.agent => draft.copyWith(agent: base.agent),
+        ProjectField.agentAccount => draft.copyWith(
+          agentAccount: base.agentAccount,
+        ),
         ProjectField.auto => draft.copyWith(auto: base.auto),
         ProjectField.isolation => draft.copyWith(isolation: base.isolation),
         ProjectField.shipTarget => draft.copyWith(shipTarget: base.shipTarget),
@@ -1602,6 +1672,17 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     }
     try {
       final version = await _write(next, _etag);
+      if ((version.settings.agentAccount ?? '') != (next.agentAccount ?? '')) {
+        // A daemon older than the field stores the rest and drops it.
+        _etag = version.etag;
+        _stored = version.settings;
+        _refuse(
+          null,
+          'This daemon does not keep whose account work uses yet. The other '
+          'settings were saved; update Marshal there.',
+        );
+        return;
+      }
       _stored = version.settings;
       _etag = version.etag;
       _draft = ProjectDraft.of(version.settings, ocrProfiles: _ocrProfiles);
@@ -1620,6 +1701,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// keeps the edit, so it can be saved against what is there now.
   Future<void> reloadAfterStale() async {
     final edit = _draft;
+    final chosenBefore = _agentChosen;
     _saveState = SaveState.clean;
     _saveError = null;
     notifyListeners();
@@ -1629,6 +1711,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     // a document this page never saw.
     if (edit == null || _stored == null || _error != null) return;
     _draft = edit;
+    // An explicit pick of the plain agent survives the reload's reset, or the
+    // row would fall back to the suggested account while saving the plain one.
+    _agentChosen = chosenBefore;
     _saveState = SaveState.dirty;
     notifyListeners();
   }
@@ -1641,6 +1726,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     final stored = _stored;
     if (stored == null) return;
     _draft = ProjectDraft.of(stored, ocrProfiles: _ocrProfiles);
+    _agentChosen = false;
     _saveState = SaveState.clean;
     _saveError = null;
     notifyListeners();

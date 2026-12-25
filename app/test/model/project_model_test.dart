@@ -82,6 +82,7 @@ class Scripted {
 
   ProjectModel model({
     Future<ExternalAgents> Function()? readAgents,
+    Future<String?> Function()? person,
     Future<List<ModelChoice>> Function()? readModels,
   }) => ProjectModel(
     root: '/home/u/alpha',
@@ -98,9 +99,34 @@ class Scripted {
       return ProjectSettingsVersion(settings: settings, etag: currentTag);
     },
     readAgents: readAgents,
+    person: person,
     readModels: readModels,
   );
 }
+
+/// A host whose Claude agent has two accounts, Sam's and Bob's.
+ExternalAgents claudeAccounts() => ExternalAgents.fromJson({
+  'agents': {
+    'claude': {'command': 'claude', 'title': 'Claude Agent', 'plans': true},
+    'claude@sam': {
+      'command': 'claude',
+      'title': 'Claude Agent (Sam)',
+      'plans': true,
+      'accountOf': 'claude',
+      'person': 'sam@example.com',
+    },
+    'claude@bob': {
+      'command': 'claude',
+      'title': 'Claude Agent (Bob)',
+      'plans': true,
+      'accountOf': 'claude',
+      'person': 'bob@example.com',
+    },
+  },
+  'detected': <Object?>[],
+  'projects': <Object?>[],
+  'keyStore': 'keychain',
+});
 
 /// One host's configured external agents, as the bridge lists them: the
 /// catalog's title for a known program, and the entry's name beside it.
@@ -303,6 +329,132 @@ void main() {
     expect((written['routing'] as Map<String, dynamic>)['model'], 'kept');
     expect(model.draft!.agent, 'claude');
     expect(model.dirty, isFalse);
+  });
+
+  test(
+    'the account that belongs to you is preferred for the agent row',
+    () async {
+      final fixture = Scripted(settings: stored(agent: 'claude'));
+      final model = fixture.model(
+        readAgents: () async => claudeAccounts(),
+        person: () async => 'sam@example.com',
+      );
+      addTearDown(model.dispose);
+      await model.load();
+
+      // The row shows and the picker starts on Sam's account, while the draft
+      // and the stored default stay claude: nobody has chosen here.
+      expect(model.draft!.agent, 'claude');
+      expect(model.shownAgent, 'claude@sam');
+      expect(model.sourceOf(ProjectField.agent), FieldSource.inherited);
+      expect(model.dirty, isFalse);
+      expect(
+        [for (final agent in model.configuredAgents) (agent.name, agent.title)],
+        [
+          ('claude', 'Claude Agent'),
+          ('claude@bob', 'Claude Agent (Bob)'),
+          ('claude@sam', 'Claude Agent (Sam)'),
+        ],
+      );
+
+      // Saving something else writes the stored default back, never one
+      // person's account for everyone.
+      model.setRounds('5');
+      await model.save();
+      expect(fixture.writes.single.settings.toJson()['agent'], 'claude');
+      expect(model.draft!.agent, 'claude');
+
+      // Picking an account is a choice, saved as one.
+      model.setAgent('claude@sam');
+      expect(model.shownAgent, 'claude@sam');
+      expect(model.sourceOf(ProjectField.agent), FieldSource.overridden);
+      await model.save();
+      expect(fixture.writes.last.settings.toJson()['agent'], 'claude@sam');
+      expect(model.draft!.agent, 'claude@sam');
+    },
+  );
+
+  test('a preferred account with a problem is not shown', () async {
+    final fixture = Scripted(settings: stored(agent: 'claude'));
+    final model = fixture.model(
+      readAgents: () async => ExternalAgents.fromJson({
+        'agents': {
+          'claude': {
+            'command': 'claude',
+            'title': 'Claude Agent',
+            'plans': true,
+          },
+          'claude@sam': {
+            'command': 'claude',
+            'title': 'Claude Agent (Sam)',
+            'plans': true,
+            'accountOf': 'claude',
+            'person': 'sam@example.com',
+            'problem': 'its folder is gone',
+          },
+        },
+        'detected': <Object?>[],
+        'projects': <Object?>[],
+        'keyStore': 'keychain',
+      }),
+      person: () async => 'sam@example.com',
+    );
+    addTearDown(model.dispose);
+    await model.load();
+
+    expect(model.draft!.agent, 'claude');
+    expect(model.shownAgent, 'claude');
+  });
+
+  test('a choice of the agent itself is kept over the suggestion', () async {
+    final fixture = Scripted(settings: stored(agent: 'claude'));
+    final model = fixture.model(
+      readAgents: () async => claudeAccounts(),
+      person: () async => 'sam@example.com',
+    );
+    addTearDown(model.dispose);
+    await model.load();
+
+    expect(model.shownAgent, 'claude@sam');
+    model.setAgent('claude');
+    expect(model.shownAgent, 'claude');
+    expect(model.sourceOf(ProjectField.agent), FieldSource.inherited);
+  });
+
+  test('an explicit plain-agent choice survives a stale reload', () async {
+    final fixture = Scripted(settings: stored(agent: 'claude'));
+    final model = fixture.model(
+      readAgents: () async => claudeAccounts(),
+      person: () async => 'sam@example.com',
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    model.setAgent('claude');
+    expect(model.draft!.agent, 'claude');
+    expect(model.shownAgent, 'claude');
+
+    await model.reloadAfterStale();
+
+    expect(model.draft!.agent, 'claude');
+    expect(
+      model.shownAgent,
+      'claude',
+      reason:
+          'the reload must not turn the explicit pick back into the '
+          'suggested account',
+    );
+  });
+
+  test("a draft's own account is not replaced", () async {
+    final fixture = Scripted(settings: stored(agent: 'claude@bob'));
+    final model = fixture.model(
+      readAgents: () async => claudeAccounts(),
+      person: () async => 'sam@example.com',
+    );
+    addTearDown(model.dispose);
+    await model.load();
+
+    expect(model.draft!.agent, 'claude@bob');
   });
 
   test('an unrelated save keeps an agent this host does not have', () async {

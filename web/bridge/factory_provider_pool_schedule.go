@@ -31,25 +31,38 @@ import (
 // again (on overflow when the turn did nothing), and it is kept apart from the
 // timed provider pause an unlisted or missing code still gets.
 
-// factoryApprovedPoolRoutes is the ordered implementer routes the item's
-// latest approval froze from the host pool, or nil when the approval selected
-// no pool or was approved before pools existed. An approval that pinned its
-// implementer route instead keeps it and freezes nothing here.
-func factoryApprovedPoolRoutes(i FactoryItem) []FactoryProviderPoolRoute {
+// factoryApprovedPoolRoutes is the ordered routes the item's latest approval
+// froze for a step of kind: the reviewer's for "review", the implementer's for
+// "implement", and nil for any other kind or when no pool was selected. An
+// approval that pinned its route instead keeps it and freezes nothing here.
+func factoryApprovedPoolRoutes(i FactoryItem, kind string) []FactoryProviderPoolRoute {
 	if len(i.Approvals) == 0 {
 		return nil
 	}
-	return i.Approvals[len(i.Approvals)-1].ImplementerPoolRoutes
+	last := i.Approvals[len(i.Approvals)-1]
+	switch kind {
+	case "review":
+		return last.ReviewerPoolRoutes
+	case "implement":
+		return last.ImplementerPoolRoutes
+	}
+	return nil
 }
 
-// factoryItemPoolRoute is the route the item's implementer turn runs on: the
-// newest implement effect's selected route, or nil when the item has none
-// (factory provider pools design). It is what the item's status reports so a
-// Studio screen says which model the turn runs on instead of inferring it.
+// factoryPooledTurn reports whether a step of kind may draw from a pool: an
+// implementer's turn or a reviewer's.
+func factoryPooledTurn(kind string) bool {
+	return kind == "implement" || kind == "review"
+}
+
+// factoryItemPoolRoute is the route the item's newest pooled turn runs on: the
+// newest implement or review effect's selected route, or nil when the item has
+// none (factory provider pools design). It is what the item's status reports so
+// a Studio screen says which model the turn runs on instead of inferring it.
 func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if e.Kind != "implement" || e.PoolRoute == nil {
+		if !factoryPooledTurn(e.Kind) || e.PoolRoute == nil {
 			continue
 		}
 		route := *e.PoolRoute
@@ -63,7 +76,7 @@ func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 func factoryItemPoolReason(item FactoryItem) string {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if e.Kind != "implement" || e.PoolRoute == nil {
+		if !factoryPooledTurn(e.Kind) || e.PoolRoute == nil {
 			continue
 		}
 		return e.PoolReason
@@ -78,6 +91,24 @@ func factoryItemPoolReason(item FactoryItem) string {
 // serves no count, so an unreadable count is never shown as zero.
 func (c *FactoryController) SetProviderSlotProbe(fn func(provider string, slots int) (int, bool)) {
 	factoryLocked(&c.obsMu, func() { c.providerSlotProbe = fn })
+}
+
+// SetMarshalTurn installs the seam that names the provider the always-on
+// Marshal thread is running a turn on now, or "" when it runs none or its
+// provider is not known. It is called under the controller's lock, so it must
+// answer from memory.
+func (c *FactoryController) SetMarshalTurn(fn func() string) {
+	factoryLocked(&c.obsMu, func() { c.marshalTurn = fn })
+}
+
+// factoryMarshalTurnProvider calls the Marshal-turn seam once, reading the seam
+// under obsMu and calling it with no lock held.
+func (c *FactoryController) factoryMarshalTurnProvider() string {
+	fn := factoryLockedRead(&c.obsMu, func() func() string { return c.marshalTurn })
+	if fn == nil {
+		return ""
+	}
+	return fn()
 }
 
 // providerPoolStatus is the host's provider profiles as the factory is using
@@ -116,14 +147,17 @@ func (c *FactoryController) providerPoolStatus() []FactoryProviderPoolStatus {
 	}
 	sort.Strings(profiles)
 	probe := factoryLockedRead(&c.obsMu, func() func(string, int) (int, bool) { return c.providerSlotProbe })
+	marshalProvider := c.factoryMarshalTurnProvider()
 	out := make([]FactoryProviderPoolStatus, 0, len(profiles))
 	for _, profile := range profiles {
 		budget := settings.ProviderBudgets[profile]
 		status := FactoryProviderPoolStatus{
-			Provider: profile,
-			Turns:    budget.Turns,
-			Reserved: reserved[profile],
-			Requests: budget.Requests,
+			Provider:       profile,
+			Turns:          budget.Turns,
+			Reserved:       reserved[profile],
+			Requests:       budget.Requests,
+			FullSpeedTurns: budget.FullSpeedTurns,
+			MarshalTurn:    marshalProvider != "" && marshalProvider == profile,
 		}
 		if probe != nil {
 			status.InFlight, status.InFlightKnown = probe(profile, budget.Requests)
@@ -147,13 +181,13 @@ func factoryPoolRouteProfile(route FactoryProviderPoolRoute) string {
 	return provider
 }
 
-// factoryPoolReserves reports whether effect e holds an implementer turn's
-// route reservation: an implement turn with a selected route that is live or
-// unresolved. Its delegated children and continuation are turns of the same
+// factoryPoolReserves reports whether effect e holds a pooled turn's route
+// reservation: an implement or review turn with a selected route that is live
+// or unresolved. Its delegated children and continuation are turns of the same
 // effect, so they hold the reservation until it settles; the reservation is
 // released only at confirmed settlement.
 func factoryPoolReserves(e FactoryEffect) bool {
-	if e.Kind != "implement" || e.PoolRoute == nil {
+	if !factoryPooledTurn(e.Kind) || e.PoolRoute == nil {
 		return false
 	}
 	switch e.Status {
@@ -168,8 +202,9 @@ func factoryPoolReserves(e FactoryEffect) bool {
 	return false
 }
 
-// factoryPoolReservedTurns counts, per provider profile, the implementer turns
-// that currently hold a route reservation across every item of the journal.
+// factoryPoolReservedTurns counts, per provider profile, the pooled turns —
+// implementer and reviewer — that currently hold a route reservation across
+// every item of the journal.
 func factoryPoolReservedTurns(items []FactoryItem) map[string]int {
 	out := map[string]int{}
 	for _, i := range items {
@@ -186,23 +221,26 @@ func factoryPoolReservedTurns(items []FactoryItem) map[string]int {
 }
 
 // factoryPoolCapacity is what one provider profile has been observed to allow
-// at this admission: the host's turn cap for it (zero when uncapped), the
-// implementer turns already reserving it, and when a temporary capacity limit
-// on it lifts.
+// at this admission: the host's turn cap for it (zero when uncapped), how many
+// of those turns run at full speed, the implementer turns already reserving
+// it, and when a temporary capacity limit on it lifts.
 type factoryPoolCapacity struct {
-	Turns    int
-	Reserved int
-	Until    time.Time
-	Held     bool
+	Turns     int
+	FullSpeed int
+	Reserved  int
+	Until     time.Time
+	Held      bool
 }
 
-// factorySelectPoolRoute picks the first route of an ordered approved pool
-// whose profile has a reservation free and is not temporarily unavailable.
-// It is pure: the caller states the ordered routes and the capacity it has
-// observed, and nothing here reads the journal or the clock.
-func factorySelectPoolRoute(routes []FactoryProviderPoolRoute, capacity map[string]factoryPoolCapacity, now time.Time) (FactoryProviderPoolRoute, bool) {
-	for _, route := range routes {
-		profile := factoryPoolRouteProfile(route)
+// factorySelectPoolRoute picks the first planned route whose profile has room
+// and is not temporarily unavailable. A planned route marked FullSpeed also
+// needs a full-speed lane free. extra is true when the chosen route was taken
+// beyond the provider's full-speed lanes. It is pure: the caller states the
+// planned routes and the capacity it has observed, and nothing here reads the
+// journal or the clock.
+func factorySelectPoolRoute(planned []factoryPlannedRoute, capacity map[string]factoryPoolCapacity, now time.Time) (route FactoryProviderPoolRoute, extra, ok bool) {
+	for _, plan := range planned {
+		profile := factoryPoolRouteProfile(plan.Route)
 		if profile == "" {
 			continue
 		}
@@ -216,9 +254,12 @@ func factorySelectPoolRoute(routes []FactoryProviderPoolRoute, capacity map[stri
 		if c.Turns > 0 && c.Reserved >= c.Turns {
 			continue
 		}
-		return route, true
+		if plan.FullSpeed && c.FullSpeed > 0 && c.Reserved >= c.FullSpeed {
+			continue
+		}
+		return plan.Route, c.FullSpeed > 0 && c.Reserved >= c.FullSpeed, true
 	}
-	return FactoryProviderPoolRoute{}, false
+	return FactoryProviderPoolRoute{}, false, false
 }
 
 // notePoolWant remembers that the item's implementer turn found no route of
@@ -257,6 +298,9 @@ func (c *FactoryController) factoryPoolWantStands(w factoryLaneWant, i FactoryIt
 // the controller holds, with the reservations derived from the journal.
 func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolRoute, items []FactoryItem, settings FactoryHostSettings, now time.Time) map[string]factoryPoolCapacity {
 	reserved := factoryPoolReservedTurns(items)
+	// The Marshal thread's own turn takes one lane of the provider it runs on
+	// (priority routing R7), so its provider is read once before obsMu is taken.
+	marshalProvider := c.factoryMarshalTurnProvider()
 	out := map[string]factoryPoolCapacity{}
 	seam := c.planUsageSeam()
 	percent := c.factoryProviderLimitPercent()
@@ -271,7 +315,16 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 			if _, ok := out[profile]; ok {
 				continue
 			}
-			cap := factoryPoolCapacity{Turns: settings.ProviderBudgets[profile].Turns, Reserved: reserved[profile]}
+			budget := settings.ProviderBudgets[profile]
+			fullSpeed := budget.FullSpeedTurns
+			if fullSpeed == 0 {
+				fullSpeed = budget.Turns
+			}
+			reservedTurns := reserved[profile]
+			if marshalProvider != "" && marshalProvider == profile {
+				reservedTurns++
+			}
+			cap := factoryPoolCapacity{Turns: budget.Turns, FullSpeed: fullSpeed, Reserved: reservedTurns}
 			if until, ok := c.obs.routeCapacityUntil[profile]; ok {
 				cap.Until = until
 			}

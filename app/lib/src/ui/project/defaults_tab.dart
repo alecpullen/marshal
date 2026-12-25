@@ -100,8 +100,8 @@ class DefaultsTab extends StatelessWidget {
           RowItem(
             name: 'Agent',
             description: 'The program a new agent starts on',
-            value: _agentWords(draft.agent),
-            onTap: () => _agent(context, draft.agent),
+            value: _agentWords(model.shownAgent),
+            onTap: () => _agent(context, model.shownAgent),
           ),
           RowItem(
             name: 'Default model',
@@ -208,6 +208,10 @@ class DefaultsTab extends StatelessWidget {
         const SizedBox(height: Space.s20),
         Label('Factory defaults'),
         const SizedBox(height: Space.s8),
+        if (model.offersAgentAccount) ...[
+          _AgentAccountRow(model: model, value: draft.agentAccount),
+          const SizedBox(height: Space.s12),
+        ],
         Rows([
           _routeRow(
             context,
@@ -1623,4 +1627,60 @@ class _ThinkingAnswer {
   const _ThinkingAnswer(this.level);
 
   final String level;
+}
+
+/// Whose Claude account approved work runs on (docs/team-accounts, T10).
+class _AgentAccountRow extends StatelessWidget {
+  const _AgentAccountRow({required this.model, required this.value});
+
+  final ProjectModel model;
+
+  /// `''` for the account the work names, `approver` for the approver's own.
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final approver = value == 'approver';
+    final words = approver
+        ? 'The approver’s own account'
+        : 'The account it names';
+    final menu = Menu(
+      alignEnd: true,
+      wide: true,
+      sheetTitle: 'Work on Claude uses',
+      choices: [
+        MenuChoice(
+          'The account it names',
+          'Whoever approves it',
+          selected: !approver,
+          onSelect: () => model.setAgentAccount(''),
+        ),
+        MenuChoice(
+          'The approver’s own account',
+          'Someone with none is told, and it does not start',
+          selected: approver,
+          onSelect: () => model.setAgentAccount('approver'),
+        ),
+      ],
+      anchor: (context, toggle) => Btn(
+        words,
+        opens: true,
+        semanticLabel: 'Work on Claude uses: $words',
+        onTap: toggle,
+      ),
+    );
+    return Box(
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: Space.s12,
+        runSpacing: Space.s8,
+        children: [
+          Text('Work on Claude uses', style: e.bodyStrong),
+          menu,
+        ],
+      ),
+    );
+  }
 }

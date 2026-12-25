@@ -135,8 +135,35 @@ func floorHealthRows(host string, health *contract.FactoryHealth, now time.Time)
 
 // floorProviderDisplayName is a provider's name as a person reads it: "Ollama
 // Cloud" for "ollama-cloud", and the provider's own string when it names no
-// words (provider_words.dart's providerDisplayName).
+// words (provider_words.dart's providerDisplayName). An external agent's
+// pause name, "agent:<name>" or "agent:<name>/<model>", reads as "Claude
+// agent" or "Claude agent (opus)"; an account "agent:<agent>@<account>" reads
+// as "Claude agent (sam)", as the Studio reads it.
 func floorProviderDisplayName(provider string) string {
+	const agentPrefix = "agent:"
+	if rest, ok := strings.CutPrefix(provider, agentPrefix); ok {
+		agent, model, hasModel := strings.Cut(rest, "/")
+		account := ""
+		if name, acc, hasAccount := strings.Cut(agent, "@"); hasAccount {
+			agent, account = name, acc
+		}
+		name := floorProviderDisplayName(agent)
+		if name == "" {
+			return provider
+		}
+		base := name + " agent"
+		var detail []string
+		if account != "" {
+			detail = append(detail, account)
+		}
+		if hasModel && model != "" {
+			detail = append(detail, model)
+		}
+		if len(detail) > 0 {
+			return base + " (" + strings.Join(detail, ", ") + ")"
+		}
+		return base
+	}
 	words := strings.FieldsFunc(provider, func(r rune) bool {
 		return r == '-' || r == '_' || unicode.IsSpace(r)
 	})

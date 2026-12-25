@@ -43,6 +43,84 @@ func runAgentsCmd(t *testing.T, args ...string) (stdout, stderr string, err erro
 	return out.String(), errBuf.String(), err
 }
 
+// TestAgentsLoginRunsInTheAccountsFolder: `marshal agents login claude sam`
+// runs the agent's own sign-in program — never the real claude in a test — in
+// this terminal, with the account's folder in CLAUDE_CONFIG_DIR and no
+// arguments.
+func TestAgentsLoginRunsInTheAccountsFolder(t *testing.T) {
+	home := isolateHome(t)
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "seen")
+	script := "#!/bin/sh\n" +
+		"echo \"$CLAUDE_CONFIG_DIR|$#|$*\" > " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write the fake program: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	accountDir := config.ExternalAgentAccountPath(home, "claude", "sam")
+	if err := os.MkdirAll(accountDir, 0o700); err != nil {
+		t.Fatalf("make the account folder: %v", err)
+	}
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"claude": {
+			Label: "Claude Agent", Command: "claude-agent-acp",
+			Program: "claude", ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+			Accounts: map[string]config.ExternalAgentAccount{
+				"sam": {Label: "Sam", Dir: accountDir},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed the config: %v", err)
+	}
+
+	stdout, stderr, err := runAgentsCmd(t, "login", "claude", "sam")
+	if err != nil {
+		t.Fatalf("agents login claude sam: %v", err)
+	}
+	if stdout != "" || stderr != "" {
+		t.Errorf("the program wrote stdout %q and stderr %q", stdout, stderr)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the sign-in program did not run: %v", err)
+	}
+	if got, want := strings.TrimSpace(string(data)), accountDir+"|0|"; got != want {
+		t.Fatalf("the program saw %q, want %q", got, want)
+	}
+}
+
+// TestAgentsLoginSplitsTheSignInCommand: an agent whose catalog sign-in is a
+// command line ("opencode auth login") runs its program with those arguments,
+// not a file named for the whole line.
+func TestAgentsLoginSplitsTheSignInCommand(t *testing.T) {
+	home := isolateHome(t)
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "seen")
+	script := "#!/bin/sh\n" +
+		"echo \"$#|$*\" > " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write the fake program: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"opencode": {Label: "OpenCode", Command: "opencode"},
+	}); err != nil {
+		t.Fatalf("seed the config: %v", err)
+	}
+
+	if _, _, err := runAgentsCmd(t, "login", "opencode"); err != nil {
+		t.Fatalf("agents login opencode: %v", err)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the sign-in program did not run: %v", err)
+	}
+	if got, want := strings.TrimSpace(string(data)), "2|auth login"; got != want {
+		t.Fatalf("the program saw %q, want %q", got, want)
+	}
+}
+
 func TestAgentsAllowResolvesTheRepositoryRoot(t *testing.T) {
 	home := isolateHome(t)
 	root, sub := newAgentRepo(t)
@@ -142,5 +220,89 @@ func TestAgentsUnknownVerb(t *testing.T) {
 	}
 	if stderr != "" {
 		t.Errorf("stderr = %q, want nothing: main prints the returned error", stderr)
+	}
+}
+
+// TestAgentsLoginRunsTheConfiguredProgram: an entry that names its own copy of
+// the program signs in with that copy, and not with the one on PATH.
+func TestAgentsLoginRunsTheConfiguredProgram(t *testing.T) {
+	home := isolateHome(t)
+	marker := filepath.Join(t.TempDir(), "seen")
+	write := func(name string) string {
+		path := filepath.Join(t.TempDir(), "claude")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho "+name+" > "+marker+"\n"), 0o755); err != nil {
+			t.Fatalf("write the %s program: %v", name, err)
+		}
+		return path
+	}
+	configured, onPath := write("configured"), write("path")
+	t.Setenv("PATH", filepath.Dir(onPath)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	save := func(program string) {
+		if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+			"claude": {
+				Label: "Claude Agent", Command: "claude-agent-acp",
+				Program: program, ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+			},
+		}); err != nil {
+			t.Fatalf("seed the config: %v", err)
+		}
+	}
+
+	save(configured)
+	if _, _, err := runAgentsCmd(t, "login", "claude"); err != nil {
+		t.Fatalf("agents login claude: %v", err)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the sign-in program did not run: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "configured" {
+		t.Fatalf("the %s program ran, want the configured one", got)
+	}
+
+	save(filepath.Join(t.TempDir(), "claude"))
+	if _, _, err := runAgentsCmd(t, "login", "claude"); err == nil || !strings.Contains(err.Error(), "not installed") {
+		t.Fatalf("login with a missing program = %v, want it to say so", err)
+	}
+}
+
+// TestAccountAddOwnerOnly: `marshal agents account add` sets the owner limit,
+// refuses it without a person, and clears it with --owner-only=false.
+func TestAccountAddOwnerOnly(t *testing.T) {
+	home := isolateHome(t)
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"claude": {
+			Label: "Claude Agent", Command: "claude-agent-acp",
+			Program: "claude", ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+		},
+	}); err != nil {
+		t.Fatalf("seed external agents: %v", err)
+	}
+
+	if _, _, err := runAgentsCmd(t, "account", "add", "claude", "sam", "--person", "sam@example.com", "--owner-only"); err != nil {
+		t.Fatalf("account add --owner-only: %v", err)
+	}
+	cfg, err := config.LoadLayers(config.LoadOptions{HomeDir: home, WorkingDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if account := cfg.Merged.ExternalAgents["claude"].Accounts["sam"]; !account.OwnerOnly || account.Person != "sam@example.com" {
+		t.Fatalf("account = %+v, want ownerOnly with sam", account)
+	}
+
+	if _, _, err := runAgentsCmd(t, "account", "add", "claude", "bob", "--owner-only"); err == nil ||
+		!strings.Contains(err.Error(), "say whose account this is before limiting it to them") {
+		t.Fatalf("account add --owner-only without a person = %v, want the refusal", err)
+	}
+
+	if _, _, err := runAgentsCmd(t, "account", "add", "claude", "sam", "--owner-only=false"); err != nil {
+		t.Fatalf("account add --owner-only=false: %v", err)
+	}
+	cfg, err = config.LoadLayers(config.LoadOptions{HomeDir: home, WorkingDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if account := cfg.Merged.ExternalAgents["claude"].Accounts["sam"]; account.OwnerOnly {
+		t.Fatalf("account = %+v, want the owner limit cleared", account)
 	}
 }

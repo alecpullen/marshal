@@ -248,9 +248,17 @@ func (c *conn) setConfigOption(ctx context.Context, id, configID, value string) 
 	return result.ConfigOptions, nil
 }
 
-// prompt sends one text block to a session and answers the turn's stop reason.
-// It has only the bound its caller gives it: a turn is as long as it is.
-func (c *conn) prompt(ctx context.Context, id, text string) (string, error) {
+// promptAnswer is what session/prompt answered: the stop reason, and the
+// turn's token counts when the agent reported them.
+type promptAnswer struct {
+	StopReason string
+	Usage      promptUsage
+}
+
+// prompt sends one text block to a session and answers the turn's stop reason
+// and usage. It has only the bound its caller gives it: a turn is as long as
+// it is.
+func (c *conn) prompt(ctx context.Context, id, text string) (promptAnswer, error) {
 	params := map[string]any{
 		"sessionId": id,
 		"prompt": []any{
@@ -259,12 +267,17 @@ func (c *conn) prompt(ctx context.Context, id, text string) (string, error) {
 	}
 
 	var result struct {
-		StopReason string `json:"stopReason"`
+		StopReason string          `json:"stopReason"`
+		Usage      json.RawMessage `json:"usage"`
+		Meta       json.RawMessage `json:"_meta"`
 	}
 	if err := c.api.Call(ctx, methodPrompt, params, &result); err != nil {
-		return "", c.signIn(err)
+		return promptAnswer{}, c.signIn(err)
 	}
-	return result.StopReason, nil
+	return promptAnswer{
+		StopReason: result.StopReason,
+		Usage:      decodePromptUsage(result.Usage, modelUsageOf(result.Meta)),
+	}, nil
 }
 
 // cancel tells the agent a session's turn is no longer wanted.

@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -202,6 +204,50 @@ func TestAppendExternalizesLongLogs(t *testing.T) {
 	}
 }
 
+func TestStoredCheckNamesItsFailure(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	a, err := s.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	log.WriteString("2026-12-25T00:00:00Z --- FAIL: TestNamesTheFailure (0.00s)\n")
+	log.WriteString("2026-12-25T00:00:00Z     x_test.go:8: got 1, want 2\n")
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&log, "2026-12-25T00:00:00Z ok  \texample.com/pkg%04d\t0.002s\n", i)
+	}
+	full := log.String()
+	if len(full) < 20<<10 {
+		t.Fatalf("fixture is %d bytes, want over 20 KB", len(full))
+	}
+	b, err := s.Update(a.ID, "ci", a.Version, json.RawMessage(`{"kind":"ci"}`), func(i *FactoryItem) error {
+		i.Rounds = failedCheckRound(full)
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := b.Rounds[0].CI.Checks[0]
+	if !strings.Contains(check.LogTail, "--- FAIL: TestNamesTheFailure") {
+		t.Fatalf("stored excerpt lacks the failure:\n%s", check.LogTail)
+	}
+	if len(check.LogTail) > factoryLogExcerpt {
+		t.Fatalf("stored excerpt is %d bytes, want at most %d", len(check.LogTail), factoryLogExcerpt)
+	}
+	if check.LogRef == "" {
+		t.Fatal("the long log was stored inline with no ref")
+	}
+	if got := s.CheckLog(check); got != full {
+		t.Fatalf("CheckLog = %d bytes, want the whole %d byte log", len(got), len(full))
+	}
+}
+
 func TestShortLogStaysInline(t *testing.T) {
 	dir := t.TempDir()
 	s, err := OpenFactoryStore(dir)
@@ -334,7 +380,7 @@ func TestBlobWriteFailureKeepsInline(t *testing.T) {
 	}
 }
 
-func TestPromptAfterCIFailureHasFullLog(t *testing.T) {
+func TestRepairPromptNamesTheFailureOfTheRoundBefore(t *testing.T) {
 	dir := t.TempDir()
 	s, err := OpenFactoryStore(dir)
 	if err != nil {
@@ -346,10 +392,119 @@ func TestPromptAfterCIFailureHasFullLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	full := "LOG-START " + strings.Repeat("x", 100<<10) + " LOG-END\n"
+	var log strings.Builder
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(&log, "2026-12-25T00:00:00Z ok  \texample.com/pkg%04d\t0.002s\n", i)
+	}
+	log.WriteString("2026-12-25T00:00:00Z --- FAIL: TestMiddle (0.00s)\n")
+	log.WriteString("2026-12-25T00:00:00Z     middle_test.go:42: got 1, want 2\n")
+	for i := 1000; i < 2000; i++ {
+		fmt.Fprintf(&log, "2026-12-25T00:00:00Z ok  \texample.com/pkg%04d\t0.002s\n", i)
+	}
+	log.WriteString("2026-12-25T00:00:00Z ##[error]Process completed with exit code 1.\n")
+	full := log.String()
+	if len(full) < 100<<10 {
+		t.Fatalf("fixture is %d bytes, want over 100 KB", len(full))
+	}
 	if _, err := s.Update(a.ID, "ci", a.Version, json.RawMessage(`{"kind":"ci"}`), func(i *FactoryItem) error {
 		i.Approvals = append(i.Approvals, FactoryApproval{Revision: 1, Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanHash: FactoryPlanHash(i.Draft.Plan, i.Draft.Spec), Config: i.Draft.Config, ApprovedAt: now})
 		i.State = "repairing"
+		i.Rounds = append(failedCheckRound(full), FactoryRound{Number: 2, StartedAt: now})
+		return nil
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.Get(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item = s.HydrateCheckLogs(item)
+	e := factoryNext(&item, "implement", "implementer", 2, now)
+	prompt, err := BuildFactoryPrompt(item, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "--- FAIL: TestMiddle") {
+		t.Fatalf("the repair prompt lacks the failure:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "middle_test.go:42: got 1, want 2") {
+		t.Fatalf("the repair prompt lacks the failure's message:\n%s", prompt)
+	}
+	const marker = "CI failure build (): "
+	start := strings.Index(prompt, marker)
+	if start < 0 {
+		t.Fatalf("the repair prompt has no CI failure section:\n%s", prompt)
+	}
+	start += len(marker)
+	end := strings.Index(prompt[start:], "\nFor failed checks, reproduce")
+	if end < 0 {
+		t.Fatalf("the CI failure section has no end:\n%s", prompt)
+	}
+	if logPart := end; logPart > factoryCheckLogPrompt+2 {
+		t.Fatalf("the log's part of the prompt is %d bytes, want at most %d", logPart, factoryCheckLogPrompt)
+	}
+}
+
+func checkRoundWithLog(number int, log string) FactoryRound {
+	return FactoryRound{Number: number, HeadSHA: "head", CI: &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{
+		Key: FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 1}, SHA: "head", Status: "completed", Conclusion: "failure", LogTail: log,
+	}}}}
+}
+
+func TestHydrateReadsTheRoundThatHasChecks(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	a, err := s.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log1 := "--- FAIL: TestRoundOne (0.00s)\n" + strings.Repeat("one\n", 2000)
+	log2 := "--- FAIL: TestRoundTwo (0.00s)\n" + strings.Repeat("two\n", 2000)
+	if _, err := s.Update(a.ID, "ci", a.Version, json.RawMessage(`{"kind":"ci"}`), func(i *FactoryItem) error {
+		i.Rounds = []FactoryRound{
+			checkRoundWithLog(1, log1),
+			checkRoundWithLog(2, log2),
+			{Number: 3, StartedAt: now},
+		}
+		return nil
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.Get(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hydrated := s.HydrateCheckLogs(item)
+	first := hydrated.Rounds[0].CI.Checks[0]
+	if first.LogRef == "" || first.LogTail == log1 {
+		t.Fatalf("round one was hydrated: ref %q, %d bytes", first.LogRef, len(first.LogTail))
+	}
+	second := hydrated.Rounds[1].CI.Checks[0]
+	if second.LogRef != "" || second.LogTail != log2 {
+		t.Fatalf("round two was not hydrated whole: ref %q, %d bytes, want %d", second.LogRef, len(second.LogTail), len(log2))
+	}
+	if hydrated.Rounds[2].CI != nil {
+		t.Fatal("the open round gained a CI record")
+	}
+}
+
+func TestHydrateDoesNotChangeTheCallersItem(t *testing.T) {
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	a, err := s.Create(factoryReq(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := "--- FAIL: TestCaller (0.00s)\n" + strings.Repeat("line\n", 2000)
+	if _, err := s.Update(a.ID, "ci", a.Version, json.RawMessage(`{"kind":"ci"}`), func(i *FactoryItem) error {
 		i.Rounds = failedCheckRound(full)
 		return nil
 	}, now); err != nil {
@@ -359,17 +514,116 @@ func TestPromptAfterCIFailureHasFullLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if check := item.Rounds[0].CI.Checks[0]; strings.Contains(check.LogTail, "LOG-START") {
-		t.Fatal("the stored check still holds the start of the log")
+	before := item.Rounds[0].CI.Checks[0]
+	if before.LogRef == "" || before.LogTail == full {
+		t.Fatal("the fixture log was not externalized")
 	}
-	item = s.HydrateCheckLogs(item)
-	e := factoryNext(&item, "implement", "implementer", 2, now)
-	prompt, err := BuildFactoryPrompt(item, *e)
+	hydrated := s.HydrateCheckLogs(item)
+	if got := hydrated.Rounds[0].CI.Checks[0]; got.LogTail != full || got.LogRef != "" {
+		t.Fatalf("hydrated check = %d bytes, ref %q; want the whole log with no ref", len(got.LogTail), got.LogRef)
+	}
+	after := item.Rounds[0].CI.Checks[0]
+	if after.LogTail != before.LogTail || after.LogRef != before.LogRef {
+		t.Fatalf("hydrating changed the caller's item: %d bytes, ref %q; want %d bytes, ref %q",
+			len(after.LogTail), after.LogRef, len(before.LogTail), before.LogRef)
+	}
+}
+
+func captureTransportSentPrompt(t *testing.T, tr *captureTransport) string {
+	t.Helper()
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for i := len(tr.seen) - 1; i >= 0; i-- {
+		if tr.seen[i].method != "session/prompt" {
+			continue
+		}
+		var params struct {
+			Prompt []struct {
+				Text string `json:"text"`
+			} `json:"prompt"`
+		}
+		if err := json.Unmarshal([]byte(tr.seen[i].params), &params); err != nil {
+			t.Fatalf("session/prompt params are not readable: %v", err)
+		}
+		var b strings.Builder
+		for _, part := range params.Prompt {
+			b.WriteString(part.Text)
+		}
+		return b.String()
+	}
+	t.Fatal("the worker was never prompted")
+	return ""
+}
+
+func TestRepairPromptKeepsTheLogWhenTheCheckoutMoves(t *testing.T) {
+	ctx := context.Background()
+	g, fixtureItem, worker, work, _, _, adopted := adoptedAheadFixture(t)
+
+	now := time.Now().UTC()
+	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(prompt, "LOG-START") {
-		t.Fatalf("the repair prompt lacks the start of the full log:\n%s", prompt)
+	defer s.Close()
+	created, err := s.CreateHandOver(factoryReq(), fixtureItem.ID, "repair-create", nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var log strings.Builder
+	log.WriteString("2026-12-25T00:00:00Z --- FAIL: TestAdoptedMove (0.00s)\n")
+	log.WriteString("2026-12-25T00:00:00Z     adopted_test.go:17: got 1, want 2\n")
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&log, "2026-12-25T00:00:00Z ok  \texample.com/passing%04d\t0.002s\n", i)
+	}
+	full := log.String()
+	if len(full) < 20<<10 {
+		t.Fatalf("fixture is %d bytes, want over 20 KB", len(full))
+	}
+
+	effect := FactoryEffect{ID: "op-1", Kind: "implement", Status: "dispatched", WorkerRole: "implementer", Round: 2, ApprovalRevision: 1, Worker: &worker}
+	item, err := s.Update(created.ID, "repair", created.Version, json.RawMessage(`{"kind":"repair"}`), func(i *FactoryItem) error {
+		i.State = "repairing"
+		i.Approvals = append(i.Approvals, FactoryApproval{Revision: 1, Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanHash: FactoryPlanHash(i.Draft.Plan, i.Draft.Spec), Config: i.Draft.Config, ApprovedAt: now})
+		i.PRs = fixtureItem.PRs
+		i.Rounds = append(failedCheckRound(full), FactoryRound{Number: 2, StartedAt: now})
+		i.Effects = append(i.Effects, effect)
+		i.Workers = []FactoryWorker{worker}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := NewFactoryController(s, nil, time.Now)
+	g.fleet.SetFactoryController(ctrl)
+
+	rt, err := g.fleet.runtimeForAgent(worker.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := rt.child.Transport.(*captureTransport)
+	if !ok {
+		t.Fatalf("the fixture's transport is %T", rt.child.Transport)
+	}
+	tr.results = map[string]json.RawMessage{
+		"session/prompt":   json.RawMessage(`{"stopReason":"end_turn"}`),
+		"session/end_work": json.RawMessage(`{"items":[]}`),
+	}
+
+	// The turn's outcome after the prompt is not what this test reads: the
+	// prompt that the implementation turn sent is.
+	_, execErr := newFactoryWorkers(g.fleet).Execute(ctx, item, effect)
+
+	if got := gitText(t, work, "rev-parse", "HEAD"); got != adopted {
+		t.Fatalf("the checkout stands on %s, want the adopted head %s (branch %q, err %v)", got, adopted, item.Branch, execErr)
+	}
+	prompt := captureTransportSentPrompt(t, tr)
+	if !strings.Contains(prompt, "--- FAIL: TestAdoptedMove") {
+		t.Fatalf("the repair prompt sent after the checkout moved lacks the failure:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "adopted_test.go:17: got 1, want 2") {
+		t.Fatalf("the repair prompt lacks the failure's message:\n%s", prompt)
 	}
 }
 
@@ -382,11 +636,11 @@ func TestPRBodyNotesExcerpt(t *testing.T) {
 	if !strings.Contains(body, "the excerpt") {
 		t.Fatalf("the body lacks the excerpt:\n%s", body)
 	}
-	if !strings.Contains(body, "(last 4 KB of the log; the full log is at the check's link)") {
-		t.Fatalf("the body does not say the excerpt is the last 4 KB:\n%s", body)
+	if !strings.Contains(body, "(the failing part of the log; the full log is at the check's link)") {
+		t.Fatalf("the body does not say the excerpt is the failing part:\n%s", body)
 	}
 	round.CI.Checks[0].LogRef = ""
-	if body := factoryCIBody(round); strings.Contains(body, "last 4 KB of the log") {
+	if body := factoryCIBody(round); strings.Contains(body, "the failing part of the log") {
 		t.Fatalf("the body noted an excerpt with no ref:\n%s", body)
 	}
 }

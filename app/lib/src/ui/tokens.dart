@@ -579,6 +579,9 @@ abstract final class Sizes {
 abstract final class Layout {
   static const double sidebar = 252;
 
+  /// The *Inference* panel under the bar's gauge button.
+  static const double inference = 360;
+
   /// A menu whose explanations are meant to stay on one line.
   static const double menuWide = 304;
 
@@ -624,6 +627,9 @@ abstract final class Layout {
 
   /// The window below which the bar's *New* is its plus alone.
   static const double barNewLabel = 960;
+
+  /// The bar's room for a provider warning and today's spend at once.
+  static const double barWarningAndSpend = 1360;
 
   /// Fixed width and height of one DAG node card: the height carries its
   /// status word as well as its title (design-system.md §4, §10).

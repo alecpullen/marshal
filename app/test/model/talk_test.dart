@@ -34,6 +34,23 @@ Thread _asking() => Thread(
   activeAt: '2026-11-17T04:00:00Z',
 );
 
+Map<String, dynamic> _backlogEntry(
+  String id,
+  String state,
+  String title,
+  String source,
+) => {
+  'id': id,
+  'projectRoot': '/home/u/marshal',
+  'title': title,
+  'rank': 'm',
+  'state': state,
+  'source': {'kind': source},
+  'version': 1,
+  'createdAt': '2026-11-17T04:00:00Z',
+  'updatedAt': '2026-11-17T04:00:00Z',
+};
+
 void main() {
   test("a refused runner is said in the daemon's own words", () {
     final refusal = bridgeFailure(
@@ -428,6 +445,43 @@ void main() {
     await model.load();
     final options = model.request(const PromptRequest(text: 'hi')).options;
     expect(options?['model'], isNull);
+  });
+
+  test('review notes and closed entries are not counted', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/marshal', mcpProjectID: 'proj-1')],
+      ),
+    ]);
+    final bridge = fixture.bridges['local']!
+      ..reply('GET', '/api/threads', FakeReply(200, body: _list(const [])))
+      ..reply(
+        'GET',
+        '/api/factory/backlog',
+        FakeReply(
+          200,
+          body: jsonEncode({
+            'entries': [
+              _backlogEntry('w-1', 'open', 'Written by a person', 'person'),
+              _backlogEntry('n-1', 'open', 'A review note', 'factory'),
+              _backlogEntry('w-2', 'dropped', 'A dropped entry', 'person'),
+            ],
+          }),
+        ),
+      );
+    await fixture.refresh();
+    final desk = TalkDesk(store: fixture.store, clientFor: fixture.clientFor);
+    addTearDown(desk.dispose);
+    final model = desk.start(host: 'local', root: '/home/u/marshal');
+    await model.load();
+    await settle();
+
+    expect(model.backlogCount, 1);
+    expect(
+      bridge.requests.where((r) => r.uri.contains('/api/factory/backlog')),
+      isNotEmpty,
+    );
   });
 
   test('a closed thread moves under Earlier after a week', () {

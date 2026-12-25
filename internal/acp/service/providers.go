@@ -40,6 +40,14 @@ func (h *Host) modelCacheDir() string {
 // mask with nothing behind it drops the key, so the probe runs unkeyed as an
 // unconfigured provider's does.
 func (h *Host) client(name string, pc config.ProviderConfig) (provider.Provider, error) {
+	return h.clientWithSession(name, pc, "")
+}
+
+// clientWithSession is client with a conversation identifier threaded into the
+// provider. A stateless chat call (AnswerOnce) is still a chat request, and
+// OpenCode Zen refuses one without x-opencode-session, so it needs an
+// identifier of its own; a probe or listing has no conversation and passes "".
+func (h *Host) clientWithSession(name string, pc config.ProviderConfig, sessionID string) (provider.Provider, error) {
 	margin := 0
 	if st := h.currentState(); st != nil {
 		margin = st.ConfigSnapshot().Agent.ThinkingBudgetMargin
@@ -49,7 +57,7 @@ func (h *Host) client(name string, pc config.ProviderConfig) (provider.Provider,
 	} else {
 		pc.APIKey = ""
 	}
-	return provider.NewFromConfigWithAuth(name, pc, h.modelCacheDir(), margin, "", h.AuthResolver())
+	return provider.NewFromConfigWithAuth(name, pc, h.modelCacheDir(), margin, sessionID, h.AuthResolver())
 }
 
 // ProviderTemplates lists the provider catalog, sorted by ID, each with every
@@ -228,7 +236,8 @@ func (h *Host) providerUsage(ctx context.Context, only string, poll bool) (acpwi
 	if st == nil {
 		return acpwire.ProviderUsageResult{}, errors.New("provider usage: the session has no state")
 	}
-	providers := st.ConfigSnapshot().Providers
+	snapshot := st.ConfigSnapshot()
+	providers := snapshot.Providers
 	names := make([]string, 0, len(providers))
 	if only != "" {
 		if _, ok := providers[only]; !ok {
@@ -282,6 +291,9 @@ func (h *Host) providerUsage(ctx context.Context, only string, poll bool) (acpwi
 		entry.Windows = usageWindowsWire(newest.Windows)
 		entry.Balances = usageBalancesWire(newest.Balances)
 		out = append(out, entry)
+	}
+	if poll && only == "" && h.agentUsage != nil {
+		out = append(out, h.agentUsage.read(ctx, snapshot)...)
 	}
 	return acpwire.ProviderUsageResult{Providers: out}, nil
 }

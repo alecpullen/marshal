@@ -336,6 +336,10 @@ type FactoryConfig struct {
 	// pinned implementer routing is refused as ambiguous. It is omitted when
 	// empty, so a configuration written before pools existed keeps its bytes.
 	ImplementerPool string `json:"implementerPool,omitempty"`
+	// ReviewerPool names the host provider pool each review turn draws its model
+	// from. ReviewerRouting is still what the reviewer's session starts on. A pool
+	// beside an external agent is refused. It is omitted when empty.
+	ReviewerPool string `json:"reviewerPool,omitempty"`
 	// EarlyStart allows a queued item to start on a need once that need has
 	// published Round 1 cleanly onto an open pull request, before it merges
 	// (stacked early start D1, D3). Nil means enabled; an explicit false opts
@@ -548,6 +552,9 @@ type FactoryApproval struct {
 	// selected no pool, so a record journalled before pools existed keeps its
 	// bytes.
 	ImplementerPoolRoutes []FactoryProviderPoolRoute `json:"implementerPoolRoutes,omitempty"`
+	// ReviewerPoolRoutes is the ordered route list the approval's reviewer pool
+	// resolved to, frozen as ImplementerPoolRoutes is.
+	ReviewerPoolRoutes []FactoryProviderPoolRoute `json:"reviewerPoolRoutes,omitempty"`
 	// AcceptanceCriteria are the resolved criteria this revision froze, each
 	// naming the profile descriptor digest the host computed. AcceptanceCriteriaDigest
 	// binds them. Both are optional: an approval of a prose-only plan — and
@@ -588,7 +595,7 @@ type legacyFactoryApproval struct {
 func (a FactoryApproval) MarshalJSON() ([]byte, error) {
 	if a.ImplementerSubagents == (FactorySubagentSettings{}) && a.ReviewerSubagents == (FactorySubagentSettings{}) &&
 		a.PlanFrom == nil && a.SpecFrom == nil && a.PrePublish == nil &&
-		len(a.ImplementerPoolRoutes) == 0 &&
+		len(a.ImplementerPoolRoutes) == 0 && len(a.ReviewerPoolRoutes) == 0 &&
 		len(a.AcceptanceCriteria) == 0 && a.AcceptanceCriteriaDigest == "" &&
 		len(a.Pictures) == 0 {
 		return json.Marshal(legacyFactoryApproval{
@@ -713,10 +720,12 @@ type FactoryCheck struct {
 	Status     string          `json:"status"`
 	Conclusion string          `json:"conclusion"`
 	URL        string          `json:"url"`
-	LogTail    string          `json:"logTail"`
-	// LogRef names the blob holding the check's full log tail when LogTail is
-	// only the last factoryLogExcerpt bytes: "sha256:<hex>". It is omitted
-	// when empty, so a record journalled before it existed replays unchanged.
+	// LogTail is the check's log, or the part of it chosen to show what
+	// failed when the whole log is longer than factoryLogExcerpt.
+	LogTail string `json:"logTail"`
+	// LogRef names the blob holding the check's full log when LogTail is only
+	// an excerpt of it: "sha256:<hex>". It is omitted when empty, so a record
+	// journalled before it existed replays unchanged.
 	LogRef     string    `json:"logRef,omitempty"`
 	ObservedAt time.Time `json:"observedAt"`
 	// CompletedAt is when the forge says the check finished, when it reports
@@ -1067,6 +1076,9 @@ type FactoryRound struct {
 	// same check failing again is the work's own failure, however far the
 	// target branch has moved since.
 	FreshRuns []FactoryCheckKey `json:"freshRuns,omitempty"`
+	// FreshRunFrom is the head a fresh run was asked for while the head it
+	// makes has not appeared. The head adopted in its place keeps FreshRuns.
+	FreshRunFrom string `json:"freshRunFrom,omitempty"`
 }
 
 // FactoryOCRCoverage is the bounded coverage of one OCR run: counts and
@@ -1407,6 +1419,10 @@ type FactoryOutcome struct {
 	// bridge-internal carrier, never on the wire: the controller copies it onto
 	// the round (design D6).
 	Reruns []FactoryCheckRerun `json:"-"`
+	// FreshRunPending says a fresh run was accepted and its head has not
+	// appeared yet. It is a bridge-internal carrier like Reruns, never on the
+	// wire: the controller copies what it records onto the round.
+	FreshRunPending bool `json:"-"`
 	// Verification is what an acceptance verification effect recorded for the
 	// approved criteria (design D4). It is carried from a completed effect onto
 	// the item, appended last and omitted otherwise, so every other outcome
@@ -2066,6 +2082,13 @@ type FactoryCommand struct {
 	// serialised: it rides the same append as the approval it belongs to,
 	// exactly as the other freezes do. Nil means the revision selected no pool.
 	ImplementerPoolFreeze []FactoryProviderPoolRoute `json:"-"`
+	// ReviewerPoolFreeze carries the routes an approval's reviewer pool resolved
+	// to. It is server-owned and never read from a request.
+	ReviewerPoolFreeze []FactoryProviderPoolRoute `json:"-"`
+	// ConfigFreeze is the configuration an approval stores when the project uses
+	// the approver's account, and nil when the draft's stands. It is server-owned
+	// and never read from a request.
+	ConfigFreeze *FactoryConfig `json:"-"`
 	// AcceptanceCriteriaFreeze carries the resolved acceptance criteria an
 	// approval, a revision proposal or a replacement freezes, computed outside
 	// the journal's lock and never serialised. Nil means the candidate states
@@ -2549,6 +2572,25 @@ type FactoryHostSettings struct {
 	// and it is omitted when empty, so a host that never wrote it keeps the
 	// bytes it had.
 	WorkerEnv map[string]string `json:"workerEnv,omitempty"`
+
+	// WaitForFullSpeed makes a normal or low turn wait for a full-speed lane
+	// rather than start as extra, slower work on an unlimited provider (priority
+	// routing R4).
+	WaitForFullSpeed bool `json:"waitForFullSpeed,omitempty"`
+
+	// BacklogCheck is the background check of review notes. Absent is off.
+	BacklogCheck *FactoryBacklogCheck `json:"backlogCheck,omitempty"`
+}
+
+// FactoryBacklogCheck turns the background check of review notes on. Model is a
+// "<provider>/<model>" on a provider whose budget is unlimited. Daily is how
+// many calls it may make in 24 hours, 1 to 2000, 200 when absent. Closes lets
+// it close notes itself; without it the check only suggests.
+type FactoryBacklogCheck struct {
+	Model    string `json:"model"`
+	Thinking string `json:"thinking,omitempty"`
+	Daily    int    `json:"daily,omitempty"`
+	Closes   bool   `json:"closes,omitempty"`
 }
 
 // FactoryProviderPoolRoute is one route in a host provider pool: a canonical
@@ -2568,6 +2610,12 @@ type FactoryProviderPoolRoute struct {
 type FactoryProviderPool struct {
 	Name   string                     `json:"name"`
 	Routes []FactoryProviderPoolRoute `json:"routes"`
+	// Orders is the order each priority tier tries this pool's models in, by tier
+	// ("urgent", "high", "normal", "low"), as canonical "<provider>/<model>"
+	// references. A model an order leaves out is not used for that tier. A tier
+	// with no order follows the pool's own order and its providers' Priorities
+	// (priority routing R15, R16).
+	Orders map[string][]string `json:"orders,omitempty"`
 }
 
 // FactoryProviderBudget caps one provider profile's factory work. Turns is the
@@ -2593,6 +2641,16 @@ type FactoryProviderBudget struct {
 	// lanes (background lanes D1). Nothing is inferred from the provider's
 	// name.
 	Kind string `json:"kind,omitempty"`
+	// FullSpeedTurns is how many of Turns this provider runs at full speed. More
+	// than that may start, up to Turns, and run slower (priority routing R3).
+	// Absent (0) means all of Turns.
+	FullSpeedTurns int `json:"fullSpeedTurns,omitempty"`
+	// Priorities are the priority tiers this provider takes work of. Empty is
+	// every tier (priority routing R5).
+	Priorities []string `json:"priorities,omitempty"`
+	// People are the logins whose approved work this provider takes. Empty is
+	// everyone's.
+	People []string `json:"people,omitempty"`
 }
 
 // FactoryProviderBudget.Kind values: a metered provider spends a quota, and an

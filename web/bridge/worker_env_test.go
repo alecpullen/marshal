@@ -109,6 +109,9 @@ func TestFactoryWorkerChildGetsHostEnv(t *testing.T) {
 			t.Fatalf("%s = %q (set %v), want %q", key, got, ok, want)
 		}
 	}
+	if got, ok := workerTempEnvValue(child.Env, workerAgentEnvVar); !ok || got != "GOFLAGS,GOTMPDIR" {
+		t.Fatalf("%s = %q (set %v), want GOFLAGS,GOTMPDIR", workerAgentEnvVar, got, ok)
+	}
 }
 
 // With no controller the worker's environment is workerTmpEnv unchanged.

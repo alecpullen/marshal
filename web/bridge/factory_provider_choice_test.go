@@ -1,90 +1,149 @@
 package bridge
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
 	"marshal/web/bridge/contract"
 )
 
-// TestPoolUrgentReason pins the reasons an implementer turn is urgent: a high
-// or an inherited urgent priority, an item something still waits for, and a
-// repair round; an ordinary leaf in round 1 is urgent for no reason at all
-// (background lanes D2).
-func TestPoolUrgentReason(t *testing.T) {
+// plannedNames renders a planned route list as "model", with " (full speed)"
+// after a route that needs a full-speed lane, so a table can pin the order and
+// each route's kind in one string.
+func plannedNames(planned []factoryPlannedRoute) []string {
+	out := make([]string, len(planned))
+	for n, p := range planned {
+		label := p.Route.Model
+		if p.FullSpeed {
+			label += " (full speed)"
+		}
+		out[n] = label
+	}
+	return out
+}
+
+// TestPoolTier pins that a turn's tier is its item's effective priority and
+// normal when it has none; a normal dependent no longer raises it (R1).
+func TestPoolTier(t *testing.T) {
+	items := []FactoryItem{
+		{ID: "a", Priority: contract.FactoryPriorityNormal},
+		{ID: "b", State: "queued", Priority: contract.FactoryPriorityNormal, Needs: []string{"a"}},
+		{ID: "c", Priority: contract.FactoryPriorityUrgent, Needs: []string{"a"}},
+	}
+	if got := factoryPoolTier(items[0], items); got != contract.FactoryPriorityUrgent {
+		t.Fatalf("a normal item an urgent item needs is %q, want urgent", got)
+	}
+	deleteFrom := []FactoryItem{items[0], items[1]}
+	if got := factoryPoolTier(deleteFrom[0], deleteFrom); got != contract.FactoryPriorityNormal {
+		t.Fatalf("a normal item only a normal item needs is %q, want normal", got)
+	}
+	if got := factoryPoolTier(FactoryItem{ID: "z"}, nil); got != contract.FactoryPriorityNormal {
+		t.Fatalf("an item with no priority is %q, want normal", got)
+	}
+}
+
+// TestPlanPoolRoutesByTier pins the route plan for each of the four tiers with
+// a metered route, an unlimited route, and one that takes low only: high and
+// urgent keep the pool order, while normal and low try a free full-speed
+// unlimited lane, then the metered route they may spill onto, then extra work
+// on the unlimited route; the route that takes low only is dropped for the
+// other tiers (R2, R3, R5).
+func TestPlanPoolRoutesByTier(t *testing.T) {
+	alpha := FactoryProviderPoolRoute{Model: "alpha/model"}
+	beta := FactoryProviderPoolRoute{Model: "beta/model"}
+	gamma := FactoryProviderPoolRoute{Model: "gamma/model"}
+	routes := []FactoryProviderPoolRoute{alpha, beta, gamma}
+	budgets := map[string]FactoryProviderBudget{
+		"alpha": {Turns: 4, Kind: contract.FactoryProviderMetered},
+		"beta":  {Turns: 4, FullSpeedTurns: 2, Kind: contract.FactoryProviderUnlimited},
+		"gamma": {Turns: 4, Kind: contract.FactoryProviderMetered, Priorities: []string{contract.FactoryPriorityLow}},
+	}
+	spill := func(string) bool { return true }
 	for _, tc := range []struct {
-		name  string
-		items []FactoryItem
-		item  string
-		round int
-		want  string
+		tier string
+		want []string
 	}{
-		{name: "high", items: []FactoryItem{{ID: "a", Priority: contract.FactoryPriorityHigh}}, item: "a", want: "high priority"},
-		{name: "inherited urgent", items: []FactoryItem{
-			{ID: "a", Priority: contract.FactoryPriorityNormal},
-			{ID: "b", Priority: contract.FactoryPriorityUrgent, Needs: []string{"a"}},
-		}, item: "a", want: "urgent priority"},
-		{name: "one queued dependent", items: []FactoryItem{
-			{ID: "a", Priority: contract.FactoryPriorityNormal},
-			{ID: "b", State: "queued", Priority: contract.FactoryPriorityNormal, Needs: []string{"a"}},
-		}, item: "a", want: "1 item waits for this"},
-		{name: "two queued dependents", items: []FactoryItem{
-			{ID: "a", Priority: contract.FactoryPriorityNormal},
-			{ID: "b", State: "queued", Priority: contract.FactoryPriorityNormal, Needs: []string{"a"}},
-			{ID: "c", State: "queued", Priority: contract.FactoryPriorityNormal, Needs: []string{"a"}},
-		}, item: "a", want: "2 items wait for this"},
-		{name: "repair round", items: []FactoryItem{{ID: "a", Priority: contract.FactoryPriorityNormal}}, item: "a", round: 2, want: "it repairs a review or a failed check"},
-		{name: "normal leaf in round 1", items: []FactoryItem{{ID: "a", Priority: contract.FactoryPriorityNormal}}, item: "a", round: 1, want: ""},
+		{tier: contract.FactoryPriorityUrgent, want: []string{"alpha/model", "beta/model"}},
+		{tier: contract.FactoryPriorityHigh, want: []string{"alpha/model", "beta/model"}},
+		{tier: contract.FactoryPriorityNormal, want: []string{"beta/model (full speed)", "alpha/model", "beta/model"}},
+		{tier: contract.FactoryPriorityLow, want: []string{"beta/model (full speed)", "alpha/model", "gamma/model", "beta/model"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var got string
-			for _, i := range tc.items {
-				if i.ID != tc.item {
-					continue
-				}
-				e := FactoryEffect{ID: "e", Kind: "implement", Round: tc.round}
-				got = factoryPoolUrgentReason(i, e, tc.items)
-			}
-			if got != tc.want {
-				t.Fatalf("urgent reason = %q, want %q", got, tc.want)
+		t.Run(tc.tier, func(t *testing.T) {
+			got := plannedNames(factoryPlanPoolRoutes(routes, budgets, tc.tier, nil, false, spill))
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("%s plan = %v, want %v", tc.tier, got, tc.want)
 			}
 		})
 	}
 }
 
-// TestOrderPoolRoutes pins the route order: an urgent turn keeps the approved
-// order, an ordinary turn tries the unlimited routes first and the metered ones
-// it may spill onto after, and a pool with no unlimited route keeps its order
-// (background lanes D2, D3).
-func TestOrderPoolRoutes(t *testing.T) {
+// TestPlanPoolRoutesWaitsForFullSpeed pins waitForFullSpeed: a normal or low
+// turn leaves out the extra slower work and waits instead, while a high or
+// urgent turn and a pool with no unlimited provider keep their order (R4, R6).
+func TestPlanPoolRoutesWaitsForFullSpeed(t *testing.T) {
 	alpha := FactoryProviderPoolRoute{Model: "alpha/model"}
-	beta := FactoryProviderPoolRoute{Model: "beta/model", Thinking: "high"}
+	beta := FactoryProviderPoolRoute{Model: "beta/model"}
 	routes := []FactoryProviderPoolRoute{alpha, beta}
 	budgets := map[string]FactoryProviderBudget{
 		"alpha": {Turns: 4, Kind: contract.FactoryProviderMetered},
-		"beta":  {Turns: 8, Kind: contract.FactoryProviderUnlimited},
-	}
-	names := func(got []FactoryProviderPoolRoute) []string {
-		out := make([]string, len(got))
-		for n, route := range got {
-			out[n] = route.Model
-		}
-		return out
+		"beta":  {Turns: 4, FullSpeedTurns: 2, Kind: contract.FactoryProviderUnlimited},
 	}
 	spill := func(string) bool { return true }
-	noSpill := func(string) bool { return false }
 
-	if got := names(factoryOrderPoolRoutes(routes, budgets, true, spill)); len(got) != 2 || got[0] != "alpha/model" || got[1] != "beta/model" {
-		t.Fatalf("an urgent turn's order is %v, want alpha then beta", got)
+	if got, want := plannedNames(factoryPlanPoolRoutes(routes, budgets, contract.FactoryPriorityNormal, nil, true, spill)), []string{"beta/model (full speed)", "alpha/model"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("a waiting normal turn's plan = %v, want %v", got, want)
 	}
-	if got := names(factoryOrderPoolRoutes(routes, budgets, false, spill)); len(got) != 2 || got[0] != "beta/model" || got[1] != "alpha/model" {
-		t.Fatalf("an ordinary turn's order is %v, want beta then alpha", got)
+	if got, want := plannedNames(factoryPlanPoolRoutes(routes, budgets, contract.FactoryPriorityHigh, nil, true, spill)), []string{"alpha/model", "beta/model"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("a waiting high turn's plan = %v, want %v", got, want)
 	}
-	if got := names(factoryOrderPoolRoutes(routes, budgets, false, noSpill)); len(got) != 1 || got[0] != "beta/model" {
-		t.Fatalf("an ordinary turn that may not spill got %v, want beta alone", got)
+
+	// A pool with no unlimited provider keeps its listed order for every tier.
+	metered := map[string]FactoryProviderBudget{
+		"alpha": {Turns: 4, Kind: contract.FactoryProviderMetered},
+		"beta":  {Turns: 4, Kind: contract.FactoryProviderMetered},
 	}
-	if got := names(factoryOrderPoolRoutes(routes, map[string]FactoryProviderBudget{"alpha": {Turns: 4}}, false, spill)); len(got) != 2 || got[0] != "alpha/model" || got[1] != "beta/model" {
-		t.Fatalf("a pool with no unlimited route got %v, want the approved order", got)
+	if got, want := plannedNames(factoryPlanPoolRoutes(routes, metered, contract.FactoryPriorityNormal, nil, true, spill)), []string{"alpha/model", "beta/model"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("a pool with no unlimited provider = %v, want %v", got, want)
+	}
+
+	// When a later settings change leaves an approved item with no provider
+	// that takes its tier, the whole list is used rather than dropping every
+	// route (R5).
+	onlyHigh := map[string]FactoryProviderBudget{
+		"alpha": {Turns: 4, Kind: contract.FactoryProviderMetered, Priorities: []string{contract.FactoryPriorityHigh}},
+	}
+	if got, want := plannedNames(factoryPlanPoolRoutes(routes[:1], onlyHigh, contract.FactoryPriorityNormal, nil, false, spill)), []string{"alpha/model"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("an approved pool no provider takes the tier for = %v, want %v", got, want)
+	}
+}
+
+// TestSelectPoolRouteTakesExtraWorkLast pins the selector: a full-speed route
+// is skipped once its full-speed lanes are busy, a metered route with room is
+// tried before extra slower work, and taking that extra work is reported as
+// extra (R3).
+func TestSelectPoolRouteTakesExtraWorkLast(t *testing.T) {
+	alpha := FactoryProviderPoolRoute{Model: "alpha/model"}
+	beta := FactoryProviderPoolRoute{Model: "beta/model"}
+	now := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+	planned := []factoryPlannedRoute{
+		{Route: beta, FullSpeed: true},
+		{Route: alpha},
+		{Route: beta},
+	}
+	capacity := map[string]factoryPoolCapacity{
+		"beta":  {Turns: 4, FullSpeed: 1, Reserved: 1},
+		"alpha": {Turns: 4, FullSpeed: 4, Reserved: 0},
+	}
+	route, extra, ok := factorySelectPoolRoute(planned, capacity, now)
+	if !ok || route.Model != "alpha/model" || extra {
+		t.Fatalf("selected %+v extra=%v ok=%v, want the metered alpha route as full-speed work", route, extra, ok)
+	}
+
+	capacity["alpha"] = factoryPoolCapacity{Turns: 4, FullSpeed: 4, Reserved: 4}
+	route, extra, ok = factorySelectPoolRoute(planned, capacity, now)
+	if !ok || route.Model != "beta/model" || !extra {
+		t.Fatalf("selected %+v extra=%v ok=%v, want beta as extra work", route, extra, ok)
 	}
 }
 
@@ -129,22 +188,157 @@ func TestMaySpill(t *testing.T) {
 	}
 }
 
-// TestPoolChoiceReason pins the three sentences recorded with a chosen route
-// (background lanes D4).
+// TestPoolChoiceReason pins the sentences recorded with a chosen route (R8,
+// R19): "<tier> priority", "<tier> priority, <missed> had no room" when the
+// first provider in the turn's order was not taken, and "<tier> priority, on a
+// busy provider" for extra work.
 func TestPoolChoiceReason(t *testing.T) {
+	if got := factoryPoolChoiceReason(contract.FactoryPriorityHigh, "", false); got != "high priority" {
+		t.Fatalf("a high turn's reason = %q, want %q", got, "high priority")
+	}
+	if got := factoryPoolChoiceReason(contract.FactoryPriorityNormal, "", false); got != "normal priority" {
+		t.Fatalf("a normal turn's reason = %q, want %q", got, "normal priority")
+	}
+	if got := factoryPoolChoiceReason(contract.FactoryPriorityLow, "", true); got != "low priority, on a busy provider" {
+		t.Fatalf("a low extra-work turn's reason = %q, want %q", got, "low priority, on a busy provider")
+	}
+	if got := factoryPoolChoiceReason(contract.FactoryPriorityNormal, "openscale.so", false); got != "normal priority, openscale.so had no room" {
+		t.Fatalf("a normal turn that missed its first provider = %q, want %q", got, "normal priority, openscale.so had no room")
+	}
+}
+
+// TestPlanPoolRoutesFollowsAnOrder pins R15 to R17: an order replaces the pool
+// order and the priorities filter, high takes it once, normal and low go down
+// it once and then try the unlimited routes again as slower work, and an order
+// that leaves a route out never uses it.
+func TestPlanPoolRoutesFollowsAnOrder(t *testing.T) {
 	alpha := FactoryProviderPoolRoute{Model: "alpha/model"}
 	beta := FactoryProviderPoolRoute{Model: "beta/model"}
+	gamma := FactoryProviderPoolRoute{Model: "gamma/model"}
+	routes := []FactoryProviderPoolRoute{alpha, beta, gamma}
 	budgets := map[string]FactoryProviderBudget{
 		"alpha": {Turns: 4, Kind: contract.FactoryProviderMetered},
-		"beta":  {Turns: 8, Kind: contract.FactoryProviderUnlimited},
+		"beta":  {Turns: 4, FullSpeedTurns: 2, Kind: contract.FactoryProviderUnlimited},
+		"gamma": {Turns: 4, Kind: contract.FactoryProviderMetered},
 	}
-	if got := factoryPoolChoiceReason(alpha, budgets, "high priority"); got != "high priority" {
-		t.Fatalf("an urgent turn's reason = %q, want the urgent reason", got)
+	spill := func(string) bool { return true }
+	noSpill := func(string) bool { return false }
+	for _, tc := range []struct {
+		name  string
+		tier  string
+		order []string
+		spill func(string) bool
+		want  []string
+	}{
+		{
+			name:  "high with the unlimited provider first",
+			tier:  contract.FactoryPriorityHigh,
+			order: []string{"beta/model", "alpha/model"},
+			spill: spill,
+			want:  []string{"beta/model", "alpha/model"},
+		},
+		{
+			name:  "normal with the metered provider first",
+			tier:  contract.FactoryPriorityNormal,
+			order: []string{"alpha/model", "beta/model"},
+			spill: spill,
+			want:  []string{"alpha/model", "beta/model (full speed)", "beta/model"},
+		},
+		{
+			name:  "normal with the metered provider over the spill percentage",
+			tier:  contract.FactoryPriorityNormal,
+			order: []string{"alpha/model", "beta/model"},
+			spill: noSpill,
+			want:  []string{"beta/model (full speed)", "beta/model"},
+		},
+		{
+			name:  "low with three",
+			tier:  contract.FactoryPriorityLow,
+			order: []string{"gamma/model", "beta/model", "alpha/model"},
+			spill: spill,
+			want:  []string{"gamma/model", "beta/model (full speed)", "alpha/model", "beta/model"},
+		},
+		{
+			name:  "an order that leaves one out",
+			tier:  contract.FactoryPriorityHigh,
+			order: []string{"beta/model"},
+			spill: spill,
+			want:  []string{"beta/model"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := plannedNames(factoryPlanPoolRoutes(routes, budgets, tc.tier, tc.order, false, tc.spill))
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("%s plan = %v, want %v", tc.name, got, tc.want)
+			}
+		})
 	}
-	if got := factoryPoolChoiceReason(beta, budgets, ""); got != "nothing waits for this" {
-		t.Fatalf("an unlimited route's reason = %q", got)
+}
+
+// TestUrgentUsesHighsOrder pins R16: urgent work with no order of its own uses
+// high's.
+func TestUrgentUsesHighsOrder(t *testing.T) {
+	alpha := FactoryProviderPoolRoute{Model: "alpha/model"}
+	beta := FactoryProviderPoolRoute{Model: "beta/model"}
+	routes := []FactoryProviderPoolRoute{alpha, beta}
+	highOrder := []string{"beta/model", "alpha/model"}
+	pool := FactoryProviderPool{Name: "pilot", Routes: routes, Orders: map[string][]string{
+		contract.FactoryPriorityHigh: highOrder,
+	}}
+	if got := factoryPoolOrder(pool, contract.FactoryPriorityUrgent); !reflect.DeepEqual(got, highOrder) {
+		t.Fatalf("urgent order = %v, want high's %v", got, highOrder)
 	}
-	if got := factoryPoolChoiceReason(alpha, budgets, ""); got != "no unlimited lane was free" {
-		t.Fatalf("a spilled metered route's reason = %q", got)
+	if got := factoryPoolOrder(pool, contract.FactoryPriorityNormal); got != nil {
+		t.Fatalf("normal order = %v, want none", got)
+	}
+	budgets := map[string]FactoryProviderBudget{
+		"alpha": {Turns: 2, Kind: contract.FactoryProviderMetered},
+		"beta":  {Turns: 2, Kind: contract.FactoryProviderMetered},
+	}
+	got := plannedNames(factoryPlanPoolRoutes(routes, budgets, contract.FactoryPriorityUrgent, highOrder, false, nil))
+	if want := []string{"beta/model", "alpha/model"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("urgent plan = %v, want %v", got, want)
+	}
+}
+
+// TestAnOrderNamingNoApprovedRouteIsIgnored pins the fallback in R18: an order
+// naming none of the approved routes leaves all of them in the pool's order.
+func TestAnOrderNamingNoApprovedRouteIsIgnored(t *testing.T) {
+	alpha := FactoryProviderPoolRoute{Model: "alpha/model"}
+	beta := FactoryProviderPoolRoute{Model: "beta/model"}
+	routes := []FactoryProviderPoolRoute{alpha, beta}
+	ordered, applied := factoryOrderedRoutes(routes, []string{"gamma/model"})
+	if applied || !reflect.DeepEqual(ordered, routes) {
+		t.Fatalf("ordered = %+v applied=%v, want all routes and not applied", ordered, applied)
+	}
+	budgets := map[string]FactoryProviderBudget{
+		"alpha": {Turns: 2, Kind: contract.FactoryProviderMetered},
+		"beta":  {Turns: 2, Kind: contract.FactoryProviderUnlimited},
+	}
+	spill := func(string) bool { return true }
+	withOrder := plannedNames(factoryPlanPoolRoutes(routes, budgets, contract.FactoryPriorityNormal, []string{"gamma/model"}, false, spill))
+	without := plannedNames(factoryPlanPoolRoutes(routes, budgets, contract.FactoryPriorityNormal, nil, false, spill))
+	if !reflect.DeepEqual(withOrder, without) {
+		t.Fatalf("an order naming no approved route changed the plan: %v, want %v", withOrder, without)
+	}
+}
+
+// TestAnOrderNeverAddsARoute pins R18: an order can only reorder or leave out
+// the routes the approval froze.
+func TestAnOrderNeverAddsARoute(t *testing.T) {
+	alpha := FactoryProviderPoolRoute{Model: "alpha/model"}
+	beta := FactoryProviderPoolRoute{Model: "beta/model"}
+	routes := []FactoryProviderPoolRoute{alpha, beta}
+	ordered, applied := factoryOrderedRoutes(routes, []string{"beta/model", "gamma/model"})
+	if !applied || len(ordered) != 1 || ordered[0].Model != "beta/model" {
+		t.Fatalf("ordered = %+v applied=%v, want only the approved beta route", ordered, applied)
+	}
+	budgets := map[string]FactoryProviderBudget{
+		"alpha": {Turns: 2, Kind: contract.FactoryProviderMetered},
+		"beta":  {Turns: 2, Kind: contract.FactoryProviderMetered},
+	}
+	got := plannedNames(factoryPlanPoolRoutes(routes, budgets, contract.FactoryPriorityHigh, []string{"beta/model", "gamma/model"}, false, nil))
+	if want := []string{"beta/model"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("plan = %v, want %v", got, want)
 	}
 }

@@ -68,6 +68,37 @@ func TestSeenOptionsRoundTrip(t *testing.T) {
 	}
 }
 
+// TestAccountTakesTheAgentsOptionsAtFirst: an account with no remembered
+// options of its own is answered the agent's own, and once it has offered its
+// own, those win.
+func TestAccountTakesTheAgentsOptionsAtFirst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent-options.json")
+	store := extagent.NewSeenOptions(path)
+
+	if err := store.Set("claude", "claude", []string{"--acp"}, seenModel()); err != nil {
+		t.Fatalf("Set(claude): %v", err)
+	}
+	got := store.Get("claude@sam", "claude", []string{"--acp"})
+	if len(got) != 1 || got[0].ID != "model" {
+		t.Fatalf("Get(claude@sam) = %+v, want the agent's own options", got)
+	}
+
+	own := []acpwire.AgentOption{{
+		ID: "effort", Category: "thought_level", Name: "Effort",
+		Values: []acpwire.AgentOptionValue{{Value: "high", Name: "High"}},
+	}}
+	if err := store.Set("claude@sam", "claude", []string{"--acp"}, own); err != nil {
+		t.Fatalf("Set(claude@sam): %v", err)
+	}
+	got = store.Get("claude@sam", "claude", []string{"--acp"})
+	if len(got) != 1 || got[0].ID != "effort" {
+		t.Fatalf("Get(claude@sam) after its own = %+v, want the account's options", got)
+	}
+	if got := store.Get("claude", "claude", []string{"--acp"}); len(got) != 1 || got[0].ID != "model" {
+		t.Fatalf("the agent's own options changed: %+v", got)
+	}
+}
+
 // TestADamagedSeenFileAnswersNoneAndIsReplaced: a file that cannot be parsed
 // is an empty store, and the next write replaces it.
 func TestADamagedSeenFileAnswersNoneAndIsReplaced(t *testing.T) {

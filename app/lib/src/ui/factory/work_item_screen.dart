@@ -1311,7 +1311,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                       onTap: _openPr(context, pull),
                       tone: failed ? Status.failed : null,
                     ),
-                  if (model != null) Property('Model', model, mono: true),
+                  ..._turnProperties(item, model),
                   if (hasUsage)
                     Property(
                       'Spend',
@@ -1440,6 +1440,14 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     return null;
   }
 
+  /// Who builds and who reviews, or the one model when neither is known.
+  List<Property> _turnProperties(WorkItemView item, String? model) => [
+    if (item.turns.isEmpty && model != null)
+      Property('Model', model, mono: true),
+    for (final turn in item.turns)
+      Property(turn.label, turn.value, note: turn.reason),
+  ];
+
   /// The facts beside the daemon's overview: priority's row is the column's
   /// own, and the rounds and start are the header's and the Rounds section's.
   List<Property> _overviewProperties(BuildContext context, WorkItemView item) {
@@ -1465,7 +1473,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           '$passed of ${item.checks.length} passed',
           tone: failed ? Status.failed : Status.ready,
         ),
-      if (model != null) Property('Model', model, mono: true),
+      ..._turnProperties(item, model),
       if (item.branch.isNotEmpty) Property('Branch', item.branch, mono: true),
       if (usage != null &&
           (usage.kind == FactoryUsageKind.ready ||

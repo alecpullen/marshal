@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"marshal/internal/acpclient/rpc"
+	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/credentials"
@@ -920,5 +921,66 @@ func TestAResumedCheckoutKeepsItsProject(t *testing.T) {
 	}
 	if !agentSaw(agent, "after the restart") {
 		t.Fatal("the resumed session did not run its project's agent")
+	}
+}
+
+// TestAnExternalTurnIsStoredWithItsDriver: a turn the factory dispatched on an
+// external agent is stored in turn_metrics charged to the same item, effect and
+// phase as Marshal's own turns, with the agent's provider and model and the
+// tokens its answer reported.
+func TestAnExternalTurnIsStoredWithItsDriver(t *testing.T) {
+	home := externalHome(t, false)
+	work := t.TempDir()
+	agent := &extagenttest.Agent{Turn: func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.SetModelUsage(map[string]any{
+			"model": "claude-haiku-4",
+			"token_count": map[string]any{
+				"inputTokens": 100, "cachedInputTokens": 40,
+				"cachedWriteTokens": 10, "outputTokens": 20,
+			},
+		})
+		turn.Text("ok")
+		return "end_turn", nil
+	}}
+	dial := newRecordedDial(agent)
+	rt := startExternal(t, home, work, dial, trustedProject(t, work), WithExternalAgent("scripted"))
+
+	driver := acpwire.UsageDriver{
+		ItemID:           "item-1",
+		ApprovalRevision: 2,
+		EffectID:         "effect-1",
+		Phase:            acpwire.UsagePhaseReview,
+	}
+	ctx := acpwire.WithUsageDriver(context.Background(), driver)
+	runner := rt.TurnRunner()
+	if runner == nil {
+		t.Fatal("TurnRunner() = nil, want the external engine")
+	}
+	if err := runner.Run(ctx, "review it"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+
+	rows, err := must[*db.DB](rt.DB).RecentTurnMetricsForSession(rt.ProjectID, rt.SessionID, 10)
+	if err != nil {
+		t.Fatalf("read turn metrics: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("stored %d turn metrics rows, want 1", len(rows))
+	}
+	row := rows[0]
+	if row.Provider != "agent:scripted" || row.Model != "claude-haiku-4" {
+		t.Fatalf("provider/model = %q/%q, want agent:scripted/claude-haiku-4", row.Provider, row.Model)
+	}
+	if row.DriverItemID != "item-1" || row.DriverApprovalRevision != 2 || row.DriverEffectID != "effect-1" || row.DriverPhase != "review" {
+		t.Fatalf("driver = item %q revision %d effect %q phase %q, want item-1/2/effect-1/review",
+			row.DriverItemID, row.DriverApprovalRevision, row.DriverEffectID, row.DriverPhase)
+	}
+	if row.PromptTokens != 150 || row.CompletionTokens != 20 || row.CacheReadTokens != 40 || row.CacheWriteTokens != 10 {
+		t.Fatalf("tokens = prompt %d completion %d cacheRead %d cacheWrite %d, want 150/20/40/10",
+			row.PromptTokens, row.CompletionTokens, row.CacheReadTokens, row.CacheWriteTokens)
+	}
+	if row.UsageGaps != 0 || row.Priced || row.Requests != 0 || row.RequestsKnown {
+		t.Fatalf("gaps %d priced %v requests %d known %v, want 0/false/0/false",
+			row.UsageGaps, row.Priced, row.Requests, row.RequestsKnown)
 	}
 }

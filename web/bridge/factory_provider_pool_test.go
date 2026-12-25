@@ -2,10 +2,12 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // factoryPoolModelConfig is the canned model catalog the pool tests validate
@@ -498,5 +500,422 @@ func TestFactoryProviderPoolDefaultResolutionKeepsPinnedRoutes(t *testing.T) {
 	}
 	if pooled.Draft.Config.ImplementerPool != "pilot" {
 		t.Fatalf("pool = %q, want pilot", pooled.Draft.Config.ImplementerPool)
+	}
+}
+
+// TestAReviewerPoolIsFrozenAtApproval pins that a configuration may name a
+// reviewer pool and that its ordered routes are frozen on the approval, so a
+// later host edit cannot reorder them (priority routing R9 to R12).
+func TestAReviewerPoolIsFrozenAtApproval(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	req := f.handoff("create-reviewer-pool", f.root)
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerRouting = factoryDefaultsRouting()
+	req.Config.ReviewerRouting = factoryDefaultsRouting()
+	req.Config.ReviewerPool = "pilot"
+	item := f.created(t, req)
+	if item.Draft.Config.ReviewerPool != "pilot" {
+		t.Fatalf("draft reviewerPool = %q, want pilot", item.Draft.Config.ReviewerPool)
+	}
+	approved := f.approve(t, item.ID, FactoryCommand{
+		RequestID:       "approve-reviewer-pool",
+		Kind:            "approve",
+		ExpectedVersion: item.Version,
+		SettingsVersion: f.settingsVersion(t),
+	})
+	if approved.Code != http.StatusOK {
+		t.Fatalf("approve: status %d, body %s", approved.Code, approved.Body.String())
+	}
+	var body struct {
+		Item FactoryItem `json:"item"`
+	}
+	decodeBody(t, approved, &body)
+	frozen := body.Item.Approvals[0].ReviewerPoolRoutes
+	want := schedulePoolRoutes()
+	if len(frozen) != len(want) || frozen[0] != want[0] || frozen[1] != want[1] {
+		t.Fatalf("frozen reviewer pool routes = %+v, want %+v", frozen, want)
+	}
+
+	// A host edit after approval reorders the pool: the approved item keeps
+	// the routes it was approved with.
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{{
+			Name: "pilot",
+			Routes: []FactoryProviderPoolRoute{
+				{Model: "beta/model"},
+				{Model: "alpha/model", Thinking: "high"},
+			},
+		}},
+	}, ""); err != nil {
+		t.Fatalf("later host edit: %v", err)
+	}
+	stored, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stored.Approvals[0].ReviewerPoolRoutes; len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("a host edit changed an approved item's reviewer routes: %+v", got)
+	}
+}
+
+// TestAReviewerPoolRefusesAnExternalAgent pins that a reviewer pool cannot sit
+// beside an external agent, whether that agent is the reviewer or the
+// follow-up reviewer (priority routing R11).
+func TestAReviewerPoolRefusesAnExternalAgent(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	api, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("factory API is %T, not *factoryAPI", f.api)
+	}
+	f.agent.results["config/external_agents"] = externalAgentsAnswer(true, map[string]any{"claude": claudeEntryWithAskMode()})
+	agent := json.RawMessage(`{"agent":"claude"}`)
+	for _, tc := range []struct {
+		name string
+		conf FactoryConfig
+	}{
+		{"as reviewer", FactoryConfig{
+			ProjectRoot:     f.root,
+			ImplementerPool: "pilot",
+			ReviewerRouting: agent,
+			ReviewerPool:    "pilot",
+		}},
+		{"as follow-up reviewer", FactoryConfig{
+			ProjectRoot:             f.root,
+			ImplementerPool:         "pilot",
+			ReviewerRouting:         factoryDefaultsRouting(),
+			FollowUpReviewerRouting: agent,
+			ReviewerPool:            "pilot",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := api.factoryValidateRoutes(context.Background(), tc.conf)
+			if err == nil || !strings.Contains(err.Error(), "an external agent reviews on its own; remove the reviewer pool") {
+				t.Fatalf("error = %v, want the external-agent reviewer pool refusal", err)
+			}
+		})
+	}
+}
+
+// TestADefaultReviewerPoolIsInherited pins the reviewer's half of R12: a
+// project's factory defaults may name the reviewer's pool, and a handoff that
+// states no reviewer pool, reviewer route or follow-up reviewer route inherits
+// it.
+func TestADefaultReviewerPoolIsInherited(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	routing := factoryDefaultsRouting()
+	f.putSettings(t, f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		ImplementerRouting: routing,
+		ReviewerRouting:    routing,
+		ReviewerPool:       "pilot",
+	}})
+	req := f.handoff("default-reviewer-pool", f.root)
+	req.Config.TargetBranch = "main"
+	resolved, sources := f.resolveWithSources(t, req)
+	if resolved.ReviewerPool != "pilot" {
+		t.Fatalf("reviewerPool = %q, want pilot", resolved.ReviewerPool)
+	}
+	assertFactorySources(t, sources, map[string]string{
+		"reviewerPool":       factorySourceProjectFactoryDefaults,
+		"implementerRouting": factorySourceProjectFactoryDefaults,
+		"reviewerRouting":    factorySourceProjectFactoryDefaults,
+		"targetBranch":       factorySourceRequest,
+	})
+
+	item := f.created(t, req)
+	if item.Draft.Config.ReviewerPool != "pilot" {
+		t.Fatalf("draft reviewerPool = %q, want pilot", item.Draft.Config.ReviewerPool)
+	}
+}
+
+// TestAnItemsOwnReviewerBeatsTheDefaultPool pins that a reviewer chosen on the
+// item wins over the project's default reviewer pool (priority routing R11,
+// R12).
+func TestAnItemsOwnReviewerBeatsTheDefaultPool(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	routing := factoryDefaultsRouting()
+	f.putSettings(t, f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		ImplementerRouting: routing,
+		ReviewerRouting:    routing,
+		ReviewerPool:       "pilot",
+	}})
+	for _, tc := range []struct {
+		name  string
+		apply func(*FactoryCreate)
+	}{
+		{name: "a named reviewer model", apply: func(req *FactoryCreate) {
+			req.Config.ReviewerRouting = json.RawMessage(`{"model":"test/model"}`)
+		}},
+		{name: "an external reviewer agent", apply: func(req *FactoryCreate) {
+			req.Config.ReviewerRouting = json.RawMessage(`{"agent":"claude"}`)
+		}},
+		{name: "a reviewer effort only", apply: func(req *FactoryCreate) {
+			req.Config.ReviewerRouting = json.RawMessage(`{"thinking":"high"}`)
+		}},
+		{name: "a follow-up reviewer route", apply: func(req *FactoryCreate) {
+			req.Config.FollowUpReviewerRouting = json.RawMessage(`{"model":"test/model"}`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := f.handoff("own-reviewer-"+strings.ReplaceAll(tc.name, " ", "-"), f.root)
+			tc.apply(&req)
+			resolved, sources := f.resolveWithSources(t, req)
+			if resolved.ReviewerPool != "" {
+				t.Fatalf("reviewerPool = %q, want empty when the item states its own reviewer", resolved.ReviewerPool)
+			}
+			if sources["reviewerPool"] != factorySourceUnset {
+				t.Fatalf("reviewerPool source = %q, want unset", sources["reviewerPool"])
+			}
+		})
+	}
+}
+
+// TestMovingTheReviewerRouteLeavesThePool pins that a route change naming a
+// reviewer route drops the reviewer pool and its frozen routes, while moving
+// the implementer route carries the reviewer pool over.
+func TestMovingTheReviewerRouteLeavesThePool(t *testing.T) {
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	p := &factoryPrincipal{ClientID: "studio", Action: "set_route"}
+
+	i := loopItem()
+	i.Approvals[0].Config.ImplementerRouting = json.RawMessage(`{"model":"test/implementer"}`)
+	i.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"model":"test/reviewer"}`)
+	i.Approvals[0].Config.ReviewerPool = "pilot"
+	i.Approvals[0].ReviewerPoolRoutes = schedulePoolRoutes()
+	if err := factoryApplySetRoute(&i, FactoryCommand{
+		Kind:            "set_route",
+		ReviewerRouting: json.RawMessage(`{"model":"test/other"}`),
+	}, p, now); err != nil {
+		t.Fatalf("set_route reviewer: %v", err)
+	}
+	if len(i.Approvals) != 2 {
+		t.Fatalf("approvals = %d, want 2", len(i.Approvals))
+	}
+	if i.Approvals[1].Config.ReviewerPool != "" {
+		t.Fatalf("reviewerPool = %q, want cleared when the reviewer route moves", i.Approvals[1].Config.ReviewerPool)
+	}
+	if len(i.Approvals[1].ReviewerPoolRoutes) != 0 {
+		t.Fatalf("reviewer pool routes = %+v, want none on the new revision", i.Approvals[1].ReviewerPoolRoutes)
+	}
+	if !factoryApprovalRouteOnlyStep(i.Approvals[0], i.Approvals[1]) {
+		t.Fatal("moving the reviewer route was not read as a route-only revision")
+	}
+
+	j := loopItem()
+	j.Approvals[0].Config.ImplementerRouting = json.RawMessage(`{"model":"test/implementer"}`)
+	j.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"model":"test/reviewer"}`)
+	j.Approvals[0].Config.ReviewerPool = "pilot"
+	j.Approvals[0].ReviewerPoolRoutes = schedulePoolRoutes()
+	if err := factoryApplySetRoute(&j, FactoryCommand{
+		Kind:               "set_route",
+		ImplementerRouting: json.RawMessage(`{"model":"test/other"}`),
+	}, p, now); err != nil {
+		t.Fatalf("set_route implementer: %v", err)
+	}
+	if len(j.Approvals) != 2 {
+		t.Fatalf("approvals = %d, want 2", len(j.Approvals))
+	}
+	if j.Approvals[1].Config.ReviewerPool != "pilot" {
+		t.Fatalf("reviewerPool = %q, want pilot carried over", j.Approvals[1].Config.ReviewerPool)
+	}
+	if got := j.Approvals[1].ReviewerPoolRoutes; len(got) != 2 || got[0].Model != "alpha/model" {
+		t.Fatalf("reviewer pool routes = %+v, want carried over", got)
+	}
+}
+
+// TestNamingTheCurrentRouteTakesTheItemOffItsPool pins that a route change that
+// names the route already in force still appends a revision and clears that
+// role's pool: naming the route is the only way to take an item off its pool,
+// and the revision must be journalled even though the route bytes are equal.
+func TestNamingTheCurrentRouteTakesTheItemOffItsPool(t *testing.T) {
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	p := &factoryPrincipal{ClientID: "studio", Action: "set_route"}
+
+	for _, tc := range []struct {
+		name  string
+		apply func(FactoryItem, *FactoryCommand)
+		pool  func(FactoryApproval) string
+	}{
+		{
+			name: "reviewer",
+			apply: func(i FactoryItem, cmd *FactoryCommand) {
+				cmd.ReviewerRouting = i.Approvals[0].Config.ReviewerRouting
+			},
+			pool: func(a FactoryApproval) string { return a.Config.ReviewerPool },
+		},
+		{
+			name: "implementer",
+			apply: func(i FactoryItem, cmd *FactoryCommand) {
+				cmd.ImplementerRouting = i.Approvals[0].Config.ImplementerRouting
+			},
+			pool: func(a FactoryApproval) string { return a.Config.ImplementerPool },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := loopItem()
+			i.Approvals[0].Config.ImplementerRouting = json.RawMessage(`{"model":"test/implementer"}`)
+			i.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"model":"test/reviewer"}`)
+			i.Approvals[0].Config.ReviewerPool = "pilot"
+			i.Approvals[0].ReviewerPoolRoutes = schedulePoolRoutes()
+			i.Approvals[0].Config.ImplementerPool = "pilot"
+			i.Approvals[0].ImplementerPoolRoutes = schedulePoolRoutes()
+			cmd := FactoryCommand{Kind: "set_route"}
+			tc.apply(i, &cmd)
+			if err := factoryApplySetRoute(&i, cmd, p, now); err != nil {
+				t.Fatalf("set_route naming the current %s route: %v", tc.name, err)
+			}
+			if len(i.Approvals) != 2 {
+				t.Fatalf("approvals = %d, want 2: naming the current route appends the revision that clears its pool", len(i.Approvals))
+			}
+			if got := tc.pool(i.Approvals[1]); got != "" {
+				t.Fatalf("%s pool = %q, want cleared", tc.name, got)
+			}
+		})
+	}
+}
+
+// TestMovingTheImplementerRouteOnAPooledItemIsAccepted pins that the candidate
+// set_route and route-only retry validate has the implementer pool cleared
+// when the implementer route moves, so a pooled item can be moved off its pool
+// by its own route controls instead of being refused for naming both a pool
+// and a routing.
+func TestMovingTheImplementerRouteOnAPooledItemIsAccepted(t *testing.T) {
+	item := loopItem()
+	item.Approvals[0].Config.ImplementerPool = "pilot"
+	item.Approvals[0].ImplementerPoolRoutes = schedulePoolRoutes()
+	candidate, named, err := factoryRouteCandidate(item, FactoryCommand{
+		Kind:               "set_route",
+		ImplementerRouting: json.RawMessage(`{"model":"test/other"}`),
+	})
+	if err != nil || !named {
+		t.Fatalf("route candidate: named=%v err=%v", named, err)
+	}
+	if candidate.ImplementerPool != "" {
+		t.Fatalf("implementerPool = %q, want cleared in the candidate", candidate.ImplementerPool)
+	}
+	if len(candidate.ImplementerRouting) == 0 {
+		t.Fatal("the candidate carries no implementer route")
+	}
+}
+
+// TestABulkRouteChangeCarriesTheFrozenPools pins that the bulk route change
+// path builds its revision through the same pool rule as set_route: moving the
+// implementer route clears the implementer's pool and its routes while keeping
+// the reviewer's frozen pool, and moving the reviewer route clears the
+// reviewer's pool and its routes while keeping the implementer's.
+func TestABulkRouteChangeCarriesTheFrozenPools(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	c := routeChangeController(t, f)
+
+	item := routeChangeItem(t, f, f.root, "bulk-implementer", func(a *FactoryApproval, dst *FactoryItem) {
+		a.Config.ImplementerPool = "pilot"
+		a.Config.ReviewerPool = "pilot"
+		a.ImplementerPoolRoutes = schedulePoolRoutes()
+		a.ReviewerPoolRoutes = schedulePoolRoutes()
+		dst.State = "queued"
+	})
+	res := c.ChangeRoutes(factoryRouteSelection{
+		implementer:    json.RawMessage(`{"model":"test/other"}`),
+		hasImplementer: true,
+	}, factoryRouteFilter{ItemIDs: []string{item.ID}}, "req-bulk-implementer", "move the implementer")
+	if res.Changed != 1 {
+		t.Fatalf("bulk implementer change = %+v, want one changed item", res)
+	}
+	moved, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(moved.Approvals) != 2 {
+		t.Fatalf("approvals = %d, want 2", len(moved.Approvals))
+	}
+	next := moved.Approvals[1]
+	if next.Config.ReviewerPool != "pilot" || len(next.ReviewerPoolRoutes) != 2 || next.ReviewerPoolRoutes[0].Model != "alpha/model" {
+		t.Fatalf("moving the implementer route dropped the reviewer pool: %q %+v", next.Config.ReviewerPool, next.ReviewerPoolRoutes)
+	}
+	if next.Config.ImplementerPool != "" {
+		t.Fatalf("moving the implementer route left implementerPool = %q, want cleared", next.Config.ImplementerPool)
+	}
+	if len(next.ImplementerPoolRoutes) != 0 {
+		t.Fatalf("moving the implementer route left frozen implementer routes: %+v", next.ImplementerPoolRoutes)
+	}
+
+	reviewed := routeChangeItem(t, f, f.root, "bulk-reviewer", func(a *FactoryApproval, dst *FactoryItem) {
+		a.Config.ImplementerPool = "pilot"
+		a.Config.ReviewerPool = "pilot"
+		a.ImplementerPoolRoutes = schedulePoolRoutes()
+		a.ReviewerPoolRoutes = schedulePoolRoutes()
+		dst.State = "queued"
+	})
+	res = c.ChangeRoutes(factoryRouteSelection{
+		reviewer:    json.RawMessage(`{"model":"test/other"}`),
+		hasReviewer: true,
+	}, factoryRouteFilter{ItemIDs: []string{reviewed.ID}}, "req-bulk-reviewer", "move the reviewer")
+	if res.Changed != 1 {
+		t.Fatalf("bulk reviewer change = %+v, want one changed item", res)
+	}
+	cleared, err := f.store.Get(reviewed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cleared.Approvals[1]; got.Config.ReviewerPool != "" || len(got.ReviewerPoolRoutes) != 0 {
+		t.Fatalf("moving the reviewer route left a reviewer pool: %q %+v", got.Config.ReviewerPool, got.ReviewerPoolRoutes)
+	}
+	if got := cleared.Approvals[1]; len(got.ImplementerPoolRoutes) != 2 {
+		t.Fatalf("moving the reviewer route dropped the implementer pool: %+v", got.ImplementerPoolRoutes)
+	}
+}
+
+// TestALocalModelIsLeftOutOfTheReviewerPool pins R10: a pool route whose
+// provider runs on the local machine is left out of the reviewer's pool, while
+// the implementer's pool may still use it.
+func TestALocalModelIsLeftOutOfTheReviewerPool(t *testing.T) {
+	f := newFactoryPoolFixture(t)
+	cfg := factoryPoolModelConfig()
+	providers := cfg["providers"].(map[string]any)
+	providers["local"] = map[string]any{"type": "openai_compatible", "hasKey": true, "baseUrl": "http://localhost:11434/v1"}
+	f.agent.results["config/get"] = cfg
+	api, ok := f.api.(*factoryAPI)
+	if !ok {
+		t.Fatalf("factory API is %T, not *factoryAPI", f.api)
+	}
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{{
+			Name: "mixed",
+			Routes: []FactoryProviderPoolRoute{
+				{Model: "local/model"},
+				{Model: "alpha/model"},
+			},
+		}},
+	}, ""); err != nil {
+		t.Fatalf("seed local pool: %v", err)
+	}
+	conf := FactoryConfig{
+		ProjectRoot:     f.root,
+		ImplementerPool: "mixed",
+		ReviewerPool:    "mixed",
+		ReviewerRouting: factoryDefaultsRouting(),
+	}
+	implementer, reviewer, err := api.factoryFreezeProviderPools(context.Background(), conf, nil)
+	if err != nil {
+		t.Fatalf("freeze pools: %v", err)
+	}
+	if len(implementer) != 2 {
+		t.Fatalf("implementer routes = %+v, want both routes", implementer)
+	}
+	if len(reviewer) != 1 || reviewer[0].Model != "alpha/model" {
+		t.Fatalf("reviewer routes = %+v, want only the remote alpha/model", reviewer)
+	}
+
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes:         12,
+		ProviderPools: []FactoryProviderPool{{Name: "localonly", Routes: []FactoryProviderPoolRoute{{Model: "local/model"}}}},
+	}, ""); err != nil {
+		t.Fatalf("seed local-only pool: %v", err)
+	}
+	conf.ImplementerPool = ""
+	conf.ReviewerPool = "localonly"
+	if _, _, err := api.factoryFreezeProviderPools(context.Background(), conf, nil); err == nil || !strings.Contains(err.Error(), "reviewer pool has no route that may review") {
+		t.Fatalf("local-only reviewer pool error = %v, want the no-review-route refusal", err)
 	}
 }

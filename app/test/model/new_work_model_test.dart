@@ -72,6 +72,16 @@ ExternalAgent _agent(String title, {String? problem, String? label}) =>
       plans: false,
     );
 
+/// One account of an agent, as the host lists it.
+ExternalAgent _account(String title, String agent, String person) =>
+    ExternalAgent(
+      command: 'claude',
+      title: title,
+      plans: false,
+      accountOf: agent,
+      person: person,
+    );
+
 /// One configured agent that last offered a model and an effort.
 ExternalAgent _agentWithOptions(String title) => ExternalAgent(
   command: title.toLowerCase().replaceAll(' ', '-'),
@@ -160,6 +170,9 @@ class _Routes {
   /// The agent the project's settings name as its default.
   String? defaultAgent;
 
+  /// Who is asking on this host, for the preferred account.
+  String? person;
+
   /// Whether reading the agents fails, which leaves the chip on Marshal.
   bool agentsFail = false;
 
@@ -242,6 +255,7 @@ class _Routes {
       allowAgents: allowAgents,
       projectAgent: projectAgent,
       models: modelsList,
+      person: () async => person,
     );
     if (!isolated) model.setChoice('Workspace', 'Project');
     return model;
@@ -1178,6 +1192,140 @@ void main() {
 
     expect(model.choices['Agent'], 'Claude Agent');
     expect(model.agentChosen, isTrue);
+    model.dispose();
+  });
+
+  test('the account that belongs to you is preferred', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {
+        'claude': _agent('Claude Agent'),
+        'claude@sam': _account(
+          'Claude Agent (Sam)',
+          'claude',
+          'sam@example.com',
+        ),
+      }
+      ..defaultAgent = 'claude'
+      ..person = 'sam@example.com';
+    final model = routes.model();
+    await model.load();
+
+    expect(model.choices['Agent'], 'Claude Agent (Sam)');
+    expect(model.chips.first.options, [
+      'Claude Agent (Sam)',
+      'Marshal',
+      'Claude Agent',
+    ]);
+    await model.start();
+    expect(routes.spawns.single.agent, 'claude@sam');
+    model.dispose();
+  });
+
+  test('a preferred account with a problem is not settled on', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {
+        'claude': _agent('Claude Agent'),
+        'claude@sam': ExternalAgent(
+          command: 'claude',
+          title: 'Claude Agent (Sam)',
+          plans: false,
+          accountOf: 'claude',
+          person: 'sam@example.com',
+          problem: 'its folder is gone',
+        ),
+      }
+      ..defaultAgent = 'claude'
+      ..person = 'sam@example.com';
+    final model = routes.model();
+    await model.load();
+
+    expect(model.choices['Agent'], 'Claude Agent');
+    await model.start();
+    expect(routes.spawns.single.agent, isNull);
+    model.dispose();
+  });
+
+  test(
+    'an unavailable default keeps its refusal when your account is too',
+    () async {
+      final routes = _Routes()
+        ..isolated = false
+        ..agents = {
+          'claude': _agent('Claude Agent', problem: 'claude is old'),
+          'claude@sam': ExternalAgent(
+            command: 'claude',
+            title: 'Claude Agent (Sam)',
+            plans: false,
+            accountOf: 'claude',
+            person: 'sam@example.com',
+            problem: 'its folder is gone',
+          ),
+        }
+        ..defaultAgent = 'claude'
+        ..person = 'sam@example.com';
+      final model = routes.model();
+      await model.load();
+
+      expect(model.choices['Agent'], 'Claude Agent (unavailable)');
+      await model.start();
+      expect(routes.spawns, isEmpty);
+      expect(
+        model.failure,
+        'claude is not available on local. Choose another agent.',
+      );
+      model.dispose();
+    },
+  );
+
+  test('a choice made before is kept', () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {
+        'claude': _agent('Claude Agent'),
+        'claude@sam': _account(
+          'Claude Agent (Sam)',
+          'claude',
+          'sam@example.com',
+        ),
+      }
+      ..defaultAgent = 'claude'
+      ..person = 'sam@example.com';
+    final model = routes.model();
+    await model.load();
+    model.setChoice('Agent', 'Claude Agent');
+
+    expect(model.choices['Agent'], 'Claude Agent');
+    await model.start();
+    expect(routes.spawns.single.agent, isNull);
+    model.dispose();
+  });
+
+  test("an agent default's own account is not replaced", () async {
+    final routes = _Routes()
+      ..isolated = false
+      ..agents = {
+        'claude': _agent('Claude Agent'),
+        'claude@bob': _account(
+          'Claude Agent (Bob)',
+          'claude',
+          'bob@example.com',
+        ),
+        'claude@sam': _account(
+          'Claude Agent (Sam)',
+          'claude',
+          'sam@example.com',
+        ),
+      }
+      ..defaultAgent = 'claude@bob'
+      ..person = 'sam@example.com';
+    final model = routes.model();
+    await model.load();
+
+    expect(model.choices['Agent'], 'Claude Agent (Bob)');
+    await model.start();
+    expect(routes.spawns.single.agent, isNull);
     model.dispose();
   });
 

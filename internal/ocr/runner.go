@@ -3,7 +3,6 @@ package ocr
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"os/exec"
 	"path/filepath"
@@ -126,12 +125,19 @@ type invocationOutcome struct {
 // It contacts no provider: it reads the two sessions the comparison names.
 const comparisonTimeout = time.Minute
 
+// outputGrace bounds how long a finished review waits for its output to end. A
+// descendant that outlives it may hold the stream open.
+const outputGrace = 2 * time.Second
+
 // limitedBuffer keeps at most limit bytes of a child's stream and records that
-// anything past the bound was dropped.
+// anything past the bound was dropped. It keeps accepting what it drops, so the
+// child never blocks on a full pipe, and calls onOverflow, when set, the first
+// time it drops any.
 type limitedBuffer struct {
-	buf      []byte
-	limit    int
-	overflow bool
+	buf        []byte
+	limit      int
+	overflow   bool
+	onOverflow func()
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
@@ -141,6 +147,9 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 				b.buf = append(b.buf, p[:room]...)
 			}
 			b.overflow = true
+			if b.onOverflow != nil {
+				b.onOverflow()
+			}
 		} else {
 			b.buf = append(b.buf, p...)
 		}
@@ -264,18 +273,6 @@ func runInvocation(parent context.Context, inv *invocation, deadline time.Durati
 	cmd.Env = inv.env
 	configureProcessGroup(cmd)
 
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return invocationOutcome{code: CodeSetupFailed}
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return invocationOutcome{code: CodeSetupFailed}
-	}
-	if err := cmd.Start(); err != nil {
-		return invocationOutcome{code: CodeSetupFailed}
-	}
-
 	var overflow atomic.Bool
 	var overflowOnce sync.Once
 	overflowCh := make(chan struct{}, 1)
@@ -284,17 +281,17 @@ func runInvocation(parent context.Context, inv *invocation, deadline time.Durati
 		overflowOnce.Do(func() { overflowCh <- struct{}{} })
 	}
 
-	var stdoutBuf, stderrBuf []byte
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		stdoutBuf = drainStream(stdoutPipe, stdoutLimit, triggerOverflow)
-	}()
-	go func() {
-		defer wg.Done()
-		stderrBuf = drainStream(stderrPipe, stderrLimit, triggerOverflow)
-	}()
+	// Wait copies both streams to their end before it answers, so the output is
+	// whole once the process has been waited for. Reading a StdoutPipe beside
+	// Wait is not: Wait closes the pipe as soon as the process exits, and what
+	// was not read by then is lost.
+	stdout := &limitedBuffer{limit: stdoutLimit, onOverflow: triggerOverflow}
+	stderr := &limitedBuffer{limit: stderrLimit, onOverflow: triggerOverflow}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.WaitDelay = outputGrace
+	if err := cmd.Start(); err != nil {
+		return invocationOutcome{code: CodeSetupFailed}
+	}
 
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
@@ -322,7 +319,6 @@ loop:
 			break loop
 		}
 	}
-	wg.Wait()
 
 	if killed == CodeNone && overflow.Load() {
 		killed = CodeOutputLimit
@@ -331,14 +327,14 @@ loop:
 		// Ensure no descendant survives a late overflow or cancellation.
 		killProcessGroup(cmd)
 		return invocationOutcome{
-			stdout: stdoutBuf,
-			stderr: []byte(sanitizeBound(string(stderrBuf), stderrLimit)),
+			stdout: stdout.buf,
+			stderr: []byte(sanitizeBound(string(stderr.buf), stderrLimit)),
 			code:   killed,
 		}
 	}
 
 	exitCode := 0
-	if waitErr != nil {
+	if waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay) {
 		var ee *exec.ExitError
 		if errors.As(waitErr, &ee) {
 			exitCode = ee.ExitCode()
@@ -347,35 +343,9 @@ loop:
 		}
 	}
 	return invocationOutcome{
-		stdout:   stdoutBuf,
-		stderr:   []byte(sanitizeBound(string(stderrBuf), stderrLimit)),
+		stdout:   stdout.buf,
+		stderr:   []byte(sanitizeBound(string(stderr.buf), stderrLimit)),
 		exitCode: exitCode,
-	}
-}
-
-// drainStream reads r to EOF, keeping at most limit bytes and invoking
-// overflow (once) when the stream exceeds the cap. It keeps draining after the
-// cap so the child never blocks on a full pipe while it is being terminated.
-func drainStream(r io.Reader, limit int, overflow func()) []byte {
-	var out []byte
-	buf := make([]byte, 32*1024)
-	over := false
-	for {
-		n, err := r.Read(buf)
-		if n > 0 && !over {
-			if len(out)+n > limit {
-				if rem := limit - len(out); rem > 0 {
-					out = append(out, buf[:rem]...)
-				}
-				over = true
-				overflow()
-			} else {
-				out = append(out, buf[:n]...)
-			}
-		}
-		if err != nil {
-			return out
-		}
 	}
 }
 

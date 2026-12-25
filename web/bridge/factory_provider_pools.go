@@ -57,6 +57,28 @@ func factoryValidateProviderPools(pools []FactoryProviderPool) error {
 			}
 			routes[key] = true
 		}
+		listed := map[string]bool{}
+		for _, route := range pool.Routes {
+			listed[strings.TrimSpace(route.Model)] = true
+		}
+		for tier, order := range pool.Orders {
+			if !factoryPriorityTierValid(tier) {
+				return fmt.Errorf("host settings provider pool %q order for tier %q, want urgent, high, normal or low", name, tier)
+			}
+			if len(order) == 0 {
+				return fmt.Errorf("host settings provider pool %q order for %s priority is empty", name, tier)
+			}
+			seen := map[string]bool{}
+			for _, model := range order {
+				if !listed[model] {
+					return fmt.Errorf("host settings provider pool %q order for %s priority names model %q, which the pool has no route for", name, tier, model)
+				}
+				if seen[model] {
+					return fmt.Errorf("host settings provider pool %q order for %s priority lists model %q twice", name, tier, model)
+				}
+				seen[model] = true
+			}
+		}
 	}
 	return nil
 }
@@ -80,6 +102,33 @@ func factoryValidateProviderBudgets(budgets map[string]FactoryProviderBudget) er
 		}
 		if budget.Turns < 0 {
 			return fmt.Errorf("host settings provider budget %q turn limit %d, want a positive limit or absent", name, budget.Turns)
+		}
+		if budget.FullSpeedTurns < 0 || budget.FullSpeedTurns > budget.Turns {
+			return fmt.Errorf("host settings provider budget %q full-speed turns %d, want 0 to its turn limit %d", name, budget.FullSpeedTurns, budget.Turns)
+		}
+		seenPriorities := map[string]bool{}
+		for _, tier := range budget.Priorities {
+			if !factoryPriorityTierValid(tier) {
+				return fmt.Errorf("host settings provider budget %q priority %q, want urgent, high, normal or low", name, tier)
+			}
+			if seenPriorities[tier] {
+				return fmt.Errorf("host settings provider budget %q lists priority %q twice", name, tier)
+			}
+			seenPriorities[tier] = true
+		}
+		seenPeople := map[string]bool{}
+		for _, person := range budget.People {
+			if strings.TrimSpace(person) == "" {
+				return fmt.Errorf("host settings provider budget %q names a person with no login", name)
+			}
+			if strings.TrimSpace(person) != person {
+				return fmt.Errorf("host settings provider budget %q names person %q with surrounding whitespace", name, person)
+			}
+			key := strings.ToLower(person)
+			if seenPeople[key] {
+				return fmt.Errorf("host settings provider budget %q lists person %q twice", name, person)
+			}
+			seenPeople[key] = true
 		}
 		if budget.Requests < 0 {
 			return fmt.Errorf("host settings provider budget %q request limit %d, want a positive limit or absent", name, budget.Requests)
@@ -123,6 +172,42 @@ func factoryValidateProviderBudgets(budgets map[string]FactoryProviderBudget) er
 	return nil
 }
 
+// factoryPriorityTierValid reports whether tier is one of the four priority
+// tiers, spelled exactly as the vocabulary spells it.
+func factoryPriorityTierValid(tier string) bool {
+	for _, known := range factoryPriorityTiers {
+		if tier == known {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryValidateProviderPoolCoverage refuses a pool in which no route's
+// provider takes some priority tier: every pool must have a provider for each
+// tier, so a turn of any priority has a route when its pool is approved
+// (priority routing R5).
+func factoryValidateProviderPoolCoverage(pools []FactoryProviderPool, budgets map[string]FactoryProviderBudget) error {
+	for _, pool := range pools {
+		for _, tier := range factoryPriorityTiers {
+			if len(factoryPoolOrder(pool, tier)) > 0 {
+				continue
+			}
+			covered := false
+			for _, route := range pool.Routes {
+				if factoryTakesTier(budgets[factoryPoolRouteProfile(route)], tier) {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				return fmt.Errorf("host settings provider pool %q has no provider for %s priority", pool.Name, tier)
+			}
+		}
+	}
+	return nil
+}
+
 // factoryClonePoolRoutes returns a copy of routes that shares no backing array
 // with it, so an approval's frozen routes and the host settings cannot mutate
 // one another.
@@ -133,6 +218,49 @@ func factoryClonePoolRoutes(routes []FactoryProviderPoolRoute) []FactoryProvider
 	out := make([]FactoryProviderPoolRoute, len(routes))
 	copy(out, routes)
 	return out
+}
+
+// factoryClonePoolOrders returns a copy of a pool's per-tier orders that shares
+// no map or list with it.
+func factoryClonePoolOrders(orders map[string][]string) map[string][]string {
+	if orders == nil {
+		return nil
+	}
+	out := make(map[string][]string, len(orders))
+	for tier, order := range orders {
+		if order == nil {
+			out[tier] = nil
+			continue
+		}
+		list := make([]string, len(order))
+		copy(list, order)
+		out[tier] = list
+	}
+	return out
+}
+
+// factoryClonePools returns a copy of pools that shares no route list, order
+// map or order list with it.
+func factoryClonePools(pools []FactoryProviderPool) []FactoryProviderPool {
+	if pools == nil {
+		return nil
+	}
+	out := make([]FactoryProviderPool, len(pools))
+	for n, pool := range pools {
+		out[n] = FactoryProviderPool{
+			Name:   pool.Name,
+			Routes: factoryClonePoolRoutes(pool.Routes),
+			Orders: factoryClonePoolOrders(pool.Orders),
+		}
+	}
+	return out
+}
+
+// factoryCloneHostSettings returns settings whose pools share no map or list
+// with the settings given.
+func factoryCloneHostSettings(s FactoryHostSettings) FactoryHostSettings {
+	s.ProviderPools = factoryClonePools(s.ProviderPools)
+	return s
 }
 
 // factoryPoolByName returns the routes of a named host pool, or false when the

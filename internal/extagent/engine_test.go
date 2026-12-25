@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -800,6 +801,57 @@ func TestAnAgentWithoutItsProgramIsNotDialed(t *testing.T) {
 	}
 	if got := f.dialCount(); got != 0 {
 		t.Errorf("%d processes were started, want none", got)
+	}
+}
+
+// TestEngineRunsAnAccountWithItsFolder: an account resolves to its own sign-in
+// folder in the environment, under its own title.
+func TestEngineRunsAnAccountWithItsFolder(t *testing.T) {
+	// A stand-in for the program a host would have installed, so the test does
+	// not depend on what is on this machine's PATH.
+	program := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write stand-in program: %v", err)
+	}
+	accounts := config.Default()
+	accounts.ExternalAgents = map[string]config.ExternalAgentConfig{
+		"claude": {
+			Label: "Claude Agent", Command: "claude-agent-acp",
+			Program: program, ProgramEnv: "CLAUDE_CODE_EXECUTABLE",
+			Env: map[string]string{"CLAUDE_CONFIG_DIR": "/home/me/.claude"},
+			Accounts: map[string]config.ExternalAgentAccount{
+				"sam": {Label: "Sam", Dir: "/accounts/sam"},
+			},
+		},
+	}
+	f := newFixtureWith(t, func(d *extagent.Deps) {
+		d.Name = "claude@sam"
+		d.Resolve = func() (config.ExternalAgentConfig, error) {
+			return accounts.ExternalAgent("claude@sam")
+		}
+	})
+
+	if err := f.run("hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	specs := f.dialedSpecs()
+	if len(specs) != 1 {
+		t.Fatalf("%d processes started, want one", len(specs))
+	}
+	if specs[0].Title != "Claude Agent (Sam)" {
+		t.Errorf("title = %q, want Claude Agent (Sam)", specs[0].Title)
+	}
+	found := false
+	for _, entry := range specs[0].Env {
+		if entry == "CLAUDE_CONFIG_DIR=/accounts/sam" {
+			found = true
+		}
+		if entry == "CLAUDE_CONFIG_DIR=/home/me/.claude" {
+			t.Fatalf("the agent's own folder reached the account's process: %q", entry)
+		}
+	}
+	if !found {
+		t.Fatalf("the account's folder is not in the environment: %v", specs[0].Env)
 	}
 }
 

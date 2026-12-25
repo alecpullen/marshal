@@ -663,7 +663,7 @@ func (q *factoryQueueContext) laneClaimant(i FactoryItem) (factoryLaneClaimant, 
 		if _, _, held := q.c.factoryProviderHold(i); held {
 			return factoryLaneClaimant{}, false
 		}
-		if _, held := q.c.providerHeld(i, kind); held {
+		if _, held := q.c.providerHeld(i, kind, role); held {
 			return factoryLaneClaimant{}, false
 		}
 	}
@@ -877,8 +877,10 @@ func (q *factoryQueueContext) backfillEligible(i FactoryItem) bool {
 		if _, _, held := q.c.factoryProviderHold(i); held {
 			return false
 		}
-		if _, held := q.c.providerHeld(i, "spawn"); held {
-			return false
+		if kind, role, ok := q.laneStep(i); ok {
+			if _, held := q.c.providerHeld(i, kind, role); held {
+				return false
+			}
 		}
 	}
 	return true

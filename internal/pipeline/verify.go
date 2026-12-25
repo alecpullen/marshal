@@ -4,13 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -56,6 +55,10 @@ func holdRootUse(ctx context.Context, dir string) (func(), error) {
 	return func() { _ = lease.Release(true) }, nil
 }
 
+// verifyOutputGrace bounds how long a finished command waits for its output to
+// end, which a descendant that outlives it can hold open.
+const verifyOutputGrace = 2 * time.Second
+
 // CLICommandRunner executes commands with exec.CommandContext. No shell is
 // involved, so pipelines and redirection in a configured command will not
 // work — the command is an argv, not a script.
@@ -69,20 +72,13 @@ func (CLICommandRunner) Run(ctx context.Context, dir string, argv []string) (str
 	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	// Use pipes instead of assigning a shared buffer to cmd.Stdout/
-	// cmd.Stderr. os/exec spawns copy goroutines that write to the
-	// assigned writer, and cmd.Wait does not join them before returning,
-	// so reading a shared buffer after Wait can race with a still-live
-	// copy goroutine. With pipes we own the copy goroutines and can
-	// join them with a WaitGroup before reading the buffer.
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return "", err
-	}
+	// One writer for both streams gives the command one pipe, which one goroutine
+	// copies in the order it was written. Wait answers only after that copy has
+	// reached the end, so the output is whole. WaitDelay bounds it when a
+	// descendant that outlives the command holds the pipe open.
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = verifyOutputGrace
 
 	// Start the command. If the context is cancelled, kill the entire
 	// process group so child processes don't survive as orphans.
@@ -90,56 +86,23 @@ func (CLICommandRunner) Run(ctx context.Context, dir string, argv []string) (str
 		return "", err
 	}
 
-	var out bytes.Buffer
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); io.Copy(lockedWriter{mu: &mu, b: &out}, stdout) }()
-	go func() { defer wg.Done(); io.Copy(lockedWriter{mu: &mu, b: &out}, stderr) }()
-
 	done := make(chan error, 1)
 	go func() {
 		done <- cmd.Wait()
 	}()
 	select {
 	case err := <-done:
-		wg.Wait()
-		mu.Lock()
-		s := out.String()
-		mu.Unlock()
-		return s, err
+		if errors.Is(err, exec.ErrWaitDelay) {
+			err = nil
+		}
+		return out.String(), err
 	case <-ctx.Done():
 		if cmd.Process != nil {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 		<-done
-		wg.Wait()
-		mu.Lock()
-		s := out.String()
-		mu.Unlock()
-		return s, ctx.Err()
+		return out.String(), ctx.Err()
 	}
-}
-
-// lockedWriter wraps a bytes.Buffer with a mutex so concurrent writes
-// from two copy goroutines (stdout + stderr) are safe. It implements
-// io.ReaderFrom so io.Copy cannot bypass the lock by calling
-// bytes.Buffer.ReadFrom directly.
-type lockedWriter struct {
-	mu *sync.Mutex
-	b  *bytes.Buffer
-}
-
-func (w lockedWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.b.Write(p)
-}
-
-func (w lockedWriter) ReadFrom(r io.Reader) (int64, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.b.ReadFrom(r)
 }
 
 // VerifyResult is the outcome of one gate run. Skipped means no build or

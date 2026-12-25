@@ -750,3 +750,152 @@ func TestBacklogStoreStoresPriority(t *testing.T) {
 		t.Fatalf("priorities after restart = %+v, want urgent last", list)
 	}
 }
+
+func TestBacklogDropKeepsItsReason(t *testing.T) {
+	s, _ := openBacklogStore(t)
+	entry, err := s.Create(backlogTestCreate("create-1", "first"), backlogTestPerson)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	reason := "  the finding was fixed in another change  "
+	dropped, err := s.Update(entry.ID, BacklogEntryUpdate{
+		RequestID: "drop-1", ExpectedVersion: 1, State: backlogDropped, Note: &reason,
+	})
+	if err != nil {
+		t.Fatalf("drop with a reason: %v", err)
+	}
+	if dropped.State != backlogDropped || dropped.Note != strings.TrimSpace(reason) {
+		t.Fatalf("dropped entry = %+v, want a trimmed reason", dropped)
+	}
+	got, err := s.Get(entry.ID)
+	if err != nil || got.Note != strings.TrimSpace(reason) {
+		t.Fatalf("stored entry = %+v, want the reason kept: %v", got, err)
+	}
+}
+
+func TestBacklogReopenClearsTheReason(t *testing.T) {
+	s, _ := openBacklogStore(t)
+	entry, err := s.Create(backlogTestCreate("create-1", "first"), backlogTestPerson)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	reason := "not worth doing"
+	dropped, err := s.Update(entry.ID, BacklogEntryUpdate{
+		RequestID: "drop-1", ExpectedVersion: 1, State: backlogDropped, Note: &reason,
+	})
+	if err != nil || dropped.Note != reason {
+		t.Fatalf("drop: %v %+v", err, dropped)
+	}
+	reopened, err := s.Update(entry.ID, BacklogEntryUpdate{
+		RequestID: "reopen-1", ExpectedVersion: dropped.Version, State: backlogOpen,
+	})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if reopened.State != backlogOpen || reopened.Note != "" {
+		t.Fatalf("reopened entry = %+v, want its reason cleared", reopened)
+	}
+}
+
+// A no-op state on an open entry is not a reopen: it keeps the note the
+// reconciler wrote, because only a drop-to-open move clears a reason.
+func TestBacklogNoOpReopenKeepsTheReconcilerNote(t *testing.T) {
+	s, _ := openBacklogStore(t)
+	entry, err := s.Create(backlogTestCreate("create-1", "first"), backlogTestPerson)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	started, err := s.Start(entry.ID, "start-1", 1, BacklogStart{ItemID: "item-1"})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	settled, err := s.Settle(entry.ID, BacklogStart{}, backlogOpen, "Its item was closed on 2024-01-01")
+	if err != nil {
+		t.Fatalf("settle: %v (started version %d)", err, started.Version)
+	}
+	if settled.Note == "" {
+		t.Fatal("settle wrote no note")
+	}
+	edited, err := s.Update(entry.ID, BacklogEntryUpdate{
+		RequestID: "edit-1", ExpectedVersion: settled.Version, State: backlogOpen,
+	})
+	if err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if edited.State != backlogOpen || edited.Note != settled.Note {
+		t.Fatalf("edited entry = %+v, want the reconciler note kept", edited)
+	}
+}
+
+func TestBacklogReasonNeedsADrop(t *testing.T) {
+	s, _ := openBacklogStore(t)
+	entry, err := s.Create(backlogTestCreate("create-1", "first"), backlogTestPerson)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	reason := "not worth doing"
+
+	// A reason with no state change and with a reopen are both refused.
+	if _, err := s.Update(entry.ID, BacklogEntryUpdate{
+		RequestID: "note-1", ExpectedVersion: 1, Note: &reason,
+	}); err == nil {
+		t.Fatal("a reason without a drop was accepted")
+	}
+	if _, err := s.Update(entry.ID, BacklogEntryUpdate{
+		RequestID: "note-2", ExpectedVersion: 1, State: backlogOpen, Note: &reason,
+	}); err == nil {
+		t.Fatal("a reason with reopen was accepted")
+	}
+
+	// A reason over 500 runes is refused, and writes nothing.
+	long := strings.Repeat("é", backlogNoteRunes+1)
+	if _, err := s.Update(entry.ID, BacklogEntryUpdate{
+		RequestID: "note-3", ExpectedVersion: 1, State: backlogDropped, Note: &long,
+	}); err == nil {
+		t.Fatal("a reason over the limit was accepted")
+	}
+	if got, err := s.Get(entry.ID); err != nil || got.State != backlogOpen || got.Note != "" || got.Version != 1 {
+		t.Fatalf("a refused note wrote: %v %+v", err, got)
+	}
+
+	// Exactly the limit is accepted.
+	atLimit := strings.Repeat("é", backlogNoteRunes)
+	if _, err := s.Update(entry.ID, BacklogEntryUpdate{
+		RequestID: "note-4", ExpectedVersion: 1, State: backlogDropped, Note: &atLimit,
+	}); err != nil {
+		t.Fatalf("a reason at the limit: %v", err)
+	}
+}
+
+func TestBacklogReasonSurvivesReplay(t *testing.T) {
+	s, dir := openBacklogStore(t)
+	entry, err := s.Create(backlogTestCreate("create-1", "first"), backlogTestPerson)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	reason := "not worth doing"
+	drop := BacklogEntryUpdate{
+		RequestID: "drop-1", ExpectedVersion: 1, State: backlogDropped, Note: &reason,
+	}
+	dropped, err := s.Update(entry.ID, drop)
+	if err != nil {
+		t.Fatalf("drop: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	reopened, err := OpenBacklogStore(dir, backlogTestClock())
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+	got, err := reopened.Get(entry.ID)
+	if err != nil || got.State != backlogDropped || got.Note != reason {
+		t.Fatalf("entry after restart = %+v, %v", got, err)
+	}
+	// The same request replays its original answer, reason included.
+	replayed, err := reopened.Update(entry.ID, drop)
+	if err != nil || replayed.Version != dropped.Version || replayed.Note != reason {
+		t.Fatalf("replay after restart = %+v, %v", replayed, err)
+	}
+}

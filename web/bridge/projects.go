@@ -241,7 +241,10 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 		ps.Agent = ""
 	}
 	if ps.Agent != "" && !externalAgentNamePattern.MatchString(ps.Agent) {
-		return ProjectSettings{}, Repo{}, fmt.Errorf("%w: agent must be marshal or a name of 1-32 lower-case letters, digits and dashes", errInvalidProjectSettings)
+		return ProjectSettings{}, Repo{}, fmt.Errorf("%w: agent must be marshal or a name of 1-32 lower-case letters, digits and dashes, optionally @ an account", errInvalidProjectSettings)
+	}
+	if ps.AgentAccount != "" && ps.AgentAccount != contract.AgentAccountApprover {
+		return ProjectSettings{}, Repo{}, fmt.Errorf("%w: agentAccount must be approver or empty", errInvalidProjectSettings)
 	}
 	if len(ps.Routing) > 0 && string(ps.Routing) != "null" {
 		var obj map[string]json.RawMessage

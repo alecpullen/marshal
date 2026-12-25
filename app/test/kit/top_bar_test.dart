@@ -11,12 +11,10 @@ void main() {
     VoidCallback? onAction,
     int runningCount = 0,
     bool compact = false,
-    TelemetryUsage? usage,
   }) => TopBar(
     title: 'Factory floor',
     subtitle: '3 active',
     compact: compact,
-    usage: usage,
     extras: [
       if (runningCount > 0) RunningPill(count: runningCount),
       HostChip(
@@ -250,51 +248,6 @@ void main() {
     expect(subtitle.dy, greaterThan(status.dy));
   });
 
-  testWidgets('with a usage value the indicator draws the percentage', (
-    tester,
-  ) async {
-    await pumpKit(
-      tester,
-      SizedBox(
-        width: 1000,
-        child: buildBar(usage: TelemetryUsage(fraction: 0.61, onTap: () {})),
-      ),
-      width: 1100,
-    );
-
-    expect(find.text('⚡'), findsOneWidget);
-    expect(find.text('61%'), findsOneWidget);
-    expect(styleOf(tester, '61%').color, tokens().muted);
-  });
-
-  testWidgets('a fault usage draws the percentage in the fault colour', (
-    tester,
-  ) async {
-    await pumpKit(
-      tester,
-      SizedBox(
-        width: 1000,
-        child: buildBar(
-          usage: TelemetryUsage(fraction: 0.94, fault: true, onTap: () {}),
-        ),
-      ),
-      width: 1100,
-    );
-
-    expect(find.text('94%'), findsOneWidget);
-    expect(styleOf(tester, '94%').color, tokens().err);
-  });
-
-  testWidgets('with no usage value no indicator appears', (tester) async {
-    await pumpKit(
-      tester,
-      SizedBox(width: 1000, child: buildBar()),
-      width: 1100,
-    );
-
-    expect(find.text('⚡'), findsNothing);
-  });
-
   testWidgets('tapping host chip and primary action fires callbacks', (
     tester,
   ) async {
@@ -316,51 +269,6 @@ void main() {
     await tester.tap(find.text('New work item'));
     expect(hostTaps, 1);
     expect(actionTaps, 1);
-  });
-
-  testWidgets('with a usage value the indicator draws the percentage', (
-    tester,
-  ) async {
-    await pumpKit(
-      tester,
-      SizedBox(
-        width: 1000,
-        child: buildBar(usage: TelemetryUsage(fraction: 0.61, onTap: () {})),
-      ),
-      width: 1100,
-    );
-
-    expect(find.text('⚡'), findsOneWidget);
-    expect(find.text('61%'), findsOneWidget);
-    expect(styleOf(tester, '61%').color, tokens().muted);
-  });
-
-  testWidgets('a fault usage draws the percentage in the fault colour', (
-    tester,
-  ) async {
-    await pumpKit(
-      tester,
-      SizedBox(
-        width: 1000,
-        child: buildBar(
-          usage: TelemetryUsage(fraction: 0.94, fault: true, onTap: () {}),
-        ),
-      ),
-      width: 1100,
-    );
-
-    expect(find.text('94%'), findsOneWidget);
-    expect(styleOf(tester, '94%').color, tokens().err);
-  });
-
-  testWidgets('with no usage value no indicator appears', (tester) async {
-    await pumpKit(
-      tester,
-      SizedBox(width: 1000, child: buildBar()),
-      width: 1100,
-    );
-
-    expect(find.text('⚡'), findsNothing);
   });
 
   testWidgets(

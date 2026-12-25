@@ -634,6 +634,21 @@ void main() {
       );
     });
 
+    test('a worker permission wait reads as the person’s', () {
+      expect(
+        entryOf('worker_permission', 'Run go test?').text,
+        'The worker asked for your permission: Run go test?',
+      );
+      expect(
+        entryOf('worker_permission', '').text,
+        'The worker asked for your permission',
+      );
+      expect(
+        entryOf('worker_permission_settled', '').text,
+        "The worker's permission request was answered",
+      );
+    });
+
     test('an unknown kind keeps the bridge’s words', () {
       final entry = entryOf(
         'a_kind_from_a_newer_bridge',
@@ -2941,6 +2956,22 @@ void main() {
       [for (final worker in view.workers) worker.model],
       ['claude (opus)', 'local/qwen3'],
     );
+  });
+
+  test('who builds and who reviews, each with its provider and reason', () {
+    final item = factoryItem(
+      effects: [
+        factoryEffect(
+          'implement',
+          poolModel: 'openscale.so/deepseek-v4.1-flash',
+          poolReason: 'normal priority',
+        ),
+      ],
+    );
+    final turns = workItemTurnsOf(item, item.draft.config);
+    expect(turns.first.label, 'Building');
+    expect(turns.first.value, 'deepseek-v4.1-flash \u00B7 Openscale');
+    expect(turns.first.reason, 'Normal priority');
   });
 }
 

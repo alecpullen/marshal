@@ -9,6 +9,7 @@ import '../client/event_stream.dart';
 import '../client/host.dart';
 import '../client/transport.dart';
 import 'age.dart';
+import 'agent_accounts.dart';
 import 'setup_model.dart';
 
 /// Where the fleet store keeps the one small fact it remembers between
@@ -59,6 +60,10 @@ class FleetStore extends ChangeNotifier {
   final _states = <String, _HostState>{};
   final _wiring = <String, _HostWiring>{};
   final _read = <String>{};
+  final _identities =
+      <String, ({Host owner, int generation, CallerIdentity value})>{};
+  final _identityReads =
+      <String, ({Host owner, int generation, Future<CallerIdentity?> read})>{};
   bool _sawDiscovery = false;
   bool _disposed = false;
 
@@ -289,6 +294,56 @@ class FleetStore extends ChangeNotifier {
     return null;
   }
 
+  /// Who [host]'s daemon attributes this caller to (`GET /api/identity`), read
+  /// once for the whole app and shared by every picker that suggests an
+  /// account. A failed read is not remembered, so a later ask tries again;
+  /// an older daemon answers null.
+  Future<CallerIdentity?> identity(String host) {
+    final owner = _ownerOf(host);
+    if (owner == null) return Future.value(null);
+    final generation = owner.identityGeneration;
+    final known = _identities[host];
+    if (known != null &&
+        identical(known.owner, owner) &&
+        known.generation == generation) {
+      return Future.value(known.value);
+    }
+    final pending = _identityReads[host];
+    if (pending != null &&
+        identical(pending.owner, owner) &&
+        pending.generation == generation) {
+      return pending.read;
+    }
+    late final Future<CallerIdentity?> read;
+    read = Future.sync(owner.client.identity)
+        .then<CallerIdentity?>((value) {
+          if (!_isCurrentOwner(owner)) return null;
+          // The host changed reach while the read was in flight: the answer
+          // was for the endpoint that answered then, so read again.
+          if (owner.identityGeneration != generation) return identity(host);
+          _identities[host] = (
+            owner: owner,
+            generation: generation,
+            value: value,
+          );
+          return value;
+        }, onError: (Object _) => null)
+        .whenComplete(() {
+          final held = _identityReads[host];
+          if (held != null && identical(held.read, read)) {
+            _identityReads.remove(host);
+          }
+        });
+    _identityReads[host] = (owner: owner, generation: generation, read: read);
+    return read;
+  }
+
+  /// The login of the person asking on [host], for suggesting their account:
+  /// the identity's trusted name, or null when it names nobody, is not trusted
+  /// or the caller is the daemon's owner.
+  Future<String?> person(String host) async =>
+      callerPerson(await identity(host));
+
   /// What the app can reach of [host] now. A host nothing discovered is
   /// still connecting: nothing has been heard from it yet.
   HostReach reach(String host) => _ownerOf(host)?.reach ?? HostReach.connecting;
@@ -306,6 +361,10 @@ class FleetStore extends ChangeNotifier {
   /// fleet later forgets or discovers again. False means nothing is known of
   /// the host yet, which is loading and not a host that is silent.
   bool hasRead(String host) => _read.contains(host);
+
+  /// Whether [host]'s project list has been read at least once, so an empty
+  /// [projects] means the host has none rather than that none has arrived.
+  bool projectsKnown(String host) => _state(host).projectsRead;
 
   /// Whether [host]'s first snapshot is still worth waiting for: none has come
   /// back yet, and the fleet either names [host] or has not finished
@@ -377,6 +436,7 @@ class FleetStore extends ChangeNotifier {
       if (_disposed || generation != state.generation) return;
       state
         ..projects = _projectsFrom(projects, state, since)
+        ..projectsRead = true
         ..queue = _queueFrom(inbox.queue, state, since)
         ..models = models.document
         ..modelsAnswered = models.answered
@@ -625,6 +685,10 @@ class FleetStore extends ChangeNotifier {
       _wiring.remove(name)?.dispose();
       final removed = _states.remove(name);
       removed?.invalidate();
+      // The cached caller identity belonged to the host that just left: a
+      // host later discovered under the same name is a fresh one.
+      _identities.remove(name);
+      _identityReads.remove(name);
       changed = true;
     }
     for (final owner in _registry.hosts) {
@@ -1167,6 +1231,8 @@ class FleetStore extends ChangeNotifier {
       state.invalidate();
     }
     _states.clear();
+    _identities.clear();
+    _identityReads.clear();
     super.dispose();
   }
 }
@@ -1177,6 +1243,7 @@ class FleetStore extends ChangeNotifier {
 class _HostState {
   List<AgentStatus> agents = const [];
   List<ProjectStatus> projects = const [];
+  bool projectsRead = false;
   List<InboxItem> queue = const [];
 
   /// The host's session groups, empty until read: every project's sessions

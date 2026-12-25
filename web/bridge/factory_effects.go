@@ -1317,9 +1317,11 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 //
 // The head the means pushed is journalled like any push: it is the item's new
 // head, the round stands on it, and the item waits for its checks. A forge that
-// cannot ask for a fresh run, or whose branch already had the target in it and
-// so pushed nothing, records the check as skipped, so the item goes back as it
-// always did: with no fresh run asked for, a later pass must not ask again.
+// accepted the request and has not shown the new head yet answers Pending: the
+// fresh run was asked for, so the outcome says so and records no check as
+// skipped (spec N6). A forge that cannot ask for a fresh run, or an answer with
+// neither a head nor a pending request, records the check as skipped, so the
+// item goes back as it always did.
 func (f *factoryEffects) freshRun(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
 	out := FactoryOutcome{EffectID: e.ID}
 	repo, baseForge, _, cred, err := f.forge(ctx, item)
@@ -1361,11 +1363,18 @@ func (f *factoryEffects) freshRun(ctx context.Context, item FactoryItem, e Facto
 		}
 		return out, fmt.Errorf("%w: fresh run %s: %v", ErrFactoryUncertain, check.Name, err)
 	}
+	if run.Pending {
+		// The forge accepted the request and pushes the merge later. The
+		// fresh run was asked for, not skipped: the controller records the
+		// round's memory of it and waits for the head it makes (spec N6, N7).
+		out.FreshRunPending = true
+		out.Confirmed = true
+		return out, nil
+	}
 	if run.HeadSHA == "" {
-		// The branch already had the target in it: the means pushed nothing
-		// and asked for no fresh run, so the check is recorded as skipped, as
-		// a forge that cannot ask for one is. Nothing else would stop the
-		// next pass asking for the same fresh run again (design D6).
+		// Nothing was asked for: the check is recorded as skipped, as a forge
+		// that cannot ask for one is. Nothing else would stop the next pass
+		// asking for the same fresh run again (design D6).
 		freshRunSkipped(&out, r, failed)
 		out.Confirmed = true
 		return out, nil

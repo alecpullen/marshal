@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/internal/tools/registry"
 )
@@ -715,5 +716,116 @@ func TestRepoSearchAutoModeInvalidRegexFallsBackToSubstring(t *testing.T) {
 	}
 	if !strings.Contains(result.Content, "a.txt:1:n[0-9 here") {
 		t.Fatalf("Content missing the literal substring match:\n%s", result.Content)
+	}
+}
+
+func TestRepoSearchIncludePatterns(t *testing.T) {
+	cases := []struct {
+		name      string
+		pattern   string
+		wantMatch string
+		wantSkip  string
+	}{
+		{"root glob", "*.go", "a.go", "sub/a.txt"},
+		{"one folder", "internal/*.go", "internal/a.go", "internal/sub/a.go"},
+		{"any depth", "**/*.go", "a.go", "sub/a.txt"},
+		{"deep go", "**/*.go", "sub/deep/a.go", "sub/a.txt"},
+		{"dart direct and deep", "app/**/*.dart", "app/x.dart", "app/a.txt"},
+		{"dart three folders down", "app/**/*.dart", "app/a/b/c/y.dart", "app/a.txt"},
+		{"folder", "app/lib/src/ui", "app/lib/src/ui/a.dart", "app/lib/src/uikit/a.dart"},
+		{"folder with slash", "app/lib/src/ui/", "app/lib/src/ui/a.dart", "app/lib/src/uikit/a.dart"},
+		{"leading dot slash", "./app/**", "app/a.dart", "other/a.dart"},
+		{"exact file", "app/lib/main.dart", "app/lib/main.dart", "app/lib/other.dart"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, err := matchInclude(tc.pattern, tc.wantMatch)
+			if err != nil {
+				t.Fatalf("matchInclude(%q, %q): %v", tc.pattern, tc.wantMatch, err)
+			}
+			if !ok {
+				t.Fatalf("matchInclude(%q, %q) = false, want true", tc.pattern, tc.wantMatch)
+			}
+			ok, err = matchInclude(tc.pattern, tc.wantSkip)
+			if err != nil {
+				t.Fatalf("matchInclude(%q, %q): %v", tc.pattern, tc.wantSkip, err)
+			}
+			if ok {
+				t.Fatalf("matchInclude(%q, %q) = true, want false", tc.pattern, tc.wantSkip)
+			}
+		})
+	}
+}
+
+func TestRepoSearchInvalidIncludeGlob(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.go"), "needle\n")
+	reg := registry.New()
+	if err := RegisterAll(reg, Options{WorkspaceRoot: root, CommandRunner: &fakeRunner{}}); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	_, err := invokeTool(t, reg, "repo.search", `{"query":"needle","include":"a["}`)
+	if err == nil {
+		t.Fatal("expected an error for a malformed include glob")
+	}
+	if !strings.Contains(err.Error(), "invalid include glob") {
+		t.Fatalf("error = %v, want it to say invalid include glob", err)
+	}
+}
+
+func TestRepoSearchIncludeIsFromTheWorkspaceRootWithPath(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "sub", "a.go"), "// needle\n")
+	writeFile(t, filepath.Join(root, "other", "b.go"), "// needle\n")
+	reg := registry.New()
+	if err := RegisterAll(reg, Options{WorkspaceRoot: root, CommandRunner: &fakeRunner{}}); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	result, err := invokeTool(t, reg, "repo.search", `{"query":"needle","path":"sub","include":"sub/**/*.go"}`)
+	if err != nil {
+		t.Fatalf("repo.search returned error: %v", err)
+	}
+	if !strings.Contains(result.Content, "sub/a.go:1:// needle") {
+		t.Fatalf("Content missing sub/a.go match:\n%s", result.Content)
+	}
+	if strings.Contains(result.Content, "other/b.go") {
+		t.Fatalf("Content included other/b.go:\n%s", result.Content)
+	}
+}
+
+func TestRepoSearchIncludeMatchingNoFileSaysSo(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.go"), "needle\n")
+	reg := registry.New()
+	if err := RegisterAll(reg, Options{WorkspaceRoot: root, CommandRunner: &fakeRunner{}}); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	// The query is regex-shaped too, so the include message must win.
+	result, err := invokeTool(t, reg, "repo.search", `{"query":"foo|bar","mode":"substring","include":"*.rs"}`)
+	if err != nil {
+		t.Fatalf("repo.search returned error: %v", err)
+	}
+	want := `no matches; no file matches include "*.rs"`
+	if !strings.Contains(result.Content, want) {
+		t.Fatalf("Content = %q, want it to say %q", result.Content, want)
+	}
+	if result.Notice == nil || result.Notice.Kind != registry.NoticeZeroMatchCoach {
+		t.Fatalf("Notice = %+v, want kind %q", result.Notice, registry.NoticeZeroMatchCoach)
+	}
+}
+
+func TestRepoSearchIncludeManyDoubleStarsIsFast(t *testing.T) {
+	pattern := strings.Repeat("**/", 30) + "*.go"
+	deep := strings.TrimSuffix(strings.Repeat("d/", 200), "/") + "/a.go"
+	start := time.Now()
+	ok, err := matchInclude(pattern, deep)
+	if err != nil {
+		t.Fatalf("matchInclude: %v", err)
+	}
+	if !ok {
+		t.Fatal("matchInclude = false, want true")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("matching %d double stars took %s, want under a second", 30, elapsed)
 	}
 }

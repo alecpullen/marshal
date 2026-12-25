@@ -142,12 +142,36 @@ type factoryProviderHold struct {
 	used float64
 }
 
-// providerHeld reports whether the item's step of kind is held because the
-// provider it would run on reports a plan window at or above the host's
-// threshold (decisions 2, 3 and 5). It answers false for every step that spends
-// no provider, for an item whose next move is not the factory's, and for a
+// factoryProviderStepKind is the pooled turn kind a step of kind runs on: a
+// review is the reviewer's, an implement or describe is the implementer's, and
+// a spawn or resume is the turn of the worker it starts, read from the step's
+// own role (falling back to factoryStepRole when the caller gave none).
+func factoryProviderStepKind(kind, role string) string {
+	switch kind {
+	case "review", "implement":
+		return kind
+	case "describe":
+		return "implement"
+	case "spawn", "resume":
+		if role == "" {
+			role = factoryStepRole(kind)
+		}
+		if role == "reviewer" {
+			return "review"
+		}
+		return "implement"
+	}
+	return ""
+}
+
+// providerHeld reports whether the item's step of kind and role is held because
+// the provider it would run on reports a plan window at or above the host's
+// threshold (decisions 2, 3 and 5). The role is the step's own — a spawn or
+// resume of a reviewer draws from the reviewer's pool, never the one the last
+// effect happened to use. It answers false for every step that spends no
+// provider, for an item whose next move is not the factory's, and for a
 // provider with no reader, no reading or a stale one.
-func (c *FactoryController) providerHeld(i FactoryItem, kind string) (factoryProviderHold, bool) {
+func (c *FactoryController) providerHeld(i FactoryItem, kind, role string) (factoryProviderHold, bool) {
 	if c == nil || !factoryProviderTurnSteps[kind] {
 		return factoryProviderHold{}, false
 	}
@@ -164,16 +188,17 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind string) (factoryPro
 	if seam.reading == nil {
 		return factoryProviderHold{}, false
 	}
-	role := factoryStepRole(kind)
-	if role == "" {
+	stepRole := role
+	if stepRole == "" {
+		stepRole = factoryStepRole(kind)
+	}
+	if stepRole == "" {
 		return factoryProviderHold{}, false
 	}
-	if role == "implementer" {
-		if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
-			return c.poolProviderHeld(i, routes, kind, seam, float64(percent)/100)
-		}
+	if routes := factoryApprovedPoolRoutes(i, factoryProviderStepKind(kind, stepRole)); len(routes) > 0 {
+		return c.poolProviderHeld(i, routes, kind, seam, float64(percent)/100)
 	}
-	provider := factoryRouteProvider(i, role)
+	provider := factoryRouteProvider(i, stepRole)
 	if provider == "" {
 		return factoryProviderHold{}, false
 	}
@@ -272,23 +297,60 @@ func factoryProviderWindow(usage contract.ProviderUsage, provider string, thresh
 // an item that has not started asks for, else the step the item's journal
 // continues into.
 func (c *FactoryController) factoryNextWorkerTurn(i FactoryItem) (string, string) {
-	kind := ""
-	switch {
-	case factoryLastEffect(i) != nil && factoryLastEffect(i).Status == "prepared":
-		kind = factoryLastEffect(i).Kind
+	kind, role := "", ""
+	switch e := factoryLastEffect(i); {
+	case e != nil && e.Status == "prepared":
+		kind, role = e.Kind, e.WorkerRole
+		if !factoryProviderTurnSteps[kind] && e.Kind == "park" && factoryProviderTurnSteps[e.ResumeTo] {
+			// A prepared park spends no provider itself; the turn it hands the
+			// item to does. Its role is the destination step's, never the
+			// parked worker's: a reviewer park hands off to the implementer's
+			// repair, not to a reviewer turn, and an implementer park after a
+			// publish hands off to the reviewer's spawn.
+			kind, role = e.ResumeTo, ""
+			if kind == "spawn" || kind == "resume" {
+				// A spawn or a resume names no role of its own, and a park is
+				// prepared with the ResumeTo its derivation gave on the journal
+				// before it: derive that step again from the same journal to
+				// read the role, as the destination's step would.
+				role = c.factoryParkResumeRole(i, kind)
+			}
+		}
 	case !factoryLaneStarted(i):
 		// An item that has not started asks for a spawn first, whatever
 		// bookkeeping steps (a recorded stack, a seed) it still owes: the spawn
 		// is the step that takes the lane and starts the worker whose turn it
 		// will be (factory_lanes.go).
-		kind = "spawn"
+		kind, role = "spawn", "implementer"
 	default:
-		kind = factoryResumeTo(i, c.now())
+		if next := factoryResumeEffect(i, c.now()); next != nil {
+			kind, role = next.Kind, next.WorkerRole
+		}
 	}
 	if !factoryProviderTurnSteps[kind] {
 		return "", ""
 	}
-	return kind, factoryStepRole(kind)
+	if role == "" {
+		role = factoryStepRole(kind)
+	}
+	return kind, role
+}
+
+// factoryParkResumeRole is the worker role of the step a prepared park hands
+// the item to, for a destination of kind that names no role of its own (a
+// spawn, a resume). The park recorded its ResumeTo from the derivation on the
+// journal before it was prepared, so the role is read from that same
+// derivation: without it an implementer park after a publish, which hands off
+// to the reviewer's spawn, would be read as the implementer's turn.
+func (c *FactoryController) factoryParkResumeRole(i FactoryItem, kind string) string {
+	if len(i.Effects) > 0 {
+		prior := factoryCopy(i)
+		prior.Effects = prior.Effects[:len(prior.Effects)-1]
+		if next := factoryResumeEffect(prior, c.now()); next != nil && next.Kind == kind {
+			return next.WorkerRole
+		}
+	}
+	return factoryStepRole(kind)
 }
 
 // providerLimitWait reports whether the item's next worker turn waits on a
@@ -304,11 +366,11 @@ func (c *FactoryController) providerLimitWait(i FactoryItem) (factoryProviderHol
 	if !c.planHoldPossible() {
 		return factoryProviderHold{}, false
 	}
-	kind, _ := c.factoryNextWorkerTurn(i)
+	kind, role := c.factoryNextWorkerTurn(i)
 	if kind == "" {
 		return factoryProviderHold{}, false
 	}
-	return c.providerHeld(i, kind)
+	return c.providerHeld(i, kind, role)
 }
 
 // planHoldPossible reports whether a plan reading could hold any turn on this

@@ -90,6 +90,9 @@ until the work it names lands.
 | PUT | `/api/external-agents` | setExternalAgents |  |
 | POST | `/api/external-agents/probe` | probeExternalAgent |  |
 | PUT | `/api/external-agents/projects` | allowExternalAgents |  |
+| PUT | `/api/external-agents/X/accounts/X` | setExternalAgentAccount |  |
+| DELETE | `/api/external-agents/X/accounts/X` | removeExternalAgentAccount |  |
+| PUT | `/api/external-agents/X/owner` | setExternalAgentOwner |  |
 | PUT | `/api/external-agents/X/secrets/X` | setExternalAgentSecret |  |
 | DELETE | `/api/external-agents/X/secrets/X` | deleteExternalAgentSecret |  |
 | GET | `/api/external-agents/registry` | agentRegistry |  |
@@ -110,8 +113,11 @@ until the work it names lands.
 | GET | `/api/factory/items/X/progress` | factoryWorkerProgress | which plan tasks the implementer's commits name; read-only git |
 | GET | `/api/factory/workers/X/transcript` | factoryWorkerTranscript | a worker with no running agent: its stored transcript, read without a runtime |
 | GET | `/api/factory/backlog?project=X` | backlog | one project's entries, in rank order |
+| GET | `/api/factory/backlog?project=X&kind=written` | writtenBacklog | what people and agents wrote, for the backlog picker |
 | POST | `/api/factory/backlog` | createBacklogEntry |  |
-| GET | `/api/factory/backlog/X` | — | dropped: no screen reads one entry alone; the list carries every field it shows |
+| GET | `/api/factory/backlog/X` | backlogEntry | why a note the picker could not drop was left |
+| GET | `/api/factory/backlog/notes` | backlogNotes | one page of review notes, with every area's count |
+| POST | `/api/factory/backlog/notes/close` | closeBacklogNotes | drops the chosen notes for one reason |
 | PUT | `/api/factory/backlog/X` | updateBacklogEntry |  |
 | DELETE | `/api/factory/backlog/X` | deleteBacklogEntry |  |
 | POST | `/api/factory/backlog/X/start` | startBacklogEntry | answers the entry and the working draft it became |

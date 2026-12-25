@@ -164,6 +164,36 @@ func factoryRoundHadFreshRun(r FactoryRound, key FactoryCheckKey) bool {
 	return false
 }
 
+// factoryRoundPendingFreshSince answers when the pending fresh run on the
+// round's head completed, from the newest completed freshrun effect and the
+// journal entry that recorded its completion. The wait ends from that time,
+// so a fresh run whose head never appears does not wait forever.
+func factoryRoundPendingFreshSince(i FactoryItem, r FactoryRound) (time.Time, bool) {
+	if r.FreshRunFrom == "" {
+		return time.Time{}, false
+	}
+	var effectID string
+	at := time.Time{}
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind == "freshrun" && e.Status == "completed" {
+			effectID, at = e.ID, e.CreatedAt
+			break
+		}
+	}
+	if effectID == "" {
+		return time.Time{}, false
+	}
+	for n := len(i.History) - 1; n >= 0; n-- {
+		ev := i.History[n]
+		if ev.Kind == "effect_completed" && ev.EffectID == effectID {
+			at = ev.At
+			break
+		}
+	}
+	return at, true
+}
+
 // factoryRoundFlakyRecorded reports whether the round already records key as
 // flaky: a re-run passed and cleared it.
 func factoryRoundFlakyRecorded(r FactoryRound, key FactoryCheckKey) bool {
@@ -222,6 +252,9 @@ func factoryRoundHeadsMoved(i *FactoryItem, outcome FactoryOutcome, now time.Tim
 		r.Reruns = nil
 		r.TargetWait = nil
 		r.CarriedReviewFrom = ""
+		// A pending fresh run's head has now moved to this one: its memory of
+		// the checks that had the fresh run stays with the round (spec N7).
+		r.FreshRunFrom = ""
 		factoryRoundPrePushPassed(i, now, effectID, outcome)
 		if outcome.Report != nil && outcome.Report.HeadSHA != "" {
 			r.CarriedReviewFrom = outcome.Report.HeadSHA
@@ -354,6 +387,21 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 	if len(failed) == 0 {
 		factoryRoundClearTargetWait(i, r, now, "the round's checks no longer fail; the wait on the target ends")
 		return false, ""
+	}
+	// A fresh run the forge accepted whose new head has not appeared yet: the
+	// item waits for the head that request makes and derives nothing for the
+	// head the run started from while the wait lasts. When the head has not
+	// moved for the item's checks-wait time after the effect completed, the
+	// wait ends and the failure goes on as one that had its fresh run (spec N6,
+	// N7).
+	if r.FreshRunFrom != "" && r.FreshRunFrom == r.HeadSHA {
+		conf := i.Approvals[len(i.Approvals)-1].Config
+		since, ok := factoryRoundPendingFreshSince(*i, *r)
+		if !ok || conf.CIWaitSeconds <= 0 || now.Sub(since) < time.Duration(conf.CIWaitSeconds)*time.Second {
+			i.State = "checking"
+			return true, ""
+		}
+		r.FreshRunFrom = ""
 	}
 	if observed.TargetCheckHead != "" {
 		r.TargetHead = observed.TargetCheckHead
@@ -1067,7 +1115,21 @@ func factoryNext(i *FactoryItem, kind, role string, round int, now time.Time) *F
 // the scheduler, which holds the journal view, restacks at the boundary
 // instead. `next` is therefore what the item says it continues into, and the
 // restack rule can still revise it at the boundary it belongs to.
+// factoryResumeTo is the kind of the step the resume at the end of the journal
+// continues into, or "" when it derives none (see factoryResumeEffect).
 func factoryResumeTo(i FactoryItem, now time.Time) string {
+	if e := factoryResumeEffect(i, now); e != nil {
+		return e.Kind
+	}
+	return ""
+}
+
+// factoryResumeEffect is the effect the item continues into when its next step
+// is derived from the journal alone (no fresh observation): the step a status
+// route names as `next` and the worker role it runs as. Its derivation clears a
+// decision on a copy as a retry would, so the step is the one after the retry
+// rather than the stop itself.
+func factoryResumeEffect(i FactoryItem, now time.Time) *FactoryEffect {
 	cleared := factoryCopy(i)
 	cleared.Decision = nil
 	if i.Decision != nil {
@@ -1129,16 +1191,17 @@ func factoryResumeTo(i FactoryItem, now time.Time) string {
 		// asked the person a question and is not finished: its next step is the
 		// round's next implement, never a publish of a head the question may
 		// still change.
-		if step := factoryUnpublishedRoundStep(i); step != "" {
-			return step
+		step := "publish"
+		if owed := factoryUnpublishedRoundStep(i); owed != "" {
+			step = owed
 		}
-		return "publish"
+		return &FactoryEffect{Kind: step, WorkerRole: "implementer"}
 	}
 	_, e, err := AdvanceFactory(cleared, FactoryObservation{}, now)
 	if err != nil || e == nil {
-		return ""
+		return nil
 	}
-	return e.Kind
+	return e
 }
 
 // factoryRoundUnpublished reports whether the item's newest round published a
@@ -2856,6 +2919,9 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				if len(i.Rounds) == 0 {
 					return i, nil, fmt.Errorf("factory: no round after reviewer park")
 				}
+				if len(i.Approvals) == 0 {
+					return i, nil, fmt.Errorf("factory: no approval after reviewer park")
+				}
 				// The reviewer read this head while its checks were still running,
 				// so the round's evidence is copied here as it is after a publish:
 				// the join below is on what the forge says now, not on what it said
@@ -4374,6 +4440,7 @@ func factoryRoundMovesTo(r *FactoryRound, head string) {
 		r.Reruns = nil
 		r.TargetWait = nil
 		r.FreshRuns = nil
+		r.FreshRunFrom = ""
 	}
 	r.HeadSHA = head
 }
@@ -4787,25 +4854,12 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 		}
 		factoryRoundHeadsMoved(&i, outcome, now, effectID, "the update merged the target branch's head and pushed it; the item waits on its checks")
 	case "freshrun":
-		if outcome.HeadSHA == "" || outcome.TreeSHA == "" || outcome.BaseSHA == "" {
-			// The forge could not ask for a fresh run: the check is recorded
-			// as skipped and the item goes back as it always did (design D6,
-			// fresh-ci-run).
-			if len(i.Rounds) == 0 {
-				return item, fmt.Errorf("factory: missing round")
-			}
-			r := &i.Rounds[len(i.Rounds)-1]
-			for _, rr := range outcome.Reruns {
-				if _, ok := factoryRoundRerun(*r, rr.Key); ok {
-					continue
-				}
-				r.Reruns = append(r.Reruns, rr)
-			}
-			i.State = "checking"
-			break
+		if len(i.Rounds) == 0 {
+			return item, fmt.Errorf("factory: missing round")
 		}
-		if len(i.Rounds) > 0 {
-			r := &i.Rounds[len(i.Rounds)-1]
+		r := &i.Rounds[len(i.Rounds)-1]
+		headMoved := outcome.HeadSHA != "" && outcome.TreeSHA != "" && outcome.BaseSHA != ""
+		if outcome.FreshRunPending || headMoved {
 			// One fresh run tests every failed check, so the head it made
 			// remembers each of them: failing again is the work's own failure
 			// and never put down to an older target again (spec N1). Read the
@@ -4816,6 +4870,28 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 				}
 				r.FreshRuns = append(r.FreshRuns, c.Key)
 			}
+		}
+		if outcome.FreshRunPending {
+			// The forge accepted the request and its new head has not appeared
+			// yet. Remember which head it was asked from, so the head it makes
+			// keeps FreshRuns when adopted and a later push starts again (spec
+			// N6, N7).
+			r.FreshRunFrom = r.HeadSHA
+			i.State = "checking"
+			break
+		}
+		if !headMoved {
+			// The forge could not ask for a fresh run: the check is recorded
+			// as skipped and the item goes back as it always did (design D6,
+			// fresh-ci-run).
+			for _, rr := range outcome.Reruns {
+				if _, ok := factoryRoundRerun(*r, rr.Key); ok {
+					continue
+				}
+				r.Reruns = append(r.Reruns, rr)
+			}
+			i.State = "checking"
+			break
 		}
 		factoryRoundHeadsMoved(&i, outcome, now, effectID, "the fresh run merged the target branch's head and pushed it; the item waits on its checks")
 	case "create_pr":
@@ -5261,6 +5337,11 @@ type FactoryController struct {
 	// read here (factory_provider_pool_schedule.go). It is guarded by obsMu.
 	// Nil serves no count rather than zero.
 	providerSlotProbe func(provider string, slots int) (int, bool)
+	// marshalTurn names the provider the always-on Marshal thread is running a
+	// turn on now, or "" when it runs none or its provider is not known. It is
+	// guarded by obsMu and called under the controller's lock, so it must
+	// answer from memory (priority routing R7). Nil answers "".
+	marshalTurn func() string
 	// hostReachMu guards reach, each host's reachability as the home last
 	// knew it (multi-host factory design H7, decision 1): a host is
 	// unreachable when its tunnel is down, or its capacity call has failed
@@ -6615,6 +6696,12 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	// journal is listed, so this pass reads the answered item and the queue never
 	// reports a wait on a person who has nothing to decide (design D5, D7).
 	if err := c.passStep("refuseWorkerRequests", func() error { return c.refuseWorkerRequests(ctx) }); err != nil {
+		return err
+	}
+	// A worker waiting on a person's permission is a person's time. The journal
+	// records when the pass saw the wait start and end, after the factory has
+	// answered the requests that are its own, so those never read as a wait.
+	if err := c.passStep("recordWorkerPermissions", func() error { return c.recordWorkerPermissions(ctx) }); err != nil {
 		return err
 	}
 	// A merge declined for a moved target goes ahead on the updated head once
@@ -8001,7 +8088,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 						if _, _, waiting := c.providerWait(i); waiting {
 							return nil
 						}
-						if _, held := c.providerHeld(i, e.Kind); held {
+						if _, held := c.providerHeld(i, e.Kind, e.WorkerRole); held {
 							return nil
 						}
 					}
@@ -8021,7 +8108,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 						// is sent when the pause lifts (factory_provider_limits.go).
 						return nil
 					}
-					if _, held := c.providerHeld(i, e.Kind); held {
+					if _, held := c.providerHeld(i, e.Kind, e.WorkerRole); held {
 						// The provider's plan is too full to start the turn on, so it
 						// waits for the window that is full to reset rather than
 						// spending the turn on a refusal (factory_provider_usage.go,
@@ -8299,7 +8386,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		// A step whose provider's plan is too full to start a turn on is refused
 		// before the lane is taken, so the item holds none while it waits
 		// (factory_provider_usage.go, plan 4 decision 2).
-		if _, held := c.providerHeld(i, kind); held {
+		if _, held := c.providerHeld(i, kind, role); held {
 			gated = true
 			gatedKind, gatedRole = kind, role
 			return false
@@ -8638,7 +8725,7 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 		c.noteStepWant(i, i, factoryWaitSlot, e.Kind, e.WorkerRole)
 		return nil
 	}
-	// An implementer turn of an approved implementer pool takes the first
+	// An implementer or reviewer turn of an approved pool takes the first
 	// route whose profile has a reservation free and is not temporarily
 	// unavailable (factory provider pools design). The selection and the
 	// journal write are both under c.mu, and the reservations are derived
@@ -8648,24 +8735,36 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 	// chooses again.
 	var poolRoute *FactoryProviderPoolRoute
 	var poolReason string
-	if e.Kind == "implement" && e.PoolRoute == nil {
-		if routes := factoryApprovedPoolRoutes(i); len(routes) > 0 {
+	if factoryPooledTurn(e.Kind) && e.PoolRoute == nil {
+		if routes := factoryApprovedPoolRoutes(i, e.Kind); len(routes) > 0 {
 			settings, _, serr := c.store.HostSettings()
 			if serr != nil {
 				settings = FactoryHostSettings{}
 			}
 			items, now := c.store.List(), c.now()
-			urgentReason := factoryPoolUrgentReason(i, e, items)
-			ordered := factoryOrderPoolRoutes(routes, settings.ProviderBudgets, urgentReason != "", c.factoryMaySpill(settings, now))
-			capacity := c.factoryPoolCapacityFor(ordered, items, settings, now)
-			route, ok := factorySelectPoolRoute(ordered, capacity, now)
+			tier := factoryPoolTier(i, items)
+			conf := factoryItemConfig(i)
+			poolName := conf.ImplementerPool
+			if e.Kind == "review" {
+				poolName = conf.ReviewerPool
+			}
+			order := factoryPoolOrderFor(settings, poolName, tier)
+			planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, order, settings.WaitForFullSpeed, c.factoryMaySpill(settings, now))
+			capacity := c.factoryPoolCapacityFor(routes, items, settings, now)
+			route, extra, ok := factorySelectPoolRoute(planned, capacity, now)
 			if !ok {
 				c.mu.Unlock()
 				c.notePoolWant(i, e.Kind, e.WorkerRole)
 				return nil
 			}
 			poolRoute = &route
-			poolReason = factoryPoolChoiceReason(route, settings.ProviderBudgets, urgentReason)
+			missed := ""
+			if len(planned) > 0 {
+				if first := factoryPoolRouteProfile(planned[0].Route); first != "" && first != factoryPoolRouteProfile(route) {
+					missed = first
+				}
+			}
+			poolReason = factoryPoolChoiceReason(tier, missed, extra)
 		}
 	}
 	// Reserve before prepared → dispatched. A drain that is installing or draining
@@ -8926,7 +9025,7 @@ func (c *FactoryController) advanceDelegated(ctx context.Context, items []Factor
 				// pause lifts.
 				continue
 			}
-			if _, held := c.providerHeld(item, e.Kind); held {
+			if _, held := c.providerHeld(item, e.Kind, e.WorkerRole); held {
 				// The continuation spends a turn on a provider whose plan is too
 				// full to start one; it is sent when the window resets or a
 				// reading drops below the threshold (plan 4 decision 2).
@@ -10452,7 +10551,11 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		criteria := factoryCloneResolvedCriteria(c.AcceptanceCriteriaFreeze)
 		criteriaDigest := factoryAcceptanceCriteriaDigest(criteria)
-		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHashFor(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot, criteriaDigest, i.Draft.Pictures), Config: factoryCloneConfig(i.Draft.Config), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, Pictures: factoryClonePictures(i.Draft.Pictures), ApprovedAt: now}
+		approvalConfig := i.Draft.Config
+		if c.ConfigFreeze != nil {
+			approvalConfig = *c.ConfigFreeze
+		}
+		a := FactoryApproval{Revision: uint64(len(i.Approvals) + 1), Plan: i.Draft.Plan, Spec: i.Draft.Spec, PlanFrom: factoryCloneSource(i.Draft.PlanFrom), SpecFrom: factoryCloneSource(i.Draft.SpecFrom), PlanHash: factoryApprovalHashFor(i.Draft.Plan, i.Draft.Spec, i.Draft.EditSnapshot, criteriaDigest, i.Draft.Pictures), Config: factoryCloneConfig(approvalConfig), EditSnapshot: factoryCloneSnapshot(i.Draft.EditSnapshot), AcceptanceCriteria: criteria, AcceptanceCriteriaDigest: criteriaDigest, Pictures: factoryClonePictures(i.Draft.Pictures), ApprovedAt: now}
 		if c.ImplementerFreeze != nil && c.ReviewerFreeze != nil {
 			// The resolved pair this revision freezes rides the same append as
 			// the approval, so a later default change cannot reach it.
@@ -10460,6 +10563,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		}
 		a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
 		a.ImplementerPoolRoutes = factoryClonePoolRoutes(c.ImplementerPoolFreeze)
+		a.ReviewerPoolRoutes = factoryClonePoolRoutes(c.ReviewerPoolFreeze)
 		i.Approvals = append(i.Approvals, a)
 		i.Grants = append(i.Grants, FactoryGrant{ID: c.RequestID, Reason: "initial approval", AdditionalRounds: a.Config.MaxRounds, At: now})
 		i.State = "queued"
@@ -10478,7 +10582,11 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if p != nil {
 			// An approval's attribution is journalled beside the approval it
 			// describes, never instead of it.
-			i.History = append(i.History, p.event("approve", "draft approved and queued", "", now))
+			message := "draft approved and queued"
+			if c.ConfigFreeze != nil {
+				message = "draft approved and queued, on the approver's own account"
+			}
+			i.History = append(i.History, p.event("approve", message, "", now))
 		}
 	case "discard":
 		// A discard ends an unapproved draft in a new terminal state (spec 1
@@ -10680,6 +10788,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			}
 			a.PrePublish = factoryClonePrePublish(c.PrePublishFreeze)
 			a.ImplementerPoolRoutes = factoryClonePoolRoutes(c.ImplementerPoolFreeze)
+			a.ReviewerPoolRoutes = factoryClonePoolRoutes(c.ReviewerPoolFreeze)
 			i.Approvals = append(i.Approvals, a)
 		} else {
 			// A route-only retry: the plan and the specification are carried

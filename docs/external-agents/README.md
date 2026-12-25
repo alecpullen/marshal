@@ -369,6 +369,48 @@ OpenCode `1.18.18` offers no `modes`; it offers `build` and `plan` as a config
 option named `mode`, and `session/set_config_option` changes it. `plan` is the
 mode it asks in and `build` the one it acts in.
 
+## Accounts
+
+One agent can hold several sign-ins: an account is a name, the person it belongs
+to and a folder of its own under `<data dir>/agent-accounts/<agent>/<account>`.
+
+```
+marshal agents account add claude sam --label Sam --person sam@example.com
+marshal agents login claude sam
+```
+
+`login` runs the agent's own sign-in program in this terminal with
+`CLAUDE_CONFIG_DIR` set to the account's folder and passes no arguments. Each
+account is listed after its agent as `claude@sam` and works wherever an agent is
+named. `marshal agents account remove claude sam` stops offering it and keeps
+its folder, because it holds a person's sign-in and conversations;
+`marshal agents list` shows each account under its agent.
+
+Three limits can be turned on; all are off by default. They keep people apart in
+normal use and are not a lock: everything runs as one user on this machine, so
+anyone who can use the Studio could reach another person's sign-in on purpose.
+
+- **Only the owner sends messages on an account.** Set `ownerOnly` with
+  `marshal agents account add ... --person LOGIN --owner-only`, or on a sign-in
+  through the account and owner routes (including the agent's own sign-in,
+  `PUT /api/external-agents/{name}/owner`). Others can still read the
+  conversation, and the owner is matched without case. Marshal's own turns
+  ignore the limit. Limiting needs a trusted identity header; otherwise it is
+  refused, because nobody could send.
+- **A provider takes only some people's work.** `people` in a provider budget
+  (`[factory]` host settings) lists the logins whose approved work may use that
+  provider. Empty is everyone's. It is applied when work is approved: routes to
+  that provider are skipped, a pool left with no route is refused, and a pinned
+  route to it is refused. Work already approved keeps the routes it froze, and
+  the daemon's own socket (the owner) uses every provider.
+- **A project's Claude work uses the approver's account.** Setting a project's
+  `agentAccount` to `approver` moves each external agent route to an account of
+  that agent that belongs to the person approving: the account named when it is
+  theirs, else the agent's own sign-in when it is theirs, else their first
+  account by name. Options are kept. An approver with no account there is told
+  so and nobody else's account is used. A hand-chosen route change keeps the
+  account it names, and the draft keeps the account it stated.
+
 ## Allowing a project
 
 An external agent loads the project's own settings and hooks, and one driven by

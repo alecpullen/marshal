@@ -184,6 +184,30 @@
     "body": []
   },
   {
+    "method": "backlogEntry",
+    "http": "GET",
+    "path": "/api/factory/backlog/entry-1",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "backlogNotes",
+    "http": "GET",
+    "path": "/api/factory/backlog/notes",
+    "query": [
+      "after",
+      "area",
+      "collapse",
+      "group",
+      "limit",
+      "path",
+      "project",
+      "q",
+      "severity"
+    ],
+    "body": []
+  },
+  {
     "method": "budgets",
     "http": "GET",
     "path": "/api/budgets",
@@ -231,6 +255,18 @@
     "path": "/api/clients",
     "query": [],
     "body": []
+  },
+  {
+    "method": "closeBacklogNotes",
+    "http": "POST",
+    "path": "/api/factory/backlog/notes/close",
+    "query": [],
+    "body": [
+      "ids",
+      "projectRoot",
+      "reason",
+      "requestId"
+    ]
   },
   {
     "method": "closeTerminal",
@@ -1862,6 +1898,13 @@
     ]
   },
   {
+    "method": "removeExternalAgentAccount",
+    "http": "DELETE",
+    "path": "/api/external-agents/agent-1/accounts/sam",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "removeHost",
     "http": "DELETE",
     "path": "/api/hosts/host-1",
@@ -2265,6 +2308,24 @@
     "body": [
       "id",
       "value"
+    ]
+  },
+  {
+    "method": "setExternalAgentAccount",
+    "http": "PUT",
+    "path": "/api/external-agents/agent-1/accounts/sam",
+    "query": [],
+    "body": [
+      "label"
+    ]
+  },
+  {
+    "method": "setExternalAgentOwner",
+    "http": "PUT",
+    "path": "/api/external-agents/agent-1/owner",
+    "query": [],
+    "body": [
+      "ownerOnly"
     ]
   },
   {
@@ -2691,6 +2752,16 @@
     "path": "/api/factory/working-drafts",
     "query": [
       "projectRoot"
+    ],
+    "body": []
+  },
+  {
+    "method": "writtenBacklog",
+    "http": "GET",
+    "path": "/api/factory/backlog",
+    "query": [
+      "kind",
+      "project"
     ],
     "body": []
   },

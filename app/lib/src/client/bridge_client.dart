@@ -1623,6 +1623,34 @@ class BridgeClient {
     ),
   );
 
+  /// PUT /api/external-agents/{name}/accounts/{account}: adds or changes one
+  /// account. A field left out is left as it was.
+  Future<void> setExternalAgentAccount(
+    String name,
+    String account,
+    ExternalAgentAccountUpdate update,
+  ) => _put(
+    '/api/external-agents/${Uri.encodeComponent(name)}/accounts/'
+    '${Uri.encodeComponent(account)}',
+    update,
+  );
+
+  /// DELETE on the same path: stops offering the account and keeps its folder.
+  Future<void> removeExternalAgentAccount(String name, String account) => _send(
+    Request(
+      method: 'DELETE',
+      path:
+          '/api/external-agents/${Uri.encodeComponent(name)}/accounts/'
+          '${Uri.encodeComponent(account)}',
+    ),
+  );
+
+  /// PUT /api/external-agents/{name}/owner: whose the agent's own sign-in is.
+  Future<void> setExternalAgentOwner(
+    String name,
+    ExternalAgentOwnerUpdate update,
+  ) => _put('/api/external-agents/${Uri.encodeComponent(name)}/owner', update);
+
   // The ACP registry (docs/external-agents/design.md, D1, D2, D7 and D8): what
   // can be installed on this machine, one install as it runs, and the way back
   // to the version it replaced. Nothing is fetched until a person asks: the
@@ -3176,6 +3204,66 @@ class BridgeClient {
     ]);
   }
 
+  /// GET /api/factory/backlog?kind=written: what a person or an agent wrote.
+  /// A daemon older than the parameter answers every entry, so a caller still
+  /// looks at each entry's source.
+  Future<List<BacklogEntry>> writtenBacklog(String projectRoot) async => [
+    for (final entry in await _listIn(
+      '/api/factory/backlog',
+      'entries',
+      BacklogEntry.fromJson,
+      query: {'project': projectRoot, 'kind': 'written'},
+    ))
+      if (entry.source.kind != 'factory') entry,
+  ];
+
+  /// GET /api/factory/backlog/{id}: one entry as stored now.
+  Future<BacklogEntry> backlogEntry(String id) async {
+    final body = await _objectOf<Map<String, dynamic>>(
+      '/api/factory/backlog/${Uri.encodeComponent(id)}',
+      (json) => json,
+    );
+    return BacklogEntry.fromJson(body['entry'] as Map<String, dynamic>);
+  }
+
+  /// GET /api/factory/backlog/notes: one page of a project's review notes,
+  /// with every area's count. Notes that say the same about a file are one
+  /// row. [byFile] keeps each file's rows together and counts them.
+  Future<BacklogNotes> backlogNotes(
+    String projectRoot, {
+    String? area,
+    String? path,
+    String? severity,
+    String? text,
+    String? after,
+    int? limit,
+    bool byFile = false,
+  }) => _objectOf(
+    '/api/factory/backlog/notes',
+    BacklogNotes.fromJson,
+    query: {
+      'project': projectRoot,
+      'collapse': '1',
+      'area': ?area,
+      'path': ?path,
+      'severity': ?severity,
+      'q': ?text,
+      'after': ?after,
+      if (limit != null) 'limit': '$limit',
+      if (byFile) 'group': 'file',
+    },
+  );
+
+  /// POST /api/factory/backlog/notes/close: drops up to 500 review notes for
+  /// one reason, and answers which it left alone.
+  Future<BacklogNotesClosed> closeBacklogNotes(BacklogNotesClose close) =>
+      _objectOf(
+        '/api/factory/backlog/notes/close',
+        BacklogNotesClosed.fromJson,
+        method: 'POST',
+        body: close,
+      );
+
   /// POST /api/factory/backlog: adds one entry, and answers it as stored.
   Future<BacklogEntry> createBacklogEntry(BacklogEntryCreate c) async {
     final body = await _objectOf<Map<String, dynamic>>(
@@ -3911,6 +3999,9 @@ const sendCodeTurnInFlight = 'turn_in_flight';
 const sendCodeRefused = 'send_refused';
 const sendCodeOutcomeUnknown = 'send_outcome_unknown';
 const sendCodeNoReceipt = 'no_send_receipt';
+
+/// Only the account's owner may send here: nothing was admitted.
+const sendCodeAccountOwner = 'account_owner';
 
 /// The code a daemon that is updating answers an independent send with: the
 /// work was deferred before its first side effect, so nothing was started and

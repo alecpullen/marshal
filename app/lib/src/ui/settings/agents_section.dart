@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/agent_accounts_model.dart';
 import '../../model/agents_model.dart';
 import '../../model/agent_registry_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
@@ -8,6 +9,7 @@ import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import '../sections/detail_host.dart' show openDetail;
 import '../sections/section_page.dart';
+import 'agent_accounts_page.dart';
 import 'agent_registry_sheet.dart' show showAgentRegistrySheet;
 
 /// Settings' Agents section (docs/external-agents/design.md, plan 2 task 10):
@@ -25,9 +27,14 @@ class AgentsSection extends StatelessWidget {
     this.registry,
     this.state,
     this.machine = 'this machine',
+    this.accounts,
   });
 
   final AgentsModel model;
+
+  /// The accounts of this host's agents. With it, an agent that signs in opens
+  /// its own page; without it, every agent opens its settings alone.
+  final AgentAccountsModel? accounts;
 
   /// The ACP registry this host can install from (plan 3 Task 9). Without one
   /// there is nothing to browse, and the section offers no such action.
@@ -46,8 +53,22 @@ class AgentsSection extends StatelessWidget {
     // Listening here, not only in the page, so the empty words follow a daemon
     // that turns out to be too old to run an external agent at all.
     return AnimatedBuilder(
-      animation: model,
-      builder: (context, _) => _page(context),
+      animation: Listenable.merge([model, ?accounts]),
+      builder: (context, _) {
+        final accounts = this.accounts;
+        final open = accounts?.openAgent;
+        if (accounts == null || open == null) return _page(context);
+        final row = model.items
+            .where((r) => r.kind == AgentRowKind.configured && r.id == open)
+            .firstOrNull;
+        return AgentAccountsPage(
+          model: accounts,
+          agent: row,
+          machine: machine,
+          state: state,
+          onSettings: row == null ? null : () => _settings(context, row),
+        );
+      },
     );
   }
 
@@ -83,7 +104,12 @@ class AgentsSection extends StatelessWidget {
         description: row.description,
         value: row.value,
         onTap: switch (row.kind) {
-          AgentRowKind.configured => onTap,
+          AgentRowKind.configured =>
+            _hasAccounts(row)
+                ? () {
+                    accounts!.open(row.id);
+                  }
+                : onTap,
           // A found agent is added as what the catalog knows it to be, so its
           // row opens that detail unsaved; one that is not installed has
           // nothing to add and says what is missing and where to install it.
@@ -102,6 +128,33 @@ class AgentsSection extends StatelessWidget {
       ),
     );
   }
+
+  /// Whether a configured agent has a page of its own: one that signs in with
+  /// its own program, or can keep accounts.
+  bool _hasAccounts(AgentRow row) =>
+      accounts != null && (row.ownSignIn || _program(row) == 'claude');
+
+  static String _program(AgentRow row) {
+    final line = row.program.isNotEmpty
+        ? row.program
+        : row.commandLine.split(' ').first;
+    return line.split(RegExp(r'[/\\]')).last;
+  }
+
+  /// The settings for how an agent runs, as its row always opened them.
+  void _settings(BuildContext context, AgentRow row) =>
+      openSectionDetail<AgentRow>(
+        context,
+        model: model,
+        item: row,
+        title: row.title,
+        detail: (context, row) => _AgentDetail(
+          model: model,
+          row: row,
+          machine: machine,
+          registry: registry,
+        ),
+      );
 
   /// Opens the ACP registry, where an agent that is not on this machine comes
   /// from (plan 3 Task 9).

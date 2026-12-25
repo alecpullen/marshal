@@ -92,6 +92,119 @@ void main() {
     ),
   ]);
 
+  test('the identity is read once for the whole app', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/identity',
+      const FakeReply(
+        200,
+        headers: {'content-type': 'application/json'},
+        body:
+            '{"actor":{"kind":"user","name":"sam@example.com"},'
+            '"configured":true,"trusted":true}',
+      ),
+    );
+
+    expect(await fixture.store.person('local'), 'sam@example.com');
+    expect(await fixture.store.person('local'), 'sam@example.com');
+    final reads = fixture
+        .requests('local')
+        .where((request) => request.uri == '/api/identity');
+    expect(reads, hasLength(1));
+  });
+
+  test('a host that changed reach reads its caller identity again', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/identity',
+      const FakeReply(
+        200,
+        headers: {'content-type': 'application/json'},
+        body:
+            '{"actor":{"kind":"user","name":"sam@example.com"},'
+            '"configured":true,"trusted":true}',
+      ),
+    );
+    expect(await fixture.store.person('local'), 'sam@example.com');
+
+    // The host drops and comes back behind a daemon that answers as someone
+    // else: the cached answer was for the host that went away.
+    await fixture.frames['local']!.end();
+    fixture.clock.advance(const Duration(milliseconds: 500));
+    await eventually(
+      () => fixture.store.reach('local') == HostReach.unreachable,
+    );
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/identity',
+      const FakeReply(
+        200,
+        headers: {'content-type': 'application/json'},
+        body:
+            '{"actor":{"kind":"user","name":"bob@example.com"},'
+            '"configured":true,"trusted":true}',
+      ),
+    );
+    fixture.frames['local']!
+      ..reopen()
+      ..write(': hb\n\n');
+    fixture.clock.advance(const Duration(seconds: 2));
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+
+    expect(await fixture.store.person('local'), 'bob@example.com');
+    final reads = fixture
+        .requests('local')
+        .where((request) => request.uri == '/api/identity');
+    expect(reads, hasLength(2));
+  });
+
+  test('a forgotten host does not keep its caller identity', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/identity',
+      const FakeReply(
+        200,
+        headers: {'content-type': 'application/json'},
+        body:
+            '{"actor":{"kind":"user","name":"sam@example.com"},'
+            '"configured":true,"trusted":true}',
+      ),
+    );
+    expect(await fixture.store.person('local'), 'sam@example.com');
+
+    // The host is forgotten and later listed again as a fresh one, now
+    // answering as someone else.
+    await fixture.frames['local']!.end();
+    fixture.frames['local']!.reopen();
+    fixture.registry.forget('local');
+    await settle();
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/identity',
+      const FakeReply(
+        200,
+        headers: {'content-type': 'application/json'},
+        body:
+            '{"actor":{"kind":"user","name":"bob@example.com"},'
+            '"configured":true,"trusted":true}',
+      ),
+    );
+    await fixture.registry.discover();
+    await eventually(
+      () => fixture.store.agents(host: 'local').isNotEmpty,
+      reason: 'a host listed again is read afresh',
+    );
+    expect(await fixture.store.person('local'), 'bob@example.com');
+  });
+
   test('snapshot populates', () async {
     final fixture = await fixtureWith();
     await fixture.refresh();

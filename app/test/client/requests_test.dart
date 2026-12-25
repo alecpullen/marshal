@@ -859,6 +859,25 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     () => c.probeExternalAgent(const AgentProbeRequest()),
   );
   await r.call(
+    'setExternalAgentAccount',
+    () => c.setExternalAgentAccount(
+      'agent-1',
+      'sam',
+      const ExternalAgentAccountUpdate(label: 'Sam'),
+    ),
+  );
+  await r.call(
+    'removeExternalAgentAccount',
+    () => c.removeExternalAgentAccount('agent-1', 'sam'),
+  );
+  await r.call(
+    'setExternalAgentOwner',
+    () => c.setExternalAgentOwner(
+      'agent-1',
+      const ExternalAgentOwnerUpdate(ownerOnly: false),
+    ),
+  );
+  await r.call(
     'allowExternalAgents',
     () => c.allowExternalAgents(
       const ExternalAgentsAllow(root: root, allowed: true),
@@ -1205,6 +1224,32 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // The backlog and the project settings.
   await r.call('backlog', () => c.backlog(root));
+  await r.call('writtenBacklog', () => c.writtenBacklog(root));
+  await r.call('backlogEntry', () => c.backlogEntry('entry-1'));
+  await r.call(
+    'backlogNotes',
+    () => c.backlogNotes(
+      root,
+      area: 'web/bridge',
+      path: 'web/bridge/server.go',
+      severity: 'should-fix',
+      text: 'timer',
+      after: 'entry-1',
+      limit: 50,
+      byFile: true,
+    ),
+  );
+  await r.call(
+    'closeBacklogNotes',
+    () => c.closeBacklogNotes(
+      const BacklogNotesClose(
+        requestID: 'request-1',
+        projectRoot: root,
+        iDs: ['entry-1'],
+        reason: 'not worth doing',
+      ),
+    ),
+  );
   await r.call(
     'createBacklogEntry',
     () => c.createBacklogEntry(

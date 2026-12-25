@@ -2048,6 +2048,7 @@ class BacklogEntry {
     required this.source,
     this.started,
     this.note,
+    this.check,
     required this.version,
     required this.createdAt,
     required this.updatedAt,
@@ -2070,6 +2071,8 @@ class BacklogEntry {
   final BacklogSource source;
   final BacklogStart? started;
   final String? note;
+  /// Check is the background check's latest answer about a review note.
+  final BacklogCheck? check;
   final int version;
   final String createdAt;
   final String updatedAt;
@@ -2100,6 +2103,10 @@ class BacklogEntry {
         BacklogStart.fromJson,
       ),
       note: json['note'] as String?,
+      check: _objectOrNull(
+        json['check'],
+        BacklogCheck.fromJson,
+      ),
       version: (json['version'] as num).toInt(),
       createdAt: json['createdAt'] as String,
       updatedAt: json['updatedAt'] as String,
@@ -2134,9 +2141,65 @@ class BacklogEntry {
     if (note != null) {
       json['note'] = note;
     }
+    if (check != null) {
+      json['check'] = check!.toJson();
+    }
     json['version'] = version;
     json['createdAt'] = createdAt;
     json['updatedAt'] = updatedAt;
+    return json;
+  }
+}
+
+/// BacklogCheck is what the background check found about a review note.
+class BacklogCheck {
+  const BacklogCheck({
+    required this.answer,
+    required this.reason,
+    this.of,
+    required this.commit,
+    required this.model,
+    required this.at,
+    this.judged,
+  });
+
+  /// Answer is fixed, outdated, duplicate, not_worth, still or unsure.
+  final String answer;
+  final String reason;
+  /// Of is the entry this one repeats, for duplicate.
+  final String? of;
+  final String commit;
+  final String model;
+  final String at;
+  /// Judged is agreed when the note was closed on this answer by a person,
+  /// and refused when a person kept or reopened it. Empty is not judged.
+  final String? judged;
+
+  factory BacklogCheck.fromJson(Map<String, dynamic> json) {
+    return BacklogCheck(
+      answer: json['answer'] as String,
+      reason: json['reason'] as String,
+      of: json['of'] as String?,
+      commit: json['commit'] as String,
+      model: json['model'] as String,
+      at: json['at'] as String,
+      judged: json['judged'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['answer'] = answer;
+    json['reason'] = reason;
+    if (of != null) {
+      json['of'] = of;
+    }
+    json['commit'] = commit;
+    json['model'] = model;
+    json['at'] = at;
+    if (judged != null) {
+      json['judged'] = judged;
+    }
     return json;
   }
 }
@@ -2311,6 +2374,7 @@ class BacklogEntryUpdate {
     this.tags,
     this.links,
     this.priority,
+    this.note,
     this.state,
     this.before,
     this.after,
@@ -2326,6 +2390,9 @@ class BacklogEntryUpdate {
   /// stored as empty. A pointer because absent and set to normal are different
   /// edits.
   final String? priority;
+  /// Note says why the entry is dropped. It is accepted only with State
+  /// dropped, at most 500 characters. Reopening an entry clears it.
+  final String? note;
   /// open | dropped
   final String? state;
   final String? before;
@@ -2346,6 +2413,7 @@ class BacklogEntryUpdate {
         (value) => _object(value, BacklogLink.fromJson),
       ),
       priority: json['priority'] as String?,
+      note: json['note'] as String?,
       state: json['state'] as String?,
       before: json['before'] as String?,
       after: json['after'] as String?,
@@ -2373,6 +2441,9 @@ class BacklogEntryUpdate {
     if (priority != null) {
       json['priority'] = priority;
     }
+    if (note != null) {
+      json['note'] = note;
+    }
     if (state != null) {
       json['state'] = state;
     }
@@ -2382,6 +2453,312 @@ class BacklogEntryUpdate {
     if (after != null) {
       json['after'] = after;
     }
+    return json;
+  }
+}
+
+/// BacklogNote is one review note: the entry, with what its notes say about
+/// where it is and how serious it was. Path and Severity are empty when the
+/// notes do not say.
+class BacklogNote {
+  const BacklogNote({
+    required this.entry,
+    required this.area,
+    this.path,
+    this.line,
+    this.severity,
+    this.also,
+  });
+
+  final BacklogEntry entry;
+  final String area;
+  final String? path;
+  final int? line;
+  /// nit | should-fix | blocking
+  final String? severity;
+  /// Also names the other notes that say the same about the same file, when
+  /// the request asked for them to be collapsed into this one.
+  final List<String>? also;
+
+  factory BacklogNote.fromJson(Map<String, dynamic> json) {
+    return BacklogNote(
+      entry: _object(
+        json['entry'],
+        BacklogEntry.fromJson,
+      ),
+      area: json['area'] as String,
+      path: json['path'] as String?,
+      line: (json['line'] as num?)?.toInt(),
+      severity: json['severity'] as String?,
+      also: _listOrNull(
+        json['also'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['entry'] = entry.toJson();
+    json['area'] = area;
+    if (path != null) {
+      json['path'] = path;
+    }
+    if (line != null) {
+      json['line'] = line;
+    }
+    if (severity != null) {
+      json['severity'] = severity;
+    }
+    if (also != null) {
+      json['also'] = also!;
+    }
+    return json;
+  }
+}
+
+/// BacklogNoteArea is one area of the code and how many open notes it has.
+class BacklogNoteArea {
+  const BacklogNoteArea({
+    required this.area,
+    required this.open,
+    required this.shouldFix,
+    this.files,
+  });
+
+  final String area;
+  final int open;
+  final int shouldFix;
+  /// Files is how many files the open notes are about. A note that names no
+  /// file counts as none.
+  final int? files;
+
+  factory BacklogNoteArea.fromJson(Map<String, dynamic> json) {
+    return BacklogNoteArea(
+      area: json['area'] as String,
+      open: (json['open'] as num).toInt(),
+      shouldFix: (json['shouldFix'] as num).toInt(),
+      files: (json['files'] as num?)?.toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['area'] = area;
+    json['open'] = open;
+    json['shouldFix'] = shouldFix;
+    if (files != null) {
+      json['files'] = files;
+    }
+    return json;
+  }
+}
+
+/// BacklogNoteFile is one file of a request grouped by file, and how many of
+/// its rows match the request across every page.
+class BacklogNoteFile {
+  const BacklogNoteFile({
+    this.path,
+    required this.rows,
+  });
+
+  final String? path;
+  final int rows;
+
+  factory BacklogNoteFile.fromJson(Map<String, dynamic> json) {
+    return BacklogNoteFile(
+      path: json['path'] as String?,
+      rows: (json['rows'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (path != null) {
+      json['path'] = path;
+    }
+    json['rows'] = rows;
+    return json;
+  }
+}
+
+/// BacklogNotes is GET /api/factory/backlog/notes: every area with an open note,
+/// most notes first and then by name, and one page of the notes that match the
+/// request. Total counts the matches on every page. Next is empty on the last.
+class BacklogNotes {
+  const BacklogNotes({
+    required this.areas,
+    required this.notes,
+    required this.total,
+    this.next,
+    this.files,
+  });
+
+  final List<BacklogNoteArea> areas;
+  final List<BacklogNote> notes;
+  final int total;
+  final String? next;
+  /// Files is filled when the request groups by file: one entry for each file
+  /// that has a row on this page.
+  final List<BacklogNoteFile>? files;
+
+  factory BacklogNotes.fromJson(Map<String, dynamic> json) {
+    return BacklogNotes(
+      areas: _list(
+        json['areas'],
+        (value) => _object(value, BacklogNoteArea.fromJson),
+      ),
+      notes: _list(
+        json['notes'],
+        (value) => _object(value, BacklogNote.fromJson),
+      ),
+      total: (json['total'] as num).toInt(),
+      next: json['next'] as String?,
+      files: _listOrNull(
+        json['files'],
+        (value) => _object(value, BacklogNoteFile.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['areas'] = [
+      for (final value in areas) value.toJson(),
+    ];
+    json['notes'] = [
+      for (final value in notes) value.toJson(),
+    ];
+    json['total'] = total;
+    if (next != null) {
+      json['next'] = next;
+    }
+    if (files != null) {
+      json['files'] = [
+        for (final value in files!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// BacklogNotesClose is POST /api/factory/backlog/notes/close: up to 500 open
+/// review notes to drop for one reason.
+class BacklogNotesClose {
+  const BacklogNotesClose({
+    required this.requestID,
+    required this.projectRoot,
+    required this.iDs,
+    required this.reason,
+  });
+
+  final String requestID;
+  final String projectRoot;
+  final List<String> iDs;
+  final String reason;
+
+  factory BacklogNotesClose.fromJson(Map<String, dynamic> json) {
+    return BacklogNotesClose(
+      requestID: json['requestId'] as String,
+      projectRoot: json['projectRoot'] as String,
+      iDs: _list(
+        json['ids'],
+        (value) => value as String,
+      ),
+      reason: json['reason'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['projectRoot'] = projectRoot;
+    json['ids'] = iDs;
+    json['reason'] = reason;
+    return json;
+  }
+}
+
+/// BacklogNotesClosed answers it: the notes now dropped, and those left alone
+/// because they were not open review notes of the project.
+class BacklogNotesClosed {
+  const BacklogNotesClosed({
+    required this.closed,
+    required this.skipped,
+  });
+
+  final List<String> closed;
+  final List<String> skipped;
+
+  factory BacklogNotesClosed.fromJson(Map<String, dynamic> json) {
+    return BacklogNotesClosed(
+      closed: _list(
+        json['closed'],
+        (value) => value as String,
+      ),
+      skipped: _list(
+        json['skipped'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['closed'] = closed;
+    json['skipped'] = skipped;
+    return json;
+  }
+}
+
+/// BacklogCheckStatus is GET /api/factory/backlog/check: whether the check is on
+/// and why it is not running, what it did in the last 24 hours, and its open
+/// suggestions by answer.
+class BacklogCheckStatus {
+  const BacklogCheckStatus({
+    required this.on,
+    required this.closes,
+    this.waiting,
+    required this.checked,
+    required this.closed,
+    required this.unchecked,
+    required this.suggested,
+  });
+
+  final bool on;
+  final bool closes;
+  final String? waiting;
+  final int checked;
+  final int closed;
+  final int unchecked;
+  final Map<String, int> suggested;
+
+  factory BacklogCheckStatus.fromJson(Map<String, dynamic> json) {
+    return BacklogCheckStatus(
+      on: json['on'] as bool,
+      closes: json['closes'] as bool,
+      waiting: json['waiting'] as String?,
+      checked: (json['checked'] as num).toInt(),
+      closed: (json['closed'] as num).toInt(),
+      unchecked: (json['unchecked'] as num).toInt(),
+      suggested: _map(
+        json['suggested'],
+        (value) => (value as num).toInt(),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['on'] = on;
+    json['closes'] = closes;
+    if (waiting != null) {
+      json['waiting'] = waiting;
+    }
+    json['checked'] = checked;
+    json['closed'] = closed;
+    json['unchecked'] = unchecked;
+    json['suggested'] = suggested;
     return json;
   }
 }
@@ -9037,6 +9414,9 @@ class ExternalAgent {
     this.changed,
     required this.plans,
     this.plansProblem,
+    this.accountOf,
+    this.person,
+    this.ownerOnly,
   });
 
   /// Label is the name the person gave it; Title is what it is, which the
@@ -9074,6 +9454,13 @@ class ExternalAgent {
   /// Plans says this agent can run a thread, and PlansProblem is why not.
   final bool plans;
   final String? plansProblem;
+  /// AccountOf is the agent this entry is another account of. Such an entry is
+  /// listed as "&lt;agent&gt;@&lt;account&gt;" and is not edited as an agent.
+  final String? accountOf;
+  /// Person is the login of the person whose sign-in it is, when known.
+  final String? person;
+  /// OwnerOnly says only Person may send messages on this sign-in.
+  final bool? ownerOnly;
 
   factory ExternalAgent.fromJson(Map<String, dynamic> json) {
     return ExternalAgent(
@@ -9115,6 +9502,9 @@ class ExternalAgent {
       changed: json['changed'] as bool?,
       plans: json['plans'] as bool,
       plansProblem: json['plansProblem'] as String?,
+      accountOf: json['accountOf'] as String?,
+      person: json['person'] as String?,
+      ownerOnly: json['ownerOnly'] as bool?,
     );
   }
 
@@ -9175,6 +9565,15 @@ class ExternalAgent {
     json['plans'] = plans;
     if (plansProblem != null) {
       json['plansProblem'] = plansProblem;
+    }
+    if (accountOf != null) {
+      json['accountOf'] = accountOf;
+    }
+    if (person != null) {
+      json['person'] = person;
+    }
+    if (ownerOnly != null) {
+      json['ownerOnly'] = ownerOnly;
     }
     return json;
   }
@@ -9701,6 +10100,72 @@ class ExternalAgentSecret {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['value'] = value;
+    return json;
+  }
+}
+
+/// ExternalAgentAccountUpdate is PUT
+/// /api/external-agents/{name}/accounts/{account}'s body.
+class ExternalAgentAccountUpdate {
+  const ExternalAgentAccountUpdate({
+    this.label,
+    this.person,
+    this.ownerOnly,
+  });
+
+  final String? label;
+  final String? person;
+  final bool? ownerOnly;
+
+  factory ExternalAgentAccountUpdate.fromJson(Map<String, dynamic> json) {
+    return ExternalAgentAccountUpdate(
+      label: json['label'] as String?,
+      person: json['person'] as String?,
+      ownerOnly: json['ownerOnly'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (label != null) {
+      json['label'] = label;
+    }
+    if (person != null) {
+      json['person'] = person;
+    }
+    if (ownerOnly != null) {
+      json['ownerOnly'] = ownerOnly;
+    }
+    return json;
+  }
+}
+
+/// ExternalAgentOwnerUpdate is PUT /api/external-agents/{name}/owner's body:
+/// whose the agent's own sign-in is. An omitted field is left as it was.
+class ExternalAgentOwnerUpdate {
+  const ExternalAgentOwnerUpdate({
+    this.person,
+    this.ownerOnly,
+  });
+
+  final String? person;
+  final bool? ownerOnly;
+
+  factory ExternalAgentOwnerUpdate.fromJson(Map<String, dynamic> json) {
+    return ExternalAgentOwnerUpdate(
+      person: json['person'] as String?,
+      ownerOnly: json['ownerOnly'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (person != null) {
+      json['person'] = person;
+    }
+    if (ownerOnly != null) {
+      json['ownerOnly'] = ownerOnly;
+    }
     return json;
   }
 }
@@ -10653,6 +11118,7 @@ class FactoryConfig {
     this.prePublishProfile,
     this.ocr,
     this.implementerPool,
+    this.reviewerPool,
     this.earlyStart,
     this.touches,
     this.escalation,
@@ -10714,6 +11180,10 @@ class FactoryConfig {
   /// pinned implementer routing is refused as ambiguous. It is omitted when
   /// empty, so a configuration written before pools existed keeps its bytes.
   final String? implementerPool;
+  /// ReviewerPool names the host provider pool each review turn draws its model
+  /// from. ReviewerRouting is still what the reviewer's session starts on. A pool
+  /// beside an external agent is refused. It is omitted when empty.
+  final String? reviewerPool;
   /// EarlyStart allows a queued item to start on a need once that need has
   /// published Round 1 cleanly onto an open pull request, before it merges
   /// (stacked early start D1, D3). Nil means enabled; an explicit false opts
@@ -10772,6 +11242,7 @@ class FactoryConfig {
         FactoryOCRConfig.fromJson,
       ),
       implementerPool: json['implementerPool'] as String?,
+      reviewerPool: json['reviewerPool'] as String?,
       earlyStart: json['earlyStart'] as bool?,
       touches: _listOrNull(
         json['touches'],
@@ -10826,6 +11297,9 @@ class FactoryConfig {
     }
     if (implementerPool != null) {
       json['implementerPool'] = implementerPool;
+    }
+    if (reviewerPool != null) {
+      json['reviewerPool'] = reviewerPool;
     }
     if (earlyStart != null) {
       json['earlyStart'] = earlyStart;
@@ -11353,6 +11827,7 @@ class FactoryApproval {
     this.routeOnly,
     this.prePublish,
     this.implementerPoolRoutes,
+    this.reviewerPoolRoutes,
     this.acceptanceCriteria,
     this.acceptanceCriteriaDigest,
     this.pictures,
@@ -11404,6 +11879,9 @@ class FactoryApproval {
   /// selected no pool, so a record journalled before pools existed keeps its
   /// bytes.
   final List<FactoryProviderPoolRoute>? implementerPoolRoutes;
+  /// ReviewerPoolRoutes is the ordered route list the approval's reviewer pool
+  /// resolved to, frozen as ImplementerPoolRoutes is.
+  final List<FactoryProviderPoolRoute>? reviewerPoolRoutes;
   /// AcceptanceCriteria are the resolved criteria this revision froze, each
   /// naming the profile descriptor digest the host computed. AcceptanceCriteriaDigest
   /// binds them. Both are optional: an approval of a prose-only plan — and
@@ -11456,6 +11934,10 @@ class FactoryApproval {
         json['implementerPoolRoutes'],
         (value) => _object(value, FactoryProviderPoolRoute.fromJson),
       ),
+      reviewerPoolRoutes: _listOrNull(
+        json['reviewerPoolRoutes'],
+        (value) => _object(value, FactoryProviderPoolRoute.fromJson),
+      ),
       acceptanceCriteria: _listOrNull(
         json['acceptanceCriteria'],
         (value) => _object(value, FactoryResolvedAcceptanceCriterion.fromJson),
@@ -11500,6 +11982,11 @@ class FactoryApproval {
     if (implementerPoolRoutes != null) {
       json['implementerPoolRoutes'] = [
         for (final value in implementerPoolRoutes!) value.toJson(),
+      ];
+    }
+    if (reviewerPoolRoutes != null) {
+      json['reviewerPoolRoutes'] = [
+        for (final value in reviewerPoolRoutes!) value.toJson(),
       ];
     }
     if (acceptanceCriteria != null) {
@@ -11772,10 +12259,12 @@ class FactoryCheck {
   final String status;
   final String conclusion;
   final String url;
+  /// LogTail is the check's log, or the part of it chosen to show what
+  /// failed when the whole log is longer than factoryLogExcerpt.
   final String logTail;
-  /// LogRef names the blob holding the check's full log tail when LogTail is
-  /// only the last factoryLogExcerpt bytes: "sha256:&lt;hex&gt;". It is omitted
-  /// when empty, so a record journalled before it existed replays unchanged.
+  /// LogRef names the blob holding the check's full log when LogTail is only
+  /// an excerpt of it: "sha256:&lt;hex&gt;". It is omitted when empty, so a record
+  /// journalled before it existed replays unchanged.
   final String? logRef;
   final String observedAt;
   /// CompletedAt is when the forge says the check finished, when it reports
@@ -12626,6 +13115,7 @@ class FactoryRound {
     this.targetHead,
     this.stepCommits,
     this.freshRuns,
+    this.freshRunFrom,
   });
 
   final int number;
@@ -12693,6 +13183,9 @@ class FactoryRound {
   /// same check failing again is the work's own failure, however far the
   /// target branch has moved since.
   final List<FactoryCheckKey>? freshRuns;
+  /// FreshRunFrom is the head a fresh run was asked for while the head it
+  /// makes has not appeared. The head adopted in its place keeps FreshRuns.
+  final String? freshRunFrom;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -12754,6 +13247,7 @@ class FactoryRound {
         json['freshRuns'],
         (value) => _object(value, FactoryCheckKey.fromJson),
       ),
+      freshRunFrom: json['freshRunFrom'] as String?,
     );
   }
 
@@ -12810,6 +13304,9 @@ class FactoryRound {
       json['freshRuns'] = [
         for (final value in freshRuns!) value.toJson(),
       ];
+    }
+    if (freshRunFrom != null) {
+      json['freshRunFrom'] = freshRunFrom;
     }
     return json;
   }
@@ -17039,6 +17536,8 @@ class FactoryHostSettings {
     this.pausedReason,
     this.providerSpillPercent,
     this.workerEnv,
+    this.waitForFullSpeed,
+    this.backlogCheck,
   });
 
   final int lanes;
@@ -17129,6 +17628,12 @@ class FactoryHostSettings {
   /// and it is omitted when empty, so a host that never wrote it keeps the
   /// bytes it had.
   final Map<String, String>? workerEnv;
+  /// WaitForFullSpeed makes a normal or low turn wait for a full-speed lane
+  /// rather than start as extra, slower work on an unlimited provider (priority
+  /// routing R4).
+  final bool? waitForFullSpeed;
+  /// BacklogCheck is the background check of review notes. Absent is off.
+  final FactoryBacklogCheck? backlogCheck;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -17161,6 +17666,11 @@ class FactoryHostSettings {
       workerEnv: _mapOrNull(
         json['workerEnv'],
         (value) => value as String,
+      ),
+      waitForFullSpeed: json['waitForFullSpeed'] as bool?,
+      backlogCheck: _objectOrNull(
+        json['backlogCheck'],
+        FactoryBacklogCheck.fromJson,
       ),
     );
   }
@@ -17221,6 +17731,54 @@ class FactoryHostSettings {
     if (workerEnv != null) {
       json['workerEnv'] = workerEnv!;
     }
+    if (waitForFullSpeed != null) {
+      json['waitForFullSpeed'] = waitForFullSpeed;
+    }
+    if (backlogCheck != null) {
+      json['backlogCheck'] = backlogCheck!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryBacklogCheck turns the background check of review notes on. Model is a
+/// "&lt;provider&gt;/&lt;model&gt;" on a provider whose budget is unlimited. Daily is how
+/// many calls it may make in 24 hours, 1 to 2000, 200 when absent. Closes lets
+/// it close notes itself; without it the check only suggests.
+class FactoryBacklogCheck {
+  const FactoryBacklogCheck({
+    required this.model,
+    this.thinking,
+    this.daily,
+    this.closes,
+  });
+
+  final String model;
+  final String? thinking;
+  final int? daily;
+  final bool? closes;
+
+  factory FactoryBacklogCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryBacklogCheck(
+      model: json['model'] as String,
+      thinking: json['thinking'] as String?,
+      daily: (json['daily'] as num?)?.toInt(),
+      closes: json['closes'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    if (daily != null) {
+      json['daily'] = daily;
+    }
+    if (closes != null) {
+      json['closes'] = closes;
+    }
     return json;
   }
 }
@@ -17264,10 +17822,17 @@ class FactoryProviderPool {
   const FactoryProviderPool({
     required this.name,
     required this.routes,
+    this.orders,
   });
 
   final String name;
   final List<FactoryProviderPoolRoute> routes;
+  /// Orders is the order each priority tier tries this pool's models in, by tier
+  /// ("urgent", "high", "normal", "low"), as canonical "&lt;provider&gt;/&lt;model&gt;"
+  /// references. A model an order leaves out is not used for that tier. A tier
+  /// with no order follows the pool's own order and its providers' Priorities
+  /// (priority routing R15, R16).
+  final Map<String, List<String>>? orders;
 
   factory FactoryProviderPool.fromJson(Map<String, dynamic> json) {
     return FactoryProviderPool(
@@ -17275,6 +17840,10 @@ class FactoryProviderPool {
       routes: _list(
         json['routes'],
         (value) => _object(value, FactoryProviderPoolRoute.fromJson),
+      ),
+      orders: _mapOrNull(
+        json['orders'],
+        (value) => _list(value, (value) => value as String),
       ),
     );
   }
@@ -17285,6 +17854,9 @@ class FactoryProviderPool {
     json['routes'] = [
       for (final value in routes) value.toJson(),
     ];
+    if (orders != null) {
+      json['orders'] = orders!;
+    }
     return json;
   }
 }
@@ -17309,6 +17881,9 @@ class FactoryProviderBudget {
     this.capacityErrorCodes,
     this.namespace,
     this.kind,
+    this.fullSpeedTurns,
+    this.priorities,
+    this.people,
   });
 
   final int? turns;
@@ -17320,6 +17895,16 @@ class FactoryProviderBudget {
   /// lanes (background lanes D1). Nothing is inferred from the provider's
   /// name.
   final String? kind;
+  /// FullSpeedTurns is how many of Turns this provider runs at full speed. More
+  /// than that may start, up to Turns, and run slower (priority routing R3).
+  /// Absent (0) means all of Turns.
+  final int? fullSpeedTurns;
+  /// Priorities are the priority tiers this provider takes work of. Empty is
+  /// every tier (priority routing R5).
+  final List<String>? priorities;
+  /// People are the logins whose approved work this provider takes. Empty is
+  /// everyone's.
+  final List<String>? people;
 
   factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
     return FactoryProviderBudget(
@@ -17331,6 +17916,15 @@ class FactoryProviderBudget {
       ),
       namespace: json['namespace'] as String?,
       kind: json['kind'] as String?,
+      fullSpeedTurns: (json['fullSpeedTurns'] as num?)?.toInt(),
+      priorities: _listOrNull(
+        json['priorities'],
+        (value) => value as String,
+      ),
+      people: _listOrNull(
+        json['people'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -17350,6 +17944,15 @@ class FactoryProviderBudget {
     }
     if (kind != null) {
       json['kind'] = kind;
+    }
+    if (fullSpeedTurns != null) {
+      json['fullSpeedTurns'] = fullSpeedTurns;
+    }
+    if (priorities != null) {
+      json['priorities'] = priorities!;
+    }
+    if (people != null) {
+      json['people'] = people!;
     }
     return json;
   }
@@ -20968,6 +21571,8 @@ class FactoryProviderPoolStatus {
     required this.inFlight,
     required this.inFlightKnown,
     this.retryAt,
+    this.fullSpeedTurns,
+    this.marshalTurn,
   });
 
   /// Provider is the provider profile's name, as the host settings key it.
@@ -20991,6 +21596,11 @@ class FactoryProviderPoolStatus {
   /// RetryAt is when a temporary capacity wait on its route lifts, or zero
   /// when the route is available now.
   final String? retryAt;
+  /// FullSpeedTurns is the budget's own field, 0 when it states none.
+  final int? fullSpeedTurns;
+  /// MarshalTurn is true while the always-on Marshal thread runs a turn on this
+  /// provider, which takes one of its lanes (priority routing R7).
+  final bool? marshalTurn;
 
   factory FactoryProviderPoolStatus.fromJson(Map<String, dynamic> json) {
     return FactoryProviderPoolStatus(
@@ -21001,6 +21611,8 @@ class FactoryProviderPoolStatus {
       inFlight: (json['inFlight'] as num).toInt(),
       inFlightKnown: json['inFlightKnown'] as bool,
       retryAt: json['retryAt'] as String?,
+      fullSpeedTurns: (json['fullSpeedTurns'] as num?)?.toInt(),
+      marshalTurn: json['marshalTurn'] as bool?,
     );
   }
 
@@ -21018,6 +21630,12 @@ class FactoryProviderPoolStatus {
     json['inFlightKnown'] = inFlightKnown;
     if (retryAt != null) {
       json['retryAt'] = retryAt;
+    }
+    if (fullSpeedTurns != null) {
+      json['fullSpeedTurns'] = fullSpeedTurns;
+    }
+    if (marshalTurn != null) {
+      json['marshalTurn'] = marshalTurn;
     }
     return json;
   }
@@ -29435,6 +30053,8 @@ class FactoryDefaults {
     this.scheduleConcurrency,
     this.autoSettle,
     this.escalation,
+    this.implementerPool,
+    this.reviewerPool,
   });
 
   final String? targetBranch;
@@ -29479,6 +30099,12 @@ class FactoryDefaults {
   /// allowance stop reaches a person. It is optional and omitted when unset,
   /// so an existing settings record keeps its bytes.
   final FactoryEscalation? escalation;
+  /// ImplementerPool names the host provider pool an implementer draws from when
+  /// the handoff states neither a pool nor a route (priority routing R12).
+  final String? implementerPool;
+  /// ReviewerPool names the host provider pool reviews draw from when the handoff
+  /// states neither a reviewer pool nor a reviewer route.
+  final String? reviewerPool;
 
   factory FactoryDefaults.fromJson(Map<String, dynamic> json) {
     return FactoryDefaults(
@@ -29517,6 +30143,8 @@ class FactoryDefaults {
         json['escalation'],
         FactoryEscalation.fromJson,
       ),
+      implementerPool: json['implementerPool'] as String?,
+      reviewerPool: json['reviewerPool'] as String?,
     );
   }
 
@@ -29584,6 +30212,12 @@ class FactoryDefaults {
     if (escalation != null) {
       json['escalation'] = escalation!.toJson();
     }
+    if (implementerPool != null) {
+      json['implementerPool'] = implementerPool;
+    }
+    if (reviewerPool != null) {
+      json['reviewerPool'] = reviewerPool;
+    }
     return json;
   }
 }
@@ -29649,6 +30283,7 @@ class ProjectSettings {
     this.auto,
     this.isolated,
     this.agent,
+    this.agentAccount,
     this.shipTarget,
     required this.intake,
     this.automations,
@@ -29671,6 +30306,9 @@ class ProjectSettings {
   /// "" is Marshal's own. A default may name an entry that has since been
   /// removed, which the composer reports rather than refuses.
   final String? agent;
+  /// AgentAccount is whose external agent account approved work uses: "" is
+  /// the one the work item names, and AgentAccountApprover the approver's own.
+  final String? agentAccount;
   final String? shipTarget;
   final ProjectIntake intake;
   final Automations? automations;
@@ -29699,6 +30337,7 @@ class ProjectSettings {
       auto: json['auto'] as bool?,
       isolated: json['isolated'] as bool?,
       agent: json['agent'] as String?,
+      agentAccount: json['agentAccount'] as String?,
       shipTarget: json['shipTarget'] as String?,
       intake: _object(
         json['intake'],
@@ -29741,6 +30380,9 @@ class ProjectSettings {
     }
     if (agent != null) {
       json['agent'] = agent;
+    }
+    if (agentAccount != null) {
+      json['agentAccount'] = agentAccount;
     }
     if (shipTarget != null) {
       json['shipTarget'] = shipTarget;

@@ -51,10 +51,6 @@ import 'package:marshal_app/src/client/contract.g.dart'
         NotifyTestState,
         NotifyTestTarget,
         StatusLink,
-        UsagePoint,
-        UsageReport,
-        UsageTotals,
-        AuditEvent,
         DiskStatus,
         WireBand,
         WireBandEntity,
@@ -75,6 +71,7 @@ import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
 import 'package:marshal_app/src/client/preference_store.dart';
 import 'package:marshal_app/src/client/url_hosts.dart' show UrlHost, UrlHosts;
 import 'package:marshal_app/src/model/attention.dart';
+import 'package:marshal_app/src/model/backlog_picker_model.dart';
 import 'package:marshal_app/src/model/bots_model.dart';
 import 'package:marshal_app/src/model/clients_model.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
@@ -142,7 +139,6 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/transcript_reading.dart' show stepKey;
-import 'package:marshal_app/src/model/usage_model.dart';
 import 'package:marshal_app/src/model/audit_log_model.dart';
 import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
@@ -182,11 +178,19 @@ import 'package:marshal_app/src/ui/settings/environments_section.dart';
 import 'package:marshal_app/src/ui/settings/factory_section.dart';
 import 'package:marshal_app/src/ui/settings/general_section.dart';
 import 'package:marshal_app/src/ui/settings/host_grants_block.dart';
+
+import 'inference.dart';
+
 import 'package:marshal_app/src/ui/settings/hosts_section.dart';
 import 'package:marshal_app/src/ui/settings/models_section.dart';
 import 'package:marshal_app/src/ui/settings/network_section.dart';
 import 'package:marshal_app/src/ui/settings/secrets_section.dart';
-import 'package:marshal_app/src/ui/settings/usage_section.dart';
+import 'package:marshal_app/src/model/disk_model.dart';
+import 'package:marshal_app/src/model/inference_model.dart';
+import 'package:marshal_app/src/ui/inference/inference_button.dart';
+import 'package:marshal_app/src/ui/settings/inference_section.dart';
+import 'package:marshal_app/src/model/agent_accounts_model.dart';
+import 'package:marshal_app/src/ui/settings/agent_accounts_page.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 import 'package:marshal_app/src/ui/settings/access_section.dart';
 import 'package:marshal_app/src/ui/settings/audit_section.dart';
@@ -272,6 +276,8 @@ import 'overview_fixtures.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
 import 'reading_fixtures.dart';
+import 'account_fixtures.dart';
+import 'backlog_fixtures.dart';
 import 'talk_items.dart';
 import 'talk_screens.dart';
 
@@ -1620,7 +1626,7 @@ const barPlaceNames = [
 /// that place's own fixture page in it, a plan usage reading and today's
 /// spend. Pumping one after another keeps the same shell, as going from place
 /// to place does.
-Widget barPlace(String name, {bool usage = true}) {
+Widget barPlace(String name, {bool usage = true, StateKind? state}) {
   final place = switch (name) {
     'now' => const Place.now(),
     'work' => Place.work(host: 'local', id: 'wo-rebase'),
@@ -1631,6 +1637,7 @@ Widget barPlace(String name, {bool usage = true}) {
     'library' => const Place(PlaceKind.library),
     'automations' => const Place(PlaceKind.automations),
     'project' => const Place.project(id: '/home/u/marshal'),
+    'accounts' => const Place(PlaceKind.settings, section: 'agents'),
     _ => const Place(PlaceKind.settings, section: 'general'),
   };
   // The navigation's Now row badges what Now's own fixture says needs you.
@@ -1657,6 +1664,7 @@ Widget barPlace(String name, {bool usage = true}) {
     'library' => _library(tab: 0),
     'automations' => _automations(tab: 0),
     'project' => _projectScreen(),
+    'accounts' => _accountsPage(state: state),
     _ => _settings(section: 10),
   };
   return Shell(
@@ -1664,7 +1672,9 @@ Widget barPlace(String name, {bool usage = true}) {
     hosts: shellHosts,
     place: place,
     now: shellNow,
-    planUsage: usage ? _plans() : null,
+    inference: usage
+        ? inferenceFixture(shellNow, plans: inferencePlans(shellNow))
+        : null,
     spendToday: r'$4.20 today',
     spendTooltip: r'Daily spend: $4.20 of $20.00',
     onRetry: () {},
@@ -3712,6 +3722,24 @@ List<HostPlanUsage> _planHosts({bool stale = false}) => [
             ),
           ],
         ),
+        contract.ProviderUsage(
+          provider: 'agent:claude',
+          plan: 'pro',
+          observedAt: _planTime(shellNow.subtract(const Duration(minutes: 3))),
+          source: 'poll',
+          windows: [
+            contract.UsageWindow(
+              label: '5 hours',
+              used: .48,
+              resetAt: _planTime(shellNow.add(const Duration(hours: 7))),
+            ),
+            contract.UsageWindow(
+              label: 'week',
+              used: .341,
+              resetAt: _planTime(shellNow.add(const Duration(days: 3))),
+            ),
+          ],
+        ),
       ],
     ),
   ),
@@ -3811,46 +3839,47 @@ ProviderUsageModel _edgePlans({bool stale = true}) =>
       now: () => shellNow,
     );
 
-/// The plan-usage model for one Floor usage state: loading, empty (no provider
-/// reports a window), stale, error, or the host unavailable.
-ProviderUsageModel _floorUsageFixture(StateKind state) => switch (state) {
-  StateKind.loading => ProviderUsageModel.fixture(now: () => shellNow),
-  StateKind.empty => ProviderUsageModel.fixture(
-    hosts: [
-      HostPlanUsage(
-        host: 'local',
-        answer: contract.ProviderUsageAnswer(
-          providers: [contract.ProviderUsage(provider: 'local')],
-        ),
-      ),
-    ],
-    now: () => shellNow,
-  ),
-  StateKind.stale => ProviderUsageModel.fixture(
-    hosts: _planHosts(stale: true),
-    now: () => shellNow,
-  ),
-  StateKind.error => ProviderUsageModel.fixture(
-    hosts: const [
-      HostPlanUsage(
-        host: 'local',
-        answer: null,
-        error: 'the host did not answer',
-      ),
-    ],
-    now: () => shellNow,
-  ),
-  _ => ProviderUsageModel.fixture(
-    hosts: const [
-      HostPlanUsage(
-        host: 'local',
-        answer: null,
-        error: 'Host "local" is not available',
-      ),
-    ],
-    now: () => shellNow,
-  ),
-};
+/// The *Inference* panel on its own, with the readings a case holds.
+Widget _inferencePanel({StateKind? state}) {
+  final model = inferenceFixture(shellNow);
+  final providers = [
+    for (final p in model.providers)
+      if (p.inUse) providerReading(p, shellNow),
+  ];
+  final panel = switch (state) {
+    StateKind.loading => const InferencePanel(loading: true),
+    StateKind.empty => const InferencePanel(),
+    StateKind.stale => InferencePanel(providers: providers, staleAge: '12m'),
+    StateKind.error => InferencePanel(
+      error: 'the host did not answer',
+      onRetry: () {},
+    ),
+    // A host that does not answer, or refuses the page, takes the whole
+    // place with it, so these draw the kit's message in the panel's frame.
+    StateKind.unavailable => const SizedBox(
+      width: Layout.inference,
+      child: Box(child: StateMessage.unavailable(host: 'local')),
+    ),
+    StateKind.unauthorized => const SizedBox(
+      width: Layout.inference,
+      child: Box(child: StateMessage.unauthorized(host: 'local')),
+    ),
+    _ => InferencePanel(
+      providers: providers,
+      unused: const [('Opencode go', '82% of the month')],
+      updated: model.updatedWords,
+      onAllUsage: () {},
+      onOrder: () {},
+    ),
+  };
+  return Align(
+    alignment: Alignment.topRight,
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(Space.s16),
+      child: panel,
+    ),
+  );
+}
 
 /// The Settings place, with the sections this build has and the rest planned.
 /// [section] is the index in the design's order: 0 Hosts … 9 General.
@@ -3866,7 +3895,12 @@ Widget _settings({
   AuditLogModel? auditLog,
   ModelsConfig modelsConfig = _settingsModels,
   FactoryReviewStatsModel? reviewStats,
+  int inferenceTab = 0,
+  AgentAccountsModel? accounts,
+  InferenceRouting? routing,
 }) {
+  final inference = inferenceFixture(shellNow, plans: plans);
+  inference.tab.value = inferenceTab;
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
     [
@@ -4034,39 +4068,7 @@ Widget _settings({
     ],
     loaded: const {'go-service': _settingsEnvLoaded},
   );
-  final usage = UsageModel.fixture(
-    report: const UsageReport(
-      range: '7d',
-      totals: UsageTotals(
-        costUSD: 12.4,
-        promptTokens: 820000,
-        completionTokens: 96000,
-        agentHours: 6.5,
-        pRsShipped: 3,
-      ),
-      series: [
-        UsagePoint(key: 'go-service', costUSD: 7.25, tokens: 610000),
-        UsagePoint(key: 'widgets', costUSD: 5.15, tokens: 306000),
-      ],
-    ),
-    audit: const [
-      AuditEvent(ts: '2026-11-17T03:00:00Z', event: 'prune', bytes: 1048576),
-      AuditEvent(ts: '2026-11-17T02:00:00Z', event: 'spawn', agentID: 'a-1'),
-    ],
-    disk: const DiskStatus(
-      repos: 734003200,
-      work: 209715200,
-      total: 943718400,
-      measuredAt: '2026-11-17T04:00:00Z',
-      budgetMB: 4096,
-      factoryLive: 419430400,
-      factoryAwaiting: 104857600,
-      floor: 5368709120,
-      free: 21474836480,
-      freeKnown: true,
-    ),
-    now: () => shellNow,
-  );
+  final usage = usageFixture(shellNow);
   // What changed on this host, from every surface (who-did-what plan 3, task
   // 2): a person approving work over the web listener, the owner adding a host
   // over the socket, an MCP client calling a tool, a project added, and one
@@ -4286,6 +4288,8 @@ Widget _settings({
       ),
       SettingsSectionKind.agents: (state) => AgentsSection(
         model: agents,
+        accounts: accounts,
+        machine: accounts == null ? 'this machine' : 'strix',
         state: state,
         registry: AgentRegistryModel.fixture(
           _registryRows,
@@ -4297,8 +4301,13 @@ Widget _settings({
           SecretsSection(model: secrets, state: state),
       SettingsSectionKind.network: (state) =>
           NetworkSection(model: network, state: state),
-      SettingsSectionKind.usage: (state) =>
-          UsageSection(model: usage, state: state, host: 'local', plans: plans),
+      SettingsSectionKind.inference: (state) => InferenceSection(
+        model: inference,
+        usage: usage,
+        order: orderFixture(routing: routing),
+        host: 'local',
+        state: state,
+      ),
       SettingsSectionKind.notifications: (state) =>
           NotificationsSection(model: notifications, state: state),
       SettingsSectionKind.access: (state) =>
@@ -4307,6 +4316,7 @@ Widget _settings({
         model: factoryLanes,
         state: state,
         reviewStats: reviewStats,
+        disk: DiskModel.fixture(status: _settingsDisk),
       ),
       SettingsSectionKind.audit: (state) =>
           AuditSection(model: audit, state: state),
@@ -4315,6 +4325,19 @@ Widget _settings({
     },
   );
 }
+
+const _settingsDisk = DiskStatus(
+  repos: 734003200,
+  work: 209715200,
+  total: 943718400,
+  measuredAt: '2026-11-17T04:00:00Z',
+  budgetMB: 4096,
+  factoryLive: 419430400,
+  factoryAwaiting: 104857600,
+  floor: 5368709120,
+  free: 21474836480,
+  freeKnown: true,
+);
 
 /// The source the Settings fixture's designer shows: two layers and a setup
 /// command, so the panel has facts to report.
@@ -4497,6 +4520,16 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'backlog picker',
+    ready: () => backlogPickerScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => backlogPickerScreen(state: kind),
+      StateKind.unauthorized: () =>
+          backlogPickerScreen(state: StateKind.unauthorized),
+    },
+  ),
+  ScreenCase(
     name: 'threads · new',
     ready: () => newTalkScreen(),
     states: {
@@ -4530,6 +4563,54 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => talkPageScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · waiting one question',
+    ready: () => talkWaitingScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkWaitingScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · waiting two questions',
+    ready: () => talkWaitingScreen(questions: 2),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkWaitingScreen(questions: 2, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · could not open',
+    ready: () => talkFailedScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkFailedScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · opening',
+    ready: () => talkOpeningScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkOpeningScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · closed while idle',
+    ready: () => talkGoneScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkGoneScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · no transcript',
+    ready: () => talkNoTranscriptScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkNoTranscriptScreen(state: kind),
     },
   ),
   ScreenCase(
@@ -5121,26 +5202,22 @@ final screens = <ScreenCase>[
         kind: () => _floorPlanChanges(changes: 2, drafts: 1, state: kind),
     },
   ),
-  // The Floor's plan-usage indicator and popover (usage UI design §2.6): the
-  // indicator shows the fullest window across the hosts in scope, and the
-  // popover lists each provider's windows, resets, ages and errors.
+  // The gauge button's *Inference* panel, open under the bar on a real place,
+  // and the panel on its own in each of its states.
   ScreenCase(
-    name: 'factory floor · plan usage',
-    ready: () => _OpenUsageMenu(child: _floorScreen(usage: _plans())),
+    name: 'inference · panel on the bar',
+    ready: () => _OpenInference(child: barPlace('now')),
     states: {
       for (final kind in requiredStates)
-        kind: () => _floorScreen(state: kind, usage: _floorUsageFixture(kind)),
+        kind: () => _inferencePanel(state: kind),
     },
   ),
-  // The plan-usage popover the indicator opens (usage UI design §2.6, §3.5),
-  // drawn open on its own: no other case shows it, so a broken popover passed
-  // every state gauntlet while the indicator beside it looked fine.
   ScreenCase(
-    name: 'factory floor · plan usage popover',
-    ready: () => _usageMenuScreen(),
+    name: 'inference · panel',
+    ready: () => _inferencePanel(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _usageMenuScreen(state: kind),
+        kind: () => _inferencePanel(state: kind),
     },
   ),
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
@@ -7345,10 +7422,63 @@ final screens = <ScreenCase>[
   ),
   ScreenCase(
     name: 'settings · agents',
-    ready: () => _settings(section: 4),
+    ready: () => _settings(section: 5),
     states: {
       for (final kind in requiredStates)
-        kind: () => _settings(section: 4, state: kind),
+        kind: () => _settings(section: 5, state: kind),
+    },
+  ),
+  for (final (what, limited) in const [('', false), (' · limited', true)])
+    ScreenCase(
+      name: 'settings · agents · accounts$what',
+      ready: () => _accountsPage(limited: limited),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _accountsPage(limited: limited, state: kind),
+      },
+    ),
+  ScreenCase(
+    name: 'settings · agents · accounts · in the shell',
+    ready: () => barPlace('accounts'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => barPlace('accounts', state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · agents · accounts · sign in',
+    ready: () => _signInSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _signInSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · order · people',
+    ready: () => _peopleOrder(),
+    states: {
+      for (final kind in requiredStates) kind: () => _peopleOrder(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · thread · only its owner sends',
+    ready: () => _limitedThread(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _limitedThread(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'new agent · who runs it',
+    ready: () => _whoRunsIt(),
+    states: {
+      for (final kind in requiredStates) kind: () => _whoRunsIt(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · work account',
+    ready: () => _workAccount(),
+    states: {
+      for (final kind in requiredStates) kind: () => _workAccount(state: kind),
     },
   ),
   ScreenCase(
@@ -7394,14 +7524,6 @@ final screens = <ScreenCase>[
     ),
   ScreenCase(
     name: 'settings · secrets',
-    ready: () => _settings(section: 5),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _settings(section: 5, state: kind),
-    },
-  ),
-  ScreenCase(
-    name: 'settings · network',
     ready: () => _settings(section: 6),
     states: {
       for (final kind in requiredStates)
@@ -7409,21 +7531,27 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'settings · usage',
+    name: 'settings · network',
     ready: () => _settings(section: 7),
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 7, state: kind),
     },
   ),
-  // The *Plans* group above the spend chart (decision 3): absent without a
-  // reading, present with one.
   ScreenCase(
-    name: 'settings · usage · plans',
-    ready: () => _settings(section: 7, plans: _plans()),
+    name: 'settings · inference · usage',
+    ready: () => _settings(section: 4),
     states: {
       for (final kind in requiredStates)
-        kind: () => _settings(section: 7, state: kind, plans: _plans()),
+        kind: () => _settings(section: 4, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · order',
+    ready: () => _settings(section: 4, inferenceTab: 1),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(section: 4, state: kind, inferenceTab: 1),
     },
   ),
   ScreenCase(
@@ -7982,6 +8110,27 @@ final screens = <ScreenCase>[
 /// loop pumps them at every width, scale and phone shape, which is what keeps
 /// a layout regression in a band this small from passing quietly.
 final views = <ScreenCase>[
+  ScreenCase(
+    name: 'backlog picker · an area',
+    ready: () =>
+        backlogPickerScreen(view: BacklogView.area, chosen: 6, expanded: 'n-1'),
+    states: const {},
+  ),
+  ScreenCase(
+    name: 'backlog picker · a search',
+    ready: () => backlogPickerScreen(query: 'timeout', expanded: 'n-2'),
+    states: const {},
+  ),
+  ScreenCase(
+    name: 'backlog picker · nothing written',
+    ready: () => backlogPickerScreen(nothingWritten: true),
+    states: const {},
+  ),
+  ScreenCase(
+    name: 'backlog picker · smaller areas',
+    ready: () => backlogPickerScreen(view: BacklogView.smallerAreas),
+    states: const {},
+  ),
   ScreenCase(name: 'first run', ready: _firstRunScreen, states: const {}),
   ScreenCase(
     name: 'command result',
@@ -11973,112 +12122,219 @@ Widget _composer({StateKind? state, bool drafts = true}) => ProjectComposer(
       : const [],
 );
 
+/// Settings › External agents › Claude Agent: its accounts.
+Widget _accountsPage({
+  bool limited = false,
+  String? selected,
+  StateKind? state,
+}) => _settings(
+  section: 5,
+  state: state,
+  accounts: accountsFixture(limited: limited, selected: selected),
+);
+
+/// The sheet that signs Sam in, over the page it opens from.
+Widget _signInSheet({StateKind? state}) {
+  final accounts = accountsFixture();
+  return Opened(
+    open: (context) {
+      unawaited(
+        showSignInSheet(
+          context,
+          model: accounts,
+          account: accounts.accounts.last,
+          machine: 'strix',
+        ),
+      );
+      return true;
+    },
+    child: _settings(section: 5, state: state, accounts: accounts),
+  );
+}
+
+/// Inference › Order with a provider kept to one person.
+Widget _peopleOrder({StateKind? state}) => _settings(
+  section: 4,
+  inferenceTab: 1,
+  state: state,
+  routing: inferenceRouting(
+    settings: contract.FactoryHostSettings.fromJson({
+      ...inferenceSettings.toJson(),
+      'providerBudgets': {
+        for (final MapEntry(:key, :value)
+            in inferenceSettings.providerBudgets!.entries)
+          key: {
+            ...value.toJson(),
+            if (key == 'openscale.so') 'people': ['sam@example.com'],
+          },
+      },
+    }),
+  ),
+);
+
+/// A working thread on Sam's account, which only Sam sends messages on.
+Widget _limitedThread({StateKind? state}) {
+  final view = ThreadViewState();
+  final composer = ComposerModel.fixture(
+    view: view,
+    running: true,
+    limitedTo: 'Sam',
+  );
+  return _threadScreen(
+    state: state,
+    view: view,
+    composer: ThreadComposer(model: composer, view: view),
+  );
+}
+
+/// A new agent with *Who runs it* open.
+Widget _whoRunsIt({StateKind? state}) => Opened(
+  open: (context) => pressMenu(context, 'Who runs it'),
+  child: ProjectComposer(
+    model: accountWorkModel(),
+    project: '/home/u/marshal',
+    host: 'local',
+    now: shellNow,
+    state: state,
+    drafts: const [],
+    initialOptionsOpen: true,
+  ),
+);
+
+/// Project settings with *Work on Claude uses*, its menu open.
+Widget _workAccount({StateKind? state}) => Opened(
+  open: (context) => pressMenu(context, 'Work on Claude uses'),
+  child: ProjectPage(
+    model: _projectModel(agents: accountAgents()),
+    backlog: _backlogModel(),
+    access: MarshalAccessModel.fixture(),
+    items: const [],
+    agents: const [],
+    initialTab: 3,
+    state: state,
+  ),
+);
+
 /// One project's page state as the enforcement tests pump it: settings with an
 /// inherited factory role, a health report, one plan run and a discovery report
 /// the person can ask for.
-ProjectModel _projectModel() => ProjectModel(
-  root: '/home/u/alpha',
-  name: 'alpha',
-  now: () => shellNow,
-  read: () async => ProjectSettingsVersion(
-    settings: contract.ProjectSettings.fromJson({
-      'routing': {'profile': 'balanced'},
-      'mode': 'act',
-      'auto': true,
-      'shipTarget': 'merge',
-      'intake': {
-        'repoId': 'repo-1',
-        'labels': ['studio'],
-      },
-      'factoryDefaults': {
-        'targetBranch': 'main',
-        'maxRounds': 3,
-        'ciPollSeconds': 30,
-        'ciWaitSeconds': 900,
-        'reviewerInstructions': 'Look for missing tests.',
-      },
-      'automations': {
-        'reviewBot': {
-          'enabled': true,
-          'repoId': 'repo-1',
-          'skipDrafts': false,
-          'autoPost': false,
+ProjectModel _projectModel({Map<String, contract.ExternalAgent>? agents}) =>
+    ProjectModel(
+      root: '/home/u/alpha',
+      name: 'alpha',
+      now: () => shellNow,
+      read: () async => ProjectSettingsVersion(
+        settings: contract.ProjectSettings.fromJson({
+          'routing': {'profile': 'balanced'},
+          'mode': 'act',
+          'auto': true,
+          'shipTarget': 'merge',
+          'intake': {
+            'repoId': 'repo-1',
+            'labels': ['studio'],
+          },
+          'factoryDefaults': {
+            'targetBranch': 'main',
+            'maxRounds': 3,
+            'ciPollSeconds': 30,
+            'ciWaitSeconds': 900,
+            'reviewerInstructions': 'Look for missing tests.',
+          },
+          'automations': {
+            'reviewBot': {
+              'enabled': true,
+              'repoId': 'repo-1',
+              'skipDrafts': false,
+              'autoPost': false,
+            },
+            'ciFixer': {
+              'enabled': false,
+              'repoId': 'repo-1',
+              'branches': ['main'],
+              'push': false,
+            },
+          },
+        }),
+        etag: 'v1',
+      ),
+      write: (next, etag) async =>
+          ProjectSettingsVersion(settings: next, etag: 'v2'),
+      readAgents: agents == null
+          ? null
+          : () async => contract.ExternalAgents(
+              agents: agents,
+              detected: const [],
+              projects: const [],
+              keyStore: 'keychain',
+              allowed: true,
+            ),
+      readHealth: () async => contract.ProjectHealth.fromJson({
+        'gateRunnable': 'yes',
+        'mirrorFresh': [
+          {
+            'repoId': 'repo-1',
+            'present': true,
+            'ageSeconds': 480,
+            'head': 'abc1234',
+          },
+        ],
+        'orphanWorktrees': <Object?>[],
+        'trust': 'trusted',
+        'workspaceResolves': {
+          'ref': 'repo:alpha',
+          'resolves': true,
+          'built': true,
         },
-        'ciFixer': {
-          'enabled': false,
-          'repoId': 'repo-1',
-          'branches': ['main'],
-          'push': false,
-        },
-      },
-    }),
-    etag: 'v1',
-  ),
-  write: (next, etag) async =>
-      ProjectSettingsVersion(settings: next, etag: 'v2'),
-  readHealth: () async => contract.ProjectHealth.fromJson({
-    'gateRunnable': 'yes',
-    'mirrorFresh': [
-      {
-        'repoId': 'repo-1',
-        'present': true,
-        'ageSeconds': 480,
-        'head': 'abc1234',
-      },
-    ],
-    'orphanWorktrees': <Object?>[],
-    'trust': 'trusted',
-    'workspaceResolves': {'ref': 'repo:alpha', 'resolves': true, 'built': true},
-    'verify': {'build': 'go build ./...', 'test': 'go test ./...'},
-  }),
-  readRuns: () async => [
-    contract.RunListEntry.fromJson({
-      'agentId': 'a-run',
-      'name': 'Plan run',
-      'project': '/home/u/alpha',
-      'run': {
-        'active': true,
-        'planName': 'F6 plan 2',
-        'branch': 'sdd/run-1',
-        'totalTasks': 3,
-        'doneTasks': 1,
-        'fixRound': 0,
-        'maxFixRounds': 3,
-        'tokensUsed': 0,
-        'tokensMax': 200000,
-        'finished': false,
-        'succeeded': false,
-        'tasks': <Object?>[],
-      },
-      'at': 1763352000000,
-    }),
-  ],
-  discover: (repoID) async => contract.DiscoveryReport.fromJson({
-    'repoId': repoID,
-    'forge': 'github',
-    'status': 'ok',
-    'branch': 'main',
-    'revision': 'abc1234f',
-    'capabilities': [
-      {
-        'key': 'forge_metadata',
-        'state': 'supported',
-        'detail': 'The forge answered',
-      },
-    ],
-    'facts': [
-      {
-        'origin': 'detected',
-        'section': 'checkout_instructions',
-        'kind': 'file',
-        'value': 'present',
-        'source': 'checkout:AGENTS.md',
-      },
-    ],
-    'recommended': <Object?>[],
-    'gaps': <Object?>[],
-  }),
-);
+        'verify': {'build': 'go build ./...', 'test': 'go test ./...'},
+      }),
+      readRuns: () async => [
+        contract.RunListEntry.fromJson({
+          'agentId': 'a-run',
+          'name': 'Plan run',
+          'project': '/home/u/alpha',
+          'run': {
+            'active': true,
+            'planName': 'F6 plan 2',
+            'branch': 'sdd/run-1',
+            'totalTasks': 3,
+            'doneTasks': 1,
+            'fixRound': 0,
+            'maxFixRounds': 3,
+            'tokensUsed': 0,
+            'tokensMax': 200000,
+            'finished': false,
+            'succeeded': false,
+            'tasks': <Object?>[],
+          },
+          'at': 1763352000000,
+        }),
+      ],
+      discover: (repoID) async => contract.DiscoveryReport.fromJson({
+        'repoId': repoID,
+        'forge': 'github',
+        'status': 'ok',
+        'branch': 'main',
+        'revision': 'abc1234f',
+        'capabilities': [
+          {
+            'key': 'forge_metadata',
+            'state': 'supported',
+            'detail': 'The forge answered',
+          },
+        ],
+        'facts': [
+          {
+            'origin': 'detected',
+            'section': 'checkout_instructions',
+            'kind': 'file',
+            'value': 'present',
+            'source': 'checkout:AGENTS.md',
+          },
+        ],
+        'recommended': <Object?>[],
+        'gaps': <Object?>[],
+      }),
+    );
 
 /// The bridge's answer for the fixture's backlog, as JSON: two entries the
 /// person and a client added, one started, one finished, and one the bridge
@@ -13121,8 +13377,8 @@ Widget _workerAskPanel({required bool question}) {
   );
 }
 
-Widget _floorScreen({StateKind? state, ProviderUsageModel? usage}) =>
-    _floorWith(_floorModel(), state: state, usage: usage);
+Widget _floorScreen({StateKind? state}) =>
+    _floorWith(_floorModel(), state: state);
 
 /// A Floor row carrying [count] signals, for the signal-chip fixtures.
 Widget _floorSignals({int count = 1, FloorHealthLine? health}) {
@@ -13389,7 +13645,7 @@ Widget _floorWith(
   bool pinned = false,
   bool itemBuilder = false,
   FloorSeenModel? seen,
-  ProviderUsageModel? usage,
+  InferenceModel? inference,
   bool pauseWired = false,
   List<FloorListGroup>? groups,
   FloorHealthLine? health,
@@ -13398,7 +13654,7 @@ Widget _floorWith(
   model: model,
   now: shellNow,
   seen: seen,
-  usage: usage,
+  inference: inference,
   groups: groups ?? floorGroupsOf(model, shellNow),
   onApproveTogether: onApproveTogether,
   foldOverrides: foldOverrides,
@@ -15115,134 +15371,28 @@ RouteChangeReport _routeChangeReport() => const RouteChangeReport(
   ],
 );
 
-/// The usage popover as the Floor draws it, open under the top bar's right
-/// edge, with rows shaped like the readings [_planHosts] reports.
-Widget _usageMenuScreen({StateKind? state}) {
-  const rows = [
-    UsageMenuRow(
-      provider: 'ollama-cloud',
-      age: '4m',
-      windows: [
-        UsageMenuWindow(label: '5 hours', fraction: .72, resetAt: '14:00'),
-        UsageMenuWindow(label: 'week', fraction: .31, resetAt: 'Fri'),
-      ],
-    ),
-    UsageMenuRow(
-      provider: 'ollama-cloud-pro',
-      plan: 'pro',
-      age: '4m',
-      windows: [
-        UsageMenuWindow(label: 'month', fraction: .275, resetAt: 'Jan 10'),
-      ],
-      balances: [
-        UsageMenuBalance(label: 'included', remaining: 72.5, currency: 'USD'),
-        UsageMenuBalance(label: 'purchased', remaining: 25, currency: 'USD'),
-      ],
-    ),
-    UsageMenuRow(
-      provider: 'chatgpt',
-      plan: 'plus',
-      age: '2m',
-      windows: [
-        UsageMenuWindow(label: '5 hours', fraction: .94, resetAt: '12:41'),
-        UsageMenuWindow(label: 'week', fraction: .5, resetAt: 'Wed'),
-      ],
-    ),
-  ];
-  Widget menu(double cap) => switch (state) {
-    StateKind.loading => UsageMenu(
-      rows: const [],
-      loading: true,
-      maxHeight: cap,
-    ),
-    StateKind.empty => UsageMenu(rows: const [], maxHeight: cap),
-    StateKind.stale => UsageMenu(
-      rows: rows,
-      stale: true,
-      staleAge: '12m',
-      maxHeight: cap,
-    ),
-    StateKind.error => UsageMenu(
-      rows: const [],
-      error: 'the host did not answer',
-      onRetry: () {},
-      maxHeight: cap,
-    ),
-    // The two states the popover has no message of its own for: a host that
-    // does not answer or refuses the page takes the whole Floor with it, so
-    // the case draws the kit's message in the popover's frame.
-    StateKind.unavailable => const SizedBox(
-      width: Layout.sidebar,
-      child: Box(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [StateMessage.unavailable(host: 'local')],
-        ),
-      ),
-    ),
-    StateKind.unauthorized => const SizedBox(
-      width: Layout.sidebar,
-      child: Box(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [StateMessage.unauthorized(host: 'local')],
-        ),
-      ),
-    ),
-    _ => UsageMenu(rows: rows, maxHeight: cap),
-  };
-  return LayoutBuilder(
-    builder: (context, box) => Align(
-      alignment: Alignment.topRight,
-      child: Padding(
-        padding: const EdgeInsets.all(Space.s16),
-        // The room under the anchor, as the Floor passes it on.
-        child: menu(box.maxHeight - Space.s16 * 2),
-      ),
-    ),
-  );
-}
-
 /// Opens the first menu anchor below it once the first frame is drawn, so a
 /// case shows a popover open on the real screen, under the real control that
 /// opens it. A popover drawn alone cannot show where it lands or what is
 /// behind it.
-class _OpenUsageMenu extends StatefulWidget {
-  const _OpenUsageMenu({required this.child});
+class _OpenInference extends StatefulWidget {
+  const _OpenInference({required this.child});
 
   final Widget child;
 
   @override
-  State<_OpenUsageMenu> createState() => _OpenUsageMenuState();
+  State<_OpenInference> createState() => _OpenInferenceState();
 }
 
-class _OpenUsageMenuState extends State<_OpenUsageMenu> {
+class _OpenInferenceState extends State<_OpenInference> {
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      bool holdsBolt(Element element) {
-        var found = false;
-        void look(Element e) {
-          if (found) return;
-          final w = e.widget;
-          if (w is RichText && w.text.toPlainText().contains('⚡')) {
-            found = true;
-            return;
-          }
-          e.visitChildren(look);
-        }
-
-        look(element);
-        return found;
-      }
-
       void visit(Element element) {
-        if (element.widget is RawMenuAnchor && holdsBolt(element)) {
-          element.visitChildren(
-            (child) => MenuController.maybeOf(child)?.open(),
-          );
+        if (element.widget is GaugeButton) {
+          (element.widget as GaugeButton).onTap?.call();
           return;
         }
         element.visitChildren(visit);

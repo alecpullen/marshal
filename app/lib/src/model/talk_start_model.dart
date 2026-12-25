@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
+import 'agent_accounts.dart';
 import 'model_choices.dart';
 import 'provider_usage_model.dart' show planResetAtWords;
 import 'provider_words.dart' show providerDisplayName;
@@ -53,8 +54,8 @@ class TalkPlace {
   String get key => '$host\n$root';
 }
 
-/// Something that fills the box of a thread not started: a recipe, an issue,
-/// a backlog entry.
+/// Something that fills the box of a thread not started: a recipe or an
+/// issue.
 @immutable
 class TalkFill {
   const TalkFill(this.name, this.text);
@@ -73,6 +74,7 @@ class TalkRoutes {
     this.recipes,
     this.issues,
     this.backlog,
+    this.identity,
   });
 
   final Future<ModelsConfig> Function()? models;
@@ -82,10 +84,15 @@ class TalkRoutes {
   final Future<ProviderUsageAnswer> Function()? usage;
   final Future<List<TalkFill>> Function()? recipes;
 
-  /// A project's open issues and its backlog, by root.
+  /// A project's open issues, by root.
   final Future<List<TalkFill>> Function(String root)? issues;
-  final Future<List<TalkFill>> Function(String root)? backlog;
+
+  /// How many open entries people and agents wrote in a project's backlog.
+  final Future<int> Function(String root)? backlog;
   final Future<ExternalAgents> Function()? externalAgents;
+
+  /// Who is asking, so a runner can say which sign-in is theirs.
+  final Future<CallerIdentity?> Function()? identity;
 }
 
 /// Whether [provider] is at its limit in [usage]: a window the provider
@@ -158,9 +165,10 @@ class TalkStartModel extends ChangeNotifier {
   String _hostDefault = '';
   ProviderUsageAnswer? _usage;
   Map<String, ExternalAgent> _agents = const {};
+  CallerIdentity? _identity;
   List<TalkFill> _recipes = const [];
   List<TalkFill> _issues = const [];
-  List<TalkFill> _backlog = const [];
+  int _backlog = 0;
   int _seq = 0;
   int _fillSeq = 0;
   bool _disposed = false;
@@ -168,32 +176,34 @@ class TalkStartModel extends ChangeNotifier {
   List<TalkFill> get recipes => _recipes;
   List<TalkFill> get issues => _issues;
 
-  /// The chosen project's backlog; empty for any project.
-  List<TalkFill> get backlog => _backlog;
+  /// What people and agents wrote in the chosen project's backlog and is
+  /// open; zero for any project.
+  int get backlogCount => _backlog;
 
   Future<void> _loadFills() async {
     final place = _place;
     final seq = ++_fillSeq;
     if (place == null) return;
     final routes = _routes(place.host);
-    Future<List<TalkFill>> read(Future<List<TalkFill>>? Function() call) async {
+    Future<T> read<T>(Future<T>? Function() call, T none) async {
       try {
-        return await call() ?? const [];
+        return await call() ?? none;
       } catch (_) {
-        return const [];
+        return none;
       }
     }
 
     final root = place.root;
-    final answers = await Future.wait([
-      read(() => routes.recipes?.call()),
-      if (root.isNotEmpty) read(() => routes.issues?.call(root)),
-      if (root.isNotEmpty) read(() => routes.backlog?.call(root)),
-    ]);
+    const none = <TalkFill>[];
+    final (recipes, issues, backlog) = await (
+      read(() => routes.recipes?.call(), none),
+      read(() => root.isEmpty ? null : routes.issues?.call(root), none),
+      read(() => root.isEmpty ? null : routes.backlog?.call(root), 0),
+    ).wait;
     if (seq != _fillSeq || _disposed) return;
-    _recipes = answers[0];
-    _issues = root.isEmpty ? const [] : answers[1];
-    _backlog = root.isEmpty ? const [] : answers[2];
+    _recipes = recipes;
+    _issues = issues;
+    _backlog = backlog;
     notifyListeners();
   }
 
@@ -310,6 +320,14 @@ class TalkStartModel extends ChangeNotifier {
       if (seq != _seq || _disposed) return;
       _agents = const {};
     }
+    try {
+      final identity = await routes.identity?.call();
+      if (seq != _seq || _disposed) return;
+      _identity = identity;
+    } catch (_) {
+      if (seq != _seq || _disposed) return;
+      _identity = null;
+    }
     // A remembered runner this host no longer offers is Marshal's own.
     if (!_runnerPicks.any((pick) => pick.value == _runner && pick.enabled)) {
       _runner = marshalRunner;
@@ -334,11 +352,13 @@ class TalkStartModel extends ChangeNotifier {
 
   /// The daemon says which external agents it has proved it can limit to
   /// planning, and why not for the rest.
-  static TalkPick _agentPick(String name, ExternalAgent agent) => TalkPick(
+  TalkPick _agentPick(String name, ExternalAgent agent) => TalkPick(
     name,
     agent.title.isEmpty ? name : agent.title,
     explanation: agent.plans
-        ? 'An external agent'
+        // Whose sign-in it is and its week, where anything says.
+        ? accountWords(_agents, name, identity: _identity, usage: _usage) ??
+              'An external agent'
         : agent.plansProblem ?? agent.problem ?? 'Cannot run threads',
     enabled: agent.plans,
   );
@@ -496,12 +516,15 @@ class TalkStartModel extends ChangeNotifier {
     return picks.first.name;
   }
 
+  /// Reads the recipes, issues and the backlog's count again.
+  Future<void> reloadFills() => _loadFills();
+
   void choosePlace(TalkPlace place) {
     final moved = place.host != _place?.host;
     _place = place;
     _write?.call(_placeKey, place.key);
     _issues = const [];
-    _backlog = const [];
+    _backlog = 0;
     unawaited(moved ? load() : _loadFills());
     notifyListeners();
   }

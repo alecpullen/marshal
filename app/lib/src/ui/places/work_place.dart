@@ -508,7 +508,11 @@ class WorkPlace extends StatelessWidget {
           model: floorModel,
           now: store.now,
           seen: services.places.seen,
-          usage: services.attention.plans,
+          inference: services.attention.inference,
+          onOpenInference: (tab) {
+            services.attention.inference?.tab.value = tab;
+            go(const Place(PlaceKind.settings, section: 'inference'));
+          },
           showQueue: floorView == FloorView.queue,
           showTimeline: floorView == FloorView.timeline,
           initialQueueView: floorQueueView,

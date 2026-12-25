@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:marshal_app/src/client/bridge_client.dart';
@@ -5,6 +6,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart'
     show HostKind, HostReach, HostRegistry;
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
 import 'package:marshal_app/src/model/fleet_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
 import 'package:marshal_app/src/model/place.dart';
@@ -126,6 +128,15 @@ class _FixtureThreads extends ThreadsModel {
     StateKind.unavailable => const [],
     _ => [for (final thread in threads) (host: 'local', thread: thread)],
   };
+
+  /// The threads asked for, in order; each is answered with the first one.
+  final created = <ThreadCreateRequest>[];
+
+  @override
+  Future<Thread> create(String host, ThreadCreateRequest request) async {
+    created.add(request);
+    return threads.first;
+  }
 
   @override
   bool get loading => state == StateKind.loading;
@@ -295,7 +306,10 @@ ProviderUsageAnswer talkLimitedUsage() => ProviderUsageAnswer(
 );
 
 class TalkTransport implements Transport {
-  TalkTransport({this.models, this.usage});
+  TalkTransport({this.models, this.usage, this.backlog});
+
+  /// Answers the backlog's routes, when a test brings its own.
+  final Transport? backlog;
 
   final ModelSlots? models;
   final ProviderUsageAnswer? usage;
@@ -303,6 +317,10 @@ class TalkTransport implements Transport {
   @override
   Future<Response> send(Request request) async {
     final parts = request.path.split('/');
+    if (backlog case final backlog?
+        when request.path.startsWith('/api/factory/backlog')) {
+      return backlog.send(request);
+    }
     if (request.method == 'GET' &&
         parts.length >= 5 &&
         parts[4] == 'documents') {
@@ -411,6 +429,28 @@ Widget talkListScreen({StateKind? state}) {
   );
 }
 
+/// The text of each thread's first message [desk] asked for.
+List<String> threadMessages(TalkDesk desk) => [
+  for (final request in (desk.threads as _FixtureThreads).created)
+    request.message.text,
+];
+
+/// A new thread over [backlog]'s entries and notes.
+Widget newTalkScreenOver(Transport backlog, {TalkDesk? desk}) =>
+    NewTalkPage(desk: desk ?? talkDeskOver(backlog), onOpen: (_) {});
+
+TalkDesk talkDeskOver(
+  Transport backlog, {
+  void Function(String key, String value)? write,
+  String? Function(String key)? read,
+}) => TalkDesk(
+  store: TalkFixtureStore(),
+  clientFor: (_) => BridgeClient(TalkTransport(backlog: backlog)),
+  threads: _FixtureThreads(null, talkThreads),
+  readPreference: read,
+  writePreference: write,
+);
+
 Widget newTalkScreen({
   StateKind? state,
   ModelSlots? models,
@@ -462,6 +502,219 @@ Widget talkPageScreen({StateKind? state}) => TalkPage(
   now: talkNow,
   asks: const <inbox.Ask>[],
   storeFor: (_) => StackStore.seeded(_transcript),
+  onOpen: (_) {},
+);
+
+/// A transcript whose last turn has work but no answer: what a thread shows
+/// while its question waits on the person.
+const talkWaitingTranscript = StackSnapshot(
+  sessionID: 's-1',
+  rev: 1,
+  roots: ['turn:1'],
+  nodes: [
+    WireNode(id: 'turn:1', kind: 'turn', children: ['msg:1', 'step:1']),
+    WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content: 'I want to export the report to CSV.',
+      ),
+    ),
+    WireNode(
+      id: 'step:1',
+      kind: 'step',
+      parent: 'turn:1',
+      step: WireStep(
+        headline: 'Reading the report code',
+        label: '2 reads',
+        rest: 'Found the exporter and the columns it writes.',
+        startedAt: 1000,
+      ),
+    ),
+  ],
+);
+
+/// A thread's question with offered answers, one or [questions] of them.
+inbox.Ask talkWaitingAsk(int questions) {
+  const first = inbox.AskQuestion(
+    text: 'Which columns should it have?',
+    options: [
+      inbox.AskOption(
+        'Name and date',
+        description: 'Only the two columns the report always shows.',
+      ),
+      inbox.AskOption(
+        'All columns',
+        description: 'Every column the report has, in its own order.',
+      ),
+      inbox.AskOption(
+        'Only the totals',
+        description: 'A short summary row for each account.',
+      ),
+    ],
+  );
+  const second = inbox.AskQuestion(
+    text: 'Should it include a totals row?',
+    options: [inbox.AskOption('Yes'), inbox.AskOption('No')],
+  );
+  final thread = talkThreads.first;
+  return inbox.Ask(
+    host: 'local',
+    id: 'q-1',
+    sessionId: 's-1',
+    kind: inbox.AskKind.question,
+    thread: talkRef('local', thread),
+    title: first.text,
+    body: '',
+    actions: questions > 1
+        ? const [
+            inbox.AskAction(
+              'Answer',
+              primary: true,
+              kind: inbox.AskActionKind.answer,
+            ),
+            inbox.AskAction('Decline', kind: inbox.AskActionKind.decline),
+          ]
+        : [
+            for (final option in first.options) inbox.AskAction(option.label),
+            const inbox.AskAction('Reply', kind: inbox.AskActionKind.reply),
+          ],
+    questions: questions > 1 ? [first, second] : [first],
+    since: talkNow.subtract(const Duration(minutes: 1)),
+    source: AskSource.fleet,
+    project: '',
+    scope: AskScope.everyone,
+  );
+}
+
+/// A store whose first open never answers, so the thread is still opening.
+StackStore talkOpeningStore() => StackStore(
+  BridgeClient(TalkTransport()),
+  's-1',
+  fetcher: (_, _) => Completer<StackSnapshot>().future,
+);
+
+/// A store whose session cannot be opened, with the bridge's words. With
+/// [recover], the next Try again opens it and reads [snapshot].
+StackStore talkFailedStore({bool recover = false, StackSnapshot? snapshot}) {
+  final client = BridgeClient(TalkTransport());
+  var attempts = 0;
+  return StackStore(
+    client,
+    's-1',
+    events: () => client.sessionEvents('s-1'),
+    opener: () async {
+      attempts++;
+      if (!recover || attempts == 1) {
+        throw BridgeFailure(
+          403,
+          '{"error":"This session belongs to someone else."}',
+        );
+      }
+    },
+    fetcher: (_, _) async {
+      if (!recover) {
+        throw BridgeFailure(
+          403,
+          '{"error":"This session belongs to someone else."}',
+        );
+      }
+      return snapshot ?? talkWaitingTranscript;
+    },
+  );
+}
+
+/// A store whose session was closed while idle: the bridge's 404 on a store
+/// that has an opener (P7 decision 6).
+StackStore talkGoneStore() {
+  final client = BridgeClient(TalkTransport());
+  return StackStore(
+    client,
+    's-1',
+    events: () => client.sessionEvents('s-1'),
+    opener: () async {},
+    fetcher: (_, _) async {
+      throw BridgeFailure(404, '{"error":"No session is open."}');
+    },
+  );
+}
+
+/// A store whose agent has no transcript for the session: the route's 501.
+StackStore talkUnsupportedStore() {
+  final client = BridgeClient(TalkTransport());
+  return StackStore(
+    client,
+    's-1',
+    events: () => client.sessionEvents('s-1'),
+    opener: () async {},
+    fetcher: (_, _) async {
+      throw BridgeFailure(501, '{"error":"No stack for this session."}');
+    },
+  );
+}
+
+/// A thread that waits on one question, or on [questions] of them.
+Widget talkWaitingScreen({int questions = 1, StateKind? state}) {
+  final thread = talkThreads.first;
+  return TalkPage(
+    desk: talkDesk(state: state),
+    host: 'local',
+    id: thread.id,
+    state: state,
+    now: talkNow,
+    asks: [talkWaitingAsk(questions)],
+    storeFor: (_) => StackStore.seeded(talkWaitingTranscript),
+    onOpen: (_) {},
+  );
+}
+
+/// A thread whose transcript could not be opened.
+Widget talkFailedScreen({StateKind? state}) => TalkPage(
+  desk: talkDesk(state: state),
+  host: 'local',
+  id: 't-1',
+  state: state,
+  now: talkNow,
+  asks: const <inbox.Ask>[],
+  storeFor: (_) => talkFailedStore(),
+  onOpen: (_) {},
+);
+
+/// A thread whose session was closed while idle.
+Widget talkGoneScreen({StateKind? state}) => TalkPage(
+  desk: talkDesk(state: state),
+  host: 'local',
+  id: 't-1',
+  state: state,
+  now: talkNow,
+  asks: const <inbox.Ask>[],
+  storeFor: (_) => talkGoneStore(),
+  onOpen: (_) {},
+);
+
+/// A thread whose host answered with no transcript to read.
+Widget talkNoTranscriptScreen({StateKind? state}) => TalkPage(
+  desk: talkDesk(state: state),
+  host: 'local',
+  id: 't-1',
+  state: state,
+  now: talkNow,
+  asks: const <inbox.Ask>[],
+  storeFor: (_) => talkUnsupportedStore(),
+  onOpen: (_) {},
+);
+
+/// A thread whose transcript is still opening.
+Widget talkOpeningScreen({StateKind? state}) => TalkPage(
+  desk: talkDesk(state: state),
+  host: 'local',
+  id: 't-1',
+  state: state,
+  now: talkNow,
+  asks: const <inbox.Ask>[],
+  storeFor: (_) => talkOpeningStore(),
   onOpen: (_) {},
 );
 

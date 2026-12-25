@@ -7,6 +7,7 @@ import 'age.dart';
 import 'attention.dart';
 import 'factory_priority.dart';
 import 'inbox_model.dart';
+import 'inference_model.dart' show modelName, providerOfModel;
 import 'merge_order.dart';
 import 'merge_phase.dart';
 import 'merge_target.dart';
@@ -637,6 +638,13 @@ String? activitySentence(FactoryItem item, FactoryEvent event) {
       return chosen.isEmpty
           ? 'The factory took its own recommendation'
           : 'The factory took its own recommendation: $chosen';
+    case 'worker_permission':
+      final asked = event.message.trim();
+      return asked.isEmpty
+          ? 'The worker asked for your permission'
+          : 'The worker asked for your permission: $asked';
+    case 'worker_permission_settled':
+      return "The worker's permission request was answered";
     case 'provider_limited':
       return _providerLimitedSentence(
         event.message,
@@ -2655,6 +2663,59 @@ DateTime? workerStartOf(FactoryItem item, FactoryWorker worker) {
   return null;
 }
 
+/// Who does one side of a work item's turns.
+@immutable
+class WorkItemTurn {
+  const WorkItemTurn(this.label, this.value, {this.reason = ''});
+
+  /// "Building" or "Reviewing".
+  final String label;
+
+  /// The model and its provider, or the external agent.
+  final String value;
+
+  /// Why the host chose it, when a pool did.
+  final String reason;
+}
+
+/// Who builds and who reviews [item]: the newest turn a pool admitted, with
+/// the reason recorded for it, else the approved routing. A side with neither
+/// is left out.
+List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
+  WorkItemTurn? side(String label, String kind, Object? routing) {
+    for (final effect in item.effects.reversed) {
+      final route = effect.poolRoute;
+      if (effect.kind != kind || route == null || route.model.isEmpty) {
+        continue;
+      }
+      final reason = effect.poolReason ?? '';
+      return WorkItemTurn(
+        label,
+        _modelAndProvider(route.model),
+        reason: reason.isEmpty
+            ? ''
+            : '${reason[0].toUpperCase()}${reason.substring(1)}',
+      );
+    }
+    final spec = RouteSpec.of(routing);
+    if (spec.agent.isNotEmpty) return WorkItemTurn(label, spec.label);
+    if (spec.model.isEmpty) return null;
+    return WorkItemTurn(label, _modelAndProvider(spec.model));
+  }
+
+  return [
+    ?side('Building', 'implement', config.implementerRouting),
+    ?side('Reviewing', 'review', config.reviewerRouting),
+  ];
+}
+
+String _modelAndProvider(String reference) {
+  final provider = providerOfModel(reference);
+  return provider.isEmpty
+      ? reference
+      : '${modelName(reference)} \u00B7 ${providerDisplayName(provider)}';
+}
+
 /// The model [role]'s turns run on: the agent the worker's own record names
 /// when it has one, else the route the implementer's turn was admitted on,
 /// else the approved routing for the role; empty when none names one (the
@@ -4278,6 +4339,7 @@ class WorkItemView {
     this.conflict,
     this.discarded,
     this.planFrom,
+    this.turns = const [],
     this.specFrom,
     this.leftForPerson = const [],
     this.partOf = '',
@@ -4296,6 +4358,9 @@ class WorkItemView {
   });
 
   /// Who has this item, or null when nobody does (factory hold D18).
+  /// Who builds and who reviews, each with its provider and why.
+  final List<WorkItemTurn> turns;
+
   final HoldView? itemHold;
 
   /// Whether the bridge offers *Hold…* on it now.
@@ -4462,6 +4527,7 @@ class WorkItemView {
       ),
       spec: approval?.spec ?? item.draft.spec,
       settings: _settings(config, approval, roundLine: roundLineOf(item)),
+      turns: workItemTurnsOf(item, config),
       workers: [
         for (final worker in item.workers)
           WorkItemWorker(

@@ -21,8 +21,8 @@ class Field extends StatefulWidget {
     this.onSubmitted,
     this.mono = false,
     this.autofocus = false,
-  }) : focusNode = null,
-       _multiline = false,
+    this.focusNode,
+  }) : _multiline = false,
        _search = false,
        _secret = false;
 
@@ -95,8 +95,9 @@ class Field extends StatefulWidget {
 
   /// The node the field's keyboard belongs to, when it is not the field's own:
   /// the sidebar hands its search one so `⌘K` can put the keyboard there from
-  /// anywhere. The field uses it instead of its own node and never disposes
-  /// it. Only [Field.search] takes one.
+  /// anywhere, and a card hands one to the field it has just opened so the
+  /// keyboard lands in it. The field uses it instead of its own node and never
+  /// disposes it.
   final FocusNode? focusNode;
 
   /// Set the text in mono: for a document a person edits line by line, never

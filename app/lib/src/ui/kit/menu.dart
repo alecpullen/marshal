@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'motion.dart';
+import 'hairline.dart';
 import 'press.dart';
+import 'sheet.dart';
 import 'vocabulary.dart';
 
 /// One choice in a [Menu]: its name and one line saying what it does.
@@ -45,6 +49,7 @@ class Menu extends StatefulWidget {
     this.footer,
     this.wide = false,
     this.alignEnd = false,
+    this.sheetTitle,
   });
 
   final List<MenuChoice> choices;
@@ -63,6 +68,11 @@ class Menu extends StatefulWidget {
   /// the end of a bar. Otherwise the left edges meet.
   final bool alignEnd;
 
+  /// Below `Layout.narrow`, opens the choices in a `Sheet` under this title
+  /// instead of a popover: for a pick whose explanations a person compares,
+  /// such as who runs a piece of work. Null keeps the popover at every width.
+  final String? sheetTitle;
+
   /// The popover's width, which its explanations wrap within.
   static const double width = Layout.sidebar;
 
@@ -77,8 +87,51 @@ class _MenuState extends State<Menu> {
   /// Escape reaches the popover rather than whatever opened it.
   final _panel = FocusScopeNode(debugLabel: 'Menu');
 
-  void _toggle() =>
-      _controller.isOpen ? _controller.close() : _controller.open();
+  void _toggle() {
+    final title = widget.sheetTitle;
+    if (title != null && MediaQuery.sizeOf(context).width < Layout.narrow) {
+      unawaited(_sheet(title));
+      return;
+    }
+    _controller.isOpen ? _controller.close() : _controller.open();
+  }
+
+  Future<void> _sheet(String title) => Sheet.show<void>(
+    context,
+    Sheet(
+      title: title,
+      child: Builder(
+        builder: (context) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (i, choice) in widget.choices.indexed) ...[
+              if (i > 0) const Hairline(),
+              _Item(
+                choice,
+                onSelect: choice.onSelect == null
+                    ? null
+                    : () {
+                        Navigator.of(context).pop();
+                        choice.onSelect!();
+                      },
+              ),
+            ],
+            if ((widget.footer ?? '').trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.all(Space.s8),
+                child: Builder(
+                  builder: (context) {
+                    final e = Ember.of(context);
+                    return Text(widget.footer!, style: e.small.tint(e.muted));
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
 
   @override
   void dispose() {

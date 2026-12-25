@@ -1409,6 +1409,7 @@ FloorModel buildFloorModel({
         itemStatus: statuses[(entry.host, entry.item.id)],
         signals: itemSignals[(entry.host, entry.item.id)] ?? const [],
         merge: merges[(entry.host, entry.item.id)],
+        now: clock,
         title: orderTitle,
       );
 
@@ -1740,7 +1741,7 @@ _QueueProjection _projectQueue(
         code: _orderCode(row.itemID),
         title: row.title,
         rank: index + 1,
-        reason: _queueReason(row, title),
+        reason: _queueReason(row, title, now),
         status: _queueStatus(row),
         priority: row.priority,
         showTierGroup: showTierGroup,
@@ -2000,7 +2001,7 @@ DateTime? _queueTimeOf(String? raw) {
 /// disk", "Waiting for an agent slot", "Waiting for CI", "Waiting for you".
 ///
 /// A reason a newer bridge sent is shown as it names it rather than hidden.
-String _queueReason(QueueRow row, String Function(String) title) {
+String _queueReason(QueueRow row, String Function(String) title, DateTime now) {
   final names = [for (final id in row.on) title(id)];
   return switch ((row.waiting ?? '').trim()) {
     'lane' => 'Waiting for a lane',
@@ -2015,7 +2016,7 @@ String _queueReason(QueueRow row, String Function(String) title) {
     'slot' => 'Waiting for an agent slot',
     'host' => _noEligibleHostReason(row.entry),
     'unreachable' => _unreachableHostReason(row.entry),
-    'provider' => _providerReason(row.entry),
+    'provider' => _providerReason(row.entry, now),
     'ci' => 'Waiting for CI',
     'person' => workerAskReason(row.ask),
     final other when other.isNotEmpty =>
@@ -2035,14 +2036,16 @@ ThreadStatus _queueStatus(QueueRow row) {
 }
 
 /// A provider wait in words: "Waiting for Ollama Cloud, paused until 01:10".
-/// A pause lasts an hour at most, so the time is a clock time without a date.
-String _providerReason(FactoryQueueEntry entry) {
+/// A model provider's pause lasts an hour at most, but an external agent's
+/// wait runs until its account's limit resets, days away, so the time is
+/// labelled against [now] and carries a date when it is another day.
+String _providerReason(FactoryQueueEntry entry, DateTime now) {
   final name = providerDisplayName(entry.provider ?? '');
   final until = DateTime.tryParse(entry.until ?? '');
   final who = name.isEmpty ? 'a paused model provider' : name;
   return until == null
       ? 'Waiting for $who'
-      : 'Waiting for $who, paused until ${localClockLabel(until, until)}';
+      : 'Waiting for $who, paused until ${localClockLabel(until, now)}';
 }
 
 /// Why an order waits with no eligible host: the item's first spawn found no
@@ -2091,6 +2094,7 @@ FloorOrderSummary _summarize(
   FactoryItemStatus? itemStatus,
   List<FactorySignalInfo> signals = const [],
   MergePhase? merge,
+  required DateTime now,
   required String Function(String) title,
 }) {
   final merging = mergePhaseOf(item, known: merge) != null;
@@ -2129,7 +2133,7 @@ FloorOrderSummary _summarize(
             stage,
             status,
             held,
-            wait == null ? null : _queueReason(wait, title),
+            wait == null ? null : _queueReason(wait, title, now),
             hold,
           ),
     summaryStatus: paused

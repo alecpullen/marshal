@@ -499,6 +499,8 @@ func (c *FactoryController) activateRevision(item FactoryItem, n int) (FactoryIt
 			EditSnapshot:             factoryCloneSnapshot(active.EditSnapshot),
 			ImplementerSubagents:     active.ImplementerSubagents,
 			ReviewerSubagents:        active.ReviewerSubagents,
+			ImplementerPoolRoutes:    factoryClonePoolRoutes(active.ImplementerPoolRoutes),
+			ReviewerPoolRoutes:       factoryClonePoolRoutes(active.ReviewerPoolRoutes),
 			PrePublish:               factoryClonePrePublish(active.PrePublish),
 			AcceptanceCriteria:       criteria,
 			AcceptanceCriteriaDigest: criteriaDigest,

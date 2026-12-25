@@ -21,6 +21,8 @@ type forgeStub struct {
 	prs map[int]string
 	// checkRuns maps a ref to the check_runs JSON array.
 	checkRuns map[string]string
+	// checkLog, when set, is the output text a check run's log answers.
+	checkLog  string
 	reviews   []string
 	reviewURL string
 	// rejectInline answers 422 to a review that carries inline comments.
@@ -62,6 +64,11 @@ func newForgeStub(t *testing.T) *forgeStub {
 			ref := strings.TrimSuffix(strings.TrimPrefix(p, "/repos/you/r/commits/"), "/check-runs")
 			_, _ = w.Write([]byte(`{"check_runs":` + orEmpty(s.checkRuns[ref]) + `}`))
 		case r.Method == "GET" && strings.HasPrefix(p, "/repos/you/r/check-runs/"):
+			if s.checkLog != "" {
+				text, _ := json.Marshal(s.checkLog)
+				_, _ = w.Write([]byte(`{"output":{"text":` + string(text) + `}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"output":{"text":"log line\n$ go test ./...\nFAIL"}}`))
 		default:
 			http.NotFound(w, r)

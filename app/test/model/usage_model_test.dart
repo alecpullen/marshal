@@ -1,90 +1,51 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/client/contract.g.dart';
-import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
 
-/// A plan reading on [host] for [providers], as the section holds it.
-HostPlanUsage _hostReading(
-  String host,
-  List<ProviderUsage> providers, {
-  String? error,
-}) => HostPlanUsage(
-  host: host,
-  answer: ProviderUsageAnswer(providers: providers),
-  error: error,
-);
+import '../support/inference.dart';
 
 void main() {
-  final now = DateTime.utc(2026, 12, 20, 10, 5);
+  final now = DateTime(2026, 12, 14, 12);
 
-  test('a plan reading becomes one row per provider with the fullest '
-      'window as its value', () {
-    final hosts = [
-      _hostReading('local', [
-        ProviderUsage(
-          provider: 'opencode-go',
-          plan: 'Pro',
-          observedAt: now
-              .subtract(const Duration(minutes: 4))
-              .toIso8601String(),
-          windows: [
-            UsageWindow(label: '5 hours', used: .61),
-            UsageWindow(label: 'week', used: .94),
-          ],
-        ),
-        ProviderUsage(
-          provider: 'chatgpt',
-          plan: 'plus',
-          observedAt: now
-              .subtract(const Duration(minutes: 2))
-              .toIso8601String(),
-          windows: [UsageWindow(label: 'week', used: .5)],
-        ),
-      ]),
-    ];
-
-    final rows = planUsageRows(hosts, now);
-
-    expect(rows, hasLength(2));
-    expect(rows.every((row) => row.kind == UsageRowKind.plan), isTrue);
-
-    final opencode = rows[0];
-    expect(opencode.id, 'local/opencode-go');
-    expect(opencode.name, 'opencode-go');
-    expect(opencode.description, 'local');
-    expect(opencode.value, '94%');
-    expect(opencode.facts, contains(('Plan', 'Pro')));
-    expect(opencode.facts, contains(('Window', 'week')));
-    expect(opencode.facts, contains(('Age', '4m ago')));
-
-    final chatgpt = rows[1];
-    expect(chatgpt.id, 'local/chatgpt');
-    expect(chatgpt.value, '50%');
-    expect(chatgpt.facts, contains(('Window', 'week')));
+  test('days, totals and shares', () {
+    final model = usageFixture(now);
+    addTearDown(model.dispose);
+    expect(spokenTokens(model.totalTokens), '8.4 billion');
+    expect(model.paidUSD, 97.98);
+    expect(model.days.length, 7);
+    expect(model.days.last.label, 'Today');
+    expect(model.days.first.label, 'Tue');
+    expect(model.shares.first.name, 'deepseek-v4.1-flash');
+    expect(model.shares.first.fraction, 1);
+    expect(shortTokens(model.shares.first.tokens), '5.50 bn');
   });
 
-  test('a provider whose poll failed keeps its row with the error sentence '
-      'in the detail', () {
-    final hosts = [
-      _hostReading('local', [
-        ProviderUsage(
-          provider: 'opencode-go',
-          error: 'the balance endpoint answered 403',
-        ),
-      ], error: 'the host did not answer'),
-    ];
-
-    final rows = planUsageRows(hosts, now);
-
-    expect(rows, hasLength(1));
-    expect(rows.single.id, 'local/opencode-go');
-    expect(rows.single.value, '');
-    expect(
-      rows.single.facts,
-      contains((
-        'Error',
-        'the balance endpoint answered 403 · the host did not answer',
-      )),
-    );
+  test('days are the bridge\'s UTC days, the newest seven', () {
+    // Half a day ahead of UTC: it is already the 15th here.
+    final model = usageFixture(_Ahead(DateTime.utc(2026, 12, 14, 20)));
+    addTearDown(model.dispose);
+    expect(model.days.length, 7);
+    expect(model.days.last.label, 'Today');
+    expect(model.days.last.date, '2026-12-14');
   });
+}
+
+/// A clock in a zone ahead of UTC.
+class _Ahead implements DateTime {
+  _Ahead(this.utc);
+
+  final DateTime utc;
+
+  DateTime get _local => utc.add(const Duration(hours: 12));
+
+  @override
+  DateTime toUtc() => utc;
+  @override
+  int get year => _local.year;
+  @override
+  int get month => _local.month;
+  @override
+  int get day => _local.day;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

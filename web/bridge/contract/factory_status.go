@@ -384,6 +384,11 @@ type FactoryProviderPoolStatus struct {
 	// RetryAt is when a temporary capacity wait on its route lifts, or zero
 	// when the route is available now.
 	RetryAt time.Time `json:"retryAt,omitempty"`
+	// FullSpeedTurns is the budget's own field, 0 when it states none.
+	FullSpeedTurns int `json:"fullSpeedTurns,omitempty"`
+	// MarshalTurn is true while the always-on Marshal thread runs a turn on this
+	// provider, which takes one of its lanes (priority routing R7).
+	MarshalTurn bool `json:"marshalTurn,omitempty"`
 }
 
 // FactoryHealth is GET /api/factory/health: how the factory's own machinery

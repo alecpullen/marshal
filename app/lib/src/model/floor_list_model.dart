@@ -12,10 +12,12 @@ import 'package:flutter/foundation.dart';
 import '../client/contract.g.dart';
 import 'factory_priority.dart';
 import 'factory_hold.dart';
+import 'inference_model.dart' show providerOfModel;
 import 'floor_model.dart'
     show FloorOrderSummary, FloorUnreadableRow, workerAskReason;
 import 'merge_order.dart' show shortItemID;
 import 'merge_phase.dart';
+import 'provider_words.dart';
 import 'thread_ref.dart';
 import 'work_item_model.dart'
     show
@@ -803,7 +805,12 @@ String _nowLine(
       }
       // The worker's last activity, as the card already words it.
       final summary = _firstLine(order.summaryLabel);
-      return summary.isEmpty ? 'A worker is running' : summary;
+      // A working line ends with the provider the turn runs on.
+      final provider = providerOfModel(status?.route?.model ?? '');
+      final words = summary.isEmpty ? 'A worker is running' : summary;
+      return provider.isEmpty
+          ? words
+          : '$words \u00B7 ${providerDisplayName(provider)}';
     case FloorWaitGroup.queued:
       return _queuedNowLine(order, status, titles);
     case FloorWaitGroup.checks:

@@ -1789,6 +1789,7 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		// neither closes an idle session nor restarts a child a restore is
 		// still working on: one owner drives a given worker.
 		go fleet.RunIdleSweep(ctx)
+		go fleet.RunBacklogCheck(ctx)
 		go fleet.RunRestartSweep(ctx)
 		// The roll moves agents that came through a hand-over onto this build
 		// one at a time (fast restart, R4). It starts here too, so a rolled

@@ -35,7 +35,9 @@ Each is off until someone turns it on in Settings.
 - **T8. Only its owner sends messages on an account.** Others can read the conversation.
 - **T9. A model provider is for some people only.** Work that someone else approves skips it. openscale's plans say
   "Personal use only", which is a reason to use this. Marshal says nothing about it by itself.
+  It is applied when work is approved, so work already approved carries on.
 - **T10. Work on Claude uses the approver's account.** A project can choose this in place of a named account.
+  An approver with no account there is told so, and nobody else's is used.
 
 ## What this does not protect
 

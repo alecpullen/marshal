@@ -24,6 +24,7 @@ import 'src/menu/model.dart'
     show TrayHostLine, TrayReach, trayUnavailablePreference;
 import 'src/model/access_model.dart';
 import 'src/model/agent_options_model.dart';
+import 'src/model/agent_accounts_model.dart';
 import 'src/model/agents_model.dart';
 import 'src/model/agent_registry_model.dart';
 import 'src/model/audit_log_model.dart';
@@ -711,6 +712,11 @@ Future<void> main([List<String> args = const []]) async {
         // decides whether what came back is text: a filter would refuse a
         // text file that has no extension and offer a binary named .txt.
         pick: pickTextFile,
+        limitedTo: () => readSendingLimit(
+          _clientFor(hosts, thread.host),
+          thread.agent ?? '',
+          () => store.identity(thread.host),
+        ),
       ),
       // An external agent's model and effort for one session, read and
       // changed through that thread's own host (docs/external-agent-options).
@@ -1899,6 +1905,7 @@ class _Sections {
         ),
         SettingsSectionKind.agents: (state) => AgentsSection(
           model: models.agents,
+          accounts: models.accounts,
           // The registry this host installs from, which its one sheet reads
           // (plan 3 Task 9). Opening it fetches nothing: a person asks.
           registry: models.agentRegistry,
@@ -2103,6 +2110,11 @@ class _Settings {
          viaWebListener: kIsWeb || isPhone,
        ),
        agents = AgentsModel(client),
+       accounts = AgentAccountsModel(
+         client,
+         usage: () => plans.usageFor(host)?.answer,
+         usageChanges: plans,
+       ),
        audit = AuditLogModel(
          client,
          titles: _SettingsTitles(
@@ -2177,6 +2189,7 @@ class _Settings {
   final NotificationsModel notifications;
   final AccessModel access;
   final AgentsModel agents;
+  final AgentAccountsModel accounts;
 
   /// What changed on this host, newest first (who-did-what D5, plan 3).
   final AuditLogModel audit;
@@ -2217,6 +2230,7 @@ class _Settings {
       model.dispose();
     }
     agentRegistry.dispose();
+    accounts.dispose();
     factory.dispose();
     reviewStats.dispose();
     hostGrants.dispose();

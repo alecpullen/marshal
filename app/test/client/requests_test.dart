@@ -859,6 +859,25 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     () => c.probeExternalAgent(const AgentProbeRequest()),
   );
   await r.call(
+    'setExternalAgentAccount',
+    () => c.setExternalAgentAccount(
+      'agent-1',
+      'sam',
+      const ExternalAgentAccountUpdate(label: 'Sam'),
+    ),
+  );
+  await r.call(
+    'removeExternalAgentAccount',
+    () => c.removeExternalAgentAccount('agent-1', 'sam'),
+  );
+  await r.call(
+    'setExternalAgentOwner',
+    () => c.setExternalAgentOwner(
+      'agent-1',
+      const ExternalAgentOwnerUpdate(ownerOnly: false),
+    ),
+  );
+  await r.call(
     'allowExternalAgents',
     () => c.allowExternalAgents(
       const ExternalAgentsAllow(root: root, allowed: true),

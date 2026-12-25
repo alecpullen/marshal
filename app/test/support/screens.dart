@@ -188,6 +188,8 @@ import 'package:marshal_app/src/model/disk_model.dart';
 import 'package:marshal_app/src/model/inference_model.dart';
 import 'package:marshal_app/src/ui/inference/inference_button.dart';
 import 'package:marshal_app/src/ui/settings/inference_section.dart';
+import 'package:marshal_app/src/model/agent_accounts_model.dart';
+import 'package:marshal_app/src/ui/settings/agent_accounts_page.dart';
 import 'package:marshal_app/src/ui/settings/notifications_section.dart';
 import 'package:marshal_app/src/ui/settings/access_section.dart';
 import 'package:marshal_app/src/ui/settings/audit_section.dart';
@@ -273,6 +275,7 @@ import 'overview_fixtures.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
 import 'reading_fixtures.dart';
+import 'account_fixtures.dart';
 import 'backlog_fixtures.dart';
 import 'talk_items.dart';
 import 'talk_screens.dart';
@@ -1622,7 +1625,7 @@ const barPlaceNames = [
 /// that place's own fixture page in it, a plan usage reading and today's
 /// spend. Pumping one after another keeps the same shell, as going from place
 /// to place does.
-Widget barPlace(String name, {bool usage = true}) {
+Widget barPlace(String name, {bool usage = true, StateKind? state}) {
   final place = switch (name) {
     'now' => const Place.now(),
     'work' => Place.work(host: 'local', id: 'wo-rebase'),
@@ -1633,6 +1636,7 @@ Widget barPlace(String name, {bool usage = true}) {
     'library' => const Place(PlaceKind.library),
     'automations' => const Place(PlaceKind.automations),
     'project' => const Place.project(id: '/home/u/marshal'),
+    'accounts' => const Place(PlaceKind.settings, section: 'agents'),
     _ => const Place(PlaceKind.settings, section: 'general'),
   };
   // The navigation's Now row badges what Now's own fixture says needs you.
@@ -1659,6 +1663,7 @@ Widget barPlace(String name, {bool usage = true}) {
     'library' => _library(tab: 0),
     'automations' => _automations(tab: 0),
     'project' => _projectScreen(),
+    'accounts' => _accountsPage(state: state),
     _ => _settings(section: 10),
   };
   return Shell(
@@ -3890,6 +3895,8 @@ Widget _settings({
   ModelsConfig modelsConfig = _settingsModels,
   FactoryReviewStatsModel? reviewStats,
   int inferenceTab = 0,
+  AgentAccountsModel? accounts,
+  InferenceRouting? routing,
 }) {
   final inference = inferenceFixture(shellNow, plans: plans);
   inference.tab.value = inferenceTab;
@@ -4280,6 +4287,8 @@ Widget _settings({
       ),
       SettingsSectionKind.agents: (state) => AgentsSection(
         model: agents,
+        accounts: accounts,
+        machine: accounts == null ? 'this machine' : 'strix',
         state: state,
         registry: AgentRegistryModel.fixture(
           _registryRows,
@@ -4294,7 +4303,7 @@ Widget _settings({
       SettingsSectionKind.inference: (state) => InferenceSection(
         model: inference,
         usage: usage,
-        order: orderFixture(),
+        order: orderFixture(routing: routing),
         host: 'local',
         state: state,
       ),
@@ -7414,6 +7423,59 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 5, state: kind),
+    },
+  ),
+  for (final (what, limited) in const [('', false), (' · limited', true)])
+    ScreenCase(
+      name: 'settings · agents · accounts$what',
+      ready: () => _accountsPage(limited: limited),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _accountsPage(limited: limited, state: kind),
+      },
+    ),
+  ScreenCase(
+    name: 'settings · agents · accounts · in the shell',
+    ready: () => barPlace('accounts'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => barPlace('accounts', state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · agents · accounts · sign in',
+    ready: () => _signInSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _signInSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · order · people',
+    ready: () => _peopleOrder(),
+    states: {
+      for (final kind in requiredStates) kind: () => _peopleOrder(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · thread · only its owner sends',
+    ready: () => _limitedThread(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _limitedThread(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'new agent · who runs it',
+    ready: () => _whoRunsIt(),
+    states: {
+      for (final kind in requiredStates) kind: () => _whoRunsIt(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · work account',
+    ready: () => _workAccount(),
+    states: {
+      for (final kind in requiredStates) kind: () => _workAccount(state: kind),
     },
   ),
   ScreenCase(
@@ -12057,112 +12119,219 @@ Widget _composer({StateKind? state, bool drafts = true}) => ProjectComposer(
       : const [],
 );
 
+/// Settings › External agents › Claude Agent: its accounts.
+Widget _accountsPage({
+  bool limited = false,
+  String? selected,
+  StateKind? state,
+}) => _settings(
+  section: 5,
+  state: state,
+  accounts: accountsFixture(limited: limited, selected: selected),
+);
+
+/// The sheet that signs Sam in, over the page it opens from.
+Widget _signInSheet({StateKind? state}) {
+  final accounts = accountsFixture();
+  return Opened(
+    open: (context) {
+      unawaited(
+        showSignInSheet(
+          context,
+          model: accounts,
+          account: accounts.accounts.last,
+          machine: 'strix',
+        ),
+      );
+      return true;
+    },
+    child: _settings(section: 5, state: state, accounts: accounts),
+  );
+}
+
+/// Inference › Order with a provider kept to one person.
+Widget _peopleOrder({StateKind? state}) => _settings(
+  section: 4,
+  inferenceTab: 1,
+  state: state,
+  routing: inferenceRouting(
+    settings: contract.FactoryHostSettings.fromJson({
+      ...inferenceSettings.toJson(),
+      'providerBudgets': {
+        for (final MapEntry(:key, :value)
+            in inferenceSettings.providerBudgets!.entries)
+          key: {
+            ...value.toJson(),
+            if (key == 'openscale.so') 'people': ['sam@example.com'],
+          },
+      },
+    }),
+  ),
+);
+
+/// A working thread on Sam's account, which only Sam sends messages on.
+Widget _limitedThread({StateKind? state}) {
+  final view = ThreadViewState();
+  final composer = ComposerModel.fixture(
+    view: view,
+    running: true,
+    limitedTo: 'Sam',
+  );
+  return _threadScreen(
+    state: state,
+    view: view,
+    composer: ThreadComposer(model: composer, view: view),
+  );
+}
+
+/// A new agent with *Who runs it* open.
+Widget _whoRunsIt({StateKind? state}) => Opened(
+  open: (context) => pressMenu(context, 'Who runs it'),
+  child: ProjectComposer(
+    model: accountWorkModel(),
+    project: '/home/u/marshal',
+    host: 'local',
+    now: shellNow,
+    state: state,
+    drafts: const [],
+    initialOptionsOpen: true,
+  ),
+);
+
+/// Project settings with *Work on Claude uses*, its menu open.
+Widget _workAccount({StateKind? state}) => Opened(
+  open: (context) => pressMenu(context, 'Work on Claude uses'),
+  child: ProjectPage(
+    model: _projectModel(agents: accountAgents()),
+    backlog: _backlogModel(),
+    access: MarshalAccessModel.fixture(),
+    items: const [],
+    agents: const [],
+    initialTab: 3,
+    state: state,
+  ),
+);
+
 /// One project's page state as the enforcement tests pump it: settings with an
 /// inherited factory role, a health report, one plan run and a discovery report
 /// the person can ask for.
-ProjectModel _projectModel() => ProjectModel(
-  root: '/home/u/alpha',
-  name: 'alpha',
-  now: () => shellNow,
-  read: () async => ProjectSettingsVersion(
-    settings: contract.ProjectSettings.fromJson({
-      'routing': {'profile': 'balanced'},
-      'mode': 'act',
-      'auto': true,
-      'shipTarget': 'merge',
-      'intake': {
-        'repoId': 'repo-1',
-        'labels': ['studio'],
-      },
-      'factoryDefaults': {
-        'targetBranch': 'main',
-        'maxRounds': 3,
-        'ciPollSeconds': 30,
-        'ciWaitSeconds': 900,
-        'reviewerInstructions': 'Look for missing tests.',
-      },
-      'automations': {
-        'reviewBot': {
-          'enabled': true,
-          'repoId': 'repo-1',
-          'skipDrafts': false,
-          'autoPost': false,
+ProjectModel _projectModel({Map<String, contract.ExternalAgent>? agents}) =>
+    ProjectModel(
+      root: '/home/u/alpha',
+      name: 'alpha',
+      now: () => shellNow,
+      read: () async => ProjectSettingsVersion(
+        settings: contract.ProjectSettings.fromJson({
+          'routing': {'profile': 'balanced'},
+          'mode': 'act',
+          'auto': true,
+          'shipTarget': 'merge',
+          'intake': {
+            'repoId': 'repo-1',
+            'labels': ['studio'],
+          },
+          'factoryDefaults': {
+            'targetBranch': 'main',
+            'maxRounds': 3,
+            'ciPollSeconds': 30,
+            'ciWaitSeconds': 900,
+            'reviewerInstructions': 'Look for missing tests.',
+          },
+          'automations': {
+            'reviewBot': {
+              'enabled': true,
+              'repoId': 'repo-1',
+              'skipDrafts': false,
+              'autoPost': false,
+            },
+            'ciFixer': {
+              'enabled': false,
+              'repoId': 'repo-1',
+              'branches': ['main'],
+              'push': false,
+            },
+          },
+        }),
+        etag: 'v1',
+      ),
+      write: (next, etag) async =>
+          ProjectSettingsVersion(settings: next, etag: 'v2'),
+      readAgents: agents == null
+          ? null
+          : () async => contract.ExternalAgents(
+              agents: agents,
+              detected: const [],
+              projects: const [],
+              keyStore: 'keychain',
+              allowed: true,
+            ),
+      readHealth: () async => contract.ProjectHealth.fromJson({
+        'gateRunnable': 'yes',
+        'mirrorFresh': [
+          {
+            'repoId': 'repo-1',
+            'present': true,
+            'ageSeconds': 480,
+            'head': 'abc1234',
+          },
+        ],
+        'orphanWorktrees': <Object?>[],
+        'trust': 'trusted',
+        'workspaceResolves': {
+          'ref': 'repo:alpha',
+          'resolves': true,
+          'built': true,
         },
-        'ciFixer': {
-          'enabled': false,
-          'repoId': 'repo-1',
-          'branches': ['main'],
-          'push': false,
-        },
-      },
-    }),
-    etag: 'v1',
-  ),
-  write: (next, etag) async =>
-      ProjectSettingsVersion(settings: next, etag: 'v2'),
-  readHealth: () async => contract.ProjectHealth.fromJson({
-    'gateRunnable': 'yes',
-    'mirrorFresh': [
-      {
-        'repoId': 'repo-1',
-        'present': true,
-        'ageSeconds': 480,
-        'head': 'abc1234',
-      },
-    ],
-    'orphanWorktrees': <Object?>[],
-    'trust': 'trusted',
-    'workspaceResolves': {'ref': 'repo:alpha', 'resolves': true, 'built': true},
-    'verify': {'build': 'go build ./...', 'test': 'go test ./...'},
-  }),
-  readRuns: () async => [
-    contract.RunListEntry.fromJson({
-      'agentId': 'a-run',
-      'name': 'Plan run',
-      'project': '/home/u/alpha',
-      'run': {
-        'active': true,
-        'planName': 'F6 plan 2',
-        'branch': 'sdd/run-1',
-        'totalTasks': 3,
-        'doneTasks': 1,
-        'fixRound': 0,
-        'maxFixRounds': 3,
-        'tokensUsed': 0,
-        'tokensMax': 200000,
-        'finished': false,
-        'succeeded': false,
-        'tasks': <Object?>[],
-      },
-      'at': 1763352000000,
-    }),
-  ],
-  discover: (repoID) async => contract.DiscoveryReport.fromJson({
-    'repoId': repoID,
-    'forge': 'github',
-    'status': 'ok',
-    'branch': 'main',
-    'revision': 'abc1234f',
-    'capabilities': [
-      {
-        'key': 'forge_metadata',
-        'state': 'supported',
-        'detail': 'The forge answered',
-      },
-    ],
-    'facts': [
-      {
-        'origin': 'detected',
-        'section': 'checkout_instructions',
-        'kind': 'file',
-        'value': 'present',
-        'source': 'checkout:AGENTS.md',
-      },
-    ],
-    'recommended': <Object?>[],
-    'gaps': <Object?>[],
-  }),
-);
+        'verify': {'build': 'go build ./...', 'test': 'go test ./...'},
+      }),
+      readRuns: () async => [
+        contract.RunListEntry.fromJson({
+          'agentId': 'a-run',
+          'name': 'Plan run',
+          'project': '/home/u/alpha',
+          'run': {
+            'active': true,
+            'planName': 'F6 plan 2',
+            'branch': 'sdd/run-1',
+            'totalTasks': 3,
+            'doneTasks': 1,
+            'fixRound': 0,
+            'maxFixRounds': 3,
+            'tokensUsed': 0,
+            'tokensMax': 200000,
+            'finished': false,
+            'succeeded': false,
+            'tasks': <Object?>[],
+          },
+          'at': 1763352000000,
+        }),
+      ],
+      discover: (repoID) async => contract.DiscoveryReport.fromJson({
+        'repoId': repoID,
+        'forge': 'github',
+        'status': 'ok',
+        'branch': 'main',
+        'revision': 'abc1234f',
+        'capabilities': [
+          {
+            'key': 'forge_metadata',
+            'state': 'supported',
+            'detail': 'The forge answered',
+          },
+        ],
+        'facts': [
+          {
+            'origin': 'detected',
+            'section': 'checkout_instructions',
+            'kind': 'file',
+            'value': 'present',
+            'source': 'checkout:AGENTS.md',
+          },
+        ],
+        'recommended': <Object?>[],
+        'gaps': <Object?>[],
+      }),
+    );
 
 /// The bridge's answer for the fixture's backlog, as JSON: two entries the
 /// person and a client added, one started, one finished, and one the bridge

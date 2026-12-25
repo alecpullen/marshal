@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'btn.dart';
+import 'vocabulary.dart';
 import 'large_title.dart';
 import 'top_bar.dart';
 
@@ -39,7 +40,15 @@ class PageBody extends StatelessWidget {
     required this.children,
     this.large = false,
     this.titleActions = const [],
+    this.parentLabel,
+    this.onParent,
   });
+
+  /// The page this one was opened from, named ahead of the title as a way
+  /// back to it. A wide window draws it in the bar's path; a phone draws a
+  /// Back control.
+  final String? parentLabel;
+  final VoidCallback? onParent;
 
   /// A phone tab's own page (D15): a large title that collapses as it
   /// scrolls, with [titleActions] in its row, in place of the bar.
@@ -75,6 +84,8 @@ class PageBody extends StatelessWidget {
         children: [
           scope.bar(
             title: title,
+            parentLabel: parentLabel,
+            onParent: onParent,
             subtitle: subtitle,
             extras: extras,
             facts: facts,
@@ -121,6 +132,17 @@ class PageBody extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (onParent != null) ...[
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Btn(
+                    parentLabel ?? 'Back',
+                    icon: Glyphs.chevron_left,
+                    onTap: onParent,
+                  ),
+                ),
+                const SizedBox(height: Space.s8),
+              ],
               if (narrow || actions.isEmpty) ...[
                 heading,
                 if (actions.isNotEmpty) ...[

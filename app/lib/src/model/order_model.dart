@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
+import 'agent_accounts.dart' show callerPerson;
 import 'fleet_store.dart' show describeFailure;
 import 'inference_model.dart';
 
@@ -163,6 +164,8 @@ class OrderModel extends ChangeNotifier {
     this.note,
     this.refusal,
     this.stale = false,
+    this.identity,
+    this.accountOwners = const [],
   }) : _client = null,
        _projects = null,
        _projectsError = null,
@@ -195,6 +198,10 @@ class OrderModel extends ChangeNotifier {
 
   InferenceRouting? _routing;
   String _chosen = '';
+
+  /// Who is asking, and the owners of the agents' accounts: names to offer.
+  CallerIdentity? identity;
+  List<String> accountOwners = const [];
 
   bool loading = false;
   String? error;
@@ -264,6 +271,7 @@ class OrderModel extends ChangeNotifier {
     loading = _routing == null;
     error = null;
     _notify();
+    unawaited(_readPeople(client));
     final read = await readInferenceRouting(client, projects);
     if (_disposed || generation != _generation) return;
     loading = false;
@@ -275,6 +283,20 @@ class OrderModel extends ChangeNotifier {
       stale = false;
       if (read.unread.isEmpty) onStored?.call(read);
     }
+    _notify();
+  }
+
+  /// Reads the names to offer. Both are extras an older daemon lacks.
+  Future<void> _readPeople(BridgeClient client) async {
+    try {
+      identity = await client.identity();
+    } catch (_) {}
+    try {
+      accountOwners = [
+        for (final agent in (await client.externalAgents()).agents.values)
+          if ((agent.person ?? '').isNotEmpty) agent.person!,
+      ];
+    } catch (_) {}
     _notify();
   }
 
@@ -342,6 +364,53 @@ class OrderModel extends ChangeNotifier {
   }
 
   int turnLimit(String profile) => budgets[profile]?.turns ?? 0;
+
+  /// Every provider a pool sends work to, quota or none.
+  List<String> get providers => [...metered, ...unlimited];
+
+  /// The logins whose approved work [profile] takes; empty is everyone's.
+  List<String> peopleFor(String profile) =>
+      budgets[profile]?.people ?? const [];
+
+  /// The logins Marshal has heard of from the caller and the budgets.
+  List<String> get knownPeople {
+    final seen = <String, String>{};
+    for (final login in [
+      ?callerPerson(identity),
+      for (final budget in budgets.values) ...?budget.people,
+      ...accountOwners,
+    ]) {
+      seen.putIfAbsent(login.toLowerCase(), () => login);
+    }
+    return [...seen.values]..sort();
+  }
+
+  /// Makes [profile] work for [people] alone; none for everyone.
+  Future<void> setPeople(String profile, List<String> people) async {
+    await _save((held) {
+      final budgets = {
+        for (final entry in (held.providerBudgets ?? const {}).entries)
+          entry.key: entry.value.toJson(),
+      };
+      final budget = budgets.putIfAbsent(profile, () => <String, dynamic>{});
+      if (people.isEmpty) {
+        budget.remove('people');
+        if (budget.isEmpty) budgets.remove(profile);
+      } else {
+        budget['people'] = people;
+      }
+      return {'providerBudgets': budgets};
+    });
+    // A daemon older than the field stores the rest and drops it.
+    if (refusal == null &&
+        note == null &&
+        !listEquals(peopleFor(profile), people)) {
+      refusal =
+          'This daemon does not keep that yet. Update Marshal on '
+          '${host.isEmpty ? 'this host' : host}.';
+      _notify();
+    }
+  }
 
   /// The shown pool's models on this machine.
   List<String> get _localModels => [

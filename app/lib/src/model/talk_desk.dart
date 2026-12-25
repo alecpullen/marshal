@@ -7,6 +7,7 @@ import '../client/contract.g.dart';
 import 'agent_options_model.dart';
 import 'backlog_picker_model.dart';
 import 'backlog_picks.dart';
+import 'agent_accounts_model.dart' show readSendingLimit;
 import 'composer_model.dart';
 import 'fleet_store.dart' show FleetStore;
 import 'nav_model.dart' show projectName;
@@ -131,6 +132,7 @@ class TalkDesk extends ChangeNotifier {
       models: client.models,
       usage: client.planUsage,
       externalAgents: () => client.externalAgents(),
+      identity: () => store.identity(host),
       recipes: () async => [
         for (final recipe in await client.recipes())
           TalkFill(recipe.title ?? recipe.name, recipe.prompt),
@@ -261,6 +263,11 @@ class TalkDesk extends ChangeNotifier {
       cancel: () => client.cancel(sessionId),
       running: thread.state == ThreadState.threadWorking,
       host: host,
+      limitedTo: () => readSendingLimit(
+        client,
+        thread.runner ?? '',
+        () => store.identity(host),
+      ),
     );
   }
 
@@ -271,6 +278,7 @@ class TalkDesk extends ChangeNotifier {
     Future<void> Function()? cancel,
     bool running = false,
     String host = '',
+    Future<String?> Function()? limitedTo,
   }) {
     // One request ID for one message, so a retry after a lost answer is the
     // same send rather than a second one.
@@ -298,6 +306,7 @@ class TalkDesk extends ChangeNotifier {
     }
 
     return ComposerModel(
+      limitedTo: limitedTo,
       prompt: (text) => post(PromptRequest(text: text)),
       promptRequest: post,
       steer: steer ?? (text) => post(PromptRequest(text: text)),

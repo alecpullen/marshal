@@ -90,6 +90,9 @@ until the work it names lands.
 | PUT | `/api/external-agents` | setExternalAgents |  |
 | POST | `/api/external-agents/probe` | probeExternalAgent |  |
 | PUT | `/api/external-agents/projects` | allowExternalAgents |  |
+| PUT | `/api/external-agents/X/accounts/X` | setExternalAgentAccount |  |
+| DELETE | `/api/external-agents/X/accounts/X` | removeExternalAgentAccount |  |
+| PUT | `/api/external-agents/X/owner` | setExternalAgentOwner |  |
 | PUT | `/api/external-agents/X/secrets/X` | setExternalAgentSecret |  |
 | DELETE | `/api/external-agents/X/secrets/X` | deleteExternalAgentSecret |  |
 | GET | `/api/external-agents/registry` | agentRegistry |  |

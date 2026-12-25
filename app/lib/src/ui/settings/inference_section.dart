@@ -5,6 +5,7 @@ import '../../model/order_model.dart';
 import '../../model/usage_model.dart';
 import '../inference/inference_button.dart';
 import '../kit/kit.dart';
+import 'ask_text.dart';
 
 /// Settings' *Inference* page (priority routing, "One Inference panel and
 /// page"): *Usage*, what the plans and the tokens came to, and *Order*, which
@@ -521,6 +522,7 @@ class InferenceSection extends StatelessWidget {
             ),
           ),
       ],
+      for (final profile in order.providers) _worksFor(context, profile),
       if (order.hasLocalModel)
         _Rule(
           title: 'Never review on this machine',
@@ -545,6 +547,83 @@ class InferenceSection extends StatelessWidget {
           row,
         ],
       ],
+    );
+  }
+
+  /// Whose approved work a provider takes: everyone's, or chosen people's.
+  Widget _worksFor(BuildContext context, String profile) {
+    final name = order.profileName(profile);
+    final chosen = order.peopleFor(profile);
+    final held = {for (final login in chosen) login.toLowerCase()};
+    final value = switch (chosen) {
+      [] => 'Everyone',
+      [final only] => only,
+      _ => '${chosen.length} people',
+    };
+    final onSelect = order.saving
+        ? null
+        : (List<String> people) => unawaited(order.setPeople(profile, people));
+    final known = {
+      for (final login in [...order.knownPeople, ...chosen])
+        login.toLowerCase(): login,
+    };
+    return _Rule(
+      title: '$name works for',
+      detail: 'Work approved by someone else skips it',
+      control: Menu(
+        alignEnd: true,
+        sheetTitle: '$name works for',
+        choices: [
+          MenuChoice(
+            'Everyone',
+            '',
+            selected: chosen.isEmpty,
+            onSelect: onSelect == null ? null : () => onSelect(const []),
+          ),
+          for (final MapEntry(:key, value: login) in known.entries)
+            MenuChoice(
+              login,
+              held.contains(key) ? 'Press to take out' : 'Press to add',
+              selected: held.contains(key),
+              onSelect: onSelect == null
+                  ? null
+                  : () => onSelect(
+                      held.contains(key)
+                          ? [
+                              for (final other in chosen)
+                                if (other.toLowerCase() != key) other,
+                            ]
+                          : [...chosen, login],
+                    ),
+            ),
+          MenuChoice(
+            'Another login',
+            'Type the login of someone else',
+            onSelect: onSelect == null
+                ? null
+                : () => unawaited(
+                    askText(
+                      context,
+                      title: '$name works for',
+                      label: 'Login',
+                      hint: 'sam@example.com',
+                      action: 'Add',
+                    ).then((login) {
+                      if (login != null &&
+                          !held.contains(login.toLowerCase())) {
+                        onSelect([...chosen, login]);
+                      }
+                    }),
+                  ),
+          ),
+        ],
+        anchor: (context, toggle) => Btn(
+          value,
+          opens: true,
+          semanticLabel: '$name works for: $value',
+          onTap: toggle,
+        ),
+      ),
     );
   }
 
@@ -591,21 +670,27 @@ class _Rule extends StatelessWidget {
         horizontal: Space.s16,
         vertical: Space.s12,
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: e.bodyStrong),
-                const SizedBox(height: Space.s2),
-                Text(detail, style: e.small.tint(e.muted)),
-              ],
+      child: LayoutBuilder(
+        builder: (context, constraints) => Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: e.bodyStrong),
+                  const SizedBox(height: Space.s2),
+                  Text(detail, style: e.small.tint(e.muted)),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: Space.s12),
-          control,
-        ],
+            const SizedBox(width: Space.s12),
+            // At most half the row, so a long login leaves the words room.
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: constraints.maxWidth / 2),
+              child: control,
+            ),
+          ],
+        ),
       ),
     );
   }

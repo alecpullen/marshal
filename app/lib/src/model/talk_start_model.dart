@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
+import 'agent_accounts.dart';
 import 'model_choices.dart';
 import 'provider_usage_model.dart' show planResetAtWords;
 import 'provider_words.dart' show providerDisplayName;
@@ -73,6 +74,7 @@ class TalkRoutes {
     this.recipes,
     this.issues,
     this.backlog,
+    this.identity,
   });
 
   final Future<ModelsConfig> Function()? models;
@@ -88,6 +90,9 @@ class TalkRoutes {
   /// How many open entries people and agents wrote in a project's backlog.
   final Future<int> Function(String root)? backlog;
   final Future<ExternalAgents> Function()? externalAgents;
+
+  /// Who is asking, so a runner can say which sign-in is theirs.
+  final Future<CallerIdentity?> Function()? identity;
 }
 
 /// Whether [provider] is at its limit in [usage]: a window the provider
@@ -160,6 +165,7 @@ class TalkStartModel extends ChangeNotifier {
   String _hostDefault = '';
   ProviderUsageAnswer? _usage;
   Map<String, ExternalAgent> _agents = const {};
+  CallerIdentity? _identity;
   List<TalkFill> _recipes = const [];
   List<TalkFill> _issues = const [];
   int _backlog = 0;
@@ -314,6 +320,14 @@ class TalkStartModel extends ChangeNotifier {
       if (seq != _seq || _disposed) return;
       _agents = const {};
     }
+    try {
+      final identity = await routes.identity?.call();
+      if (seq != _seq || _disposed) return;
+      _identity = identity;
+    } catch (_) {
+      if (seq != _seq || _disposed) return;
+      _identity = null;
+    }
     // A remembered runner this host no longer offers is Marshal's own.
     if (!_runnerPicks.any((pick) => pick.value == _runner && pick.enabled)) {
       _runner = marshalRunner;
@@ -338,11 +352,13 @@ class TalkStartModel extends ChangeNotifier {
 
   /// The daemon says which external agents it has proved it can limit to
   /// planning, and why not for the rest.
-  static TalkPick _agentPick(String name, ExternalAgent agent) => TalkPick(
+  TalkPick _agentPick(String name, ExternalAgent agent) => TalkPick(
     name,
     agent.title.isEmpty ? name : agent.title,
     explanation: agent.plans
-        ? 'An external agent'
+        // Whose sign-in it is and its week, where anything says.
+        ? accountWords(_agents, name, identity: _identity, usage: _usage) ??
+              'An external agent'
         : agent.plansProblem ?? agent.problem ?? 'Cannot run threads',
     enabled: agent.plans,
   );

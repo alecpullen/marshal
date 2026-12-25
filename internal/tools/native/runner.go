@@ -13,6 +13,21 @@ import (
 
 type execRunner struct{}
 
+// Containment is what a contained command needs besides its directory.
+type Containment struct {
+	Workspace string   // the checkout, whose changes are discarded
+	Keep      []string // folders whose changes are kept
+	Hide      []string // Marshal's own data and config folders
+}
+
+var ErrCannotContain = errors.New("this command needs the throwaway sandbox, which is not available here")
+
+// ContainingRunner is a CommandRunner with the throwaway sandbox.
+type ContainingRunner interface {
+	// CanContain tries the sandbox once on workspace and remembers the answer.
+	CanContain(workspace string) bool
+}
+
 // commandWaitDelay bounds how long cmd.Wait keeps waiting for the captured
 // stdout/stderr pipes after the process itself has exited. A grandchild that
 // escaped the process group (setsid, a daemonizing program) inherits those
@@ -45,6 +60,9 @@ func SupportsLinkedWorktrees(runner CommandRunner) bool {
 func (execRunner) SupportsLinkedWorktrees() bool { return true }
 
 func (execRunner) Run(ctx context.Context, req CommandRequest) (CommandResult, error) {
+	if req.Contain != nil {
+		return CommandResult{}, ErrCannotContain
+	}
 	// Honour the caller's timeout on both execution paths; previously only
 	// the sandbox runners applied req.Timeout, making shell.run's
 	// timeout_seconds a silent no-op on this default runner.

@@ -162,6 +162,7 @@ class _OrderSheetState extends State<_OrderSheet> {
                 MenuChoice(
                   modelDisplayName(model.model),
                   '',
+                  selected: model.ref == _model,
                   onSelect: () => setState(() {
                     _model = model.ref;
                     _thinking = '';
@@ -172,7 +173,7 @@ class _OrderSheetState extends State<_OrderSheet> {
               choice == null
                   ? 'Choose a model'
                   : modelDisplayName(choice.model),
-              icon: Glyphs.chevron_down,
+              opens: true,
               onTap: _models.length > 12
                   ? () => unawaited(_pickModel())
                   : toggle,
@@ -186,18 +187,20 @@ class _OrderSheetState extends State<_OrderSheet> {
               MenuChoice(
                 "The model's own",
                 '',
+                selected: _thinking.isEmpty,
                 onSelect: () => setState(() => _thinking = ''),
               ),
               for (final level in choice?.thinkingLevels ?? const <String>[])
                 MenuChoice(
                   level,
                   '',
+                  selected: level == _thinking,
                   onSelect: () => setState(() => _thinking = level),
                 ),
             ],
             anchor: (context, toggle) => Btn(
               _thinking.isEmpty ? "The model's own" : _thinking,
-              icon: Glyphs.chevron_down,
+              opens: true,
               onTap: toggle,
             ),
           ),

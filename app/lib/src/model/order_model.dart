@@ -414,7 +414,12 @@ class OrderModel extends ChangeNotifier {
         for (final agent in agents.values)
           if ((agent.person ?? '').isNotEmpty) agent.person!,
       ];
-    } catch (_) {}
+    } catch (_) {
+      // A failed read offers no agent: an earlier read's agents must not be
+      // written into a route the host no longer has.
+      _agents = const {};
+      accountOwners = const [];
+    }
     _notify();
   }
 
@@ -435,8 +440,10 @@ class OrderModel extends ChangeNotifier {
     final pool = pools.shown;
     if (pool == null) return const [];
     final choices = usage.healthFor(host)?.poolChoices ?? const [];
+    // Urgent is drawn with high's rows, as order(tier) already reads it.
+    final choiceTier = tier == 'urgent' ? 'high' : tier;
     final choice = choices
-        .where((c) => c.pool == pool.name && c.tier == tier)
+        .where((c) => c.pool == pool.name && c.tier == choiceTier)
         .firstOrNull;
     final byModel = {
       for (final row in choice?.rows ?? const []) row.model: row,
@@ -482,7 +489,7 @@ class OrderModel extends ChangeNotifier {
         final until = DateTime.tryParse(row?.until ?? '');
         words = until == null
             ? 'Paused'
-            : 'Full until ${resetWhen(until, now).replaceFirst('at ', '')}';
+            : 'Full until ${_whenWords(resetWhen(until, now))}';
         tight = true;
       case 'full':
         words = 'No lane free';
@@ -507,6 +514,11 @@ class OrderModel extends ChangeNotifier {
   }
 
   static int _percent(double used) => (used * 100).round();
+
+  /// [when] without its preposition: resetWhen answers "at 18:12", "on Saturday"
+  /// or "on 3 Jan", and "Full until" takes the bare part of each.
+  static String _whenWords(String when) =>
+      when.substring(when.indexOf(' ') + 1);
 
   String _openWords(InferenceProvider? provider) {
     final fullest = provider?.fullest;
@@ -574,16 +586,7 @@ class OrderModel extends ChangeNotifier {
     if (!reviews) {
       for (final entry in _agents.entries) {
         final id = 'agent:${entry.key}';
-        final options = entry.value.options ?? const <AgentOption>[];
-        final offered = [
-          for (final value in _optionValues(options, 'model'))
-            ModelChoice(
-              ref: '$id/$value',
-              provider: id,
-              model: value,
-              thinkingLevels: _optionValues(options, 'effort'),
-            ),
-        ];
+        final offered = _agentModels(id, entry.value);
         if (offered.isEmpty) continue;
         final route = onSide[id];
         out.add(
@@ -602,6 +605,65 @@ class OrderModel extends ChangeNotifier {
       }
     }
     return out;
+  }
+
+  /// The models an agent offers, each with the efforts its option gives.
+  static List<ModelChoice> _agentModels(String id, ExternalAgent agent) {
+    final options = agent.options ?? const <AgentOption>[];
+    return [
+      for (final value in _optionValues(options, 'model'))
+        ModelChoice(
+          ref: '$id/$value',
+          provider: id,
+          model: value,
+          thinkingLevels: _optionValues(options, 'effort'),
+        ),
+    ];
+  }
+
+  /// The addition a row's sheet edits: its provider with the models it offers,
+  /// whatever the add list leaves out (a local provider on the reviews side, or
+  /// an agent since removed). Never null, so a change always opens its sheet.
+  OrderAddition changing(String reference) {
+    final id = providerOfModel(reference);
+    final route = pools.shown?.routes
+        .where((r) => providerOfModel(r.model) == id)
+        .firstOrNull;
+    final model = route?.model ?? reference;
+    final thinking = route?.thinking ?? '';
+    if (id.startsWith('agent:')) {
+      final agent = _agents[id.substring('agent:'.length)];
+      return OrderAddition(
+        id: id,
+        name: providerDisplayName(id),
+        fact: '',
+        models: agent == null ? const [] : _agentModels(id, agent),
+        agent: true,
+        model: model,
+        thinking: thinking,
+        problem: agent?.problem ?? '',
+      );
+    }
+    final config = models;
+    final configured = config == null
+        ? const <ModelChoice>[]
+        : [
+            for (final choice in modelChoicesOf(config))
+              if (choice.provider == id) choice,
+          ];
+    // A provider the config offers no model for still keeps the one its row
+    // runs, so the sheet can be saved as it stands.
+    final offered = configured.isEmpty && route != null
+        ? [ModelChoice(ref: model, provider: id, model: modelName(model))]
+        : configured;
+    return OrderAddition(
+      id: id,
+      name: inferenceProviderName(id, config),
+      fact: '',
+      models: offered,
+      model: model,
+      thinking: thinking,
+    );
   }
 
   static List<String> _optionValues(List<AgentOption> options, String id) => [
@@ -645,6 +707,12 @@ class OrderModel extends ChangeNotifier {
         final at = routes.indexWhere(
           (r) => providerOfModel(r.model) == provider,
         );
+        // A change rewrites a route that exists; only an add introduces a
+        // provider, so another pool of the side is left as it is.
+        if (addTo == null && at < 0) {
+          out.add(pool);
+          continue;
+        }
         final route = FactoryProviderPoolRoute(
           model: model,
           thinking: thinking.isEmpty ? null : thinking,

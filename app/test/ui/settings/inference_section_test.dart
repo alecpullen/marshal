@@ -238,4 +238,44 @@ void main() {
     final switcher = tester.getTopLeft(find.text('Reviews'));
     expect(switcher.dy, greaterThan(line.dy + 10));
   });
+
+  testWidgets(
+    'a reviews row opens its sheet even when the add list leaves it out',
+    (tester) async {
+      final model = inferenceFixture(now);
+      final usage = usageFixture(now);
+      final order = orderFixture(side: OrderSide.reviews);
+      addTearDown(model.dispose);
+      addTearDown(usage.dispose);
+      addTearDown(order.dispose);
+      model.tab.value = 1;
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 1000,
+          height: 1600,
+          child: InferenceSection(
+            model: model,
+            usage: usage,
+            order: order,
+            host: 'local',
+          ),
+        ),
+        width: 1100,
+        height: 1700,
+      );
+      // The local model is in the reviewer pool, which the add list does not
+      // offer on the reviews side: its change must still open.
+      final local = order
+          .rows('high', model)
+          .firstWhere((r) => r.model.startsWith('local/'));
+      await tester.tap(
+        find.byTooltip('Change, move or remove ${local.provider} in High'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Change model or effort'));
+      await tester.pumpAndSettle();
+      expect(find.text('Save'), findsOneWidget);
+    },
+  );
 }

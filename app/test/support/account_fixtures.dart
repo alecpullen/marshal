@@ -148,3 +148,22 @@ NewWorkModel accountWorkModel() {
   );
   return model;
 }
+
+/// Presses the first button called [label] that offers a press, as a person
+/// opens the menu or sheet it leads to.
+bool pressButton(BuildContext context, String label) {
+  VoidCallback? press;
+  void visit(Element element) {
+    if (press != null) return;
+    final widget = element.widget;
+    if (widget is Btn && widget.label == label && widget.onTap != null) {
+      press = widget.onTap;
+      return;
+    }
+    element.visitChildren(visit);
+  }
+
+  (context as Element).visitChildren(visit);
+  press?.call();
+  return press != null;
+}

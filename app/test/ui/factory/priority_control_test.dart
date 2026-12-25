@@ -248,4 +248,55 @@ void main() {
     expect(find.text('Change the order'), findsNothing);
     expect(find.text('Same list as High, ahead of everything'), findsNothing);
   });
+
+  testWidgets('a tier with no order words keeps its own explanation', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      PriorityPickerMenu(
+        info: info('normal'),
+        onSelect: (_) {},
+        orderOf: (tier) => tier == FactoryPriority.high ? 'Openscale' : '',
+      ),
+    );
+    await tester.tap(find.byType(Btn));
+    await tester.pumpAndSettle();
+    expect(find.text('Openscale'), findsOneWidget);
+    expect(find.text(FactoryPriority.low.explanation), findsOneWidget);
+    expect(find.text(FactoryPriority.normal.explanation), findsOneWidget);
+  });
+
+  testWidgets('order words without onOrder offer no Change the order', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      PriorityPickerMenu(
+        info: info('normal'),
+        onSelect: (_) {},
+        orderOf: (_) => 'Openscale',
+      ),
+    );
+    await tester.tap(find.byType(Btn));
+    await tester.pumpAndSettle();
+    expect(find.text('Openscale'), findsWidgets);
+    expect(find.text('Change the order'), findsNothing);
+  });
+
+  testWidgets('a read-only control offers no order, as its doc says', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      PriorityPickerMenu(
+        info: info('normal'),
+        onSelect: null,
+        orderOf: (_) => 'Openscale',
+        onOrder: () {},
+      ),
+    );
+    expect(find.byType(Btn), findsNothing);
+    expect(find.text('Change the order'), findsNothing);
+  });
 }

@@ -175,6 +175,7 @@ import 'package:marshal_app/src/ui/library/suggestions_section.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
+import 'package:marshal_app/src/ui/settings/order_add_sheet.dart';
 import 'package:marshal_app/src/ui/settings/factory_section.dart';
 import 'package:marshal_app/src/ui/settings/general_section.dart';
 import 'package:marshal_app/src/ui/settings/host_grants_block.dart';
@@ -5886,18 +5887,15 @@ final screens = <ScreenCase>[
   // The priority menu says each tier's order, and ends with *Change the order*
   // (provider lists S7): the words are the Order tab's for this item's pool.
   ScreenCase(
+    name: 'work item · priority menu open',
+    ready: () => _priorityMenu(),
+    states: {
+      for (final kind in requiredStates) kind: () => _priorityMenu(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'work item · priority order',
-    ready: () => _workItemScreen(
-      orderOf: (tier) => switch (tier) {
-        FactoryPriority.urgent => '',
-        FactoryPriority.high =>
-          'Claude agent, then Ollama Cloud, then Openscale',
-        FactoryPriority.normal => 'Openscale, then Ollama Cloud',
-        FactoryPriority.low =>
-          'On this machine, then Openscale, then Ollama Cloud',
-      },
-      onOrder: () {},
-    ),
+    ready: () => _workItemScreen(orderOf: _priorityWords, onOrder: () {}),
     states: {
       for (final kind in requiredStates)
         kind: () => _workItemScreen(
@@ -7691,6 +7689,14 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _inferenceOrder(agent: true, state: kind),
+    },
+  ),
+  // The add sheet over the Order tab (picture 3): opened from the High list.
+  ScreenCase(
+    name: 'Inference order · add sheet',
+    ready: () => _addSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _addSheet(state: kind),
     },
   ),
   for (final (name, args) in const [
@@ -12415,12 +12421,15 @@ Widget _inferenceOrder({
   bool shared = false,
   bool older = false,
 }) {
+  // The reviews side has no model on this machine (picture 2); its pool is
+  // named 'reviews' in the fixture, and 'factory' when the two share a pool.
+  final reviews = side == OrderSide.reviews && !shared;
   final rows = [
     if (agent)
       ('agent:claude/haiku', allClosed ? 'paused' : (full ? 'full' : 'open')),
     ('openscale.so/deepseek-v4.1-flash', allClosed ? 'paused' : 'slower'),
     ('ollama-cloud/deepseek-v4.1-flash', allClosed ? 'full' : 'open'),
-    ('local/qwen3-coder', allClosed ? 'full' : 'open'),
+    if (!reviews) ('local/qwen3-coder', allClosed ? 'full' : 'open'),
   ];
   final next = rows.indexWhere((r) => r.$2 == 'open');
   final until = shellNow
@@ -12432,7 +12441,7 @@ Widget _inferenceOrder({
       : [
           for (final tier in orderTiers)
             contract.FactoryPoolChoice(
-              pool: 'factory',
+              pool: reviews ? 'reviews' : 'factory',
               tier: tier,
               rows: [
                 for (final (i, (model, state)) in rows.indexed)
@@ -12456,7 +12465,120 @@ Widget _inferenceOrder({
         ? inferenceRouting(reviewerPool: 'factory')
         : agent
         ? inferenceRouting(settings: _agentSettings())
+        : reviews
+        ? inferenceRouting(settings: _reviewsSettings())
         : null,
+  );
+}
+
+/// The inference settings with the local model taken out of the reviewer pool,
+/// as a host with no model on this machine to review with has it.
+contract.FactoryHostSettings _reviewsSettings() {
+  final json = inferenceSettings.toJson();
+  final pools = [
+    for (final pool in json['providerPools'] as List)
+      if ((pool as Map)['name'] == 'reviews')
+        {
+          ...Map<String, dynamic>.from(pool),
+          'routes': [
+            for (final route in pool['routes'] as List)
+              if ((route as Map)['model'] != 'local/qwen3-coder') route,
+          ],
+        }
+      else
+        pool,
+  ];
+  return contract.FactoryHostSettings.fromJson({
+    ...json,
+    'providerPools': pools,
+  });
+}
+
+/// The providers the add sheet offers on the builds side, with one of each
+/// state the sheet draws: a chosen-able agent, a provider with how full it is,
+/// one already in the list, and one that cannot be used now.
+List<OrderAddition> _orderAdditions() => [
+  OrderAddition(
+    id: 'agent:claude',
+    name: 'Claude agent',
+    fact: '',
+    agent: true,
+    models: [
+      ModelChoice(
+        ref: 'agent:claude/haiku',
+        provider: 'agent:claude',
+        model: 'haiku',
+        thinkingLevels: const ['low', 'high'],
+      ),
+    ],
+  ),
+  OrderAddition(
+    id: 'openscale.so',
+    name: 'Openscale',
+    fact: '20% of the week used',
+    models: [
+      ModelChoice(
+        ref: 'openscale.so/deepseek-v4.1-flash',
+        provider: 'openscale.so',
+        model: 'deepseek-v4.1-flash',
+        thinkingLevels: const ['high'],
+      ),
+    ],
+  ),
+  OrderAddition(
+    id: 'ollama-cloud',
+    name: 'Ollama Cloud',
+    fact: '',
+    listed: true,
+    models: [
+      ModelChoice(
+        ref: 'ollama-cloud/deepseek-v4.1-flash',
+        provider: 'ollama-cloud',
+        model: 'deepseek-v4.1-flash',
+      ),
+    ],
+  ),
+  const OrderAddition(
+    id: 'local',
+    name: 'This machine',
+    fact: '',
+    models: [],
+    problem: 'Its model is not running',
+  ),
+];
+
+/// Each priority's order in words, as the item's pool states it (picture 6).
+String _priorityWords(FactoryPriority tier) => switch (tier) {
+  FactoryPriority.urgent => '',
+  FactoryPriority.high => 'Claude agent, then Ollama Cloud, then Openscale',
+  FactoryPriority.normal => 'Openscale, then Ollama Cloud',
+  FactoryPriority.low => 'On this machine, then Openscale, then Ollama Cloud',
+};
+
+/// The item's priority menu opened from its priority button (picture 6).
+Widget _priorityMenu({StateKind? state}) => Opened(
+  open: (context) => pressButton(context, 'Urgent'),
+  child: _workItemScreen(state: state, orderOf: _priorityWords, onOrder: () {}),
+);
+
+/// The add sheet opened over the Order tab, for High on the builds side. Only
+/// the ready page has an Add button, so the other states show the page alone.
+Widget _addSheet({StateKind? state}) {
+  final page = _settings(section: 4, inferenceTab: 1, state: state);
+  if (state != null) return page;
+  return Opened(
+    open: (context) {
+      unawaited(
+        showOrderSheet(
+          context,
+          list: 'High',
+          side: OrderSide.builds,
+          additions: _orderAdditions(),
+        ),
+      );
+      return true;
+    },
+    child: page,
   );
 }
 

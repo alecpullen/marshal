@@ -31,10 +31,14 @@ func (c *FactoryController) poolChoices() []FactoryPoolChoice {
 			order := factoryPoolOrderFor(settings, pool.Name, tier)
 			planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, order, settings.WaitForFullSpeed, maySpill)
 			chosen, _, found := factorySelectPoolRoute(planned, capacity, now)
+			inPlan := make(map[string]bool, len(planned))
+			for _, p := range planned {
+				inPlan[p.Route.Model] = true
+			}
 			out = append(out, FactoryPoolChoice{
 				Pool: pool.Name,
 				Tier: tier,
-				Rows: poolChoiceRows(routes, settings, tier, order, capacity, maySpill, found, chosen, now),
+				Rows: poolChoiceRows(routes, settings, tier, order, capacity, inPlan, found, chosen, now),
 			})
 		}
 	}
@@ -44,7 +48,7 @@ func (c *FactoryController) poolChoices() []FactoryPoolChoice {
 // poolChoiceRows states each row of one pool for tier, in the order a turn
 // tries them. A row's state is the first that holds (see the contract's
 // FactoryPool* states); the row a turn would take is marked Next.
-func poolChoiceRows(routes []FactoryProviderPoolRoute, settings FactoryHostSettings, tier string, order []string, capacity map[string]factoryPoolCapacity, maySpill func(string) bool, found bool, chosen FactoryProviderPoolRoute, now time.Time) []FactoryPoolChoiceRow {
+func poolChoiceRows(routes []FactoryProviderPoolRoute, settings FactoryHostSettings, tier string, order []string, capacity map[string]factoryPoolCapacity, inPlan map[string]bool, found bool, chosen FactoryProviderPoolRoute, now time.Time) []FactoryPoolChoiceRow {
 	rows := routesInChoiceOrder(routes, settings, tier, order)
 	canonical := factoryPriorityTier(tier)
 	spilling := canonical == contract.FactoryPriorityNormal || canonical == contract.FactoryPriorityLow
@@ -64,7 +68,10 @@ func poolChoiceRows(routes []FactoryProviderPoolRoute, settings FactoryHostSetti
 			}
 		case c.Turns > 0 && c.Reserved >= c.Turns:
 			row.State = contract.FactoryPoolFull
-		case spilling && !unlimited && (maySpill == nil || !maySpill(profile)):
+		// The planner leaves a metered route out of a spilling tier only when
+		// the pool has an unlimited route and the route may not spill; that
+		// absence is what kept means.
+		case spilling && !unlimited && !inPlan[route.Model]:
 			row.State = contract.FactoryPoolKept
 		case laneFull && unlimited && spilling && settings.WaitForFullSpeed:
 			row.State = contract.FactoryPoolFull

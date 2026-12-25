@@ -458,7 +458,7 @@ class InferenceSection extends StatelessWidget {
       'normal' => ('Normal', 'Most work'),
       _ => ('Low', 'No hurry'),
     };
-    final models = order.order(tier);
+    final rows = order.rows(tier, model);
     final busy = order.saving;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -469,7 +469,7 @@ class InferenceSection extends StatelessWidget {
         OrderList(
           name: name,
           items: [
-            for (final row in order.rows(tier, model))
+            for (final row in rows)
               OrderItem(
                 id: row.model,
                 title: row.provider,
@@ -485,7 +485,7 @@ class InferenceSection extends StatelessWidget {
           onRemove: busy ? null : (i) => unawaited(order.remove(tier, i)),
           onChange: busy
               ? null
-              : (i) => unawaited(_change(context, name, tier, models[i])),
+              : (i) => unawaited(_change(context, name, tier, rows[i].model)),
           onAdd: busy ? null : () => unawaited(_add(context, name, tier)),
         ),
       ],
@@ -512,18 +512,12 @@ class InferenceSection extends StatelessWidget {
     String tier,
     String reference,
   ) async {
-    final provider = providerOfModel(reference);
-    final editing = order
-        .additions(tier, model)
-        .where((a) => a.id == provider)
-        .firstOrNull;
-    if (editing == null) return;
     final picked = await showOrderSheet(
       context,
       list: name,
       side: order.side,
       additions: const [],
-      editing: editing,
+      editing: order.changing(reference),
     );
     if (picked == null) return;
     await order.changeRoute(reference, picked.model, picked.thinking);

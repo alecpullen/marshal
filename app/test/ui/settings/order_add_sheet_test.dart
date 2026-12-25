@@ -99,9 +99,92 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Haiku').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text("The model's own"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('high'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Add to High').last);
     await tester.pumpAndSettle();
-    expect(answer.value, (model: 'agent:claude/haiku', thinking: ''));
+    expect(answer.value, (model: 'agent:claude/haiku', thinking: 'high'));
+  });
+
+  testWidgets('a model change clears the effort', (tester) async {
+    const twoModels = OrderAddition(
+      id: 'agent:claude',
+      name: 'Claude agent',
+      fact: '',
+      agent: true,
+      models: [
+        ModelChoice(
+          ref: 'agent:claude/haiku',
+          provider: 'agent:claude',
+          model: 'haiku',
+          thinkingLevels: ['low', 'high'],
+        ),
+        ModelChoice(
+          ref: 'agent:claude/sonnet',
+          provider: 'agent:claude',
+          model: 'sonnet',
+          thinkingLevels: ['low', 'high'],
+        ),
+      ],
+    );
+    final answer = ValueNotifier<Object?>(null);
+    await _open(tester, additions: const [twoModels], answer: answer);
+    await tester.tap(find.text('Claude agent'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a model'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Haiku').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("The model's own"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('high'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Haiku'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sonnet').last);
+    await tester.pumpAndSettle();
+    expect(find.text("The model's own"), findsOneWidget);
+    await tester.tap(find.text('Add to High').last);
+    await tester.pumpAndSettle();
+    expect(answer.value, (model: 'agent:claude/sonnet', thinking: ''));
+  });
+
+  testWidgets('a provider in another list keeps its model and effort', (
+    tester,
+  ) async {
+    const elsewhere = OrderAddition(
+      id: 'openscale.so',
+      name: 'Openscale',
+      fact: '',
+      models: [
+        ModelChoice(
+          ref: 'openscale.so/deepseek-v4.1-flash',
+          provider: 'openscale.so',
+          model: 'deepseek-v4.1-flash',
+          thinkingLevels: ['high'],
+        ),
+      ],
+      model: 'openscale.so/deepseek-v4.1-flash',
+      thinking: 'high',
+    );
+    final answer = ValueNotifier<Object?>(null);
+    await _open(tester, additions: const [elsewhere], answer: answer);
+    await tester.tap(find.text('Openscale'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('It runs this model in High, Normal and Low.'),
+      findsOneWidget,
+    );
+    // The effort the other list gives is in force: the effort button says it.
+    expect(find.text('high'), findsOneWidget);
+    await tester.tap(find.text('Add to High').last);
+    await tester.pumpAndSettle();
+    expect(answer.value, (
+      model: 'openscale.so/deepseek-v4.1-flash',
+      thinking: 'high',
+    ));
   });
 
   testWidgets('one already here cannot be chosen', (tester) async {

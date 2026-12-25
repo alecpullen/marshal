@@ -9,6 +9,7 @@ import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/factory_usage_model.dart';
 import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart';
+import '../../model/inference_model.dart';
 import '../../model/item_overview_store.dart';
 import '../../model/item_pictures_model.dart';
 import '../../model/model_choices.dart';
@@ -310,6 +311,20 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     }
   }
 
+  /// The host's routing, which the priority menu's order words come from. It
+  /// arrives after the first frame, so the menu is redrawn when it lands.
+  InferenceModel? _inference;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final inference = StudioScope.maybeOf(context)?.attention.inference;
+    if (identical(inference, _inference)) return;
+    _inference?.removeListener(_changed);
+    _inference = inference;
+    _inference?.addListener(_changed);
+  }
+
   @override
   void didUpdateWidget(WorkItemPlace oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -338,6 +353,8 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     widget.factory.close(widget.thread.host, widget.thread.id);
     widget.factory.removeListener(_factoryChanged);
     widget.pulls?.removeListener(_changed);
+    _inference?.removeListener(_changed);
+    _inference = null;
     _pictures?.dispose();
     _backlog?.dispose();
     for (final view in _workerViews.values) {
@@ -433,7 +450,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     final words = priorityOrderWords(routing, view.implementerPool);
     final orderOf = words == null
         ? null
-        : (FactoryPriority tier) => words(tier.name);
+        : (FactoryPriority tier) => words(tier.wire);
     return WorkItemScreen(
       orderOf: orderOf,
       onOrder: orderOf == null ? null : widget.onOpenOrder,

@@ -95,7 +95,9 @@ class PriorityPickerMenu extends StatelessWidget {
   /// tier. Null keeps the tier's own explanation.
   final String Function(FactoryPriority tier)? orderOf;
 
-  /// Opens the Order tab, offered last. Null offers nothing.
+  /// Opens the Order tab, offered last in the menu. Null offers nothing, and so
+  /// does a read-only control ([onSelect] null with no [extraChoices]): such an
+  /// item keeps its read-only fact.
   final VoidCallback? onOrder;
 
   /// A tier's second line: its order in words when [orderOf] gives one, else its

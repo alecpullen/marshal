@@ -89,7 +89,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('Move or remove Openscale in High'));
+    await tester.tap(
+      find.byTooltip('Change, move or remove Openscale in High'),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Move up'));
     expect(moved, (1, 0));
@@ -155,7 +157,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('82% used, kept for high priority'), findsOneWidget);
-    expect(find.bySemanticsLabel('Openscale, Next'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp(r'^Openscale, Next')), findsOneWidget);
   });
 
   testWidgets('a long state wraps and nothing overflows at 320', (
@@ -206,7 +208,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('Move or remove Openscale in High'));
+    await tester.tap(
+      find.byTooltip('Change, move or remove Openscale in High'),
+    );
     await tester.pumpAndSettle();
     expect(find.text('Change model or effort'), findsOneWidget);
     expect(find.text('Move up'), findsOneWidget);

@@ -2691,6 +2691,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Opens [next] as the screen's place, whether a row, a control or a key
   /// asked for it: one path, so every entry point clears the notice and sets
   /// the place the same way (f9-parity decision 6).
+  /// Opens the Order tab of Inference settings, asking about an unsaved edit
+  /// first as every other way out of the place does. The tab is set only once
+  /// the person has agreed to leave.
+  Future<void> _openInferenceOrder() async {
+    if (!await _mayLeave()) return;
+    if (!mounted) return;
+    widget.services.attention.inference?.tab.value = 1;
+    _go(const Place(PlaceKind.settings, section: 'inference'));
+  }
+
   void _go(Place next) {
     // Closing a worker replaces its address, so Back does not open it again.
     final closing = _place.worker != null && next == _place.withWorker(null);
@@ -3998,10 +4008,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       parkedTranscriptFor: widget.services.fleet.parkedTranscriptFor,
       // The Order tab of Settings › Inference, as the page's own *Order*
       // route opens it.
-      onOpenOrder: () {
-        widget.services.attention.inference?.tab.value = 1;
-        _go(const Place(PlaceKind.settings, section: 'inference'));
-      },
+      onOpenOrder: () => unawaited(_openInferenceOrder()),
       // A plan change a thread proposed names that thread and opens it, as
       // Now's card does: the same thread lookup and the same move.
       planChangeThreadTitle: (threadID) =>

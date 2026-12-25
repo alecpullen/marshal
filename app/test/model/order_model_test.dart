@@ -388,4 +388,128 @@ void main() {
       isNot(contains('agent:claude/haiku')),
     );
   });
+
+  test('a kept row says so, and urgent is drawn with high\'s rows', () {
+    final now = DateTime.utc(2026, 12, 26, 10);
+    final usage = inferenceFixture(
+      now,
+      choices: [
+        for (final tier in ['high', 'normal'])
+          FactoryPoolChoice(
+            pool: 'factory',
+            tier: tier,
+            rows: [
+              FactoryPoolChoiceRow(
+                model: _ollama,
+                state: tier == 'normal' ? 'kept' : 'open',
+                next: tier == 'high',
+              ),
+              const FactoryPoolChoiceRow(model: _openscale, state: 'open'),
+            ],
+          ),
+      ],
+    );
+    addTearDown(usage.dispose);
+    final kept = model
+        .rows('normal', usage)
+        .firstWhere((r) => r.model == _ollama);
+    expect(kept.state, endsWith('kept for high priority'));
+    expect(kept.tight, isTrue);
+    expect(kept.next, isFalse);
+
+    final high = model.rows('high', usage);
+    final urgent = model.rows('urgent', usage);
+    expect(urgent.map((r) => r.state), high.map((r) => r.state));
+    expect(urgent.map((r) => r.next), high.map((r) => r.next));
+    expect(urgent.first.next, isTrue);
+  });
+
+  test('a pause a day or more away names its day, with no preposition', () {
+    final now = DateTime.utc(2026, 12, 26, 10);
+    final usage = inferenceFixture(
+      now,
+      choices: [
+        FactoryPoolChoice(
+          pool: 'factory',
+          tier: 'high',
+          rows: [
+            FactoryPoolChoiceRow(
+              model: _ollama,
+              state: 'paused',
+              until: now.add(const Duration(days: 3)).toIso8601String(),
+            ),
+            FactoryPoolChoiceRow(
+              model: _openscale,
+              state: 'paused',
+              until: now.add(const Duration(hours: 3)).toIso8601String(),
+            ),
+          ],
+        ),
+      ],
+    );
+    addTearDown(usage.dispose);
+    final rows = model.rows('high', usage);
+    expect(rows[0].state, startsWith('Full until '));
+    expect(rows[0].state, isNot(contains(' on ')));
+    expect(rows[0].state, isNot(contains('Full until on')));
+    final today = now.add(const Duration(hours: 3));
+    expect(
+      rows[1].state,
+      'Full until ${resetWhen(today, now).substring('at '.length)}',
+    );
+  });
+
+  test('a change rewrites only a route its pool holds', () async {
+    // The reviewer pool does not hold openscale: a change of the model must not
+    // give it a route there, even though the side is shown.
+    final settings = inferenceSettings.toJson();
+    settings['providerPools'] = [
+      for (final pool in settings['providerPools'] as List)
+        if ((pool as Map)['name'] == 'reviews')
+          {
+            ...Map<String, dynamic>.from(pool),
+            'routes': [
+              for (final route in pool['routes'] as List)
+                if (!(route as Map)['model'].toString().startsWith('openscale'))
+                  route,
+            ],
+          }
+        else
+          pool,
+    ];
+    bridge.settings = settings;
+    await model.load();
+    model.chooseSide(OrderSide.reviews);
+    await model.changeRoute(_openscale, 'openscale.so/other-model', '');
+    expect(
+      bridge.pool('reviews').routes.map((r) => r.model),
+      isNot(contains('openscale.so/other-model')),
+    );
+    expect(bridge.pool('reviews').routes.map((r) => r.model), [
+      _ollama,
+      _local,
+    ]);
+  });
+
+  test(
+    'changing a row opens its provider even when the add list leaves it out',
+    () {
+      model.chooseSide(OrderSide.reviews);
+      final addition = model.changing(_local);
+      expect(addition.id, 'local');
+      expect(addition.model, _local);
+      expect(addition.name, isNotEmpty);
+      expect(addition.models, isNotEmpty);
+    },
+  );
+
+  test(
+    'a change for an agent that is gone still opens, with nothing offered',
+    () {
+      final addition = model.changing('agent:gone/haiku');
+      expect(addition.id, 'agent:gone');
+      expect(addition.agent, isTrue);
+      expect(addition.models, isEmpty);
+    },
+  );
 }

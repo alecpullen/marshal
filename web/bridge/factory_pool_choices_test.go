@@ -15,7 +15,29 @@ func choiceRowsFor(settings FactoryHostSettings, routes []FactoryProviderPoolRou
 	order := factoryPoolOrderFor(settings, "pilot", tier)
 	planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, order, settings.WaitForFullSpeed, maySpill)
 	chosen, _, found := factorySelectPoolRoute(planned, capacity, now)
-	return poolChoiceRows(routes, settings, tier, order, capacity, maySpill, found, chosen, now)
+	inPlan := map[string]bool{}
+	for _, p := range planned {
+		inPlan[p.Route.Model] = true
+	}
+	return poolChoiceRows(routes, settings, tier, order, capacity, inPlan, found, chosen, now)
+}
+
+// TestPoolChoicesNeverCallAPlannedRowKept pins the case that said "kept" and
+// "Next" on one row: a pool with no unlimited route keeps its listed order, so
+// its metered route is planned and is the next turn, not a kept one.
+func TestPoolChoicesNeverCallAPlannedRowKept(t *testing.T) {
+	settings := choicePoolSettings(4, 4)
+	settings.ProviderBudgets["beta"] = FactoryProviderBudget{Turns: 4, Kind: contract.FactoryProviderMetered}
+	routes := schedulePoolRoutes()
+	rows := choiceRowsFor(settings, routes, contract.FactoryPriorityNormal, map[string]factoryPoolCapacity{}, func(string) bool { return false }, time.Now())
+	for _, row := range rows {
+		if row.State == contract.FactoryPoolKept {
+			t.Fatalf("row %+v is kept, but the planner keeps it in order", row)
+		}
+	}
+	if got := nextModel(rows); got != "alpha/model" {
+		t.Fatalf("next = %q, want alpha/model (the first planned route)", got)
+	}
 }
 
 func rowStates(rows []FactoryPoolChoiceRow) map[string]string {

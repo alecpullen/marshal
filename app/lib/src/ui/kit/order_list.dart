@@ -149,7 +149,12 @@ class OrderList extends StatelessWidget {
           ],
           Expanded(
             child: Semantics(
-              label: item.next ? '${item.title}, Next' : item.title,
+              label: [
+                item.title,
+                if (item.next) 'Next',
+                item.detail,
+                item.state,
+              ].where((part) => part.isNotEmpty).join(', '),
               excludeSemantics: true,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -227,7 +232,7 @@ class OrderList extends StatelessWidget {
               ],
               anchor: (context, toggle) => IconBtn(
                 Glyphs.ellipsis,
-                tooltip: 'Move or remove ${item.title} in $name',
+                tooltip: 'Change, move or remove ${item.title} in $name',
                 onTap: toggle,
               ),
             ),

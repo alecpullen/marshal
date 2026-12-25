@@ -606,6 +606,15 @@ class Outgoing {
 
   final DateTime at;
 
+  /// The line the field held when it was sent, where that is not [text].
+  String line = '';
+
+  /// Sends it once more, where the composer that sent it still can.
+  Future<void> Function()? again;
+
+  /// The recorded send it was posted as, as the daemon last answered for it.
+  PendingSend? pending;
+
   /// The ID it was admitted under, where the daemon records sends.
   String? requestID;
 
@@ -966,6 +975,10 @@ class ThreadViewState extends ChangeNotifier {
 
   /// Tells the screens that an [Outgoing] changed.
   void outgoingChanged() => notifyListeners();
+
+  /// How many transcripts are drawing [outgoing] now: a failure said under
+  /// its message is not said again under the field.
+  int outgoingDrawn = 0;
 
   /// Drops the messages the transcript now holds, while it is being drawn.
   void outgoingArrived(Set<Outgoing> arrived) {

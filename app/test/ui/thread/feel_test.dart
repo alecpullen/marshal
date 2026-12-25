@@ -553,4 +553,103 @@ void main() {
     store.dispose();
     view.dispose();
   });
+
+  testWidgets('a failed send says why once', (tester) async {
+    await _thread(
+      tester,
+      prompt: (_) async => throw Exception('the bridge went away'),
+    );
+    await _type(tester, 'tidy the fixtures');
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('the bridge went away'), findsOneWidget);
+
+    // Put away, it is not said again under the field.
+    await tester.tap(find.text('Dismiss'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('the bridge went away'), findsNothing);
+  });
+
+  testWidgets('a refused message can be sent again once the field holds '
+      'something else', (tester) async {
+    final gate = Completer<void>();
+    final posted = <String>[];
+    final (_, view, _, _) = await _thread(
+      tester,
+      prompt: (text) async {
+        posted.add(text);
+        if (posted.length == 1) {
+          await gate.future;
+          throw Exception('the bridge went away');
+        }
+      },
+    );
+    await _type(tester, 'first');
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    await _type(tester, 'second');
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(_field(tester), 'second');
+    expect(_bubble('first'), findsOneWidget);
+    await tester.tap(find.text('Send again'));
+    await tester.pumpAndSettle();
+    expect(posted, ['first', 'first']);
+    expect(_field(tester), 'second');
+    expect(view.outgoing.single.failed, isFalse);
+    expect(find.text('Send again'), findsNothing);
+  });
+
+  testWidgets('a failed message still in the field is sent by Send, not '
+      'from its bubble', (tester) async {
+    await _thread(
+      tester,
+      prompt: (_) async => throw Exception('the bridge went away'),
+    );
+    await _type(tester, 'first');
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    expect(find.text('Send again'), findsNothing);
+    await _type(tester, 'second');
+    expect(find.text('Send again'), findsOneWidget);
+  });
+
+  testWidgets('Send again keeps the request ID the message was posted '
+      'under', (tester) async {
+    final posted = <(String, String)>[];
+    final view = ThreadViewState();
+    final composer = ComposerModel(
+      prompt: (_) async {},
+      steer: (_) async {},
+      cancel: () async {},
+      setMode: (_) async {},
+      access: () async => const AccessState(
+        mode: 'act',
+        auto: false,
+        system: false,
+        revision: 1,
+      ),
+      view: view,
+      recordsSends: () async => true,
+      recordPrompt: (text, id) async {
+        posted.add((text, id));
+        return posted.length == 1
+            ? const SendReply(code: sendCodeTurnInFlight, message: 'busy')
+            : const SendReply();
+      },
+      receipt: (_, _) async => null,
+    );
+    addTearDown(composer.dispose);
+    addTearDown(view.dispose);
+    view.draft = 'first';
+    await composer.send('first');
+    view.draft = 'second';
+    await view.outgoing.single.again!();
+
+    expect(posted, hasLength(2));
+    expect(posted[1], posted[0]);
+    expect(view.draft, 'second');
+    expect(view.outgoing.single.failed, isFalse);
+  });
 }

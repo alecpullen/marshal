@@ -302,8 +302,8 @@ void main() {
     expect(prompts, 1);
     expect(composer.running, isFalse);
     expect(composer.failure, isNotNull);
-    // Under the field, and under the message the transcript keeps.
-    expect(find.textContaining('the bridge went away'), findsNWidgets(2));
+    // Once, under the message the transcript keeps.
+    expect(find.textContaining('the bridge went away'), findsOneWidget);
     expect(find.textContaining('Not sent.'), findsOneWidget);
     expect(view.draft, 'tidy the fixtures');
     expect(find.text('tidy the fixtures'), findsNWidgets(2));

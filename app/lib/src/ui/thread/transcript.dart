@@ -949,6 +949,7 @@ class _TranscriptState extends State<Transcript> {
     if (widget.view.following) widget.view.listOrigin = null;
     widget.store.addListener(_onStore);
     widget.view.addListener(_onView);
+    widget.view.outgoingDrawn++;
     _controller.addListener(_onScroll);
     _lastDensity = widget.view.density;
     _lastCursor = widget.view.cursor;
@@ -1013,6 +1014,8 @@ class _TranscriptState extends State<Transcript> {
     if (old.view != widget.view) {
       old.view.removeListener(_onView);
       widget.view.addListener(_onView);
+      old.view.outgoingDrawn--;
+      widget.view.outgoingDrawn++;
       _recompute();
     }
     if (old.kind != widget.kind) _recompute();
@@ -1051,6 +1054,7 @@ class _TranscriptState extends State<Transcript> {
     widget.view.releaseHeld();
     widget.store.removeListener(_onStore);
     widget.view.removeListener(_onView);
+    widget.view.outgoingDrawn--;
     _controller.dispose();
     if (widget.selection == null) _selection.dispose();
     super.dispose();
@@ -1151,10 +1155,7 @@ class _TranscriptState extends State<Transcript> {
         PendingMessage(
           key: ObjectKey(out),
           bubble: _bubbles,
-          message: Padding(
-            padding: const EdgeInsets.only(bottom: Space.s4),
-            child: _pendingWords(out),
-          ),
+          message: _pendingWords(out),
           failed: out.failed,
           status: switch (out.state) {
             OutgoingState.failed => out.why,
@@ -1166,12 +1167,28 @@ class _TranscriptState extends State<Transcript> {
             _ => null,
           },
           slow: out.state == OutgoingState.sending ? 'Sending' : null,
-          actions: [
-            if (out.failed)
-              Btn('Dismiss', onTap: () => widget.view.removeOutgoing(out)),
-          ],
+          actions: [if (out.failed) _failedActions(out)],
         ),
   ];
+
+  /// What can be done about a failed message. It is sent again from here
+  /// only once the field no longer holds it: until then Send does that.
+  Widget _failedActions(Outgoing out) => ListenableBuilder(
+    listenable: widget.view,
+    builder: (context, _) {
+      final again = out.again;
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (again != null && widget.view.draft.trim() != out.line.trim()) ...[
+            Btn('Send again', onTap: () => unawaited(again())),
+            const SizedBox(width: Space.s8),
+          ],
+          Btn('Dismiss', onTap: () => widget.view.removeOutgoing(out)),
+        ],
+      );
+    },
+  );
 
   Widget _pendingWords(Outgoing out) {
     final speaker = _bubbles
@@ -2162,6 +2179,9 @@ class _TranscriptState extends State<Transcript> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SelectableRow(nodeId: item.id, child: body),
+          // A heading alone ends with no space of its own.
+          if (rest.isEmpty && item.ids.every((id) => id == item.id))
+            const SizedBox(height: Space.s12),
           for (final id in item.ids)
             if (id != item.id)
               SelectableRow(

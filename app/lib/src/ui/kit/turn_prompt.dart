@@ -80,9 +80,12 @@ class TurnPrompt extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final speaker = this.speaker;
+    // Words drawn under a pending message are its own.
+    final followed =
+        context.dependOnInheritedWidgetOfExactType<_Followed>()?.words ?? false;
     if (speaker != null) {
       return Padding(
-        padding: const EdgeInsets.only(bottom: Space.s12),
+        padding: EdgeInsets.only(bottom: followed ? 0 : Space.s12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -98,7 +101,12 @@ class TurnPrompt extends StatelessWidget {
     return Align(
       alignment: Alignment.centerRight,
       child: Padding(
-        padding: const EdgeInsets.only(left: Space.s32, bottom: Space.s16),
+        padding: EdgeInsets.only(
+          left: Space.s32,
+          // A note opens a message of another kind, apart from what is above.
+          top: note == null ? 0 : Space.s8,
+          bottom: followed ? 0 : Space.s16,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -136,6 +144,16 @@ class TurnPrompt extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Tells a [TurnPrompt] that words about it are drawn under it.
+class _Followed extends InheritedWidget {
+  const _Followed({required this.words, required super.child});
+
+  final bool words;
+
+  @override
+  bool updateShouldNotify(_Followed old) => old.words != words;
 }
 
 /// What the agent said, in a chat: its bubble on the left, outlined on `card`
@@ -250,13 +268,18 @@ class _PendingMessageState extends State<PendingMessage> {
     final side = widget.bubble
         ? CrossAxisAlignment.end
         : CrossAxisAlignment.start;
+    final words =
+        status != null ||
+        widget.details.isNotEmpty ||
+        widget.actions.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        widget.message,
-        if (status != null ||
-            widget.details.isNotEmpty ||
-            widget.actions.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: Space.s4),
+          child: _Followed(words: words, child: widget.message),
+        ),
+        if (words)
           MetaData(
             metaData: const NotCopied(),
             child: Padding(

@@ -4537,6 +4537,13 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · new · sending',
+    ready: newTalkSendingScreen,
+    states: {
+      for (final kind in requiredStates) kind: () => newTalkScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'threads · new · limited provider',
     ready: () => newTalkScreen(
       models: const contract.ModelSlots(

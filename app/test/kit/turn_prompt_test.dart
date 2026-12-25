@@ -135,4 +135,32 @@ void main() {
       expect(tester.takeException(), isNull);
     }
   });
+
+  testWidgets('words about a message sit under its own bubble', (tester) async {
+    await pumpKit(
+      tester,
+      const Column(
+        children: [
+          TurnPrompt(text: 'earlier'),
+          PendingMessage(
+            message: TurnPrompt(text: 'go on', note: 'You steered'),
+            status: 'Waiting',
+          ),
+        ],
+      ),
+    );
+    Rect bubble(String words) => tester.getRect(
+      find
+          .ancestor(of: find.text(words), matching: find.byType(DecoratedBox))
+          .first,
+    );
+    expect(
+      tester.getTopLeft(find.text('Waiting')).dy - bubble('go on').bottom,
+      Space.s4,
+    );
+    expect(
+      tester.getTopLeft(find.text('You steered')).dy - bubble('earlier').bottom,
+      greaterThanOrEqualTo(Space.s12),
+    );
+  });
 }

@@ -311,7 +311,8 @@ class _ThreadComposerState extends State<ThreadComposer> {
         builder: (context, _) {
           final e = Ember.of(context);
           final model = widget.model;
-          final failure = model.failure;
+          // Said once: under its message where a transcript draws it.
+          final failure = model.failureOnMessage ? null : model.failure;
           final options = widget.agentOptions;
           final agentTitle = widget.agentTitle;
           final external = agentTitle != null;

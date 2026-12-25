@@ -552,6 +552,12 @@ class ComposerModel extends ChangeNotifier {
   /// Why the last send failed, in the bridge's words.
   String? get failure => _failure;
 
+  /// The failure a transcript has drawn under its own message.
+  String? _onMessage;
+
+  /// Whether [failure] is already said under the message it is about.
+  bool get failureOnMessage => _failure != null && _failure == _onMessage;
+
   /// What became of the last independent send when a daemon that is updating
   /// answered it (durable restart, plan 6 task 3), or null when the answer was
   /// an ordinary acceptance or no send has been made.
@@ -1120,7 +1126,10 @@ class ComposerModel extends ChangeNotifier {
     _lastReceiptState = null;
     final request = _requestFor(message);
     // Drawn and taken out of the field before anything is waited for.
-    final out = Outgoing(text: message, steer: _running, at: DateTime.now());
+    final out = Outgoing(text: message, steer: _running, at: DateTime.now())
+      ..line = clearLine;
+    out.again = () => _sendAgain(out, request);
+    _onMessage = null;
     view.addOutgoing(out);
     view.holdDraft();
     final revision = view.draftRevision;
@@ -1256,7 +1265,9 @@ class ComposerModel extends ChangeNotifier {
       links: steer ? const [] : request.links ?? const [],
       attachments: steer ? const [] : request.attachments ?? const [],
     );
-    out.requestID = pending.requestID;
+    out
+      ..requestID = pending.requestID
+      ..pending = pending;
     view.pendingSend = pending;
     notifyListeners();
     try {
@@ -1387,6 +1398,7 @@ class ComposerModel extends ChangeNotifier {
     out.mayArrive = true;
     out.why = null;
     if (mine) {
+      out.pending = pending;
       switch (pending!.standing) {
         case SendStanding.sending:
           out.state = OutgoingState.sending;
@@ -1397,7 +1409,8 @@ class ComposerModel extends ChangeNotifier {
         case SendStanding.conflict:
           out.state = OutgoingState.failed;
           out.mayArrive = false;
-          out.why = 'Not sent. ${_failure ?? 'The daemon did not take it.'}';
+          final why = _failure ?? 'The daemon did not take it.';
+          out.why = why.startsWith('Not sent.') ? why : 'Not sent. $why';
         case SendStanding.unknown:
           out.state = OutgoingState.failed;
           out.why =
@@ -1407,11 +1420,64 @@ class ComposerModel extends ChangeNotifier {
       out.state = OutgoingState.queued;
     } else if (_failure != null) {
       out.state = OutgoingState.failed;
-      out.why = 'Not sent. $_failure';
+      // A refusal that already says so is not said to say so twice.
+      final why = '$_failure';
+      out.why = why.startsWith('Not sent.') ? why : 'Not sent. $why';
     } else {
       out.state = OutgoingState.sent;
     }
+    if (out.failed && view.outgoingDrawn > 0) _onMessage = _failure;
     view.outgoingChanged();
+  }
+
+  /// Sends a failed [out] once more: through [retry], under the ID it was
+  /// admitted with, where the daemon records sends, and as the same request
+  /// where it does not. What the field holds now is left alone.
+  Future<void> _sendAgain(Outgoing out, PromptRequest request) async {
+    if (_disposed || _sending || _readOnly || _limitedTo != null) return;
+    if (!out.failed) return;
+    _sending = true;
+    _onMessage = null;
+    try {
+      var pending = out.pending;
+      if (pending != null) {
+        if (pending.standing == SendStanding.conflict) {
+          // That ID names other words: this one needs its own.
+          pending = PendingSend(
+            requestID: _newRequestID(),
+            text: pending.text,
+            steer: pending.steer,
+            clearLine: pending.clearLine,
+            links: pending.links,
+            attachments: pending.attachments,
+            standing: SendStanding.refused,
+          );
+          out
+            ..requestID = pending.requestID
+            ..pending = pending;
+        }
+        view.pendingSend = pending;
+        await retry();
+        return;
+      }
+      _failure = null;
+      out
+        ..state = OutgoingState.sending
+        ..why = null
+        ..mayArrive = true;
+      view.outgoingChanged();
+      notifyListeners();
+      await _post(
+        out,
+        request,
+        clearLine: out.line,
+        revision: view.draftRevision,
+      );
+      if (_disposed) return;
+      _settleOutgoing(out);
+    } finally {
+      _sending = false;
+    }
   }
 
   /// Settles the message the pending send drew, after a retry or a reconcile.
@@ -1667,6 +1733,10 @@ class ComposerModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    // A message this composer can no longer send again does not offer to.
+    for (final out in view.outgoing) {
+      out.again = null;
+    }
     super.dispose();
   }
 

@@ -284,7 +284,7 @@ func TestThePromptOmitsPicturesTheSeedDidNotCommit(t *testing.T) {
 		{"implement", "implementer"}, {"review", "reviewer"},
 	} {
 		e := factoryNext(&i, kind.kind, kind.worker, 1, time.Now())
-		prompt, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", "", false)
+		prompt, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", "", "", false)
 		if err != nil {
 			t.Fatal(err)
 		}

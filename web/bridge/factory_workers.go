@@ -553,7 +553,14 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 		return FactoryWorker{}, fmt.Errorf("factory: spawned worker has no saved session")
 	}
 	host := factoryItemHost(item)
-	return FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents, Host: host, Agent: factoryRouteAgentLabel(routing)}, nil
+	worker := FactoryWorker{AgentID: id, SessionID: a.SessionID, Role: role, SpawnEffectID: effectID, ApprovalRevision: approval.Revision, Subagents: subagents, Host: host, Agent: factoryRouteAgentLabel(routing)}
+	if role == "implementer" {
+		// A new implementer that replaces an agent's worker takes its unfinished
+		// work before its first turn (provider lists L8). A failure is logged and
+		// does not fail the spawn.
+		f.handOverUnfinishedWork(ctx, item, worker)
+	}
+	return worker, nil
 }
 
 // builtOnNeeds answers what a stacked item's reviewer is told it builds on:
@@ -1134,7 +1141,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	// a checkout left behind the branch would be refused, so the checkout is
 	// fast-forwarded first, and what it could not be fast-forwarded onto is
 	// named in the prompt below.
-	checkoutBehind := ""
+	checkoutBehind, handedOver := "", ""
 	if effect.Kind == "implement" && worker.Role == "implementer" {
 		git := newFactoryGit(w.fleet)
 		moved, err := git.syncAdoptedHead(ctx, item, worker)
@@ -1159,6 +1166,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			// has commits of its own — so the implementer is told both heads
 			// and catches it up itself.
 			checkoutBehind = factoryCheckoutBehindSection(remote, head, item.Branch)
+			handedOver = handedOverPrompt(item, worker, checkoutBehind)
 		}
 	}
 	// A stored check holds only a chosen excerpt of its log and the ref naming
@@ -1181,7 +1189,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		}
 	}
 	picturesSeeded := w.pictures != nil && w.pictures.dir != ""
-	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, reviewOwnBase, picturesSeeded)
+	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, handedOver, reviewOwnBase, picturesSeeded)
 	if err != nil {
 		return result, err
 	}

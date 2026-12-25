@@ -302,7 +302,7 @@ func (g *discoveryGitHubForge) actionsPage(repo Repo, cred Credential, truncated
 		}
 		if page >= discoveryForgeMaxPages {
 			*truncated = true
-			return "", nil
+			return "", errGitHubActionsPageBound
 		}
 		q.Set("page", strconv.Itoa(page+1))
 		u.RawQuery = q.Encode()

@@ -1088,3 +1088,53 @@ func TestDiscoveryForgeGitHubReadsActionsWhenChecksAreRefused(t *testing.T) {
 		t.Fatalf("checks = %+v", got)
 	}
 }
+
+func TestDiscoveryForgeGitHubActionsPageBoundKeepsPartialChecks(t *testing.T) {
+	// Every runs page is full, so the read stops at the discovery page bound.
+	// It must keep the jobs it read and report errDiscoveryTruncated rather than
+	// a completeness error that drops them.
+	srv, _ := discoveryRecordingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/acme/widgets/commits/abc123/check-runs":
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"Resource not accessible by personal access token"}`)
+		case "/repos/acme/widgets/actions/runs":
+			page := discoveryPageParam(r.URL.Query().Get("page"))
+			var runs []string
+			for i := 0; i < discoveryForgePageSize; i++ {
+				id := (page-1)*discoveryForgePageSize + i + 1
+				runs = append(runs, fmt.Sprintf(`{"id":%d,"head_sha":"abc123","pull_requests":[]}`, id))
+			}
+			fmt.Fprintf(w, `{"total_count":%d,"workflow_runs":[%s]}`, (discoveryForgeMaxPages+1)*discoveryForgePageSize, strings.Join(runs, ","))
+		case "/repos/acme/widgets/commits/abc123/status":
+			fmt.Fprint(w, `{"state":"success","statuses":[]}`)
+		default:
+			if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/actions/runs/") && strings.HasSuffix(r.URL.Path, "/jobs") {
+				var runID int64
+				fmt.Sscanf(r.URL.Path, "/repos/acme/widgets/actions/runs/%d/jobs", &runID)
+				jobID := runID*10 + 1
+				fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":%d,"name":"job-%d","head_sha":"abc123","status":"completed","conclusion":"success","html_url":"https://github.com/acme/widgets/actions/runs/%d/job/%d"}]}`, jobID, runID, runID, jobID)
+				return
+			}
+			http.Error(w, `{"message":"unexpected path"}`, http.StatusNotFound)
+		}
+	})
+	repo := discoveryTestRepo("github", srv.URL)
+	repo.URL = "https://github.com/acme/widgets.git"
+	forge, err := DiscoveryForgeFor(repo, srv.Client())
+	if err != nil {
+		t.Fatalf("DiscoveryForgeFor(github) error: %v", err)
+	}
+	checks, err := forge.Checks(context.Background(), repo, "abc123", discoveryTestCredential())
+	if !errors.Is(err, errDiscoveryTruncated) {
+		t.Fatalf("Checks error = %v, want errDiscoveryTruncated", err)
+	}
+	want := discoveryForgeMaxPages * discoveryForgePageSize
+	if len(checks) != want {
+		t.Fatalf("checks = %d, want the %d-page bound's %d jobs", len(checks), discoveryForgeMaxPages, want)
+	}
+	if checks[0].AppID != githubActionsAppID || checks[0].JobID != 11 {
+		t.Fatalf("first check = %+v, want the Actions job's app and id", checks[0])
+	}
+}

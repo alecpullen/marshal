@@ -20,6 +20,12 @@ const githubActionsAppID = 15368
 // access token. A fine-grained token has no permission for checks.
 var errGitHubChecksRefused = errors.New("this token may not read checks")
 
+// errGitHubActionsPageBound tells githubActionsRuns that a page getter stopped
+// at its caller's page bound after reading the page into out. The read keeps what
+// it has and does not fail its completeness check, so the caller reports the
+// truncation in its own terms.
+var errGitHubActionsPageBound = errors.New("GitHub Actions page bound reached")
+
 // githubPageFunc reads one page at path into out, and answers the path of the next
 // page, or "" when there is none.
 type githubPageFunc func(ctx context.Context, path string, out any) (string, error)
@@ -109,6 +115,7 @@ func githubActionsRuns(ctx context.Context, get githubPageFunc, root, sha string
 	path := root + "/actions/runs?per_page=100&head_sha=" + url.QueryEscape(sha)
 	visited := map[string]bool{}
 	count, total := 0, 0
+	truncated := false
 	for path != "" {
 		if visited[path] {
 			return nil, fmt.Errorf("pagination cycle")
@@ -117,10 +124,14 @@ func githubActionsRuns(ctx context.Context, get githubPageFunc, root, sha string
 		var page githubActionsRunsPage
 		next, err := get(ctx, path, &page)
 		if err != nil {
-			if githubChecksRefused(err) {
+			if errors.Is(err, errGitHubActionsPageBound) {
+				truncated = true
+				next = ""
+			} else if githubChecksRefused(err) {
 				return nil, githubActionsRefusedError(err)
+			} else {
+				return nil, err
 			}
-			return nil, err
 		}
 		if page.Runs == nil {
 			return nil, fmt.Errorf("missing workflow_runs evidence")
@@ -130,15 +141,18 @@ func githubActionsRuns(ctx context.Context, get githubPageFunc, root, sha string
 			total = page.Total
 		}
 		for _, run := range page.Runs {
-			jobs, err := githubActionsRunJobs(ctx, get, root, run)
+			jobs, jobsTruncated, err := githubActionsRunJobs(ctx, get, root, run)
 			if err != nil {
 				return nil, err
+			}
+			if jobsTruncated {
+				truncated = true
 			}
 			out = append(out, jobs...)
 		}
 		path = next
 	}
-	if count < total {
+	if !truncated && count < total {
 		return nil, fmt.Errorf("truncated workflow runs: got %d of %d", count, total)
 	}
 	return out, nil
@@ -164,26 +178,31 @@ func newestActionsRunPerName(runs []factoryRun) []factoryRun {
 
 // githubActionsRunJobs reads every job of one workflow run, as the check runs
 // GitHub makes for them.
-func githubActionsRunJobs(ctx context.Context, get githubPageFunc, root string, run githubActionsWorkflowRun) ([]factoryRun, error) {
+func githubActionsRunJobs(ctx context.Context, get githubPageFunc, root string, run githubActionsWorkflowRun) ([]factoryRun, bool, error) {
 	var out []factoryRun
 	path := root + "/actions/runs/" + strconv.FormatInt(run.ID, 10) + "/jobs?per_page=100&filter=latest"
 	visited := map[string]bool{}
 	count, total := 0, 0
+	truncated := false
 	for path != "" {
 		if visited[path] {
-			return nil, fmt.Errorf("pagination cycle")
+			return nil, false, fmt.Errorf("pagination cycle")
 		}
 		visited[path] = true
 		var page githubActionsJobsPage
 		next, err := get(ctx, path, &page)
 		if err != nil {
-			if githubChecksRefused(err) {
-				return nil, githubActionsRefusedError(err)
+			if errors.Is(err, errGitHubActionsPageBound) {
+				truncated = true
+				next = ""
+			} else if githubChecksRefused(err) {
+				return nil, false, githubActionsRefusedError(err)
+			} else {
+				return nil, false, err
 			}
-			return nil, err
 		}
 		if page.Jobs == nil {
-			return nil, fmt.Errorf("missing jobs evidence")
+			return nil, false, fmt.Errorf("missing jobs evidence")
 		}
 		count += len(page.Jobs)
 		if page.Total > total {
@@ -206,8 +225,8 @@ func githubActionsRunJobs(ctx context.Context, get githubPageFunc, root string, 
 		}
 		path = next
 	}
-	if count < total {
-		return nil, fmt.Errorf("truncated jobs: got %d of %d", count, total)
+	if !truncated && count < total {
+		return nil, false, fmt.Errorf("truncated jobs: got %d of %d", count, total)
 	}
-	return out, nil
+	return out, truncated, nil
 }

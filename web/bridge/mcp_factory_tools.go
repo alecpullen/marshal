@@ -6065,9 +6065,12 @@ type factoryToolMergeArgs struct {
 // factoryToolMergePRArg is one reviewed pull request: the identity the item's
 // link recorded, at the head and base the person reviewed.
 type factoryToolMergePRArg struct {
-	RepoID  string `json:"repoId"`
-	Number  int    `json:"number"`
-	NodeID  string `json:"nodeId"`
+	RepoID string `json:"repoId"`
+	Number int    `json:"number"`
+	NodeID string `json:"nodeId"`
+	// ForgeID is the forge's own id for the pull request. NodeID is read in its
+	// place for a client that names only that.
+	ForgeID string `json:"forgeId"`
 	HeadSHA string `json:"headSha"`
 	BaseRef string `json:"baseRef"`
 }
@@ -6113,19 +6116,20 @@ func (s *Server) factoryToolMerge(w http.ResponseWriter, r *http.Request, c MCPC
 	}
 	prs := make([]FactoryCompletionPR, 0, len(a.PullRequests))
 	for at, pr := range a.PullRequests {
-		if pr.Number <= 0 || strings.TrimSpace(pr.NodeID) == "" ||
+		entry := FactoryCompletionPR{
+			RepoID: pr.RepoID, Number: pr.Number, NodeID: pr.NodeID, ForgeID: pr.ForgeID,
+			HeadSHA: pr.HeadSHA, BaseRef: pr.BaseRef,
+		}
+		if pr.Number <= 0 || factoryCompletionPRID(entry) == "" ||
 			strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
 			writeFactoryToolFailure(w, id, factoryToolFailure{
 				Code:    factoryCodeInvalidInput,
 				Field:   fmt.Sprintf("pullRequests[%d]", at),
-				Message: "every reviewed pull request names its number, node, head and base",
+				Message: "every reviewed pull request names its number, identity, head and base",
 			})
 			return
 		}
-		prs = append(prs, FactoryCompletionPR{
-			RepoID: pr.RepoID, Number: pr.Number, NodeID: pr.NodeID,
-			HeadSHA: pr.HeadSHA, BaseRef: pr.BaseRef,
-		})
+		prs = append(prs, entry)
 	}
 	kind := "merge_pr"
 	if a.Complete {
@@ -6149,7 +6153,7 @@ func (s *Server) factoryToolMerge(w http.ResponseWriter, r *http.Request, c MCPC
 	// no evidence for a merge of another (design D6).
 	parts := []string{kind, cmd.Completion.Strategy, strconv.FormatBool(a.Complete), cmd.Completion.RunChoice}
 	for _, pr := range prs {
-		parts = append(parts, pr.NodeID, pr.HeadSHA)
+		parts = append(parts, factoryCompletionPRID(pr), pr.HeadSHA)
 	}
 	target := marshalUserDirectionListTarget([]string{item.ID}, []uint64{a.ExpectedVersion}, parts...)
 	saved, err := s.factoryBusinessOutcome(r, c, a.ProjectID, item, a.RequestID, a.Authority, target,
@@ -7035,18 +7039,19 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"expectedVersion": expectedVersion,
 					"pullRequests": map[string]any{
 						"type":        "array",
-						"description": "The reviewed pull requests, in the order they merge",
+						"description": "The reviewed pull requests, in the order they merge; name each pull request's forgeId, or its GitHub nodeId when forgeId is not given",
 						"items": map[string]any{
 							"type":                 "object",
 							"additionalProperties": false,
 							"properties": map[string]any{
 								"repoId":  map[string]any{"type": "string", "description": "The repository id the pull request is in"},
 								"number":  map[string]any{"type": "integer", "minimum": 1},
-								"nodeId":  map[string]any{"type": "string", "description": "The pull request's node id, as the item's link recorded it"},
+								"forgeId": map[string]any{"type": "string", "description": "The pull request's id on its forge, as the item's link recorded it"},
+								"nodeId":  map[string]any{"type": "string", "description": "GitHub's node id for the pull request, needed only when forgeId is not given"},
 								"headSha": map[string]any{"type": "string", "description": "The head that was reviewed"},
 								"baseRef": map[string]any{"type": "string", "description": "The base that was reviewed"},
 							},
-							"required": []string{"repoId", "number", "nodeId", "headSha", "baseRef"},
+							"required": []string{"repoId", "number", "headSha", "baseRef"},
 						},
 					},
 					"strategy": map[string]any{

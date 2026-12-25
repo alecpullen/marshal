@@ -346,6 +346,20 @@ func TestVerifyRefusesACommandThatWritesTheCheckout(t *testing.T) {
 	}
 }
 
+// TestExternalAgentIsNeverContained: an external agent runs its own commands,
+// so the verify grant never contains or admits one (B9).
+func TestExternalAgentIsNeverContained(t *testing.T) {
+	f := newPermitFixture(t, config.Default())
+	f.ask(t)
+	f.verify(t)
+	for _, command := range []string{"node --version", "sed -i s/a/b/ f.go"} {
+		answer := f.permission(t, permissionParams(t, executeCall("c1", command)))
+		if got := selected(t, answer); got != optionID("reject_once") {
+			t.Fatalf("Ask+verify answered an external agent's %q with %q, want the reject option", command, got)
+		}
+	}
+}
+
 // TestVerifyRefusesAModeSwitch: a mode switch is the user's to make whatever
 // the grant says.
 func TestVerifyRefusesAModeSwitch(t *testing.T) {

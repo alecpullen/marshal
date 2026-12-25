@@ -50,6 +50,30 @@ enum StackStatus {
   gone,
 }
 
+/// What the agent's side puts before a mid-turn steer so the model can tell
+/// it from a fresh goal (`steeringEnvelope`, internal/agent/chat.go).
+const steeringEnvelope = '[user steering, mid-turn]: ';
+
+/// The last tree each transcript showed, so that one opened again is drawn at
+/// once while it is read again. It lives as long as the app.
+class StackCache {
+  StackCache({this.size = 12});
+
+  /// How many transcripts are kept.
+  final int size;
+
+  final _held = <String, _Cached>{};
+}
+
+class _Cached {
+  _Cached(this.nodes, this.roots, this.wakes, this.at);
+
+  final Map<String, WireNode> nodes;
+  final List<String> roots;
+  final Map<String, ThreadWake> wakes;
+  final DateTime at;
+}
+
 /// One session transcript's tree, as the bridge relays it.
 ///
 /// The tree is built by the agent (`internal/viewmodel`) and never regrouped
@@ -76,7 +100,10 @@ class StackStore extends ChangeNotifier {
     Future<StackSnapshot> Function(String sessionId, int subagentId)? fetcher,
     EventStream Function()? events,
     this.opener,
-  }) : _fetcher =
+    this.cache,
+    String host = '',
+  }) : _cacheKey = '$host/$sessionId/$subagentId',
+       _fetcher =
            fetcher ??
            ((sessionId, subagentId) =>
                client.stack(sessionId, subagentId: subagentId)),
@@ -90,7 +117,9 @@ class StackStore extends ChangeNotifier {
       subagentId = snapshot.subagentID ?? 0,
       _fetcher = null,
       _openEvents = null,
-      opener = null {
+      opener = null,
+      cache = null,
+      _cacheKey = '' {
     _nodes.addEntries([
       for (final node in snapshot.nodes) MapEntry(node.id, _keep(node)),
     ]);
@@ -105,6 +134,16 @@ class StackStore extends ChangeNotifier {
 
   /// The child transcript this store holds, 0 for the parent's.
   final int subagentId;
+
+  /// Where the tree is kept for the next time this transcript is opened.
+  final StackCache? cache;
+
+  final String _cacheKey;
+
+  /// When what is shown was read, while it is a tree kept from before and the
+  /// fresh one has not arrived; null otherwise.
+  DateTime? get keptSince => _keptSince;
+  DateTime? _keptSince;
 
   final Future<StackSnapshot> Function(String, int)? _fetcher;
   final EventStream Function()? _openEvents;
@@ -199,6 +238,7 @@ class StackStore extends ChangeNotifier {
     final open = _openEvents;
     // A seeded store was handed its transcript and has no session to follow.
     if (open == null) return;
+    _restore();
     if (opener == null) {
       _follow(open);
       unawaited(refresh());
@@ -220,7 +260,7 @@ class StackStore extends ChangeNotifier {
   /// it could not open holds no transcript to read.
   Future<void> _openThenFollow(EventStream Function() open) async {
     _opening = true;
-    _setStatus(StackStatus.loading);
+    if (_keptSince == null) _setStatus(StackStatus.loading);
     final opened = await _open();
     _opening = false;
     if (!opened || _disposed) return;
@@ -272,9 +312,41 @@ class StackStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Draws the tree kept from before. It carries no revision, so the first
+  /// patch asks for the whole tree rather than being applied to an old one.
+  void _restore() {
+    final kept = cache?._held[_cacheKey];
+    if (kept == null || _status != StackStatus.loading || _nodes.isNotEmpty) {
+      return;
+    }
+    _nodes.addAll(kept.nodes);
+    _wakes.addAll(kept.wakes);
+    _roots = kept.roots;
+    _keptSince = kept.at;
+    _status = StackStatus.ready;
+  }
+
+  void _remember() {
+    final cache = this.cache;
+    if (cache == null || _status != StackStatus.ready || _keptSince != null) {
+      return;
+    }
+    cache._held.remove(_cacheKey);
+    cache._held[_cacheKey] = _Cached(
+      Map.of(_nodes),
+      _roots,
+      Map.of(_wakes),
+      DateTime.now(),
+    );
+    while (cache._held.length > cache.size) {
+      cache._held.remove(cache._held.keys.first);
+    }
+  }
+
   /// Stops following the session: the stream is closed and no patch is taken.
   /// What the store holds stays, so a screen that comes back redraws at once.
   void stop() {
+    _remember();
     final stream = _stream;
     _stream = null;
     stream?.state.removeListener(_onStreamState);
@@ -362,6 +434,8 @@ class StackStore extends ChangeNotifier {
     _rev = snapshot.rev;
     _failure = null;
     _status = StackStatus.ready;
+    _keptSince = null;
+    _remember();
     notifyListeners();
   }
 
@@ -525,7 +599,21 @@ class StackStore extends ChangeNotifier {
   /// it is drawn as, so what the daemon told the agent, and the ids in it,
   /// reach no row, search, copy or inspector.
   WireNode _keep(WireNode node) {
-    final message = node.message;
+    var message = node.message;
+    if (message != null &&
+        message.role == 'user' &&
+        message.contentType?.trim().toLowerCase() == 'steering' &&
+        message.content.startsWith(steeringEnvelope)) {
+      // The words are the person's: what marks them for the model is not.
+      node = WireNode.fromJson({
+        ...node.toJson(),
+        'message': {
+          ...message.toJson(),
+          'content': message.content.substring(steeringEnvelope.length),
+        },
+      });
+      message = node.message;
+    }
     final wake =
         message == null ||
             message.role != 'user' ||

@@ -122,4 +122,48 @@ void main() {
       }
     });
   });
+
+  group('mergeTargetOf', () {
+    test('a pull request with only a forge id gives a target', () {
+      final item = factoryItem(
+        state: 'ready',
+        prs: [factoryPR(nodeID: '', forgeID: '847')],
+      );
+      final target = mergeTargetOf(item);
+      expect(target, isNotNull);
+      expect(target!.forgeID, '847');
+      expect(target.nodeID, '');
+    });
+
+    test('a pull request with only a node id gives a target', () {
+      final item = factoryItem(
+        state: 'ready',
+        prs: [factoryPR(nodeID: 'node-412')],
+      );
+      final target = mergeTargetOf(item);
+      expect(target, isNotNull);
+      expect(target!.nodeID, 'node-412');
+      expect(target.forgeID, '');
+    });
+
+    test('a pull request with neither id gives no target', () {
+      final item = factoryItem(
+        state: 'ready',
+        prs: [factoryPR(nodeID: '')],
+      );
+      expect(mergeTargetOf(item), isNull);
+    });
+
+    test('a draft or closed pull request gives no target', () {
+      for (final pr in [factoryPR(draft: true), factoryPR(state: 'closed')]) {
+        final item = factoryItem(state: 'ready', prs: [pr]);
+        expect(
+          mergeTargetOf(item),
+          isNull,
+          reason:
+              'a ${pr.draft ? 'draft' : pr.state} pull request is not merged',
+        );
+      }
+    });
+  });
 }

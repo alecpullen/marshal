@@ -257,7 +257,7 @@ void main() {
         'msg:1',
         'step:1',
         'user',
-        'stop and do this',
+        '[user steering, mid-turn]: stop and do this',
         contentType: 'steering',
       ),
       _read('tool:3', 'step:1'),

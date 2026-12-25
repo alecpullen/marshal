@@ -336,19 +336,19 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 //
 // It is the evidence the bridge already holds rather than a fresh forge read
 // (design D6, decision 9), so the served `actions` can report a merge without
-// the status making a forge call. A link that names no number, node, head or
-// base is skipped rather than filled in: a probe must not invent what a review
-// would check.
+// the status making a forge call. A link that names no number, identity, head
+// or base is skipped rather than filled in: a probe must not invent what a
+// review would check.
 func factoryMergeProbePRs(i FactoryItem) []FactoryCompletionPR {
 	completion := factoryCompletionOf(i)
 	out := make([]FactoryCompletionPR, 0, len(completion.Links))
 	for _, link := range completion.Links {
 		pr := link.PR
-		if pr.Number <= 0 || strings.TrimSpace(pr.NodeID) == "" || strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
+		if pr.Number <= 0 || factoryForgeID(pr) == "" || strings.TrimSpace(pr.HeadSHA) == "" || strings.TrimSpace(pr.BaseRef) == "" {
 			continue
 		}
 		out = append(out, FactoryCompletionPR{
-			RepoID: link.RepoID, Number: pr.Number, NodeID: pr.NodeID,
+			RepoID: link.RepoID, Number: pr.Number, NodeID: pr.NodeID, ForgeID: pr.ForgeID,
 			HeadSHA: pr.HeadSHA, BaseRef: pr.BaseRef,
 		})
 	}

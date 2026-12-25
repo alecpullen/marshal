@@ -334,3 +334,25 @@ func TestDecisionNotAnswerableOverMCP(t *testing.T) {
 		t.Fatalf("a decision was answered through the tool surface: %+v", got)
 	}
 }
+
+// TestMarshalMergeCommandNamesAForgeID proves a merge chosen on a thread's card
+// names a pull request with only a forge id, as a Forgejo or Gitea link has.
+func TestMarshalMergeCommandNamesAForgeID(t *testing.T) {
+	item := FactoryItem{
+		RepoID:  "repo-1",
+		Version: 3,
+		PRs: []FactoryPR{{
+			Number: 7, ForgeID: "847", HeadSHA: "head-7", BaseRef: "main", State: "open",
+		}},
+	}
+	cmd, err := marshalMergeCommand(item, "req-1", "merge it")
+	if err != nil {
+		t.Fatalf("a pull request with only a forge id was refused: %v", err)
+	}
+	if len(cmd.Completion.PRs) != 1 {
+		t.Fatalf("the command names %d pull requests, want 1", len(cmd.Completion.PRs))
+	}
+	if id := factoryCompletionPRID(cmd.Completion.PRs[0]); id != "847" {
+		t.Fatalf("the merge names %q, want the forge id 847", id)
+	}
+}

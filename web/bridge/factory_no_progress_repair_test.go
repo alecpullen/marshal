@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -181,4 +182,104 @@ func TestFactoryNoProgressOnlyWhenPriorCalledForRepair(t *testing.T) {
 			t.Fatalf("effect=%+v decision=%+v, want no_progress after failed CI prior round", e, got.Decision)
 		}
 	})
+}
+
+// unchangedCIRepairItem is an item whose newest round is a repair of the round
+// before it that left the tree unchanged while the same check still fails. Both
+// rounds stand on the same head and tree, and round 2's review is a nit only.
+func unchangedCIRepairItem(now time.Time) FactoryItem {
+	failedCI := func(head, id, url string) *FactoryCI {
+		return &FactoryCI{
+			HeadSHA:  head,
+			Complete: true,
+			Checks: []FactoryCheck{{
+				Key:        FactoryCheckKey{Kind: "check_run", Name: "test", AppID: 1},
+				ID:         id,
+				SHA:        head,
+				Status:     "completed",
+				Conclusion: "failure",
+				URL:        url,
+				LogTail:    "the suite failed",
+			}},
+		}
+	}
+	i := loopItem()
+	i.State = "repairing"
+	i.Effects = []FactoryEffect{{ID: "resume", Kind: "resume", Status: "completed", ApprovalRevision: 1}}
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", TreeSHA: "same", CI: failedCI("head-1", "7", "https://ci.example/failed/7"), FinishedAt: now.Add(-time.Hour)},
+		{
+			Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", TreeSHA: "same",
+			CI: failedCI("head-1", "7", "https://ci.example/failed/7"),
+			Review: &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-1",
+				Findings: []ReviewFinding{{Title: "tidy", Severity: "nit"}}},
+			FinishedAt: now.Add(-30 * time.Minute),
+		},
+	}
+	return i
+}
+
+func TestFactoryUnchangedCIRepairStops(t *testing.T) {
+	now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairItem(now)
+
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e != nil || got.Decision == nil || got.Decision.Kind != "no_progress" {
+		t.Fatalf("effect=%+v decision=%+v, want no_progress after an unchanged repair whose check still fails", e, got.Decision)
+	}
+	if !strings.Contains(got.Decision.Reason, "test") || !strings.Contains(got.Decision.Reason, "https://ci.example/failed/7") {
+		t.Fatalf("the no_progress reason = %q, want the failed check's name and link", got.Decision.Reason)
+	}
+}
+
+func TestFactoryUnchangedCIRepairRunsAfterAGrant(t *testing.T) {
+	now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairItem(now)
+	i.Grants = append(i.Grants, FactoryGrant{ID: "retry-1", AdditionalRounds: 2, At: now.Add(-10 * time.Minute)})
+
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil || e == nil || e.Kind != "implement" || e.Round != 3 {
+		t.Fatalf("decision=%+v effect=%+v, want implement round 3 after a round-granting retry", got.Decision, e)
+	}
+}
+
+func TestFactoryChangedCIRepairGoesOn(t *testing.T) {
+	now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairItem(now)
+	i.Rounds[1].TreeSHA = "different"
+
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil || e == nil || e.Kind != "implement" || e.Round != 3 {
+		t.Fatalf("decision=%+v effect=%+v, want implement round 3 after a repair that changed the tree", got.Decision, e)
+	}
+}
+
+func TestFactoryUnchangedStaleCIRepairGoesOn(t *testing.T) {
+	now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
+	i := unchangedCIRepairItem(now)
+	i.Rounds[1].TargetHead = "main-now"
+	i.Rounds[1].CI.Checks[0].RunBase = "old-main"
+
+	if factoryNoProgressRepair(i) {
+		t.Fatal("an unchanged repair whose failed check ran against an older target raised no_progress")
+	}
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil && got.Decision.Kind == "no_progress" {
+		t.Fatalf("decision=%+v, want no no_progress for a stale failed check", got.Decision)
+	}
+	if e == nil || e.Kind != "implement" || e.Round != 3 {
+		t.Fatalf("effect=%+v decision=%+v, want implement round 3", e, got.Decision)
+	}
 }

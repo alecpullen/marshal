@@ -13,6 +13,7 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
 import 'package:marshal_app/src/model/talk_permission.dart';
+import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/threads_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/talk_list.dart';
@@ -466,6 +467,22 @@ Widget newTalkScreen({
           threads: _FixtureThreads(state, talkThreads),
         );
   return NewTalkPage(desk: desk, state: state);
+}
+
+/// A new thread's page while the thread its first message asked for is made.
+Widget newTalkSendingScreen() {
+  final desk = talkDesk();
+  desk.draft
+    ..draft = 'Export the report to CSV.'
+    ..addOutgoing(
+      Outgoing(
+        text: 'Export the report to CSV.',
+        steer: false,
+        at: DateTime(2026, 1, 2, 9, 14),
+      ),
+    )
+    ..holdDraft();
+  return NewTalkPage(desk: desk);
 }
 
 const _transcript = StackSnapshot(

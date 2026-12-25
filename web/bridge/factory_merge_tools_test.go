@@ -355,3 +355,60 @@ func TestActionsReportAnAdmittedMerge(t *testing.T) {
 		t.Fatalf("a draft does not offer complete: %v", draftActions)
 	}
 }
+
+// TestFactoryMergeToolTakesAForgeID proves factory_merge accepts a pull request
+// named by its forge id alone, the identity a Forgejo or Gitea link carries.
+func TestFactoryMergeToolTakesAForgeID(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, mergeGrant(factoryAuthorityStanding, mergeStandingRecord()))
+	item := seedMergeableItemWith(t, f.store, f.seedItem(t, "forge-id-item", nil), func(dst *FactoryItem) {
+		dst.Completion.Links[0].PR.NodeID = ""
+		dst.Completion.Links[0].PR.ForgeID = "847"
+	}, 1)
+	args := mergeToolArgs(f.projectID, item.ID, item.Version, "merge-forge-id", factoryAuthorityStanding, 1)
+	pr := args["pullRequests"].([]map[string]any)[0]
+	pr["nodeId"] = ""
+	pr["forgeId"] = "847"
+	factoryToolOK(t, f.srv, f.token, factoryToolMerge, args)
+	saved := currentItem(t, f.store, item.ID)
+	if saved.Completion == nil || saved.Completion.Batch == nil || len(saved.Completion.Batch.Steps) != 1 {
+		t.Fatalf("the forge-id merge stored no batch step: %+v", saved.Completion)
+	}
+	if step := saved.Completion.Batch.Steps[0]; step.ForgeID != "847" {
+		t.Fatalf("the batch step names %q, want the forge id 847", step.ForgeID)
+	}
+}
+
+// TestFactoryMergeToolStillTakesANodeID proves a caller that sends only a node
+// id is still served, as a client built before forgeId was.
+func TestFactoryMergeToolStillTakesANodeID(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, mergeGrant(factoryAuthorityStanding, mergeStandingRecord()))
+	item := seedMergeableItem(t, f.store, f.seedItem(t, "node-id-item", nil), 1)
+	factoryToolOK(t, f.srv, f.token, factoryToolMerge,
+		mergeToolArgs(f.projectID, item.ID, item.Version, "merge-node-id", factoryAuthorityStanding, 1))
+	saved := currentItem(t, f.store, item.ID)
+	if saved.Completion == nil || saved.Completion.Batch == nil || len(saved.Completion.Batch.Steps) != 1 {
+		t.Fatalf("the node-id merge stored no batch step: %+v", saved.Completion)
+	}
+	if step := saved.Completion.Batch.Steps[0]; step.ForgeID != reviewedPR(1).NodeID {
+		t.Fatalf("the batch step names %q, want the node id %q", step.ForgeID, reviewedPR(1).NodeID)
+	}
+}
+
+// TestFactoryMergeToolRefusesNoIdentity proves a pull request with neither a
+// forge id nor a node id is refused as invalid input naming the field.
+func TestFactoryMergeToolRefusesNoIdentity(t *testing.T) {
+	f := newMCPFactoryToolFixture(t, mergeGrant(factoryAuthorityStanding, mergeStandingRecord()))
+	item := seedMergeableItem(t, f.store, f.seedItem(t, "no-id-item", nil), 1)
+	args := mergeToolArgs(f.projectID, item.ID, item.Version, "merge-no-id", factoryAuthorityStanding, 1)
+	args["pullRequests"].([]map[string]any)[0]["nodeId"] = ""
+	reply, value := runFactoryTool(t, f.srv, f.token, factoryToolMerge, args)
+	if !reply.IsError {
+		t.Fatalf("a pull request with no identity merged: %v", value)
+	}
+	if value["code"] != factoryCodeInvalidInput {
+		t.Fatalf("the refusal code is %v, want %q", value["code"], factoryCodeInvalidInput)
+	}
+	if value["field"] != "pullRequests[0]" {
+		t.Fatalf("the refusal names the field %v, want pullRequests[0]", value["field"])
+	}
+}

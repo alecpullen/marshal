@@ -1670,3 +1670,58 @@ func TestAnUnreadReviewIsNotRepeatedOnTheSameHead(t *testing.T) {
 		t.Fatalf("ocr invocations = %d, want 1: the same head reuses the widened record", n)
 	}
 }
+
+// TestFactoryOCRRunsAcrossARouteChange proves the automated review starts,
+// finishes and is set aside when only a route moved since its round or its
+// review was made, and is refused when the approved plan changed.
+func TestFactoryOCRRunsAcrossARouteChange(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		round, effect uint64
+		routeOnly     bool
+		refused       bool
+	}{
+		{name: "the route moved before the review", round: 1, effect: 2, routeOnly: true},
+		{name: "the route moved during the review", round: 1, effect: 1, routeOnly: true},
+		{name: "the plan changed before the review", round: 1, effect: 2, refused: true},
+		{name: "the plan changed during the review", round: 1, effect: 1, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := func() *FactoryItem {
+				i := setRouteItem("reviewing")
+				next := i.Approvals[0]
+				next.Revision, next.RouteOnly = 2, tc.routeOnly
+				next.Config.ReviewerRouting = json.RawMessage(setRouteNewReviewer)
+				if !tc.routeOnly {
+					next.Plan = "another plan"
+				}
+				i.Approvals = append(i.Approvals, next)
+				i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: tc.round, BaseSHA: "base", HeadSHA: "head"}}
+				i.Effects = []FactoryEffect{{
+					ID: "review-1", Kind: "review", Status: "dispatched", WorkerRole: "reviewer",
+					Round: 1, ApprovalRevision: tc.effect, ExpectedBase: "base", ExpectedHead: "head",
+				}}
+				return &i
+			}
+			start, complete := factoryOCRTestKey("review-1"), factoryOCRTestComplete("review-1")
+			start.ApprovalRevision, complete.ApprovalRevision = tc.effect, tc.effect
+			start.State = factoryOCRStateRunning
+			aside := start
+			aside.State, aside.ReasonCode = factoryOCRStateUnavailable, "interrupted"
+
+			ran := item()
+			check := func(step string, err error) {
+				t.Helper()
+				if tc.refused != errors.Is(err, ErrFactoryConflict) || (!tc.refused && err != nil) {
+					t.Fatalf("%s = %v, want refused %v", step, err, tc.refused)
+				}
+			}
+			check("start", factoryOCRStartGuard(ran, "review-1", start))
+			if tc.refused {
+				ran.Rounds[0].OCRRun = &start
+			}
+			check("finish", factoryOCRFinishGuard(ran, "review-1", complete))
+			check("set aside", factoryOCRSetAsideGuard(item(), "review-1", aside))
+		})
+	}
+}

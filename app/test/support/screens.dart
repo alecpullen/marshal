@@ -4538,6 +4538,13 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · new · sending',
+    ready: newTalkSendingScreen,
+    states: {
+      for (final kind in requiredStates) kind: () => newTalkScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'threads · new · limited provider',
     ready: () => newTalkScreen(
       models: const contract.ModelSlots(
@@ -5683,6 +5690,31 @@ final screens = <ScreenCase>[
       ),
     ),
   ],
+  // A steer the agent took up, one it has not, and a message that was not
+  // sent (studio-transcripts §4.8).
+  for (final layout in TranscriptLayout.values) ...[
+    ScreenCase(
+      name: 'steering transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _sent(layout, [
+        _outgoing('Also check the callers of the retry.', steer: true),
+      ]),
+    ),
+    ScreenCase(
+      name: 'pending message transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _sent(layout, [_outgoing('Now write the test for it.')]),
+    ),
+    ScreenCase(
+      name: 'failed message transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _sent(layout, [
+        _outgoing('Now write the test for it.')
+          ..state = OutgoingState.failed
+          ..why = 'Not sent. The daemon could not be reached.',
+      ]),
+    ),
+  ],
   ScreenCase(
     name: 'worker transcript',
     ready: () => _reading(
@@ -5840,6 +5872,27 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _workItemScreen(state: kind),
+    },
+  ),
+  // A ready item whose pull request is on Forgejo or Gitea names only a forge
+  // id: Merge and complete is enabled and sends it.
+  ScreenCase(
+    name: 'work item · a forge-id pull request',
+    ready: () => _workItemScreen(
+      itemState: 'ready',
+      decisionKind: null,
+      pull: true,
+      pullForgeID: true,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          itemState: 'ready',
+          decisionKind: null,
+          pull: true,
+          pullForgeID: true,
+        ),
     },
   ),
   // A check outside Marshal that waits for the person (checks-waiting spec W5):
@@ -6487,6 +6540,24 @@ final screens = <ScreenCase>[
           decisionKind: 'ci_unavailable',
           legible: true,
           status: _workItemStatus(cause: 'forge_unreachable', next: 'publish'),
+        ),
+    },
+  ),
+  // A queued item whose repository can't be read: it has not started, and the
+  // stop card names the repository and the token, never a pull request's
+  // checks. The status carries the explain the bridge serves for it.
+  ScreenCase(
+    name: 'work item · repository unreadable',
+    ready: () => _stoppedScreen(
+      item: _unreadableRepositoryItem(),
+      status: _repositoryUnreadableStatus(),
+    ),
+    states: {
+      for (final state in requiredStates)
+        state: () => _stoppedScreen(
+          state: state,
+          item: _unreadableRepositoryItem(),
+          status: _repositoryUnreadableStatus(),
         ),
     },
   ),
@@ -9116,7 +9187,7 @@ StackSnapshot supervisionSnapshot({
       message: WireMessage(
         role: 'user',
         contentType: 'steering',
-        content: 'Keep the five agents listed while the plan stays open.',
+        content: '[user steering, mid-turn]: Keep the five agents listed while the plan stays open.',
       ),
     ),
     const WireNode(
@@ -9878,6 +9949,7 @@ contract.FactoryItem _workItem({
   String itemState = 'needs_input',
   String? decisionKind = 'question',
   bool pull = false,
+  bool pullForgeID = false,
   String pullBaseRef = 'main',
   String pullState = 'open',
   contract.FactoryStack? stack,
@@ -10034,7 +10106,8 @@ contract.FactoryItem _workItem({
           {
             'number': 412,
             'url': 'https://forge.test/o/r/pull/412',
-            'nodeId': 'node-412',
+            'nodeId': pullForgeID ? '' : 'node-412',
+            if (pullForgeID) 'forgeId': '847',
             'headRef': 'factory/item-8',
             'baseRef': pullBaseRef,
             'headSha': 'head-412',
@@ -10582,6 +10655,7 @@ Widget _workItemScreen({
   contract.FactoryItemStatus? status,
   bool adoptHead = false,
   bool pull = false,
+  bool pullForgeID = false,
   String pullBaseRef = 'main',
   String pullState = 'open',
   contract.FactoryStack? stack,
@@ -10641,6 +10715,7 @@ Widget _workItemScreen({
         // Close, which the status admits.
         decisionKind: paused ? null : decisionKind,
         pull: pull || adoptHead || activeRun,
+        pullForgeID: pullForgeID,
         pullBaseRef: pullBaseRef,
         pullState: pullState,
         stack: stack,
@@ -11537,6 +11612,94 @@ contract.FactoryItem _repeatedFailureItem() => _stoppedItem(
       ),
     ]),
   ],
+);
+
+/// A queued item whose repository the bridge cannot read: it has not started
+/// — one approval, and no base commit, round, worker, effect or pull request —
+/// and holds the `ci_unavailable` decision the factory raised for it.
+contract.FactoryItem _unreadableRepositoryItem() {
+  final json = _workItem(
+    id: 'item-8',
+    title: 'Work item thread',
+    itemState: 'needs_input',
+    decisionKind: 'ci_unavailable',
+  ).toJson();
+  const reason = "the repository can't be read: forge API returned 404";
+  json['baseSha'] = '';
+  json['rounds'] = <Object?>[];
+  json['workers'] = <Object?>[];
+  json['prs'] = <Object?>[];
+  json['effects'] = <Object?>[];
+  json['approvals'] = <Object?>[
+    {
+      'revision': 1,
+      'plan': '## Task 1\nRead the item.\n## Task 2\nApprove it.\n',
+      'spec': 'Ship the work item thread.',
+      'planHash': 'hash-1',
+      'config': {
+        'repoId': 'repo-1',
+        'projectRoot': '/home/u/alpha',
+        'hostId': 'local',
+        'targetBranch': 'main',
+        'workspace': '',
+        'native': true,
+        'implementerRouting': null,
+        'reviewerRouting': null,
+        'reviewerInstructions': '',
+        'implementerAuto': true,
+        'expectedChecks': <Object?>[],
+        'noRequiredCiAcknowledged': true,
+        'maxRounds': 3,
+        'ciPollSeconds': 30,
+        'ciWaitSeconds': 900,
+      },
+      'implementerSubagents': {'enabled': false, 'concurrency': 0},
+      'reviewerSubagents': {'enabled': false, 'concurrency': 0},
+      'approvedAt': '2026-11-17T03:45:00Z',
+    },
+  ];
+  (json['decision'] as Map<String, Object?>)['reason'] = reason;
+  json['history'] = <Object?>[
+    {
+      'sequence': 1,
+      'at': '2026-11-17T03:40:00Z',
+      'kind': 'created',
+      'message': 'the draft was created',
+      'effectId': '',
+    },
+    {
+      'sequence': 2,
+      'at': '2026-11-17T03:45:00Z',
+      'kind': 'plan_approved',
+      'message': 'draft approved and queued',
+      'effectId': '',
+    },
+    {
+      'sequence': 3,
+      'at': '2026-11-17T04:05:00Z',
+      'kind': 'ci_unavailable',
+      'message': reason,
+      'effectId': '',
+    },
+  ];
+  return contract.FactoryItem.fromJson(json);
+}
+
+/// The status the bridge serves for [_unreadableRepositoryItem]: the cause is
+/// `repository_unreadable`, and the explain names the repository rather than a
+/// pull request's checks, with nothing tried yet.
+contract.FactoryItemStatus _repositoryUnreadableStatus() => _workItemStatus(
+  cause: 'repository_unreadable',
+  next: 'spawn',
+  explain: _workItemExplain(
+    what: "The item's repository couldn't be read.",
+    cause: 'external',
+    tried: null,
+    recommendKind: 'retry',
+    recommendReason: '',
+    alternatives: const [('stop', 'Pause', 'ends the item; its branch stays')],
+    detail: "the repository can't be read: forge API returned 404",
+  ),
 );
 
 /// A stopped item's thread, or one of its §7 states (design C5).
@@ -15027,6 +15190,25 @@ Widget _reading(
     now: DateTime.utc(2026, 12, 10, 9, 30),
   ),
 );
+
+Outgoing _outgoing(String text, {bool steer = false}) =>
+    Outgoing(text: text, steer: steer, at: DateTime.utc(2026, 12, 10, 9, 29));
+
+/// A running turn that was steered, with [messages] still on their way.
+Widget _sent(TranscriptLayout layout, List<Outgoing> messages) {
+  final view = ThreadViewState()..transcriptLayout = layout;
+  messages.forEach(view.addOutgoing);
+  return SizedBox(
+    height: 700,
+    child: Transcript(
+      store: readingStore(steeredSnapshot()),
+      view: view,
+      kind: TranscriptKind.chat,
+      running: true,
+      now: DateTime.utc(2026, 12, 10, 9, 30),
+    ),
+  );
+}
 
 /// Settings › Factory's grants (multi-host factory design H4, H9): the factory
 /// work this host's owner grants other homes, per origin and project, in each

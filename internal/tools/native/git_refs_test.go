@@ -1,6 +1,7 @@
 package native
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -73,12 +74,17 @@ func (r *refTestRepo) commit(message string) string {
 }
 
 func (r *refTestRepo) registry() *registry.Registry {
+	return r.registryWithLimit(0)
+}
+
+func (r *refTestRepo) registryWithLimit(maxOutputBytes int) *registry.Registry {
 	r.t.Helper()
 	reg := registry.New()
-	if err := RegisterAll(reg, Options{WorkspaceRoot: r.root, ScratchRoots: []string{}}); err != nil {
+	opts := Options{WorkspaceRoot: r.root, ScratchRoots: []string{}, MaxOutputBytes: maxOutputBytes}
+	if err := RegisterAll(reg, opts); err != nil {
 		r.t.Fatalf("RegisterAll: %v", err)
 	}
-	refTools, err := RefTools(Options{WorkspaceRoot: r.root, ScratchRoots: []string{}})
+	refTools, err := RefTools(opts)
 	if err != nil {
 		r.t.Fatalf("RefTools: %v", err)
 	}
@@ -374,5 +380,90 @@ func TestRegisterAllHasNoRefTools(t *testing.T) {
 		if _, ok := reg.Lookup(name); ok {
 			t.Errorf("RegisterAll registered %s", name)
 		}
+	}
+}
+
+func TestShowReversedRangeAndTreeLikeFile(t *testing.T) {
+	repo := newRefTestRepo(t)
+	repo.write("doc.txt", "one\ntwo\nthree\nfour\n")
+	repo.write("treefile.txt", "tree diagram of thing\nsecond line here\n")
+	repo.commit("base")
+	reg := repo.registry()
+
+	reversed, err := invokeTool(t, reg, "git.show", `{"ref":"main","path":"doc.txt","start_line":3,"end_line":2}`)
+	if err != nil {
+		t.Fatalf("git.show reversed range: %v", err)
+	}
+	if !strings.Contains(reversed.Content, "two") || !strings.Contains(reversed.Content, "three") {
+		t.Fatalf("reversed range content = %q, want lines two and three", reversed.Content)
+	}
+	if strings.Contains(reversed.Content, "one") || strings.Contains(reversed.Content, "four") {
+		t.Fatalf("reversed range content = %q, want only lines 2-3", reversed.Content)
+	}
+	if !strings.Contains(reversed.Content, "swapped") {
+		t.Fatalf("reversed range content = %q, want a swap notice", reversed.Content)
+	}
+
+	file, err := invokeTool(t, reg, "git.show", `{"ref":"main","path":"treefile.txt"}`)
+	if err != nil {
+		t.Fatalf("git.show tree-like file: %v", err)
+	}
+	if !strings.Contains(file.Content, "tree diagram of thing") || strings.Contains(file.Content, "(empty directory)") {
+		t.Fatalf("tree-like file content = %q, want the file's own lines", file.Content)
+	}
+}
+
+func TestShowOversizedAndRanged(t *testing.T) {
+	repo := newRefTestRepo(t)
+	var b strings.Builder
+	for i := 1; i <= 300; i++ {
+		fmt.Fprintf(&b, "line %04d %s\n", i, strings.Repeat("x", 40))
+	}
+	repo.write("big.txt", b.String())
+	repo.commit("base")
+	reg := repo.registryWithLimit(4096)
+
+	whole, err := invokeTool(t, reg, "git.show", `{"ref":"main","path":"big.txt"}`)
+	if err != nil {
+		t.Fatalf("git.show oversized: %v", err)
+	}
+	if !strings.Contains(whole.Content, "line 0001") || !strings.Contains(whole.Content, "line 0050") {
+		t.Fatalf("oversized head content = %q, want the first 50 lines", whole.Content)
+	}
+	if strings.Contains(whole.Content, "line 0051") {
+		t.Fatalf("oversized head content = %q, want at most 50 lines", whole.Content)
+	}
+	if !strings.Contains(whole.Content, "of 300") || !strings.Contains(whole.Content, "continue with git.show start_line=51") {
+		t.Fatalf("oversized head content = %q, want the continuation footer", whole.Content)
+	}
+
+	ranged, err := invokeTool(t, reg, "git.show", `{"ref":"main","path":"big.txt","start_line":250,"end_line":252}`)
+	if err != nil {
+		t.Fatalf("git.show oversized range: %v", err)
+	}
+	if !strings.Contains(ranged.Content, "line 0250") || !strings.Contains(ranged.Content, "line 0252") {
+		t.Fatalf("oversized range content = %q, want lines 250-252", ranged.Content)
+	}
+	if strings.Contains(ranged.Content, "line 0249") || strings.Contains(ranged.Content, "line 0253") {
+		t.Fatalf("oversized range content = %q, want only lines 250-252", ranged.Content)
+	}
+}
+
+func TestRefCommandCancellationIsAnError(t *testing.T) {
+	repo := newRefTestRepo(t)
+	repo.write("f.txt", "hi\n")
+	repo.commit("base")
+	set, err := newToolSet(Options{WorkspaceRoot: repo.root, ScratchRoots: []string{}})
+	if err != nil {
+		t.Fatalf("newToolSet: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = set.resolveRef(ctx, "main")
+	if err == nil {
+		t.Fatal("resolveRef on a cancelled context returned nil error")
+	}
+	if isRefNotFound(err) {
+		t.Fatalf("cancellation was reported as a missing ref: %v", err)
 	}
 }

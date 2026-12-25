@@ -357,6 +357,8 @@ func TestThreadRefToolsNeedAProject(t *testing.T) {
 		// The project is a plain directory, not a repository, so git fails; the
 		// project argument itself must be accepted before that.
 		t.Fatal("git.branches on a non-repository project succeeded")
+	} else if !strings.Contains(err.Error(), "not a git repository") {
+		t.Fatalf("git.branches on a non-repository project failed for the wrong reason: %v", err)
 	}
 }
 

@@ -82,8 +82,8 @@ var planningSharedTools = map[string]bool{
 
 // PlanningRegistry holds the only tools a thread has: transcript_read,
 // todo.write, question.ask and tools.select from src; Marshal's Studio tools
-// from src; and file.read, repo.search, git.status, git.diff, git.log and
-// git.blame bound to the projects.
+// from src; and file.read, repo.search, git.status, git.diff, git.log,
+// git.blame, git.branches, git.show and git.search bound to the projects.
 func PlanningRegistry(src *registry.Registry, projects []PlanningProject, cfg config.Config) (*registry.Registry, error) {
 	view := registry.New()
 	if src != nil {

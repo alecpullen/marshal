@@ -8,6 +8,7 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -40,18 +41,44 @@ func RefTools(opts Options) ([]registry.Tool, error) {
 }
 
 // gitRun runs one git command line. A non-zero exit is an answer, not a runner
-// failure: it comes back in CommandResult.ExitCode. Only a failure to launch the
-// command is an error.
+// failure: it comes back in CommandResult.ExitCode. Only a failure to launch or
+// finish the command (a timeout, a cancellation, a killed process) is an error.
 func (t *toolSet) gitRun(ctx context.Context, command string) (CommandResult, error) {
+	return t.gitRunBounded(ctx, command, 0)
+}
+
+// gitRunBounded is gitRun with an explicit capture limit in bytes; zero keeps
+// the runner's default.
+func (t *toolSet) gitRunBounded(ctx context.Context, command string, maxBytes int) (CommandResult, error) {
 	result, err := t.runner.Run(ctx, CommandRequest{
-		Command: command,
-		Dir:     t.activeRoot(),
-		Timeout: gitRefTimeout,
+		Command:        command,
+		Dir:            t.activeRoot(),
+		Timeout:        gitRefTimeout,
+		MaxOutputBytes: maxBytes,
 	})
-	if err != nil && result.ExitCode == 0 {
-		return result, err
+	if err == nil {
+		return result, nil
 	}
-	return result, nil
+	// A positive exit code is the command answering "no"; a cancelled context
+	// killed the process group, whose exit code is -1, and a launch failure has
+	// no exit code at all. Both are errors, not answers.
+	if result.ExitCode > 0 && ctx.Err() == nil {
+		return result, nil
+	}
+	return result, err
+}
+
+// refNotFoundError says the repository does not have a ref, as opposed to a git
+// command that failed to run.
+type refNotFoundError struct{ ref string }
+
+func (e *refNotFoundError) Error() string {
+	return fmt.Sprintf("the repository does not have %q", e.ref)
+}
+
+func isRefNotFound(err error) bool {
+	var notFound *refNotFoundError
+	return errors.As(err, &notFound)
 }
 
 // resolveRef answers the full commit a name stands for, or an error that says
@@ -76,10 +103,10 @@ func (t *toolSet) resolveRef(ctx context.Context, ref string) (string, error) {
 	}
 	commit := strings.TrimSpace(result.Stdout)
 	if result.ExitCode != 0 || commit == "" {
-		return "", fmt.Errorf("the repository does not have %q", ref)
+		return "", &refNotFoundError{ref: ref}
 	}
 	if strings.ContainsAny(commit, " \t\r\n") {
-		return "", fmt.Errorf("the repository does not have %q", ref)
+		return "", &refNotFoundError{ref: ref}
 	}
 	return commit, nil
 }
@@ -137,72 +164,240 @@ func (t *toolSet) gitShowTool() registry.Tool {
 		if err != nil {
 			return registry.ToolResult{}, fmt.Errorf("git.show: %w", err)
 		}
-		command := "git show " + shellQuote(commit+":"+p)
-		result, err := t.gitRun(ctx, command)
-		if err != nil {
-			return registry.ToolResult{}, err
-		}
-		if result.ExitCode != 0 {
-			msg := strings.TrimSpace(result.Stderr)
-			if msg == "" {
-				msg = "path does not exist at the ref"
-			}
-			return registry.ToolResult{}, fmt.Errorf("git.show %s at %s: %s", p, args.Ref, msg)
-		}
-		raw := result.Stdout
-		if strings.IndexByte(raw, 0) >= 0 {
-			return registry.ToolResult{}, fmt.Errorf("git.show: %s is a binary file at %s", p, args.Ref)
-		}
-		if listing, ok := gitTreeListing(raw); ok {
-			if strings.TrimSpace(listing) == "" {
-				listing = "(empty directory)"
-			}
-			return registry.ToolResult{
-				Summary:         fmt.Sprintf("listed %s at %s", p, args.Ref),
-				Content:         limitOutput(listing, t.maxOutputBytes),
-				CommandExitCode: &result.ExitCode,
-				Sandbox:         result.Meta,
-			}, nil
-		}
 		if strings.ContainsRune(p, '\\') {
 			return registry.ToolResult{}, fmt.Errorf("git.show: path %q is not a repository path", args.Path)
 		}
-		hasRange := args.StartLine > 0 || args.EndLine > 0
-		if !hasRange && len(raw) > t.maxOutputBytes {
-			raw = oversizedRefHead(raw)
+		object := commit + ":" + p
+		kind, size, err := t.gitObjectInfo(ctx, object, p, args.Ref)
+		if err != nil {
+			return registry.ToolResult{}, err
 		}
-		selected, start, end := selectLines(raw, args.StartLine, args.EndLine)
-		clipped, _ := clipLines(selected)
-		numbered := numberLines(clipped, start)
+		if kind == "tree" {
+			return t.gitShowTree(ctx, object, p, args.Ref)
+		}
+		return t.gitShowBlob(ctx, object, kind, size, p, args.Ref, args.StartLine, args.EndLine)
+	}
+	return tool
+}
+
+// gitObjectInfo answers the object kind and byte size `commit:path` names,
+// refusing a path the commit does not have.
+func (t *toolSet) gitObjectInfo(ctx context.Context, object, p, ref string) (string, int64, error) {
+	command := "printf '%s\\n' " + shellQuote(object) +
+		" | git cat-file --batch-check=" + shellQuote("%(objecttype) %(objectsize)")
+	result, err := t.gitRunBounded(ctx, command, 256)
+	if err != nil {
+		return "", 0, err
+	}
+	fields := strings.Fields(strings.TrimSpace(result.Stdout))
+	if result.ExitCode != 0 || len(fields) != 2 {
+		msg := strings.TrimSpace(result.Stderr)
+		if msg == "" {
+			msg = "path does not exist at the ref"
+		}
+		return "", 0, fmt.Errorf("git.show %s at %s: %s", p, ref, msg)
+	}
+	size, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil {
+		return "", 0, fmt.Errorf("git.show %s at %s: unreadable object", p, ref)
+	}
+	return fields[0], size, nil
+}
+
+// gitShowTree lists a directory's entries as `git show` prints them: a
+// "tree <object id>:<path>" header, a blank line, then one entry per line.
+func (t *toolSet) gitShowTree(ctx context.Context, object, p, ref string) (registry.ToolResult, error) {
+	result, err := t.gitRun(ctx, "git show "+shellQuote(object))
+	if err != nil {
+		return registry.ToolResult{}, err
+	}
+	if result.ExitCode != 0 {
+		msg := strings.TrimSpace(result.Stderr)
+		if msg == "" {
+			msg = "directory could not be read at the ref"
+		}
+		return registry.ToolResult{}, fmt.Errorf("git.show %s at %s: %s", p, ref, msg)
+	}
+	listing, ok := gitTreeListing(result.Stdout)
+	if !ok {
+		return registry.ToolResult{}, fmt.Errorf("git.show %s at %s: unexpected directory listing", p, ref)
+	}
+	if strings.TrimSpace(listing) == "" {
+		listing = "(empty directory)"
+	}
+	exitCode := result.ExitCode
+	return registry.ToolResult{
+		Summary:         fmt.Sprintf("listed %s at %s", p, ref),
+		Content:         limitOutput(listing, t.maxOutputBytes),
+		CommandExitCode: &exitCode,
+		Sandbox:         result.Meta,
+	}, nil
+}
+
+// gitShowBlob reads a file at a commit. A file that fits the output budget is
+// read whole; a larger one is cut as file.read cuts it (an oversized head when
+// no range is given, the requested window when one is), so a large blob is
+// never silently truncated by the capture buffer.
+func (t *toolSet) gitShowBlob(ctx context.Context, object, kind string, size int64, p, ref string, startLine, endLine int) (registry.ToolResult, error) {
+	// Git calls a file binary when its first 8000 bytes hold a NUL. Reading the
+	// same prefix refuses a binary file without loading a large blob.
+	prefixRes, err := t.gitRunBounded(ctx, "git show "+shellQuote(object)+" | head -c 8000", 16384)
+	if err != nil {
+		return registry.ToolResult{}, err
+	}
+	if strings.IndexByte(prefixRes.Stdout, 0) >= 0 {
+		return registry.ToolResult{}, fmt.Errorf("git.show: %s is a binary file at %s", p, ref)
+	}
+
+	// A reversed range is swapped rather than rejected, as file.read does (the
+	// intent is unambiguous and the model repeats the call).
+	var rangeNotice string
+	if startLine > 0 && endLine > 0 && startLine > endLine {
+		requestedStart, requestedEnd := startLine, endLine
+		startLine, endLine = requestedEnd, requestedStart
+		rangeNotice = fmt.Sprintf("start_line/end_line swapped (requested %d-%d, read %d-%d)",
+			requestedStart, requestedEnd, startLine, endLine)
+	}
+
+	oversized := kind == "blob" && size > int64(t.maxOutputBytes)
+	if oversized && startLine <= 0 && endLine <= 0 {
+		return t.gitShowOversizedHead(ctx, object, p, ref, size)
+	}
+
+	var raw string
+	var start, end int
+	if oversized {
+		start = startLine
+		if start <= 0 {
+			start = 1
+		}
+		command := "git show " + shellQuote(object) + " | sed -n " + shellQuote(refSedRange(start, endLine))
+		result, err := t.gitRunBounded(ctx, command, t.maxOutputBytes+1)
+		if err != nil {
+			return registry.ToolResult{}, err
+		}
+		raw = result.Stdout
+		selected, _ := clipLines(raw)
+		shown := countLines(selected)
+		end = start + shown - 1
+		if shown == 0 {
+			end = start
+			selected = ""
+		}
+		numbered := numberLines(selected, start)
 		preLimit := len(numbered)
 		content := limitOutput(numbered, t.maxOutputBytes)
 		if len(content) != preLimit {
 			content += fmt.Sprintf("\noutput truncated at %d bytes; re-issue with a narrower start_line/end_line", t.maxOutputBytes)
 		}
+		if rangeNotice != "" {
+			content += "\n" + rangeNotice
+		}
 		return registry.ToolResult{
-			Summary:         fmt.Sprintf("show %s at %s lines %d-%d", p, args.Ref, start, end),
-			Content:         content,
-			CommandExitCode: &result.ExitCode,
-			Sandbox:         result.Meta,
+			Summary: fmt.Sprintf("show %s at %s lines %d-%d", p, ref, start, end),
+			Content: content,
 		}, nil
 	}
-	return tool
+
+	result, err := t.gitRunBounded(ctx, "git show "+shellQuote(object), t.maxOutputBytes+1)
+	if err != nil {
+		return registry.ToolResult{}, err
+	}
+	raw = result.Stdout
+	selected, start, end := selectLines(raw, startLine, endLine)
+	clipped, _ := clipLines(selected)
+	numbered := numberLines(clipped, start)
+	preLimit := len(numbered)
+	content := limitOutput(numbered, t.maxOutputBytes)
+	if len(content) != preLimit {
+		content += fmt.Sprintf("\noutput truncated at %d bytes; re-issue with a narrower start_line/end_line", t.maxOutputBytes)
+	}
+	if rangeNotice != "" {
+		content += "\n" + rangeNotice
+	}
+	exitCode := result.ExitCode
+	return registry.ToolResult{
+		Summary:         fmt.Sprintf("show %s at %s lines %d-%d", p, ref, start, end),
+		Content:         content,
+		CommandExitCode: &exitCode,
+		Sandbox:         result.Meta,
+	}, nil
+}
+
+// refSedRange is the address sed prints for a 1-based inclusive line range.
+func refSedRange(start, end int) string {
+	if end <= 0 {
+		return fmt.Sprintf("%d,$p", start)
+	}
+	return fmt.Sprintf("%d,%dp", start, end)
+}
+
+// gitShowOversizedHead answers the head of a file over the output budget: the
+// first 50 lines or 32 KiB, whichever comes first, with the footer file.read
+// gives, so the caller knows how to continue.
+func (t *toolSet) gitShowOversizedHead(ctx context.Context, object, p, ref string, size int64) (registry.ToolResult, error) {
+	headRes, err := t.gitRunBounded(ctx, "git show "+shellQuote(object)+" | head -n "+strconv.Itoa(oversizedHeadMaxLines), t.maxOutputBytes+1)
+	if err != nil {
+		return registry.ToolResult{}, err
+	}
+	head := oversizedRefHead(headRes.Stdout)
+	clipped, _ := clipLines(head)
+	shown := countLines(clipped)
+	content := numberLines(clipped, 1)
+
+	countRes, err := t.gitRunBounded(ctx, "git show "+shellQuote(object)+" | awk 'END{print NR}'", 64)
+	if err != nil {
+		return registry.ToolResult{}, err
+	}
+	totalLines := 0
+	if countRes.ExitCode == 0 {
+		totalLines, _ = strconv.Atoi(strings.TrimSpace(countRes.Stdout))
+	}
+	footer := fmt.Sprintf("showing lines 1-%d of %d (%d bytes); continue with git.show start_line=%d",
+		shown, totalLines, size, shown+1)
+	content = strings.TrimRight(content, "\n")
+	if content == "" {
+		content = footer
+	} else {
+		content += "\n" + footer
+	}
+	return registry.ToolResult{
+		Summary: fmt.Sprintf("show %s at %s lines 1-%d of %d (oversized head)", p, ref, shown, totalLines),
+		Content: content,
+	}, nil
 }
 
 // gitTreeListing answers the entries of a tree object as `git show` prints it:
-// a "tree <commit>:<path>" header, a blank line, then one entry per line.
+// a "tree <object id>:<path>" header, a blank line, then one entry per line.
+// The header must really be git's tree header: a plain file whose first
+// paragraph merely begins with "tree " is not a listing.
 func gitTreeListing(raw string) (string, bool) {
-	if !strings.HasPrefix(raw, "tree ") {
-		return "", false
-	}
 	header, rest, ok := strings.Cut(raw, "\n\n")
 	if !ok {
-		return "", true
+		return "", false
 	}
-	if !strings.Contains(header, ":") {
+	const prefix = "tree "
+	if !strings.HasPrefix(header, prefix) {
+		return "", false
+	}
+	id, path, ok := strings.Cut(header[len(prefix):], ":")
+	if !ok || path == "" || !isHexObjectID(id) {
 		return "", false
 	}
 	return strings.TrimRight(rest, "\n"), true
+}
+
+// isHexObjectID reports whether s looks like a git object id.
+func isHexObjectID(s string) bool {
+	if len(s) < 7 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // oversizedRefHead is the head fallback for a file larger than the output
@@ -338,12 +533,12 @@ func (t *toolSet) gitBranchesTool() registry.Tool {
 				return registry.ToolResult{}, err
 			}
 		}
-		out, err := t.gitBranchesReport(ctx, args.Branch)
+		out, count, err := t.gitBranchesReport(ctx, args.Branch)
 		if err != nil {
 			return registry.ToolResult{}, err
 		}
 		return registry.ToolResult{
-			Summary: gitBranchesSummary(args.Branch, out),
+			Summary: gitBranchesSummary(args.Branch, count),
 			Content: limitOutput(out, t.maxOutputBytes),
 		}, nil
 	}
@@ -362,11 +557,11 @@ func validateBranchName(name string) error {
 	return nil
 }
 
-func gitBranchesSummary(branch, report string) string {
+func gitBranchesSummary(branch string, count int) string {
 	if branch != "" {
 		return "branch " + branch
 	}
-	return fmt.Sprintf("%d branches", strings.Count(report, "\n"))
+	return fmt.Sprintf("%d branches", count)
 }
 
 // gitDefaultBranch answers the name of the remote default branch (origin/HEAD,
@@ -385,22 +580,26 @@ func (t *toolSet) gitDefaultBranch(ctx context.Context) (string, string, error) 
 		if err == nil {
 			return name, commit, nil
 		}
+		if !isRefNotFound(err) {
+			return "", "", err
+		}
 	}
 	return "", "", nil
 }
 
-// gitBranchesReport builds the git.branches text.
-func (t *toolSet) gitBranchesReport(ctx context.Context, only string) (string, error) {
+// gitBranchesReport builds the git.branches text and answers how many branches
+// it lists.
+func (t *toolSet) gitBranchesReport(ctx context.Context, only string) (string, int, error) {
 	if check, err := t.gitRun(ctx, "git rev-parse --git-dir"); err != nil {
-		return "", err
+		return "", 0, err
 	} else if check.ExitCode != 0 {
-		return "", fmt.Errorf("git.branches: %s is not a git repository", t.activeRoot())
+		return "", 0, fmt.Errorf("git.branches: %s is not a git repository", t.activeRoot())
 	}
 	var lines []string
 
 	defaultName, defaultCommit, err := t.gitDefaultBranch(ctx)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if defaultName != "" {
 		lines = append(lines, fmt.Sprintf("default: %s at %s", defaultName, shortSHA(defaultCommit)))
@@ -411,7 +610,7 @@ func (t *toolSet) gitBranchesReport(ctx context.Context, only string) (string, e
 	// the default, then prepend.
 	checkedLine, err := t.gitCheckedOutLine(ctx, defaultName, defaultCommit)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	fetched := "last fetched: never"
@@ -435,33 +634,38 @@ func (t *toolSet) gitBranchesReport(ctx context.Context, only string) (string, e
 	if only != "" {
 		ref, display, ok := t.resolveBranchName(ctx, only)
 		if !ok {
-			return "", fmt.Errorf("git.branches: branch %q does not exist", only)
+			return "", 0, fmt.Errorf("git.branches: branch %q does not exist", only)
 		}
 		refs = []branchRef{{ref: ref, display: display}}
 	} else {
 		res, err := t.gitRun(ctx, "git for-each-ref --sort=-committerdate --format="+shellQuote("%(refname)")+" refs/heads refs/remotes/origin")
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
-		if res.ExitCode == 0 {
-			for _, ref := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
-				ref = strings.TrimSpace(ref)
-				if ref == "" || ref == "refs/remotes/origin/HEAD" {
-					continue
-				}
-				var display string
-				switch {
-				case strings.HasPrefix(ref, "refs/heads/"):
-					display = strings.TrimPrefix(ref, "refs/heads/")
-				case strings.HasPrefix(ref, "refs/remotes/"):
-					display = strings.TrimPrefix(ref, "refs/remotes/")
-				default:
-					continue
-				}
-				refs = append(refs, branchRef{ref: ref, display: display})
-				if len(refs) >= gitBranchesListLimit {
-					break
-				}
+		if res.ExitCode != 0 {
+			msg := strings.TrimSpace(res.Stderr)
+			if msg == "" {
+				msg = "git for-each-ref failed"
+			}
+			return "", 0, fmt.Errorf("git.branches: %s", msg)
+		}
+		for _, ref := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+			ref = strings.TrimSpace(ref)
+			if ref == "" || ref == "refs/remotes/origin/HEAD" {
+				continue
+			}
+			var display string
+			switch {
+			case strings.HasPrefix(ref, "refs/heads/"):
+				display = strings.TrimPrefix(ref, "refs/heads/")
+			case strings.HasPrefix(ref, "refs/remotes/"):
+				display = strings.TrimPrefix(ref, "refs/remotes/")
+			default:
+				continue
+			}
+			refs = append(refs, branchRef{ref: ref, display: display})
+			if len(refs) >= gitBranchesListLimit {
+				break
 			}
 		}
 	}
@@ -473,11 +677,11 @@ func (t *toolSet) gitBranchesReport(ctx context.Context, only string) (string, e
 	for _, b := range refs {
 		line, err := t.gitBranchStatusLine(ctx, b.display, b.ref, defaultName, defaultCommit)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		lines = append(lines, line)
 	}
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n"), len(refs), nil
 }
 
 func (t *toolSet) resolveBranchName(ctx context.Context, name string) (ref, display string, ok bool) {

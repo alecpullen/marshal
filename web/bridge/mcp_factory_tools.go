@@ -402,6 +402,11 @@ func (s *Server) factoryToolProjects(w http.ResponseWriter, c MCPClient, id json
 		if identity.Repository != "" {
 			entry["repository"] = identity.Repository
 		}
+		connectedRepo, connected := s.connectedRepo(context.Background(), root)
+		entry["connected"] = connected
+		if connected {
+			entry["repoId"] = connectedRepo.ID
+		}
 		if s.factoryAuth.grantAllows(grant, factoryCapabilityApproveAndQueue) {
 			// The authority an approve call must claim, so the assertion can
 			// match the configuration instead of guessing.

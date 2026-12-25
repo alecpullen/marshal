@@ -1178,11 +1178,17 @@ func (s *Server) factoryToolProjectsBuiltin(w http.ResponseWriter, principal mcp
 			}
 		}
 		entry := map[string]any{"projectId": status.ProjectID, "capabilities": capabilities}
+		entry["connected"] = false
 		if root, ok := s.fleet.ws.ProjectRootByID(status.ProjectID); ok {
 			identity := s.factoryProjectIdentityOf(context.Background(), root)
 			entry["name"] = identity.Name
 			if identity.Repository != "" {
 				entry["repository"] = identity.Repository
+			}
+			connectedRepo, connected := s.connectedRepo(context.Background(), root)
+			entry["connected"] = connected
+			if connected {
+				entry["repoId"] = connectedRepo.ID
 			}
 		}
 		if marshalAccessAllows(status.Access, factoryCapabilityApproveAndQueue) && status.Access.ApprovalAuthority != nil {

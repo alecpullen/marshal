@@ -13,6 +13,14 @@ type FactoryForge interface {
 	SetFactoryDraft(context.Context, Repo, FactoryPR, bool, Credential) error
 }
 
+// BranchPRForge is a forge that can list the pull requests of one branch.
+// Both supported forges are.
+type BranchPRForge interface {
+	// BranchPRs answers the pull requests from head in repo itself, in every
+	// state, newest first, at most 10.
+	BranchPRs(ctx context.Context, repo Repo, head string, cred Credential) ([]FactoryPR, error)
+}
+
 // FactoryForgeOperation names one operation the factory asks a forge to
 // perform. These names are the words a refusal uses, so they say what the
 // person reading it would have to find another way to do.

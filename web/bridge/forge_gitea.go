@@ -227,12 +227,17 @@ type giteaPR struct {
 	Mergeable *bool     `json:"mergeable"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Head      struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref    string `json:"ref"`
+		SHA    string `json:"sha"`
+		RepoID int64  `json:"repo_id"`
+		Repo   *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref    string `json:"ref"`
+		SHA    string `json:"sha"`
+		RepoID int64  `json:"repo_id"`
 	} `json:"base"`
 	User struct {
 		Login string `json:"login"`

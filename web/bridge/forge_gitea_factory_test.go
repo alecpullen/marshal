@@ -517,8 +517,8 @@ func (f *giteaFakeServer) prJSON(pr *giteaFakePR, withMergeable bool) map[string
 	m["merged"] = pr.merged
 	m["draft"] = f.isDraft(pr)
 	m["html_url"] = fmt.Sprintf("https://code.example.com/%s/pulls/%d", fakeRepoName, pr.number)
-	m["head"] = map[string]any{"ref": pr.head, "sha": pr.headSHA}
-	m["base"] = map[string]any{"ref": pr.base, "sha": pr.baseSHA}
+	m["head"] = map[string]any{"ref": pr.head, "sha": pr.headSHA, "repo_id": 1, "repo": map[string]any{"full_name": fakeRepoName}}
+	m["base"] = map[string]any{"ref": pr.base, "sha": pr.baseSHA, "repo_id": 1}
 	if withMergeable {
 		// Gitea's mergeable is a boolean: false is both "conflicts" and "has not
 		// computed it yet", which is the whole reason the factory confirms a
@@ -579,7 +579,9 @@ func (f *giteaFakeServer) servePullList(w http.ResponseWriter, r *http.Request) 
 	for number := range f.prs {
 		numbers = append(numbers, number)
 	}
-	sort.Ints(numbers)
+	// Newest first, as a list sorted by recent update is: the fake's pull
+	// request numbers grow with creation.
+	sort.Sort(sort.Reverse(sort.IntSlice(numbers)))
 	start := (page - 1) * limit
 	if start > len(numbers) {
 		start = len(numbers)

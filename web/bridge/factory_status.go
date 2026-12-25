@@ -804,6 +804,16 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		// card leaves on the next read that no longer reports it. An item
 		// holding its own decision asks through that, not through the
 		// worker's request.
+		if st.WaitingOn == contract.FactoryWaitingChecks && item.State == "checking" {
+			if check, ok := queue.optionalCheck(item); ok {
+				oc := &contract.FactoryOptionalCheck{Key: check.Key, URL: check.URL}
+				if len(item.Approvals) > 0 && len(item.Approvals[len(item.Approvals)-1].Config.ExpectedChecks) > 0 && check.StartedAt != nil && !check.StartedAt.IsZero() {
+					until := check.StartedAt.Add(factoryOptionalPendingLimit)
+					oc.Until = &until
+				}
+				st.OptionalCheck = oc
+			}
+		}
 		if st.WaitingOn == contract.FactoryWaitingPerson && item.Decision == nil {
 			st.Asks = a.controller.factoryWorkersAsking(item)
 			// The awaited check is named only when it is the sole wait: a

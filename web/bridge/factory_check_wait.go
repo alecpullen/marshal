@@ -105,6 +105,55 @@ func factoryMarkChecks(ci *FactoryCI, expected, chosen []FactoryCheckKey, never 
 	}
 }
 
+// factoryOptionalCheck answers the first check, by name, that is pending, not
+// expected and waits for nobody, when every other check would let the item go
+// on. It answers false when anything else is running, missing, failed or
+// blocked, or when the evidence is for another head.
+func factoryOptionalCheck(i FactoryItem, ci *FactoryCI) (FactoryCheck, bool) {
+	if len(i.Rounds) == 0 || len(i.Approvals) == 0 || ci == nil || !ci.Complete {
+		return FactoryCheck{}, false
+	}
+	head := i.Rounds[len(i.Rounds)-1].HeadSHA
+	if head == "" || ci.HeadSHA != head {
+		return FactoryCheck{}, false
+	}
+	expected := i.Approvals[len(i.Approvals)-1].Config.ExpectedChecks
+	required := make(map[FactoryCheckKey]bool, len(expected))
+	for _, k := range expected {
+		required[k] = true
+	}
+	// The evidence passed in is never changed: the copy holds the optional
+	// pending checks as passed so the evaluation can say whether everything
+	// else would let the item go on.
+	cp := *ci
+	cp.Checks = make([]FactoryCheck, len(ci.Checks))
+	copy(cp.Checks, ci.Checks)
+	var optional []FactoryCheck
+	for n := range cp.Checks {
+		c := &cp.Checks[n]
+		if c.Status != "pending" || c.Awaits != "" || c.NotWaited != "" || required[c.Key] {
+			continue
+		}
+		optional = append(optional, *c)
+		c.Status, c.Conclusion = "completed", "success"
+	}
+	if len(optional) == 0 {
+		return FactoryCheck{}, false
+	}
+	approval := i.Approvals[len(i.Approvals)-1]
+	state, _ := EvaluateFactoryCI(cp, approval.Config.ExpectedChecks, approval.Config.NoRequiredCIAcknowledged)
+	if state != "passed" {
+		return FactoryCheck{}, false
+	}
+	best := 0
+	for n := 1; n < len(optional); n++ {
+		if optional[n].Key.Name < optional[best].Key.Name {
+			best = n
+		}
+	}
+	return optional[best], true
+}
+
 // NeverReports reports whether key is known not to report in repoID (spec N1),
 // from the rounds of every item the store holds, archived ones included. It reads
 // them under the store's lock and copies nothing.

@@ -806,6 +806,15 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		// worker's request.
 		if st.WaitingOn == contract.FactoryWaitingPerson && item.Decision == nil {
 			st.Asks = a.controller.factoryWorkersAsking(item)
+			if item.State == "checking" {
+				if check, ok := queue.awaitedCheck(item); ok {
+					st.AwaitedCheck = &contract.FactoryAwaitedCheck{
+						Name:   check.Key.Name,
+						Detail: check.Awaits,
+						URL:    check.URL,
+					}
+				}
+			}
 		}
 		if obs, at, ok := a.controller.LastObservation(item.ID); ok {
 			if obs.PR != nil {

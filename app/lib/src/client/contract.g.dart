@@ -20866,6 +20866,7 @@ class FactoryItemStatus {
     required this.waitingSince,
     this.waitingItems,
     this.waitingReason,
+    this.awaitedCheck,
     this.route,
     this.routeReason,
     this.asks,
@@ -20954,6 +20955,9 @@ class FactoryItemStatus {
   /// it is waiting on checks that have already answered. It is empty for every
   /// other wait, whose reason is the WaitingOn vocabulary itself.
   final String? waitingReason;
+  /// AwaitedCheck is the check a person has to decide on, when that is all the item
+  /// waits for. It is nil otherwise.
+  final FactoryAwaitedCheck? awaitedCheck;
   /// Route is the route the item's implementer turn runs on when its
   /// approved implementer pool admitted the turn on one: the canonical model
   /// reference and optional effort the effect selected (factory provider
@@ -21054,6 +21058,10 @@ class FactoryItemStatus {
         (value) => value as String,
       ),
       waitingReason: json['waitingReason'] as String?,
+      awaitedCheck: _objectOrNull(
+        json['awaitedCheck'],
+        FactoryAwaitedCheck.fromJson,
+      ),
       route: _objectOrNull(
         json['route'],
         FactoryProviderPoolRoute.fromJson,
@@ -21145,6 +21153,9 @@ class FactoryItemStatus {
     if (waitingReason != null) {
       json['waitingReason'] = waitingReason;
     }
+    if (awaitedCheck != null) {
+      json['awaitedCheck'] = awaitedCheck!.toJson();
+    }
     if (route != null) {
       json['route'] = route!.toJson();
     }
@@ -21188,6 +21199,39 @@ class FactoryItemStatus {
     }
     if (explain != null) {
       json['explain'] = explain!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryAwaitedCheck is a check that waits for a person's decision outside Marshal.
+class FactoryAwaitedCheck {
+  const FactoryAwaitedCheck({
+    required this.name,
+    required this.detail,
+    this.url,
+  });
+
+  final String name;
+  /// Detail is the check's own words.
+  final String detail;
+  /// URL is where the person decides, or empty when the check carries no link.
+  final String? url;
+
+  factory FactoryAwaitedCheck.fromJson(Map<String, dynamic> json) {
+    return FactoryAwaitedCheck(
+      name: json['name'] as String,
+      detail: json['detail'] as String,
+      url: json['url'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['detail'] = detail;
+    if (url != null) {
+      json['url'] = url;
     }
     return json;
   }

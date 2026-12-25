@@ -53,7 +53,7 @@ var factoryJSONTags = map[reflect.Type]map[string]string{
 	reflect.TypeOf(FactoryShot{}):                        {"After": "after,omitempty", "Before": "before,omitempty", "Case": "case", "Screen": "screen", "Theme": "theme", "Width": "width"},
 	reflect.TypeOf(FactoryPictures{}):                    {"Approved": "approved", "Round": "round,omitempty", "Shots": "shots"},
 	reflect.TypeOf(FactoryAssessment{}):                  {"Fresh": "fresh", "InputDigest": "inputDigest", "ObservedAt": "observedAt", "Source": "source,omitempty", "Status": "status", "Summary": "summary,omitempty"},
-	reflect.TypeOf(FactoryCI{}):                          {"Checks": "checks", "Complete": "complete", "HeadSHA": "headSha", "ObservedAt": "observedAt"},
+	reflect.TypeOf(FactoryCI{}):                          {"Checks": "checks", "ChecksRefused": "-", "Complete": "complete", "HeadSHA": "headSha", "ObservedAt": "observedAt"},
 	reflect.TypeOf(FactoryCheck{}):                       {"Awaits": "awaits,omitempty", "CompletedAt": "completedAt,omitempty", "Conclusion": "conclusion", "ID": "id", "Key": "key", "LogRef": "logRef,omitempty", "LogTail": "logTail", "ObservedAt": "observedAt", "RunBase": "runBase,omitempty", "SHA": "sha", "StartedAt": "startedAt,omitempty", "Status": "status", "URL": "url"},
 	reflect.TypeOf(FactoryCheckKey{}):                    {"AppID": "appId", "Kind": "kind", "Name": "name"},
 	reflect.TypeOf(FactoryChoice{}):                      {"Detail": "detail,omitempty", "Label": "label", "Recommended": "recommended,omitempty"},

@@ -46,6 +46,7 @@ var threadTools = map[string]bool{
 	threadToolReady:          true,
 	threadToolAnswer:         true,
 	threadToolRevise:         true,
+	threadToolPulls:          true,
 }
 
 var (
@@ -293,7 +294,7 @@ func threadItemOwnedBy(item FactoryItem, threadID string) bool {
 // whether the name was one.
 func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec threadRecord, name string, args json.RawMessage) bool {
 	switch name {
-	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady, threadToolAnswer, threadToolRevise:
+	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady, threadToolAnswer, threadToolRevise, threadToolPulls:
 	default:
 		return false
 	}
@@ -445,6 +446,8 @@ func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec t
 			return true
 		}
 		writeFactoryToolResult(w, id, map[string]any{"proposalId": proposalID})
+	case threadToolPulls:
+		s.threadPulls(w, id, rec, rawArgs)
 	}
 	return true
 }
@@ -479,6 +482,7 @@ func threadMCPToolDefinitions() []map[string]any {
 	out = append(out, threadReadyToolDefinitions()...)
 	out = append(out, threadAnswerToolDefinition())
 	out = append(out, threadReviseToolDefinition())
+	out = append(out, threadPullsToolDefinition())
 	return out
 }
 

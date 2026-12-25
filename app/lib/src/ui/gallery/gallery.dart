@@ -171,6 +171,31 @@ class _GalleryState extends State<Gallery> {
             onAction: _nothing,
           ),
         ]),
+        ..._section('AlertCard', [
+          AlertCard(
+            title: 'The factory has stopped',
+            detail:
+                'Nothing moves until Marshal restarts. Run this on '
+                'studio-box:',
+            status: Status.failed,
+            age: '4m',
+            command: 'marshal daemon restart',
+            actions: [Btn('Copy command', onTap: _nothing)],
+          ),
+          AlertCard(
+            title: 'The factory hit an error 3 times in a row',
+            detail:
+                'It keeps trying. The error: tick: item item-1 failed, and '
+                'the next step is waiting for you to look at the work item '
+                'and decide what to do about it.',
+            status: Status.needsYou,
+          ),
+          AlertCard(
+            title: 'A new build is ready',
+            detail: 'It loads when nothing is running.',
+            status: Status.idle,
+          ),
+        ]),
         ..._section('ShareList', _shares()),
         ..._section('SuggestionMenu', _suggestions()),
         ..._section('Sheet', [

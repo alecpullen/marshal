@@ -111,18 +111,21 @@ void main() {
     expect(said('same finding'), findsNothing);
   });
 
-  testWidgets('header shows host signal', (tester) async {
+  testWidgets('the status line says a wait in full', (tester) async {
     const health = FloorHealthLine(
       scheduler: 'running',
       lostNow: 0,
       lanesBusy: 1,
       lanes: 3,
       lostRecent: Duration.zero,
-      signals: [
-        (kind: 'tmp_space', text: 'temp filesystem 91% used', warn: true),
-      ],
+      waits: ['Checks resume at 02:51'],
     );
-    await pumpKit(tester, const FloorHealthBar(health: health));
-    expect(find.text('temp filesystem 91% used'), findsOneWidget);
+    await pumpKit(
+      tester,
+      const SizedBox(width: 304, child: FloorHealthBar(health: health)),
+      width: 400,
+    );
+    expect(find.text('Checks resume at 02:51'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

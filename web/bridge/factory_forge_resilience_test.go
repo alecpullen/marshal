@@ -730,3 +730,125 @@ func TestFactoryTickErrorBackoffIsBounded(t *testing.T) {
 		}
 	}
 }
+
+// queuedResilienceItem is an approved item that has not started: queued, with
+// no base, workers, pull requests, rounds or effects.
+func queuedResilienceItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
+	t.Helper()
+	return resilienceItem(t, s, request, func(dst *FactoryItem) {
+		dst.State = "queued"
+		dst.BaseSHA = ""
+		dst.Workers = nil
+		dst.PRs = nil
+		dst.Rounds = nil
+		dst.Effects = nil
+	})
+}
+
+func TestFactoryQueuedItemAsksWhenTheForgeRefusesTheRepository(t *testing.T) {
+	for _, status := range []int{401, 403, 404} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			fae := &forgeAPIError{statusCode: status, message: "denied"}
+			x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+				return FactoryObservation{Error: fae.Error(), ErrorCause: fae}, nil
+			})
+			i := queuedResilienceItem(t, x.s, "plan")
+			x.tick(t)
+			got := x.item(t, i.ID)
+			if got.State != "needs_input" || got.Decision == nil || got.Decision.Kind != "ci_unavailable" {
+				t.Fatalf("%d left the item %s with decision %+v", status, got.State, got.Decision)
+			}
+			if !strings.HasPrefix(got.Decision.Reason, factoryRepositoryUnreadablePrefix) || !strings.Contains(got.Decision.Reason, fae.Error()) {
+				t.Fatalf("%d raised reason %q", status, got.Decision.Reason)
+			}
+		})
+	}
+}
+
+func TestFactoryQueuedItemAsksOnceForARefusedRepository(t *testing.T) {
+	fae := &forgeAPIError{statusCode: 404, message: "Not Found"}
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: fae.Error(), ErrorCause: fae}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	raised := x.item(t, i.ID)
+	if raised.Decision == nil {
+		t.Fatal("the first refused read asked nothing")
+	}
+	for n := 0; n < 3; n++ {
+		x.clock.advance(factoryWaitingObserveEvery)
+		x.tick(t)
+	}
+	if again := x.item(t, i.ID); again.Version != raised.Version || again.Decision == nil || again.Decision.ID != raised.Decision.ID {
+		t.Fatalf("a repeated refusal rewrote the question: version %d -> %d, decision %+v", raised.Version, again.Version, again.Decision)
+	}
+}
+
+func TestFactoryQueuedItemAsksWhenTheTargetBranchIsMissing(t *testing.T) {
+	x := newResilienceFixture(t, func(_ int, it FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{BaseMissing: true}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	got := x.item(t, i.ID)
+	if got.State != "needs_input" || got.Decision == nil || got.Decision.Kind != "ci_unavailable" {
+		t.Fatalf("a missing branch left the item %s with decision %+v", got.State, got.Decision)
+	}
+	if !strings.HasPrefix(got.Decision.Reason, factoryRepositoryUnreadablePrefix) || !strings.Contains(got.Decision.Reason, "main") {
+		t.Fatalf("the reason does not name the branch: %q", got.Decision.Reason)
+	}
+}
+
+func TestFactoryQueuedItemWaitsOutAnUnclearReadFailure(t *testing.T) {
+	unclear := errors.New("git ls-remote: exit status 128")
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: unclear.Error(), ErrorCause: unclear}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	if got := x.item(t, i.ID); got.Decision != nil {
+		t.Fatalf("the first unclear failure raised %+v", got.Decision)
+	}
+	x.clock.advance(factoryTransientWindow - time.Minute)
+	x.tick(t)
+	if got := x.item(t, i.ID); got.Decision != nil {
+		t.Fatalf("an unclear failure inside the window raised %+v", got.Decision)
+	}
+	x.clock.advance(2 * time.Minute)
+	x.tick(t)
+	raised := x.item(t, i.ID)
+	if raised.Decision == nil || raised.Decision.Kind != "ci_unavailable" || !factoryTransientDecision(raised.Decision) {
+		t.Fatalf("a sustained unclear failure raised %+v", raised.Decision)
+	}
+}
+
+func TestFactoryHeldQueuedItemAsksNothing(t *testing.T) {
+	fae := &forgeAPIError{statusCode: 404, message: "Not Found"}
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: fae.Error(), ErrorCause: fae}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	i, err := x.s.Update(i.ID, "hold", i.Version, json.RawMessage(`{"fixture":true}`), func(dst *FactoryItem) error {
+		dst.Hold = heldFact()
+		return nil
+	}, x.clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.tick(t)
+	if got := x.item(t, i.ID); got.Decision != nil || got.Version != i.Version {
+		t.Fatalf("a held item asked %+v (version %d -> %d)", got.Decision, i.Version, got.Version)
+	}
+}
+
+func TestFactoryQueuedItemWithNoBaseAndNoFailureStaysQueued(t *testing.T) {
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{}, nil
+	})
+	i := queuedResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	if got := x.item(t, i.ID); got.Decision != nil || got.State != "queued" || got.Version != i.Version {
+		t.Fatalf("an empty observation changed the item: state=%s decision=%+v version %d -> %d", got.State, got.Decision, i.Version, got.Version)
+	}
+}

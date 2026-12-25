@@ -7281,6 +7281,12 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 	failure := factoryObservationFailure(r.obs, r.err)
 	var until time.Time
 	r.class, until = classifyObservationFailure(ctx, failure, c.now())
+	if r.class == observePermanent && r.err == nil && factoryNotStarted(i) && !factoryForgeRefused(failure) {
+		// An item that has not started reads its base commit first: a failure
+		// this pass cannot sort is retried like an outage and becomes a
+		// question only once it persists.
+		r.class = observeTransient
+	}
 
 	c.obsMu.Lock()
 	defer c.obsMu.Unlock()
@@ -7534,6 +7540,24 @@ func (c *FactoryController) transientObservation(i FactoryItem, r factoryObserve
 			return ErrFactoryConflict
 		}
 		factoryDecision(dst, "ci_unavailable", reason, now)
+		return nil
+	})
+	return err
+}
+
+// startUnreadable raises the question an item that has not started asks when
+// its base commit cannot be read. detail is the forge's answer or the missing
+// branch. It writes nothing for an item that is held or already asks something.
+func (c *FactoryController) startUnreadable(i FactoryItem, detail string) error {
+	if i.Decision != nil || factoryHeld(i) {
+		return nil
+	}
+	reason := factoryRepositoryUnreadablePrefix + detail
+	_, err := c.internalUpdate(i, "observe_error", func(dst *FactoryItem) error {
+		if dst.Decision != nil {
+			return ErrFactoryConflict
+		}
+		factoryDecision(dst, "ci_unavailable", reason, c.now())
 		return nil
 	})
 	return err
@@ -8244,6 +8268,9 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	case observeTransient:
 		return c.transientObservation(i, r)
 	case observePermanent:
+		if failure := factoryObservationFailure(obs, err); factoryNotStarted(i) && factoryForgeRefused(failure) {
+			return c.startUnreadable(i, failure.Error())
+		}
 		if err != nil {
 			if i.Decision != nil {
 				// The person's question stands; it is not replaced by the
@@ -8260,6 +8287,10 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			return updateErr
 		}
 	case observeOK:
+		if factoryNotStarted(i) && i.Decision == nil && i.State == "queued" && obs.BaseMissing {
+			branch := i.Approvals[len(i.Approvals)-1].Config.TargetBranch
+			return c.startUnreadable(i, fmt.Sprintf("it has no branch named %q", branch))
+		}
 		if factoryTransientDecision(i.Decision) {
 			// The failure the factory raised for has ended: the item goes on
 			// without a Retry.

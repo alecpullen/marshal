@@ -204,6 +204,8 @@ Future<void> main([List<String> args = const []]) async {
   final preferences = GeneralPreferences(
     appearance: preferenceStore?.read('appearance'),
     density: preferenceStore?.read('density'),
+    chatLayout: preferenceStore?.read('layout.talks'),
+    codingLayout: preferenceStore?.read('layout.coding'),
     save: preferenceStore?.write,
   );
   // What this window remembers about where a person was working (agent-first
@@ -966,6 +968,7 @@ Future<void> main([List<String> args = const []]) async {
     ),
     preferences: Preferences(
       density: preferences.density,
+      general: preferences,
       // The Floor's grouping and its folded groups are this device's own
       // (floor-attention D4, D10): they go through the same store the
       // appearance and density do, so a reload opens on the same list.

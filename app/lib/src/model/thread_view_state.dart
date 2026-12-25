@@ -569,7 +569,27 @@ enum ThreadFocus {
   composer,
 }
 
-enum TranscriptLayout { conversation, flat }
+enum TranscriptLayout {
+  /// Bubbles: a chat.
+  conversation,
+
+  /// Flat: a log.
+  flat,
+}
+
+/// Whose transcript one is, which decides how it opens and where the person's
+/// choice of layout is kept.
+enum TranscriptKind {
+  /// A conversation with a person: a discussion, a Marshal thread, Factory
+  /// watch. It opens as Bubbles.
+  chat,
+
+  /// A coding session, or a subagent's work. It opens as Flat.
+  coding,
+
+  /// A factory worker's, which is always Flat.
+  worker,
+}
 
 /// What one thread's screen remembers between rebuilds and between visits:
 /// the density, where the browse cursor is, whether the view follows the live

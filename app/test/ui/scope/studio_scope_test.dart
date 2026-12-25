@@ -108,6 +108,8 @@ void main() {
       'onResumed',
       'readPreference',
       'writePreference',
+      // Added after R1: the device's preferences a screen listens to.
+      'general',
     };
 
     final fields = RegExp(

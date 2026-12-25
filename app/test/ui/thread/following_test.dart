@@ -659,6 +659,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Transcript(
+          kind: TranscriptKind.coding,
           store: store,
           view: view,
           accessory: (nodeId) => nodeId != 'step:20'

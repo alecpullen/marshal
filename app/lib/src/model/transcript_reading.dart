@@ -464,11 +464,18 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
 /// [waiting] is whether the last turn is waiting for the person. Such a turn
 /// has not ended: its last step is drawn as the current one, with its text,
 /// and it is not the running turn.
+///
+/// [inline] is the log: no step is folded away unless the person folds it.
+/// [answerFirst] is the chat: the answer comes before the line for its work,
+/// every finished step of a running turn folds into one line, and the call in
+/// progress is drawn by the current step rather than as a row of its own.
 ({List<ReadingEntry> entries, String? runningTurn}) readingLayout(
   StackStore store,
   ThreadViewState view, {
   bool? running,
   bool waiting = false,
+  bool inline = false,
+  bool answerFirst = false,
 }) {
   final entries = <ReadingEntry>[];
   String? runningTurn;
@@ -623,6 +630,15 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
     }
 
     final held = view.held(turnId);
+    final answer = turn.answer;
+    final answerEntry = answer == null
+        ? null
+        : entry(
+            ReadingKind.answer,
+            answer.id,
+            open: view.openChoice(writtenKey(turnId)) ?? false,
+          );
+    var answerPlaced = false;
     if (live || held || waits) {
       final steps = turn.steps;
       final current = steps.isEmpty ? null : steps.last;
@@ -630,11 +646,16 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
           ? steps
           : steps.sublist(0, steps.length - 1);
       final showAll = view.openChoice(earlierKey(turnId)) ?? false;
-      final folded = finished.length > shownFinishedSteps && !showAll
-          ? finished.length - shownFinishedSteps
+      final shown = inline
+          ? finished.length
+          : answerFirst
+          ? 0
+          : shownFinishedSteps;
+      final folded = finished.length > shown && !showAll
+          ? finished.length - shown
           : 0;
       var seen = 0;
-      if (folded > 0 || (showAll && finished.length > shownFinishedSteps)) {
+      if (finished.length > shown) {
         entries.add(
           entry(
             ReadingKind.earlier,
@@ -642,8 +663,8 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
             ids: [for (final node in finished.take(folded)) node.id],
             open: showAll,
             words:
-                '${finished.length - shownFinishedSteps} earlier step'
-                '${finished.length - shownFinishedSteps == 1 ? '' : 's'}',
+                '${finished.length - shown} earlier step'
+                '${finished.length - shown == 1 ? '' : 's'}',
           ),
         );
       }
@@ -653,13 +674,24 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
           seen++;
           if (node.id == current?.id) {
             final open = view.openChoice(stepKey(node.id)) ?? false;
-            entries.add(entry(ReadingKind.current, node.id, open: open));
+            final inProgress = [
+              for (final id in node.children ?? const <String>[])
+                if (store.node(id) case final child?)
+                  if (child.tool?.running != null && !neverFolded(child)) id,
+            ];
+            entries.add(
+              entry(
+                ReadingKind.current,
+                node.id,
+                ids: [node.id, if (answerFirst) ...inProgress],
+                open: open,
+              ),
+            );
             if (open) calls(node, finished: false);
             flagged(node);
             // The call in progress, one line.
-            for (final id in node.children ?? const <String>[]) {
-              final child = store.node(id);
-              if (child?.tool?.running != null && !neverFolded(child!)) {
+            if (!answerFirst) {
+              for (final id in inProgress) {
                 entries.add(entry(ReadingKind.node, id));
               }
             }
@@ -679,8 +711,9 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
       final hasWork = turn.work.isNotEmpty;
       final open = hasWork
           ? view.openChoice(workKey(turnId)) ??
-                (turn.answer == null && turn.prompt != null)
+                (inline || turn.answer == null && turn.prompt != null)
           : false;
+      final workAt = entries.length;
       if (hasWork) {
         entries.add(
           entry(
@@ -709,42 +742,41 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
           workNode(node);
         }
       }
+      final footnoteAt = entries.length;
       // A notice about lost undo is never folded away from a turn that
       // changed files.
       if (turn.edited || open || !hasWork) footnote();
-      if (turn.answer == null) {
-        final words =
-            turn.end ??
-            (hasWork && turn.prompt != null ? 'Ended without an answer' : null);
-        if (words != null) {
-          entries.add(
-            entry(
+      final words = turn.answer == null
+          ? turn.end ??
+                (hasWork && turn.prompt != null
+                    ? 'Ended without an answer'
+                    : null)
+          : turn.end;
+      final ending = words == null
+          ? null
+          : entry(
               ReadingKind.end,
               turn.endNode?.id ?? 'end:$turnId',
               words: words,
-            ),
-          );
+            );
+      if (answerFirst && answerEntry != null) {
+        answerPlaced = true;
+        final said = [answerEntry, ?ending];
+        if (open) {
+          entries.insertAll(workAt, said);
+        } else if (hasWork) {
+          // What is never folded stays above the answer it led to; the line
+          // for the rest goes under it.
+          final line = entries.removeAt(workAt);
+          entries.insertAll(footnoteAt - 1, [...said, line]);
+        } else {
+          entries.insertAll(footnoteAt, said);
         }
-      } else if (turn.end case final words?) {
-        entries.add(
-          entry(
-            ReadingKind.end,
-            turn.endNode?.id ?? 'end:$turnId',
-            words: words,
-          ),
-        );
+      } else if (ending != null) {
+        entries.add(ending);
       }
     }
-    final answer = turn.answer;
-    if (answer != null) {
-      entries.add(
-        entry(
-          ReadingKind.answer,
-          answer.id,
-          open: view.openChoice(writtenKey(turnId)) ?? false,
-        ),
-      );
-    }
+    if (answerEntry != null && !answerPlaced) entries.add(answerEntry);
   }
   return (entries: entries, runningTurn: runningTurn);
 }

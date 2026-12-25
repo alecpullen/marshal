@@ -5638,18 +5638,60 @@ final screens = <ScreenCase>[
           _workerPage(ParkedTranscriptStatus.unauthorized),
     },
   ),
+  // The two layouts over one conversation (studio-transcripts §4.7): a chat
+  // and a log, with a turn finished and one running.
   for (final layout in TranscriptLayout.values)
     ScreenCase(
-      name: 'inline transcript · ${layout.name}',
+      name: 'chat transcript · ${layout.name}',
       states: _transcriptFixtureStates,
       ready: () => _reading(
         inlineTranscriptSnapshot(),
         running: true,
+        kind: TranscriptKind.chat,
         layout: layout,
-        openStep: 'step:verify-retry',
-        worker: layout == TranscriptLayout.flat,
       ),
     ),
+  for (final layout in TranscriptLayout.values)
+    ScreenCase(
+      name: 'long answer transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _reading(
+        longAnswerSnapshot(),
+        kind: TranscriptKind.chat,
+        layout: layout,
+      ),
+    ),
+  for (final layout in TranscriptLayout.values) ...[
+    ScreenCase(
+      name: 'finished turn transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _reading(
+        runningSnapshot(answered: true),
+        kind: TranscriptKind.chat,
+        layout: layout,
+      ),
+    ),
+    ScreenCase(
+      name: 'many steps transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _reading(
+        runningSnapshot(),
+        running: true,
+        kind: TranscriptKind.chat,
+        layout: layout,
+      ),
+    ),
+  ],
+  ScreenCase(
+    name: 'worker transcript',
+    ready: () => _reading(
+      inlineTranscriptSnapshot(),
+      running: true,
+      kind: TranscriptKind.worker,
+      openStep: 'step:verify-retry',
+    ),
+    states: _transcriptFixtureStates,
+  ),
   ScreenCase(
     name: 'transcript · factory review',
     ready: () => _reading(reviewSnapshot(), job: reviewJob()),
@@ -14798,18 +14840,16 @@ Widget _reading(
   StackSnapshot snapshot, {
   bool running = false,
   FactoryJob? job,
-  TranscriptLayout layout = TranscriptLayout.flat,
+  TranscriptKind kind = TranscriptKind.coding,
+  TranscriptLayout? layout,
   String? openStep,
-  bool worker = false,
 }) => SizedBox(
   height: 700,
   child: Transcript(
     store: readingStore(snapshot),
-    view: openStep == null
-        ? ThreadViewState()
-        : (ThreadViewState()..revealOpen(stepKey(openStep))),
-    defaultLayout: layout,
-    worker: worker,
+    view: (ThreadViewState()..transcriptLayout = layout)
+      ..revealOpen(openStep == null ? 'none' : stepKey(openStep)),
+    kind: kind,
     running: running,
     job: job,
     onOpenChanges: (_, _) {},

@@ -50,13 +50,15 @@ Measured on 2026-12-23, on the live daemon.
 
 ### 4.1 Layout of a turn
 
-- **T1. A finished turn reads: prompt, work line, answer.** The work line is
-  folded. The answer is drawn in full, in reading type. This holds for each turn
+- **T1. A finished turn reads as its layout says (§4.7).** In Bubbles: prompt,
+  answer, then the work line, folded. In Flat: prompt, the work line, open, its
+  steps, then the answer. The answer is drawn in full, in reading type. This holds for each turn
   of a thread with many turns, so a conversation reads as questions and answers.
 - **T2. A running turn reads: prompt, finished steps, the current step.** Each
   finished step is one row. The current step has a larger heading, its narration,
-  its latest images and one line for the call in progress. Older steps past the
-  newest five fold into "N earlier steps".
+  its latest images and one line for the call in progress. In Bubbles every
+  finished step folds into "N earlier steps" and the current step is drawn in
+  the agent's bubble with its call. In Flat no step is folded away.
 - **T3. When a turn finishes, it folds only if the person is following the live
   end.** If they have scrolled up, or opened a step, nothing moves until they
   leave the thread. Folding never moves what is being read.
@@ -132,6 +134,23 @@ Measured on 2026-12-23, on the live daemon.
   conversations and Marshal itself all use `Transcript`, so all of them change
   together. The TUI gets T9 through the shared projection and is otherwise
   unchanged.
+
+### 4.7 Layouts
+
+Added 2026-12-25. The two layouts first looked almost the same, so:
+
+- **T20. Bubbles is a chat.** The person's words are a tinted bubble on the
+  right, the agent's messages an outlined bubble on the left, and the work is one
+  quiet line under the answer. Calls that are never folded (T5) and the person's
+  steering stay above the answer while the work is folded.
+- **T21. Flat is a log.** No bubbles; every message, a steer and a task card
+  included, is named and timed; steps are in line.
+- **T22. A factory worker's transcript is always Flat** and offers no choice:
+  its page, popup, parked and subagent views, and an agent's thread the factory
+  lists as a worker's.
+- **T23. Discussions, Marshal's threads and Factory watch open in Bubbles;**
+  coding sessions and other subagents open in Flat. The person's choice is kept
+  on the device, one for chats and one for coding sessions.
 
 ## 5. Marshal's page
 

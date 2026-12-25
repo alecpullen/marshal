@@ -40,9 +40,9 @@ void main() {
     await tester.pumpWidget(
       EmberApp(
         home: Transcript(
+          kind: TranscriptKind.chat,
           store: store,
           view: view,
-          defaultLayout: TranscriptLayout.conversation,
           running: true,
           now: DateTime.utc(2026, 12, 10, 9, 30),
         ),
@@ -50,8 +50,8 @@ void main() {
     );
     await tester.pump();
     expect(
-      tester.widget<TurnPrompt>(find.byType(TurnPrompt).first).bubble,
-      isTrue,
+      tester.widget<TurnPrompt>(find.byType(TurnPrompt).first).speaker,
+      isNull,
     );
     expect(find.text('12s'), findsOneWidget);
     await tester.tap(find.text('queue/worker.go'));
@@ -317,9 +317,9 @@ void main() {
     final view = ThreadViewState();
     await pumpThread(tester, store: store, view: view);
 
-    // The user's own prompt is a TurnPrompt, the steer is signed apart from
-    // it, and the agent's prose is a Narration.
-    expect(find.byType(TurnPrompt), findsOneWidget);
+    // The user's own prompt and their steer are each signed, and the agent's
+    // prose is a Narration.
+    expect(find.byType(TurnPrompt), findsNWidgets(2));
     expect(find.text('You steered'), findsOneWidget);
     expect(find.text('stop and check the callers first'), findsOneWidget);
     expect(find.byType(Narration), findsOneWidget);
@@ -431,7 +431,12 @@ void main() {
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.pumpWidget(
       EmberApp(
-        home: Transcript(store: store, view: view, onOpenSubagent: opened.add),
+        home: Transcript(
+          kind: TranscriptKind.coding,
+          store: store,
+          view: view,
+          onOpenSubagent: opened.add,
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -1224,6 +1229,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Transcript(
+          kind: TranscriptKind.coding,
           store: store,
           view: view,
           accessory: (nodeId) =>
@@ -1420,6 +1426,7 @@ void main() {
     Widget screen(Widget? empty) => EmberApp(
       brightness: Brightness.light,
       home: Transcript(
+        kind: TranscriptKind.coding,
         store: store,
         view: view,
         running: false,
@@ -1464,6 +1471,7 @@ void main() {
     Widget screen(Widget? empty) => EmberApp(
       brightness: Brightness.light,
       home: Transcript(
+        kind: TranscriptKind.coding,
         store: store,
         view: view,
         running: false,
@@ -1527,6 +1535,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Transcript(
+          kind: TranscriptKind.coding,
           store: store,
           view: view,
           running: false,
@@ -1580,6 +1589,7 @@ void main() {
       EmberApp(
         brightness: Brightness.light,
         home: Transcript(
+          kind: TranscriptKind.coding,
           store: store,
           view: view,
           running: true,
@@ -1625,6 +1635,7 @@ void main() {
     Widget screen(double tail) => EmberApp(
       brightness: Brightness.light,
       home: Transcript(
+        kind: TranscriptKind.coding,
         store: store,
         view: view,
         running: false,

@@ -276,6 +276,7 @@ class _ChildPanelState extends State<ChildPanel> {
         );
       case StackStatus.ready:
         return Transcript(
+          kind: TranscriptKind.coding,
           store: store,
           view: widget.view,
           selection: _selection,

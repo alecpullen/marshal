@@ -435,7 +435,7 @@ class _WorkerDetailState extends State<WorkerDetail> {
               ),
             )
           : Transcript(
-              worker: true,
+              kind: TranscriptKind.worker,
               key: ValueKey('worker-live:${widget.worker.key}:$_buildKey'),
               store: live,
               view: view,

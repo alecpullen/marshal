@@ -8,6 +8,10 @@ import '../../model/age.dart';
 import '../../model/item_overview_store.dart';
 import '../kit/kit.dart';
 
+/// [text] with its Markdown code marks taken out, for a line that draws plain
+/// words only.
+String withoutCodeMarks(String text) => text.replaceAll('`', '');
+
 /// What the plan is for (O1).
 class OverviewGoal extends StatelessWidget {
   const OverviewGoal(this.goal, {super.key});
@@ -97,9 +101,8 @@ class OverviewChanged extends StatelessWidget {
       children: [
         const Label('What changed'),
         const SizedBox(height: Space.s6),
-        Text(changed.text, style: e.body),
+        Narration(text: changed.text),
         if (changed.round > 0) ...[
-          const SizedBox(height: Space.s4),
           Text(
             'From the implementer\u2019s report, round ${changed.round}',
             style: e.small.tint(e.muted),

@@ -6,6 +6,7 @@ import 'package:marshal_app/src/ui/factory/overview_sections.dart';
 import 'package:marshal_app/src/ui/factory/work_item_properties.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
+import '../../model/support.dart';
 import '../../support/kit.dart';
 import '../../support/overview_fixtures.dart';
 
@@ -19,6 +20,35 @@ void main() {
 
   double top(WidgetTester tester, Finder finder) =>
       tester.getTopLeft(finder.first).dy;
+
+  testWidgets('what changed draws code as code', (tester) async {
+    await pumpKit(
+      tester,
+      const OverviewChanged(
+        FactoryOverviewChanged(text: 'Ran `go vet` and it passed.', round: 2),
+      ),
+    );
+    expect(find.textContaining('go vet', findRichText: true), findsOneWidget);
+    expect(find.textContaining('`', findRichText: true), findsNothing);
+  });
+
+  testWidgets('a step left for a person shows no backticks', (tester) async {
+    await show(
+      tester,
+      overviewScreen(
+        OverviewStage.review,
+        item: factoryItem(
+          id: 'wo-overview',
+          title: 'A thread follows its work items',
+          state: 'reviewing',
+          stage: 'review',
+          leftForPerson: const ['Run `go vet` yourself'],
+        ),
+      ),
+    );
+    expect(find.text('Run go vet yourself'), findsOneWidget);
+    expect(find.textContaining('`', findRichText: true), findsNothing);
+  });
 
   testWidgets('the goal, the Now box, the plan, rounds and workers stand in '
       'that order', (tester) async {

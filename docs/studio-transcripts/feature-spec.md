@@ -143,8 +143,11 @@ Added 2026-12-25. The two layouts first looked almost the same, so:
   right, the agent's messages an outlined bubble on the left, and the work is one
   quiet line under the answer. Calls that are never folded (T5) and the person's
   steering stay above the answer while the work is folded.
-- **T21. Flat is a log.** No bubbles; every message, a steer and a task card
-  included, is named and timed; steps are in line.
+- **T21. Flat is a log.** No bubbles; steps are in line. Each prompt, steer and
+  task card is named and timed. The agent's name and the turn's start time are
+  written once, at the head of its part of the turn, above its steps, and again
+  after a steer; not before the answer, which stands a step clear of the last
+  step. A call is one indent in from the steps and runs to the column's edge.
 - **T22. A factory worker's transcript is always Flat** and offers no choice:
   its page, popup, parked and subagent views, and an agent's thread the factory
   lists as a worker's.

@@ -232,4 +232,61 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AgentBubble), findsNothing);
   });
+
+  testWidgets('Flat signs the agent once, above its steps, with the time the '
+      'turn started', (tester) async {
+    for (final running in [true, false]) {
+      final view = ThreadViewState()..transcriptLayout = TranscriptLayout.flat;
+      final store = readingStore(inlineTranscriptSnapshot());
+      await _pump(tester, _transcript(store, view: view, running: running));
+      // Two turns, each signed once.
+      expect(find.text('Agent'), findsNWidgets(2));
+      final speakers = tester
+          .widgetList<TranscriptSpeaker>(find.byType(TranscriptSpeaker))
+          .toList();
+      expect(
+        [for (final s in speakers) s.name],
+        ['You', 'Agent', 'You', 'Agent'],
+      );
+      expect(speakers[3].at, speakers[2].at);
+      expect(
+        tester.getTopLeft(find.text('Agent').last).dy,
+        lessThan(tester.getTopLeft(find.text('Verify the retry fix')).dy),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('the answer stands clear of the last step', (tester) async {
+    final view = ThreadViewState()..transcriptLayout = TranscriptLayout.flat;
+    await _pump(tester, _transcript(_finished(), view: view));
+    final step = find.ancestor(
+      of: find.text('Looking at the screens'),
+      matching: find.byType(StepHeader),
+    );
+    expect(
+      tester.getTopLeft(find.textContaining(_answer)).dy -
+          tester.getBottomLeft(step).dy,
+      greaterThanOrEqualTo(Space.s12),
+    );
+    expect(find.text('Agent'), findsOneWidget);
+  });
+
+  testWidgets('a call in a log is one indent in and runs to the edge', (
+    tester,
+  ) async {
+    final view = ThreadViewState()
+      ..transcriptLayout = TranscriptLayout.flat
+      ..revealOpen('step:step:verify-retry');
+    final store = readingStore(inlineTranscriptSnapshot());
+    await _pump(tester, _transcript(store, view: view, running: true));
+    final call = tester.getRect(find.byType(ToolRow));
+    final step = tester.getRect(find.byType(StepHeader));
+    expect(call.left, step.left);
+    expect(call.right, step.right);
+    expect(
+      tester.getTopRight(find.byIcon(Glyphs.chevron_right)).dx,
+      moreOrLessEquals(call.right - Space.s8, epsilon: 1),
+    );
+  });
 }

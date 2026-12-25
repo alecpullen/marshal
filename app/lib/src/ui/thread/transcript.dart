@@ -1480,6 +1480,7 @@ class _TranscriptState extends State<Transcript> {
                   : Builder(
                       builder: (context) {
                         final items = _entries;
+                        final heads = _agentHeads();
                         return ListView.builder(
                           key: _listKey,
                           controller: _controller,
@@ -1512,6 +1513,17 @@ class _TranscriptState extends State<Transcript> {
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
                                   children: [
+                                    if (heads.containsKey(item.id))
+                                      TranscriptSpeaker(
+                                        _kind == TranscriptKind.worker
+                                            ? 'Worker'
+                                            : 'Agent',
+                                        at: heads[item.id],
+                                      )
+                                    // The answer stands clear of the steps.
+                                    else if (!_bubbles &&
+                                        item.kind == ReadingKind.answer)
+                                      const SizedBox(height: Space.s12),
                                     _itemWidget(item),
                                     for (final ask in pinned)
                                       _PinnedAsk(
@@ -1538,6 +1550,59 @@ class _TranscriptState extends State<Transcript> {
         ],
       ),
     );
+  }
+
+  /// Where Flat signs the agent: the first row of its part of each turn, and
+  /// again after the person steers, each with the time the turn started.
+  Map<String, DateTime?> _agentHeads() {
+    if (_bubbles) return const {};
+    final heads = <String, DateTime?>{};
+    String? turn;
+    var due = true;
+    for (final item in _entries) {
+      if (item.turnId != turn) {
+        turn = item.turnId;
+        due = true;
+      }
+      final node = widget.store.node(item.id);
+      final message = node?.kind == 'message' ? node?.message : null;
+      if (message != null && message.role == 'user') {
+        // The person's words, or work assigned: what follows is the agent's.
+        if (isPromptNode(node!) ||
+            (message.contentType ?? '').trim().toLowerCase() == 'steering') {
+          due = true;
+        }
+        continue;
+      }
+      // What the harness says is not the agent's.
+      if (message?.role == 'system' || item.kind == ReadingKind.footnote) {
+        continue;
+      }
+      if (due) {
+        heads[item.id] = _turnStart(item.turnId);
+        due = false;
+      }
+    }
+    return heads;
+  }
+
+  /// When a turn started: its prompt's time, else the first time it records.
+  DateTime? _turnStart(String turnId) {
+    final root = widget.store.node(turnId);
+    final nodes = [
+      for (final id
+          in root?.kind == 'turn'
+              ? root?.children ?? const <String>[]
+              : [turnId])
+        ?widget.store.node(id),
+    ];
+    final prompt = nodes.where(isPromptNode).firstOrNull;
+    final at =
+        prompt?.message?.at ??
+        [for (final node in nodes) node.step?.startedAt ?? node.message?.at]
+            .nonNulls
+            .firstOrNull;
+    return _transcriptTime(at);
   }
 
   /// The rows a selection passes through and the text each shows, handed to
@@ -1645,7 +1710,7 @@ class _TranscriptState extends State<Transcript> {
     nodeId: item.id,
     child: _Row(
       nodeId: item.id,
-      depth: widget.flush ? 0 : depth ?? item.depth,
+      depth: widget.flush || _flushCall(item) ? 0 : depth ?? item.depth,
       turnHeader: widget.turnHeader,
       links: _links,
       store: widget.store,
@@ -1672,8 +1737,16 @@ class _TranscriptState extends State<Transcript> {
     return item.firstTurn || isLongPrompt(message.content) ? job : null;
   }
 
+  /// Whether a call in a log sits where the steps do, its own inset being the
+  /// one step of indent. A call inside an open group keeps a second.
+  bool _flushCall(ReadingEntry item) {
+    if (_bubbles || widget.view.density == Density.full) return false;
+    final group = _groupOf(item.id);
+    return group == null || !(group.isGrouped || group.count > 1);
+  }
+
   Widget _indented(ReadingEntry item, Widget child) =>
-      item.depth == 0 || widget.flush
+      item.depth == 0 || widget.flush || !_bubbles
       ? child
       : Padding(
           padding: const EdgeInsets.only(left: Space.s24),
@@ -1694,20 +1767,11 @@ class _TranscriptState extends State<Transcript> {
             findings: findings,
             open: item.open,
             onToggle: () => _disclose(writtenKey(item.turnId), !item.open),
-            speaker: _bubbles
-                ? null
-                : TranscriptSpeaker(
-                    _kind == TranscriptKind.worker ? 'Worker' : 'Agent',
-                    at: _transcriptTime(
-                      widget.store.node(item.id)?.message?.at,
-                    ),
-                  ),
             written: _Row(
               nodeId: item.id,
               depth: 0,
               links: _links,
               layout: _presentation,
-              signed: false,
               store: widget.store,
               view: view,
             ),
@@ -2244,7 +2308,6 @@ class _Row extends StatelessWidget {
     this.onOpenChanges,
     this.layout = TranscriptLayout.flat,
     this.worker = false,
-    this.signed = true,
     this.now,
   });
 
@@ -2262,9 +2325,6 @@ class _Row extends StatelessWidget {
   final TranscriptLayout layout;
   final bool worker;
 
-  /// Whether an agent's message is named in Flat; false where the caller has
-  /// named it already.
-  final bool signed;
   final DateTime? now;
   final void Function(String nodeId)? onOpen;
   final void Function(int subagentId)? onOpenSubagent;
@@ -2332,20 +2392,9 @@ class _Row extends StatelessWidget {
         }
         if (message.content.trim().isEmpty) return const SizedBox.shrink();
         final words = prose(message.content, links);
-        if (layout == TranscriptLayout.conversation) {
-          return AgentBubble(child: words);
-        }
-        if (!signed) return words;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TranscriptSpeaker(
-              worker ? 'Worker' : 'Agent',
-              at: _transcriptTime(message.at),
-            ),
-            words,
-          ],
-        );
+        return layout == TranscriptLayout.conversation
+            ? AgentBubble(child: words)
+            : words;
       case 'step':
         final step = node.step;
         if (step == null) return const SizedBox.shrink();
@@ -2739,10 +2788,8 @@ class _ReviewAnswer extends StatelessWidget {
     required this.open,
     required this.onToggle,
     required this.written,
-    this.speaker,
   });
 
-  final Widget? speaker;
   final List<JobFinding> findings;
   final bool open;
   final VoidCallback onToggle;
@@ -2756,7 +2803,6 @@ class _ReviewAnswer extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ?speaker,
           Text(findingsHeading(findings), style: e.heading),
           const SizedBox(height: Space.s8),
           for (final finding in findings)

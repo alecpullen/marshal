@@ -41,6 +41,10 @@ class TalkPermission extends ChangeNotifier {
       final projects = failure.projects;
       if (failure.code != 'agent_not_allowed' || projects.isEmpty) rethrow;
       final agent = failure.agent ?? 'This agent';
+      if (_disposed) {
+        // Nothing can answer a question once disposed: fail the send at once.
+        throw TalkRefusal(_notSentWords(agent, projects));
+      }
       if (_asking != null) {
         // A second ask while one is open answers the first with Not now.
         _declineQuietly();

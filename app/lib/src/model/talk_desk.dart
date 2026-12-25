@@ -271,9 +271,12 @@ class TalkDesk extends ChangeNotifier {
       if (host == null) {
         throw StateError('no host to start a thread on');
       }
+      // Build the request once, before the guard, so a retry after allowing sends
+      // the same project and runner even if the chips changed meanwhile.
+      final request = chips.request(message);
       final thread = await startPermission.guard(
         host,
-        () => threads.create(host, chips.request(message)),
+        () => threads.create(host, request),
       );
       // The next New starts a box of its own: this one is sending.
       _blank = null;

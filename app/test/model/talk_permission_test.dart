@@ -335,4 +335,20 @@ void main() {
     expect(firstSends, 1);
     expect(secondSends, 2);
   });
+
+  test('a refusal after dispose fails the send instead of hanging', () async {
+    final permission = TalkPermission((host, root) async {});
+    final future = permission.guard('local', () async => throw _refused());
+    permission.dispose();
+    await expectLater(
+      future,
+      throwsA(
+        isA<TalkRefusal>().having(
+          (refusal) => refusal.words,
+          'words',
+          'Not sent. Claude is not allowed in alpha yet.',
+        ),
+      ),
+    );
+  });
 }

@@ -1057,7 +1057,9 @@ class _TalkPageState extends State<TalkPage> {
                       'This thread is closed. It can be read.',
                       style: e.small.tint(e.muted),
                     )
-                  else if (composer != null && view != null) ...[
+                  else ...[
+                    // Drawn even before a session exists: Send again on a failed
+                    // start can ask for a project's permission with no composer yet.
                     if (_permission?.asking case final ask?) ...[
                       AgentPermissionBox(
                         projects: ask.projects,
@@ -1069,33 +1071,34 @@ class _TalkPageState extends State<TalkPage> {
                       ),
                       const SizedBox(height: Space.s8),
                     ],
-                    ThreadComposer(
-                      model: composer,
-                      view: view,
-                      hint: 'Message Marshal',
-                      talk: true,
-                      agentOptions: _options,
-                      focusRequests: _typing,
-                      onSend: _press?.clearNote,
-                      quotes: [
-                        for (final c in paper?.unsent ?? const [])
-                          ComposerQuote(
-                            on: _capital(paper!.nameOf(c.document)),
-                            quote: plainWords(c.quote),
-                            text: c.text,
-                            onRemove: () => paper.resolve(c.id),
-                          ),
-                      ],
-                      quoted: paper == null
-                          ? null
-                          : () {
-                              final quoted = paper.quoted;
-                              return (
-                                text: quoted.text,
-                                sent: () => paper.markSent(quoted.ids),
-                              );
-                            },
-                    ),
+                    if (composer != null && view != null)
+                      ThreadComposer(
+                        model: composer,
+                        view: view,
+                        hint: 'Message Marshal',
+                        talk: true,
+                        agentOptions: _options,
+                        focusRequests: _typing,
+                        onSend: _press?.clearNote,
+                        quotes: [
+                          for (final c in paper?.unsent ?? const [])
+                            ComposerQuote(
+                              on: _capital(paper!.nameOf(c.document)),
+                              quote: plainWords(c.quote),
+                              text: c.text,
+                              onRemove: () => paper.resolve(c.id),
+                            ),
+                        ],
+                        quoted: paper == null
+                            ? null
+                            : () {
+                                final quoted = paper.quoted;
+                                return (
+                                  text: quoted.text,
+                                  sent: () => paper.markSent(quoted.ids),
+                                );
+                              },
+                      ),
                   ],
                 ],
               ),

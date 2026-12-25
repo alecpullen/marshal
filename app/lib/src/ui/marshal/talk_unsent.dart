@@ -25,6 +25,17 @@ class _TalkUnsentState extends State<TalkUnsent> {
   bool _sending = false;
   String? _failure;
 
+  @override
+  void didUpdateWidget(covariant TalkUnsent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A new failed message or reason replaces the one the old error line was about.
+    if (oldWidget.reason != widget.reason ||
+        oldWidget.unsent.text != widget.unsent.text ||
+        oldWidget.unsent.attachments != widget.unsent.attachments) {
+      _failure = null;
+    }
+  }
+
   Future<void> _resend() async {
     if (_sending) return;
     setState(() {

@@ -87,6 +87,31 @@ void main() {
     expect(find.text('Send again'), findsOneWidget);
   });
 
+  testWidgets('Send again asks even before the thread has a session', (
+    tester,
+  ) async {
+    final thread = Thread(
+      id: 't-1',
+      title: 'Export to CSV',
+      projectIDs: const ['p-marshal'],
+      runner: 'Claude Agent',
+      state: ThreadState.threadFailed,
+      line: 'Claude Agent may not run here yet.',
+      unsent: const ThreadUnsent(text: 'Export the report to CSV.'),
+      revision: 1,
+      createdAt: talkNow.subtract(const Duration(minutes: 2)).toIso8601String(),
+      activeAt: talkNow.subtract(const Duration(minutes: 2)).toIso8601String(),
+    );
+    final script = TalkScript(thread: thread)
+      ..refusePermission = const ['/home/u/marshal'];
+    await pumpThread(tester, script);
+
+    await tester.tap(find.text('Send again'), warnIfMissed: false);
+    await settle(tester);
+    expect(find.text('Allow external agents in marshal?'), findsOneWidget);
+    expect(find.text('Allow and send'), findsOneWidget);
+  });
+
   testWidgets('the reason is said once', (tester) async {
     final thread = talkUnsentThread();
     final script = TalkScript(thread: thread);

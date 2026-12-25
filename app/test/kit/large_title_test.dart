@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -46,5 +47,48 @@ void main() {
     expect(sizeOf(tester), 17);
     await tester.tap(find.byTooltip('New work item'));
     expect(added, 1);
+  });
+
+  testWidgets('the collapsed title never meets a gauge with something to say', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: Layout.phone,
+        height: 500,
+        child: GaugeScope(
+          button: (_, large) => GaugeButton(
+            large: large,
+            tooltip: 'Inference',
+            warning: 'Ollama Cloud 85%',
+            onTap: () {},
+          ),
+          child: LargeTitleScaffold(
+            title: 'Work',
+            actions: [
+              TitleButton(Glyphs.ellipsis, tooltip: 'More', onTap: () {}),
+              TitleButton(Glyphs.plus, tooltip: 'New', onTap: () {}),
+            ],
+            slivers: const [SliverToBoxAdapter(child: SizedBox(height: 2000))],
+          ),
+        ),
+      ),
+      width: Layout.phone,
+    );
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -400));
+    await tester.pumpAndSettle();
+
+    final title = find.text('Work');
+    expect(tester.widget<Text>(title).style!.fontSize, 17);
+    expect(
+      tester.getRect(title).right,
+      lessThanOrEqualTo(tester.getRect(find.byTooltip('More')).left),
+    );
+    // The word is whole, not cut to make room.
+    expect(
+      tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+      isFalse,
+    );
   });
 }

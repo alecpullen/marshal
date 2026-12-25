@@ -496,6 +496,11 @@ commands waits for a person to answer its requests unless the item has Auto on.
 A change to the agent or its options starts a new worker, as a route change
 already does.
 
+A Claude worker loads the repository's own `CLAUDE.md`, settings and skills, and
+not the person's own settings, plugins, hooks, memory or MCP servers, because
+nobody is there to answer for a tool Marshal cannot see into. What a worker
+needs belongs in the repository.
+
 ## What answering its requests does and does not protect
 
 The agent is kept in a mode where it asks, and Marshal decides, from the
@@ -529,7 +534,9 @@ It is not a sandbox:
 ## Marshal's tools
 
 An ordinary session's agent is given one MCP server, named `marshal`, beside the
-person's own servers, plugins and skills (`internal/app/external_tools.go`). It
+person's own servers, plugins and skills (`internal/app/external_tools.go`). A
+factory worker's agent does not have them (see *Building with one in the
+factory*). It
 carries what an agent cannot do for itself:
 
 | Tools | For |

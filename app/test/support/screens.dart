@@ -5783,6 +5783,16 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // A check outside Marshal that waits for the person (checks-waiting spec W5):
+  // the item's page names the check, its own words and its link.
+  ScreenCase(
+    name: 'work item · a check waits for you',
+    ready: () => _awaitedCheckScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _awaitedCheckScreen(state: kind),
+    },
+  ),
   // The work item's Pictures part (pictures P5): the approved picture, then the
   // ready state at 390 and 1440 in the theme in force.
   ScreenCase(
@@ -10456,6 +10466,26 @@ ItemPicturesModel _workItemPictures() {
     },
   );
 }
+
+Widget _awaitedCheckScreen({StateKind? state}) => _workItemScreen(
+  state: state,
+  itemState: 'checking',
+  decisionKind: null,
+  status: contract.FactoryItemStatus(
+    itemID: 'item-8',
+    retryNeedsRounds: false,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '',
+    waitingOn: 'person',
+    waitingSince: '2026-12-12T09:00:00Z',
+    awaitedCheck: const contract.FactoryAwaitedCheck(
+      name: 'Approval within Argos',
+      detail: '328 added — waiting for your decision',
+      url: 'https://argos.example.com/projects/neararc/pictures/compare/approval/0123456789abcdef0123456789abcdef?view=all',
+    ),
+  ),
+);
 
 Widget _workItemScreen({
   StateKind? state,

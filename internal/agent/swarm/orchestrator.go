@@ -55,11 +55,6 @@ type Orchestrator struct {
 	// RunSwarm restores the factory when the run ends so a leaked
 	// override does not silently apply to every later run.
 	savedRunner *originalRunner
-
-	// tokensMu makes reading a token sum and publishing it one step. Scouts
-	// report in parallel, and the state assigns what it is given: a scout that
-	// read its sum first and published it last would put an older sum back.
-	tokensMu sync.Mutex
 }
 
 func New(state *session.State, factory RunnerFactory) *Orchestrator {
@@ -162,11 +157,23 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 		// running sum rather than the last reporter's figure:
 		// UpdateSwarmRoleTokens assigns, and three scouts writing their own
 		// spend to one row leaves it showing roughly a third of the phase.
-		scoutTokens := 0
-		addScoutTokens := func(n int) {
-			o.tokensMu.Lock()
-			defer o.tokensMu.Unlock()
-			scoutTokens += n
+		// Counting and publishing are one step: scouts report in parallel, and
+		// one that read its sum first and published it last would put an older
+		// sum back.
+		var (
+			scoutMu     sync.Mutex
+			scoutTokens int
+		)
+		// The roster names this row "scouts", not the runner's "repo_scout"
+		// role, so the name is spelled out rather than derived:
+		// UpdateSwarmRoleTokens matches the row name exactly and silently does
+		// nothing when it does not match.
+		reportScout := func(usage schema.TokenUsage, spent int) {
+			scoutMu.Lock()
+			defer scoutMu.Unlock()
+			meter.Observe(agent.RoleRepoScout, usage)
+			o.State.UpdateSwarmTokens(meter.Total(), o.MaxTotalTokens)
+			scoutTokens += spent
 			o.State.UpdateSwarmRoleTokens("scouts", scoutTokens)
 		}
 		for _, focus := range focuses {
@@ -179,20 +186,14 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 			var hasRealUsage atomic.Bool
 			runner.UsageObserver = func(usage schema.TokenUsage) {
 				hasRealUsage.Store(true)
-				meter.Observe(agent.RoleRepoScout, usage)
 				// Scouts spend real tokens too: publish them to the roster so
 				// the total and the scout row reflect the parallel phase
 				// instead of lagging behind an estimate computed later.
-				o.publishTokens(meter)
-				// The roster names this row "scouts", not the runner's
-				// "repo_scout" role, so the name is spelled out rather than
-				// derived: UpdateSwarmRoleTokens matches the row name exactly
-				// and silently does nothing when it does not match.
 				spent := usage.TotalTokens
 				if spent == 0 {
 					spent = usage.PromptTokens + usage.CompletionTokens
 				}
-				addScoutTokens(spent)
+				reportScout(usage, spent)
 			}
 			jobs = append(jobs, scoutJob{
 				focus:        focus,
@@ -230,13 +231,14 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 				} else {
 					ts.AddFinding(Finding{Agent: "repo_scout", Area: j.focus.Area, Content: task.Summary})
 					if !j.hasRealUsage.Load() {
-						o.observe(meter, agent.RoleRepoScout, j.prompt, task.Summary)
-						// observe attributes the estimate to the runner's role
-						// name, which is not a roster row; add it to the scouts
-						// row's running sum so a mixed phase (some scouts
-						// reporting real usage, some estimated) still totals.
-						est := EstimateText(j.prompt) + EstimateText(task.Summary)
-						addScoutTokens(est)
+						// Add the estimate to the scouts row's running sum, so a
+						// mixed phase (some scouts reporting real usage, some
+						// estimated) still totals.
+						usage := schema.TokenUsage{
+							PromptTokens:     EstimateText(j.prompt),
+							CompletionTokens: EstimateText(task.Summary),
+						}
+						reportScout(usage, usage.PromptTokens+usage.CompletionTokens)
 					}
 				}
 			}(job)
@@ -357,7 +359,7 @@ func (o *Orchestrator) runRole(ctx context.Context, meter TokenMeter, role agent
 	runner.UsageObserver = func(usage schema.TokenUsage) {
 		hasRealUsage = true
 		meter.Observe(role, usage)
-		o.publishTokens(meter)
+		o.State.UpdateSwarmTokens(meter.Total(), o.MaxTotalTokens)
 		o.State.UpdateSwarmRoleTokens(string(role), usage.PromptTokens+usage.CompletionTokens)
 	}
 	task, err := runner.RunTask(ctx, prompt)
@@ -370,19 +372,12 @@ func (o *Orchestrator) runRole(ctx context.Context, meter TokenMeter, role agent
 	return task, nil
 }
 
-// publishTokens shows the meter's total on the roster.
-func (o *Orchestrator) publishTokens(meter TokenMeter) {
-	o.tokensMu.Lock()
-	defer o.tokensMu.Unlock()
-	o.State.UpdateSwarmTokens(meter.Total(), o.MaxTotalTokens)
-}
-
 func (o *Orchestrator) observe(meter TokenMeter, role agent.AgentRole, prompt, answer string) {
 	meter.Observe(role, schema.TokenUsage{
 		PromptTokens:     EstimateText(prompt),
 		CompletionTokens: EstimateText(answer),
 	})
-	o.publishTokens(meter)
+	o.State.UpdateSwarmTokens(meter.Total(), o.MaxTotalTokens)
 	o.State.UpdateSwarmRoleTokens(string(role), EstimateText(prompt)+EstimateText(answer))
 }
 

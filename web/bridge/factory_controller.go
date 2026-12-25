@@ -388,6 +388,15 @@ func factoryRoundConfirmFailedCI(i *FactoryItem, r *FactoryRound, observed Facto
 		factoryRoundClearTargetWait(i, r, now, "the round's checks no longer fail; the wait on the target ends")
 		return false, ""
 	}
+	// A failed picture review is not a forge's run: its RunBase is empty, which
+	// would otherwise ask for a fresh run and push a merge for nothing. Clear
+	// the target wait as the empty case does and let the repair go back on it.
+	for _, c := range failed {
+		if factoryPictureCheck(c.Key) {
+			factoryRoundClearTargetWait(i, r, now, "the round's picture review failed; the wait on the target ends")
+			return false, ""
+		}
+	}
 	// A fresh run the forge accepted whose new head has not appeared yet: the
 	// item waits for the head that request makes and derives nothing for the
 	// head the run started from while the wait lasts. When the head has not
@@ -5397,6 +5406,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 	if store != nil {
 		if fx, ok := effects.(*factoryEffects); ok && fx != nil {
 			fx.setPictureStore(&store.pictures)
+			fx.pictures = newFactoryPictureReviews(fx.fleet, filepath.Join(store.dir, "picture-reviews"), now)
 		}
 	}
 	if store != nil {

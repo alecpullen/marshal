@@ -68,6 +68,57 @@ enum ProjectField {
   plannerDelegation,
   answerRecommendation,
   ocr,
+  pictureReview,
+}
+
+/// The Argos project address's two path segments, when the address is an https
+/// project page with exactly two of them; null otherwise.
+List<String>? _argosSegments(String raw) {
+  final uri = Uri.tryParse(raw.trim());
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
+  if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) return null;
+  final segments = [
+    for (final segment in uri.pathSegments)
+      if (segment.isNotEmpty) segment,
+  ];
+  if (segments.length != 2) return null;
+  return segments;
+}
+
+String _argosSlug(String part) {
+  final out = StringBuffer();
+  for (final rune in part.toLowerCase().runes) {
+    final letter = rune >= 0x61 && rune <= 0x7a;
+    final digit = rune >= 0x30 && rune <= 0x39;
+    out.write(
+      letter || digit || rune == 0x2d ? String.fromCharCode(rune) : '-',
+    );
+  }
+  return out.toString();
+}
+
+/// The vault reference a picture review token is stored under, as
+/// `vault:argos/<owner>-<project>` in lower case with anything but letters,
+/// digits and dashes made a dash. Empty when the address is not a project page.
+String pictureReviewTokenRef(String projectUrl) {
+  final segments = _argosSegments(projectUrl);
+  if (segments == null) return '';
+  return 'vault:argos/${_argosSlug(segments[0])}-${_argosSlug(segments[1])}';
+}
+
+/// The Argos project the address names, as "owner/project", or null when the
+/// address is not a project page.
+String? pictureReviewProjectName(String projectUrl) {
+  final segments = _argosSegments(projectUrl);
+  return segments == null ? null : '${segments[0]}/${segments[1]}';
+}
+
+/// The site the address names: its host, or null when the address is not a
+/// project page.
+String? pictureReviewSite(String projectUrl) {
+  final segments = _argosSegments(projectUrl);
+  if (segments == null) return null;
+  return Uri.tryParse(projectUrl.trim())?.host;
 }
 
 /// One project's settings as a person is editing them.
@@ -102,6 +153,10 @@ class ProjectDraft {
     this.ocrMode = '',
     this.ocrProfile = '',
     this.ocrDigest = '',
+    this.pictureReviewEnabled = false,
+    this.pictureReviewProjectUrl = '',
+    this.pictureReviewTokenRef = '',
+    this.pictureReviewModel = '',
   });
 
   /// Reads [settings] as the tab draws it. An absent value stays empty, which
@@ -157,6 +212,10 @@ class ProjectDraft {
         ocrProfiles ?? settings.ocrProfiles,
         factory?.ocr?.profile,
       ),
+      pictureReviewEnabled: settings.pictureReview?.enabled ?? false,
+      pictureReviewProjectUrl: settings.pictureReview?.projectURL ?? '',
+      pictureReviewTokenRef: settings.pictureReview?.tokenRef ?? '',
+      pictureReviewModel: settings.pictureReview?.model ?? '',
     );
   }
 
@@ -258,6 +317,21 @@ class ProjectDraft {
   /// profile the host offers now.
   final String ocrDigest;
 
+  /// Whether the factory has the model look at the screens a visual test build
+  /// changed (factory picture review P1).
+  final bool pictureReviewEnabled;
+
+  /// The Argos project's page address, such as
+  /// "https://argos.example.com/team/site".
+  final String pictureReviewProjectUrl;
+
+  /// The stored read-only project token's reference, as `vault:<path>`. The
+  /// token itself is never part of the draft.
+  final String pictureReviewTokenRef;
+
+  /// The provider/model that looks at the pictures.
+  final String pictureReviewModel;
+
   /// This draft with the named fields replaced.
   ///
   /// The checks members take a sentinel rather than `??`, so an empty list,
@@ -286,6 +360,10 @@ class ProjectDraft {
     String? ocrMode,
     String? ocrProfile,
     String? ocrDigest,
+    bool? pictureReviewEnabled,
+    String? pictureReviewProjectUrl,
+    String? pictureReviewTokenRef,
+    String? pictureReviewModel,
   }) => ProjectDraft(
     agentRoute: agentRoute ?? this.agentRoute,
     implementerRoute: implementerRoute ?? this.implementerRoute,
@@ -316,6 +394,11 @@ class ProjectDraft {
     ocrMode: ocrMode ?? this.ocrMode,
     ocrProfile: ocrProfile ?? this.ocrProfile,
     ocrDigest: ocrDigest ?? this.ocrDigest,
+    pictureReviewEnabled: pictureReviewEnabled ?? this.pictureReviewEnabled,
+    pictureReviewProjectUrl:
+        pictureReviewProjectUrl ?? this.pictureReviewProjectUrl,
+    pictureReviewTokenRef: pictureReviewTokenRef ?? this.pictureReviewTokenRef,
+    pictureReviewModel: pictureReviewModel ?? this.pictureReviewModel,
   );
 
   /// What the implementer pass runs on right now: its own route, or the
@@ -423,6 +506,25 @@ class ProjectDraft {
       json.remove('factoryDefaults');
     } else {
       json['factoryDefaults'] = factory;
+    }
+
+    // Picture review: written only when something is set, keeping members this
+    // build does not know, as `ocr` does.
+    final pictureUrl = pictureReviewProjectUrl.trim();
+    final pictureToken = pictureReviewTokenRef.trim();
+    final pictureModel = pictureReviewModel.trim();
+    if (!pictureReviewEnabled &&
+        pictureUrl.isEmpty &&
+        pictureToken.isEmpty &&
+        pictureModel.isEmpty) {
+      json.remove('pictureReview');
+    } else {
+      final review = <String, dynamic>{...?stored.pictureReview?.toJson()};
+      review['enabled'] = pictureReviewEnabled;
+      review['projectUrl'] = pictureUrl;
+      review['tokenRef'] = pictureToken;
+      review['model'] = pictureModel;
+      json['pictureReview'] = review;
     }
 
     if (plannerDelegation) {
@@ -823,6 +925,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     Future<List<Repo>> Function()? readRepos,
     Future<CommitStatusContexts> Function(String repoID, String? branch)?
     readStatusContexts,
+    Future<void> Function(String ref, String value)? putSecret,
     String? Function(String agentID)? projectOfAgent,
     DateTime Function()? now,
   }) : _read = read,
@@ -837,6 +940,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
        _readModels = readModels,
        _readRepos = readRepos,
        _readStatusContexts = readStatusContexts,
+       _putSecret = putSecret,
        _projectOfAgent = projectOfAgent,
        _now = now ?? DateTime.now;
 
@@ -894,6 +998,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// person to type them.
   final Future<CommitStatusContexts> Function(String repoID, String? branch)?
   _readStatusContexts;
+
+  /// Stores one secret value by its vault reference. Null leaves the picture
+  /// review sheet saying this host cannot store the token.
+  final Future<void> Function(String ref, String value)? _putSecret;
 
   final DateTime Function() _now;
 
@@ -1167,6 +1275,11 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         draft.answerRecommendation != base.answerRecommendation,
       ProjectField.ocr =>
         draft.ocrMode != base.ocrMode || draft.ocrProfile != base.ocrProfile,
+      ProjectField.pictureReview =>
+        draft.pictureReviewEnabled != base.pictureReviewEnabled ||
+            draft.pictureReviewProjectUrl != base.pictureReviewProjectUrl ||
+            draft.pictureReviewTokenRef != base.pictureReviewTokenRef ||
+            draft.pictureReviewModel != base.pictureReviewModel,
     };
     return overridden ? FieldSource.overridden : FieldSource.inherited;
   }
@@ -1492,6 +1605,47 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// for an off setting.
   void setOcrOff() => _edit((draft) => draft.copyWith(ocrMode: 'off'));
 
+  void setPictureReviewEnabled(bool enabled) =>
+      _edit((draft) => draft.copyWith(pictureReviewEnabled: enabled));
+  void setPictureReviewProjectUrl(String url) =>
+      _edit((draft) => draft.copyWith(pictureReviewProjectUrl: url.trim()));
+  void setPictureReviewModel(String model) =>
+      _edit((draft) => draft.copyWith(pictureReviewModel: model.trim()));
+
+  /// Stores [token] as the project's read-only Argos token and puts its
+  /// reference in the draft. The token itself never enters the draft, a log or
+  /// an error.
+  Future<void> storePictureReviewToken(
+    String token, {
+    String? projectUrl,
+  }) async {
+    final draft = _draft;
+    if (draft == null) return;
+    final ref = pictureReviewTokenRef(
+      projectUrl ?? draft.pictureReviewProjectUrl,
+    );
+    if (ref.isEmpty) {
+      throw StateError('The Argos project address is not readable.');
+    }
+    final put = _putSecret;
+    if (put == null) {
+      throw StateError('This host cannot store secrets.');
+    }
+    await put(ref, token);
+    _edit((draft) => draft.copyWith(pictureReviewTokenRef: ref));
+  }
+
+  /// The model name the picture review row shows: the model's own half of the
+  /// reference, or the whole reference when it names no provider.
+  String get pictureReviewModelName {
+    final model = (_draft?.pictureReviewModel ?? '').trim();
+    if (model.isEmpty) return '';
+    final slash = model.indexOf('/');
+    return slash >= 0 && slash < model.length - 1
+        ? model.substring(slash + 1)
+        : model;
+  }
+
   /// The Open Code Review profiles the host offered on the settings read, as
   /// safe descriptors: alias, digest, destination origin, model and whether it
   /// can run here. Empty on a host that offers none — an old host stays usable
@@ -1625,6 +1779,12 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
           ocrMode: base.ocrMode,
           ocrProfile: base.ocrProfile,
           ocrDigest: base.ocrDigest,
+        ),
+        ProjectField.pictureReview => draft.copyWith(
+          pictureReviewEnabled: base.pictureReviewEnabled,
+          pictureReviewProjectUrl: base.pictureReviewProjectUrl,
+          pictureReviewTokenRef: base.pictureReviewTokenRef,
+          pictureReviewModel: base.pictureReviewModel,
         ),
       },
     );

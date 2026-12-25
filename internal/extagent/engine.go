@@ -437,10 +437,11 @@ func (e *Engine) ensure(ctx context.Context) error {
 	// A factory worker's session and a person's are opened with different setup
 	// (workerParams), so a turn whose driver differs from the live connection's
 	// reopens the process rather than reusing one opened the other way. A
-	// limited session takes its own options either way, so its worker flag does
-	// not matter.
+	// limited session takes its own options either way, and an agent with no
+	// worker form is opened the same way whoever the turn is for, so neither
+	// needs a reopen.
 	live := e.conn != nil && e.sessionID != "" && e.sessionID == binding.SessionID &&
-		e.root == root && e.key.same(key) && (limited || e.conn.worker == worker)
+		e.root == root && e.key.same(key) && (limited || !hasWorkerForm(kind) || e.conn.worker == worker)
 	e.mu.Unlock()
 
 	e.binding = binding

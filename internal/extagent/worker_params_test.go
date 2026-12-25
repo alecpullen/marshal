@@ -151,6 +151,35 @@ func TestPersonsTurnAfterWorkerSessionReopens(t *testing.T) {
 	}
 }
 
+// An agent with no worker form is opened the same way whoever the turn is for:
+// changing driver does not restart its process or lose its session.
+func TestAnotherAgentKeepsItsProcessAcrossDriverChanges(t *testing.T) {
+	f := newServerFixture(t, nil)
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { cfg.Command = "codex-acp" })
+	f.agent.Version = "0.119.2"
+	f.agent.LoadSession = false
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+
+	if err := f.run("first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if err := runWorkerTurn(t, f, "second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if err := f.run("third"); err != nil {
+		t.Fatalf("third Run: %v", err)
+	}
+	if f.dials != 1 {
+		t.Fatalf("dialed %d times, want 1: the process was restarted for the driver change", f.dials)
+	}
+	if got := len(calls(f.agent, "session/new")); got != 1 {
+		t.Fatalf("session/new called %d times, want 1: the agent lost its session for the driver change", got)
+	}
+}
+
 func TestLimitsWinOverWorker(t *testing.T) {
 	f := newLimitedFixture(t, nil)
 	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {

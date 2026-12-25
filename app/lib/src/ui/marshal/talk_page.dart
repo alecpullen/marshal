@@ -139,6 +139,7 @@ class _NewTalkPageState extends State<NewTalkPage> {
       ComposerPick(
         label: start.runnerName,
         tooltip: 'Who runs it: ${start.runnerName}',
+        sheetTitle: 'Who runs it',
         choices: _choices(start.runnerPicks, start.runner, start.chooseRunner),
       ),
       if (start.modelName case final model? when joined)

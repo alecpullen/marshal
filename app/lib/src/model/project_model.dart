@@ -55,6 +55,7 @@ enum ProjectField {
   reviewerRoute,
   mode,
   agent,
+  agentAccount,
   auto,
   isolation,
   shipTarget,
@@ -83,6 +84,7 @@ class ProjectDraft {
     this.reviewerRoute = const RouteSpec(),
     this.mode = '',
     this.agent = '',
+    this.agentAccount = '',
     this.auto = AutoChoice.inherit,
     this.isolation = IsolationChoice.inherit,
     this.shipTarget = '',
@@ -124,6 +126,7 @@ class ProjectDraft {
       reviewerRoute: RouteSpec.of(factory?.reviewerRouting),
       mode: settings.mode ?? '',
       agent: settings.agent ?? '',
+      agentAccount: settings.agentAccount ?? '',
       auto: switch (settings.auto) {
         true => AutoChoice.on,
         false => AutoChoice.off,
@@ -195,6 +198,10 @@ class ProjectDraft {
   /// composer reports it, and an unrelated save must not drop it.
   final String agent;
 
+  /// Whose external agent account approved work uses: `''` the one the work
+  /// names, `approver` the approver's own (docs/team-accounts, T10).
+  final String agentAccount;
+
   final AutoChoice auto;
   final IsolationChoice isolation;
   final String shipTarget;
@@ -261,6 +268,7 @@ class ProjectDraft {
     RouteSpec? reviewerRoute,
     String? mode,
     String? agent,
+    String? agentAccount,
     AutoChoice? auto,
     IsolationChoice? isolation,
     String? shipTarget,
@@ -284,6 +292,7 @@ class ProjectDraft {
     reviewerRoute: reviewerRoute ?? this.reviewerRoute,
     mode: mode ?? this.mode,
     agent: agent ?? this.agent,
+    agentAccount: agentAccount ?? this.agentAccount,
     auto: auto ?? this.auto,
     isolation: isolation ?? this.isolation,
     shipTarget: shipTarget ?? this.shipTarget,
@@ -331,6 +340,8 @@ class ProjectDraft {
     _putRoute(json, 'routing', stored.routing, agentRoute);
     _putOrRemove(json, 'mode', mode.trim());
     _putOrRemove(json, 'agent', agent.trim());
+    // "" and "approver" are the two answers; "" is stored as nothing.
+    _putOrRemove(json, 'agentAccount', agentAccount.trim());
     switch (auto) {
       case AutoChoice.inherit:
         json.remove('auto');
@@ -1137,6 +1148,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       ProjectField.reviewerRoute => !draft.reviewerRoute.isEmpty,
       ProjectField.mode => draft.mode != base.mode,
       ProjectField.agent => draft.agent != base.agent,
+      ProjectField.agentAccount => draft.agentAccount != base.agentAccount,
       ProjectField.auto => draft.auto != base.auto,
       ProjectField.isolation => draft.isolation != base.isolation,
       ProjectField.shipTarget => draft.shipTarget != base.shipTarget,
@@ -1382,6 +1394,15 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
 
   void setMode(String mode) => _edit((draft) => draft.copyWith(mode: mode));
 
+  /// Whether this host has a sign-in *Work on Claude uses* is about: an agent
+  /// that keeps accounts, or a choice already stored.
+  bool get offersAgentAccount =>
+      (_draft?.agentAccount ?? '').isNotEmpty ||
+      _agentEntries.values.any(supportsAccounts);
+
+  void setAgentAccount(String value) =>
+      _edit((draft) => draft.copyWith(agentAccount: value));
+
   /// Sets the external agent a new conversation starts on, by the name the
   /// settings store; "" is Marshal's own.
   void setAgent(String agent) {
@@ -1573,6 +1594,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         ),
         ProjectField.mode => draft.copyWith(mode: base.mode),
         ProjectField.agent => draft.copyWith(agent: base.agent),
+        ProjectField.agentAccount => draft.copyWith(
+          agentAccount: base.agentAccount,
+        ),
         ProjectField.auto => draft.copyWith(auto: base.auto),
         ProjectField.isolation => draft.copyWith(isolation: base.isolation),
         ProjectField.shipTarget => draft.copyWith(shipTarget: base.shipTarget),
@@ -1648,6 +1672,17 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     }
     try {
       final version = await _write(next, _etag);
+      if ((version.settings.agentAccount ?? '') != (next.agentAccount ?? '')) {
+        // A daemon older than the field stores the rest and drops it.
+        _etag = version.etag;
+        _stored = version.settings;
+        _refuse(
+          null,
+          'This daemon does not keep whose account work uses yet. The other '
+          'settings were saved; update Marshal there.',
+        );
+        return;
+      }
       _stored = version.settings;
       _etag = version.etag;
       _draft = ProjectDraft.of(version.settings, ocrProfiles: _ocrProfiles);

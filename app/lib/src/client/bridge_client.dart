@@ -1623,6 +1623,34 @@ class BridgeClient {
     ),
   );
 
+  /// PUT /api/external-agents/{name}/accounts/{account}: adds or changes one
+  /// account. A field left out is left as it was.
+  Future<void> setExternalAgentAccount(
+    String name,
+    String account,
+    ExternalAgentAccountUpdate update,
+  ) => _put(
+    '/api/external-agents/${Uri.encodeComponent(name)}/accounts/'
+    '${Uri.encodeComponent(account)}',
+    update,
+  );
+
+  /// DELETE on the same path: stops offering the account and keeps its folder.
+  Future<void> removeExternalAgentAccount(String name, String account) => _send(
+    Request(
+      method: 'DELETE',
+      path:
+          '/api/external-agents/${Uri.encodeComponent(name)}/accounts/'
+          '${Uri.encodeComponent(account)}',
+    ),
+  );
+
+  /// PUT /api/external-agents/{name}/owner: whose the agent's own sign-in is.
+  Future<void> setExternalAgentOwner(
+    String name,
+    ExternalAgentOwnerUpdate update,
+  ) => _put('/api/external-agents/${Uri.encodeComponent(name)}/owner', update);
+
   // The ACP registry (docs/external-agents/design.md, D1, D2, D7 and D8): what
   // can be installed on this machine, one install as it runs, and the way back
   // to the version it replaced. Nothing is fetched until a person asks: the
@@ -3971,6 +3999,9 @@ const sendCodeTurnInFlight = 'turn_in_flight';
 const sendCodeRefused = 'send_refused';
 const sendCodeOutcomeUnknown = 'send_outcome_unknown';
 const sendCodeNoReceipt = 'no_send_receipt';
+
+/// Only the account's owner may send here: nothing was admitted.
+const sendCodeAccountOwner = 'account_owner';
 
 /// The code a daemon that is updating answers an independent send with: the
 /// work was deferred before its first side effect, so nothing was started and

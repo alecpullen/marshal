@@ -196,6 +196,15 @@ const Map<String, String> clientCalls = {
   'exit':
       'requests only: exiting an agent tears down the worktree the fixture '
       'inspects',
+  'removeExternalAgentAccount':
+      'requests only: external agents are user-global configuration the '
+      'fixture leaves unset',
+  'setExternalAgentAccount':
+      'requests only: external agents are user-global configuration the '
+      'fixture leaves unset',
+  'setExternalAgentOwner':
+      'requests only: external agents are user-global configuration the '
+      'fixture leaves unset',
   'externalAgents':
       'requests only: external agents are user-global configuration the '
       'fixture leaves unset',

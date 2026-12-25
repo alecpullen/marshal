@@ -330,6 +330,9 @@ class _ThreadComposerState extends State<ThreadComposer> {
           final conflict = widget.view.sharing == DraftSharing.conflict
               ? widget.view.draftConflict
               : null;
+          if (model.limitedTo case final name? when !model.readOnly) {
+            return _LimitedComposer(name: name, model: model);
+          }
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -716,6 +719,67 @@ class _ChildComposerState extends State<ChildComposer> {
         }
         return canSteer ? composer : Tip(message: _whyNot, child: composer);
       },
+    );
+  }
+}
+
+/// What stands where the field would be on an account only its owner sends on
+/// (docs/team-accounts, T8): who that is, what the person can still do, and
+/// Stop. The draft stays with the thread.
+class _LimitedComposer extends StatelessWidget {
+  const _LimitedComposer({required this.name, required this.model});
+
+  final String name;
+  final ComposerModel model;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Surface(
+          level: SurfaceLevel.card,
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.s16,
+            vertical: Space.s12,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Only $name sends messages here', style: e.bodyStrong),
+                    const SizedBox(height: Space.s2),
+                    Text(
+                      'You can read, stop it and answer its questions.',
+                      style: e.small.tint(e.muted),
+                    ),
+                  ],
+                ),
+              ),
+              if (model.running) ...[
+                const SizedBox(width: Space.s12),
+                Btn('Stop', onTap: () => unawaited(model.stop())),
+              ],
+            ],
+          ),
+        ),
+        if (model.cancellationRequested && model.running)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s4),
+            child: Text(
+              'Cancellation requested; waiting for it to stop.',
+              style: e.small.tint(e.muted),
+            ),
+          ),
+        if (model.failure case final failure?)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s4),
+            child: Text(failure, style: e.small.tint(e.err)),
+          ),
+      ],
     );
   }
 }

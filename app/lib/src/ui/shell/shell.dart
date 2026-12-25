@@ -998,10 +998,17 @@ class _ShellState extends State<Shell> {
     switch (place.kind) {
       case PlaceKind.settings:
         final leave = widget.onLeaveSettings;
+        // A section's own page — an agent's accounts — names the section it
+        // was opened from, and that way back stays inside Settings.
+        final section = page?.parentLabel;
         return PageBarData(
-          parentLabel: 'Settings',
-          onParent: leave == null ? null : () => _leave(leave),
-          title: SettingsSectionKind.values[sectionIndex(place)].label,
+          parentLabel: section == null ? 'Settings' : 'Settings / $section',
+          onParent: section != null
+              ? page?.onParent
+              : (leave == null ? null : () => _leave(leave)),
+          title: section != null
+              ? page!.title
+              : SettingsSectionKind.values[sectionIndex(place)].label,
           facts: facts,
           actions: [...actions, ?_hostAction()],
         );
@@ -1180,9 +1187,18 @@ class _ShellState extends State<Shell> {
       );
     }
     final choices = _newChoices();
+    // A settings section's own page: its way back stays inside the section,
+    // and the row leaves search and New to the section's page, so the title
+    // has room to be read.
+    final within = widget.place.kind == PlaceKind.settings ? onParent : null;
     return TopBar(
       compact: true,
       leading: switch (!PhoneTabs.isRoot(widget.place) ? _tabs.back : null) {
+        _ when within != null => IconBtn(
+          Glyphs.chevron_left,
+          tooltip: 'Back',
+          onTap: within,
+        ),
         final back? => IconBtn(
           Glyphs.chevron_left,
           tooltip: 'Back',
@@ -1190,12 +1206,17 @@ class _ShellState extends State<Shell> {
         ),
         null => null,
       },
-      search: IconBtn(Glyphs.search, tooltip: 'Search', onTap: _openPalette),
+      search: within != null
+          ? null
+          : IconBtn(Glyphs.search, tooltip: 'Search', onTap: _openPalette),
       title: title,
       subtitle: subtitle,
       extras: extras,
       facts: facts,
-      actions: [...actions, if (choices.isNotEmpty) NewButton(choices)],
+      actions: [
+        ...actions,
+        if (within == null && choices.isNotEmpty) NewButton(choices),
+      ],
     );
   }
 

@@ -270,7 +270,9 @@ class ComposerModel extends ChangeNotifier {
     Future<SendReply> Function(PromptRequest request, String requestID)?
     recordPromptRequest,
     Future<({String name, Uint8List bytes})?> Function()? pick,
+    Future<String?> Function()? limitedTo,
   }) : _prompt = prompt,
+       _readLimit = limitedTo,
        _steer = steer,
        _cancel = cancel,
        _setMode = setMode,
@@ -296,6 +298,7 @@ class ComposerModel extends ChangeNotifier {
     // what a reconnect builds, and it owes that send a reconciliation: this is
     // where "reconcile on reconnect" actually happens.
     if (_recordsSends != null || _receipt != null) _prime();
+    unawaited(_refreshLimit());
   }
 
   /// The composer that drives one session's own routes.
@@ -312,6 +315,7 @@ class ComposerModel extends ChangeNotifier {
     String host = '',
     Iterable<String> Function()? files,
     Future<({String name, Uint8List bytes})?> Function()? pick,
+    Future<String?> Function()? limitedTo,
   }) {
     // The thread's draft is kept on the daemon too, so the same reply can be
     // finished on another device (remote Studio plan 3 task 2). A daemon
@@ -327,6 +331,7 @@ class ComposerModel extends ChangeNotifier {
       ),
     );
     return ComposerModel(
+      limitedTo: limitedTo,
       prompt: (text) => client.prompt(sessionId, PromptRequest(text: text)),
       steer: (text) => client.steer(sessionId, SteerRequest(text: text)),
       cancel: () => client.cancel(sessionId),
@@ -376,6 +381,7 @@ class ComposerModel extends ChangeNotifier {
     CommandOutput? lastResult,
     String? lastResultCommand,
     String? failure,
+    String? limitedTo,
   }) {
     final model = ComposerModel(
       prompt: (_) async {},
@@ -397,6 +403,7 @@ class ComposerModel extends ChangeNotifier {
       .._draftReceipt = draftReceipt
       .._lastResult = lastResult
       .._lastResultCommand = lastResultCommand
+      .._limitedTo = limitedTo
       .._failure = failure;
     return model;
   }
@@ -516,6 +523,22 @@ class ComposerModel extends ChangeNotifier {
   /// Whether the session can only be read. The composer is then one line
   /// saying why (spec decision 12).
   bool get readOnly => _readOnly;
+
+  /// Whose account this conversation runs on, when only they may send a
+  /// message on it and that is not the person here; null when they may.
+  /// Stopping and answering stay theirs either way.
+  String? get limitedTo => _limitedTo;
+  String? _limitedTo;
+  final Future<String?> Function()? _readLimit;
+
+  Future<void> _refreshLimit() async {
+    final read = _readLimit;
+    if (read == null) return;
+    final name = await read();
+    if (_disposed || name == _limitedTo) return;
+    _limitedTo = name;
+    notifyListeners();
+  }
 
   /// Why the session is read-only, in words.
   String? get readOnlyReason => _readOnlyReason;
@@ -1034,6 +1057,8 @@ class ComposerModel extends ChangeNotifier {
     _running = running;
     if (!running) _cancellationRequested = false;
     notifyListeners();
+    // A turn starting or ending is when a limit set elsewhere is noticed.
+    unawaited(_refreshLimit());
   }
 
   /// Sends the draft: a steer while a turn runs, a prompt otherwise.
@@ -1050,7 +1075,7 @@ class ComposerModel extends ChangeNotifier {
     final message = text.trim();
     // One send at a time. Two taps a frame apart would both read `_running`
     // false and post two prompts, and the second is not a steer of the first.
-    if (message.isEmpty || _readOnly || _sending) return;
+    if (message.isEmpty || _readOnly || _limitedTo != null || _sending) return;
     _sending = true;
     try {
       // "/name args" is a command, not a turn: pressing Enter on it runs the
@@ -1288,6 +1313,7 @@ class ComposerModel extends ChangeNotifier {
         view.pendingSend = pending.withStanding(SendStanding.refused);
         _failure = reply.message;
         return;
+      case sendCodeAccountOwner:
       case sendCodeRefused:
         view.pendingSend = pending.withStanding(SendStanding.refused);
         _failure = receipt?.reason?.isNotEmpty == true

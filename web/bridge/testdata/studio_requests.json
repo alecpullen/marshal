@@ -1898,6 +1898,13 @@
     ]
   },
   {
+    "method": "removeExternalAgentAccount",
+    "http": "DELETE",
+    "path": "/api/external-agents/agent-1/accounts/sam",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "removeHost",
     "http": "DELETE",
     "path": "/api/hosts/host-1",
@@ -2301,6 +2308,24 @@
     "body": [
       "id",
       "value"
+    ]
+  },
+  {
+    "method": "setExternalAgentAccount",
+    "http": "PUT",
+    "path": "/api/external-agents/agent-1/accounts/sam",
+    "query": [],
+    "body": [
+      "label"
+    ]
+  },
+  {
+    "method": "setExternalAgentOwner",
+    "http": "PUT",
+    "path": "/api/external-agents/agent-1/owner",
+    "query": [],
+    "body": [
+      "ownerOnly"
     ]
   },
   {

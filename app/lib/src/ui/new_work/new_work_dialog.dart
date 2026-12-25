@@ -162,6 +162,9 @@ class _NewWorkFormState extends State<NewWorkForm> {
                 for (final chip in model.chips)
                   chip.chooseable
                       ? Menu(
+                          sheetTitle: chip.name == NewWorkModel.agentChip
+                              ? 'Who runs it'
+                              : null,
                           choices: [
                             for (final option in chip.options)
                               MenuChoice(

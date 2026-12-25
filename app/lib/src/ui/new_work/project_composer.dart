@@ -303,6 +303,7 @@ class _ProjectComposerState extends State<ProjectComposer> {
             },
             // The whole root, so two projects of one name read as two.
             tooltip: name == 'Project' ? chip.value : chip.note ?? chip.name,
+            sheetTitle: name == NewWorkModel.agentChip ? 'Who runs it' : null,
             choices: [
               if (chip.chooseable)
                 for (final option in chip.options)

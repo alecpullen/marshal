@@ -1035,3 +1035,56 @@ func TestDiscoveryForgeGiteaPaginatesCollections(t *testing.T) {
 		}
 	})
 }
+
+// discoveryActionsChecksServer serves one commit's checks, and on refusal the
+// Actions jobs that stand for them.
+func discoveryActionsChecksServer(t *testing.T, refused bool) *httptest.Server {
+	t.Helper()
+	srv, _ := discoveryRecordingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/acme/widgets/commits/abc123/check-runs":
+			if refused {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"message":"Resource not accessible by personal access token"}`)
+				return
+			}
+			fmt.Fprint(w, `{"check_runs":[{"id":42,"name":"build","conclusion":"failure","status":"completed","html_url":"https://github.com/acme/widgets/actions/runs/55/job/42","details_url":"https://github.com/acme/widgets/actions/runs/55/job/42","app":{"id":15368}}]}`)
+		case "/repos/acme/widgets/actions/runs":
+			fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"id":55,"head_sha":"abc123","pull_requests":[]}]}`)
+		case "/repos/acme/widgets/actions/runs/55/jobs":
+			fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":42,"name":"build","head_sha":"abc123","status":"completed","conclusion":"failure","html_url":"https://github.com/acme/widgets/actions/runs/55/job/42"}]}`)
+		case "/repos/acme/widgets/commits/abc123/status":
+			fmt.Fprint(w, `{"state":"success","statuses":[]}`)
+		default:
+			http.Error(w, `{"message":"unexpected path"}`, http.StatusNotFound)
+		}
+	})
+	return srv
+}
+
+func TestDiscoveryForgeGitHubReadsActionsWhenChecksAreRefused(t *testing.T) {
+	ctx := context.Background()
+	read := func(refused bool) []DiscoveryCheck {
+		srv := discoveryActionsChecksServer(t, refused)
+		repo := discoveryTestRepo("github", srv.URL)
+		repo.URL = "https://github.com/acme/widgets.git"
+		forge, err := DiscoveryForgeFor(repo, srv.Client())
+		if err != nil {
+			t.Fatalf("DiscoveryForgeFor(github) error: %v", err)
+		}
+		checks, err := forge.Checks(ctx, repo, "abc123", discoveryTestCredential())
+		if err != nil {
+			t.Fatalf("Checks error: %v", err)
+		}
+		return checks
+	}
+	got := read(true)
+	want := read(false)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("actions checks = %+v\ncheck runs = %+v", got, want)
+	}
+	if len(got) != 1 || got[0].AppID != githubActionsAppID || got[0].JobID != 42 {
+		t.Fatalf("checks = %+v", got)
+	}
+}

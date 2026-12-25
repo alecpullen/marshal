@@ -201,6 +201,32 @@ func (g *discoveryGitHubForge) Checks(ctx context.Context, repo Repo, ref string
 			} `json:"check_runs"`
 		}
 		if err := doJSON(ctx, g.client, req, &resp); err != nil {
+			if page == 1 && githubChecksRefused(err) && githubActionsReadable(repo) {
+				actionsTruncated := false
+				runs, aerr := githubActionsRuns(ctx, g.actionsPage(repo, cred, &actionsTruncated), base, ref)
+				if aerr != nil {
+					return nil, aerr
+				}
+				for _, r := range newestActionsRunPerName(runs) {
+					check := DiscoveryCheck{
+						Name:       r.Name,
+						Conclusion: r.Conclusion,
+						Status:     r.Status,
+						URL:        r.URL,
+						AppID:      githubActionsAppID,
+					}
+					// An Actions job's link names its job id, which the log
+					// endpoint needs, as a check run's details_url does.
+					if m := githubJobRe.FindStringSubmatch(r.URL); m != nil {
+						check.JobID, _ = strconv.ParseInt(m[1], 10, 64)
+					}
+					checks = append(checks, check)
+				}
+				if actionsTruncated {
+					truncated = true
+				}
+				break
+			}
 			return nil, err
 		}
 		for _, c := range resp.CheckRuns {
@@ -236,6 +262,52 @@ func (g *discoveryGitHubForge) Checks(ctx context.Context, repo Repo, ref string
 		return checks, fmt.Errorf("checks on %s: %w", ref, errDiscoveryTruncated)
 	}
 	return checks, nil
+}
+
+// actionsPage follows githubActionsRuns' pagination with numbered pages over
+// the probe's own requests, keeping the discovery page limit and reporting a
+// full final page as truncation.
+func (g *discoveryGitHubForge) actionsPage(repo Repo, cred Credential, truncated *bool) githubPageFunc {
+	return func(ctx context.Context, path string, out any) (string, error) {
+		u, err := url.Parse(path)
+		if err != nil {
+			return "", err
+		}
+		page := 1
+		if p := u.Query().Get("page"); p != "" {
+			if n, err := strconv.Atoi(p); err == nil && n > 0 {
+				page = n
+			}
+		}
+		q := u.Query()
+		q.Set("per_page", strconv.Itoa(discoveryForgePageSize))
+		q.Set("page", strconv.Itoa(page))
+		u.RawQuery = q.Encode()
+		req, err := g.newRequest(repo, u.String(), cred)
+		if err != nil {
+			return "", err
+		}
+		if err := doJSON(ctx, g.client, req, out); err != nil {
+			return "", err
+		}
+		var rows int
+		switch p := out.(type) {
+		case *githubActionsRunsPage:
+			rows = len(p.Runs)
+		case *githubActionsJobsPage:
+			rows = len(p.Jobs)
+		}
+		if rows < discoveryForgePageSize {
+			return "", nil
+		}
+		if page >= discoveryForgeMaxPages {
+			*truncated = true
+			return "", nil
+		}
+		q.Set("page", strconv.Itoa(page+1))
+		u.RawQuery = q.Encode()
+		return u.String(), nil
+	}
 }
 
 // githubCommitStatus is one commit status as GitHub reports it.

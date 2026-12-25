@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -141,6 +142,24 @@ func githubActionsRuns(ctx context.Context, get githubPageFunc, root, sha string
 		return nil, fmt.Errorf("truncated workflow runs: got %d of %d", count, total)
 	}
 	return out, nil
+}
+
+// newestActionsRunPerName keeps the newest job id for each name, as the check
+// run readers keep the newest check run per name, and sorts them by name.
+func newestActionsRunPerName(runs []factoryRun) []factoryRun {
+	byName := map[string]factoryRun{}
+	for _, r := range runs {
+		old, ok := byName[r.Name]
+		if !ok || r.ID > old.ID {
+			byName[r.Name] = r
+		}
+	}
+	out := make([]factoryRun, 0, len(byName))
+	for _, r := range byName {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // githubActionsRunJobs reads every job of one workflow run, as the check runs

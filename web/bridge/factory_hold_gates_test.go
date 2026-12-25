@@ -74,7 +74,7 @@ func TestHeldItemPushIsRecordedNotAdopted(t *testing.T) {
 	item := FactoryItem{ID: "i1", State: "implementing", Hold: heldFact(),
 		PRs: []FactoryPR{{Number: 7, NodeID: "n7", HeadRef: "b", BaseRef: "main", HeadSHA: "old", State: "open"}}}
 	observed := FactoryObservation{PR: &FactoryPR{Number: 7, NodeID: "n7", HeadRef: "b", BaseRef: "main", HeadSHA: "new", State: "open"}}
-	next, e, err := deriveFactoryEffect(nil, item, observed, now, func(string, string) bool { return true })
+	next, e, err := deriveFactoryEffect(nil, item, observed, now, func(string, string) bool { return true }, nil)
 	if err != nil || e != nil {
 		t.Fatalf("derive = effect %+v err %v, want no effect", e, err)
 	}
@@ -94,7 +94,7 @@ func TestHeldItemRaisesNoDecision(t *testing.T) {
 	item := FactoryItem{ID: "i1", State: "implementing", Hold: heldFact(),
 		PRs: []FactoryPR{{Number: 7, NodeID: "n7", HeadRef: "b", BaseRef: "main", HeadSHA: "old", State: "open"}}}
 	observed := FactoryObservation{PR: &FactoryPR{Number: 7, NodeID: "n7", HeadRef: "b", BaseRef: "main", HeadSHA: "rewritten", State: "open"}}
-	next, _, err := deriveFactoryEffect(nil, item, observed, now, func(string, string) bool { return true })
+	next, _, err := deriveFactoryEffect(nil, item, observed, now, func(string, string) bool { return true }, nil)
 	if err != nil {
 		t.Fatalf("derive: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestHeldReadyItemStaysPut(t *testing.T) {
 	item := FactoryItem{ID: "i1", State: "ready", Hold: heldFact(),
 		PRs: []FactoryPR{{Number: 7, NodeID: "n7", HeadRef: "b", BaseRef: "main", HeadSHA: "aaaa", State: "open"}}}
 	observed := FactoryObservation{PR: &FactoryPR{Number: 7, NodeID: "n7", HeadRef: "b", BaseRef: "main", HeadSHA: "aaaa", State: "open"}}
-	next, _, err := deriveFactoryEffect(nil, item, observed, now, func(string, string) bool { return true })
+	next, _, err := deriveFactoryEffect(nil, item, observed, now, func(string, string) bool { return true }, nil)
 	if err != nil {
 		t.Fatalf("derive: %v", err)
 	}
@@ -532,11 +532,11 @@ func TestHeldPushRecordedOncePerHead(t *testing.T) {
 	item := FactoryItem{ID: "i1", State: "implementing", Hold: heldFact(),
 		PRs: []FactoryPR{{Number: 7, NodeID: "n7", HeadRef: "b", BaseRef: "main", HeadSHA: "old", State: "open"}}}
 	observed := FactoryObservation{PR: &FactoryPR{Number: 7, NodeID: "n7", HeadRef: "b", BaseRef: "main", HeadSHA: "new", State: "open"}}
-	first, _, err := deriveFactoryEffect(nil, item, observed, now, func(string, string) bool { return true })
+	first, _, err := deriveFactoryEffect(nil, item, observed, now, func(string, string) bool { return true }, nil)
 	if err != nil {
 		t.Fatalf("derive: %v", err)
 	}
-	second, _, err := deriveFactoryEffect(nil, first, observed, now.Add(15*time.Second), func(string, string) bool { return true })
+	second, _, err := deriveFactoryEffect(nil, first, observed, now.Add(15*time.Second), func(string, string) bool { return true }, nil)
 	if err != nil {
 		t.Fatalf("second derive: %v", err)
 	}

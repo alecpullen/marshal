@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -206,4 +208,75 @@ func (c *FactoryController) choosePoolRoute(i FactoryItem, kind string, routes [
 		}
 	}
 	return chosen, factoryPoolChoiceReason(tier, missed, extra), true
+}
+
+// implementerMustMove reports whether the item's implementer is on an agent
+// whose route has no room now while another approved route has (L7). It is
+// false for a worker on a Marshal model and for an item with no pool. It takes
+// no c.mu and may be called with it held.
+func (c *FactoryController) implementerMustMove(i FactoryItem) bool {
+	if c == nil || c.store == nil {
+		return false
+	}
+	routes := factoryApprovedPoolRoutes(i, "implement")
+	if len(routes) == 0 {
+		return false
+	}
+	seat, onAgent := factoryWorkerSeat(i, factoryWorker(i, "implementer"))
+	if !onAgent {
+		return false
+	}
+	if _, _, ok := c.choosePoolRoute(i, "implement", []FactoryProviderPoolRoute{seat}); ok {
+		return false
+	}
+	others := make([]FactoryProviderPoolRoute, 0, len(routes))
+	for _, route := range routes {
+		if route != seat {
+			others = append(others, route)
+		}
+	}
+	_, _, ok := c.choosePoolRoute(i, "implement", others)
+	return ok
+}
+
+// factoryWaitRoutes are the approved routes a pooled step of kind may wait on.
+// A parked-or-live implementer that can move to another worker waits on every
+// route, so an item that can move is never shown as waiting; one that cannot
+// waits on the routes its own worker may run on (L6).
+func (c *FactoryController) factoryWaitRoutes(i FactoryItem, kind string) []FactoryProviderPoolRoute {
+	routes := factoryApprovedPoolRoutes(i, kind)
+	if kind != "implement" || c.implementerMustMove(i) {
+		return routes
+	}
+	return factorySeatRoutes(i, routes, factoryWorker(i, "implementer"))
+}
+
+// parkForAgentMove settles the live implementer turn e, which found no room on
+// its agent, so its worker parks and the next pass starts a new implementer on
+// another route in the same round (provider lists L7). It reports whether the
+// park was prepared; when it was not, nothing changed. The caller holds c.mu.
+func (c *FactoryController) parkForAgentMove(i FactoryItem, e FactoryEffect, seat FactoryProviderPoolRoute) bool {
+	agent, _ := factoryPoolAgentRoute(seat)
+	msg := fmt.Sprintf("%s has no room, so another worker takes over this round", agent.Agent)
+	now := c.now()
+	errNoMove := errors.New("factory: the turn cannot move to another worker")
+	_, err := c.internalUpdate(i, "provider_limited", func(dst *FactoryItem) error {
+		if len(dst.Effects) == 0 {
+			return ErrFactoryConflict
+		}
+		last := dst.Effects[len(dst.Effects)-1]
+		if last.ID != e.ID || last.Status != "prepared" {
+			return ErrFactoryConflict
+		}
+		if !factorySettleParkedTurn(dst, last, msg, now, false) {
+			return errNoMove
+		}
+		dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventProviderLimited, EffectID: e.ID, Message: msg})
+		return nil
+	})
+	if err != nil {
+		return false
+	}
+	c.Wake()
+	return true
 }

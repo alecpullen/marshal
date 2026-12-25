@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -828,4 +829,218 @@ func TestAnAgentPoolWorkersPromptHasNoDelegation(t *testing.T) {
 	if strings.Contains(build(&agentSeat), "Delegation:") {
 		t.Fatal("an agent worker's prompt has a delegation section")
 	}
+}
+
+// agentLimitEffects is the failover fake with one addition: the first implement
+// turn that runs on an agent route is refused by that agent's limit, which
+// names the agent as the provider. Every other effect is the fake's own.
+type agentLimitEffects struct {
+	*poolFailoverEffects
+	mu      sync.Mutex
+	limited bool
+}
+
+func (f *agentLimitEffects) Execute(ctx context.Context, item FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
+	f.mu.Lock()
+	hit := f.limited && e.Kind == "implement" && e.PoolRoute != nil && strings.HasPrefix(e.PoolRoute.Model, "agent:")
+	if hit {
+		f.limited = false
+	}
+	f.mu.Unlock()
+	switch e.Kind {
+	case "seed":
+		// A replacement worker's checkout is seeded at the round's head, as a
+		// worker's first step is, so its first implement turn can run.
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "head", TreeSHA: "tree"}, nil
+	case "publish":
+		return FactoryOutcome{EffectID: e.ID, Confirmed: true, HeadSHA: "head", TreeSHA: "tree"}, nil
+	}
+	if hit {
+		f.poolFailoverEffects.mu.Lock()
+		f.poolFailoverEffects.turns = append(f.poolFailoverEffects.turns, e.PoolRoute.Model)
+		f.poolFailoverEffects.mu.Unlock()
+		return FactoryOutcome{EffectID: e.ID}, &childError{Code: -32000, Message: limitMessageFor("agent:claude", `{"error":"you have reached your session usage limit"}`)}
+	}
+	return f.poolFailoverEffects.Execute(ctx, item, e)
+}
+
+// agentMoveController is a controller over the store whose effects are the
+// agent-limit fake, with the clock held still until a test moves it.
+func agentMoveController(t *testing.T, s *FactoryStore, limited bool) (*FactoryController, *safeClock) {
+	t.Helper()
+	if _, _, err := s.PutHostSettings(agentChoiceSettings(), ""); err != nil {
+		t.Fatal(err)
+	}
+	clock := &safeClock{at: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
+	fx := &agentLimitEffects{
+		poolFailoverEffects: &poolFailoverEffects{obs: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}},
+		limited:             limited,
+	}
+	c := NewFactoryController(s, fx, clock.now)
+	c.admitAfterRecovery()
+	t.Cleanup(func() { c.Quiesce() })
+	return c, clock
+}
+
+// TestAnAgentThatRunsOutMidTurnIsReplaced pins that an agent's limit ends its
+// turn, the worker parks, and a new implementer starts on the model route in
+// the same round.
+func TestAnAgentThatRunsOutMidTurnIsReplaced(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentMoveController(t, store, true)
+	seat := agentPoolHaiku
+	item := agentChoiceItem(t, store, "mid-turn", true, &seat, clock.now())
+	waitFor(t, 5*time.Second, "the new implementer to start on the model route", func() bool {
+		if err := c.tick(context.Background()); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+		cur := getItem(t, store, item.ID)
+		if !scheduleHasHistory(cur, factoryEventProviderLimited) {
+			return false
+		}
+		for n := range cur.Effects {
+			e := cur.Effects[n]
+			if e.Kind == "spawn" && e.Status == "completed" && e.PoolRoute != nil && e.PoolRoute.Model == "beta/model" {
+				return true
+			}
+		}
+		return false
+	})
+	cur := getItem(t, store, item.ID)
+	// The round the limited turn opened is the one the replacement takes over:
+	// the replacement opens no round of its own.
+	if len(cur.Rounds) > 1 {
+		t.Fatalf("the replacement opened %d rounds, want no round beyond the limited turn's", len(cur.Rounds))
+	}
+	limited := agentChoiceEffect(t, cur, item.Effects[1].ID)
+	if limited.Round != 1 {
+		t.Fatalf("the limited turn is round %d, want round 1", limited.Round)
+	}
+	if provider, _, waiting := c.providerWait(cur); waiting {
+		t.Fatalf("the item waits on %q while the model route is free", provider)
+	}
+	// The item continues on the model's side: its next step is not a move back
+	// to the agent, which is paused.
+	_, next, err := advanceFactoryGated(c.factoryNeedView(), cur, FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}, clock.now(), nil, c.implementerMustMove)
+	if err != nil {
+		t.Fatalf("derive: %v", err)
+	}
+	if next != nil && next.Kind == "spawn" && next.PoolRoute != nil && next.PoolRoute.Model == "agent:claude/haiku" {
+		t.Fatal("the item moved back to the paused agent")
+	}
+}
+
+// TestAnAgentAtItsThresholdIsReplacedBeforeItsTurn pins that an agent at its
+// plan threshold hands its round to a model before its turn starts.
+func TestAnAgentAtItsThresholdIsReplacedBeforeItsTurn(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	clock := &safeClock{at: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
+	usage := newPlanUsageStub(reading("agent:claude", "week", 0.98, 40*time.Minute, clock.at))
+	if _, _, err := store.PutHostSettings(agentChoiceSettings(), ""); err != nil {
+		t.Fatal(err)
+	}
+	fx := &poolFailoverEffects{obs: FactoryObservation{BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true}}
+	c := NewFactoryController(store, fx, clock.now)
+	c.SetPlanUsage(usage.seam())
+	c.admitAfterRecovery()
+	defer c.Quiesce()
+	seat := agentPoolHaiku
+	item := agentChoiceItem(t, store, "threshold", true, &seat, clock.now())
+	got := dispatchAgentChoice(t, c, store, item, item.Effects[1].ID)
+	if !scheduleHasHistory(got, factoryEventProviderLimited) {
+		t.Fatalf("an agent at its threshold did not hand its round over: %+v", got.History)
+	}
+	if e := agentChoiceEffect(t, got, item.Effects[1].ID); e.PoolRoute != nil {
+		t.Fatalf("the agent's turn ran on %+v at its threshold", e.PoolRoute)
+	}
+}
+
+// TestAnItemWaitsWhenNoOtherRouteIsFree pins that an item whose agent and every
+// other route are paused waits on its own agent, and is not moved.
+func TestAnItemWaitsWhenNoOtherRouteIsFree(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentChoiceController(t, store)
+	seat := agentPoolHaiku
+	item := agentChoiceItem(t, store, "waits", true, &seat, clock.now())
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "beta", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	if c.implementerMustMove(item) {
+		t.Fatal("an item with no free route to move to is due a move")
+	}
+	provider, _, waiting := c.providerWait(item)
+	if !waiting || provider != "agent:claude" {
+		t.Fatalf("wait = %q, %v; want the item to wait on its agent", provider, waiting)
+	}
+}
+
+// TestAnAgentWithRoomIsResumed pins that a parked implementer whose agent has
+// room again is resumed, not replaced.
+func TestAnAgentWithRoomIsResumed(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentChoiceController(t, store)
+	seat := agentPoolHaiku
+	item := agentChoiceItem(t, store, "resumed", true, &seat, clock.now())
+	parkAgentWorker(t, store, c, item, clock)
+	clock.advance(3 * time.Minute)
+	resumed := false
+	waitFor(t, 5*time.Second, "the parked worker to resume on its agent", func() bool {
+		if err := c.tick(context.Background()); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+		cur := getItem(t, store, item.ID)
+		for _, e := range cur.Effects {
+			if e.Kind == "spawn" && e.PoolRoute != nil && e.PoolRoute.Model == "beta/model" {
+				t.Fatalf("a parked implementer whose agent has room was replaced by %+v", e)
+			}
+			if e.Kind == "resume" && e.Status == "completed" {
+				resumed = true
+			}
+		}
+		return resumed
+	})
+}
+
+// TestAModelWorkerIsNeverReplacedByTheMove pins that a worker on a Marshal
+// model is never handed to another route by the agent move.
+func TestAModelWorkerIsNeverReplacedByTheMove(t *testing.T) {
+	store, err := OpenFactoryStore(filepath.Join(t.TempDir(), "factory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, clock := agentChoiceController(t, store)
+	seat := FactoryProviderPoolRoute{Model: "beta/model"}
+	item := agentChoiceItem(t, store, "model-move", true, &seat, clock.now())
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "beta", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	if c.implementerMustMove(item) {
+		t.Fatal("a model worker is due a move to an agent")
+	}
+}
+
+// parkAgentWorker drives an agent's implement turn into a park: the agent is
+// paused, the turn is dispatched and found no room, and the worker parks.
+func parkAgentWorker(t *testing.T, store *FactoryStore, c *FactoryController, item FactoryItem, clock *safeClock) FactoryItem {
+	t.Helper()
+	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
+	got := dispatchAgentChoice(t, c, store, item, item.Effects[1].ID)
+	if !scheduleHasHistory(got, factoryEventProviderLimited) {
+		t.Fatalf("the implement turn did not park its worker: %+v", got.Effects)
+	}
+	return got
 }

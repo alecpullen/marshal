@@ -195,7 +195,7 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind, role string) (fact
 	if stepRole == "" {
 		return factoryProviderHold{}, false
 	}
-	if routes := factoryApprovedPoolRoutes(i, factoryProviderStepKind(kind, stepRole)); len(routes) > 0 {
+	if routes := c.factoryWaitRoutes(i, factoryProviderStepKind(kind, stepRole)); len(routes) > 0 {
 		return c.poolProviderHeld(i, routes, kind, seam, float64(percent)/100)
 	}
 	provider := factoryRouteProvider(i, stepRole)

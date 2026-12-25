@@ -1892,7 +1892,7 @@ func AdvanceFactory(item FactoryItem, observed FactoryObservation, now time.Time
 // item, a resume's next step) derives everything else and treats the stack's own
 // record as the only evidence of a moved need.
 func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time) (FactoryItem, *FactoryEffect, error) {
-	return advanceFactoryGated(view, item, observed, now, nil)
+	return advanceFactoryGated(view, item, observed, now, nil, nil)
 }
 
 // advanceFactoryGated is advanceFactory with the scheduler's step gate. When
@@ -1911,8 +1911,11 @@ func advanceFactory(view factoryItemView, item FactoryItem, observed FactoryObse
 // person with a repeated_failure decision instead, and the derivation is thrown
 // away with it, so a loop of any kind is interrupted here rather than at the
 // path that happened to be retrying.
-func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind, role string) bool) (FactoryItem, *FactoryEffect, error) {
-	next, e, err := deriveFactoryEffect(view, item, observed, now, stepGate)
+//
+// mustMove answers whether a parked implementer's turn goes to a new worker
+// rather than resuming the parked one (provider lists L7); nil never moves one.
+func advanceFactoryGated(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind, role string) bool, mustMove func(FactoryItem) bool) (FactoryItem, *FactoryEffect, error) {
+	next, e, err := deriveFactoryEffect(view, item, observed, now, stepGate, mustMove)
 	if err != nil || e == nil {
 		return next, e, err
 	}
@@ -1931,7 +1934,7 @@ func advanceFactoryGated(view factoryItemView, item FactoryItem, observed Factor
 
 // deriveFactoryEffect is the derivation advanceFactoryGated guards: one next
 // effect from the item's durable state and the fresh observation, or none.
-func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind, role string) bool) (FactoryItem, *FactoryEffect, error) {
+func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed FactoryObservation, now time.Time, stepGate func(kind, role string) bool, mustMove func(FactoryItem) bool) (FactoryItem, *FactoryEffect, error) {
 	i := factoryCopy(item)
 	now = now.UTC()
 	if i.State == "queued" && i.BaseSHA == "" {
@@ -3632,6 +3635,16 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				kind, role, round = "resume", "reviewer", 0
 			}
 		}
+	}
+	// A parked implementer whose agent has no room, while another approved route
+	// has, is not resumed: a new implementer starts on that route in the same
+	// round (provider lists L7). A resume that leads to a restack, an update, a
+	// describe, a conflict repair or a check repair waits for its agent instead.
+	if mustMove != nil && kind == "resume" && role == "implementer" &&
+		(resumeTo == "" || resumeTo == "implement") && base == "" && directCI == nil &&
+		conflictRepair == "" && factoryUnpublishedRoundStep(i) == "" &&
+		(factoryParkedResumeTo(i) == "" || factoryParkedResumeTo(i) == "implement") && mustMove(i) {
+		kind, round = "spawn", 0
 	}
 	if stepGate != nil && factoryLaneEffects[kind] && !stepGate(kind, role) {
 		return i, nil, nil
@@ -8415,7 +8428,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		gatedKind, gatedRole = kind, role
 		return false
 	}
-	next, e, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), stepGate)
+	next, e, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), stepGate, c.implementerMustMove)
 	if err != nil {
 		return err
 	}
@@ -8739,12 +8752,28 @@ func (c *FactoryController) dispatchAdmitted(ctx context.Context, i FactoryItem,
 		if routes := factoryDispatchPoolRoutes(i, e); len(routes) > 0 {
 			route, reason, ok := c.choosePoolRoute(i, e.Kind, routes)
 			if !ok {
+				// A live implementer whose agent has no room, while another
+				// route has, hands its round to a new worker rather than wait
+				// (provider lists L7). When the park cannot be prepared the turn
+				// waits as it always did.
+				if seat, onSeat := factoryWorkerSeat(i, e.Worker); e.Kind == "implement" && onSeat && c.implementerMustMove(i) {
+					if c.parkForAgentMove(i, e, seat) {
+						c.mu.Unlock()
+						return nil
+					}
+				}
 				c.mu.Unlock()
 				c.notePoolWant(i, e.Kind, e.WorkerRole)
 				return nil
 			}
 			poolRoute = &route
 			poolReason = reason
+			if e.Kind == "spawn" {
+				// A spawn on a pool route replaces the worker whose provider
+				// limit stopped the item, so the item no longer waits on that
+				// provider (provider lists L7).
+				factoryLocked(&c.obsMu, func() { delete(c.obs.providerItems, i.ID) })
+			}
 		}
 	}
 	// Reserve before prepared → dispatched. A drain that is installing or draining

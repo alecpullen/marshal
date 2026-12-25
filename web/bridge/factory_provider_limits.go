@@ -475,7 +475,7 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 	// one its state or its last effect names: a reviewer park is followed by the
 	// implementer's repair, not another review.
 	if kind, role := c.factoryNextWorkerTurn(i); factoryPooledTurn(factoryProviderStepKind(kind, role)) {
-		if routes := factoryApprovedPoolRoutes(i, factoryProviderStepKind(kind, role)); len(routes) > 0 {
+		if routes := c.factoryWaitRoutes(i, factoryProviderStepKind(kind, role)); len(routes) > 0 {
 			return c.poolProviderWait(routes, now)
 		}
 	}

@@ -93,19 +93,28 @@ func (g *factoryGit) carryUnfinishedWork(ctx context.Context, item FactoryItem, 
 	}
 	// The unfinished work is snapshotted on the first worker's head, under a
 	// ref of its own. The index is restored and the ref removed on every path.
-	// The cleanup runs even when the caller's context is already cancelled
-	// (quiesce, shutdown), so the parked worker's index and ref are never left
-	// behind by a cancelled spawn.
-	cleanup := context.WithoutCancel(ctx)
-	staged, kept := false, false
+	// Cleanup runs on a bounded context detached from the caller's cancellation
+	// (factoryGitAbortCtx), so a cancelled spawn still restores the parked
+	// worker's index and ref, and a wedged git cannot hold the spawn forever.
+	// landed is the new checkout's branch moved onto the snapshot; settled is
+	// it standing on the first worker's head with the work carried. A branch
+	// that landed and never settled is put back on its own head.
+	staged, kept, landed, settled := false, false, false, false
 	defer func() {
+		cctx, cancel := factoryGitAbortCtx(ctx)
+		defer cancel()
+		if landed && !settled {
+			if _, rerr := g.git(cctx, toDir, "reset", "--hard", toHead); rerr != nil {
+				slog.Default().Warn("webbridge: a handover could not put the new worker's branch back after a failed carry", "item", item.ID, "head", toHead, "err", rerr)
+			}
+		}
 		if staged {
-			if _, rerr := g.git(cleanup, fromDir, "reset", "--quiet", "HEAD"); rerr != nil {
+			if _, rerr := g.git(cctx, fromDir, "reset", "--quiet", "HEAD"); rerr != nil {
 				slog.Default().Warn("webbridge: a handover could not restore the first worker's index", "item", item.ID, "err", rerr)
 			}
 		}
 		if kept {
-			if _, rerr := g.git(cleanup, fromDir, "update-ref", "-d", ref); rerr != nil {
+			if _, rerr := g.git(cctx, fromDir, "update-ref", "-d", ref); rerr != nil {
 				slog.Default().Warn("webbridge: a handover could not remove its ref", "item", item.ID, "ref", ref, "err", rerr)
 			}
 		}
@@ -139,9 +148,11 @@ func (g *factoryGit) carryUnfinishedWork(ctx context.Context, item FactoryItem, 
 	if _, err := g.git(ctx, toDir, "reset", "--hard", snap); err != nil {
 		return false, err
 	}
+	landed = true
 	if _, err := g.git(ctx, toDir, "reset", "--quiet", head); err != nil {
 		return false, err
 	}
+	settled = true
 	// The carry is recorded in the new checkout, under the spawn effect that
 	// started the worker, so the worker's first turn knows it was told of the
 	// unfinished work and a turn after a failed carry is not.

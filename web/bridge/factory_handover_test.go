@@ -2,7 +2,9 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -302,4 +304,69 @@ func TestAFailedCarryDoesNotFailTheSpawn(t *testing.T) {
 	if head := gitText(t, fx.toDir, "rev-parse", "HEAD"); head != fx.base {
 		t.Fatalf("the spawn hook moved the new checkout to %s", head)
 	}
+}
+
+// TestAFailedSecondResetPutsTheBranchBack pins that a carry which fails after
+// the new checkout's branch has moved onto the snapshot puts that branch back on
+// its own head, so the caller's "starts from the last published commit" is what
+// the checkout holds. The first worker keeps its index and its ref.
+func TestAFailedSecondResetPutsTheBranchBack(t *testing.T) {
+	fx := newHandoverFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(fx.fromDir, "work.txt"), []byte("committed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, fx.fromDir, "add", "work.txt")
+	gitText(t, fx.fromDir, "commit", "-m", "the first worker")
+	if err := os.WriteFile(filepath.Join(fx.fromDir, "work.txt"), []byte("edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fromStatus := handoverStatus(t, fx.fromDir)
+
+	// Fail, once, the reset that moves the new checkout onto the first worker's
+	// head. Every other git call runs for real.
+	injected := false
+	fx.g.fleet.git.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+		if !injected && dir == fx.toDir && hasArg(args, "reset") && hasArg(args, "--quiet") {
+			injected = true
+			return nil, errors.New("injected failure of the second reset")
+		}
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		return cmd.CombinedOutput()
+	}
+
+	carried, err := fx.g.carryUnfinishedWork(ctx, fx.item, fx.from, fx.to, fx.to.SpawnEffectID)
+	if !injected {
+		t.Fatal("the second reset was never reached, so the failure was not exercised")
+	}
+	if err == nil || carried {
+		t.Fatalf("carry = %v, %v; want the failure reported", carried, err)
+	}
+	if head := gitText(t, fx.toDir, "rev-parse", "HEAD"); head != fx.base {
+		t.Fatalf("the new branch was left on %s after a failed carry, want its own head %s", head, fx.base)
+	}
+	if status := handoverStatus(t, fx.toDir); status != "" {
+		t.Fatalf("the new checkout holds changes after a failed carry: %q", status)
+	}
+	if cfg := gitText(t, fx.toDir, "config", "--local", "--list"); strings.Contains(cfg, factoryCarriedConfigKey+"=") {
+		t.Fatalf("a failed carry recorded a carry:\n%s", cfg)
+	}
+	if status := handoverStatus(t, fx.fromDir); status != fromStatus {
+		t.Fatalf("the first checkout's status changed from %q to %q", fromStatus, status)
+	}
+	if refs := gitText(t, fx.fromDir, "for-each-ref", "refs/marshal/factory-handover/"); refs != "" {
+		t.Fatalf("a handover ref was left behind: %s", refs)
+	}
+}
+
+// hasArg reports whether args contains want.
+func hasArg(args []string, want string) bool {
+	for _, a := range args {
+		if a == want {
+			return true
+		}
+	}
+	return false
 }

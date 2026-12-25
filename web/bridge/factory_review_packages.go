@@ -73,24 +73,39 @@ func (w *factoryWorkers) writeReviewPackages(ctx context.Context, item FactoryIt
 	}
 	tmp, err := os.CreateTemp(gitDir, ".marshal-packages-*")
 	if err != nil {
+		dropStaleReviewPackages(path)
 		return fmt.Errorf("create temporary package reference: %w", err)
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	if _, err := tmp.WriteString(target + "\n"); err != nil {
 		_ = tmp.Close()
+		dropStaleReviewPackages(path)
 		return fmt.Errorf("write %s: %w", reviewPackagesFile, err)
 	}
 	if err := tmp.Close(); err != nil {
+		dropStaleReviewPackages(path)
 		return fmt.Errorf("close %s: %w", reviewPackagesFile, err)
 	}
 	if err := os.Chmod(tmpName, 0o600); err != nil {
+		dropStaleReviewPackages(path)
 		return fmt.Errorf("chmod %s: %w", reviewPackagesFile, err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
+		dropStaleReviewPackages(path)
 		return fmt.Errorf("rename %s: %w", reviewPackagesFile, err)
 	}
 	return nil
+}
+
+// dropStaleReviewPackages removes a previous review's package reference after
+// this review failed to replace it, so the reviewer runs without the
+// implementer's packages instead of with a stale one.
+func dropStaleReviewPackages(path string) {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		slog.Default().Warn("webbridge: stale reviewer package reference could not be removed",
+			"path", path, "err", err)
+	}
 }
 
 // currentFactoryApproval returns the item's latest approval.
@@ -119,8 +134,12 @@ func (w *factoryWorkers) reviewImplementerCheckout(item FactoryItem, effect Fact
 		}
 		// A route-only approval revision still stands for the same approved
 		// work, and a worker journalled before ApprovalRevision existed (zero)
-		// belongs to the newest approval.
-		if worker.ApprovalRevision != 0 && !factoryRevisionsAlike(item, worker.ApprovalRevision, revision) {
+		// belongs to the newest approval — never to an older one.
+		if worker.ApprovalRevision == 0 {
+			if !factoryRevisionCurrent(item, revision) {
+				continue
+			}
+		} else if !factoryRevisionsAlike(item, worker.ApprovalRevision, revision) {
 			continue
 		}
 		newest = &worker

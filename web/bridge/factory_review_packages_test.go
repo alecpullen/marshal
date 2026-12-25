@@ -118,6 +118,41 @@ func TestReviewPackagesFollowsRouteOnlyAndLegacyRevisions(t *testing.T) {
 	}
 }
 
+// TestReviewPackagesZeroRevisionIgnoresOlderApproval: a legacy implementer
+// record (no revision) belongs to the newest approval only, so a review of an
+// older approval does not pick it up.
+func TestReviewPackagesZeroRevisionIgnoresOlderApproval(t *testing.T) {
+	w, worker, _ := reviewPackagesFixture(t)
+	addImplementer(t, w, "impl-legacy")
+	item := reviewPackagesItem(FactoryWorker{AgentID: "impl-legacy", Role: "implementer", ApprovalRevision: 0})
+	item.Approvals = []FactoryApproval{{Revision: 1}, {Revision: 2}}
+	effect := FactoryEffect{ID: "review-1", Kind: "review", ApprovalRevision: 1}
+	if err := w.writeReviewPackages(context.Background(), item, effect, worker); err != nil {
+		t.Fatalf("writeReviewPackages: %v", err)
+	}
+	a, _ := w.fleet.ws.Agent(worker.AgentID)
+	path := filepath.Join(a.Project, ".git", reviewPackagesFile)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("marshal-packages named a legacy implementer for an older approval: %v", err)
+	}
+}
+
+// TestDropStaleReviewPackagesRemovesPreviousReference: a failed write drops
+// the previous review's reference instead of leaving it behind.
+func TestDropStaleReviewPackagesRemovesPreviousReference(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, reviewPackagesFile)
+	if err := os.WriteFile(path, []byte("/stale/checkout\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropStaleReviewPackages(path)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("stale marshal-packages still exists: %v", err)
+	}
+	// A missing file is not an error and does not panic.
+	dropStaleReviewPackages(path)
+}
+
 // TestReviewPackagesFollowsPeerHostedImplementer: a review running on the peer
 // that hosts its own implementer finds it through the local workspace store,
 // even though the journalled worker names the host as the home does.

@@ -15,6 +15,7 @@ import (
 	"marshal/internal/interaction"
 	"marshal/internal/tools/policy"
 	"marshal/internal/tools/registry"
+	"marshal/internal/worktree"
 )
 
 // containingTestRunner is a runner that can contain (or says it can) and
@@ -65,6 +66,7 @@ type containedFixture struct {
 	runner     *containingTestRunner
 	jobs       *JobManager
 	authorizer *policy.Authorizer
+	reg        *registry.Registry
 	tool       registry.Tool
 }
 
@@ -95,7 +97,7 @@ func newContainedFixture(t *testing.T, runner *containingTestRunner, mode intera
 	if !ok {
 		t.Fatal("shell.run is not registered")
 	}
-	return &containedFixture{root: root, state: state, runner: runner, jobs: jobs, authorizer: authorizer, tool: tool}
+	return &containedFixture{root: root, state: state, runner: runner, jobs: jobs, authorizer: authorizer, reg: reg, tool: tool}
 }
 
 func (f *containedFixture) invoke(t *testing.T, command string, extraArgs string) (registry.ToolResult, error) {
@@ -268,6 +270,30 @@ func TestActIsNeverContained(t *testing.T) {
 	}
 	if facts.Contain {
 		t.Fatal("Act prepared a contained command")
+	}
+}
+
+// TestSetupHookRefusalStaysUncontained: a setup hook the verify grant refuses
+// is refused with today's verify answer, not offered the throwaway sandbox
+// (whose changes would be discarded, leaving the fresh worktree unset up).
+func TestSetupHookRefusalStaysUncontained(t *testing.T) {
+	runner := &containingTestRunner{can: true}
+	f := newContainedFixture(t, runner, interaction.ModeAsk, true)
+	plan := worktree.SetupPlan{Hooks: []config.WorktreeSetupHook{
+		{Command: "sed -i s/a/b/ f.go", TimeoutSeconds: 30},
+	}}
+	warnings, err := RunSetupPlan(context.Background(), plan, f.reg, f.authorizer, f.jobs, nil)
+	if err == nil {
+		t.Fatalf("RunSetupPlan = nil, want the verify refusal (warnings %v)", warnings)
+	}
+	if errors.Is(err, ErrCannotContain) {
+		t.Fatalf("setup hook failed with ErrCannotContain instead of the verify refusal: %v", err)
+	}
+	if !strings.Contains(err.Error(), "was not run") {
+		t.Fatalf("err = %v, want a refusal that names the hook", err)
+	}
+	if got := len(runner.requests()); got != 0 {
+		t.Fatalf("runner requests = %d, want none: a refused hook launches nothing", got)
 	}
 }
 

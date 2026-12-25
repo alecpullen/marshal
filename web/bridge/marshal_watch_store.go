@@ -172,6 +172,9 @@ type marshalWatcherState struct {
 	// telling nothing, then and later, about the items that appear from an
 	// empty journal.
 	FirstPassDone bool `json:"firstPassDone,omitempty"`
+	// RoutineHeldAt is when the oldest held routine change was held, zero
+	// when none is (W3).
+	RoutineHeldAt time.Time `json:"routineHeldAt,omitempty"`
 }
 
 // marshalWatchStore owns the watch on disk. Every mutation is serialized under

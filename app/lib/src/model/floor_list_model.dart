@@ -900,8 +900,10 @@ String _queuedNowLine(
   }
   // No status, or a party a newer bridge named: the item's own needs are the
   // only evidence there is, and an absent one is not a free lane.
-  final title = _neededTitle(null, needs, titles);
-  return title == null ? 'Waits for its turn' : 'Waits for ${_quoted(title)}';
+  final id = _neededId(null, needs);
+  if (id == null) return 'Waits for its turn';
+  final title = titles[id];
+  return title == null ? 'Waits for a need' : 'Waits for ${_quoted(title)}';
 }
 
 /// Whether the item waits on its worker, the one party a reason beside the
@@ -941,6 +943,14 @@ String _firstLine(String text) {
 /// "Waits for “Claude's plan usage”".
 String _quoted(String title) => '\u201C$title\u201D';
 
+/// The id of the item a need wait names: the first of the status's
+/// `waitingItems`, else the first of [needs]. Null when neither names one.
+String? _neededId(FactoryItemStatus? status, List<String> needs) {
+  final names = status?.waitingItems ?? const <String>[];
+  if (names.isNotEmpty) return names.first;
+  return needs.isEmpty ? null : needs.first;
+}
+
 /// The title of the item a need wait names: the first of the status's
 /// `waitingItems`, else the first of [needs]. Null when neither names one, or
 /// when [titles] does not hold it.
@@ -949,12 +959,7 @@ String? _neededTitle(
   List<String> needs,
   Map<String, String> titles,
 ) {
-  final names = status?.waitingItems ?? const <String>[];
-  final id = names.isNotEmpty
-      ? names.first
-      : needs.isNotEmpty
-      ? needs.first
-      : null;
+  final id = _neededId(status, needs);
   return id == null ? null : titles[id];
 }
 

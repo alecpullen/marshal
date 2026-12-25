@@ -464,6 +464,7 @@ class BacklogPickerModel extends ChangeNotifier {
         ];
       } catch (error) {
         _outcome = 'Those could not be chosen. ${describeFailure(error)}';
+        _lastDropped = const [];
         notifyListeners();
         return;
       }
@@ -590,12 +591,18 @@ class BacklogPickerModel extends ChangeNotifier {
     try {
       for (final pick in picks) {
         final ids = [pick.id, ...pick.also];
-        String? reason;
-        var ownFailed = false;
+        final titles = <String, String>{pick.id: pick.title};
+        final reasons = <String, String>{};
         for (final id in ids) {
           try {
             final entry = await _bridge.backlogEntry(id);
+            titles[id] = entry.title;
             if (entry.state == 'open') continue;
+            final why = _reopenRefusal(entry);
+            if (why != null) {
+              reasons[id] = why;
+              continue;
+            }
             await _bridge.updateBacklogEntry(
               id,
               BacklogEntryUpdate(
@@ -605,14 +612,16 @@ class BacklogPickerModel extends ChangeNotifier {
               ),
             );
           } on BridgeFailure catch (error) {
-            if (id == pick.id) ownFailed = true;
-            reason = describeFailure(error);
+            reasons[id] = switch (error.status) {
+              404 => 'it no longer exists',
+              409 => 'it changed since it was read',
+              _ => describeFailure(error),
+            };
           }
         }
-        if (ownFailed) {
-          refused.add('“${pick.title}”, because $reason');
-        } else {
-          reopened++;
+        if (!reasons.containsKey(pick.id)) reopened++;
+        for (final MapEntry(:key, :value) in reasons.entries) {
+          refused.add('“${titles[key] ?? pick.title}”, because $value');
         }
       }
     } catch (error) {
@@ -629,6 +638,16 @@ class BacklogPickerModel extends ChangeNotifier {
     notifyListeners();
     await load();
   }
+
+  /// Why an entry that is no longer dropped cannot be reopened, in the words a
+  /// failed drop uses: work has started on it, it is already done, or it was
+  /// deleted. Null while it is dropped and can be reopened.
+  String? _reopenRefusal(BacklogEntry entry) => switch (entry.state) {
+    'started' => 'work has started on it',
+    'done' => 'it is already done',
+    'deleted' => 'it was deleted',
+    _ => null,
+  };
 
   /// Why [pick] was left alone, from the entry as stored now.
   Future<String> _why(BacklogPick pick, BridgeFailure? failure) async {

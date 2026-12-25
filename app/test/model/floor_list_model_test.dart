@@ -1308,6 +1308,20 @@ void main() {
       );
     });
 
+    test('an unlisted need under a named party is still called a need', () {
+      // The bridge named a party the Floor does not know, and the item's own
+      // need is not on this Floor either: it waits for a need, not its turn.
+      final item = itemWaiting(
+        'item-2',
+        state: 'queued',
+        needs: const ['elsewhere'],
+      );
+      expect(
+        queuedLine(item, {('strix', 'item-2'): statusOf(waitingOn: 'newer')}),
+        'Waits for a need',
+      );
+    });
+
     test('a need with no item listed is not called a lane either', () {
       final item = itemWaiting('item-2', state: 'queued');
       expect(

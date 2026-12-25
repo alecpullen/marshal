@@ -635,23 +635,36 @@ func floorQueuedNowLine(order floorOrder, status *contract.FactoryItemStatus, ti
 	}
 	// No status, or a party a newer bridge named: the item's own needs are the
 	// only evidence there is, and an absent one is not a free lane.
-	if title, known := floorNeededTitle(nil, needs, titles); known {
+	id, named := floorNeededID(nil, needs)
+	if !named {
+		return "Waits for its turn"
+	}
+	if title, known := titles[id]; known {
 		return "Waits for " + floorQuoted(title)
 	}
-	return "Waits for its turn"
+	return "Waits for a need"
+}
+
+// floorNeededID is the id of the item a need wait names: the first of the
+// status's WaitingItems, else the first of needs. ok is false when neither
+// names one.
+func floorNeededID(status *contract.FactoryItemStatus, needs []string) (string, bool) {
+	switch {
+	case status != nil && len(status.WaitingItems) > 0:
+		return status.WaitingItems[0], true
+	case len(needs) > 0:
+		return needs[0], true
+	default:
+		return "", false
+	}
 }
 
 // floorNeededTitle is the title of the item a need wait names: the first of the
 // status's WaitingItems, else the first of needs. ok is false when neither names
 // one, or when titles does not hold it.
 func floorNeededTitle(status *contract.FactoryItemStatus, needs []string, titles map[string]string) (string, bool) {
-	var id string
-	switch {
-	case status != nil && len(status.WaitingItems) > 0:
-		id = status.WaitingItems[0]
-	case len(needs) > 0:
-		id = needs[0]
-	default:
+	id, named := floorNeededID(status, needs)
+	if !named {
 		return "", false
 	}
 	title, known := titles[id]

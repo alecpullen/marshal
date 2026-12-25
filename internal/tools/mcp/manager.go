@@ -598,11 +598,10 @@ func marshalStudioError(err error) error {
 	return err
 }
 
-// marshalStudioFailure labels a built-in tool's failure payload with the cause a
-// caller acts on: not authorized, unavailable, refused, not found, or unknown.
-// The factory's own
-// words stay in the message; the class is what a model and a transcript can
-// reason about without parsing text.
+// marshalStudioFailure labels a built-in tool's failure payload with the cause
+// a caller acts on: not authorized, unavailable, refused, not found, or an
+// unclassified answer. The factory's own words stay in the message; the class
+// is what a model and a transcript can reason about without parsing text.
 func marshalStudioFailure(payload string) error {
 	trimmed := strings.TrimSpace(payload)
 	var refusal struct {

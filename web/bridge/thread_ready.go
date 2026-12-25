@@ -1052,9 +1052,10 @@ func (s *Server) threadReadyEdgeProblems(kind string, edges []string, keys map[s
 	if s != nil && s.fleet != nil && s.fleet.ws != nil {
 		root, _ = s.fleet.ws.ProjectRootByID(projectID)
 	}
-	// One read of the journal answers every edge of this call, not one copy per
-	// edge.
-	itemProjects := s.threadReadyItemProjects()
+	// Read the journal on the first edge that is not a key of the card, so a
+	// plan whose edges are all valid keys reads nothing; one read answers every
+	// later edge of this call.
+	var itemProjects map[string]string
 	var out []string
 	for _, edge := range edges {
 		name := strings.TrimSpace(edge)
@@ -1062,6 +1063,9 @@ func (s *Server) threadReadyEdgeProblems(kind string, edges []string, keys map[s
 			if _, ok := keys[target]; ok {
 				continue
 			}
+		}
+		if itemProjects == nil {
+			itemProjects = s.threadReadyItemProjects()
 		}
 		if itemRoot, ok := itemProjects[name]; ok && itemRoot == root {
 			continue
@@ -1072,8 +1076,8 @@ func (s *Server) threadReadyEdgeProblems(kind string, edges []string, keys map[s
 }
 
 // threadReadyItemProjects answers every item the journal holds, live or
-// archived, by its id and project root: one copy of the journal for a whole
-// card's edge checks.
+// archived, by its id and project root: one copy of the journal per call that
+// needs to look an edge up.
 func (s *Server) threadReadyItemProjects() map[string]string {
 	out := map[string]string{}
 	if s == nil || s.factory == nil {

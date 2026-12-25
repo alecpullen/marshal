@@ -251,7 +251,7 @@ func (a *factoryAPI) factoryMissingSettings(c FactoryConfig) []factoryMissingSet
 		}
 	}
 	if len(c.ExpectedChecks) == 0 && !c.NoRequiredCIAcknowledged {
-		add("expectedChecks", "expected CI checks required", "the expected checks (config.expectedChecks)")
+		add("expectedChecks", factoryChecksRefusalText, "the expected checks (config.expectedChecks)")
 	}
 	if !c.Native && strings.TrimSpace(c.Workspace) == "" {
 		// Native is never inherited, so an unset workspace means neither was
@@ -291,7 +291,9 @@ func (a *factoryAPI) factoryDefaultsRequired(res defaultResolution) []FactoryReq
 	}
 	for _, m := range a.factoryMissingSettings(res.config) {
 		reason := m.reason
-		if m.field != "workspace" {
+		// Workspace and checks already name every setting that satisfies them,
+		// so neither carries a "; name one in ..." ending.
+		if m.field != "workspace" && m.field != "expectedChecks" {
 			reason += "; name one in config." + m.field
 		}
 		required = append(required, FactoryRequiredField{Field: "config." + m.field, Reason: reason})

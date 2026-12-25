@@ -278,4 +278,47 @@ void main() {
       expect(find.text('Save'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'Add to this list opens the sheet for that list, and Cancel changes nothing',
+    (tester) async {
+      final model = inferenceFixture(now);
+      final usage = usageFixture(now);
+      final order = orderFixture();
+      addTearDown(model.dispose);
+      addTearDown(usage.dispose);
+      addTearDown(order.dispose);
+      model.tab.value = 1;
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 1000,
+          height: 1600,
+          child: InferenceSection(
+            model: model,
+            usage: usage,
+            order: order,
+            host: 'local',
+          ),
+        ),
+        width: 1100,
+        height: 1700,
+      );
+      final before = order.order('high');
+      await tester.tap(find.text('Add to this list').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Add to High'), findsWidgets);
+      expect(
+        find.text('Builds. It goes at the end, and you can drag it up.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Builds. It goes at the end, and you can drag it up.'),
+        findsNothing,
+      );
+      expect(order.order('high'), before);
+    },
+  );
 }

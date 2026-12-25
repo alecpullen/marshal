@@ -741,6 +741,14 @@ String _implementerPoolOf(FactoryItem item) {
   return ((approval?.config ?? item.draft.config).implementerPool ?? '').trim();
 }
 
+/// Whether the item's implementer is pinned to one route: the configuration
+/// the item runs on names a route, not a pool.
+bool _implementerPinnedOf(FactoryItem item) {
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  final routing = (approval?.config ?? item.draft.config).implementerRouting;
+  return !RouteSpec.of(routing).isEmpty;
+}
+
 /// One line of the Now block: a name, its words, and an optional value.
 @immutable
 class NowRow {
@@ -4356,6 +4364,7 @@ class WorkItemView {
     this.acceptanceCriteria = const [],
     this.priority = const PriorityInfo.normal(),
     this.implementerPool = '',
+    this.implementerPinned = false,
     this.canSetPriority = false,
     this.blockedQueuedCount = 0,
     this.canSoftStart = false,
@@ -4408,6 +4417,14 @@ class WorkItemView {
   /// The host pool the item's implementer draws from, or "" when it pins one
   /// route. Its order says where a priority's work goes.
   final String implementerPool;
+
+  /// Whether a person pinned the implementer to one route. A pinned item's
+  /// lists do not decide where it goes.
+  final bool implementerPinned;
+
+  /// The pool whose order the priority menu states: "" for a pinned item, which
+  /// keeps the plain menu, and for an item on no pool.
+  String get ordersPool => implementerPinned ? '' : implementerPool;
 
   /// Whether the item admits a `set_priority` command (D5): false for an item
   /// that is stopping, stopped, closed or discarded.
@@ -4622,6 +4639,7 @@ class WorkItemView {
       partOf: item.submission?.title.trim() ?? '',
       priority: _priorityOfItem(item, status, byID),
       implementerPool: _implementerPoolOf(item),
+      implementerPinned: _implementerPinnedOf(item),
       canSetPriority: !const {
         'stopping',
         'stopped',

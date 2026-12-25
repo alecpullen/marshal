@@ -447,7 +447,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     // and only once the host's routing has been read.
     final routing = StudioScope.maybeOf(context)?.attention.inference
         ?.routingFor(host);
-    final words = priorityOrderWords(routing, view.implementerPool);
+    final words = priorityOrderWords(routing, view.ordersPool);
     final orderOf = words == null
         ? null
         : (FactoryPriority tier) => words(tier.wire);

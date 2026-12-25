@@ -18,12 +18,17 @@ Map<String, dynamic> _approvalJson(int revision, String pool) {
 
 /// An item whose draft names [draftPool] and whose approvals name [approved],
 /// oldest first.
-FactoryItem _itemWith({String? draftPool, List<String> approved = const []}) {
+FactoryItem _itemWith({
+  String? draftPool,
+  List<String> approved = const [],
+  Map<String, dynamic>? pinnedRoute,
+}) {
   final json = factoryItem().toJson();
   final draft = Map<String, dynamic>.from(json['draft'] as Map);
   draft['config'] = {
     ...(draft['config'] as Map<String, dynamic>),
     'implementerPool': draftPool,
+    'implementerRouting': pinnedRoute,
   };
   json['draft'] = draft;
   json['approvals'] = [
@@ -46,5 +51,26 @@ void main() {
       expect(poolOf(_itemWith(draftPool: 'draft-pool')), 'draft-pool');
       expect(poolOf(_itemWith()), isEmpty);
     });
+
+    test(
+      'a pinned item names no pool to order by, so its menu stays plain',
+      () {
+        final pinned = _itemWith(
+          draftPool: 'draft-pool',
+          pinnedRoute: {'model': 'openscale.so/deepseek-v4.1-flash'},
+        );
+        final view = WorkItemView.of('local', pinned);
+        expect(view.implementerPinned, isTrue);
+        expect(view.implementerPool, 'draft-pool');
+        expect(view.ordersPool, isEmpty);
+
+        final free = WorkItemView.of(
+          'local',
+          _itemWith(draftPool: 'draft-pool'),
+        );
+        expect(free.implementerPinned, isFalse);
+        expect(free.ordersPool, 'draft-pool');
+      },
+    );
   });
 }

@@ -56,10 +56,9 @@ func itoa(n int) string {
 	return string(buf[i:])
 }
 
-// planningReadTools is the six read tools a thread may call against its
-// projects. Everything else the standard native registration offers — shell,
-// editing, workspace, nested agents, configuration and access — is outside
-// this role.
+// planningReadTools is the read tools a thread may call against its projects.
+// Everything else the standard native registration offers — shell, editing,
+// workspace, nested agents, configuration and access — is outside this role.
 var planningReadTools = []string{
 	"file.read",
 	"repo.search",
@@ -67,6 +66,9 @@ var planningReadTools = []string{
 	"git.diff",
 	"git.log",
 	"git.blame",
+	"git.branches",
+	"git.show",
+	"git.search",
 }
 
 // planningSharedTools are the conversation's own affordances and the
@@ -108,13 +110,23 @@ func PlanningRegistry(src *registry.Registry, projects []PlanningProject, cfg co
 		}
 		names = append(names, project.Name)
 		projReg := registry.New()
-		if err := native.RegisterAll(projReg, native.Options{
+		opts := native.Options{
 			WorkspaceRoot:  project.Root,
 			Config:         cfg,
 			MaxOutputBytes: cfg.Tools.Shell.MaxOutputBytes,
 			ScratchRoots:   []string{},
-		}); err != nil {
+		}
+		if err := native.RegisterAll(projReg, opts); err != nil {
 			return nil, fmt.Errorf("planning tools for project %q: %w", project.Name, err)
+		}
+		refTools, err := native.RefTools(opts)
+		if err != nil {
+			return nil, fmt.Errorf("planning ref tools for project %q: %w", project.Name, err)
+		}
+		for _, tool := range refTools {
+			if err := projReg.Register(tool); err != nil {
+				return nil, fmt.Errorf("planning ref tools for project %q: %w", project.Name, err)
+			}
 		}
 		tools := make(map[string]registry.Tool, len(planningReadTools))
 		for _, name := range planningReadTools {

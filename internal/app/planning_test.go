@@ -62,8 +62,11 @@ func TestPlanningRegistryIsExact(t *testing.T) {
 	want := []string{
 		"file.read",
 		"git.blame",
+		"git.branches",
 		"git.diff",
 		"git.log",
+		"git.search",
+		"git.show",
 		"git.status",
 		"mcp.marshal-studio.factory_list",
 		"question.ask",
@@ -286,6 +289,73 @@ func TestThreadAsksInAutoConfig(t *testing.T) {
 	}
 	if st := rt.State.InteractionState(); st.System {
 		t.Fatal("after reload: thread session has System on")
+	}
+}
+
+func TestThreadHasRefTools(t *testing.T) {
+	root := initGitRepo(t)
+	cfg := config.Default()
+	reg, err := PlanningRegistry(nil, []PlanningProject{{Name: "repo", Root: root}}, cfg)
+	if err != nil {
+		t.Fatalf("PlanningRegistry: %v", err)
+	}
+	for _, name := range []string{"git.branches", "git.show", "git.search"} {
+		if _, ok := reg.Lookup(name); !ok {
+			t.Fatalf("thread registry lacks %s", name)
+		}
+	}
+	res, err := dispatchPlanning(t, reg, "git.branches", map[string]any{})
+	if err != nil {
+		t.Fatalf("git.branches: %v", err)
+	}
+	if !strings.Contains(res.Content, "checked out:") {
+		t.Fatalf("git.branches content = %q", res.Content)
+	}
+	res, err = dispatchPlanning(t, reg, "git.show", map[string]any{"ref": "HEAD", "path": "hello.txt"})
+	if err != nil {
+		t.Fatalf("git.show: %v", err)
+	}
+	if !strings.Contains(res.Content, "line one") {
+		t.Fatalf("git.show content = %q, want hello.txt", res.Content)
+	}
+	res, err = dispatchPlanning(t, reg, "git.search", map[string]any{"ref": "HEAD", "query": "line two"})
+	if err != nil {
+		t.Fatalf("git.search: %v", err)
+	}
+	if !strings.Contains(res.Content, "hello.txt") {
+		t.Fatalf("git.search content = %q, want hello.txt", res.Content)
+	}
+}
+
+func TestThreadRefToolsNeedAProject(t *testing.T) {
+	parentA := t.TempDir()
+	parentB := t.TempDir()
+	rootA := filepath.Join(parentA, "foo")
+	rootB := filepath.Join(parentB, "foo")
+	for root, content := range map[string]string{rootA: "from A", rootB: "from B"} {
+		if err := os.MkdirAll(root, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "doc.txt"), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projects := planningProjects([]string{rootA, rootB})
+	cfg := config.Default()
+	reg, err := PlanningRegistry(nil, projects, cfg)
+	if err != nil {
+		t.Fatalf("PlanningRegistry: %v", err)
+	}
+	if _, err := dispatchPlanning(t, reg, "git.show", map[string]any{"ref": "HEAD", "path": "doc.txt"}); err == nil {
+		t.Fatal("a two-project git.show call without project was accepted")
+	}
+	if _, err := dispatchPlanning(t, reg, "git.search", map[string]any{"project": "nope", "ref": "HEAD", "query": "x"}); err == nil {
+		t.Fatal("a two-project git.search call with an unknown project was accepted")
+	}
+	if _, err := dispatchPlanning(t, reg, "git.branches", map[string]any{"project": "foo"}); err == nil {
+		// The project is a plain directory, not a repository, so git fails; the
+		// project argument itself must be accepted before that.
+		t.Fatal("git.branches on a non-repository project succeeded")
 	}
 }
 

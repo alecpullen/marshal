@@ -287,6 +287,39 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 			return ProjectSettings{}, Repo{}, fmt.Errorf("%w: designatedMCPClientId %q is not a registered client", errInvalidProjectSettings, id)
 		}
 	}
+	if ps.PictureReview != nil {
+		pr := *ps.PictureReview
+		pr.ProjectURL = strings.TrimSpace(pr.ProjectURL)
+		pr.TokenRef = strings.TrimSpace(pr.TokenRef)
+		pr.Model = strings.TrimSpace(pr.Model)
+		if pr.ProjectURL != "" {
+			if _, err := parseArgosProject(pr.ProjectURL); err != nil {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: pictureReview.projectUrl: %v", errInvalidProjectSettings, err)
+			}
+		}
+		if pr.Enabled {
+			if pr.ProjectURL == "" {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: pictureReview.projectUrl is required when picture review is enabled", errInvalidProjectSettings)
+			}
+			if pr.TokenRef == "" {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: pictureReview.tokenRef is required when picture review is enabled", errInvalidProjectSettings)
+			}
+			path, err := ParseSecretRef(pr.TokenRef)
+			if err != nil {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: pictureReview.tokenRef: %v", errInvalidProjectSettings, err)
+			}
+			if isReservedSecretPath(path) {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: pictureReview.tokenRef is a reserved secret path", errInvalidProjectSettings)
+			}
+			if pr.Model == "" {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: pictureReview.model is required when picture review is enabled", errInvalidProjectSettings)
+			}
+			if _, _, ok := parseBridgeModelRef(pr.Model); !ok {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: pictureReview.model must be a provider/model reference", errInvalidProjectSettings)
+			}
+		}
+		ps.PictureReview = &pr
+	}
 	return ps, repo, nil
 }
 

@@ -116,6 +116,12 @@
     ],
     "repoId": "repo-1"
   },
+  "PictureReview": {
+    "enabled": true,
+    "model": "ollama-cloud/glm-5.4",
+    "projectUrl": "https://app.argos-ci.com/team/site",
+    "tokenRef": "vault:argos/team-site"
+  },
   "ProjectSettings": {
     "autoAssessPlanChanges": true,
     "auto": true,
@@ -133,6 +139,12 @@
     },
     "isolated": true,
     "mode": "act",
+    "pictureReview": {
+      "enabled": true,
+      "model": "ollama-cloud/glm-5.4",
+      "projectUrl": "https://app.argos-ci.com/team/site",
+      "tokenRef": "vault:argos/team-site"
+    },
     "plannerDelegationEnabled": true,
     "shipTarget": "merge",
     "workspace": "workspace-1"

@@ -30353,6 +30353,7 @@ class ProjectSettings {
     this.designatedMCPClientID,
     this.autoAssessPlanChanges,
     this.ocrProfiles,
+    this.pictureReview,
   });
 
   final String? workspace;
@@ -30389,6 +30390,9 @@ class ProjectSettings {
   /// on a settings read and never stored (factory OCR D2). It is omitted when
   /// the host reports none or cannot be reached.
   final List<FactoryOCRProfile>? ocrProfiles;
+  /// PictureReview has the factory look at the screens a visual test build
+  /// changed. Nil means off.
+  final PictureReview? pictureReview;
 
   factory ProjectSettings.fromJson(Map<String, dynamic> json) {
     return ProjectSettings(
@@ -30418,6 +30422,10 @@ class ProjectSettings {
       ocrProfiles: _listOrNull(
         json['ocrProfiles'],
         (value) => _object(value, FactoryOCRProfile.fromJson),
+      ),
+      pictureReview: _objectOrNull(
+        json['pictureReview'],
+        PictureReview.fromJson,
       ),
     );
   }
@@ -30469,6 +30477,46 @@ class ProjectSettings {
         for (final value in ocrProfiles!) value.toJson(),
       ];
     }
+    if (pictureReview != null) {
+      json['pictureReview'] = pictureReview!.toJson();
+    }
+    return json;
+  }
+}
+
+/// PictureReview is a project's picture review settings (spec P1).
+class PictureReview {
+  const PictureReview({
+    required this.enabled,
+    required this.projectURL,
+    required this.tokenRef,
+    required this.model,
+  });
+
+  final bool enabled;
+  /// ProjectURL is the Argos project's page, such as
+  /// "https://argos.example.com/team/site".
+  final String projectURL;
+  /// TokenRef names the stored read-only project token, as "vault:&lt;path&gt;".
+  final String tokenRef;
+  /// Model is the provider/model that looks at the pictures.
+  final String model;
+
+  factory PictureReview.fromJson(Map<String, dynamic> json) {
+    return PictureReview(
+      enabled: json['enabled'] as bool,
+      projectURL: json['projectUrl'] as String,
+      tokenRef: json['tokenRef'] as String,
+      model: json['model'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['enabled'] = enabled;
+    json['projectUrl'] = projectURL;
+    json['tokenRef'] = tokenRef;
+    json['model'] = model;
     return json;
   }
 }

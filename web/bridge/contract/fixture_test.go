@@ -431,6 +431,7 @@ var fixtureTypes = map[string]reflect.Type{
 	"ProjectIntake":            reflect.TypeOf(ProjectIntake{}),
 	"FactoryDefaults":          reflect.TypeOf(FactoryDefaults{}),
 	"ProjectSettings":          reflect.TypeOf(ProjectSettings{}),
+	"PictureReview":            reflect.TypeOf(PictureReview{}),
 	"MirrorHealth":             reflect.TypeOf(MirrorHealth{}),
 	"WorkspaceHealth":          reflect.TypeOf(WorkspaceHealth{}),
 	"VerifyCommands":           reflect.TypeOf(VerifyCommands{}),

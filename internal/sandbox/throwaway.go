@@ -48,12 +48,23 @@ func throwawayArgs(p throwawayPlan) []string {
 	args = append(args, "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp")
 
 	hidden := make([]string, 0, len(p.Hide)+len(throwawayHomePrivate))
+	// hiddenPaths also carries the folder's own path when it is a symbolic
+	// link, so a socket reported under the link counts as under a hidden
+	// folder.
+	hiddenPaths := make([]string, 0, 2*(len(p.Hide)+len(throwawayHomePrivate)))
 	addHidden := func(path string) {
-		resolved, ok := realDirNoLink(path)
-		if !ok || containsPath(hidden, resolved) {
+		resolved, ok := hiddenDir(path)
+		if !ok {
+			return
+		}
+		if abs := cleanAbs(path); abs != "" {
+			hiddenPaths = append(hiddenPaths, abs)
+		}
+		if containsPath(hidden, resolved) {
 			return
 		}
 		hidden = append(hidden, resolved)
+		hiddenPaths = append(hiddenPaths, resolved)
 	}
 	for _, h := range p.Hide {
 		addHidden(h)
@@ -73,7 +84,7 @@ func throwawayArgs(p throwawayPlan) []string {
 		}
 		clean := filepath.Clean(socket)
 		underHidden := false
-		for _, h := range hidden {
+		for _, h := range hiddenPaths {
 			if pathWithin(clean, h) {
 				underHidden = true
 				break
@@ -173,6 +184,32 @@ func realDirNoLink(path string) (string, bool) {
 		return "", false
 	}
 	return abs, true
+}
+
+// hiddenDir returns the directory a hidden folder refers to. A symbolic link
+// is followed, so a dotfile-managed ~/.ssh (or a linked data folder) hides its
+// real target rather than being silently left exposed (B4).
+func hiddenDir(path string) (string, bool) {
+	abs := cleanAbs(path)
+	if abs == "" {
+		return "", false
+	}
+	if _, err := os.Lstat(abs); err != nil {
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", false
+	}
+	resolved = filepath.Clean(resolved)
+	if resolved == "/" {
+		return "", false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+	return resolved, true
 }
 
 func containsPath(list []string, path string) bool {

@@ -2203,6 +2203,9 @@ func (m *JobManager) Output(id string, tailLines int) (JobInfo, string, error) {
 	if truncated {
 		combined += truncationMarker
 	}
+	if info.Sandbox.Backend == "throwaway" && !strings.Contains(combined, containedResultNote) {
+		combined = appendContainedNote(combined)
+	}
 	return info, combined, nil
 }
 

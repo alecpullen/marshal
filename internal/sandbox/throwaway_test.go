@@ -92,6 +92,31 @@ func TestThrowawayLeavesOutLinks(t *testing.T) {
 	}
 }
 
+// TestThrowawayHidesLinkedHiddenFolder: a dotfile-managed ~/.ssh is a symbolic
+// link, and the folder it points at is hidden rather than left exposed (B4).
+func TestThrowawayHidesLinkedHiddenFolder(t *testing.T) {
+	home := t.TempDir()
+	workspace := t.TempDir()
+	target := filepath.Join(home, "dotfiles", "ssh")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(home, ".ssh")); err != nil {
+		t.Fatal(err)
+	}
+	args := throwawayArgs(throwawayPlan{Dir: workspace, Workspace: workspace, Home: home})
+	hides := false
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--tmpfs" && args[i+1] == target {
+			hides = true
+			break
+		}
+	}
+	if !hides {
+		t.Fatalf("the linked hidden folder %q is not hidden: %v", target, args)
+	}
+}
+
 func TestKeepRefusesWideFolders(t *testing.T) {
 	home := t.TempDir()
 	workspace := filepath.Join(t.TempDir(), "workspace")
@@ -338,6 +363,33 @@ func TestThrowawayHidesSockets(t *testing.T) {
 	}
 	if strings.Contains(res.Stdout, "reachable") {
 		t.Fatalf("a socket was reachable: %s", res.Stdout)
+	}
+}
+
+// TestThrowawayHidesSymlinkedCredentials: a command cannot read a file behind
+// a symlinked ~/.ssh inside the sandbox (B4).
+func TestThrowawayHidesSymlinkedCredentials(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	workspace := t.TempDir()
+	target := filepath.Join(home, "dotfiles", "ssh")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "id_secret"), []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(home, ".ssh")); err != nil {
+		t.Fatal(err)
+	}
+	r := requireThrowaway(t, workspace)
+	res, err := r.Run(context.Background(), native.CommandRequest{
+		Command: "cat " + quoteShell(filepath.Join(home, ".ssh", "id_secret")),
+		Dir:     workspace,
+		Contain: &native.Containment{Workspace: workspace},
+	})
+	if err == nil && res.ExitCode == 0 {
+		t.Fatalf("the linked credentials were readable: %s", res.Stdout)
 	}
 }
 

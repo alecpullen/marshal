@@ -118,6 +118,29 @@ func TestReviewPackagesFollowsRouteOnlyAndLegacyRevisions(t *testing.T) {
 	}
 }
 
+// TestReviewPackagesFollowsPeerHostedImplementer: a review running on the peer
+// that hosts its own implementer finds it through the local workspace store,
+// even though the journalled worker names the host as the home does.
+func TestReviewPackagesFollowsPeerHostedImplementer(t *testing.T) {
+	w, worker, _ := reviewPackagesFixture(t)
+	dir := addImplementer(t, w, "impl-peer")
+	item := reviewPackagesItem(FactoryWorker{
+		AgentID: "impl-peer", Role: "implementer", ApprovalRevision: 1, Host: "peer-a",
+	})
+	effect := FactoryEffect{ID: "review-1", Kind: "review", ApprovalRevision: 1}
+	if err := w.writeReviewPackages(context.Background(), item, effect, worker); err != nil {
+		t.Fatalf("writeReviewPackages: %v", err)
+	}
+	a, _ := w.fleet.ws.Agent(worker.AgentID)
+	raw, err := os.ReadFile(filepath.Join(a.Project, ".git", reviewPackagesFile))
+	if err != nil {
+		t.Fatalf("read marshal-packages: %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != dir {
+		t.Fatalf("marshal-packages = %q, want %q", got, dir)
+	}
+}
+
 // TestReviewPackagesFileIsRemovedWhenGone: the reference is removed when there
 // is no implementer, or its folder is gone.
 func TestReviewPackagesFileIsRemovedWhenGone(t *testing.T) {

@@ -126,9 +126,13 @@ func (w *factoryWorkers) reviewImplementerCheckout(item FactoryItem, effect Fact
 		newest = &worker
 		break
 	}
-	if newest == nil || factoryWorkerHost(*newest) != factoryHostLocal {
+	if newest == nil {
 		return "", false
 	}
+	// The local workspace store is the locality check: an implementer on
+	// another host has no agent entry here. Comparing worker.Host would reject
+	// a peer's own review of its own implementer, since the home's journal copy
+	// names the peer while the peer's host id is local.
 	a, ok := w.fleet.ws.Agent(newest.AgentID)
 	if !ok || a.Project == "" || a.ExternalAgent != "" || a.Workspace != nil {
 		return "", false

@@ -177,6 +177,49 @@ func TestContainedResultSaysSo(t *testing.T) {
 	}
 }
 
+// TestContainedOutputCarriesNote: a contained background job read through
+// JobManager.Output (await and peek) carries the contained note too.
+func TestContainedOutputCarriesNote(t *testing.T) {
+	runner := &containingTestRunner{
+		can: true,
+		result: CommandResult{
+			Stdout: "ok\n",
+			Meta:   registry.SandboxMeta{Backend: "throwaway", Enabled: true, NetworkIsolated: true, FilesystemIsolated: true},
+		},
+	}
+	f := newContainedFixture(t, runner, interaction.ModeAsk, true)
+	settled := make(chan struct{}, 1)
+	f.jobs.SetOnExit(func(JobInfo, time.Duration, string) error {
+		settled <- struct{}{}
+		return nil
+	})
+	res, err := f.invoke(t, "sed -i s/a/b/ f.go", `,"background":true`)
+	if err != nil {
+		t.Fatalf("background shell.run: %v", err)
+	}
+	var jobID string
+	for _, line := range strings.Split(res.Content, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "job_id: "); ok {
+			jobID = v
+		}
+	}
+	if jobID == "" {
+		t.Fatalf("no job id in %q", res.Content)
+	}
+	select {
+	case <-settled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background job did not settle")
+	}
+	_, output, err := f.jobs.Output(jobID, 100)
+	if err != nil {
+		t.Fatalf("Output: %v", err)
+	}
+	if !strings.Contains(output, containedResultNote) {
+		t.Fatalf("background Output = %q, want the contained note", output)
+	}
+}
+
 // TestAdmittedVerifyCommandWritesNothingIntoCheckout: an admitted verify
 // command prepares containment facts but leaves the checkout untouched; the
 // ignored ui-shots folder is created only for a command that runs contained.

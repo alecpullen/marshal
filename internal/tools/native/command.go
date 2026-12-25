@@ -627,7 +627,7 @@ func (t *toolSet) settledCommandResult(command string, res ForegroundResult, cfg
 	if note := gitHygieneNote(command); note != "" {
 		content += "\n\n" + note
 	}
-	if res.Result.Meta.Backend == "throwaway" {
+	if res.Result.Meta.Backend == "throwaway" && !strings.Contains(content, containedResultNote) {
 		content = appendContainedNote(content)
 	}
 	content += progressHint(cfg, info)

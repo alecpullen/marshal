@@ -794,7 +794,9 @@ func factoryBuiltOnCut(s string) string {
 // check state, because the reviewer starts on the pushed head while the required
 // checks are still running (design C3).
 const factoryReviewerVerifyPrompt = "You may run commands to check a claim, but you cannot change the code. " +
-	"Your session holds the verify grant, so tests, builds and scripts run directly in Ask mode. Do not request Act: it is always refused. " +
+	"Your session holds the verify grant, so tests, builds and scripts run directly in Ask mode. " +
+	"A command Marshal cannot check first runs in a throwaway sandbox: no network, and its changes are discarded, so do in one command what must happen together. " +
+	"Do not request Act: it is always refused. " +
 	"The required checks run the full suites on this head separately, so run targeted checks — one test, a small reproduction, one package's build — rather than the whole suite. " +
 	"For a visible change, scripts/ui-shots.sh renders the affected screens and image.view shows them. " +
 	"Editing the code under review would make your report describe something that is not the pull request.\n"

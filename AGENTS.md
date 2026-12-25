@@ -336,6 +336,18 @@ These are load-bearing; code comments and tests point back at them.
   writes prefer `file.write` / `file.edit` because they alone give diff
   review, backups, and rollback. (`file.write_patch` still exists, but as an
   internal tool reached only by envelope-mode patch actions.)
+- **Reviewer throwaway sandbox.** In Ask with the verify grant (a factory
+  reviewer), a shell command Marshal cannot admit — one it cannot analyse, or
+  one that writes, deletes or restores files — runs in a throwaway bubblewrap
+  sandbox on Linux with bubblewrap 0.11 or newer when the configured runner
+  can contain it: read-only disk, no network, other processes hidden, the
+  checkout and home folder discarded after the command, Marshal's data/config
+  folders and local sockets hidden, and the session's scratch folders plus an
+  ignored `.marshal/ui-shots` kept. Without bubblewrap today's refusal stands;
+  a contained command never falls back to an uncontained run. Publishing,
+  environment changes, `sudo`, catastrophic commands and deny/confirm rules
+  stay refused; external agents are unchanged. See
+  `docs/reviewer-sandbox/feature-spec.md`.
 - **Local-friendly.** Defaults assume no built-in providers; remote providers
   are opt-in and must be configured explicitly. Never assume a hosted model.
 - **Provider-flexible.** The model layer is swappable without TUI changes.

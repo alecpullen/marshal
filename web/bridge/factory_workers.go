@@ -1096,6 +1096,10 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 			result.FailureCode = factoryFailureReviewCheckoutChanged
 			return result, err
 		}
+		// Name the implementer's checkout so the throwaway sandbox can mount
+		// its installed packages (B8). A failure is logged and never stops the
+		// review.
+		w.installReviewPackages(ctx, item, effect, worker)
 		if err := w.factoryOCRShadowPass(ctx, item, effect, worker, rt); err != nil {
 			return result, err
 		}

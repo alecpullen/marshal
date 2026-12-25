@@ -19,7 +19,8 @@ func TestFactoryReviewPromptGrantsChecksButNotEdits(t *testing.T) {
 	}
 	for _, want := range []string{
 		"You may run commands to check a claim, but you cannot change the code.",
-		"Your session holds the verify grant, so tests, builds and scripts run directly in Ask mode. Do not request Act: it is always refused.",
+		"Your session holds the verify grant, so tests, builds and scripts run directly in Ask mode.",
+		"Do not request Act: it is always refused.",
 		"The required checks run the full suites on this head separately, so run targeted checks",
 		"scripts/ui-shots.sh",
 		"image.view",

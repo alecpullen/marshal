@@ -1816,6 +1816,9 @@ func (j *job) tailedOutputLocked() string {
 	if j.info.OutputTruncated {
 		output += truncationMarker
 	}
+	if j.info.Sandbox.Backend == "throwaway" && !strings.Contains(output, containedResultNote) {
+		output = appendContainedNote(output)
+	}
 	return output
 }
 

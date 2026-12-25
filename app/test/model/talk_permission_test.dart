@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -229,5 +230,109 @@ void main() {
           .toList(),
       hasLength(1),
     );
+  });
+
+  test('a second ask answers the first with Not now', () async {
+    final permission = TalkPermission((host, root) async {});
+    addTearDown(permission.dispose);
+    final first = permission.guard('local', () async => throw _refused());
+    final firstExpectation = expectLater(
+      first,
+      throwsA(
+        isA<TalkRefusal>().having(
+          (refusal) => refusal.words,
+          'words',
+          'Not sent. Claude is not allowed in alpha yet.',
+        ),
+      ),
+    );
+    await _until(() => permission.asking != null);
+    final second = permission.guard(
+      'local',
+      () async => throw _refused(projects: const ['/home/u/beta']),
+    );
+    await firstExpectation;
+    await _until(() => permission.asking?.projects.first == '/home/u/beta');
+    permission.decline();
+    await expectLater(second, throwsA(isA<TalkRefusal>()));
+  });
+
+  test('dispose while allowing stops the loop and answers Not now', () async {
+    final allowed = <String>[];
+    final gate = Completer<void>();
+    final permission = TalkPermission((host, root) async {
+      allowed.add(root);
+      await gate.future;
+    });
+    final future = permission.guard(
+      'local',
+      () async =>
+          throw _refused(projects: const ['/home/u/alpha', '/home/u/beta']),
+    );
+    final expectation = expectLater(future, throwsA(isA<TalkRefusal>()));
+    await _until(() => permission.asking != null);
+    final allowing = permission.allow();
+    await _until(() => allowed.isNotEmpty);
+    expect(permission.allowing, isTrue);
+    permission.decline();
+    expect(permission.asking, isNotNull);
+    permission.dispose();
+    gate.complete();
+    await allowing;
+    await expectation;
+    expect(allowed, ['/home/u/alpha']);
+  });
+
+  test('a stale allow does not clear a newer question\'s allowing', () async {
+    final calls = <String>[];
+    final firstGate = Completer<void>();
+    final secondGate = Completer<void>();
+    final permission = TalkPermission((host, root) async {
+      calls.add(root);
+      await (root == '/home/u/alpha' ? firstGate : secondGate).future;
+    });
+    addTearDown(permission.dispose);
+    var firstSends = 0;
+    final firstGuard = permission.guard('local', () async {
+      firstSends++;
+      throw _refused();
+    });
+    final firstExpectation = expectLater(
+      firstGuard,
+      throwsA(isA<TalkRefusal>()),
+    );
+    await _until(() => permission.asking != null);
+    final firstAllow = permission.allow();
+    await _until(() => calls.isNotEmpty);
+
+    var secondSends = 0;
+    final secondGuard = permission.guard('local', () async {
+      secondSends++;
+      if (secondSends == 1) {
+        throw _refused(projects: const ['/home/u/beta']);
+      }
+      return 'sent';
+    });
+    await _until(() => permission.asking?.projects.first == '/home/u/beta');
+    await firstExpectation;
+
+    final secondAllow = permission.allow();
+    await _until(() => calls.length == 2);
+    expect(permission.allowing, isTrue);
+
+    firstGate.complete();
+    await firstAllow;
+    expect(permission.allowing, isTrue);
+    expect(permission.asking?.projects, ['/home/u/beta']);
+    await permission.allow();
+    expect(calls, ['/home/u/alpha', '/home/u/beta']);
+
+    secondGate.complete();
+    await secondAllow;
+    expect(await secondGuard, 'sent');
+    expect(permission.allowing, isFalse);
+    expect(permission.asking, isNull);
+    expect(firstSends, 1);
+    expect(secondSends, 2);
   });
 }

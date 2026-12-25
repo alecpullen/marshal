@@ -116,6 +116,27 @@ func (s *Server) checkThreadSender(ctx context.Context, runner string, projectID
 	if err := s.fleet.checkAccountOwner(ctx, runner, by); err != nil {
 		return err
 	}
-	roots := s.projectRootsForSession(s.threadProjectIDs(projectIDs))
-	return s.fleet.checkThreadPermission(ctx, runner, roots)
+	return s.fleet.checkThreadPermission(ctx, runner, s.threadPermissionRoots(s.threadProjectIDs(projectIDs)))
+}
+
+// threadPermissionRoots are the roots a thread's projects resolve to on this
+// daemon, in the thread's order with duplicates dropped. Unlike
+// projectRootsForSession it applies no cap: every project a thread reads counts
+// for its permission, not only the eight a session may be handed as additional
+// directories. It is empty without a workspace store.
+func (s *Server) threadPermissionRoots(projectIDs []string) []string {
+	if s == nil || s.fleet == nil || s.fleet.ws == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, id := range projectIDs {
+		root, ok := s.fleet.ws.ProjectRootByID(id)
+		if !ok || root == "" || seen[root] {
+			continue
+		}
+		seen[root] = true
+		out = append(out, root)
+	}
+	return out
 }

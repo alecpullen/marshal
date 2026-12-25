@@ -78,22 +78,28 @@ class TalkPermission extends ChangeNotifier {
     Object? failure;
     try {
       for (final root in ask.projects) {
+        // A newer question, a decline, or dispose ends this one: stop allowing
+        // projects the person is no longer being asked about.
+        if (_disposed || _asking != ask) break;
         await _allowProject(ask.host, root);
       }
     } catch (error) {
       failure = error;
     }
-    if (_asking == ask) {
+    // Only the current ask's answer owns _allowing: a stale loop must not clear
+    // it for a newer question whose own allow is running.
+    final stopped = _disposed || _asking != ask;
+    if (!stopped) {
       _asking = null;
       _answer = null;
       _allowing = false;
       _notify();
-    } else {
-      _allowing = false;
     }
     if (!answer.isCompleted) {
       answer.complete(
-        failure == null
+        stopped
+            ? const _PermissionAnswer.decline()
+            : failure == null
             ? const _PermissionAnswer.allow()
             : _PermissionAnswer.failed(failure),
       );

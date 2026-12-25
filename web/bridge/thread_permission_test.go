@@ -102,6 +102,37 @@ func TestThreadOnAnyProjectNamesEachProjectNotAllowed(t *testing.T) {
 	}
 }
 
+func TestThreadOnAnyProjectChecksEveryProject(t *testing.T) {
+	fx := newThreadFixture(t)
+	roots := []string{fx.rootA, fx.rootB}
+	for i := 0; i < 9; i++ {
+		root := t.TempDir()
+		if err := fx.ws.AddProject(root); err != nil {
+			t.Fatalf("register project %s: %v", root, err)
+		}
+		roots = append(roots, root)
+	}
+	fx.ctl.results["config/external_agents"] = threadPermissionResult(nil, false)
+	body := contract.ThreadCreateRequest{
+		Runner:  "claude",
+		Message: contract.PromptRequest{RequestID: "req-1", Text: "hello"},
+	}
+	rec := doReq(t, fx.srv, http.MethodPost, "/api/threads", body, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/threads = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	var refusal contract.ThreadPermissionRefusal
+	decodeBody(t, rec, &refusal)
+	if len(refusal.Projects) != len(roots) {
+		t.Fatalf("projects = %v, want all %d roots", refusal.Projects, len(roots))
+	}
+	for i, root := range roots {
+		if refusal.Projects[i] != root {
+			t.Errorf("projects[%d] = %q, want %q (thread order)", i, refusal.Projects[i], root)
+		}
+	}
+}
+
 func TestThreadMessageAsksForTheProjectsPermission(t *testing.T) {
 	fx := newThreadFixture(t)
 	rec, _, err := fx.store().Create(contract.ThreadCreateRequest{

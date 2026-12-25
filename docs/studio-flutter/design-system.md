@@ -304,7 +304,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `ProviderBlock` | One provider's plan | Its name, what it is doing at the right, a line for each window (bar `muted`, `warn` near the limit, `err` at it) or for its full-speed lanes, and quiet lines for when it resets |
 | `Segmented` | One of a few views, in one outline | The chart's window, what a list is grouped by. The chosen one is filled with `selected`. Views of a page are `Tabs`; a setting is `ChoiceRow` |
 | `Toggle` | An on or off rule | For a rule with exactly two values. It takes a tooltip, and with no `onChanged` the row beside it says why |
-| `OrderList` | A short list a person puts in order | A grip to drag, a menu with *Move up*, *Move down* and *Remove* so no move needs a pointer, and *Add a provider* at the foot. The last row cannot be removed |
+| `OrderList` | A short list a person puts in order | A row is three lines: its provider, its model and effort, and its state in `small` (muted, or the warning colour when it is tight, at most two lines). *Next* is a `Pill` at the title's right on the row the next turn would take. A grip drags a row; its menu first changes the model and effort, then moves it, then removes it, so no move needs a pointer. The last row cannot be removed. *Add to this list* at the foot opens the add sheet |
 | `ShareList` | Where a total went | A name, a bar against the largest and the amount in mono; the bar sits under the name on a narrow list |
 | `DayChart` | An amount a day | A bar for each day with its amount over it and the day under it; today is `accent`. Where days have no room for words only every few are named and the amounts are in the tooltips |
 | `AttentionLine` | One line above a list | Something holding work up, in `warn`, with one link to it |
@@ -1031,6 +1031,18 @@ What it must not be used for:
   sidebar's (`NavRow`).
 - Children as workers. A child never becomes a `RackSlotData` of its own and
   never changes a lane's fill.
+
+### `OrderList`'s state, *Next* and the add sheet (added for provider lists)
+
+A row's state line says how full its provider is now, in words from the
+daemon's pool choice (`Full until …`, `No lane free`, `82% used, kept for high
+priority`). It wraps to two lines at most, and the title and model stay on one
+line each with an ellipsis. *Next* is the kit's `Pill` and is also in the row's
+semantics label. *Add to this list* is one press that opens `showOrderSheet`
+(`app/lib/src/ui/settings/order_add_sheet.dart`): a `Sheet` titled "Add to High"
+or the row's provider when editing, the providers as `Rows` (one chosen, one
+listed or with a problem taking no press), then a model `Menu` and an effort
+`Menu`. Its confirm is disabled until a provider and a model are chosen.
 
 ### `TimeTrack` (added for the Floor's attention list)
 

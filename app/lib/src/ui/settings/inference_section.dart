@@ -6,6 +6,7 @@ import '../../model/usage_model.dart';
 import '../inference/inference_button.dart';
 import '../kit/kit.dart';
 import 'ask_text.dart';
+import 'order_add_sheet.dart';
 
 /// Settings' *Inference* page (priority routing, "One Inference panel and
 /// page"): *Usage*, what the plans and the tokens came to, and *Order*, which
@@ -444,32 +445,64 @@ class InferenceSection extends StatelessWidget {
         OrderList(
           name: name,
           items: [
-            for (final model in models)
+            for (final row in order.rows(tier, model))
               OrderItem(
-                id: model,
-                title: order.providerName(model),
-                detail: modelName(model),
+                id: row.model,
+                title: row.provider,
+                detail: row.detail,
+                state: row.state,
+                tight: row.tight,
+                next: row.next,
               ),
           ],
           onMove: busy
               ? null
               : (from, to) => unawaited(order.move(tier, from, to)),
           onRemove: busy ? null : (i) => unawaited(order.remove(tier, i)),
-          additions: [
-            if (!busy)
-              for (final addition in order.additions(tier, model))
-                if (!addition.listed)
-                  MenuChoice(
-                    addition.name,
-                    addition.fact,
-                    onSelect: () => unawaited(
-                      order.addRoute(tier, addition.models.first.ref, ''),
-                    ),
-                  ),
-          ],
+          onChange: busy
+              ? null
+              : (i) => unawaited(_change(context, name, tier, models[i])),
+          onAdd: busy ? null : () => unawaited(_add(context, name, tier)),
         ),
       ],
     );
+  }
+
+  /// Asks what to add to [tier]'s list and puts it at the end.
+  Future<void> _add(BuildContext context, String name, String tier) async {
+    final picked = await showOrderSheet(
+      context,
+      list: name,
+      side: order.side,
+      additions: order.additions(tier, model),
+    );
+    if (picked == null) return;
+    await order.addRoute(tier, picked.model, picked.thinking);
+  }
+
+  /// Asks which model and effort [reference]'s provider runs, in every list of
+  /// the side.
+  Future<void> _change(
+    BuildContext context,
+    String name,
+    String tier,
+    String reference,
+  ) async {
+    final provider = providerOfModel(reference);
+    final editing = order
+        .additions(tier, model)
+        .where((a) => a.id == provider)
+        .firstOrNull;
+    if (editing == null) return;
+    final picked = await showOrderSheet(
+      context,
+      list: name,
+      side: order.side,
+      additions: const [],
+      editing: editing,
+    );
+    if (picked == null) return;
+    await order.changeRoute(reference, picked.model, picked.thinking);
   }
 
   Widget _rules(BuildContext context) {

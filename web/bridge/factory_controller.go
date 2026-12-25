@@ -8291,6 +8291,21 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			branch := i.Approvals[len(i.Approvals)-1].Config.TargetBranch
 			return c.startUnreadable(i, fmt.Sprintf("it has no branch named %q", branch))
 		}
+		if factoryRepositoryUnreadable(i.Decision) && factoryNotStarted(i) && obs.BaseSHA != "" {
+			cleared, updateErr := c.internalUpdate(i, "observe_recovered", func(dst *FactoryItem) error {
+				if !factoryRepositoryUnreadable(dst.Decision) {
+					return ErrFactoryConflict
+				}
+				dst.Decision = nil
+				dst.State = "queued"
+				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "ci_unavailable_cleared", Message: "the repository can be read again, so the item is queued"})
+				return nil
+			})
+			if updateErr != nil {
+				return updateErr
+			}
+			i = cleared
+		}
 		if factoryTransientDecision(i.Decision) {
 			// The failure the factory raised for has ended: the item goes on
 			// without a Retry.
@@ -8299,6 +8314,11 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 					return ErrFactoryConflict
 				}
 				dst.Decision = nil
+				if factoryNotStarted(*dst) {
+					dst.State = "queued"
+					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "ci_unavailable_cleared", Message: "the repository can be read again, so the item is queued"})
+					return nil
+				}
 				dst.State = "checking"
 				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "ci_unavailable_cleared", Message: "forge evidence is available again; the unavailability was transient, so the item continues"})
 				dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: factoryEventChecksStarted, Message: "the item resumed waiting on the checks of the head it pushed"})
@@ -10839,6 +10859,11 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		retryVerification := i.Decision.Kind == "verification_failed"
 		i.Decision = nil
 		i.State = "repairing"
+		if factoryNotStarted(*i) {
+			// Nothing has started yet: the retry returns the item to the queue,
+			// so it still reads its base commit before a worker is spawned.
+			i.State = "queued"
+		}
 		if retryVerification {
 			// The person asked for the acceptance verification again: evidence
 			// observed before this moment is no longer the gate's current

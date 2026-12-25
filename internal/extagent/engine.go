@@ -434,8 +434,13 @@ func (e *Engine) ensure(ctx context.Context) error {
 	}
 
 	e.mu.Lock()
+	// A factory worker's session and a person's are opened with different setup
+	// (workerParams), so a turn whose driver differs from the live connection's
+	// reopens the process rather than reusing one opened the other way. A
+	// limited session takes its own options either way, so its worker flag does
+	// not matter.
 	live := e.conn != nil && e.sessionID != "" && e.sessionID == binding.SessionID &&
-		e.root == root && e.key.same(key)
+		e.root == root && e.key.same(key) && (limited || e.conn.worker == worker)
 	e.mu.Unlock()
 
 	e.binding = binding

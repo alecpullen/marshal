@@ -107,6 +107,50 @@ func TestWorkerOnAnotherAgentIsUnchanged(t *testing.T) {
 	}
 }
 
+// A person's session opened without a driver is not reused for a factory
+// turn: the turn reopens the process so the worker's options take effect.
+func TestWorkerTurnAfterPersonsSessionReopens(t *testing.T) {
+	f := newServerFixture(t, nil)
+	f.agent.LoadSession = true
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+
+	if err := f.run("first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if err := runWorkerTurn(t, f, "second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	want := expectedWorkerParams(f.dir, "s1")
+	if got := paramsOf(t, f.agent, "session/load", 0); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session/load params =\n%v\nwant\n%v", got, want)
+	}
+}
+
+// A worker's session is not reused for a person's turn either: the turn
+// reopens the process with the person's own setup.
+func TestPersonsTurnAfterWorkerSessionReopens(t *testing.T) {
+	f := newServerFixture(t, nil)
+	f.agent.LoadSession = true
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+
+	if err := runWorkerTurn(t, f, "first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if err := f.run("second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	want := expectedServerParams(f.dir, "s1")
+	if got := paramsOf(t, f.agent, "session/load", 0); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session/load params =\n%v\nwant\n%v", got, want)
+	}
+}
+
 func TestLimitsWinOverWorker(t *testing.T) {
 	f := newLimitedFixture(t, nil)
 	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {

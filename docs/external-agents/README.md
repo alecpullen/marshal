@@ -546,9 +546,7 @@ It is not a sandbox:
 ## Marshal's tools
 
 An ordinary session's agent is given one MCP server, named `marshal`, beside the
-person's own servers, plugins and skills (`internal/app/external_tools.go`). A
-factory worker's agent does not have them (see *Building with one in the
-factory*). It
+person's own servers, plugins and skills (`internal/app/external_tools.go`). It
 carries what an agent cannot do for itself:
 
 | Tools | For |
@@ -561,7 +559,9 @@ carries what an agent cannot do for itself:
 It is not given file, search, shell, Git, todo or question tools: its own do
 those. The server's own instructions tell it to read the lessons before
 starting, to search the project's history, and to offer large work to the
-factory; `factory_create_draft` with `dryRun: true` checks a plan first.
+factory; `factory_create_draft` with `dryRun: true` checks a plan first. A
+factory worker's agent does not have the person's own servers, plugins and
+skills (see *Building with one in the factory*).
 
 **Access is the session's.** A credential enrolled for an external agent covers
 that session's project, follows the project's Marshal access settings, and ends

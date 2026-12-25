@@ -141,6 +141,34 @@ func (f *Fleet) factoryRestoreRoute(a Agent) json.RawMessage {
 	return factoryWorkerRoute(route, a.FactoryRole)
 }
 
+// factorySessionPolicy is the starting policy of a factory worker's session, as
+// session/new, session/load and session/resume take it: what the approval's
+// config gives the role. A reviewer runs in Ask with the build-and-test grant;
+// an implementer runs in Act, with Auto as approved, and carries no verify key.
+func factorySessionPolicy(conf FactoryConfig, role string) *sessionPolicy {
+	if role == "reviewer" {
+		ask, auto, verify := "ask", false, true
+		return &sessionPolicy{Mode: ask, Auto: &auto, Verify: &verify}
+	}
+	act, auto := "act", conf.ImplementerAuto
+	return &sessionPolicy{Mode: act, Auto: &auto}
+}
+
+// factoryRestorePolicy is the policy a factory worker's saved session is loaded
+// with: its item's latest approval, for the worker's role. It is nil for an
+// agent that is not a factory worker, and for one whose item or approval cannot
+// be read.
+func (f *Fleet) factoryRestorePolicy(a Agent) *sessionPolicy {
+	if a.FactoryItemID == "" || (a.FactoryRole != "implementer" && a.FactoryRole != "reviewer") || f.factory == nil || f.factory.store == nil {
+		return nil
+	}
+	item, err := f.factory.store.Get(a.FactoryItemID)
+	if err != nil || len(item.Approvals) == 0 {
+		return nil
+	}
+	return factorySessionPolicy(item.Approvals[len(item.Approvals)-1].Config, a.FactoryRole)
+}
+
 // reattachFactoryWorker brings an exact persisted, unparked factory worker back
 // after a daemon restart. A containerized worker is reattached only to an
 // already running container. A host worker whose socket-served agent is still
@@ -499,21 +527,11 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	if err != nil {
 		return FactoryWorker{}, err
 	}
-	mode, auto := "act", conf.ImplementerAuto
 	// A recovered reviewer is started exactly as a spawned one is: Ask with the
 	// build-and-test grant, so a recovered reviewer does not lose verify and
 	// start asking the person for Act (design D3). An implementer sends no
 	// verify key, as its spawn sends none.
-	var verify *bool
-	if previous.Role == "reviewer" {
-		mode, auto = "ask", false
-		grant := true
-		verify = &grant
-	}
-	policy := map[string]any{"mode": mode, "auto": auto}
-	if verify != nil {
-		policy["verify"] = *verify
-	}
+	policy := factorySessionPolicy(conf, previous.Role)
 	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": policy}
 	agentLabel := factoryRouteAgentLabel(route)
 	if route = factoryWorkerRoute(route, previous.Role); len(route) > 0 {
@@ -571,6 +589,7 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	}
 	rt.reg.track(result.SessionID, cwd)
 	rt.reg.setOCRWorker(result.SessionID, ocrWorker)
+	rt.reg.setPolicy(result.SessionID, policy)
 	if previous.Role == "reviewer" {
 		a.OCRWorker = cloneOCRWorker(ocrWorker)
 	}

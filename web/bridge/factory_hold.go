@@ -296,7 +296,7 @@ func (c *FactoryController) scheduleHeldItem(ctx context.Context, i FactoryItem)
 	if err != nil {
 		return nil
 	}
-	next, _, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), func(string, string) bool { return false })
+	next, _, err := advanceFactoryGated(c.factoryNeedView(), i, obs, c.now(), func(string, string) bool { return false }, nil)
 	if err != nil {
 		return err
 	}

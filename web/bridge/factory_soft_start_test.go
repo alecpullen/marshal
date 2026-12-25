@@ -139,7 +139,7 @@ func TestSoftStartStillBlocksReadyUntilNeedMerges(t *testing.T) {
 	}
 	p := shaped.PRs[0]
 	ci := FactoryCI{HeadSHA: "head", Complete: true}
-	next, e, err := advanceFactoryGated(f.ctrl.factoryNeedView(), shaped, FactoryObservation{PR: &p, CI: &ci}, f.now, nil)
+	next, e, err := advanceFactoryGated(f.ctrl.factoryNeedView(), shaped, FactoryObservation{PR: &p, CI: &ci}, f.now, nil, nil)
 	if err != nil {
 		t.Fatalf("derive with the need unmerged: %v", err)
 	}

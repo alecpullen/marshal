@@ -1,8 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/app_mode.dart';
+import 'package:marshal_app/src/daemon/cli.dart';
 import 'package:marshal_app/src/daemon/status.dart';
+import 'package:marshal_app/src/menu/desktop.dart';
+import 'package:marshal_app/src/menu/host.dart';
 import 'package:marshal_app/src/menu/model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/tray_glance.dart';
+import 'package:marshal_app/src/ui/shell/window_host.dart';
 
 void main() {
   DaemonStatus running() => DaemonStatus(
@@ -35,6 +40,48 @@ void main() {
     for (final entry in entries)
       entry is TraySeparator ? '---' : (entry as TrayItem).label,
   ];
+
+  TrayHostGlance hostGlance({
+    String name = 'strix',
+    bool connected = true,
+    String state = 'connected',
+    List<TrayNeed> needs = const [],
+    bool? paused,
+    List<TrayProviderLine> providers = const [],
+  }) => TrayHostGlance(
+    name: name,
+    connected: connected,
+    state: state,
+    needs: needs,
+    paused: paused,
+    providers: providers,
+  );
+
+  TrayApp appFor({
+    required _RecordingTray tray,
+    required _RecordingWindow window,
+    required List<TrayHostGlance> Function() glances,
+    List<TrayHostLine> hosts = const [
+      TrayHostLine(name: 'strix', reach: TrayReach.connected),
+    ],
+    void Function(Place place)? openPlace,
+    Future<void> Function(String host, bool paused)? setPaused,
+  }) => TrayApp(
+    // A missing binary is never spawned: these apps run in connect mode, which
+    // asks the daemon nothing. The log path points nowhere writable, so a
+    // failure line cannot touch the developer's own log.
+    cli: DaemonCli(
+      binary: 'not-a-marshal',
+      environment: const {'XDG_DATA_HOME': '/dev/null'},
+    ),
+    window: WindowController(window),
+    mode: AppModeStore(null)..choose(AppMode.connect),
+    hosts: () => hosts,
+    glances: glances,
+    openPlace: openPlace,
+    setPaused: setPaused,
+    host: tray,
+  );
 
   test('one host’s menu reads as the spec’s example', () {
     final glances = [
@@ -287,4 +334,208 @@ void main() {
       '',
     );
   });
+
+  test('choosing what needs you shows the window and opens it there', () async {
+    final tray = _RecordingTray();
+    final window = _RecordingWindow();
+    final opened = <Place>[];
+    final app = appFor(
+      tray: tray,
+      window: window,
+      glances: () => [
+        hostGlance(
+          paused: false,
+          needs: [
+            const TrayNeed(
+              host: 'strix',
+              id: 'a',
+              label: 'Alpha: waiting',
+              place: Place.now(host: 'strix', id: 'a'),
+            ),
+          ],
+        ),
+      ],
+      openPlace: (place) {
+        window.events.add('openPlace');
+        opened.add(place);
+      },
+    );
+
+    await app.refresh();
+    await app.select('need:strix|a');
+
+    expect(window.events, ['window.show', 'openPlace']);
+    expect(opened, [const Place.now(host: 'strix', id: 'a')]);
+  });
+
+  test('Open Inference opens Settings on its Inference section', () async {
+    final tray = _RecordingTray();
+    final window = _RecordingWindow();
+    final opened = <Place>[];
+    final app = appFor(
+      tray: tray,
+      window: window,
+      glances: () => [hostGlance(paused: false)],
+      openPlace: (place) {
+        window.events.add('openPlace');
+        opened.add(place);
+      },
+    );
+
+    await app.refresh();
+    await app.select('inference');
+
+    expect(window.events, ['window.show', 'openPlace']);
+    expect(opened, [const Place(PlaceKind.settings, section: 'inference')]);
+  });
+
+  test('pause and resume ask the host they name', () async {
+    final tray = _RecordingTray();
+    final window = _RecordingWindow();
+    final calls = <(String, bool)>[];
+    var paused = false;
+    final app = appFor(
+      tray: tray,
+      window: window,
+      glances: () => [hostGlance(paused: paused)],
+      setPaused: (host, next) async {
+        calls.add((host, next));
+        paused = next;
+      },
+    );
+
+    await app.refresh();
+    await app.select('pause:strix');
+    expect(calls, [('strix', true)]);
+    expect(tray.last.item('resume:strix'), isNotNull);
+
+    await app.select('resume:strix');
+    expect(calls, [('strix', true), ('strix', false)]);
+    expect(tray.last.item('pause:strix'), isNotNull);
+  });
+
+  test(
+    'a refused pause is said in the menu and not as a lost daemon',
+    () async {
+      final tray = _RecordingTray();
+      final window = _RecordingWindow();
+      final app = appFor(
+        tray: tray,
+        window: window,
+        glances: () => [hostGlance(paused: false)],
+        setPaused: (host, paused) async => throw StateError('the lane is busy'),
+      );
+
+      await app.refresh();
+      await app.select('pause:strix');
+
+      final menu = tray.last;
+      final failure = menu.item('pause-failure');
+      expect(failure, isNotNull);
+      expect(failure!.enabled, isFalse);
+      expect(failure.label, startsWith('Could not pause:'));
+      expect(failure.label, contains('the lane is busy'));
+      expect(
+        menu.item('status')!.label,
+        isNot(contains('status unavailable')),
+        reason: 'a refused pause is not a lost daemon',
+      );
+      expect(window.events, isEmpty);
+    },
+  );
+
+  test('the next pause clears the last refusal', () async {
+    final tray = _RecordingTray();
+    final window = _RecordingWindow();
+    var fail = true;
+    var paused = false;
+    final app = appFor(
+      tray: tray,
+      window: window,
+      glances: () => [hostGlance(paused: paused)],
+      setPaused: (host, next) async {
+        if (fail) {
+          fail = false;
+          throw StateError('the lane is busy');
+        }
+        paused = next;
+      },
+    );
+
+    await app.refresh();
+    await app.select('pause:strix');
+    expect(tray.last.item('pause-failure'), isNotNull);
+
+    await app.select('pause:strix');
+    expect(tray.last.item('pause-failure'), isNull);
+    expect(tray.last.item('resume:strix'), isNotNull);
+  });
+
+  test('a failed read of the app’s own state keeps the last menu', () async {
+    final tray = _RecordingTray();
+    final window = _RecordingWindow();
+    var fail = false;
+    final app = appFor(
+      tray: tray,
+      window: window,
+      glances: () {
+        if (fail) throw StateError('the fleet is not ready');
+        return [
+          hostGlance(
+            paused: false,
+            needs: [
+              const TrayNeed(
+                host: 'strix',
+                id: 'a',
+                label: 'Alpha: waiting',
+                place: Place.now(host: 'strix', id: 'a'),
+              ),
+            ],
+          ),
+        ];
+      },
+    );
+
+    await app.refresh();
+    final first = tray.last;
+    fail = true;
+    await app.refresh();
+
+    expect(tray.shown, hasLength(2));
+    expect(tray.last, first);
+    expect(tray.last.item('needs')!.label, '1 thing needs you');
+  });
+}
+
+/// A tray host that records the menus it was shown.
+class _RecordingTray implements TrayHost {
+  final shown = <TrayMenu>[];
+
+  TrayMenu get last => shown.last;
+
+  @override
+  Future<void> show(TrayMenu menu) async => shown.add(menu);
+
+  @override
+  Future<void> notify(String message) async {}
+}
+
+/// A window that records the calls it got and the order they arrived in.
+class _RecordingWindow implements WindowHost {
+  final events = <String>[];
+
+  @override
+  Future<void> show() async => events.add('window.show');
+
+  @override
+  Future<void> hide() async => events.add('window.hide');
+
+  @override
+  Future<void> quit() async => events.add('window.quit');
+
+  @override
+  void addCloseListener(void Function() listener) {}
+
+  @override
+  void removeCloseListener(void Function() listener) {}
 }

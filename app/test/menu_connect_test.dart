@@ -11,6 +11,7 @@ import 'package:marshal_app/src/daemon/cli.dart';
 import 'package:marshal_app/src/menu/desktop.dart';
 import 'package:marshal_app/src/menu/host.dart';
 import 'package:marshal_app/src/menu/model.dart';
+import 'package:marshal_app/src/model/tray_glance.dart';
 import 'package:marshal_app/src/ui/shell/window_host.dart';
 
 /// The tray in *connect* mode (native apps D3, task 3): it reports the hosts
@@ -332,6 +333,53 @@ exit 2
 
       expect(tray.last.item('status')!.label, 'Marshal — strix signed out');
     });
+
+    test(
+      'a connect app shows a host’s usage and runs no marshal command',
+      () async {
+        final binary = await fakeMarshal();
+        final tray = _RecordingTray();
+        final app = TrayApp(
+          cli: DaemonCli(binary: binary),
+          window: WindowController(_RecordingWindow()),
+          mode: AppModeStore(null)..choose(AppMode.connect),
+          hosts: () => const [
+            TrayHostLine(name: 'strix', reach: TrayReach.connected),
+          ],
+          glances: () => [
+            TrayHostGlance(
+              name: 'strix',
+              connected: true,
+              state: 'connected',
+              paused: false,
+              providers: const [
+                TrayProviderLine(
+                  id: 'opencode-go',
+                  label: 'OpenCode Go: 43% of the week, 4 working',
+                  details: ['Week: 43%'],
+                ),
+              ],
+            ),
+          ],
+          host: tray,
+        );
+
+        await app.refresh();
+
+        final menu = tray.last;
+        expect(
+          menu.item('provider:strix|opencode-go')!.label,
+          'OpenCode Go: 43% of the week, 4 working',
+        );
+        expect(menu.item('inference'), isNotNull);
+        expect(menu.item('pause:strix'), isNotNull);
+        expect(
+          await calls(),
+          isEmpty,
+          reason: 'a connect app draws its usage without asking marshal',
+        );
+      },
+    );
 
     test('the last row says what the app is connected to', () async {
       String label(List<TrayHostLine> hosts, {String? failure}) =>

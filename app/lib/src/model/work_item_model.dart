@@ -1644,7 +1644,7 @@ bool roundSpendsAllowance(List<String>? causes) {
 /// The repair rounds [item]'s approval allows, as the bridge's `factoryAllowance`
 /// counts it: its grants' rounds when it records any, else the approved
 /// config's allowance.
-int _roundAllowance(FactoryItem item) {
+int roundAllowanceOf(FactoryItem item) {
   var granted = 0;
   for (final grant in item.grants) {
     granted += grant.additionalRounds;
@@ -1664,7 +1664,7 @@ int _roundAllowance(FactoryItem item) {
 /// them: repairs that spend the allowance, the current approval's conflict
 /// merges (design D3), the answered questions and the resumes.
 RoundCounts? roundCountsOf(FactoryItem item) {
-  final allowance = _roundAllowance(item);
+  final allowance = roundAllowanceOf(item);
   final summary = item.roundCauses;
   if (summary != null) {
     final counts = RoundCounts(
@@ -2715,15 +2715,12 @@ class WorkItemTurn {
 /// is left out.
 List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
   WorkItemTurn? side(String label, String kind, Object? routing) {
-    for (final effect in item.effects.reversed) {
-      final route = effect.poolRoute;
-      if (effect.kind != kind || route == null || route.model.isEmpty) {
-        continue;
-      }
-      final reason = effect.poolReason ?? '';
+    final found = newestPoolRouteOf(item, kind);
+    if (found != null) {
+      final reason = found.reason;
       return WorkItemTurn(
         label,
-        _modelAndProvider(route.model),
+        _modelAndProvider(found.route.model),
         reason: reason.isEmpty
             ? ''
             : '${reason[0].toUpperCase()}${reason.substring(1)}',
@@ -2739,6 +2736,23 @@ List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
     ?side('Building', 'implement', config.implementerRouting),
     ?side('Reviewing', 'review', config.reviewerRouting),
   ];
+}
+
+/// The newest turn of [kind] that an approved pool admitted on a route, with
+/// the reason the host recorded for it, or null for a side a pool did not
+/// choose.
+({FactoryProviderPoolRoute route, String reason})? newestPoolRouteOf(
+  FactoryItem item,
+  String kind,
+) {
+  for (final effect in item.effects.reversed) {
+    final route = effect.poolRoute;
+    if (effect.kind != kind || route == null || route.model.isEmpty) {
+      continue;
+    }
+    return (route: route, reason: effect.poolReason ?? '');
+  }
+  return null;
 }
 
 String _modelAndProvider(String reference) {

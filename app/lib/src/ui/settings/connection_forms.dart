@@ -4,6 +4,7 @@ import '../../model/connect_repo_model.dart' show ConnectRepoModel;
 import '../../model/connections_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../kit/kit.dart';
+import 'subscription_sheet.dart';
 
 /// The sheet the Connections footer opens to connect a repository: its URL,
 /// the forge, and the credential it is reached with.
@@ -784,12 +785,42 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
     final e = Ember.of(context);
     if (_taken case final name?) return _alreadyExists(context, e, name);
     if (_saved case final name?) return _discovery(context, e, name);
-    return _form(e);
+    return _form(context, e);
+  }
+
+  /// The name a subscription row shows. The template's own label names the
+  /// provider family; the row's verb is what a person does here.
+  static String _subscriptionName(ProviderTemplateChoice template) =>
+      template.id == 'openai-codex' ? 'ChatGPT subscription' : template.label;
+
+  /// Closes this sheet and opens the subscription's sign-in, named by the
+  /// template's id. When that provider already exists as a subscription, the
+  /// sheet signs it in again.
+  Future<void> _openSubscription(
+    BuildContext context,
+    ProviderTemplateChoice template,
+  ) async {
+    final model = widget.model;
+    final host = widget.host;
+    final onChanged = widget.onChanged;
+    Navigator.of(context).pop(const ProviderSetupResult());
+    final signedIn = await showSubscriptionSheet(
+      context,
+      model,
+      name: template.id,
+      host: host,
+    );
+    if (!signedIn) return;
+    await model.load();
+    onChanged?.call();
   }
 
   /// The setup form itself: the host it applies to, the profile's fields, the
   /// expandable advanced area, any refusal, and one primary action.
-  Widget _form(Ember e) {
+  Widget _form(BuildContext context, Ember e) {
+    final subscriptions = widget.model.templates
+        .where((template) => template.subscription)
+        .toList();
     final typeName = providerTypes.firstWhere((one) => one.$1 == _type).$2;
     final canSubmit =
         widget.enabled &&
@@ -800,6 +831,31 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (subscriptions.isNotEmpty) ...[
+          Rows([
+            for (final template in subscriptions)
+              RowItem(
+                name: _subscriptionName(template),
+                description: 'Sign in with your account. No API key needed',
+                onTap: () => unawaited(_openSubscription(context, template)),
+              ),
+          ]),
+          const SizedBox(height: Space.s16),
+          Row(
+            children: [
+              const Expanded(child: Hairline()),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Space.s12),
+                child: Text(
+                  'or use a key or an address',
+                  style: e.small.tint(e.muted),
+                ),
+              ),
+              const Expanded(child: Hairline()),
+            ],
+          ),
+          const SizedBox(height: Space.s16),
+        ],
         _hostNote(e),
         const SizedBox(height: Space.s16),
         Field(

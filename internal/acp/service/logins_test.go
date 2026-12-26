@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/credentials"
@@ -153,5 +154,60 @@ func TestAClosedSessionStartsNoMCPLogin(t *testing.T) {
 		if !errors.As(err, &coded) || coded.Code != acpwire.CodeSessionClosed {
 			t.Errorf("%s on a closed session = %v, want CodeSessionClosed", name, err)
 		}
+	}
+}
+
+// TestLoginWithACodeReportsIt runs a code sign-in against a test server
+// speaking the recorded protocol: the prompt carries the page and code, the
+// code lasts fifteen minutes, and the tokens are stored.
+func TestLoginWithACodeReportsIt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/accounts/deviceauth/usercode":
+			io.WriteString(w, `{"device_auth_id":"dev-1","user_code":"ABCD-EFGH","interval":"1"}`)
+		case "/api/accounts/deviceauth/token":
+			io.WriteString(w, `{"authorization_code":"auth-code","code_verifier":"verifier"}`)
+		case "/oauth/token":
+			io.WriteString(w, `{"access_token":"access-code","refresh_token":"refresh-code","expires_in":3600,"token_type":"Bearer"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	auth := newTestAuth()
+	engine := &oauth.Engine{
+		ServerURL:  srv.URL,
+		StorageKey: "marshal:provider:codex-code",
+		Store:      auth.store,
+		HTTPClient: srv.Client(),
+		Flow: oauth.FlowConfig{
+			Issuer:   srv.URL,
+			ClientID: "client-test",
+		},
+	}
+	auth.cache["codex-code"] = engine
+	h, _ := New(Deps{State: newState(t, "s1"), Auth: auth})
+
+	var prompt acpclient.LoginPrompt
+	err := h.LoginProvider(context.Background(), "codex-code", acpclient.LoginOptions{Code: true}, func(got acpclient.LoginPrompt) {
+		prompt = got
+	})
+	if err != nil {
+		t.Fatalf("LoginProvider: %v", err)
+	}
+	if prompt.URL != srv.URL+"/codex/device" || prompt.Code != "ABCD-EFGH" {
+		t.Fatalf("prompt = %+v, want the device page and code", prompt)
+	}
+	if left := time.Until(prompt.ExpiresAt); left < 14*time.Minute || left > 15*time.Minute+time.Second {
+		t.Fatalf("prompt lifetime = %v, want about 15 minutes", left)
+	}
+	raw, err := auth.store.Get("marshal:provider:codex-code")
+	if err != nil {
+		t.Fatalf("tokens were not stored: %v", err)
+	}
+	if !strings.Contains(string(raw), "access-code") {
+		t.Fatalf("stored tokens = %s, want the exchanged access token", raw)
 	}
 }

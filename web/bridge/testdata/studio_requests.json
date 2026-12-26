@@ -797,6 +797,13 @@
     ]
   },
   {
+    "method": "endProviderSignIn",
+    "http": "DELETE",
+    "path": "/api/models/providers/provider-1/sign-in",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "environment",
     "http": "GET",
     "path": "/api/workspaces/env-1",
@@ -1652,6 +1659,13 @@
     "body": [
       "text"
     ]
+  },
+  {
+    "method": "providerSignIn",
+    "http": "GET",
+    "path": "/api/models/providers/provider-1/sign-in",
+    "query": [],
+    "body": []
   },
   {
     "method": "providerTemplates",
@@ -2519,6 +2533,13 @@
     "method": "startEnvironmentBuild",
     "http": "POST",
     "path": "/api/workspaces/env-1/builds",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "startProviderSignIn",
+    "http": "POST",
+    "path": "/api/models/providers/provider-1/sign-in",
     "query": [],
     "body": []
   },

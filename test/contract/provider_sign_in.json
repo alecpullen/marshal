@@ -1,0 +1,9 @@
+{
+  "ProviderSignIn": {
+    "state": "waiting",
+    "url": "https://auth.openai.com/codex/device",
+    "code": "ABCD-EFGH",
+    "expiresAt": "2026-12-26T23:45:00Z",
+    "kept": "file"
+  }
+}

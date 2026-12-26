@@ -46,6 +46,9 @@ type ConfigManager struct {
 	// keeps no record.
 	wrote func(path string)
 
+	// signIns runs the subscription sign-ins this process was asked for.
+	signIns *signIns
+
 	mu sync.Mutex // serialises read-modify-write cycles on the config file
 }
 
@@ -64,6 +67,7 @@ func NewConfigManager(home string, load func() (config.Config, error), probe fun
 		}
 	}
 	m.agentDeps = newAgentDeps(home, m.load)
+	m.signIns = newSignIns(m)
 	if m.probe == nil {
 		m.probe = func(ctx context.Context, name string, pc config.ProviderConfig) ([]schema.ModelInfo, error) {
 			p, err := provider.NewFromConfig(name, pc, config.DataDir(home), 0)

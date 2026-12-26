@@ -399,7 +399,16 @@ const Map<String, String> clientCalls = {
   'projectSettings': 'live/hosts_projects_test.dart',
   'promoteMemory': 'live/library_test.dart',
   'prompt': 'live/fleet_test.dart',
+  'providerSignIn':
+      'requests only: a sign-in needs the device endpoints the fixture does '
+      'not serve',
   'providerTemplates': 'live/settings_test.dart',
+  'startProviderSignIn':
+      'requests only: a sign-in needs the device endpoints the fixture does '
+      'not serve',
+  'endProviderSignIn':
+      'requests only: signing out reaches the subscription store the fixture '
+      'does not hold',
   'planUsage':
       'requests only: no screen reads it yet, and a reading needs a provider '
       'with a usage reader the fixture does not configure',

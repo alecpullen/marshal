@@ -18,15 +18,20 @@ interchangeable: the codex endpoint is streaming-only, requires a specific
 
 ## Setup
 
-1. Run `/connect` in the TUI.
-2. Pick **OpenAI (ChatGPT subscription)**.
-3. A browser window opens; sign in with your ChatGPT account.
-4. Marshal stores the resulting tokens under `marshal:provider:<name>` in
-   your OS keyring, or — on a Linux machine whose keyring cannot keep them —
-   in a private file under `<data dir>/sign-ins/`, and proceeds to model
-   selection.
+1. Open the sign-in: in the Studio, **Settings › Connections › Add provider ›
+   ChatGPT subscription** (or **Sign in again** on the row), or in the TUI
+   `/connect` and pick **OpenAI (ChatGPT subscription)**.
+2. Open the page the panel shows on any device and type the short code there;
+   in the TUI press `c` if it started with the browser instead. The page is
+   `auth.openai.com/codex/device`, and the code lasts fifteen minutes.
+3. Once it is approved, Marshal stores the tokens under
+   `marshal:provider:<name>` in your OS keyring, or — on a Linux machine whose
+   keyring cannot keep them — in a private file under `<data dir>/sign-ins/`,
+   and proceeds to model selection.
 
-There is no API key to paste. The provider entry in `config.toml` looks like:
+There is no API key to paste. A machine with no display starts with a code by
+itself, and the browser loopback flow is still offered when you switch to it.
+The provider entry in `config.toml` looks like:
 
 ```toml
 [providers.codex]

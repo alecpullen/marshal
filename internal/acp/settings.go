@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"marshal/internal/acp/service"
+	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/llm/routing"
@@ -356,10 +357,18 @@ func (m *SettingsManager) LoginProvider(ctx context.Context, params json.RawMess
 	// request's own context so it precedes the response (P3 R2).
 	loginCtx, cancel := cancellable(ctx)
 	defer cancel()
-	show := func(url string) {
-		_ = reportProgress(ctx, acpwire.LoginProgress{URL: url})
+	show := func(prompt acpclient.LoginPrompt) {
+		progress := acpwire.LoginProgress{
+			URL:  prompt.URL,
+			Code: prompt.Code,
+		}
+		if !prompt.ExpiresAt.IsZero() {
+			progress.ExpiresAt = prompt.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		_ = reportProgress(ctx, progress)
 	}
-	if err := host.LoginProvider(loginCtx, p.Name, show); err != nil {
+	opts := acpclient.LoginOptions{Code: p.Code}
+	if err := host.LoginProvider(loginCtx, p.Name, opts, show); err != nil {
 		return nil, err
 	}
 	return struct{}{}, nil

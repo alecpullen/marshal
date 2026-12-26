@@ -47,6 +47,9 @@ const (
 	// codexAccountIDClaim is the account-id key inside that claim.
 	codexAccountIDClaim = "chatgpt_account_id"
 
+	// codexPlanTypeClaim is the subscription plan key beside the account id.
+	codexPlanTypeClaim = "chatgpt_plan_type"
+
 	// codexErrorCodeHeader carries the machine-readable 401 reason, e.g.
 	// "token_expired" or "invalid_token".
 	codexErrorCodeHeader = "X-Openai-Ide-Error-Code"
@@ -399,6 +402,21 @@ func (p *OpenAICodex) mapError(resp *http.Response) error {
 // Returns "" for an opaque token or any malformed input — the caller omits
 // the header rather than failing the request.
 func accountIDFromAccessToken(token string) string {
+	acct := codexAuthClaimString(token, codexAccountIDClaim)
+	if acct == "" {
+		return ""
+	}
+	// The account id is a stable account identifier; mask it in logs and
+	// exports the same way the token itself is masked.
+	redact.RegisterSecret(acct)
+	return acct
+}
+
+// codexAuthClaimString extracts one string value from the namespaced auth
+// claim in an access token's payload. Only the payload is decoded (base64url,
+// no signature verification), and a malformed token or a missing value yields
+// "".
+func codexAuthClaimString(token, key string) string {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return ""
@@ -415,12 +433,6 @@ func accountIDFromAccessToken(token string) string {
 	if !ok {
 		return ""
 	}
-	acct, _ := auth[codexAccountIDClaim].(string)
-	if acct == "" {
-		return ""
-	}
-	// The account id is a stable account identifier; mask it in logs and
-	// exports the same way the token itself is masked.
-	redact.RegisterSecret(acct)
-	return acct
+	v, _ := auth[key].(string)
+	return v
 }

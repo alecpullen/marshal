@@ -153,6 +153,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Narration', _narrations()),
         ..._section('Notice', _notices()),
         ..._section('OutputBlock', _outputBlocks()),
+        ..._section('CodeDisplay', _codeDisplays()),
         ..._section('LiveRow', _liveRows()),
         ..._section('Composer', _composers()),
         ..._section('StateMessage', _states()),
@@ -3116,6 +3117,16 @@ class _GalleryState extends State<Gallery> {
                 '/snapshots verify.',
           ),
         ],
+      ),
+    ),
+  ];
+
+  List<Widget> _codeDisplays() => [
+    _narrow(
+      Layout.reading,
+      const Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [CodeDisplay(code: 'WXKT-4R9QZ')],
       ),
     ),
   ];

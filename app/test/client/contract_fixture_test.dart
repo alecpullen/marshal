@@ -34,6 +34,7 @@ const _fixtures = [
   'planner',
   'projectsettings',
   'projects',
+  'provider_sign_in',
   'providerusage',
   'recipes',
   'runs',
@@ -382,6 +383,7 @@ final _codecs = <String, _Codec>{
   'ProbeRequest': (json) => ProbeRequest.fromJson(_object(json)).toJson(),
   'ProbeResult': (json) => ProbeResult.fromJson(_object(json)).toJson(),
   'ProviderKey': (json) => ProviderKey.fromJson(_object(json)).toJson(),
+  'ProviderSignIn': (json) => ProviderSignIn.fromJson(_object(json)).toJson(),
   'ProviderTemplate': (json) =>
       ProviderTemplate.fromJson(_object(json)).toJson(),
   'ProviderView': (json) => ProviderView.fromJson(_object(json)).toJson(),

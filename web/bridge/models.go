@@ -189,6 +189,52 @@ func (s *Server) modelsRoutes() {
 	s.mux.HandleFunc("GET /api/models/templates", s.modelsTemplates)
 	s.mux.HandleFunc("POST /api/models/probe", s.modelsProbe)
 	s.mux.HandleFunc("GET /api/models/usage", s.modelsUsage)
+	s.mux.HandleFunc("GET /api/models/providers/{name}/sign-in", s.modelsSignIn)
+	s.mux.HandleFunc("POST /api/models/providers/{name}/sign-in", s.modelsSignIn)
+	s.mux.HandleFunc("DELETE /api/models/providers/{name}/sign-in", s.modelsSignIn)
+}
+
+// modelsSignIn answers GET, POST and DELETE /api/models/providers/{name}/sign-in
+// for one subscription provider. GET reads where the sign-in stands, POST
+// starts one (a waiting one is answered with its own code), and DELETE cancels
+// a waiting sign-in or otherwise signs the provider out. The agent owns the
+// words; the bridge relays its answer unchanged.
+func (s *Server) modelsSignIn(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "provider name is required"})
+		return
+	}
+	action := "status"
+	switch r.Method {
+	case http.MethodPost:
+		action = "start"
+	case http.MethodDelete:
+		raw, err := s.fleet.controlCall(r.Context(), "config/sign_in",
+			map[string]any{"name": name, "action": "status"}, false)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		var st contract.ProviderSignIn
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &st)
+		}
+		if st.State == "waiting" {
+			action = "cancel"
+		} else {
+			action = "sign_out"
+		}
+	}
+	s.fleet.routingMu.Lock()
+	raw, err := s.fleet.controlCall(r.Context(), "config/sign_in",
+		map[string]any{"name": name, "action": action}, false)
+	s.fleet.routingMu.Unlock()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeRaw(w, raw)
 }
 
 // modelsUsage answers the plan usage each configured model provider

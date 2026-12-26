@@ -481,6 +481,7 @@ type configFile struct {
 
 type fileCredentials struct {
 	AgentKeys *string `toml:"agent_keys"`
+	SignIns   *string `toml:"sign_ins"`
 }
 
 // fileOCR is the TOML-mirror form of OCRConfig.

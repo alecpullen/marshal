@@ -1043,3 +1043,152 @@ func TestFlowConfigOccupiedRegisteredPortsFail(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+// testLock is a process-wide stand-in for one sign-in's renewal lock, shared
+// between the engines a test runs.
+type testLock struct{ ch chan struct{} }
+
+func newTestLock() *testLock {
+	l := &testLock{ch: make(chan struct{}, 1)}
+	l.ch <- struct{}{}
+	return l
+}
+
+func (l *testLock) hold(ctx context.Context) (func(), error) {
+	select {
+	case <-l.ch:
+		return func() { l.ch <- struct{}{} }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// A process that waited for the renewal lock must not spend the token it read
+// before waiting when another process already renewed it.
+func TestARenewalThatWaitedUsesTheNewToken(t *testing.T) {
+	t.Run("a valid token the other process stored is returned", func(t *testing.T) {
+		as := newFakeAS(t)
+		store := newMemStore()
+		e := engineWithAS(t, as, store)
+		mustSetJSON(t, store, e.storageKey(), StoredTokens{
+			AccessToken:  "access-old",
+			RefreshToken: "refresh-R1",
+			ExpiresAt:    time.Now().Add(-time.Hour),
+		})
+		lock := newTestLock()
+		e.Renewing = func(ctx context.Context) (func(), error) {
+			release, err := lock.hold(ctx)
+			if err != nil {
+				return nil, err
+			}
+			// Another process won the lock and stored a new token first.
+			mustSetJSON(t, store, e.storageKey(), StoredTokens{
+				AccessToken:  "access-A2",
+				RefreshToken: "refresh-R2",
+				ExpiresAt:    time.Now().Add(time.Hour),
+			})
+			return release, nil
+		}
+
+		token, err := e.TokenSource(context.Background())
+		if err != nil {
+			t.Fatalf("TokenSource: %v", err)
+		}
+		if token != "access-A2" {
+			t.Fatalf("token = %q, want access-A2", token)
+		}
+		as.mu.Lock()
+		tokenN := as.tokenN
+		as.mu.Unlock()
+		if tokenN != 0 {
+			t.Fatalf("token endpoint called %d times, want 0", tokenN)
+		}
+	})
+
+	t.Run("a newer expired token is the one renewed", func(t *testing.T) {
+		as := newFakeAS(t)
+		as.mu.Lock()
+		as.nextAccessToken = "access-A3"
+		as.nextRefreshToken = "refresh-R3"
+		as.mu.Unlock()
+		store := newMemStore()
+		e := engineWithAS(t, as, store)
+		mustSetJSON(t, store, e.storageKey(), StoredTokens{
+			AccessToken:  "access-old",
+			RefreshToken: "refresh-R1",
+			ExpiresAt:    time.Now().Add(-time.Hour),
+		})
+		lock := newTestLock()
+		e.Renewing = func(ctx context.Context) (func(), error) {
+			release, err := lock.hold(ctx)
+			if err != nil {
+				return nil, err
+			}
+			mustSetJSON(t, store, e.storageKey(), StoredTokens{
+				AccessToken:  "access-A2",
+				RefreshToken: "refresh-R2",
+				ExpiresAt:    time.Now().Add(-time.Minute),
+			})
+			return release, nil
+		}
+		var gotRefresh string
+		base := e.HTTPClient.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		e.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/token") {
+				raw, _ := io.ReadAll(r.Body)
+				_ = r.Body.Close()
+				r.Body = io.NopCloser(strings.NewReader(string(raw)))
+				vals, _ := url.ParseQuery(string(raw))
+				gotRefresh = vals.Get("refresh_token")
+			}
+			return base.RoundTrip(r)
+		})}
+
+		token, err := e.TokenSource(context.Background())
+		if err != nil {
+			t.Fatalf("TokenSource: %v", err)
+		}
+		if token != "access-A3" {
+			t.Fatalf("token = %q, want access-A3", token)
+		}
+		if gotRefresh != "refresh-R2" {
+			t.Fatalf("renewed with refresh token %q, want the newer refresh-R2", gotRefresh)
+		}
+	})
+}
+
+// A renewal lock that fails is logged and the renewal goes ahead.
+func TestARenewalGoesAheadWhenTheLockFails(t *testing.T) {
+	as := newFakeAS(t)
+	as.mu.Lock()
+	as.nextAccessToken = "access-REFRESHED"
+	as.nextRefreshToken = "refresh-REFRESHED"
+	as.mu.Unlock()
+	store := newMemStore()
+	e := engineWithAS(t, as, store)
+	mustSetJSON(t, store, e.storageKey(), StoredTokens{
+		AccessToken:  "old-access",
+		RefreshToken: "old-refresh",
+		ExpiresAt:    time.Now().Add(-time.Hour),
+	})
+	e.Renewing = func(context.Context) (func(), error) {
+		return nil, errors.New("no lock binding on this platform")
+	}
+
+	token, err := e.TokenSource(context.Background())
+	if err != nil {
+		t.Fatalf("TokenSource: %v", err)
+	}
+	if token != "access-REFRESHED" {
+		t.Fatalf("token = %q, want access-REFRESHED", token)
+	}
+	as.mu.Lock()
+	tokenN := as.tokenN
+	as.mu.Unlock()
+	if tokenN != 1 {
+		t.Fatalf("token endpoint called %d times, want 1", tokenN)
+	}
+}

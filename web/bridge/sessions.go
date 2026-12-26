@@ -224,6 +224,62 @@ func (f *Fleet) rootOfSession(ctx context.Context, id string) (string, error) {
 	return root, nil
 }
 
+// rootOfSessionStored is rootOfSession for a read that must not start
+// anything (spec D1): it answers from the listing cache, and lists known roots
+// only when the control agent is already running. Starting it would break the
+// saved read's promise to start nothing.
+func (f *Fleet) rootOfSessionStored(ctx context.Context, id string) (string, error) {
+	f.listMu.Lock()
+	root, ok := f.sessionRoots[id]
+	if !ok {
+		for r, entry := range f.listings {
+			if entry.err != nil {
+				continue
+			}
+			for _, s := range entry.sessions {
+				if s.SessionID == id {
+					root, ok = r, true
+					break
+				}
+			}
+			if ok {
+				break
+			}
+		}
+	}
+	f.listMu.Unlock()
+	if ok {
+		return root, nil
+	}
+	c := f.ctl
+	if c == nil {
+		return "", ErrUnknownSession
+	}
+	c.mu.Lock()
+	ready := c.ready
+	c.mu.Unlock()
+	if !ready {
+		return "", ErrUnknownSession
+	}
+	roots := f.knownRoots()
+	var wg sync.WaitGroup
+	for _, root := range roots {
+		wg.Add(1)
+		go func(root string) {
+			defer wg.Done()
+			_, _ = f.listRoot(ctx, root)
+		}(root)
+	}
+	wg.Wait()
+	f.listMu.Lock()
+	root, ok = f.sessionRoots[id]
+	f.listMu.Unlock()
+	if !ok {
+		return "", ErrUnknownSession
+	}
+	return root, nil
+}
+
 // listRoot is root's first page of stored sessions, normalised (P7 D8),
 // through the listing cache (P7 D10). The cache's lock is read and written
 // around the child request, never across it.

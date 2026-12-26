@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"marshal/internal/credentials"
+	"marshal/internal/credentials/signins"
 	"marshal/internal/llm/schema"
 	"marshal/internal/oauth"
 	"marshal/internal/redact"
@@ -289,6 +290,64 @@ func TestLeakAuditDoneEventHasNoToken(t *testing.T) {
 			t.Fatalf("marshal done event: %v", err)
 		}
 		assertNoTokenMaterial(t, "done event", string(blob))
+	}
+}
+
+// TestLeakAuditFileStoreHasNoToken: a sign-in kept in the private file instead
+// of an OS keyring is registered for redaction like any other, so neither
+// token reaches a log, an error or a chat event.
+func TestLeakAuditFileStoreHasNoToken(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	store := signins.Open(signins.Options{
+		Mode: "file",
+		Dir:  filepath.Join(t.TempDir(), "sign-ins"),
+	})
+	raw, err := json.Marshal(oauth.StoredTokens{
+		AccessToken:  leakAuditToken,
+		RefreshToken: leakAuditRefresh,
+		ExpiresAt:    time.Now().Add(time.Hour),
+		IssuedAt:     time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("marshal tokens: %v", err)
+	}
+	if err := store.Set("marshal:provider:codex", raw); err != nil {
+		t.Fatalf("store.Set: %v", err)
+	}
+	engine := &oauth.Engine{
+		ServerURL:  codexIssuer,
+		StorageKey: "marshal:provider:codex",
+		Store:      store,
+		Flow: oauth.FlowConfig{
+			Issuer:       codexIssuer,
+			AuthorizeURL: codexAuthorizeURL,
+			TokenURL:     codexTokenURL,
+			ClientID:     codexClientID,
+		},
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail":"model not supported"}`))
+	}))
+	defer server.Close()
+	p := newTestCodex(t, server.URL, engine)
+
+	_, err = p.Chat(t.Context(), schema.ChatRequest{
+		Model:    "gpt-5.6-luna",
+		Messages: []schema.ChatMessage{{Role: schema.RoleUser, Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	assertNoTokenMaterial(t, "file-store error", err.Error())
+	assertNoTokenMaterial(t, "file-store log", buf.String())
+	if got := redact.Secrets(leakAuditToken + " " + leakAuditRefresh); strings.Contains(got, leakAuditToken) || strings.Contains(got, leakAuditRefresh) {
+		t.Errorf("redaction let a file-store token through: %q", got)
 	}
 }
 

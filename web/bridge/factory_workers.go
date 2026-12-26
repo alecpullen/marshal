@@ -1115,6 +1115,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 	// before the review prompt is built (factory OCR D4). It is evidence only:
 	// its absence, failure, busy answer or deadline never changes the review
 	// prompt, the report or the decision.
+	screensPrompt := ""
 	if effect.Kind == "review" {
 		if err := w.verifyReviewerCheckoutHead(ctx, effect, worker); err != nil {
 			result.FailureCode = factoryFailureReviewCheckoutChanged
@@ -1126,6 +1127,11 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		w.installReviewPackages(ctx, item, effect, worker)
 		if err := w.factoryOCRShadowPass(ctx, item, effect, worker, rt); err != nil {
 			return result, err
+		}
+		// A quick look at the round's changed pictures tells the reviewer where
+		// to look (own screens V1-V8). It never fails the review.
+		if look := w.screensLook(ctx, item, effect); look != nil {
+			screensPrompt = factoryScreensPrompt(look)
 		}
 	}
 	if factoryOCRPromptAssisted(item, effect) && w.fleet.factory != nil && w.fleet.factory.store != nil {
@@ -1202,7 +1208,7 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		}
 		raisedNits = factoryRepairRaisedNits(item, effect, w.fleet.factory.store.dir, mode)
 	}
-	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, handedOver, reviewOwnBase, picturesSeeded, raisedNits)
+	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, handedOver, reviewOwnBase, picturesSeeded, raisedNits, screensPrompt)
 	if err != nil {
 		return result, err
 	}

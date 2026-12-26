@@ -257,14 +257,36 @@ func factoryProviderLimitText(message string) (string, time.Duration, bool) {
 		return "", 0, false
 	}
 	body := strings.ToLower(m[3])
-	limited := status == 429
-	if !limited && status >= 400 {
-		limited = factoryHasMarker(body, factoryProviderLimitMarkers) || (status >= 500 && factoryHasMarker(body, factoryProviderCapacityMarkers))
-	}
+	limited := factoryProviderHTTPLimit(status, body)
 	if !limited {
 		return "", 0, false
 	}
 	return m[1], factoryProviderRetryAfterIn(m[3]), true
+}
+
+// factoryProviderHTTPLimit reports whether an HTTP status and body are a
+// provider limit or capacity refusal: a 429, or a 4xx/5xx whose body names a
+// rate, usage or quota limit, or a 5xx whose body says the provider is full.
+// The report classification and the worker turn classification share this test
+// so the two cannot disagree about the same status and body.
+func factoryProviderHTTPLimit(status int, body string) bool {
+	if status == 429 {
+		return true
+	}
+	if status < 400 {
+		return false
+	}
+	body = strings.ToLower(body)
+	return factoryHasMarker(body, factoryProviderLimitMarkers) ||
+		(status >= 500 && factoryHasMarker(body, factoryProviderCapacityMarkers))
+}
+
+// factoryProviderStreamLimit reports whether an in-stream error's code, type
+// and message name a limit or capacity refusal.
+func factoryProviderStreamLimit(codeType, message string) bool {
+	text := strings.ToLower(codeType + " " + message)
+	return factoryHasMarker(text, factoryProviderLimitMarkers) ||
+		factoryHasMarker(text, factoryProviderCapacityMarkers)
 }
 
 // factoryHasMarker reports whether lowered text contains any marker.

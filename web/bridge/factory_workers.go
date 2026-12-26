@@ -807,6 +807,7 @@ func (w *factoryWorkers) completeWorkerTurn(ctx context.Context, result FactoryO
 	}
 	report := resolved.Report
 	result.Report = &report
+	result.ReportEvent = resolved.ReportEvent
 	result.Worker = &worker
 	if effect.Delegated != nil {
 		// A continuation report answers this iteration: a synthesized report is
@@ -2339,6 +2340,7 @@ func (w *factoryWorkers) Continue(ctx context.Context, item FactoryItem, effect 
 	}
 	report := resolved.Report
 	result.Report = &report
+	result.ReportEvent = resolved.ReportEvent
 	result.Worker = &worker
 	result.Continuation = d.ContinuationID
 	if report.Outcome == "needs_input" {

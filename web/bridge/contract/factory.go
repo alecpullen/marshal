@@ -1498,6 +1498,10 @@ type FactoryOutcome struct {
 	// on the wire: CompleteFactoryEffect copies it onto the effect's own
 	// FailureCode.
 	FailureCode string `json:"-"`
+	// ReportEvent is the report_model history message when a later approved
+	// model wrote this report, or "" when the first choice did. A
+	// bridge-internal carrier, never on the wire.
+	ReportEvent string `json:"-"`
 }
 
 // FactoryPublishRewind is a publication the bridge refused because the

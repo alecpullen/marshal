@@ -233,7 +233,7 @@ func TestOCRAttribution(t *testing.T) {
 					{RunID: "run-recovered", EvidenceID: "f1", Status: "confirmed", Reason: "verified", Finding: 1},
 				}), nil
 		}
-		report, err := fx.workers.synthesizeRecoveredReport(context.Background(), fx.item, fx.effect, fx.worker, "reviewed text")
+		report, _, err := fx.workers.synthesizeRecoveredReport(context.Background(), fx.item, fx.effect, fx.worker, "reviewed text")
 		if err != nil {
 			t.Fatalf("recovered synthesis: %v", err)
 		}

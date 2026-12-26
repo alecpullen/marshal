@@ -4810,6 +4810,7 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 	o.Continuation = outcome.Continuation
 	o.StackConflict = outcome.StackConflict
 	o.ReviewerDirtyPaths = outcome.ReviewerDirtyPaths
+	o.ReportEvent = outcome.ReportEvent
 	e.Outcome = &o
 	if strings.TrimSpace(o.Error) == "" {
 		// A turn that completed cleanly has no transport stall left to name:
@@ -5143,6 +5144,11 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 	case "implement", "review", "describe":
 		if outcome.Report == nil || outcome.Report.OperationID != effectID {
 			return item, fmt.Errorf("factory: missing matching report")
+		}
+		if outcome.ReportEvent != "" {
+			// A report written by a later approved model says which model wrote
+			// it and why the first choice could not, once for each report.
+			i.History = append(i.History, FactoryEvent{At: now, Kind: "report_model", EffectID: effectID, Message: outcome.ReportEvent})
 		}
 		if outcome.Report.Outcome == "needs_input" {
 			factoryQuestionDecision(&i, outcome.Report.Question, outcome.Report.Reason, now)
@@ -9918,6 +9924,7 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 		out.EffectID = e.ID
 		var checkoutChanged *factoryReviewCheckoutChangedError
 		var staleCheckout *factoryReviewCheckoutStaleError
+		var reportUnread *factoryReportUnreadError
 		switch {
 		case errors.As(runErr, &checkoutChanged):
 			out.FailureCode = factoryFailureReviewCheckoutChanged
@@ -9927,6 +9934,9 @@ func (c *FactoryController) finishEffect(ctx context.Context, dispatched Factory
 			// the copy never claims a replacement the bridge cannot promise
 			// (factory stop recovery R2, R3).
 			out.FailureCode = factoryFailureOutcomeUnconfirmed
+		case errors.As(runErr, &reportUnread):
+			// The step finished; no approved model could write its report.
+			out.FailureCode = factoryFailureReportUnwritable
 		}
 		if errors.Is(runErr, ErrFactoryInvalidResult) || errors.Is(runErr, ErrFactoryWorkerFailed) {
 			out.Confirmed = true
@@ -10164,6 +10174,10 @@ func factoryTransientReportFailure(err error) bool {
 	if !errors.Is(err, ErrFactoryUncertain) {
 		return false
 	}
+	var reportUnread *factoryReportUnreadError
+	if errors.As(err, &reportUnread) {
+		return true
+	}
 	return factoryReportSynthesisErrorText(err.Error())
 }
 
@@ -10177,7 +10191,7 @@ func factoryReportRetryCount(item FactoryItem, kind string, round int) int {
 		if e.Kind != kind || e.Round != round || e.Outcome == nil {
 			continue
 		}
-		if factoryReportSynthesisErrorText(e.Outcome.Error) {
+		if e.FailureCode == factoryFailureReportUnwritable || factoryReportSynthesisErrorText(e.Outcome.Error) {
 			count++
 		}
 	}
@@ -10215,6 +10229,10 @@ func factoryRetryTransientReport(dst *FactoryItem, step FactoryEffect, w Factory
 	}
 	last.Status = "completed"
 	last.Outcome = &FactoryOutcome{EffectID: last.ID, Error: cause.Error()}
+	var reportUnread *factoryReportUnreadError
+	if errors.As(cause, &reportUnread) {
+		last.FailureCode = factoryFailureReportUnwritable
+	}
 	parked := w
 	e := factoryNext(dst, "park", w.Role, 0, now)
 	park := &dst.Effects[len(dst.Effects)-1]

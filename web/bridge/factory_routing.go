@@ -292,45 +292,16 @@ func factoryReportRoute(conf FactoryConfig) json.RawMessage {
 
 // factoryReportRouteWithPool is factoryReportRoute for an approval whose
 // implementer pool froze its routes: the pool stands for the implementer's
-// route, so its first route naming a model structures the report. A
-// configuration that selected a pool carries no pinned implementer route.
+// route, so the report routes' first entry is what structures the report. It
+// answers the same first entry factoryReportRoutes builds, so approval-time
+// validation and the report cannot disagree. A configuration that selected a
+// pool carries no pinned implementer route.
 func factoryReportRouteWithPool(conf FactoryConfig, poolRoutes []FactoryProviderPoolRoute) json.RawMessage {
-	for _, route := range poolRoutes {
-		if _, isAgent := factoryPoolAgentRoute(route); isAgent {
-			// A report is structured on a Marshal model (provider lists L9): a
-			// pool's agent route is passed over.
-			continue
-		}
-		model := strings.TrimSpace(route.Model)
-		if model == "" {
-			continue
-		}
-		if out := factoryWorkerRouteObject(model, strings.TrimSpace(route.Thinking), "implementer"); len(out) > 0 {
-			return out
-		}
+	routes := factoryReportRoutes(FactoryApproval{Config: conf, ImplementerPoolRoutes: poolRoutes})
+	if len(routes) == 0 {
+		return nil
 	}
-	for _, candidate := range []struct {
-		role  string
-		route json.RawMessage
-	}{
-		{"implementer", conf.ImplementerRouting},
-		{"reviewer", conf.ReviewerRouting},
-		{"reviewer", factoryUnsetRoute(conf.FollowUpReviewerRouting)},
-	} {
-		if len(candidate.route) == 0 {
-			continue
-		}
-		if _, isAgent := factoryAgentRouteOf(candidate.route); isAgent {
-			continue
-		}
-		if factoryServiceRouteModel(candidate.route, candidate.role) == "" {
-			continue
-		}
-		if route := factoryWorkerRoute(candidate.route, candidate.role); len(route) > 0 {
-			return route
-		}
-	}
-	return nil
+	return routes[0]
 }
 
 // factoryModelConfig is the slice of config/get the route rules read: the

@@ -31,8 +31,10 @@ a work item, for example Claude Code on Haiku 5.5. The reviewer stays on a Marsh
   its last message, commits, checks, parking and resuming are unchanged.
 - **D7. Marshal's subagent settings do not reach it.** They bind Marshal's own children. An external
   agent's worker is sent none, and its prompt has no delegation section.
-- **D8. Reports are structured on the reviewer's route.** Structuring needs a Marshal model, and the
-  implementer route names none.
+- **D8. Reports are structured on the reviewer's route.** When the implementer's approved routes name
+  no Marshal model — for example an external agent and no pool of models — the reviewer's approved
+  routes are asked, then the follow-up reviewer's; the host's own slots answer only when none names
+  one.
 - **D9. Changing the route starts a new worker.** A session cannot change its agent, so a change
   from a model to an agent, between agents, or of an agent's options uses the rule that already
   replaces a worker whose route changed.

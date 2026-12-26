@@ -3,7 +3,9 @@
 package bridge
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -142,6 +144,49 @@ func TestCollectFailedOnLostTurnIsNotRetryable(t *testing.T) {
 	got := failCollection(t, s, c, item.ID, fmt.Errorf("factory: the recorded turn is no longer the session's"))
 	if factoryCollectRetryable(got, got.Effects[len(got.Effects)-1]) {
 		t.Fatal("factoryCollectRetryable = true for a turn the session no longer names")
+	}
+}
+
+// TestCollectFailedOnUnreadReportIsCollectedAgain: a collection whose report no
+// approved model could write is retried by Check again, the same way a cut-off
+// report stream is, and the failure code keeps it retryable without parsing
+// the event's prose.
+func TestCollectFailedOnUnreadReportIsCollectedAgain(t *testing.T) {
+	s, c, host, item, _ := noReportFixture(t)
+	cause := &factoryReportUnreadError{
+		Role:  "implementer",
+		Tried: []factoryReportTry{{Model: "ollama-cloud/glm-5.4", Limited: true}},
+		Err:   errors.New(`jsonrpc error -32000: server error: report synthesis: report synthesis: provider "ollama-cloud" returned HTTP 429: account body`),
+	}
+	got := failCollection(t, s, c, item.ID, cause)
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "uncertain" || got.Decision == nil || got.Decision.Kind != "recovery" {
+		t.Fatalf("after the failed collection: effect %q, decision %+v; want uncertain behind a recovery decision", last.Status, got.Decision)
+	}
+	if last.FailureCode != factoryFailureReportUnwritable {
+		t.Fatalf("failure code = %q, want %q", last.FailureCode, factoryFailureReportUnwritable)
+	}
+	if msg, ok := factoryEventMessage(got, "turn_collecting_failed"); !ok {
+		t.Fatalf("no turn_collecting_failed event: %+v", got.History)
+	} else if !strings.Contains(msg, "no model could write its report") || strings.Contains(msg, "account body") {
+		t.Fatalf("turn_collecting_failed = %q, want the plain sentence and no provider body", msg)
+	}
+	if !factoryCollectRetryable(got, last) {
+		t.Fatal("factoryCollectRetryable = false for an unwritten report")
+	}
+	if _, handled := c.collectWorkerEffect(got, last); !handled {
+		t.Fatal("the recovery pass did not take the effect")
+	}
+	awaitCollector(t, c, last.ID)
+	if n := collectTurnCalls(host); n != 1 {
+		t.Fatalf("CollectTurn called %d times, want 1: %v", n, host.calls)
+	}
+	done, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := done.Effects[len(done.Effects)-1]; final.ID != last.ID || final.Status != "completed" {
+		t.Fatalf("effect = %+v, want %s completed", final, last.ID)
 	}
 }
 

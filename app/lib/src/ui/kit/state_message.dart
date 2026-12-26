@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'btn.dart';
+import 'loading_shapes.dart';
 import 'pill.dart';
 import 'vocabulary.dart';
 
@@ -14,6 +15,32 @@ enum StateKind {
   unavailable,
   unauthorized,
   planned,
+}
+
+/// What a loading placeholder stands for, which is the shape it is drawn in
+/// (design-system.md §7). Every shape is still.
+enum LoadingShape {
+  /// Ragged lines of text: the default.
+  lines,
+
+  /// A list: a dot, a title over a shorter line, and a pill's outline at the
+  /// right end, with a hairline between rows.
+  rows,
+
+  /// A diff: bordered file cards, a filled header over lines that each start
+  /// with a short bar for the line number.
+  changes,
+
+  /// Settings: a name over a line of explanation, with a control's outline at
+  /// the right end, a field and a switch in turn.
+  fields,
+
+  /// A conversation: a short heading bar, then lines of text, twice.
+  conversation,
+
+  /// A worker's transcript: a short heading bar, a task card, a second heading
+  /// bar, then steps with a short bar at the right end of each.
+  task,
 }
 
 /// The one action a state offers: "Try again", "Start an agent".
@@ -31,12 +58,15 @@ class StateAction {
 class StateMessage extends StatelessWidget {
   /// The layout with quiet placeholders; never a spinner page. [lines] is
   /// how many lines of content it stands in for.
-  const StateMessage.loading({super.key, this.lines = 3})
-    : kind = StateKind.loading,
-      hostUp = false,
-      message = null,
-      detail = null,
-      action = null;
+  const StateMessage.loading({
+    super.key,
+    this.lines = 3,
+    this.shape = LoadingShape.lines,
+  }) : kind = StateKind.loading,
+       hostUp = false,
+       message = null,
+       detail = null,
+       action = null;
 
   /// One sentence saying what would appear here, and one action when the
   /// screen has one to offer (design-system.md §7).
@@ -47,7 +77,8 @@ class StateMessage extends StatelessWidget {
   }) : kind = StateKind.empty,
        hostUp = false,
        detail = null,
-       lines = 0;
+       lines = 0,
+       shape = LoadingShape.lines;
 
   /// The last data is still shown, plainly marked with its [age] ("4m").
   /// It never says the data failed: a lost connection is not a failure.
@@ -56,7 +87,8 @@ class StateMessage extends StatelessWidget {
       hostUp = false,
       message = age,
       action = null,
-      lines = 0;
+      lines = 0,
+      shape = LoadingShape.lines;
 
   /// What failed, in plain words, and one action to retry.
   const StateMessage.error({
@@ -67,7 +99,8 @@ class StateMessage extends StatelessWidget {
        hostUp = false,
        action = retry,
        detail = null,
-       lines = 0;
+       lines = 0,
+       shape = LoadingShape.lines;
 
   /// The host is unreachable: names it and when it was last seen.
   ///
@@ -82,7 +115,8 @@ class StateMessage extends StatelessWidget {
        hostUp = false,
        message = host,
        detail = lastSeen,
-       lines = 0;
+       lines = 0,
+       shape = LoadingShape.lines;
 
   /// Something on a reachable host has nothing to show, and the bridge says
   /// why: a stored transcript that cannot be read, say. [what] names it and
@@ -97,7 +131,8 @@ class StateMessage extends StatelessWidget {
        message = what,
        detail = reason,
        hostUp = true,
-       lines = 0;
+       lines = 0,
+       shape = LoadingShape.lines;
 
   /// The operator's proxy refused the request, so the page is signed out:
   /// names the host, and the one thing that clears it. Never drawn as
@@ -109,7 +144,8 @@ class StateMessage extends StatelessWidget {
       message = host,
       detail = signInAgain,
       action = null,
-      lines = 0;
+      lines = 0,
+      shape = LoadingShape.lines;
 
   /// A capability that does not exist yet: a disabled row where it will
   /// live, with one line saying so. Never drawn as working.
@@ -122,7 +158,8 @@ class StateMessage extends StatelessWidget {
        message = name,
        detail = note,
        action = null,
-       lines = 0;
+       lines = 0,
+       shape = LoadingShape.lines;
 
   /// What a refused request takes to clear: the operator's proxy signs a
   /// browser in with a page load, so the sentence names that rather than
@@ -134,6 +171,10 @@ class StateMessage extends StatelessWidget {
   final String? detail;
   final StateAction? action;
   final int lines;
+
+  /// The shape a loading placeholder is drawn in. [lines] then counts what the
+  /// shape repeats: rows, files, settings or steps.
+  final LoadingShape shape;
 
   /// True for [StateMessage.unreadable]: the unavailable message names
   /// something on a host that answered, not a host that did not.
@@ -148,27 +189,35 @@ class StateMessage extends StatelessWidget {
     return switch (kind) {
       StateKind.loading => Semantics(
         label: 'Loading',
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (var i = 0; i < lines; i++) ...[
-              if (i > 0) const SizedBox(height: Space.s12),
-              FractionallySizedBox(
-                // Ragged, as text is: full, most, then a short last line.
-                widthFactor: i == lines - 1 && lines > 1
-                    ? 0.4
-                    : (i.isEven ? 1 : 0.8),
-                child: Container(
-                  height: placeholder,
-                  decoration: BoxDecoration(
-                    color: e.border,
-                    borderRadius: BorderRadius.circular(Radii.bar),
+        child: shape == LoadingShape.lines
+            ? SingleChildScrollView(
+                physics: const NeverScrollableScrollPhysics(),
+                primary: false,
+                child: ExcludeSemantics(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var i = 0; i < lines; i++) ...[
+                        if (i > 0) const SizedBox(height: Space.s12),
+                        FractionallySizedBox(
+                          // Ragged, as text is: full, most, then a short line.
+                          widthFactor: i == lines - 1 && lines > 1
+                              ? 0.4
+                              : (i.isEven ? 1 : 0.8),
+                          child: Container(
+                            height: placeholder,
+                            decoration: BoxDecoration(
+                              color: e.border,
+                              borderRadius: BorderRadius.circular(Radii.bar),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-              ),
-            ],
-          ],
-        ),
+              )
+            : LoadingPlaceholder(shape: shape, count: lines),
       ),
       StateKind.empty => Padding(
         padding: const EdgeInsets.symmetric(vertical: Space.s24),

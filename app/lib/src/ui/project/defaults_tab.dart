@@ -61,7 +61,9 @@ class DefaultsTab extends StatelessWidget {
       if (state == StateKind.stale) {
         return StateMessage.stale(age: relativeAge(model.lastRead, _now));
       }
-      if (model.loading) return const StateMessage.loading(lines: 5);
+      if (model.loading) {
+        return const StateMessage.loading(shape: LoadingShape.fields, lines: 5);
+      }
       final error = model.error;
       if (error != null) {
         return StateMessage.error(
@@ -436,7 +438,10 @@ class DefaultsTab extends StatelessWidget {
           ),
         ];
       }
-      return [...heading, const StateMessage.loading(lines: 3)];
+      return [
+        ...heading,
+        const StateMessage.loading(shape: LoadingShape.fields, lines: 3),
+      ];
     }
 
     final rows = <RowItem>[
@@ -1225,7 +1230,10 @@ class DefaultsTab extends StatelessWidget {
   Widget _stateMessage(StateKind state) {
     final retry = StateAction('Read the settings again', onTap: _load);
     return switch (state) {
-      StateKind.loading => const StateMessage.loading(lines: 5),
+      StateKind.loading => const StateMessage.loading(
+        shape: LoadingShape.fields,
+        lines: 5,
+      ),
       StateKind.empty => StateMessage.empty(
         message:
             'This project has no defaults yet: every field follows the '

@@ -11,6 +11,30 @@ import 'support/screens.dart';
 /// those cases no other state may be showing. Stale keeps the last data and
 /// marks it, so it is only required to be there.
 void main() {
+  testWidgets('lists, diffs and settings load in their own shape', (
+    tester,
+  ) async {
+    final cases = {
+      'pull requests': LoadingShape.rows,
+      'inspector changes': LoadingShape.changes,
+      'project · defaults · marshal access': LoadingShape.fields,
+    };
+    for (final entry in cases.entries) {
+      final screen = screens.singleWhere((s) => s.name == entry.key);
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: screen.states[StateKind.loading]!(),
+        ),
+      );
+      final shapes = tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .where((m) => m.kind == StateKind.loading)
+          .map((m) => m.shape);
+      expect(shapes, contains(entry.value), reason: entry.key);
+    }
+  });
+
   for (final screen in screens) {
     test('${screen.name} has a case for every state', () {
       final missing = requiredStates.difference(screen.states.keys.toSet());

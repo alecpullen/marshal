@@ -120,7 +120,7 @@ class _PreferencesSectionState extends State<PreferencesSection> {
     final Widget body;
     switch (widget.state) {
       case StateKind.loading:
-        body = const StateMessage.loading(lines: 3);
+        body = const StateMessage.loading(shape: LoadingShape.rows, lines: 3);
       case StateKind.empty:
         body = StateMessage.empty(
           message:
@@ -173,7 +173,7 @@ class _PreferencesSectionState extends State<PreferencesSection> {
             action: retry,
           );
         } else if (model.loading && !model.loaded) {
-          body = const StateMessage.loading(lines: 3);
+          body = const StateMessage.loading(shape: LoadingShape.rows, lines: 3);
         } else if (model.error != null) {
           body = StateMessage.error(message: model.error!, retry: retry);
         } else {

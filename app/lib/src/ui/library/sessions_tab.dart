@@ -246,7 +246,7 @@ class _ProjectPageState extends State<_ProjectPage> {
             ),
           )
         else if (view == null)
-          const StateMessage.loading(lines: 3)
+          const StateMessage.loading(shape: LoadingShape.rows, lines: 3)
         else if (view.state == 'unsupported')
           // A bridge that is not a daemon has no built-in enrollment, so its
           // sessions have no access of their own to edit here.
@@ -395,7 +395,7 @@ class _SessionPageState extends State<_SessionPage> {
             ),
           )
         else if (view == null)
-          const StateMessage.loading(lines: 3)
+          const StateMessage.loading(shape: LoadingShape.rows, lines: 3)
         else
           ..._body(context, view),
       ],

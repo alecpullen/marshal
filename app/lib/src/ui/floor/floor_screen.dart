@@ -1757,7 +1757,10 @@ class _FloorScreenState extends State<FloorScreen> {
         ? model.hosts.first.host
         : 'local';
     return switch (state) {
-      StateKind.loading => const StateMessage.loading(lines: 4),
+      StateKind.loading => const StateMessage.loading(
+        shape: LoadingShape.rows,
+        lines: 4,
+      ),
       StateKind.empty => StateMessage.empty(
         message: widget.stateDetail ?? 'No active work items.',
         action: StateAction(

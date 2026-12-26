@@ -382,6 +382,118 @@ func TestQuickChecksScreensSetting(t *testing.T) {
 	}
 }
 
+func screensReviewPromptFixture(t *testing.T, screen string) (FactoryItem, FactoryEffect, string) {
+	t.Helper()
+	i := loopItem()
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1"}}
+	e := factoryNext(&i, "review", "reviewer", 1, time.Now())
+	prompt, err := buildFactoryPromptWithCheckout(i, *e, nil, nil, false, "", "", "", "", true, nil, screen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return i, *e, prompt
+}
+
+func TestReviewerIsToldWhereToLook(t *testing.T) {
+	f := newScreensFixture(t, "on", "d/model",
+		func(context.Context, []string, string) (factoryFirstLook, error) {
+			return factoryFirstLook{Model: "d/quick", Scores: map[string]float64{"cutoff": 0.96}}, nil
+		},
+		func(context.Context, factoryLookRequest) (factoryLookAnswer, error) {
+			return factoryLookAnswer{Fault: true, Problem: "Text or a control is cut off by an edge or runs out of its box."}, nil
+		})
+	if err := factoryWriteShots(f.w.pictures, f.item.ID, 1, []FactoryShot{
+		screensShotsShot("work item", "ready", 390, "dark", "", "a1"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	look := f.w.screensLook(context.Background(), f.item, f.effect)
+	if look == nil {
+		t.Fatal("look = nil")
+	}
+	_, _, prompt := screensReviewPromptFixture(t, factoryScreensPrompt(look))
+	want := "- work item, ready, 390, dark: Text or a control is cut off by an edge or runs out of its box. (cut off: 96%)"
+	if !strings.Contains(prompt, want) {
+		t.Fatalf("reviewer prompt misses %q:\n%s", want, prompt)
+	}
+}
+
+func TestReviewerPromptUnchangedWithoutFaults(t *testing.T) {
+	_, _, baseline := screensReviewPromptFixture(t, "")
+	if got := factoryScreensPrompt(nil); got != "" {
+		t.Fatalf("nil prompt = %q", got)
+	}
+	noFaults := factoryScreensPrompt(&FactoryScreensLook{Mode: "on", Round: 1, Changed: 2, Looked: 2})
+	_, _, with := screensReviewPromptFixture(t, noFaults)
+	if baseline != with {
+		t.Fatalf("prompt bytes changed for a look without faults")
+	}
+}
+
+func TestReviewerPromptUnchangedInRecordOnly(t *testing.T) {
+	_, _, baseline := screensReviewPromptFixture(t, "")
+	look := &FactoryScreensLook{
+		Mode: "record", Round: 1, Changed: 1, Looked: 1,
+		Faults: []FactoryScreensFault{{Shot: FactoryShot{Screen: "work item", Case: "ready", Width: 390, Theme: "dark"}, Problem: "Cut off."}},
+	}
+	_, _, with := screensReviewPromptFixture(t, factoryScreensPrompt(look))
+	if baseline != with {
+		t.Fatalf("record only changed the prompt bytes")
+	}
+}
+
+func TestScreensLookNeverFailsAReview(t *testing.T) {
+	t.Run("a seam that errors", func(t *testing.T) {
+		f := newScreensFixture(t, "on", "d/model",
+			func(context.Context, []string, string) (factoryFirstLook, error) {
+				return factoryFirstLook{}, errors.New("no answer")
+			},
+			func(context.Context, factoryLookRequest) (factoryLookAnswer, error) {
+				return factoryLookAnswer{}, errors.New("no answer")
+			})
+		if err := factoryWriteShots(f.w.pictures, f.item.ID, 1, []FactoryShot{
+			screensShotsShot("a", "ready", 390, "dark", "", "a1"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		look := f.w.screensLook(context.Background(), f.item, f.effect)
+		if look == nil || look.Looked != 0 || len(look.Faults) != 0 {
+			t.Fatalf("look = %+v", look)
+		}
+		_, _, prompt := screensReviewPromptFixture(t, factoryScreensPrompt(look))
+		if !strings.Contains(prompt, "Approved spec:") {
+			t.Fatalf("review prompt did not build")
+		}
+	})
+	t.Run("a seam that hangs past the time", func(t *testing.T) {
+		block := make(chan struct{})
+		defer close(block)
+		f := newScreensFixture(t, "on", "d/model",
+			func(context.Context, []string, string) (factoryFirstLook, error) {
+				<-block
+				return factoryFirstLook{}, nil
+			},
+			func(context.Context, factoryLookRequest) (factoryLookAnswer, error) {
+				return factoryLookAnswer{}, nil
+			})
+		if err := factoryWriteShots(f.w.pictures, f.item.ID, 1, []FactoryShot{
+			screensShotsShot("a", "ready", 390, "dark", "", "a1"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		look := f.w.screensLook(ctx, f.item, f.effect)
+		if time.Since(start) > 3*time.Second {
+			t.Fatalf("screens look held the review up for %v", time.Since(start))
+		}
+		if look == nil || look.Changed != 1 || look.Looked != 0 {
+			t.Fatalf("look = %+v", look)
+		}
+	})
+}
+
 func TestFactoryScreensPrompt(t *testing.T) {
 	if got := factoryScreensPrompt(nil); got != "" {
 		t.Fatalf("nil prompt = %q", got)

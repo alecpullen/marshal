@@ -219,7 +219,13 @@ done:
 	}
 	sort.Ints(indexes)
 	rec := factorySecondLookRecord{Round: roundNumber, EffectID: effect.ID}
-	if existing, found, err := factoryReadSecondLook(store.dir, item.ID); err == nil && found {
+	if existing, found, err := factoryReadSecondLook(store.dir, item.ID); err != nil {
+		// An unreadable record is not reset: writing would lose its screens
+		// look, so the nits this review answered are left for the next one.
+		slog.Default().Warn("webbridge: reading a second-look record before keeping nits",
+			"item", item.ID, "round", roundNumber, "err", err)
+		return
+	} else if found {
 		rec.Screens = existing.Screens
 	}
 	nits := make([]FactoryNitSecondLook, 0, len(indexes))

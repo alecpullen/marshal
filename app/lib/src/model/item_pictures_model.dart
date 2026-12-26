@@ -51,6 +51,7 @@ class ItemScreensFaultView {
     required this.theme,
     required this.problem,
     this.sure = '',
+    this.after = '',
   });
 
   final String screen;
@@ -59,13 +60,15 @@ class ItemScreensFaultView {
   final String theme;
   final String problem;
   final String sure;
+  final String after;
 
   /// Whether this fault is about [shot].
   bool isAbout(ItemShotView shot) =>
       shot.screen == screen &&
       shot.caseName == caseName &&
       shot.width == width &&
-      shot.theme == theme;
+      shot.theme == theme &&
+      (after.isEmpty || shot.after == after);
 }
 
 /// What the quick look at a round's changed pictures said (own screens V6).
@@ -75,13 +78,16 @@ class ItemScreensLookView {
     required this.round,
     required this.changed,
     required this.looked,
-    this.faults = const [],
-  });
+    List<ItemScreensFaultView> faults = const [],
+    // ignore: prefer_initializing_formals
+  }) : _faults = faults;
 
   final int round;
   final int changed;
   final int looked;
-  final List<ItemScreensFaultView> faults;
+  final List<ItemScreensFaultView> _faults;
+
+  List<ItemScreensFaultView> get faults => List.unmodifiable(_faults);
 }
 
 /// What an item's picture read is doing (pictures P5).
@@ -286,6 +292,9 @@ class ItemPicturesModel extends ChangeNotifier {
         kind = _approved.isEmpty && _shots.isEmpty
             ? ItemPicturesKind.none
             : ItemPicturesKind.ready;
+        // A look kept from an earlier round is not this round's: drop it even
+        // if the second-look read then fails.
+        if (_screens != null && _screens!.round != round) _screens = null;
         await _readScreens();
       }
       _prune();
@@ -361,6 +370,7 @@ class ItemPicturesModel extends ChangeNotifier {
             theme: fault.shot.theme,
             problem: fault.problem,
             sure: fault.sure ?? '',
+            after: fault.shot.after ?? '',
           ),
       ],
     );

@@ -178,13 +178,16 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-    expect(model.draft!.quickChecksScreensModel, 'd/model');
+    // The pick is held in the sheet until the mode is answered.
+    expect(model.draft!.quickChecksScreensModel, '');
+    expect(find.text('d/model'), findsOneWidget);
 
     await tester.tap(
       find.descendant(of: find.byType(Sheet), matching: find.text('On')),
     );
     await tester.pumpAndSettle();
     expect(model.draft!.quickChecksScreens, 'on');
+    expect(model.draft!.quickChecksScreensModel, 'd/model');
 
     await tester.runAsync(model.save);
     await tester.pump();
@@ -192,5 +195,83 @@ void main() {
     expect(written, isNotNull);
     final json = written!.toJson();
     expect(json['quickChecks'], {'screens': 'on', 'screensModel': 'd/model'});
+
+    // Turning it back to Off drops the mode and keeps the model.
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: find.byType(Sheet), matching: find.text('Off')),
+    );
+    await tester.pumpAndSettle();
+    expect(model.draft!.quickChecksScreens, '');
+    expect(model.draft!.quickChecksScreensModel, 'd/model');
+    await tester.runAsync(model.save);
+    await tester.pump();
+    expect(written!.toJson()['quickChecks'], {'screensModel': 'd/model'});
+  });
+
+  testWidgets('a cancelled pick is not kept', (tester) async {
+    final stored = ProjectSettings.fromJson({
+      'intake': {'repoId': 'repo-1'},
+    });
+    final model = ProjectModel(
+      root: '/home/u/alpha',
+      name: 'alpha',
+      now: () => DateTime.utc(2026, 12, 26, 12),
+      read: () async => ProjectSettingsVersion(settings: stored, etag: '"v1"'),
+      write: (settings, etag) async =>
+          ProjectSettingsVersion(settings: settings, etag: '"v2"'),
+    );
+    addTearDown(model.dispose);
+    await tester.runAsync(model.load);
+    await tester.pump();
+
+    await pumpKit(
+      tester,
+      DefaultsTab(model: model, now: DateTime.utc(2026, 12, 26, 12)),
+      width: 800,
+      height: 4000,
+    );
+    await tester.pump();
+
+    final row = find.text("Look at a worker's screens");
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Second look model'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText).last, 'd/model');
+    await tester.pump();
+    await tester.tap(find.text('Use this model as typed'));
+    await tester.pump();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: find.byType(Sheet), matching: find.text('Cancel')),
+    );
+    await tester.pumpAndSettle();
+    expect(model.draft!.quickChecksScreensModel, '');
+    expect(model.draft!.quickChecksScreens, '');
+  });
+
+  testWidgets('a stored screens look is read back', (tester) async {
+    final stored = ProjectSettings.fromJson({
+      'intake': {'repoId': 'repo-1'},
+      'quickChecks': {'screens': 'record', 'screensModel': 'd/model'},
+    });
+    final model = ProjectModel(
+      root: '/home/u/alpha',
+      name: 'alpha',
+      now: () => DateTime.utc(2026, 12, 26, 12),
+      read: () async => ProjectSettingsVersion(settings: stored, etag: '"v1"'),
+      write: (settings, etag) async =>
+          ProjectSettingsVersion(settings: settings, etag: '"v2"'),
+    );
+    addTearDown(model.dispose);
+    await tester.runAsync(model.load);
+    await tester.pump();
+    expect(model.draft!.quickChecksScreens, 'record');
+    expect(model.draft!.quickChecksScreensModel, 'd/model');
   });
 }

@@ -2115,7 +2115,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   Widget _picturesBody(BuildContext context, ItemPicturesModel model) {
     switch (model.kind) {
       case ItemPicturesKind.none:
-        return const SizedBox.shrink();
+        // An item with no pictures still says what the look found when the
+        // worker made none (own screens V6); without a look it draws nothing.
+        if (model.screensLine == null) return const SizedBox.shrink();
+        break;
       case ItemPicturesKind.loading:
         return const Padding(
           padding: EdgeInsets.only(top: Space.s16),

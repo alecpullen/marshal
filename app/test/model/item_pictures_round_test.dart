@@ -118,6 +118,50 @@ void main() {
     expect(model.faultOf(model.shots.single)?.problem, 'Cut off at the edge.');
   });
 
+  test('a stale look goes when the round moves and its read fails', () async {
+    var round = 1;
+    var failLook = false;
+    final model = ItemPicturesModel.fromReads(
+      read: () async => picturesFor('a$round', round: round),
+      readPicture: (_) async => png,
+      readSecondLook: () async {
+        if (failLook) throw StateError('no second look');
+        return FactorySecondLook(
+          mode: 'on',
+          nits: const [],
+          screens: FactoryScreensLook(
+            mode: 'on',
+            round: round,
+            changed: 28,
+            looked: 28,
+            faults: const [
+              FactoryScreensFault(
+                shot: FactoryShot(
+                  screen: 'work item',
+                  case_: 'ready',
+                  width: 390,
+                  theme: 'light',
+                  after: 'a1',
+                ),
+                problem: 'Cut off.',
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    await model.read();
+    expect(model.screensLine, 'Looked at 28 changed pictures: 1 to check');
+
+    round = 2;
+    failLook = true;
+    await model.read();
+    expect(model.round, 2);
+    expect(model.screens, isNull);
+    expect(model.screensLine, isNull);
+    expect(model.faultOf(model.shots.single), isNull);
+  });
+
   test('each line says what was looked at', () {
     ItemScreensLookView look(int changed, int looked, int faults) =>
         ItemScreensLookView(

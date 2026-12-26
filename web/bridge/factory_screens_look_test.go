@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -328,6 +329,41 @@ func TestScreensLookErrorCostsThatPicture(t *testing.T) {
 	got := f.w.screensLook(context.Background(), f.item, f.effect)
 	if got == nil || got.Changed != 2 || got.Looked != 1 {
 		t.Fatalf("look = %+v, want 1 of 2 looked", got)
+	}
+}
+
+func TestScreensLookOlderRoundKeepsNewer(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "factory")
+	if err := factoryWriteSecondLook(dir, "item-1", factorySecondLookRecord{
+		Round: 2, EffectID: "review-2",
+		Screens: &FactoryScreensLook{Mode: "on", Round: 2, Changed: 5, Looked: 5, Faults: []FactoryScreensFault{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := factorySaveScreensLook(dir, "item-1", &FactoryScreensLook{Mode: "on", Round: 1, Changed: 1, Looked: 1, Faults: []FactoryScreensFault{}}); err != nil {
+		t.Fatal(err)
+	}
+	rec, found, err := factoryReadSecondLook(dir, "item-1")
+	if err != nil || !found || rec.Screens == nil || rec.Screens.Round != 2 || rec.Screens.Changed != 5 {
+		t.Fatalf("record = %+v, found %v, err %v, want round 2 kept", rec, found, err)
+	}
+}
+
+func TestScreensLookUnreadableRecordIsNotReset(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "factory")
+	if err := os.MkdirAll(filepath.Join(dir, "second-looks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := factorySecondLookPath(dir, "item-1")
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := factorySaveScreensLook(dir, "item-1", &FactoryScreensLook{Mode: "on", Round: 1, Faults: []FactoryScreensFault{}}); err == nil {
+		t.Fatal("save over an unreadable record: err = nil, want error")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || string(raw) != "{not json" {
+		t.Fatalf("record = %q, err %v, want left alone", raw, err)
 	}
 }
 

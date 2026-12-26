@@ -93,7 +93,10 @@ func (w *factoryWorkers) screensLook(ctx context.Context, item FactoryItem, effe
 		if a.Width != b.Width {
 			return a.Width < b.Width
 		}
-		return a.Theme < b.Theme
+		if a.Theme != b.Theme {
+			return a.Theme < b.Theme
+		}
+		return a.After < b.After
 	})
 	look := &FactoryScreensLook{
 		Mode:    mode,
@@ -214,7 +217,10 @@ func (w *factoryWorkers) screensLook(ctx context.Context, item FactoryItem, effe
 		if a.Width != b.Width {
 			return a.Width < b.Width
 		}
-		return a.Theme < b.Theme
+		if a.Theme != b.Theme {
+			return a.Theme < b.Theme
+		}
+		return a.After < b.After
 	})
 	if err := factorySaveScreensLook(storeDir, item.ID, look); err != nil {
 		slog.Default().Warn("webbridge: keeping a screens look", "item", item.ID, "round", round.Number, "err", err)
@@ -239,11 +245,19 @@ func (w *factoryWorkers) screensReviewer() *factoryPictureReviews {
 }
 
 // factorySaveScreensLook keeps the look in the item's second-look record,
-// preserving the nits record that shares the file.
+// preserving the nits record that shares the file. An unreadable record is an
+// error rather than a reset, so neither half is silently dropped; a look for a
+// round older than the one kept does not replace it.
 func factorySaveScreensLook(storeDir, itemID string, look *FactoryScreensLook) error {
 	rec, found, err := factoryReadSecondLook(storeDir, itemID)
-	if err != nil || !found {
+	if err != nil {
+		return err
+	}
+	if !found {
 		rec = factorySecondLookRecord{}
+	}
+	if rec.Screens != nil && rec.Screens.Round > look.Round {
+		return nil
 	}
 	rec.Screens = look
 	return factoryWriteSecondLook(storeDir, itemID, rec)

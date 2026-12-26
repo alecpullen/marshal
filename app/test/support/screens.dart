@@ -6061,6 +6061,7 @@ final screens = <ScreenCase>[
     name: 'work item · pictures · no pictures to check',
     ready: () => _workItemScreen(
       pictures: ItemPicturesModel.seeded(
+        kind: ItemPicturesKind.none,
         screens: const ItemScreensLookView(round: 1, changed: 0, looked: 0),
       ),
       tab: 2,
@@ -6070,6 +6071,7 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(
           state: kind,
           pictures: ItemPicturesModel.seeded(
+            kind: ItemPicturesKind.none,
             screens: const ItemScreensLookView(round: 1, changed: 0, looked: 0),
           ),
           tab: 2,

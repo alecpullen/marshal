@@ -1112,6 +1112,9 @@ class DefaultsTab extends StatelessWidget {
     final draft = model.draft;
     if (draft == null) return;
     var needModel = false;
+    // The picked model is held here until the sheet is answered, so Cancel
+    // discards it along with the mode.
+    String? picked;
     final answer = await Sheet.show<String>(
       context,
       Sheet(
@@ -1121,7 +1124,7 @@ class DefaultsTab extends StatelessWidget {
           builder: (context, setSheet) {
             final latest = model.draft ?? draft;
             final current = latest.quickChecksScreens.trim();
-            final modelRef = latest.quickChecksScreensModel.trim();
+            final modelRef = (picked ?? latest.quickChecksScreensModel).trim();
             void choose(String mode) {
               if (mode.isNotEmpty && modelRef.isEmpty) {
                 setSheet(() => needModel = true);
@@ -1170,14 +1173,16 @@ class DefaultsTab extends StatelessWidget {
                     value: modelRef.isEmpty ? 'Not set' : modelRef,
                     mono: modelRef.isNotEmpty,
                     onTap: () async {
-                      final picked = await _screensModelPicker(
+                      final choice = await _screensModelPicker(
                         context,
                         models: model.modelChoices,
                         current: modelRef,
                       );
-                      if (picked != null) {
-                        model.setQuickChecksScreensModel(picked);
-                        setSheet(() => needModel = false);
+                      if (choice != null) {
+                        setSheet(() {
+                          picked = choice;
+                          needModel = false;
+                        });
                       }
                     },
                   ),
@@ -1201,7 +1206,9 @@ class DefaultsTab extends StatelessWidget {
         ),
       ),
     );
-    if (answer is String) model.setQuickChecksScreens(answer);
+    if (answer == null) return;
+    if (picked != null) model.setQuickChecksScreensModel(picked!);
+    model.setQuickChecksScreens(answer);
   }
 
   /// The model picker of the Default model row, for the screens look's second

@@ -288,6 +288,15 @@ void main() {
     );
   });
 
+  testWidgets('no pictures to check still says so', (tester) async {
+    final model = ItemPicturesModel.seeded(
+      kind: ItemPicturesKind.none,
+      screens: const ItemScreensLookView(round: 1, changed: 0, looked: 0),
+    );
+    await openChanges(tester, model);
+    expect(find.text('No pictures to check'), findsOneWidget);
+  });
+
   testWidgets('it fits a 390 px phone', (tester) async {
     final model = ItemPicturesModel.seeded(
       approved: const [],

@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -192,6 +193,54 @@ void main() {
       tester.getTopRight(find.text('Investigate only')).dx,
       lessThanOrEqualTo(390),
     );
+    final popover = tester.getRect(
+      find
+          .descendant(
+            of: find.byType(Appear),
+            matching: find.byType(DecoratedBox),
+          )
+          .first,
+    );
+    expect(popover.right, moreOrLessEquals(390 - Space.s8, epsilon: 0.5));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('near the left edge it keeps its gap', (tester) async {
+    await pumpKit(
+      tester,
+      Transform.translate(offset: const Offset(-16, -16), child: menu()),
+      width: 390,
+    );
+    await tester.tap(find.byType(IconBtn));
+    await tester.pump();
+    final popover = tester.getRect(
+      find
+          .descendant(
+            of: find.byType(Appear),
+            matching: find.byType(DecoratedBox),
+          )
+          .first,
+    );
+    expect(popover.left, moreOrLessEquals(Space.s8, epsilon: 0.5));
+  });
+
+  testWidgets('a choice that opens a page is under a line and in accent', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      Menu(
+        choices: [
+          MenuChoice('Investigate only', 'Report the cause', onSelect: () {}),
+          MenuChoice.place('Change the order', onSelect: () {}),
+        ],
+        anchor: (context, toggle) =>
+            IconBtn(Glyphs.ellipsis, tooltip: 'More actions', onTap: toggle),
+      ),
+    );
+    await tester.tap(find.byType(IconBtn));
+    await tester.pump();
+    expect(find.byType(Hairline), findsOneWidget);
+    expect(styleOf(tester, 'Change the order').color, tokens().accent);
   });
 }

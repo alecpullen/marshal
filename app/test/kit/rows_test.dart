@@ -161,4 +161,36 @@ void main() {
     ];
     expect(fills, contains(e.selected));
   });
+
+  testWidgets('a control is drawn at the right end', (tester) async {
+    var changed = false;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 390,
+        child: Rows([
+          RowItem(
+            name: 'Look at the screens Argos took',
+            description: 'Check changed screens for clear faults',
+            control: Toggle(
+              value: false,
+              tooltip: 'Look at the screens Argos took',
+              onChanged: (v) => changed = v,
+            ),
+          ),
+        ]),
+      ),
+      width: 390,
+    );
+    final row = tester.getRect(find.byType(Rows));
+    final name = tester.getRect(find.text('Look at the screens Argos took'));
+    final toggle = tester.getRect(find.byType(Toggle));
+    expect(toggle.left, greaterThan(name.left));
+    expect(
+      row.right - toggle.right,
+      lessThanOrEqualTo(Space.s16 + Sizes.border),
+    );
+    await tester.tap(find.byType(Toggle));
+    expect(changed, isTrue);
+  });
 }

@@ -476,6 +476,21 @@ void main() {
     expect(model.draft!.pictureReviewModel, 'test/vision');
   });
 
+  testWidgets('the switch is beside its name and says its state once', (
+    tester,
+  ) async {
+    await _open(tester);
+    final name = tester.getRect(find.text('Look at the screens Argos took'));
+    final description = tester.getRect(
+      find.text('Check changed screens for clear faults'),
+    );
+    final toggle = tester.getRect(find.byType(Toggle));
+    expect(toggle.center.dy, greaterThanOrEqualTo(name.top));
+    expect(toggle.center.dy, lessThanOrEqualTo(description.bottom));
+    expect(find.text('On'), findsNothing);
+    expect(find.text('Off'), findsNothing);
+  });
+
   testWidgets('it fits a 390 px phone', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;

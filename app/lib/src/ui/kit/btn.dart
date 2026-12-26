@@ -71,6 +71,10 @@ class Btn extends StatelessWidget {
   /// A drawn 28-tall control can still take a 44 tap, because `Press` grows the
   /// area around it (§4) — but an action inside a narrow card that *looks* like
   /// a card-wide button has to be drawn that way (D10), so it asks for this.
+  ///
+  /// With [opens] it is a field that shows a value: the label at the left and
+  /// the chevron at the right end, as wide as the space it is given, and
+  /// `Sizes.control` high on a wide window rather than `Sizes.touch`.
   final bool expand;
 
   /// Drawn at the 44 touch height, as wide as its label.
@@ -85,6 +89,8 @@ class Btn extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final field = expand && opens;
     final control = Press(
       onTap: onTap,
       semanticLabel: semanticLabel,
@@ -96,13 +102,21 @@ class Btn extends StatelessWidget {
             : filled
             ? e.onAccent
             : e.fg;
+        final labelText = Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: e.body.tint(ink),
+        );
         Widget body = Container(
           // At least 28; taller only when the text is scaled up — or when it is
-          // the narrow layout's full-width action.
+          // the narrow layout's full-width action, or a phone's field.
           constraints: BoxConstraints(
             minHeight:
                 height ??
-                (expand || tall
+                (field
+                    ? (narrow ? Sizes.touch : Sizes.control)
+                    : expand || tall
                     ? Sizes.touch
                     : pill
                     ? Sizes.pill
@@ -128,7 +142,7 @@ class Btn extends StatelessWidget {
           ),
           child: Row(
             mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
-            mainAxisAlignment: expand
+            mainAxisAlignment: expand && !opens
                 ? MainAxisAlignment.center
                 : MainAxisAlignment.start,
             children: [
@@ -136,14 +150,10 @@ class Btn extends StatelessWidget {
                 Icon(icon, size: Sizes.iconRow, color: ink),
                 if (label.isNotEmpty) const SizedBox(width: Space.s6),
               ],
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.body.tint(ink),
-                ),
-              ),
+              if (field)
+                Expanded(child: labelText)
+              else
+                Flexible(child: labelText),
               if (opens) ...[
                 const SizedBox(width: Space.s6),
                 Icon(Glyphs.chevron_down, size: Sizes.iconInline, color: ink),

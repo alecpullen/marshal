@@ -152,7 +152,7 @@ class PriorityPickerMenu extends StatelessWidget {
             ),
         ...extraChoices,
         if (onOrder case final open?)
-          MenuChoice('Change the order', '', onSelect: open),
+          MenuChoice.place('Change the order', onSelect: open),
       ],
       anchor: (context, toggle) => _anchor(context, toggle),
     );

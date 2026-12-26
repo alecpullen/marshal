@@ -21,6 +21,10 @@ class WorkItemOutlineView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    // `Status.idle`'s ink is `faint`, which design-system §2 keeps for
+    // decoration; a row's own words are read, and the row itself draws them
+    // `muted`. The hollow dot still carries the idle status.
+    final ink = status == Status.idle ? e.muted : status.color(e);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -30,7 +34,7 @@ class WorkItemOutlineView extends StatelessWidget {
           const SizedBox(height: Space.s4),
         ],
         if (outline.now.isNotEmpty) ...[
-          Text(outline.now, style: e.small.tint(status.color(e))),
+          Text(outline.now, style: e.small.tint(ink)),
           const SizedBox(height: Space.s4),
         ],
         if (outline.goal.isNotEmpty) ...[

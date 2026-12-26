@@ -89,6 +89,12 @@ void main() {
     expect(find.text('Builder'), findsOneWidget);
   });
 
+  testWidgets('an idle status line wears muted ink, not faint', (tester) async {
+    await pumpKit(tester, WorkItemOutlineView(_outline(), status: Status.idle));
+    final now = tester.widget<Text>(find.text('Implementing · 12m'));
+    expect(now.style?.color, tokens().muted);
+  });
+
   testWidgets('a failed tally takes the failed tone', (tester) async {
     const outline = WorkItemOutline(
       title: 'Checks station on the assembly line',

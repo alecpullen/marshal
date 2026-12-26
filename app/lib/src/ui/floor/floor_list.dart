@@ -830,7 +830,7 @@ class _FloorListView extends StatelessWidget {
         selected!.id == order.item.id;
     final isPicked = picked.contains((order.host, order.item.id));
     final statusTip = _statusTip(row);
-    Widget outlineView(BuildContext buildContext, {required bool showTitle}) {
+    Widget outlineView({required bool showTitle}) {
       final outline = workItemOutlineOf(
         order,
         now: _outlineNow(row, statusTip: statusTip, sentence: sentence),
@@ -879,7 +879,7 @@ class _FloorListView extends StatelessWidget {
               : () => unawaited(outlines!.want(order.host, order.item.id)),
           outline: outlines == null
               ? null
-              : (context) => outlineView(context, showTitle: false),
+              : (context) => outlineView(showTitle: false),
         ),
       );
     }
@@ -925,7 +925,7 @@ class _FloorListView extends StatelessWidget {
               listenable: outlines,
               onRest: () =>
                   unawaited(outlines!.want(order.host, order.item.id)),
-              builder: (context) => outlineView(context, showTitle: true),
+              builder: (context) => outlineView(showTitle: true),
               child: rowWidget,
             )
           : rowWidget,

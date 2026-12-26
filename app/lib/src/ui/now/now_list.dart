@@ -129,6 +129,9 @@ class _NowListState extends State<NowList> {
   /// The groups whose rows are hidden.
   final _collapsed = <NowGroupKind>{};
 
+  /// Whether the rows span more than one host, computed once per build.
+  bool _manyHosts = false;
+
   /// What moves as rows come, go and change group.
   late final _changes = RowChanges(onSettled: () => setState(() {}));
 
@@ -309,6 +312,12 @@ class _NowListState extends State<NowList> {
   @override
   Widget build(BuildContext context) {
     final groups = widget.groups;
+    _manyHosts =
+        {
+          for (final group in groups)
+            for (final entry in group.entries) entry.host,
+        }.length >
+        1;
     final showEmpty =
         widget.empty ||
         !groups.any(
@@ -542,6 +551,7 @@ class _NowListState extends State<NowList> {
     final rowKey = _rowKeys.putIfAbsent((entry.host, entry.id), GlobalKey.new);
     final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
     final order = entry.order;
+    final age = since == null ? '' : relativeAge(since, widget.now);
     return MotionRow(
       (entry.host, entry.id),
       move: rowMoveOf(entry.merge),
@@ -563,7 +573,7 @@ class _NowListState extends State<NowList> {
                     tooltip: tooltip,
                   ),
             where: entry.where,
-            age: since == null ? '' : relativeAge(since, widget.now),
+            age: age,
             actions: widget.actionsFor?.call(context, entry) ?? const [],
             menu:
                 WorkRow.fitsMenu(
@@ -588,18 +598,10 @@ class _NowListState extends State<NowList> {
                 : WorkRowForm.wide,
           );
           if (order == null || selected) return row;
-          final manyHosts =
-              {
-                for (final group in widget.groups)
-                  for (final e in group.entries) e.host,
-              }.length >
-              1;
           final outlineNow = nowOutlineNow(
             status: status,
             sentence: parts.sentence,
-            age: entry.since == null
-                ? ''
-                : relativeAge(entry.since!, widget.now),
+            age: age,
           );
           return Peek(
             side: PeekSide.below,
@@ -619,7 +621,7 @@ class _NowListState extends State<NowList> {
                         .statuses[(order.host, order.item.id)]
                         ?.blockedQueuedCount ??
                     0,
-                host: manyHosts ? order.host : '',
+                host: _manyHosts ? order.host : '',
               );
               return WorkItemOutlineView(outline, status: status);
             },

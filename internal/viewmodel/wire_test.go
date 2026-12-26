@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
@@ -669,5 +670,81 @@ func TestWireToolFlagsCallersLookups(t *testing.T) {
 	}
 	if flagged["c3"] {
 		t.Error("a read is never flagged")
+	}
+}
+
+func TestWireCallSummaryIsCapped(t *testing.T) {
+	ev := registry.AuditEvent{
+		ToolCallID:    "c1",
+		ToolName:      "file.read",
+		ResultSummary: strings.Repeat("a", 50*1024),
+	}
+	call := wireTools([]registry.AuditEvent{ev}, "").Calls[0]
+	for name, got := range map[string]string{
+		"summary":     call.Summary,
+		"summaryLine": call.SummaryLine,
+	} {
+		if len(got) > acpwire.WireSummaryCap {
+			t.Errorf("%s is %d bytes, want at most %d", name, len(got), acpwire.WireSummaryCap)
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Errorf("%s does not end in an ellipsis: %q", name, got[:min(len(got), 20)])
+		}
+	}
+	if call.Truncated {
+		t.Error("a capped summary set Truncated, want the flag for args and output alone")
+	}
+}
+
+func TestWireCallSummaryCutsBetweenCharacters(t *testing.T) {
+	ev := registry.AuditEvent{
+		ToolCallID:    "c1",
+		ToolName:      "file.read",
+		ResultSummary: strings.Repeat("é", 500),
+	}
+	call := wireTools([]registry.AuditEvent{ev}, "").Calls[0]
+	for name, got := range map[string]string{
+		"summary":     call.Summary,
+		"summaryLine": call.SummaryLine,
+	} {
+		if !utf8.ValidString(got) {
+			t.Errorf("%s is not valid UTF-8", name)
+		}
+		if len(got) > acpwire.WireSummaryCap {
+			t.Errorf("%s is %d bytes, want at most %d", name, len(got), acpwire.WireSummaryCap)
+		}
+	}
+}
+
+func TestWireCallShortSummaryIsWhole(t *testing.T) {
+	// Exactly at the cap in bytes, a run of two-byte characters.
+	const runes = acpwire.WireSummaryCap / 2
+	summary := strings.Repeat("é", runes)
+	if len(summary) != acpwire.WireSummaryCap {
+		t.Fatalf("fixture length = %d, want %d", len(summary), acpwire.WireSummaryCap)
+	}
+	ev := registry.AuditEvent{
+		ToolCallID:    "c1",
+		ToolName:      "file.read",
+		ResultSummary: summary,
+	}
+	call := wireTools([]registry.AuditEvent{ev}, "").Calls[0]
+	if call.Summary != summary {
+		t.Errorf("summary is %d bytes, want it whole", len(call.Summary))
+	}
+	if call.SummaryLine != summary {
+		t.Errorf("summaryLine is %d bytes, want it whole", len(call.SummaryLine))
+	}
+}
+
+func TestCallDetailKeepsTheWholeSummary(t *testing.T) {
+	summary := strings.Repeat("a", 50*1024)
+	ev := registry.AuditEvent{
+		ToolCallID:    "c1",
+		ToolName:      "file.read",
+		ResultSummary: summary,
+	}
+	if got := callDetail(ev).Summary; got != summary {
+		t.Errorf("detail summary is %d bytes, want the whole %d", len(got), len(summary))
 	}
 }

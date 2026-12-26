@@ -92,6 +92,12 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
   late final ThreadViewState _view =
       widget.view ?? (ThreadViewState()..density = widget.density);
 
+  /// Whether the loading branch has already drawn the live conversation. Once
+  /// it has, the body keeps drawing it while the first read is in flight even
+  /// if the item's record moves or goes away: the daemon's answer decides
+  /// from then on.
+  bool _latchedLive = false;
+
   @override
   void initState() {
     super.initState();
@@ -116,16 +122,7 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
         final padded = const EdgeInsets.all(Space.s16);
         return switch (store.status) {
           ParkedTranscriptStatus.live => widget.live(),
-          ParkedTranscriptStatus.loading =>
-            widget.recordedLive
-                ? widget.live()
-                : Padding(
-                    padding: padded,
-                    child: const StateMessage.loading(
-                      lines: 4,
-                      shape: LoadingShape.task,
-                    ),
-                  ),
+          ParkedTranscriptStatus.loading => _loading(padded),
           ParkedTranscriptStatus.error => _message(
             padded,
             StateMessage.error(
@@ -168,6 +165,18 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
   Widget _message(EdgeInsets padding, Widget message) => Center(
     child: SingleChildScrollView(padding: padding, child: message),
   );
+
+  /// The first read's frame: the live conversation once the record said the
+  /// worker was working, and placeholders otherwise. Once it has drawn the
+  /// live conversation it keeps drawing it while the read is in flight.
+  Widget _loading(EdgeInsets padding) {
+    if (widget.recordedLive) _latchedLive = true;
+    if (_latchedLive) return widget.live();
+    return Padding(
+      padding: padding,
+      child: const StateMessage.loading(lines: 4, shape: LoadingShape.task),
+    );
+  }
 
   Widget _held(BuildContext context, ParkedTranscriptStore store) {
     final e = Ember.of(context);

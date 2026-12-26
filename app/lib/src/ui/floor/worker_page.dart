@@ -29,7 +29,7 @@ String storedStateWord(FactoryWorkerRecord? record) {
 
 /// One worker opened as a page: its live conversation while it runs, and the
 /// transcript it saved, under its own name and state, when it does not.
-class WorkerPage extends StatelessWidget {
+class WorkerPage extends StatefulWidget {
   const WorkerPage({
     super.key,
     required this.host,
@@ -70,6 +70,18 @@ class WorkerPage extends StatelessWidget {
   final LiveWorkerBuilder? live;
   final void Function(String host, String itemID)? onOpenChanges;
 
+  @override
+  State<WorkerPage> createState() => _WorkerPageState();
+}
+
+class _WorkerPageState extends State<WorkerPage> {
+  /// The record that opened a live conversation once the first transcript
+  /// read was in flight. Once the page has drawn a live worker, it keeps that
+  /// record and its header while the read is still in flight, even if the
+  /// item's record moves or goes away: the daemon's answer decides from then
+  /// on.
+  FactoryWorkerRecord? _latchedRecord;
+
   Widget _unreadable(String reason) => Center(
     child: SingleChildScrollView(
       padding: const EdgeInsets.all(Space.s16),
@@ -81,22 +93,22 @@ class WorkerPage extends StatelessWidget {
   );
 
   Widget _live(FactoryWorkerRecord? record) {
-    final build = live;
+    final build = widget.live;
     if (build == null || record == null) {
       return _unreadable(
         'This Studio has no live transcript to read for this worker.',
       );
     }
     return build(
-      workerThreadOf(host, record, now),
-      view,
+      workerThreadOf(widget.host, record, widget.now),
+      widget.view,
       workerWaitingWords(record),
     );
   }
 
   /// [child] under the way back to the item, when there is one to draw.
   Widget _closable(BuildContext context, Widget child, {bool live = false}) {
-    final back = onBack;
+    final back = widget.onBack;
     final phone = MediaQuery.sizeOf(context).width < Layout.narrow;
     // The button keeps its place in the tree when it goes, so a worker that
     // starts or parks keeps the body's state.
@@ -129,11 +141,11 @@ class WorkerPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final record = factory == null
+    final record = widget.factory == null
         ? null
-        : factoryWorkerIn(factory!.items(host: host), id);
-    final agentID = record?.worker.agentID ?? id;
-    final parked = parkedTranscriptFor;
+        : factoryWorkerIn(widget.factory!.items(host: widget.host), widget.id);
+    final agentID = record?.worker.agentID ?? widget.id;
+    final parked = widget.parkedTranscriptFor;
     if (parked == null) {
       final running =
           record != null && recordedStateOf(record) == WorkerState.working;
@@ -146,54 +158,66 @@ class WorkerPage extends StatelessWidget {
       );
     }
     return FollowedWorker(
-      key: ValueKey('followed-worker:$host/$agentID'),
+      key: ValueKey('followed-worker:${widget.host}/$agentID'),
       create: () => WorkerFollower(
-        host: host,
+        host: widget.host,
         id: agentID,
-        factory: factory,
-        store: parked(host, agentID),
+        factory: widget.factory,
+        store: parked(widget.host, agentID),
       ),
       builder: (context, follower) {
         final store = follower.store;
         final record = follower.record;
-        final recordedLive =
+        final loading = store.status == ParkedTranscriptStatus.loading;
+        final workingRecord =
             record != null &&
-            recordedStateOf(record) == WorkerState.working &&
-            live != null;
+                recordedStateOf(record) == WorkerState.working &&
+                widget.live != null
+            ? record
+            : null;
+        if (!loading) {
+          _latchedRecord = null;
+        } else if (workingRecord != null) {
+          _latchedRecord ??= workingRecord;
+        }
+        final latched = loading ? _latchedRecord : null;
+        final shown = latched ?? record;
         final isLive =
             store.status == ParkedTranscriptStatus.live ||
-            (store.status == ParkedTranscriptStatus.loading && recordedLive);
-        final placed = (record?.item.placement?.name ?? '').trim();
+            (loading && (workingRecord != null || latched != null));
+        final placed = (shown?.item.placement?.name ?? '').trim();
         final page = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (record != null &&
+            if (shown != null &&
                 (!isLive ||
-                    barless &&
+                    widget.barless &&
                         MediaQuery.sizeOf(context).width >= Layout.narrow))
-              _header(context, record, running: isLive),
+              _header(context, shown, running: isLive),
             Expanded(
               key: const ValueKey('worker-body'),
               child: ParkedTranscriptBody(
                 store: store,
-                view: view,
-                density: density,
-                now: now,
-                host: placed.isEmpty ? host : placed,
+                view: widget.view,
+                density: widget.density,
+                now: widget.now,
+                host: placed.isEmpty ? widget.host : placed,
                 what: 'The worker’s transcript',
-                stateWord: storedStateWord(record),
-                factory: factory,
-                onOpenChanges: onOpenChanges,
-                recordedLive: recordedLive,
-                home: record == null
+                stateWord: storedStateWord(shown),
+                factory: widget.factory,
+                onOpenChanges: widget.onOpenChanges,
+                recordedLive: workingRecord != null || latched != null,
+                home: shown == null
                     ? null
-                    : (host: host, project: record.item.projectRoot),
-                live: () => _live(record),
+                    : (host: widget.host, project: shown.item.projectRoot),
+                live: () => _live(latched ?? record),
               ),
             ),
           ],
         );
-        return onBack == null ? page : _closable(context, page, live: isLive);
+        return widget.onBack == null
+            ? page
+            : _closable(context, page, live: isLive);
       },
     );
   }
@@ -214,7 +238,7 @@ class WorkerPage extends StatelessWidget {
       _ => running ? Status.running : Status.idle,
     });
     final scope = TopBarScope.maybeOf(context);
-    if (onBack == null &&
+    if (widget.onBack == null &&
         MediaQuery.sizeOf(context).width < Layout.narrow &&
         scope != null) {
       return scope.bar(

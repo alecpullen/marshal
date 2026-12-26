@@ -843,6 +843,67 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('a record that moves while the read is in flight keeps the live '
+      'conversation', (tester) async {
+    final answer = Completer<FactoryWorkerTranscript>();
+    final store = ParkedTranscriptStore(() => answer.future);
+    final items = <FactoryItem>[_workerItem()];
+    final factory = _ShownFactory({'local': items});
+    addTearDown(factory.dispose);
+    final probe = GlobalKey<_LiveProbeState>();
+    await pumpKit(
+      tester,
+      WorkerPage(
+        host: 'local',
+        id: 'ag-a',
+        view: ThreadViewState(),
+        density: Density.reading,
+        now: now,
+        factory: factory,
+        parkedTranscriptFor: (_, _) => store,
+        live: (_, _, _) => _LiveProbe(key: probe),
+      ),
+      width: 900,
+      height: 1000,
+    );
+    await settle(tester);
+    final before = probe.currentState;
+    expect(before, isNotNull);
+    expect(find.text('Live conversation'), findsOneWidget);
+
+    // The item moves to parked while the transcript read is still in flight.
+    items
+      ..clear()
+      ..add(_workerItem(parked: true));
+    factory.notifyListeners();
+    await settle(tester);
+
+    expect(probe.currentState, same(before));
+    expect(find.text('Live conversation'), findsOneWidget);
+    expect(
+      tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .where((m) => m.kind == StateKind.loading),
+      isEmpty,
+    );
+    expect(find.textContaining('Follow the worker'), findsNothing);
+
+    // The daemon's answer decides from then on.
+    answer.complete(
+      FactoryWorkerTranscript(
+        agentID: 'ag-a',
+        state: 'parked',
+        stack: snapshotOf(session: 'sess-a', line: 'Saved worker line'),
+        readAt: '2026-11-17T11:56:00Z',
+      ),
+    );
+    await settle(tester);
+    expect(find.textContaining('not live'), findsOneWidget);
+    expect(find.textContaining('Saved worker line'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }
 
 /// A Factory store that counts every item hold the detail takes and releases.

@@ -39,6 +39,32 @@ void main() {
     expect(find.textContaining('cannot show the agent'), findsOneWidget);
   });
 
+  testWidgets('Open link opens the preview', (tester) async {
+    final opened = <Uri>[];
+    final model = _model();
+    await pumpKit(
+      tester,
+      LinkOpener(
+        open: opened.add,
+        child: SizedBox(
+          width: 400,
+          height: 800,
+          child: PreviewTab(model: model),
+        ),
+      ),
+      width: 500,
+      height: 900,
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('port 5173'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open link'));
+    await tester.pump();
+
+    expect(opened, [Uri.parse('http://127.0.0.1:5173/')]);
+  });
+
   testWidgets('a workspace with no declared ports says so', (tester) async {
     await pumpKit(
       tester,

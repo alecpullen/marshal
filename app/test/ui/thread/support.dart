@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as model;
+import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
@@ -124,6 +125,9 @@ Future<void> pumpThread(
   VoidCallback? onNewWork,
   void Function(String nodeId)? onCopyRow,
   Widget? composer,
+  InspectorState? inspector,
+  double width = 900,
+  double height = 700,
   List<model.Ask> asks = const [],
   AnswerAsk? onAnswer,
   DateTime? now,
@@ -135,7 +139,7 @@ Future<void> pumpThread(
   bool unfolded = true,
 }) async {
   if (unfolded) unfold(store, view);
-  tester.view.physicalSize = const Size(900, 700);
+  tester.view.physicalSize = Size(width, height);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   // A live step's dot pulses forever, which pumpAndSettle never settles. The
@@ -154,6 +158,7 @@ Future<void> pumpThread(
         onNewWork: onNewWork,
         onCopyRow: onCopyRow,
         composer: composer,
+        inspector: inspector,
         asks: asks,
         onAnswer: onAnswer,
         now: now,

@@ -914,7 +914,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
         // headlines; docked keeps the conversation and gives the inspector
         // its column.
         if (expanded)
-          SizedBox(width: Layout.inspector, child: _outline(context, store))
+          SizedBox(
+            width: Layout.inspector,
+            child: _outline(
+              context,
+              store,
+              loading: loading,
+              refusal: _refusal(store),
+            ),
+          )
         else
           Expanded(child: _conversation(store, loading: loading)),
         const Hairline.vertical(),
@@ -1381,7 +1389,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   /// The conversation narrowed to step headlines, what an expanded inspector
   /// leaves beside it (decision 3). Selecting one inspects it.
-  Widget _outline(BuildContext context, StackStore store) {
+  Widget _outline(
+    BuildContext context,
+    StackStore store, {
+    bool loading = false,
+    Widget? refusal,
+  }) {
+    final connecting = loading || store.status == StackStatus.loading;
     final steps = <(String, String)>[];
     for (final root in store.roots) {
       for (final child in store.node(root)?.children ?? const <String>[]) {
@@ -1394,33 +1408,45 @@ class _ThreadScreenState extends State<ThreadScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: steps.isEmpty
-              ? StateMessage.empty(
-                  message: 'No steps to outline yet.',
-                  action: widget.emptyMessage != null
-                      ? null
-                      : StateAction(
-                          'Start an agent',
-                          onTap: widget.onNewWork ?? () {},
-                        ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.all(Space.s12),
-                  itemCount: steps.length,
-                  itemBuilder: (context, i) {
-                    final (id, headline) = steps[i];
-                    return StepHeader(
-                      headline: headline,
-                      live: store.node(id)?.live ?? false,
-                      onTap: () => _openNode(id),
-                    );
-                  },
-                ),
+          // A refusal stands in for the transcript in the expanded inspector
+          // too, so Try again or Reopen stays in reach (L6).
+          child:
+              refusal ??
+              (steps.isEmpty
+                  ? connecting
+                        ? const Padding(
+                            padding: EdgeInsets.all(Space.s12),
+                            child: StateMessage.loading(
+                              shape: LoadingShape.rows,
+                            ),
+                          )
+                        : StateMessage.empty(
+                            message: 'No steps to outline yet.',
+                            action: widget.emptyMessage != null
+                                ? null
+                                : StateAction(
+                                    'Start an agent',
+                                    onTap: widget.onNewWork ?? () {},
+                                  ),
+                          )
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(Space.s12),
+                      itemCount: steps.length,
+                      itemBuilder: (context, i) {
+                        final (id, headline) = steps[i];
+                        return StepHeader(
+                          headline: headline,
+                          live: store.node(id)?.live ?? false,
+                          onTap: () => _openNode(id),
+                        );
+                      },
+                    )),
         ),
         // An expanded inspector leaves the conversation only step
         // headlines, so the strip above the composer is the one place the
-        // session's progress stays in reach (design.md D4).
-        _progressStrip(context, store),
+        // session's progress stays in reach (design.md D4). A refusal has no
+        // progress to show.
+        if (refusal == null) _progressStrip(context, store),
         _composer(),
       ],
     );

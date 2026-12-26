@@ -7,6 +7,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/attention.dart' as asks_model;
 import 'package:marshal_app/src/model/inbox_model.dart' as asks_model;
+import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
@@ -1825,6 +1826,82 @@ void main() {
     expect(find.text('Reopen'), findsOneWidget);
     gone.dispose();
     goneView.dispose();
+  });
+
+  testWidgets('an expanded inspector keeps the refusal in reach', (
+    tester,
+  ) async {
+    final failed = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) async => throw BridgeFailure(
+        403,
+        '{"error":"This session belongs to someone else."}',
+      ),
+    );
+    await failed.refresh();
+    final view = ThreadViewState();
+    final controller = TextEditingController();
+    final inspector = InspectorState(
+      width: InspectorWidth.expanded,
+      tab: InspectorTab.overview,
+    );
+    addTearDown(inspector.dispose);
+    await pumpThread(
+      tester,
+      store: failed,
+      view: view,
+      composer: Composer(controller: controller, hint: 'Reply to the agent…'),
+      inspector: inspector,
+      width: 1400,
+      height: 900,
+    );
+
+    expect(find.text(threadRef().title), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    expect(find.text('No steps to outline yet.'), findsNothing);
+    expect(find.byType(Composer), findsOneWidget);
+    failed.dispose();
+    view.dispose();
+  });
+
+  testWidgets('an expanded inspector waits for the outline with rows', (
+    tester,
+  ) async {
+    final held = Completer<StackSnapshot>();
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) => held.future,
+    );
+    final view = ThreadViewState();
+    final controller = TextEditingController();
+    final inspector = InspectorState(
+      width: InspectorWidth.expanded,
+      tab: InspectorTab.overview,
+    );
+    addTearDown(inspector.dispose);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: Composer(controller: controller, hint: 'Reply to the agent…'),
+      inspector: inspector,
+      width: 1400,
+      height: 900,
+    );
+
+    expect(find.text('No steps to outline yet.'), findsNothing);
+    final shapes = tester
+        .widgetList<StateMessage>(find.byType(StateMessage))
+        .where((m) => m.kind == StateKind.loading)
+        .map((m) => m.shape);
+    expect(shapes, contains(LoadingShape.rows));
+    expect(find.byType(Composer), findsOneWidget);
+
+    store.dispose();
+    view.dispose();
+    controller.dispose();
   });
 }
 

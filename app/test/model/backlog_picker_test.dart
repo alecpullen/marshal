@@ -216,6 +216,44 @@ void main() {
     );
   });
 
+  test('a companion the drop did not close is left alone', () async {
+    final model = await picker();
+    final note = BacklogPick.note(
+      fixtureNotes.firstWhere((n) => n.entry.id == 'n-3'),
+    );
+
+    bridge.skip['n-3b'] = 'started';
+    await model.drop([note]);
+    final putsBefore = bridge.requests.where((r) => r.method == 'PUT').length;
+    await model.undoDrop();
+
+    final puts = bridge.requests
+        .where((r) => r.method == 'PUT')
+        .skip(putsBefore)
+        .toList();
+    expect(puts, hasLength(1));
+    expect(puts.single.path, endsWith('/n-3'));
+    expect(model.outcome, 'Reopened 1.');
+    expect(model.outcome, isNot(contains('n-3b')));
+  });
+
+  test('a companion whose read fails is named by its id', () async {
+    final model = await picker();
+    final note = BacklogPick.note(
+      fixtureNotes.firstWhere((n) => n.entry.id == 'n-3'),
+    );
+
+    await model.drop([note]);
+    bridge.readFailures['n-3b'] = 404;
+    await model.undoDrop();
+
+    expect(model.outcome, startsWith('Reopened 1.'));
+    expect(
+      model.outcome,
+      contains('Not reopened: “n-3b”, because it no longer exists.'),
+    );
+  });
+
   test('undo names a started entry and does not write it', () async {
     final model = await picker();
     final first = BacklogPick.written(fixtureWritten.first);

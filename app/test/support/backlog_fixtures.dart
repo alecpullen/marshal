@@ -184,6 +184,9 @@ class FakeBacklog implements Transport {
   /// The status a PUT of one id answers instead, when set.
   final putFailures = <String, int>{};
 
+  /// The status a read of one id answers instead, when set.
+  final readFailures = <String, int>{};
+
   /// What the close route dropped, kept so a reopen can read it back.
   final _closed = <String, BacklogEntry>{};
 
@@ -273,6 +276,9 @@ class FakeBacklog implements Transport {
           _closed[id] = entry;
           return _json({'entry': entry.toJson()});
         }
+      }
+      if (readFailures[id] case final status?) {
+        return Response(status: status, body: '{"error":"not_found"}');
       }
       final at = written.indexWhere((e) => e.id == id);
       if (at >= 0) return _json({'entry': written[at].toJson()});

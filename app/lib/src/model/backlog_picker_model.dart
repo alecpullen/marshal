@@ -153,6 +153,11 @@ class BacklogPickerModel extends ChangeNotifier {
   /// The picks the last drop dropped, for Undo.
   List<BacklogPick> _lastDropped = const [];
 
+  /// The note ids the last drop closed, companions included. A companion the
+  /// close route skipped was never dropped by this drop, so Undo leaves it
+  /// alone.
+  Set<String> _lastClosed = const {};
+
   /// The request a drop was last sent under, so a retry of the same notes is
   /// a replay.
   String _closeKey = '';
@@ -424,6 +429,7 @@ class BacklogPickerModel extends ChangeNotifier {
     }
     _outcome = null;
     _lastDropped = const [];
+    _lastClosed = const {};
     notifyListeners();
   }
 
@@ -465,6 +471,7 @@ class BacklogPickerModel extends ChangeNotifier {
       } catch (error) {
         _outcome = 'Those could not be chosen. ${describeFailure(error)}';
         _lastDropped = const [];
+        _lastClosed = const {};
         notifyListeners();
         return;
       }
@@ -481,6 +488,7 @@ class BacklogPickerModel extends ChangeNotifier {
     _limitHit = left || (full && fileRows(path) > rows.length);
     _outcome = null;
     _lastDropped = const [];
+    _lastClosed = const {};
     notifyListeners();
   }
 
@@ -498,9 +506,11 @@ class BacklogPickerModel extends ChangeNotifier {
     _busy = true;
     _outcome = null;
     _lastDropped = const [];
+    _lastClosed = const {};
     notifyListeners();
     final dropped = <String>{};
     final refused = <String>[];
+    final closed = <String>{};
     var failed = '';
     try {
       for (final pick in picks.where((p) => !p.note)) {
@@ -531,7 +541,6 @@ class BacklogPickerModel extends ChangeNotifier {
         _closeKey = key;
         _closeRequest = mintRequestId('backlog-close');
       }
-      final closed = <String>{};
       for (var i = 0; i < ids.length; i += _closeLimit) {
         final answer = await _bridge.closeBacklogNotes(
           BacklogNotesClose(
@@ -570,6 +579,7 @@ class BacklogPickerModel extends ChangeNotifier {
       for (final pick in picks)
         if (dropped.contains(pick.id)) pick,
     ];
+    _lastClosed = {...closed};
     _busy = false;
     notifyListeners();
     await load();
@@ -589,8 +599,11 @@ class BacklogPickerModel extends ChangeNotifier {
     final refused = <String>[];
     var failed = '';
     try {
+      final closed = _lastClosed;
       for (final pick in picks) {
-        final ids = [pick.id, ...pick.also];
+        // A companion the drop's close route skipped was never dropped by this
+        // drop, so it is neither reopened nor named.
+        final ids = [pick.id, ...pick.also.where(closed.contains)];
         final titles = <String, String>{pick.id: pick.title};
         final reasons = <String, String>{};
         for (final id in ids) {
@@ -621,7 +634,8 @@ class BacklogPickerModel extends ChangeNotifier {
         }
         if (!reasons.containsKey(pick.id)) reopened++;
         for (final MapEntry(:key, :value) in reasons.entries) {
-          refused.add('“${titles[key] ?? pick.title}”, because $value');
+          final title = titles[key] ?? (key == pick.id ? pick.title : key);
+          refused.add('“$title”, because $value');
         }
       }
     } catch (error) {
@@ -629,6 +643,7 @@ class BacklogPickerModel extends ChangeNotifier {
     }
     if (_disposed) return;
     _lastDropped = const [];
+    _lastClosed = const {};
     _outcome = [
       'Reopened $reopened.',
       if (refused.isNotEmpty) 'Not reopened: ${refused.join('; ')}.',

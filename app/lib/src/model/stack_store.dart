@@ -514,6 +514,7 @@ class StackStore extends ChangeNotifier {
   Future<void> _fetchOnce(int generation) async {
     final read = _reader;
     if (read == null) return;
+    final before = _rev;
     final StackRead answer;
     try {
       answer = await read(sessionId, subagentId, _etag.isEmpty ? null : _etag);
@@ -564,13 +565,15 @@ class StackStore extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (snapshot.rev < _rev) {
+    if (snapshot.rev < _rev && _rev > before) {
       // The fetch started before a patch landed and answered a tree older than
       // the one already held: a slow snapshot must not rewind a patch that
       // arrived while it was in flight, and an idle session may never send
       // another trigger to recover. What is newer wins.
       return;
     }
+    // A lower revision with no patch in between is not an old answer: the
+    // agent's process was replaced, and a new one numbers its tree from 1.
     _nodes
       ..clear()
       ..addEntries([
@@ -729,8 +732,12 @@ class StackStore extends ChangeNotifier {
     }
     if (decoded is! Map) return;
     // The bridge's own envelope, before the JSON-RPC notification's.
+    // `bridge_restarted` says the agent's process was replaced while this
+    // stream stayed open: the new one sends no patch until its tree is asked
+    // for.
     if (decoded['type'] == 'connected' ||
-        decoded['type'] == 'replay_overflow') {
+        decoded['type'] == 'replay_overflow' ||
+        decoded['type'] == 'bridge_restarted') {
       onStreamLive();
       return;
     }

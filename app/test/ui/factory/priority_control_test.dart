@@ -218,6 +218,9 @@ void main() {
       findsOneWidget,
     );
     expect(find.byIcon(Glyphs.checkmark), findsOneWidget);
+    final menu = tester.widget<Menu>(find.byType(Menu));
+    expect(menu.choices.last.place, isTrue);
+    expect(menu.choices.last.name, 'Change the order');
     await tester.tap(find.text('Change the order'));
     expect(opened, isTrue);
   });

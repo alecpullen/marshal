@@ -74,6 +74,138 @@ func TestMergeDeliveryAfterTargetMoves(t *testing.T) {
 	}
 }
 
+// seedDeliveryDraft marks the journal's own delivery pull request #12 as a
+// draft, as the factory leaves it before a review settles, and returns the
+// updated item.
+func seedDeliveryDraft(t *testing.T, s *FactoryStore, item FactoryItem, now time.Time) FactoryItem {
+	t.Helper()
+	saved, err := s.Update(item.ID, "draft-fixture", item.Version, []byte(`{"seed":true}`), func(dst *FactoryItem) error {
+		dst.PRs[0].Draft = true
+		for n := range dst.Completion.Links {
+			dst.Completion.Links[n].PR.Draft = true
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// mergeDeliveryForge sets up the ready item and its forge for a merge of the
+// delivery pull request #12 at head "head", in draft when draft is set.
+func mergeDeliveryForge(t *testing.T, now time.Time, draft bool) (*FactoryStore, FactoryItem, *batchForge, *FactoryController) {
+	t.Helper()
+	s, item := readyBatchJournal(t, now)
+	if draft {
+		item = seedDeliveryDraft(t, s, item, now)
+	}
+	pr := reviewedPR(12)
+	pr.HeadSHA, pr.BaseSHA, pr.Mergeable, pr.Draft = "head", "new-main", "clean", draft
+	forge := &batchForge{prs: map[int]FactoryPR{12: pr}}
+	c := batchController(s, forge, forge, func() time.Time { return now })
+	return s, item, forge, c
+}
+
+// TestMergeTakesTheDeliveryPROutOfDraft covers spec D1: a merge of the item's
+// own draft delivery pull request takes it out of draft first and then sends
+// the merge, with no second question asked.
+func TestMergeTakesTheDeliveryPROutOfDraft(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	s, item, forge, c := mergeDeliveryForge(t, now, true)
+	mergeReadyItem(t, c, item, "merge-draft", 12, "head")
+	advanceBatches(t, c)
+	got := currentItem(t, s, item.ID)
+	if len(forge.drafts) != 1 || forge.drafts[0] {
+		t.Fatalf("drafts set: %v, want the one ready", forge.drafts)
+	}
+	if len(forge.merges) != 1 || forge.merges[0].HeadSHA != "head" {
+		t.Fatalf("merges: %+v, want one merge of the reviewed head", forge.merges)
+	}
+	if got.Completion.Batch.State != "complete" {
+		t.Fatalf("batch: %+v", got.Completion.Batch)
+	}
+}
+
+// TestMergeOfAReadyPRSetsNoDraft proves a pull request already out of draft is
+// merged without any draft mutation.
+func TestMergeOfAReadyPRSetsNoDraft(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	s, item, forge, c := mergeDeliveryForge(t, now, false)
+	mergeReadyItem(t, c, item, "merge-ready", 12, "head")
+	advanceBatches(t, c)
+	if len(forge.drafts) != 0 {
+		t.Fatalf("drafts set: %v, want none", forge.drafts)
+	}
+	if len(forge.merges) != 1 {
+		t.Fatalf("merges: %+v, want one", forge.merges)
+	}
+	if got := currentItem(t, s, item.ID); got.Completion.Batch.State != "complete" {
+		t.Fatalf("batch: %+v", got.Completion.Batch)
+	}
+}
+
+// TestMergeDraftKeptWhenChecksFail covers spec D2: a refused guard leaves the
+// draft alone and sends nothing.
+func TestMergeDraftKeptWhenChecksFail(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	s, item, forge, c := mergeDeliveryForge(t, now, true)
+	forge.ci = failedCI("head")
+	mergeReadyItem(t, c, item, "merge-draft-ci", 12, "head")
+	advanceBatches(t, c)
+	if len(forge.drafts) != 0 {
+		t.Fatalf("drafts set: %v, want none while checks fail", forge.drafts)
+	}
+	if len(forge.merges) != 0 {
+		t.Fatalf("merges: %+v, want none", forge.merges)
+	}
+	if got := currentItem(t, s, item.ID); got.Completion.Batch.State != "stopped" {
+		t.Fatalf("batch: %+v", got.Completion.Batch)
+	}
+}
+
+// TestMergeStopsWhenTheDraftCannotBeCleared proves a forge that refuses to
+// clear the draft stops the step without sending a merge.
+func TestMergeStopsWhenTheDraftCannotBeCleared(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	s, item, forge, c := mergeDeliveryForge(t, now, true)
+	forge.draftErr = errors.New("forge refused to mark it ready")
+	mergeReadyItem(t, c, item, "merge-draft-err", 12, "head")
+	advanceBatches(t, c)
+	if len(forge.merges) != 0 {
+		t.Fatalf("merges: %+v, want none", forge.merges)
+	}
+	got := currentItem(t, s, item.ID)
+	batch := got.Completion.Batch
+	if batch.State != "stopped" || batch.Steps[0].State != "failed" || !strings.Contains(batch.Steps[0].Result, "could not be taken out of draft") {
+		t.Fatalf("batch: %+v", batch)
+	}
+}
+
+// TestMergeRefusesALinkedDraft covers spec D5: a linked pull request that is
+// not the item's own is never taken out of draft.
+func TestMergeRefusesALinkedDraft(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	s, item := batchJournal(t, now, 13)
+	pr := reviewedPR(13)
+	pr.Draft = true
+	forge := &batchForge{prs: map[int]FactoryPR{13: pr}}
+	c := batchController(s, forge, forge, func() time.Time { return now })
+	mergeReadyItem(t, c, item, "merge-linked-draft", 13, "head-13")
+	advanceBatches(t, c)
+	if len(forge.drafts) != 0 {
+		t.Fatalf("drafts set: %v, want none for somebody else's pull request", forge.drafts)
+	}
+	if len(forge.merges) != 0 {
+		t.Fatalf("merges: %+v, want none", forge.merges)
+	}
+	got := currentItem(t, s, item.ID)
+	batch := got.Completion.Batch
+	if batch.State != "stopped" || !strings.Contains(batch.Steps[0].Result, "mark it ready on the forge") {
+		t.Fatalf("batch: %+v", batch)
+	}
+}
+
 // A journal written by an older daemon can already owe a branch update.
 func TestLegacyTargetUpdateCompletesAndCarriesMerge(t *testing.T) {
 	now := time.Now().UTC()

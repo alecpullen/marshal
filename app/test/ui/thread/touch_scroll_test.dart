@@ -34,6 +34,53 @@ ScrollPosition _listPosition(WidgetTester tester) =>
 SelectionLayerState _layer(WidgetTester tester) =>
     tester.state<SelectionLayerState>(find.byType(SelectionLayer));
 
+/// The words of the row the fixture draws for [step].
+String _headline(int step) => 'Step number $step mapped the fixtures';
+
+/// A patch that appends [id] as a step of the turn: one event the session
+/// appended while the person was reading older content.
+Map<String, dynamic> _appendStep(StackStore store, String id) =>
+    <String, dynamic>{
+      'kind': 'stack_patch',
+      'rev': store.rev + 1,
+      'baseRev': store.rev,
+      'roots': store.roots,
+      'upsert': [
+        {
+          'id': 'turn:1',
+          'kind': 'turn',
+          'children': [...?store.node('turn:1')?.children, id],
+        },
+        {
+          'id': id,
+          'kind': 'step',
+          'parent': 'turn:1',
+          'step': {'headline': _headline(int.parse(id.split(':').last))},
+        },
+      ],
+    };
+
+/// A patch that gives an existing step [id] new words, without appending
+/// anything.
+Map<String, dynamic> _editStep(StackStore store, String id, String headline) {
+  final node = store.node(id);
+  return <String, dynamic>{
+    'kind': 'stack_patch',
+    'rev': store.rev + 1,
+    'baseRev': store.rev,
+    'roots': store.roots,
+    'upsert': [
+      {
+        'id': id,
+        'kind': 'step',
+        'parent': 'turn:1',
+        if (node?.children != null) 'children': node!.children,
+        'step': {'headline': headline},
+      },
+    ],
+  };
+}
+
 /// Drags a finger from [from] by [step] a frame for [frames] frames, after
 /// the list has been pumped and the gesture has begun.
 Future<void> _dragFinger(
@@ -299,5 +346,226 @@ void main() {
 
     expect(opened, ['plan:1']);
     expect(find.text('Copy the message'), findsNothing);
+  });
+
+  testWidgets('dragging up from the live end is not undone by new lines', (
+    tester,
+  ) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+
+    final window = tester.getRect(find.byType(ListView));
+    var at = Offset(window.center.dx, window.bottom - 60);
+    final gesture = await tester.startGesture(
+      at,
+      kind: PointerDeviceKind.touch,
+    );
+    await tester.pump();
+    final pixels = <double>[];
+    for (var i = 0; i < 30; i++) {
+      at += const Offset(0, 4);
+      await gesture.moveTo(at);
+      await tester.pump(const Duration(milliseconds: 16));
+      if (i % 3 == 0) {
+        final step = 41 + i ~/ 3;
+        store.onUpdate(_appendStep(store, 'step:$step'));
+      }
+      await tester.pump(const Duration(milliseconds: 4));
+      pixels.add(_listPosition(tester).pixels);
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(view.following, isFalse);
+    // Once the drag moved the list, it never moved back towards the end.
+    final firstMoved = pixels.indexWhere((p) => p < pixels.first - 0.01);
+    expect(firstMoved, greaterThan(0), reason: 'the drag moved the list');
+    for (var i = firstMoved + 1; i < pixels.length; i++) {
+      expect(
+        pixels[i],
+        lessThanOrEqualTo(pixels[i - 1] + 0.01),
+        reason: 'frame $i moved towards the end',
+      );
+    }
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a finger resting on the list is not moved by a new line', (
+    tester,
+  ) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+
+    final window = tester.getRect(find.byType(ListView));
+    final at = Offset(window.center.dx, window.bottom - 60);
+    final gesture = await tester.startGesture(
+      at,
+      kind: PointerDeviceKind.touch,
+    );
+    await tester.pump();
+    await gesture.moveTo(at + const Offset(0, 80));
+    await tester.pump(const Duration(milliseconds: 16));
+    final held = _listPosition(tester).pixels;
+
+    store.onUpdate(_appendStep(store, 'step:41'));
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 16));
+
+    expect(_listPosition(tester).pixels, closeTo(held, 0.01));
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a glide is not cut short by a new line', (tester) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+
+    await tester.fling(
+      find.byType(ListView),
+      const Offset(0, 150),
+      1200,
+      deviceKind: PointerDeviceKind.touch,
+    );
+    final gliding = _listPosition(tester).pixels;
+
+    store.onUpdate(_appendStep(store, 'step:41'));
+    await tester.pump(const Duration(milliseconds: 16));
+    final after = _listPosition(tester).pixels;
+
+    // The glide was still going and a new line did not pull it back.
+    expect(after, lessThanOrEqualTo(gliding + 0.01));
+    expect(view.following, isFalse);
+
+    await tester.pumpAndSettle();
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('one notch of the wheel away from the end stops following', (
+    tester,
+  ) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+    final window = tester.getRect(find.byType(ListView));
+    final before = _listPosition(tester).pixels;
+
+    final pointer = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(
+      pointer.hover(Offset(window.center.dx, window.center.dy)),
+    );
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, -120)));
+    await tester.pumpAndSettle();
+
+    expect(_listPosition(tester).pixels, lessThan(before));
+    expect(view.following, isFalse);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('coming to rest at the end follows again', (tester) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+    final window = tester.getRect(find.byType(ListView));
+
+    final pointer = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(
+      pointer.hover(Offset(window.center.dx, window.center.dy)),
+    );
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, -120)));
+    await tester.pumpAndSettle();
+    expect(view.following, isFalse);
+
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 500)));
+    await tester.pumpAndSettle();
+
+    expect(view.following, isTrue);
+    expect(
+      _listPosition(tester).pixels,
+      closeTo(_listPosition(tester).maxScrollExtent, 0.5),
+    );
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('jump to live still jumps during a stream', (tester) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+
+    await tester.drag(find.byType(ListView), const Offset(0, 300));
+    await tester.pumpAndSettle();
+    expect(view.following, isFalse);
+
+    store.onUpdate(_appendStep(store, 'step:41'));
+    await tester.pump();
+    await tester.tap(find.textContaining('Jump to live'));
+    await tester.pump();
+
+    store.onUpdate(_appendStep(store, 'step:42'));
+    await tester.pumpAndSettle();
+
+    expect(view.following, isTrue);
+    expect(
+      _listPosition(tester).pixels,
+      closeTo(_listPosition(tester).maxScrollExtent, 0.5),
+    );
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a row that grows above keeps the reading place when nobody '
+      'holds the list', (tester) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+
+    await tester.drag(find.byType(ListView), const Offset(0, 300));
+    await tester.pumpAndSettle();
+    expect(view.following, isFalse);
+
+    final anchor = view.anchor;
+    expect(anchor, isNotNull);
+    final index = int.parse(anchor!.nodeId.split(':').last);
+    expect(index, greaterThan(2));
+    double topOf(String id) => tester
+        .getTopLeft(
+          find.byWidgetPredicate(
+            (widget) => widget is SelectableRow && widget.nodeId == id,
+          ),
+        )
+        .dy;
+    final before = topOf(anchor.nodeId);
+
+    store.onUpdate(
+      _editStep(
+        store,
+        'step:${index - 2}',
+        List.filled(
+          6,
+          'A longer headline that wraps over several lines',
+        ).join(' '),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(topOf(anchor.nodeId), closeTo(before, 0.5));
+
+    store.dispose();
+    view.dispose();
   });
 }

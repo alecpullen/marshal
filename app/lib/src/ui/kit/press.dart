@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
@@ -31,9 +33,15 @@ class Press extends StatefulWidget {
     this.semanticLabel,
     this.selected = false,
     this.ringInside = false,
+    this.onIntent,
   });
 
   final VoidCallback? onTap;
+
+  /// Told once when the pointer has rested on the control for `Motion.fast`, or
+  /// when it is pressed, whichever is first: a person is about to open it. It is
+  /// told again only after the pointer has left. It changes nothing on screen.
+  final VoidCallback? onIntent;
 
   /// Draws the control for its current state.
   final Widget Function(BuildContext context, PressState state) builder;
@@ -59,6 +67,38 @@ class Press extends StatefulWidget {
 class _PressState extends State<Press> {
   bool _hovered = false;
   bool _focused = false;
+  Timer? _intent;
+  bool _told = false;
+
+  /// Tells [Press.onIntent] that the person is about to open the control, once
+  /// until the pointer has left it.
+  void _tellIntent() {
+    _intent?.cancel();
+    _intent = null;
+    if (_told || widget.onTap == null || widget.onIntent == null) return;
+    _told = true;
+    widget.onIntent!();
+  }
+
+  void _enter() {
+    setState(() => _hovered = true);
+    if (widget.onTap == null || widget.onIntent == null) return;
+    _intent?.cancel();
+    _intent = Timer(Motion.fast, _tellIntent);
+  }
+
+  void _exit() {
+    setState(() => _hovered = false);
+    _intent?.cancel();
+    _intent = null;
+    _told = false;
+  }
+
+  @override
+  void dispose() {
+    _intent?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -113,12 +153,15 @@ class _PressState extends State<Press> {
         },
         // Hover is the mouse's alone, whatever the focus highlight mode.
         child: MouseRegion(
-          onEnter: (_) => setState(() => _hovered = true),
-          onExit: (_) => setState(() => _hovered = false),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.onTap,
-            child: child,
+          onEnter: (_) => _enter(),
+          onExit: (_) => _exit(),
+          child: Listener(
+            onPointerDown: (_) => _tellIntent(),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              child: child,
+            ),
           ),
         ),
       ),

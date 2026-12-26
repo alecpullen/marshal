@@ -82,6 +82,7 @@ import 'src/model/session_access_model.dart';
 import 'src/model/share_model.dart';
 import 'src/model/signals_store.dart';
 import 'src/model/stack_store.dart';
+import 'src/model/transcript_warmer.dart';
 import 'src/model/thread_inspector_models.dart';
 import 'src/model/talk_desk.dart';
 import 'src/model/thread_ref.dart' as threads;
@@ -390,10 +391,17 @@ Future<void> main([List<String> args = const []]) async {
   final page = kIsWeb ? startPlaceFromPage(Uri.base) : null;
   // Transcripts as they were last shown, so one opened again is drawn at once.
   final stacks = StackCache();
+  final warmer = TranscriptWarmer(
+    cache: stacks,
+    saved: (host, sessionId) =>
+        _clientFor(hosts, host).savedTranscript(sessionId),
+    stack: (host, sessionId) => _clientFor(hosts, host).stackRead(sessionId),
+  );
   final services = StudioServices(
     talks: talks,
     fleet: FleetServices(
       store: store,
+      warm: warmer.warm,
       // A thread place opens its own session's transcript on the client
       // that reaches its host (F3): the same client the inbox answers with.
       // A session is opened on the bridge before it is followed, because a

@@ -50,6 +50,7 @@ class FleetServices {
   const FleetServices({
     required this.store,
     this.threadStore,
+    this.warm,
     this.subagentStore,
     this.childThreadFor,
     this.deleteSessionFor,
@@ -60,6 +61,10 @@ class FleetServices {
 
   final FleetStore store;
   final StackStore Function(model.ThreadRef thread)? threadStore;
+
+  /// Reads a conversation's transcript ahead of its page (spec F5). Null reads
+  /// none.
+  final Future<void> Function(String host, String sessionId)? warm;
   final StackStore Function(model.ThreadRef thread, int subagentId)?
   subagentStore;
   final ChildThreadBuilder? childThreadFor;

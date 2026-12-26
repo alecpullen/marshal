@@ -254,7 +254,12 @@ class Shell extends StatefulWidget {
     this.projectFilter,
     this.onProjectFilter,
     this.hostLanes = const {},
+    this.onWarm,
   });
+
+  /// Reads a conversation's transcript ahead of its page (spec F5). Null reads
+  /// none.
+  final Future<void> Function(String host, String sessionId)? onWarm;
 
   /// Whether Work's address names an item no host holds: a phone then draws the
   /// list with its notice, and keeps the tab bar under it.
@@ -862,6 +867,7 @@ class _ShellState extends State<Shell> {
         : (project) => _leave(() => widget.onProjectFilter!(project)),
     onOpenProjectPage: (place) => _leave(() => widget.onSelect(place)),
     lanes: widget.hostLanes,
+    onWarm: widget.onWarm,
   );
 
   /// The place's content, handed the shell's one way of leaving: the sidebar,
@@ -2503,6 +2509,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             if (itemPage && !_phone) _moveToWork(place);
             _phoneTabs.visit(place, workItem: itemPage);
             final shell = Shell(
+              onWarm: widget.services.fleet.warm,
               projectFilter: _floorProjectFilter,
               onProjectFilter: _filterProject,
               hostLanes: _phone ? const {} : _hostLanes(store.hosts),

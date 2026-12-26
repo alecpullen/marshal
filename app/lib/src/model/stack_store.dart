@@ -63,6 +63,37 @@ class StackCache {
   final int size;
 
   final _held = <String, _Cached>{};
+
+  /// Whether a tree is held for this transcript.
+  bool holds(String host, String sessionId, {int subagentId = 0}) =>
+      _held.containsKey('$host/$sessionId/$subagentId');
+
+  /// Keeps [snapshot] for this transcript unless a tree is already held: what a
+  /// page showed is never replaced by what was read ahead of one. [etag] is its
+  /// validator, empty for a stored transcript.
+  void keep(
+    String host,
+    String sessionId,
+    StackSnapshot snapshot, {
+    String etag = '',
+  }) {
+    final key = '$host/$sessionId/0';
+    if (_held.containsKey(key)) return;
+    final (nodes, wakes) = StackStore._nodesOf(snapshot);
+    _put(
+      key,
+      _Cached(nodes, snapshot.roots, wakes, DateTime.now(), snapshot.rev, etag),
+    );
+  }
+
+  /// Keeps [value] under [key], dropping the oldest when the cache is full.
+  void _put(String key, _Cached value) {
+    _held.remove(key);
+    _held[key] = value;
+    while (_held.length > size) {
+      _held.remove(_held.keys.first);
+    }
+  }
 }
 
 class _Cached {
@@ -416,18 +447,17 @@ class StackStore extends ChangeNotifier {
     if (cache == null || _status != StackStatus.ready || _keptSince != null) {
       return;
     }
-    cache._held.remove(_cacheKey);
-    cache._held[_cacheKey] = _Cached(
-      Map.of(_nodes),
-      _roots,
-      Map.of(_wakes),
-      DateTime.now(),
-      _rev,
-      _etag,
+    cache._put(
+      _cacheKey,
+      _Cached(
+        Map.of(_nodes),
+        _roots,
+        Map.of(_wakes),
+        DateTime.now(),
+        _rev,
+        _etag,
+      ),
     );
-    while (cache._held.length > cache.size) {
-      cache._held.remove(cache._held.keys.first);
-    }
   }
 
   /// Stops following the session: the stream is closed and no patch is taken.
@@ -711,7 +741,23 @@ class StackStore extends ChangeNotifier {
   /// [node] as the store holds it. A wake-up's prompt is replaced by the line
   /// it is drawn as, so what the daemon told the agent, and the ids in it,
   /// reach no row, search, copy or inspector.
-  WireNode _keep(WireNode node) {
+  WireNode _keep(WireNode node) => _project(node, _wakes);
+
+  /// A snapshot as a store holds it: its nodes, keyed by id, and the wake-ups
+  /// read out of them.
+  static (Map<String, WireNode>, Map<String, ThreadWake>) _nodesOf(
+    StackSnapshot snapshot,
+  ) {
+    final wakes = <String, ThreadWake>{};
+    final nodes = <String, WireNode>{
+      for (final node in snapshot.nodes) node.id: _project(node, wakes),
+    };
+    _collect(nodes, snapshot.roots);
+    return (nodes, wakes);
+  }
+
+  /// [node] as the store holds it, with its wake-up recorded in [wakes].
+  static WireNode _project(WireNode node, Map<String, ThreadWake> wakes) {
     var message = node.message;
     if (message != null &&
         message.role == 'user' &&
@@ -734,10 +780,10 @@ class StackStore extends ChangeNotifier {
         ? null
         : ThreadWake.of(message.content);
     if (wake == null) {
-      _wakes.remove(node.id);
+      wakes.remove(node.id);
       return node;
     }
-    _wakes[node.id] = wake;
+    wakes[node.id] = wake;
     return WireNode.fromJson({
       ...node.toJson(),
       'message': {...message!.toJson(), 'content': wake.words},

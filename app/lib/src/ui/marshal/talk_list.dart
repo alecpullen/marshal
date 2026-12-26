@@ -378,7 +378,7 @@ class _TalkListState extends State<TalkList> {
         if (threads.loading || state == StateKind.loading)
           const Padding(
             padding: EdgeInsets.all(Space.s12),
-            child: StateMessage.loading(),
+            child: StateMessage.loading(shape: LoadingShape.rows),
           )
         else if (entries.isEmpty &&
             threads.failures.isEmpty &&

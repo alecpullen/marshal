@@ -662,15 +662,24 @@ which is what makes a key entered in the Studio reach the daemon. A key that is
 present but whose endpoint is unreachable is a warning, not a failure: the key is
 not what went wrong.
 
-**A Codex subscription, and the keyring.** Subscription tokens live in the OS
-credential store (`marshal:provider:<name>`), so the question is whether the
-daemon's account can open that store at all. On a server that is usually
-`unknown` or `fail`, and deliberately so:
+**A Codex subscription, and the keyring.** Subscription tokens are kept in the
+store chosen by `[credentials] sign_ins` in the user config: `"auto"` (the
+default), `"keychain"` (never a file) or `"file"` (always the private file).
+On Linux, auto uses the OS credential store (`marshal:provider:<name>`) when it
+can save the token and read it back within five seconds, and otherwise keeps
+it in a private file under `<data dir>/sign-ins/` (`0600` in a `0700`
+directory). The file is not encrypted; anything running as the daemon's
+account can read it. A keyring that prompts or hangs counts as unable, and a
+file or directory other users can read is refused, not repaired. On macOS and
+Windows auto only uses the keychain.
 
-- A headless account has no unlocked keyring: `credentials: no OS keyring
-  backend available`. The check reports `no credential store` and explains the
-  consequence — a token cannot be stored **or refreshed** without a desktop
-  session.
+- A subscription whose token is stored reports whether it is in a private file
+  or the keyring: `signed in, kept in a private file` or `signed in, kept in
+  the keyring`.
+- Only where no place would take a sign-in — `sign_ins = "keychain"`, or a
+  platform with no file fallback — does the check report `no credential
+  store`, and it ends by naming the setting: `Set sign_ins = "file" under
+  [credentials] to keep it in a private file.`
 - A store that opens but holds no token reports `no stored token`, which is the
   ordinary "not signed in yet" state.
 

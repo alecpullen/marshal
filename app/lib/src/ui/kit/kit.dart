@@ -81,6 +81,7 @@ export 'order_list.dart';
 export 'output_block.dart';
 export 'page_bar.dart';
 export 'page_body.dart';
+export 'peek.dart';
 export 'picture_pair.dart';
 export 'phase_bar.dart';
 export 'pick_row.dart';

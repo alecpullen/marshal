@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
+import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
@@ -45,6 +48,18 @@ ComposerModel _recording(
   newRequestID: () => 'req-1',
 );
 
+/// A transport the connecting tests never use: their store has a fetch that
+/// has not answered, and no stream is opened.
+class _NoTransport implements Transport {
+  @override
+  Future<Response> send(Request request) async =>
+      throw StateError('the composer test sends nothing');
+
+  @override
+  Stream<String> lines(Request request) =>
+      throw StateError('the composer test opens no stream');
+}
+
 /// A composer whose routes only count what they were asked to do.
 ComposerModel _model(
   ThreadViewState view, {
@@ -54,9 +69,10 @@ ComposerModel _model(
   String? readOnlyReason,
   void Function()? onCancel,
   Future<void> Function(String text)? prompt,
+  Future<void> Function(String text)? steer,
 }) => ComposerModel(
   prompt: prompt ?? (text) async {},
-  steer: (text) async {},
+  steer: steer ?? (text) async {},
   cancel: () async => onCancel?.call(),
   setMode: (mode) async {},
   access: () async =>
@@ -588,5 +604,111 @@ void main() {
     expect(find.text('Queued on local'), findsOneWidget);
 
     store.dispose();
+  });
+
+  testWidgets('typing works and sending waits while connecting', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final sent = <String>[];
+    final held = Completer<StackSnapshot>();
+    final connection = StackStore(
+      BridgeClient(_NoTransport()),
+      's-1',
+      fetcher: (_, _) => held.future,
+    );
+    final composer = _model(
+      view,
+      running: true,
+      steer: (text) async => sent.add(text),
+    );
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(
+        model: composer,
+        view: view,
+        connection: connection,
+      ),
+    );
+
+    await tester.enterText(find.byType(EditableText), 'hello');
+    await tester.pumpAndSettle();
+    expect(view.draft, 'hello');
+    expect(find.text('Stop'), findsNothing);
+
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(sent, isEmpty);
+    expect(view.draft, 'hello');
+
+    held.complete(transcriptFixture());
+    await connection.refresh();
+    await tester.pumpAndSettle();
+    expect(connection.status, StackStatus.ready);
+    expect(connection.connecting, isFalse);
+    await tester.showKeyboard(find.byType(EditableText));
+    await tester.pumpAndSettle();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(sent, ['hello']);
+
+    connection.dispose();
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('choosing from an empty menu does not send while connecting', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final sent = <String>[];
+    final connection = StackStore(
+      BridgeClient(_NoTransport()),
+      's-1',
+      fetcher: (_, _) => Completer<StackSnapshot>().future,
+    );
+    final composer = ComposerModel(
+      prompt: (text) async => sent.add(text),
+      steer: (text) async => sent.add(text),
+      cancel: () async {},
+      setMode: (mode) async {},
+      access: () async => const AccessState(
+        mode: 'act',
+        auto: false,
+        system: false,
+        revision: 1,
+      ),
+      view: view,
+      model: 'qwen3-coder',
+      commands: () async => throw StateError('the command list failed'),
+      runCommand: (name, args) async => const CommandResult(text: 'unused'),
+    );
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(
+        model: composer,
+        view: view,
+        connection: connection,
+      ),
+    );
+
+    await tester.enterText(find.byType(EditableText), '/');
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(sent, isEmpty);
+    expect(view.draft, '/');
+
+    connection.dispose();
+    store.dispose();
+    view.dispose();
+    composer.dispose();
   });
 }

@@ -1,11 +1,17 @@
 package provider
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 
 	"marshal/internal/app/config"
 	"marshal/internal/credentials"
+	"marshal/internal/credentials/signins"
+	"marshal/internal/llm/provider/oauthworker"
 	"marshal/internal/oauth"
 )
 
@@ -65,9 +71,46 @@ func splitScopes(s string) []string {
 	return out
 }
 
-// codexCredentialsNew is a seam for tests: the engine needs an OS keyring
-// store, which is unavailable in CI.
-var codexCredentialsNew = credentials.New
+// codexSignInsOpen and codexSignInsDir are seams for tests: the engine needs a
+// sign-in store and a data directory, neither of which a test may take from
+// the ambient machine.
+var (
+	codexSignInsOpen = OpenSignIns
+	codexSignInsDir  = signInsDataDir
+)
+
+// OpenSignIns is this machine's store for subscription sign-ins, as the user's
+// config chooses it. The choice is read at each call; an unreadable config is
+// an error, never a silent choice of the file.
+func OpenSignIns() (*signins.Store, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("find home directory: %w", err)
+	}
+	layers, err := config.LoadLayers(config.LoadOptions{
+		HomeDir: home, WorkingDir: home, SkipProjectConfig: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return signins.Open(signins.Options{
+		Mode: layers.Merged.Credentials.SignIns,
+		Dir:  filepath.Join(config.DataDir(home), "sign-ins"),
+		Keyring: func() (credentials.Store, error) {
+			return credentials.New("marshal")
+		},
+		FileFallback: runtime.GOOS == "linux",
+	}), nil
+}
+
+// signInsDataDir is the data directory that holds the renewal locks.
+func signInsDataDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("find home directory: %w", err)
+	}
+	return config.DataDir(home), nil
+}
 
 // codexEngines memoizes one engine per provider entry name.
 //
@@ -99,17 +142,33 @@ func CodexOAuthEngine(name string) (*oauth.Engine, error) {
 }
 
 // NewCodexOAuthEngine builds the OAuth engine for one openai_codex provider
-// entry, opening the OS keychain store it shares with the rest of the
-// process. Callers that already hold a store — a test, or a resolver that
-// owns a private cache — use NewCodexOAuthEngineWithStore instead.
+// entry, opening the store this machine keeps subscription sign-ins in. Callers
+// that already hold a store — a test, or a resolver that owns a private cache —
+// use NewCodexOAuthEngineWithStore instead.
 func NewCodexOAuthEngine(name string) (*oauth.Engine, error) {
-	store, err := codexCredentialsNew("marshal")
+	store, err := codexSignInsOpen()
 	if err != nil {
-		// Never fall back to plaintext. Surface the keychain problem so the
-		// user learns why the provider cannot authenticate.
+		return nil, fmt.Errorf("open subscription sign-in store: %w", err)
+	}
+	if store == nil {
+		return nil, fmt.Errorf("OS keychain unavailable — OAuth tokens cannot be stored: %w", credentials.ErrKeyringUnavailable)
+	}
+	if _, err := store.Takes(); err != nil {
 		return nil, fmt.Errorf("OS keychain unavailable — OAuth tokens cannot be stored: %w", err)
 	}
-	return NewCodexOAuthEngineWithStore(name, store)
+	engine, err := NewCodexOAuthEngineWithStore(name, store)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := codexSignInsDir()
+	if err != nil {
+		return nil, err
+	}
+	storageKey := engine.StorageKey
+	engine.Renewing = func(ctx context.Context) (func(), error) {
+		return oauthworker.HoldRenewal(ctx, dir, storageKey)
+	}
+	return engine, nil
 }
 
 // NewCodexOAuthEngineWithStore builds the OAuth engine for one

@@ -9,6 +9,7 @@ import 'package:marshal_app/src/model/agent_options_model.dart';
 import 'package:marshal_app/src/model/project_recall_model.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/work_item_outline.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
 import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/hosts_model.dart' show HostDrain;
@@ -67,6 +68,7 @@ StudioServices fakeServices({
   InboxModel? inbox,
   PullsModel? pulls,
   FactoryStore? factory,
+  OutlineReader? outline,
   HostDrain Function(String host)? drainFor,
   Future<void> Function(String host)? observeDrain,
   Future<void> Function(String host)? pauseRunningWork,
@@ -142,6 +144,7 @@ StudioServices fakeServices({
     ),
     factory: FactoryServices(
       factory: factory,
+      outline: outline,
       queueFor: queueFor,
       drainFor: drainFor,
       observeDrain: observeDrain,

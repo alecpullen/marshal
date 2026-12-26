@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import '../../model/factory_hold.dart' show heldGroupTitle;
 import '../../model/age.dart';
 import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/inbox_model.dart' show AskState;
 import '../../model/now_model.dart';
+import '../../model/work_item_outline.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
+import '../shared/work_item_outline_view.dart';
 import '../shared/work_row_parts.dart';
 import '../shell/keys.dart';
 
@@ -37,11 +41,20 @@ class NowList extends StatefulWidget {
     this.onClearProject,
     this.moved,
     this.motionScope,
+    this.outlines,
+    this.statuses = const {},
   });
 
   /// What the list is narrowed to and which hosts answer: a change of it
   /// redraws the list at once, with nothing moving.
   final Object? motionScope;
+
+  /// Reads the overviews a work-item row's outline adds; null draws none.
+  final OutlineReader? outlines;
+
+  /// The bridge's derived status for each host and item, which says what an
+  /// item holds up.
+  final Map<(String, String), FactoryItemStatus> statuses;
 
   /// The *Moved* mark of a row's item. Now draws the marks Work latched; it
   /// latches none of its own.
@@ -115,6 +128,9 @@ class _NowListState extends State<NowList> {
 
   /// The groups whose rows are hidden.
   final _collapsed = <NowGroupKind>{};
+
+  /// Whether the rows span more than one host, computed once per build.
+  bool _manyHosts = false;
 
   /// What moves as rows come, go and change group.
   late final _changes = RowChanges(onSettled: () => setState(() {}));
@@ -296,6 +312,12 @@ class _NowListState extends State<NowList> {
   @override
   Widget build(BuildContext context) {
     final groups = widget.groups;
+    _manyHosts =
+        {
+          for (final group in groups)
+            for (final entry in group.entries) entry.host,
+        }.length >
+        1;
     final showEmpty =
         widget.empty ||
         !groups.any(
@@ -528,50 +550,105 @@ class _NowListState extends State<NowList> {
         widget.selectedHost == entry.host && widget.selectedId == entry.id;
     final rowKey = _rowKeys.putIfAbsent((entry.host, entry.id), GlobalKey.new);
     final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
+    final order = entry.order;
+    final age = since == null ? '' : relativeAge(since, widget.now);
     return MotionRow(
       (entry.host, entry.id),
       move: rowMoveOf(entry.merge),
       wrap: (row) => KeyedSubtree(key: rowKey, child: row),
       LayoutBuilder(
-        builder: (context, constraints) => WorkRow(
-          status: status,
-          title: entry.title,
-          sentence: parts.sentence,
-          tail: parts.tail,
-          warning: parts.warning,
-          stage: stage == null
-              ? null
-              : StageMarker(
-                  stages: entry.stages,
-                  current: stage,
-                  status: status,
-                  tooltip: tooltip,
-                ),
-          where: entry.where,
-          age: since == null ? '' : relativeAge(since, widget.now),
-          actions: widget.actionsFor?.call(context, entry) ?? const [],
-          menu:
-              WorkRow.fitsMenu(
-                context,
-                constraints.maxWidth,
-                constraints.maxWidth < Layout.narrow
-                    ? WorkRowForm.narrow
-                    : WorkRowForm.wide,
-              )
-              ? widget.menuFor?.call(context, entry)
-              : null,
-          selected: selected,
-          onTap: () {
-            _focus.requestFocus();
-            widget.onSelect?.call(entry);
-          },
-          form: constraints.maxWidth < Layout.narrow
-              ? WorkRowForm.narrow
-              : WorkRowForm.wide,
-        ),
+        builder: (context, constraints) {
+          final row = WorkRow(
+            status: status,
+            title: entry.title,
+            sentence: parts.sentence,
+            tail: parts.tail,
+            warning: parts.warning,
+            stage: stage == null
+                ? null
+                : StageMarker(
+                    stages: entry.stages,
+                    current: stage,
+                    status: status,
+                    tooltip: tooltip,
+                  ),
+            where: entry.where,
+            age: age,
+            actions: widget.actionsFor?.call(context, entry) ?? const [],
+            menu:
+                WorkRow.fitsMenu(
+                  context,
+                  constraints.maxWidth,
+                  constraints.maxWidth < Layout.narrow
+                      ? WorkRowForm.narrow
+                      : WorkRowForm.wide,
+                )
+                ? widget.menuFor?.call(context, entry)
+                : null,
+            selected: selected,
+            // The row whose page is open beside (or over) the list says more
+            // than its outline would (spec O6).
+            peeked: order != null && !selected,
+            onTap: () {
+              _focus.requestFocus();
+              widget.onSelect?.call(entry);
+            },
+            form: constraints.maxWidth < Layout.narrow
+                ? WorkRowForm.narrow
+                : WorkRowForm.wide,
+          );
+          if (order == null || selected) return row;
+          final outlineNow = nowOutlineNow(
+            status: status,
+            sentence: parts.sentence,
+            age: age,
+          );
+          return Peek(
+            side: PeekSide.below,
+            listenable: widget.outlines,
+            onRest: widget.outlines == null
+                ? null
+                : () => unawaited(
+                    widget.outlines!.want(order.host, order.item.id),
+                  ),
+            builder: (context) {
+              final outline = workItemOutlineOf(
+                order,
+                now: outlineNow,
+                overview: widget.outlines?.of(order.host, order.item.id),
+                holdsUp:
+                    widget
+                        .statuses[(order.host, order.item.id)]
+                        ?.blockedQueuedCount ??
+                    0,
+                host: _manyHosts ? order.host : '',
+              );
+              return WorkItemOutlineView(outline, status: status);
+            },
+            child: row,
+          );
+        },
       ),
     );
   }
+}
+
+/// The outline's line about now on Now: the row's status words, its sentence
+/// and its age, each once, leaving the status words out when the sentence
+/// starts with them.
+String nowOutlineNow({
+  required Status status,
+  required String sentence,
+  required String age,
+}) {
+  final tip = status.word;
+  final said = sentence.trim();
+  return [
+    if (tip.isNotEmpty && !said.toLowerCase().startsWith(tip.toLowerCase()))
+      tip,
+    if (said.isNotEmpty) said,
+    if (age.isNotEmpty) age,
+  ].join(' \u00B7 ');
 }
 
 /// The bridge's words for the row, unless the last answer to its ask failed:

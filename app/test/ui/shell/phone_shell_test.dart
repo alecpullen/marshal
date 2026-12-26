@@ -3,15 +3,21 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart' show HostReach;
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/inference_model.dart';
+import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/floor_timeline.dart';
+import 'package:marshal_app/src/ui/floor/worker_page.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/now/now_detail.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_services.dart';
+import '../../support/inference.dart';
 import '../../support/studio_app.dart';
 
 /// The phone app through the Studio and its router, as `main.dart` builds it:
@@ -26,6 +32,47 @@ void main() {
     }
     await tester.pump(const Duration(milliseconds: 500));
   }
+
+  FactoryItem workerItem({bool parked = false}) => factoryItem(
+    id: 'wo-worker',
+    title: 'Follow the worker',
+    state: 'implementing',
+    project: '/home/u/alpha',
+    workers: [
+      factoryWorker(
+        agentId: 'ag-w',
+        sessionId: 'sess-w',
+        role: 'implementer',
+        parked: parked,
+      ),
+    ],
+    effects: [
+      factoryEffect(
+        'spawn',
+        id: 'effect-implementer',
+        status: 'completed',
+        workerRole: 'implementer',
+      ),
+      factoryEffect(
+        'implement',
+        id: 'effect-step',
+        status: 'dispatched',
+        workerRole: 'implementer',
+      ),
+    ],
+  );
+
+  ParkedTranscriptStore loadingTranscript(String host, String agentId) =>
+      ParkedTranscriptStore.preset(status: ParkedTranscriptStatus.loading);
+
+  StackStore emptyThread(model.ThreadRef thread) => StackStore.seeded(
+    StackSnapshot(
+      sessionID: thread.id,
+      rev: 1,
+      roots: const [],
+      nodes: const [],
+    ),
+  );
 
   FactoryItemStatus status(
     String id, {
@@ -48,6 +95,12 @@ void main() {
     WidgetTester tester, {
     double width = 390,
     Place place = const Place.now(),
+    List<FactoryItem> items = const [],
+    Map<String, FactoryItemStatus> statuses = const {},
+    InferenceModel? inference,
+    StackStore Function(model.ThreadRef thread)? threadStore,
+    ParkedTranscriptStore Function(String host, String agentId)?
+    parkedTranscriptFor,
   }) async {
     tester.view.physicalSize = Size(width, 844);
     tester.view.devicePixelRatio = 1;
@@ -96,10 +149,12 @@ void main() {
               title: 'Paused for the freeze',
               state: 'stopped',
             ),
+            ...items,
             for (var i = 0; i < 12; i++)
               factoryItem(id: 'wo-run-$i', title: 'Running order $i'),
           ],
           factoryStatuses: {
+            ...statuses,
             'wo-rebase': status(
               'wo-rebase',
               waitingOn: 'person',
@@ -149,6 +204,9 @@ void main() {
           store: fixture.store,
           inbox: inbox,
           factory: factory,
+          inference: inference,
+          threadStore: threadStore,
+          parkedTranscriptFor: parkedTranscriptFor,
         ),
         initialPlace: place,
         startPage: null,
@@ -414,6 +472,103 @@ void main() {
     await settle(tester);
     expect(find.byType(WorkItemScreen), findsNothing);
     expect(find.byType(TabBarBottom), findsOneWidget);
+  });
+
+  testWidgets('a worker\'s page has one way back', (tester) async {
+    for (final parked in [false, true]) {
+      await pump(
+        tester,
+        place: const Place(PlaceKind.thread, host: 'local', id: 'ag-w'),
+        items: [workerItem(parked: parked)],
+        threadStore: emptyThread,
+        parkedTranscriptFor: loadingTranscript,
+      );
+      await settle(tester);
+
+      expect(find.byType(BackLink), findsNothing);
+      expect(find.byTooltip('Back'), findsOneWidget);
+    }
+  });
+
+  testWidgets('Back from a worker returns to the page it was opened from', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      place: Place.work(),
+      items: [workerItem()],
+      statuses: {'wo-worker': status('wo-worker', waitingOn: 'worker')},
+      threadStore: emptyThread,
+      parkedTranscriptFor: loadingTranscript,
+    );
+    await settle(tester);
+    await tester.ensureVisible(find.text('Follow the worker'));
+    await tester.pump();
+    await tester.tap(find.text('Follow the worker'));
+    await settle(tester);
+    expect(find.byType(WorkItemScreen), findsOneWidget);
+    await tester.tap(find.text('The implementer'));
+    await settle(tester);
+    expect(find.byType(WorkerPage), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Back'));
+    await settle(tester);
+    expect(find.byType(WorkerPage), findsNothing);
+    expect(find.byType(WorkItemScreen), findsOneWidget);
+
+    await pump(
+      tester,
+      place: const Place(PlaceKind.thread, host: 'local', id: 'ag-w'),
+      items: [workerItem()],
+      threadStore: emptyThread,
+      parkedTranscriptFor: loadingTranscript,
+    );
+    await settle(tester);
+    expect(find.byType(WorkerPage), findsOneWidget);
+    await tester.tap(find.byTooltip('Back'));
+    await settle(tester);
+    expect(find.byType(WorkerPage), findsNothing);
+    expect(find.byType(TabBarBottom), findsOneWidget);
+  });
+
+  testWidgets('a conversation\'s bar leaves room for its title', (
+    tester,
+  ) async {
+    final now = DateTime.utc(2026, 11, 17, 12);
+    final inference = inferenceFixture(
+      now,
+      plans: inferencePlans(now, week: .93),
+    );
+    addTearDown(inference.dispose);
+    await pump(
+      tester,
+      place: const Place(PlaceKind.thread, host: 'local', id: 'ag-w'),
+      items: [workerItem(parked: true)],
+      inference: inference,
+      parkedTranscriptFor: loadingTranscript,
+    );
+    await settle(tester);
+
+    expect(find.byTooltip('Search'), findsNothing);
+    expect(find.byTooltip('New'), findsNothing);
+    final title = find.text('The implementer · Follow the worker');
+    expect(title, findsOneWidget);
+    expect(tester.getSize(title).width, greaterThanOrEqualTo(390 / 2));
+  });
+
+  testWidgets('a wide window keeps the row with the item\'s name', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      width: 1280,
+      place: const Place(PlaceKind.thread, host: 'local', id: 'ag-w'),
+      items: [workerItem(parked: true)],
+      parkedTranscriptFor: loadingTranscript,
+    );
+    await settle(tester);
+
+    expect(find.byType(BackLink), findsOneWidget);
   });
 
   testWidgets('a link to an item that is gone keeps the tab bar', (

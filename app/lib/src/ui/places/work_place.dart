@@ -478,6 +478,7 @@ class WorkPlace extends StatelessWidget {
           return formatUsageMicroUSD(totals.costMicroUSD);
         },
         builder: (deskContext, tools) => FloorScreen(
+          outlines: services.factory.outline,
           rowActions: tools.rowActions,
           allActions: tools.allActions,
           rowMenu: tools.menu,

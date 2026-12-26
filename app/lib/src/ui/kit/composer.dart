@@ -137,7 +137,8 @@ class Composer extends StatelessWidget {
   /// the paperclip open the file dialog at once.
   final List<MenuChoice> attachChoices;
 
-  /// Why Send is off, said by its tooltip on a [talk] box.
+  /// The words said for a Send that is off, in every composer and not only a
+  /// talk's. It is the button's tooltip as well as its semantic label.
   final String? sendBlocked;
 
   /// Whether the field takes the keyboard when it is drawn.
@@ -378,11 +379,15 @@ class Composer extends StatelessWidget {
     return KeyEventResult.handled;
   }
 
-  /// [send] under the words that say which keys do it, where keys are typed.
+  /// [send] under the words that say which keys do it, where keys are typed,
+  /// or the words that say why it is off.
   Widget _sendTip(BuildContext context, Widget send) =>
       _softKeyboard || MediaQuery.sizeOf(context).width < Layout.narrow
       ? send
-      : Tip(message: 'Enter to send, Shift+Enter for a new line', child: send);
+      : Tip(
+          message: sendBlocked ?? 'Enter to send, Shift+Enter for a new line',
+          child: send,
+        );
 
   Widget _paperclip() {
     if (attachChoices.isEmpty) {
@@ -739,6 +744,8 @@ class Composer extends StatelessWidget {
                           : Btn.primary(
                               running ? 'Steer' : 'Send',
                               icon: Glyphs.arrow_up,
+                              semanticLabel:
+                                  sendBlocked ?? (running ? 'Steer' : 'Send'),
                               onTap: onSend,
                             ),
                     ),

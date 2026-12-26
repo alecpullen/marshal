@@ -110,7 +110,9 @@ class _AgentRegistrySheetState extends State<AgentRegistrySheet> {
       return _error(message);
     }
     if (!_model.fetched) {
-      if (_model.loading) return const StateMessage.loading(lines: 4);
+      if (_model.loading) {
+        return const StateMessage.loading(shape: LoadingShape.rows, lines: 4);
+      }
       return _intro(context);
     }
     if (_model.empty) return _empty();
@@ -133,7 +135,10 @@ class _AgentRegistrySheetState extends State<AgentRegistrySheet> {
 
   /// One of §7's states, named by a screen registry case.
   Widget _state(StateKind kind) => switch (kind) {
-    StateKind.loading => const StateMessage.loading(lines: 4),
+    StateKind.loading => const StateMessage.loading(
+      shape: LoadingShape.rows,
+      lines: 4,
+    ),
     StateKind.empty => _empty(),
     StateKind.error => _error(
       _model.error ?? 'The registry could not be read.',

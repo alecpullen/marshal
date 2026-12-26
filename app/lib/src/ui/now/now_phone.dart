@@ -1,12 +1,16 @@
+import 'dart:async';
+
 import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/age.dart';
 import '../../model/nav_model.dart' show projectName;
 import '../../model/now_model.dart';
+import '../../model/work_item_outline.dart';
 import '../kit/kit.dart';
 import '../shared/new_menu.dart';
 import '../kit/press.dart';
 import '../shared/phone_filters_sheet.dart';
 import '../shared/phone_row.dart';
+import '../shared/work_item_outline_view.dart';
 import '../shared/work_row_parts.dart';
 import 'now_list.dart';
 
@@ -39,7 +43,16 @@ class NowPhoneList extends StatefulWidget {
     this.onMode,
     this.triage,
     this.moved,
+    this.outlines,
+    this.statuses = const {},
   });
+
+  /// Reads the overviews a work-item row's held outline adds.
+  final OutlineReader? outlines;
+
+  /// The bridge's derived status for each host and item, which says what an
+  /// item holds up.
+  final Map<(String, String), FactoryItemStatus> statuses;
 
   /// The *Moved* mark of a row's item.
   final MovedMark? Function(NowEntry entry)? moved;
@@ -382,12 +395,18 @@ class _NowPhoneListState extends State<NowPhoneList> {
   }) {
     final project = many ? nowProjectOf(entry) : null;
     final since = entry.since;
+    final status = nowStatusOf(entry.kind);
     final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
+    final order = entry.order;
+    final age = since == null ? '' : relativeAge(since, widget.now);
+    final outlineNow = order == null
+        ? ''
+        : nowOutlineNow(status: status, sentence: parts.sentence, age: age);
     return MotionRow(
       (entry.host, entry.id),
       move: rowMoveOf(entry.merge),
       PhoneRow(
-        status: nowStatusOf(entry.kind),
+        status: status,
         title: entry.title,
         sentence: parts.sentence,
         tail: parts.tail,
@@ -397,7 +416,7 @@ class _NowPhoneListState extends State<NowPhoneList> {
             : hosts
             ? '$project \u00B7 ${entry.host}'
             : project,
-        age: since == null ? '' : relativeAge(since, widget.now),
+        age: age,
         // An ask's choices are drawn under it; everything else is a swipe away.
         pills:
             entry.kind == NowGroupKind.needsYou ||
@@ -405,6 +424,30 @@ class _NowPhoneListState extends State<NowPhoneList> {
         actions: widget.actionsFor(context, entry),
         allActions: (context) => widget.allActionsFor(context, entry),
         onOpen: () => widget.onSelect?.call(entry),
+        outlineListenable: order == null ? null : widget.outlines,
+        onHold: order == null || widget.outlines == null
+            ? null
+            : () => unawaited(widget.outlines!.want(order.host, order.item.id)),
+        outline: order == null
+            ? null
+            : (context) {
+                final outline = workItemOutlineOf(
+                  order,
+                  now: outlineNow,
+                  overview: widget.outlines?.of(order.host, order.item.id),
+                  holdsUp:
+                      widget
+                          .statuses[(order.host, order.item.id)]
+                          ?.blockedQueuedCount ??
+                      0,
+                  host: hosts ? order.host : '',
+                );
+                return WorkItemOutlineView(
+                  outline,
+                  status: status,
+                  showTitle: false,
+                );
+              },
       ),
     );
   }

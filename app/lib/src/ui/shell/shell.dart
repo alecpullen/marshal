@@ -719,7 +719,9 @@ class _ShellState extends State<Shell> {
       button: (context, large) => InferenceButton(
         model: inference,
         large: large,
-        iconOnly: widget.place.kind == PlaceKind.marshal,
+        iconOnly:
+            widget.place.kind == PlaceKind.marshal ||
+            (!large && _onConversation),
         onAllUsage: () => _openInference(0),
         onOrder: () => _openInference(1),
       ),
@@ -742,6 +744,11 @@ class _ShellState extends State<Shell> {
     PlaceKind.project => widget.place.conversation,
     _ => false,
   };
+
+  /// Whether the place is a conversation: a thread, or a talk with Marshal.
+  bool get _onConversation =>
+      widget.place.kind == PlaceKind.thread ||
+      (widget.place.kind == PlaceKind.marshal && widget.place.talk != null);
 
   bool _listPanel = false;
 
@@ -1237,8 +1244,10 @@ class _ShellState extends State<Shell> {
     final choices = _newChoices();
     // A settings section's own page: its way back stays inside the section,
     // and the row leaves search and New to the section's page, so the title
-    // has room to be read.
+    // has room to be read. A conversation's page leaves them out for the same
+    // reason.
     final within = widget.place.kind == PlaceKind.settings ? onParent : null;
+    final quiet = within != null || _onConversation;
     return TopBar(
       compact: true,
       leading: switch (!PhoneTabs.isRoot(widget.place) ? _tabs.back : null) {
@@ -1254,7 +1263,7 @@ class _ShellState extends State<Shell> {
         ),
         null => null,
       },
-      search: within != null
+      search: quiet
           ? null
           : IconBtn(Glyphs.search, tooltip: 'Search', onTap: _openPalette),
       title: title,
@@ -1263,7 +1272,7 @@ class _ShellState extends State<Shell> {
       facts: facts,
       actions: [
         ...actions,
-        if (within == null && choices.isNotEmpty) NewButton(choices),
+        if (!quiet && choices.isNotEmpty) NewButton(choices),
       ],
       trailing: [?_threadsButton()],
     );
@@ -2302,6 +2311,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       draft.dispose();
     }
     _paletteDesk.dispose();
+    // The outline reader was built beside the factory store in main and has
+    // no other owner, so it ends with the shell that reads it.
+    widget.services.factory.outline?.dispose();
     super.dispose();
   }
 
@@ -3406,6 +3418,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             : '\$${spend.spentUSD.toStringAsFixed(2)} today',
         state: _state(store),
         staleAge: _staleAge(store),
+        outlines: widget.services.factory.outline,
         moved: widget.services.places.seen == null
             ? null
             : (entry) {
@@ -3731,13 +3744,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       key: ValueKey('worker-place/$host/$agentID'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Align(
-          alignment: Alignment.centerLeft,
-          child: BackLink(
-            title,
-            onTap: () => navigation.go(itemLink(context, host, item.id)),
+        if (MediaQuery.sizeOf(context).width >= Layout.narrow)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: BackLink(
+              title,
+              onTap: () => navigation.go(itemLink(context, host, item.id)),
+            ),
           ),
-        ),
         Expanded(
           child: WorkerPage(
             host: host,

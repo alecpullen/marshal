@@ -58,6 +58,7 @@ void main() {
       'inbox',
       'pulls',
       'factory',
+      'outline',
       'drainFor',
       'observeDrain',
       'pauseRunningWork',

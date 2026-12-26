@@ -711,11 +711,19 @@ func writeGlobalSections(file *configFile, cfg Config, writeModelSlots bool, bas
 		}
 	}
 	// [credentials] is user-global only. A section equal to the default is
-	// removed so the file states a choice only when the user made one.
+	// removed so the file states a choice only when the user made one, and
+	// each key is written only when it differs from its default.
 	if cfg.Credentials == Default().Credentials {
 		file.Credentials = nil
 	} else {
-		file.Credentials = &fileCredentials{AgentKeys: &cfg.Credentials.AgentKeys}
+		creds := &fileCredentials{}
+		if d := Default().Credentials; cfg.Credentials.AgentKeys != d.AgentKeys {
+			creds.AgentKeys = &cfg.Credentials.AgentKeys
+		}
+		if d := Default().Credentials; cfg.Credentials.SignIns != d.SignIns {
+			creds.SignIns = &cfg.Credentials.SignIns
+		}
+		file.Credentials = creds
 	}
 	// [learning] is user-global only: a project file never chooses what the
 	// user's agent learns locally. The table is removed when it holds the

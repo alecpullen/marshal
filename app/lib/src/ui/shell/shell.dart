@@ -754,13 +754,15 @@ class _ShellState extends State<Shell> {
 
   /// Whether the page on screen is one a tab opens at, or a project's composer:
   /// the tab bar is drawn under those, and every other page covers it. A thread
-  /// covers it too, so its conversation keeps the height it had.
+  /// covers it too, so its conversation keeps the height it had; the list of
+  /// threads and an open one keep the tab bar with them.
   bool get _tabBarShown {
     final place = widget.place;
     return PhoneTabs.isRoot(place) ||
         widget.missingItem ||
         (place.kind == PlaceKind.project && place.conversation) ||
-        (place.kind == PlaceKind.marshal && place.talk != null);
+        (place.kind == PlaceKind.marshal &&
+            (place.talk != null || place.threadList));
   }
 
   /// The place Back returns to from the page on screen, and what to call it.

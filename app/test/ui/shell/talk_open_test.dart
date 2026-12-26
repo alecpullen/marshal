@@ -116,7 +116,9 @@ void main() {
     expect(shown(tester), 't-1');
   });
 
-  testWidgets('a phone opens the Marshal page on its list', (tester) async {
+  testWidgets('a phone opens the Marshal page on Factory watch', (
+    tester,
+  ) async {
     await open(
       tester,
       place: const Place(PlaceKind.marshal),
@@ -124,7 +126,7 @@ void main() {
       size: const Size(390, 844),
     );
 
-    expect(find.byType(TalkList), findsOneWidget);
+    expect(find.byType(TalkList), findsNothing);
     expect(shown(tester), isNull);
   });
 

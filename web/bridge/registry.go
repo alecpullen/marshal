@@ -99,6 +99,10 @@ type sessionInfo struct {
 	// lastActive is when the session last carried a relayed frame or was
 	// tracked, and is what summaries sorts by. Not serialized.
 	lastActive time.Time
+	// lastTurnEnd is when a turn the registry saw last ended, zero before
+	// one does. The idle sweep reads it beside lastActive, so a session lives
+	// its whole timeout after a long turn. Not serialized.
+	lastTurnEnd time.Time
 	// fleet is true for a fleet agent's session (P4 D10). It keeps a project
 	// child running, but the idle sweep, the daemon's listing, an attach and
 	// the client-trust mark all leave it alone. Not serialized.
@@ -666,13 +670,23 @@ func (r *Registry) dropSessionLocked(id string) {
 	delete(r.followWarned, id)
 }
 
-// idleCandidates lists the tracked sessions with no viewer whose last
-// activity is at or before cutoff.
+// idleAt reports whether the session could be closed as idle at cutoff: a
+// client's session with no viewer and no turn in flight, whose last activity
+// and last turn are both at or before cutoff. A turn parked on a question or
+// an approval is still in flight. The registry's own mark is what says so: a
+// prompt the bridge sends is not a run in the agent's session/status. The
+// caller holds the registry's mu.
+func (info *sessionInfo) idleAt(cutoff time.Time) bool {
+	return !info.fleet && info.viewers == 0 && !info.Busy &&
+		!info.lastActive.After(cutoff) && !info.lastTurnEnd.After(cutoff)
+}
+
+// idleCandidates lists the tracked sessions that are idle at cutoff (idleAt).
 func (r *Registry) idleCandidates(cutoff time.Time) []string {
 	r.mu.Lock()
 	out := make([]string, 0, len(r.sessions))
 	for id, info := range r.sessions {
-		if info.fleet || info.viewers > 0 || info.lastActive.After(cutoff) {
+		if !info.idleAt(cutoff) {
 			continue
 		}
 		out = append(out, id)
@@ -684,12 +698,11 @@ func (r *Registry) idleCandidates(cutoff time.Time) []string {
 }
 
 // closeIfIdle closes id as Close does when, under the registry's lock, it
-// still has no viewer and its last activity is at or before cutoff. It
-// reports whether it closed the session.
+// is still idle at cutoff (idleAt). It reports whether it closed the session.
 func (r *Registry) closeIfIdle(ctx context.Context, id string, cutoff time.Time) (bool, error) {
 	r.mu.Lock()
 	info, ok := r.sessions[id]
-	if !ok || info.fleet || info.viewers > 0 || info.lastActive.After(cutoff) {
+	if !ok || !info.idleAt(cutoff) {
 		r.mu.Unlock()
 		return false, nil
 	}
@@ -1381,6 +1394,7 @@ func (r *Registry) observeFollowedRun(params json.RawMessage) {
 			info.Busy = false
 			info.busySince = time.Time{}
 			info.accepting = false
+			info.lastTurnEnd = time.Now()
 		}
 		r.mu.Unlock()
 		r.changed(p.SessionID, changeTurnEnded)
@@ -2140,6 +2154,7 @@ func (r *Registry) endTurn(id string) {
 			info.accepting = false
 			info.Busy = false
 			info.busySince = time.Time{}
+			info.lastTurnEnd = time.Now()
 		}
 	}
 	r.mu.Unlock()

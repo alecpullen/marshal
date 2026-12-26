@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Phone triage: Now</title>
+
+
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#AD3D17}
+button{font:inherit;cursor:pointer}
+.mono{font-family:'Geist Mono',monospace}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;color:#5C544C;text-decoration:none;padding-top:8px}
+</style>
+</head>
+<body data-ready="1">
+
+
+<div style="width:390px;height:844px;position:relative;overflow:hidden;background:#F7F4EE;font-family:Geist,system-ui,sans-serif;color:#1E1B18;font-size:15px;display:flex;flex-direction:column">
+<header style="padding:20px 16px 10px;display:flex;align-items:center;gap:10px">
+<h1 style="margin:0;font-size:28px;font-weight:600;flex:1">Now</h1>
+<button aria-label="New work item" style="width:40px;height:40px;border-radius:20px;border:0;background:#AD3D17;display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.8" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></button>
+</header>
+
+<div style="padding:0 16px;display:flex;align-items:center;gap:8px;font-size:13px;color:#5C544C">
+<span style="font-weight:600;color:#805200">Needs you · 1 of 4</span><span style="flex:1"></span>
+<span style="display:flex;gap:5px"><span style="width:18px;height:5px;border-radius:3px;background:#805200"></span><span style="width:6px;height:5px;border-radius:3px;background:#DDD6CA"></span><span style="width:6px;height:5px;border-radius:3px;background:#DDD6CA"></span><span style="width:6px;height:5px;border-radius:3px;background:#DDD6CA"></span></span>
+</div>
+
+<article style="margin:10px 12px 0;background:#fff;border-radius:16px;box-shadow:0 0 0 1px rgba(128,82,0,.45),0 6px 18px rgba(30,27,24,.07);padding:18px 18px 16px;display:flex;flex-direction:column;gap:12px;position:relative">
+<div style="position:absolute;left:10px;right:10px;bottom:-7px;height:12px;border-radius:0 0 14px 14px;background:#EFEBE3;z-index:-1"></div>
+<div style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="color:#805200;font-weight:600">Question · implementer</span><span style="flex:1"></span><span class="mono" style="color:#756C63;font-size:12px">6h</span></div>
+<div style="font-size:13px;color:#5C544C">Restack the capture branch · marshal</div>
+<div style="font-size:20px;font-weight:600;line-height:1.3">Should the capture branch keep the old shim?</div>
+<p style="margin:0;font-size:15px;line-height:1.5;color:#3d3731">Keeping it means two code paths until 0.9. Dropping it breaks TUI attach on daemons older than 0.8.</p>
+<div style="display:flex;flex-direction:column;gap:8px;margin-top:4px">
+<button style="min-height:50px;border-radius:12px;border:0;background:#AD3D17;color:#fff;font-size:16px;font-weight:600">Drop it <span style="font-weight:400;opacity:.85">· recommended</span></button>
+<button style="min-height:50px;border-radius:12px;border:1px solid #DDD6CA;background:#fff;color:#1E1B18;font-size:16px">Keep the shim</button>
+<div style="display:flex;gap:8px"><button style="flex:1;min-height:44px;border-radius:12px;border:1px solid #DDD6CA;background:#F7F4EE;color:#3d3731;font-size:14px">Answer in words</button><button style="flex:1;min-height:44px;border-radius:12px;border:1px solid #DDD6CA;background:#F7F4EE;color:#3d3731;font-size:14px">Skip for now</button></div>
+</div>
+</article>
+
+<div style="padding:22px 16px 0;font-size:13px;font-weight:600;color:#5C544C">Up next</div>
+<div style="margin:6px 12px 0;background:#fff;border-radius:12px;border:1px solid #EAE4D9;overflow:hidden">
+
+<a href="#" style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #F0EBE2;color:inherit;text-decoration:none;font-size:14px"><span style="width:8px;height:8px;border-radius:50%;background:#805200"></span><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">git push agent/quiet-capture</span><span style="font-size:12px;color:#805200">Approval</span></a>
+
+<a href="#" style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #F0EBE2;color:inherit;text-decoration:none;font-size:14px"><span style="width:8px;height:8px;border-radius:50%;background:#805200"></span><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Reliable capture: 3 plans</span><span style="font-size:12px;color:#805200">Review</span></a>
+
+<a href="#" style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #F0EBE2;color:inherit;text-decoration:none;font-size:14px"><span style="width:8px;height:8px;border-radius:50%;background:#AD2840"></span><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Restack after the rebase</span><span style="font-size:12px;color:#AD2840">Stopped</span></a>
+
+</div>
+
+<div style="flex:1"></div>
+<a href="#" style="margin:0 12px 10px;display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:12px;background:#EFEBE3;color:#1E1B18;text-decoration:none;font-size:14px">
+<span style="width:8px;height:8px;border-radius:50%;background:#036399"></span><span style="flex:1"><b style="font-weight:600">4 running</b> <span style="color:#5C544C">· 1 ready to merge · build-arm down</span></span><span style="color:#756C63">›</span></a>
+
+<nav aria-label="Studio" style="height:76px;flex:none;background:#EFEBE3;border-top:1px solid #DDD6CA;display:flex;padding:0 6px 18px;box-sizing:border-box">
+<a class="tab" href="#" style="color:#AD3D17;font-weight:600"><svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 5v3l2 1.5"></path></svg>Now</a>
+<a class="tab" href="#"><svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"></path></svg>Work</a>
+<a class="tab" href="#"><svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="5" cy="4" r="1.5"></circle><circle cx="5" cy="12" r="1.5"></circle><circle cx="11" cy="12" r="1.5"></circle><path d="M5 5.5v5M11 10.5V7a2 2 0 0 0-2-2H7"></path></svg>PRs</a>
+<a class="tab" href="#"><svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 4.5h10v6H7l-3 2.5v-2.5H3z"></path></svg>Chats</a>
+<a class="tab" href="#"><svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="4" cy="8" r="1"></circle><circle cx="8" cy="8" r="1"></circle><circle cx="12" cy="8" r="1"></circle></svg>More</a>
+</nav>
+</div>
+
+
+
+
+</body></html>

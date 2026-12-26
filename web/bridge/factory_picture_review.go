@@ -42,21 +42,26 @@ type factoryPictureFault struct {
 	Before   string   `json:"before,omitempty"` // address
 	After    string   `json:"after"`            // address
 	Pictures []string `json:"pictures"`
+	Sure     string   `json:"sure,omitempty"` // factoryFirstLook.words()
 }
 
 // factoryPictureRun is the review of one build. State is "running", "passed",
 // "failed" or "neutral".
 type factoryPictureRun struct {
-	Build      int                   `json:"build"`
-	HeadSHA    string                `json:"headSha"`
-	State      string                `json:"state"`
-	StartedAt  time.Time             `json:"startedAt"`
-	FinishedAt *time.Time            `json:"finishedAt,omitempty"`
-	Looked     int                   `json:"looked"`
-	Changed    int                   `json:"changed"`
-	Reason     string                `json:"reason,omitempty"`   // why it is neutral
-	Faults     []factoryPictureFault `json:"faults,omitempty"`   // sent back by this run
-	Leftover   []factoryPictureFault `json:"leftover,omitempty"` // for the person only (spec P8)
+	Build       int                   `json:"build"`
+	HeadSHA     string                `json:"headSha"`
+	State       string                `json:"state"`
+	StartedAt   time.Time             `json:"startedAt"`
+	FinishedAt  *time.Time            `json:"finishedAt,omitempty"`
+	Looked      int                   `json:"looked"`
+	Changed     int                   `json:"changed"`
+	Reason      string                `json:"reason,omitempty"`   // why it is neutral
+	Faults      []factoryPictureFault `json:"faults,omitempty"`   // sent back by this run
+	Leftover    []factoryPictureFault `json:"leftover,omitempty"` // for the person only (spec P8)
+	Agreed      int                   `json:"agreed,omitempty"`   // pictures both models judged alike
+	Compared    int                   `json:"compared,omitempty"` // pictures both models judged
+	FirstLook   string                `json:"firstLook,omitempty"`
+	QuickGaveUp bool                  `json:"quickGaveUp,omitempty"`
 }
 
 // factoryPictureRecord is one item's file, <store dir>/picture-reviews/<item id>.json.
@@ -65,6 +70,8 @@ type factoryPictureRecord struct {
 	// Looks remembers each answer by the hash of the model, the prompt version
 	// and both pictures, so a restart or a new build does not ask twice.
 	Looks map[string]factoryPictureLook `json:"looks,omitempty"`
+	// First remembers each decision model's answer by firstLookKey.
+	First map[string]factoryFirstLook `json:"first,omitempty"`
 }
 
 type factoryPictureLook struct {
@@ -84,6 +91,7 @@ type factoryLookRequest struct {
 type factoryLookAnswer struct {
 	Fault   bool   `json:"fault"`
 	Problem string `json:"problem,omitempty"`
+	Why     string `json:"why,omitempty"`
 }
 
 // errPictureLookUnsupported marks a marshal binary that predates `look`.
@@ -101,6 +109,8 @@ type factoryPictureReviews struct {
 	look     func(ctx context.Context, r factoryLookRequest) (factoryLookAnswer, error)
 	newArgos func(project argosProject, token string) *argosClient
 	sleep    func(ctx context.Context, d time.Duration)
+	quick    func() *FactoryQuickDecisions
+	first    func(ctx context.Context, models []string, after string) (factoryFirstLook, error)
 	// timeout is how long one review may take; factoryPictureReviewTime
 	// unless a test shortens it.
 	timeout time.Duration
@@ -149,6 +159,17 @@ func newFactoryPictureReviews(fleet *Fleet, dir string, now func() time.Time) *f
 		return strings.TrimSpace(string(raw)), nil
 	}
 	p.look = p.defaultLook
+	p.quick = func() *FactoryQuickDecisions {
+		if fleet == nil || fleet.factory == nil || fleet.factory.store == nil {
+			return nil
+		}
+		settings, _, err := fleet.factory.store.HostSettings()
+		if err != nil {
+			return nil
+		}
+		return settings.QuickDecisions
+	}
+	p.first = p.defaultFirst
 	p.newArgos = func(project argosProject, token string) *argosClient {
 		return &argosClient{project: project, token: token}
 	}
@@ -214,6 +235,68 @@ func (p *factoryPictureReviews) defaultLook(ctx context.Context, r factoryLookRe
 		return factoryLookAnswer{}, errors.New("the look answer could not be read")
 	}
 	return ans, nil
+}
+
+// factoryFirstRequest and factoryFirstAnswer are the bridge's own copies of
+// picturelook.FirstRequest and picturelook.FirstAnswer, with the same JSON.
+type factoryFirstRequest struct {
+	Models []string `json:"models"`
+	After  string   `json:"after"`
+}
+
+type factoryFirstAnswer struct {
+	Model  string             `json:"model"`
+	Scores map[string]float64 `json:"scores"`
+}
+
+// defaultFirst runs `<marshalBin> decide` with the request on standard input,
+// as defaultLook runs `look`: the picture's folder as its folder, a 2 minute
+// limit and at most 64 KiB read.
+func (p *factoryPictureReviews) defaultFirst(ctx context.Context, models []string, after string) (factoryFirstLook, error) {
+	if p.fleet == nil || strings.TrimSpace(p.fleet.marshalBin) == "" {
+		return factoryFirstLook{}, errors.New("the daemon has no marshal binary to ask a decision model with")
+	}
+	rawReq, err := json.Marshal(factoryFirstRequest{Models: models, After: after})
+	if err != nil {
+		return factoryFirstLook{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, p.fleet.marshalBin, "decide")
+	dir := strings.TrimSpace(filepath.Dir(after))
+	if after == "" || dir == "." || dir == "" {
+		dir = os.TempDir()
+	}
+	cmd.Dir = dir
+	cmd.Env = os.Environ()
+	cmd.Stdin = bytes.NewReader(rawReq)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return factoryFirstLook{}, err
+	}
+	if err := cmd.Start(); err != nil {
+		return factoryFirstLook{}, err
+	}
+	raw, readErr := readLimit(out, 64<<10)
+	if readErr != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return factoryFirstLook{}, readErr
+	}
+	if err := cmd.Wait(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return factoryFirstLook{}, errors.New(firstLine(msg))
+	}
+	var ans factoryFirstAnswer
+	if err := json.Unmarshal(raw, &ans); err != nil {
+		return factoryFirstLook{}, errors.New("the decide answer could not be read")
+	}
+	return factoryFirstLook{Model: ans.Model, Scores: ans.Scores}, nil
 }
 
 // readLimit reads at most limit bytes, refusing a larger answer rather than
@@ -483,6 +566,12 @@ func factoryPictureRunLog(run factoryPictureRun) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Picture review looked at %d of %d changed screens and found %d clear faults.", run.Looked, run.Changed, len(run.Faults))
+	if run.FirstLook == factoryFirstLookRecord && run.Compared > 0 {
+		fmt.Fprintf(&b, "\nQuick decisions agreed on %d of %d pictures. Nothing was decided by them.", run.Agreed, run.Compared)
+	}
+	if run.QuickGaveUp {
+		b.WriteString("\nQuick decisions did not answer, so the other model looked instead.")
+	}
 	if len(run.Faults) > 0 {
 		b.WriteString("\n")
 		b.WriteString(renderFactoryPictureFaults(run.Faults))
@@ -503,6 +592,9 @@ func renderFactoryPictureFaults(faults []factoryPictureFault) string {
 		}
 		fmt.Fprintf(&b, "%d. ", i+1)
 		problem := oneLine(f.Problem)
+		if f.Sure != "" {
+			problem = strings.TrimSuffix(problem, ".") + " (" + oneLine(f.Sure) + ")."
+		}
 		if len(f.Stories) > 1 {
 			fmt.Fprintf(&b, "Stories %s %s", factoryPictureStoryList(f.Stories), problem)
 		} else {
@@ -572,16 +664,22 @@ func (p *factoryPictureReviews) recordPath(itemID string) string {
 }
 
 func (p *factoryPictureReviews) readRecord(itemID string) factoryPictureRecord {
+	empty := func() factoryPictureRecord {
+		return factoryPictureRecord{Looks: map[string]factoryPictureLook{}, First: map[string]factoryFirstLook{}}
+	}
 	raw, err := os.ReadFile(p.recordPath(itemID))
 	if err != nil {
-		return factoryPictureRecord{Looks: map[string]factoryPictureLook{}}
+		return empty()
 	}
 	var rec factoryPictureRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return factoryPictureRecord{Looks: map[string]factoryPictureLook{}}
+		return empty()
 	}
 	if rec.Looks == nil {
 		rec.Looks = map[string]factoryPictureLook{}
+	}
+	if rec.First == nil {
+		rec.First = map[string]factoryFirstLook{}
 	}
 	return rec
 }
@@ -782,6 +880,8 @@ func (p *factoryPictureReviews) review(ctx context.Context, item FactoryItem, se
 		width, height int
 		afterLook     *factoryLookAnswer
 		skipped       bool
+		sure          string
+		quick         bool
 	}
 	var screens []*screen
 	for _, d := range diffs {
@@ -829,13 +929,88 @@ func (p *factoryPictureReviews) review(ctx context.Context, item FactoryItem, se
 			skipped++
 		}
 	}
+	// Quick decisions: read the mode and the models once, at the start.
+	mode := ""
+	var quickModels []string
+	if settings.FirstLook == factoryFirstLookRecord || settings.FirstLook == factoryFirstLookDecide {
+		var qd *FactoryQuickDecisions
+		if p.quick != nil {
+			qd = p.quick()
+		}
+		if qd != nil && strings.TrimSpace(qd.Model) != "" {
+			mode = settings.FirstLook
+			quickModels = append(quickModels, strings.TrimSpace(qd.Model))
+			if fb := strings.TrimSpace(qd.Fallback); fb != "" {
+				quickModels = append(quickModels, fb)
+			}
+		}
+	}
+	run.FirstLook = mode
+	agreed, compared, gaveUp, consecutiveErrors := 0, 0, false, 0
 	unsupported := false
 	for _, sha := range order {
 		if expired() {
 			neutral("the picture review did not finish within 15 minutes")
 			return
 		}
-		first := bySHA[sha][0]
+		group := bySHA[sha]
+		first := group[0]
+		assign := func(a factoryLookAnswer, sure string, quick bool) {
+			for _, s := range group {
+				aa := a
+				s.afterLook = &aa
+				s.sure = sure
+				s.quick = quick
+				looked++
+			}
+		}
+		skipGroup := func() {
+			for _, s := range group {
+				s.skipped = true
+				skipped++
+			}
+		}
+
+		// Ask the decision model first when it takes part.
+		var decision factoryFirstLook
+		decisionReady := false
+		if mode != "" {
+			fkey := firstLookKey(quickModels, sha)
+			if cached, ok := p.cachedFirst(item.ID, fkey); ok {
+				decision, decisionReady = cached, true
+			} else if !gaveUp {
+				if expired() {
+					neutral("the picture review did not finish within 15 minutes")
+					return
+				}
+				ans, err := p.askFirst(ctx, quickModels, first.afterPath)
+				if err != nil {
+					consecutiveErrors++
+					if consecutiveErrors >= 3 {
+						gaveUp = true
+					}
+				} else {
+					consecutiveErrors = 0
+					if err := p.storeFirst(item.ID, fkey, ans); err != nil {
+						neutral("the picture review could not save its record")
+						return
+					}
+					if expired() {
+						neutral("the picture review did not finish within 15 minutes")
+						return
+					}
+					decision, decisionReady = ans, true
+				}
+			}
+		}
+		if mode == factoryFirstLookDecide && decisionReady {
+			if !decision.flagged() {
+				assign(factoryLookAnswer{Fault: false}, "", true)
+				continue
+			}
+			assign(factoryLookAnswer{Fault: true, Problem: decision.report()}, decision.words(), true)
+			continue
+		}
 		key := factoryPictureLookKey(settings.Model, "first", "", sha, "")
 		ans, cached := p.cachedLook(item.ID, key)
 		if !cached {
@@ -845,16 +1020,10 @@ func (p *factoryPictureReviews) review(ctx context.Context, item FactoryItem, se
 			if err != nil {
 				if errors.Is(err, errPictureLookUnsupported) {
 					unsupported = true
-					for _, s := range bySHA[sha] {
-						s.skipped = true
-						skipped++
-					}
+					skipGroup()
 					break
 				}
-				for _, s := range bySHA[sha] {
-					s.skipped = true
-					skipped++
-				}
+				skipGroup()
 				continue
 			}
 			if err := p.storeLook(item.ID, key, ans); err != nil {
@@ -869,12 +1038,19 @@ func (p *factoryPictureReviews) review(ctx context.Context, item FactoryItem, se
 		if unsupported {
 			break
 		}
-		for _, s := range bySHA[sha] {
-			a := ans
-			s.afterLook = &a
-			looked++
+		if mode == factoryFirstLookRecord && decisionReady {
+			compared++
+			if decision.flagged() == ans.Fault {
+				agreed++
+			}
 		}
+		assign(ans, "", false)
 	}
+	if gaveUp {
+		run.QuickGaveUp = true
+	}
+	run.Agreed = agreed
+	run.Compared = compared
 	if unsupported {
 		neutral(errPictureLookUnsupported.Error())
 		return
@@ -944,12 +1120,17 @@ func (p *factoryPictureReviews) review(ctx context.Context, item FactoryItem, se
 		if s.diff.Story == "" {
 			stories = []string{s.diff.Name}
 		}
+		problem := report
+		if s.quick && strings.TrimSpace(second.Why) != "" {
+			problem = second.Why
+		}
 		faults = append(faults, factoryPictureFault{
 			Stories:  stories,
-			Problem:  report,
+			Problem:  problem,
 			Before:   s.diff.Before,
 			After:    s.diff.After,
 			Pictures: pictures,
+			Sure:     s.sure,
 		})
 	}
 	faults = append(faults, factorySameStories(seenPictures)...)
@@ -1021,6 +1202,44 @@ func (p *factoryPictureReviews) storeLook(itemID, key string, ans factoryLookAns
 		rec.Looks[key] = factoryPictureLook{Fault: ans.Fault, Problem: ans.Problem}
 		return true
 	})
+}
+
+// cachedFirst reads one remembered decision answer.
+func (p *factoryPictureReviews) cachedFirst(itemID, key string) (factoryFirstLook, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	rec := p.readRecord(itemID)
+	first, ok := rec.First[key]
+	return first, ok
+}
+
+// storeFirst remembers one decision answer, saving the record.
+func (p *factoryPictureReviews) storeFirst(itemID, key string, ans factoryFirstLook) error {
+	return p.updateRecord(itemID, func(rec *factoryPictureRecord) bool {
+		if rec.First == nil {
+			rec.First = map[string]factoryFirstLook{}
+		}
+		rec.First[key] = ans
+		return true
+	})
+}
+
+// askFirst asks the decision model through the shared semaphore.
+func (p *factoryPictureReviews) askFirst(ctx context.Context, models []string, after string) (factoryFirstLook, error) {
+	if p.first == nil {
+		return factoryFirstLook{}, errors.New("the daemon cannot ask a decision model")
+	}
+	select {
+	case p.sem <- struct{}{}:
+	case <-ctx.Done():
+		return factoryFirstLook{}, ctx.Err()
+	}
+	ans, err := p.first(ctx, models, after)
+	<-p.sem
+	if err != nil {
+		return factoryFirstLook{}, err
+	}
+	return ans, nil
 }
 
 // lookWithRetry makes one model call, through the shared semaphore, trying

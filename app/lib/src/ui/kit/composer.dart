@@ -380,15 +380,14 @@ class Composer extends StatelessWidget {
   }
 
   /// [send] under the words that say which keys do it, where keys are typed,
-  /// or the words that say why it is off whenever it is.
-  Widget _sendTip(BuildContext context, Widget send) {
-    final tip =
-        sendBlocked ??
-        (_softKeyboard || MediaQuery.sizeOf(context).width < Layout.narrow
-            ? null
-            : 'Enter to send, Shift+Enter for a new line');
-    return tip == null ? send : Tip(message: tip, child: send);
-  }
+  /// or the words that say why it is off.
+  Widget _sendTip(BuildContext context, Widget send) =>
+      _softKeyboard || MediaQuery.sizeOf(context).width < Layout.narrow
+      ? send
+      : Tip(
+          message: sendBlocked ?? 'Enter to send, Shift+Enter for a new line',
+          child: send,
+        );
 
   Widget _paperclip() {
     if (attachChoices.isEmpty) {

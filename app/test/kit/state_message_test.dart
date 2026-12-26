@@ -28,11 +28,7 @@ void main() {
         reason: '$shape says Loading once',
       );
       expect(find.byType(Text), findsNothing, reason: '$shape draws no text');
-      expect(
-        tester.hasRunningAnimations,
-        isFalse,
-        reason: '$shape is still',
-      );
+      expect(tester.hasRunningAnimations, isFalse, reason: '$shape is still');
     }
     handle.dispose();
   });
@@ -57,9 +53,7 @@ void main() {
     for (final shape in LoadingShape.values) {
       await pumpKit(
         tester,
-        ListView(
-          children: [StateMessage.loading(shape: shape, lines: 4)],
-        ),
+        ListView(children: [StateMessage.loading(shape: shape, lines: 4)]),
         width: 480,
         height: 400,
       );

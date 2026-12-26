@@ -331,7 +331,7 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 		switch qc.Nits {
 		case "", "record", "on":
 		default:
-			return ProjectSettings{}, Repo{}, fmt.Errorf("%w: quickChecks.nits must be off, record or on", errInvalidProjectSettings)
+			return ProjectSettings{}, Repo{}, fmt.Errorf(`%w: quickChecks.nits must be "", "record" or "on"`, errInvalidProjectSettings)
 		}
 		ps.QuickChecks = &qc
 	}

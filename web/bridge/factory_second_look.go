@@ -358,7 +358,7 @@ func factoryRepairRaisedNits(item FactoryItem, effect FactoryEffect, storeDir, m
 		return nil
 	}
 	rec, ok, err := factoryReadSecondLook(storeDir, item.ID)
-	if err != nil || !ok || !factoryRoundHasReviewEffect(item, round.Number, rec.EffectID) {
+	if err != nil || !ok || rec.Round != round.Number || !factoryRoundCarriesReview(round, rec.EffectID) {
 		return nil
 	}
 	return factoryRaisedNits(mode, rec, round)
@@ -374,18 +374,11 @@ func factoryLatestReviewedRound(item FactoryItem) (FactoryRound, bool) {
 	return FactoryRound{}, false
 }
 
-// factoryRoundHasReviewEffect reports whether the item's journal holds effect
-// effectID as a review of round.
-func factoryRoundHasReviewEffect(item FactoryItem, round int, effectID string) bool {
-	if effectID == "" {
-		return false
-	}
-	for _, e := range item.Effects {
-		if e.Kind == "review" && e.Round == round && e.ID == effectID {
-			return true
-		}
-	}
-	return false
+// factoryRoundCarriesReview reports whether round's current review is effectID.
+// A round can be reviewed twice when the head moves while the reviewer reads
+// it; only the review the round carries is the one the record can speak for.
+func factoryRoundCarriesReview(round FactoryRound, effectID string) bool {
+	return effectID != "" && round.Review != nil && round.Review.OperationID == effectID
 }
 
 // factorySecondLookAnswer answers the route's wire value for one item, its
@@ -400,7 +393,7 @@ func factorySecondLookAnswer(storeDir string, item FactoryItem, mode string) Fac
 	if err != nil || !found {
 		return answer
 	}
-	if rec.Round != round.Number || !factoryRoundHasReviewEffect(item, round.Number, rec.EffectID) {
+	if rec.Round != round.Number || !factoryRoundCarriesReview(round, rec.EffectID) {
 		return answer
 	}
 	answer.Round = rec.Round

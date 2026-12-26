@@ -154,7 +154,7 @@ func TestSecondLookRoute(t *testing.T) {
 	item := FactoryItem{
 		ID: "item-1",
 		Rounds: []FactoryRound{
-			{Number: 1, Review: &FactoryReport{Outcome: "complete", Findings: []ReviewFinding{{Severity: "nit", Title: "old"}}}},
+			{Number: 1, Review: &FactoryReport{OperationID: "review-1", Outcome: "complete", Findings: []ReviewFinding{{Severity: "nit", Title: "old"}}}},
 		},
 		Effects: []FactoryEffect{{ID: "review-1", Kind: "review", Round: 1}},
 	}
@@ -201,12 +201,39 @@ func TestSecondLookRoute(t *testing.T) {
 	}
 }
 
+func TestSecondLookSupersededReview(t *testing.T) {
+	item := FactoryItem{
+		ID: "item-1",
+		Rounds: []FactoryRound{
+			{Number: 1, Review: &FactoryReport{OperationID: "review-2", Outcome: "complete", Findings: []ReviewFinding{{Severity: "nit", Title: "new"}}}},
+		},
+		Effects: []FactoryEffect{
+			{ID: "review-1", Kind: "review", Round: 1},
+			{ID: "review-2", Kind: "review", Round: 1},
+		},
+	}
+	dir := filepath.Join(t.TempDir(), "factory")
+	rec := factorySecondLookRecord{
+		Round:    1,
+		EffectID: "review-1",
+		Model:    "d/clef-2",
+		Nits:     []FactoryNitSecondLook{{Index: 0, Title: "old", Serious: 0.9, Raised: true}},
+	}
+	if err := factoryWriteSecondLook(dir, item.ID, rec); err != nil {
+		t.Fatal(err)
+	}
+	got := factorySecondLookAnswer(dir, item, "on")
+	if got.Round != 0 || len(got.Nits) != 0 {
+		t.Fatalf("superseded answer = %+v, want none", got)
+	}
+}
+
 func repairPromptFixture(t *testing.T, storeDir string) (FactoryItem, FactoryEffect) {
 	t.Helper()
 	i := loopItem()
 	i.Rounds = []FactoryRound{
 		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{
-			Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-1",
+			OperationID: "review-1", Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-1",
 			Findings: []ReviewFinding{
 				{Severity: "nit", Title: "zeta", Path: "a.go", Line: 1, Body: "z body"},
 				{Severity: "should-fix", Title: "real fault", Path: "b.go", Line: 2, Body: "r body"},

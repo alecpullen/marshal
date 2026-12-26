@@ -1052,7 +1052,9 @@ class DefaultsTab extends StatelessWidget {
               RowItem(
                 name: 'Off',
                 description: 'Quick decisions do not read review nits',
-                value: current.isEmpty ? 'Current' : null,
+                value: current != 'record' && current != 'on'
+                    ? 'Current'
+                    : null,
                 onTap: () => Navigator.maybePop(context, ''),
               ),
               RowItem(

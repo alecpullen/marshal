@@ -11851,33 +11851,39 @@ contract.FactoryItem _secondLookItem() => _stoppedItem(
   ],
 );
 
-/// What quick decisions said about [_secondLookItem]'s review: two of its six
-/// nits raised, in [mode].
-contract.FactorySecondLook _secondLookAnswer(String mode) =>
-    contract.FactorySecondLook(
-      mode: mode,
-      round: 1,
-      nits: [
+/// What quick decisions said about [_secondLookItem]'s review: every nit in
+/// review order, two of them raised, in [mode].
+contract.FactorySecondLook _secondLookAnswer(String mode) {
+  assert(
+    mode == '' || mode == 'record' || mode == 'on',
+    'mode must be off, record or on',
+  );
+  const titles = [
+    'Spell the flag clearly',
+    'Drop the unused helper',
+    'Name the timeout constant',
+    'Close the dropped response',
+    'Tidy the comment',
+    'Keep the empty list',
+  ];
+  return contract.FactorySecondLook(
+    mode: mode,
+    round: 1,
+    nits: [
+      for (var index = 0; index < titles.length; index++)
         contract.FactoryNitSecondLook(
-          index: 1,
-          title: 'Drop the unused helper',
-          serious: 0.82,
-          raised: true,
+          index: index,
+          title: titles[index],
+          serious: index == 1
+              ? 0.82
+              : index == 4
+              ? 0.91
+              : 0.2,
+          raised: index == 1 || index == 4,
         ),
-        contract.FactoryNitSecondLook(
-          index: 4,
-          title: 'Tidy the comment',
-          serious: 0.91,
-          raised: true,
-        ),
-        contract.FactoryNitSecondLook(
-          index: 0,
-          title: 'Spell the flag clearly',
-          serious: 0.2,
-          raised: false,
-        ),
-      ],
-    );
+    ],
+  );
+}
 
 /// A stop whose round allowance ran out with a blocking finding open: the
 /// bridge would refuse an acceptance, so the card draws it disabled with the

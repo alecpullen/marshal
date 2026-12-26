@@ -81,7 +81,17 @@ func First(ctx context.Context, cfg config.Config, r FirstRequest) (FirstAnswer,
 		Questions: firstQuestions,
 	})
 	if err != nil {
-		return FirstAnswer{}, err
+		return FirstAnswer{}, picturelookErr(err)
 	}
 	return FirstAnswer{Model: model, Scores: scores}, nil
+}
+
+// picturelookErr restores this package's prefix on the errors Ask names for
+// itself, keeping First's caller-facing wording as it was before Ask was
+// shared. A provider's own error passes through unchanged.
+func picturelookErr(err error) error {
+	if msg, ok := strings.CutPrefix(err.Error(), "quickdecide: "); ok {
+		return errors.New("picturelook: " + msg)
+	}
+	return err
 }

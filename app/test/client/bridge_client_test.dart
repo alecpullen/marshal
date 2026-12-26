@@ -122,6 +122,28 @@ void main() {
     );
   });
 
+  test('the second-look route treats a mux 404 as no answer and a vanished item as a failure', () async {
+    expect(await client.factorySecondLook('item-1'), isNull);
+
+    fake.reply(
+      'GET',
+      '/api/factory/items/item-1/second-look',
+      const FakeReply(404, body: '{"error":"unknown factory item"}'),
+    );
+    await expectLater(
+      client.factorySecondLook('item-1'),
+      throwsA(
+        isA<BridgeFailure>()
+            .having((failure) => failure.status, 'status', 404)
+            .having(
+              (failure) => failure.message,
+              'message',
+              'unknown factory item',
+            ),
+      ),
+    );
+  });
+
   test('providerTemplates reads the catalog as a list', () async {
     fake.reply(
       'GET',

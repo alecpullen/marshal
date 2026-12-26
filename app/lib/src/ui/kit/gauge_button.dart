@@ -52,47 +52,72 @@ class GaugeButton extends StatelessWidget {
         onTap: onTap,
         radius: large ? Radii.full : Radii.control,
         semanticLabel: tooltip,
-        builder: (context, state) => Container(
-          height: height,
-          constraints: BoxConstraints(minWidth: height),
-          padding: EdgeInsets.symmetric(
-            horizontal: warning == null && spend == null ? 0 : Space.s12,
-          ),
-          decoration: BoxDecoration(
-            color: state.hovered ? e.hover : null,
-            border: Border.all(
-              color: tone == null
-                  ? e.border
-                  : (fault ? e.failing : e.attention),
-              width: Sizes.border,
+        builder: (context, state) {
+          final box = Container(
+            height: height,
+            constraints: BoxConstraints(minWidth: height),
+            padding: EdgeInsets.symmetric(
+              horizontal: warning == null && spend == null ? 0 : Space.s12,
             ),
-            borderRadius: BorderRadius.circular(
-              large ? Radii.full : Radii.control,
+            decoration: BoxDecoration(
+              color: state.hovered ? e.hover : null,
+              border: Border.all(
+                color: tone == null
+                    ? e.border
+                    : (fault ? e.failing : e.attention),
+                width: Sizes.border,
+              ),
+              borderRadius: BorderRadius.circular(
+                large ? Radii.full : Radii.control,
+              ),
             ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Glyphs.gauge, size: Sizes.iconNav, color: tone ?? e.muted),
+                if (warning != null) ...[
+                  const SizedBox(width: Space.s8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: most),
+                    child: CutText(
+                      warning,
+                      maxLines: 1,
+                      style: e.small.tint(tone!),
+                    ),
+                  ),
+                ],
+                if (spend != null) ...[
+                  const SizedBox(width: Space.s8),
+                  Text(spend, maxLines: 1, style: e.mono.tint(e.muted)),
+                ],
+              ],
+            ),
+          );
+          if (!iconOnly || tone == null) return box;
+          // No room for the warning's words: its colour and a dot say one is
+          // there, and the tooltip still names it.
+          return Stack(
+            clipBehavior: Clip.none,
             children: [
-              Icon(Glyphs.gauge, size: Sizes.iconNav, color: tone ?? e.muted),
-              if (warning != null) ...[
-                const SizedBox(width: Space.s8),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: most),
-                  child: CutText(
-                    warning,
-                    maxLines: 1,
-                    style: e.small.tint(tone!),
+              box,
+              Positioned(
+                top: Space.s2,
+                right: Space.s2,
+                child: ExcludeSemantics(
+                  child: Container(
+                    width: Space.s8,
+                    height: Space.s8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: tone,
+                    ),
                   ),
                 ),
-              ],
-              if (spend != null) ...[
-                const SizedBox(width: Space.s8),
-                Text(spend, maxLines: 1, style: e.mono.tint(e.muted)),
-              ],
+              ),
             ],
-          ),
-        ),
+          );
+        },
       ),
     );
   }

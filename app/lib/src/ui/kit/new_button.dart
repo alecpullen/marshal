@@ -26,15 +26,40 @@ class NewButton extends StatelessWidget {
   );
 }
 
+/// A phone's New where one thing is by far the likeliest: it starts that thing
+/// at once, with no menu.
+@immutable
+class NewDirect {
+  const NewDirect(this.label, {required this.onTap, this.words = false});
+
+  /// "New thread": the button's words, or its tooltip when only a plus fits.
+  final String label;
+  final VoidCallback onTap;
+
+  /// Draws [label] beside the plus.
+  final bool words;
+}
+
 /// Carries what a phone's New offers to the pages that draw their own header.
 /// A `LargeTitleScaffold` under it ends its title's row with the button.
 class NewScope extends InheritedWidget {
-  const NewScope({super.key, required this.choices, required super.child});
+  const NewScope({
+    super.key,
+    required this.choices,
+    this.direct,
+    required super.child,
+  });
 
   final List<MenuChoice> choices;
 
+  /// Where New starts the page's one thing at once, in place of the menu.
+  final NewDirect? direct;
+
   static List<MenuChoice>? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<NewScope>()?.choices;
+
+  static NewDirect? directOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<NewScope>()?.direct;
 
   @override
   bool updateShouldNotify(NewScope old) => true;

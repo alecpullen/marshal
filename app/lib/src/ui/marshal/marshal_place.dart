@@ -781,9 +781,13 @@ class MarshalBar extends StatelessWidget {
         ?menu,
     ];
     final scope = TopBarScope.maybeOf(context);
-    return scope?.bar(title: 'Marshal', subtitle: subtitle, actions: actions) ??
+    return scope?.bar(
+          title: 'Factory watch',
+          subtitle: subtitle,
+          actions: actions,
+        ) ??
         TopBar(
-          title: 'Marshal',
+          title: 'Factory watch',
           subtitle: subtitle,
           actions: actions,
           compact: compact,

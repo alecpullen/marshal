@@ -90,6 +90,7 @@ import '../scope/studio_scope.dart';
 import '../sections/unsaved_guard.dart';
 import '../settings/settings_place.dart';
 import '../marshal/talk_items.dart';
+import '../marshal/talk_list.dart' show talksWaiting;
 import '../places/talk_place.dart';
 import '../shared/new_menu.dart';
 import '../shared/item_link.dart';
@@ -628,6 +629,19 @@ class _ShellState extends State<Shell> {
   /// Whether the window is wide enough for the panel to stand beside the page.
   bool get _docked => MediaQuery.sizeOf(context).width >= Layout.narrow;
 
+  /// The width the page has to itself: the window less the navigation panel
+  /// standing beside it, which is what `ShellDesktop` hands the page and what
+  /// `TalkPlaceHost` splits on. A phone has the whole window.
+  double get _pageWidth {
+    final window = MediaQuery.sizeOf(context).width;
+    if (!_docked) return window;
+    final labelled = _open && _wide;
+    return window - (labelled ? Layout.sidebarLabelled : Layout.rail);
+  }
+
+  /// Whether Marshal's list has room beside its page.
+  bool get _marshalSplit => SplitFrame.fits(_pageWidth);
+
   /// Whether the first place's panel has been settled; see
   /// [didChangeDependencies].
   bool _panelSettled = false;
@@ -724,7 +738,9 @@ class _ShellState extends State<Shell> {
       button: (context, large) => InferenceButton(
         model: inference,
         large: large,
-        iconOnly: !large && _onConversation,
+        iconOnly:
+            widget.place.kind == PlaceKind.marshal ||
+            (!large && _onConversation),
         onAllUsage: () => _openInference(0),
         onOrder: () => _openInference(1),
       ),
@@ -766,13 +782,15 @@ class _ShellState extends State<Shell> {
 
   /// Whether the page on screen is one a tab opens at, or a project's composer:
   /// the tab bar is drawn under those, and every other page covers it. A thread
-  /// covers it too, so its conversation keeps the height it had.
+  /// covers it too, so its conversation keeps the height it had; the list of
+  /// threads and an open one keep the tab bar with them.
   bool get _tabBarShown {
     final place = widget.place;
     return PhoneTabs.isRoot(place) ||
         widget.missingItem ||
         (place.kind == PlaceKind.project && place.conversation) ||
-        (place.kind == PlaceKind.marshal && place.talk != null);
+        (place.kind == PlaceKind.marshal &&
+            (place.talk != null || place.threadList));
   }
 
   /// The place Back returns to from the page on screen, and what to call it.
@@ -1078,7 +1096,7 @@ class _ShellState extends State<Shell> {
           views: page?.views,
           title: page?.title ?? placeTitle(place, widget.nav),
           facts: facts,
-          actions: actions,
+          actions: [...actions, ?_threadsButton()],
         );
     }
   }
@@ -1115,6 +1133,50 @@ class _ShellState extends State<Shell> {
   void _barNewThread() {
     final open = widget.onNewThread;
     if (open != null) _leave(open);
+  }
+
+  /// The *Threads* button: on Factory watch, where the list is not beside it
+  /// (marshal-opens-on-watch W5, W7).
+  Widget? _threadsButton() {
+    final place = widget.place;
+    if (place.kind != PlaceKind.marshal) return null;
+    if (place.talk != null ||
+        place.id != null ||
+        place.draft != null ||
+        place.threadList) {
+      return null;
+    }
+    if (_marshalSplit) return null;
+    final desk = StudioScope.maybeOf(context)?.talks;
+    if (desk == null) return null;
+    return ListenableBuilder(
+      listenable: desk.threads,
+      builder: (context, _) {
+        final waiting = talksWaiting(desk.threads);
+        return IconBtn(
+          Glyphs.chat_bubble_2,
+          tooltip: waiting > 0
+              ? 'Threads · $waiting ${waiting == 1 ? 'waits' : 'wait'} for you'
+              : 'Threads',
+          count: waiting,
+          onTap: () => _leave(() => widget.onSelect(const Place.threads())),
+        );
+      },
+    );
+  }
+
+  /// The Marshal page's New when the list is not beside it: one tap starts a
+  /// thread, with words where there is room for them and a plus on a thread
+  /// (marshal-opens-on-watch W4, W7).
+  NewDirect? _marshalNewDirect() {
+    final place = widget.place;
+    if (place.kind != PlaceKind.marshal) return null;
+    if (StudioScope.maybeOf(context)?.talks == null) return null;
+    if (_marshalSplit) return null;
+    // A thread not started yet has no New.
+    if (place.talk == '') return null;
+    final words = place.talk == null && place.id == null;
+    return NewDirect('New thread', onTap: _barNewThread, words: words);
   }
 
   /// The *Inference* page, at its Usage tab (0) or its Order tab (1).
@@ -1232,6 +1294,7 @@ class _ShellState extends State<Shell> {
         ...actions,
         if (!quiet && choices.isNotEmpty) NewButton(choices),
       ],
+      trailing: [?_threadsButton()],
     );
   }
 
@@ -1461,8 +1524,9 @@ class _ShellState extends State<Shell> {
   Widget _body() {
     final content = _bodyContent();
     final choices = _docked ? const <MenuChoice>[] : _newChoices();
-    if (choices.isEmpty) return content;
-    return NewScope(choices: choices, child: content);
+    final direct = _marshalNewDirect();
+    if (choices.isEmpty && direct == null) return content;
+    return NewScope(choices: choices, direct: direct, child: content);
   }
 
   List<MenuChoice> _newChoices() => phoneNewChoices(

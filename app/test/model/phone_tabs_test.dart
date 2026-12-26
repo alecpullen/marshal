@@ -75,7 +75,35 @@ void main() {
     expect(tabs.current, PhoneTab.marshal);
     expect(PhoneTabs.isRoot(const Place.marshal()), isTrue);
     expect(PhoneTabs.isRoot(const Place.talk()), isFalse);
+    expect(PhoneTabs.isRoot(const Place.threads()), isFalse);
     tabs.visit(const Place(PlaceKind.pulls));
     expect(tabs.current, PhoneTab.more);
+  });
+
+  test("a phone's Marshal tab comes back to the thread it was left on", () {
+    const thread = Place.talk(host: 'local', id: 't-1');
+    final tabs = PhoneTabs()
+      ..visit(const Place.marshal())
+      ..visit(thread);
+    expect(tabs.current, PhoneTab.marshal);
+
+    tabs.visit(const Place.now());
+    expect(tabs.destination(PhoneTab.marshal), thread);
+
+    // Once on that thread, pressing Marshal again goes to its own page.
+    tabs.visit(tabs.destination(PhoneTab.marshal));
+    expect(tabs.destination(PhoneTab.marshal), const Place.marshal());
+  });
+
+  test('the list of threads is a pushed page with Marshal behind it', () {
+    final tabs = PhoneTabs()
+      ..visit(const Place.marshal())
+      ..visit(const Place.threads());
+    expect(tabs.current, PhoneTab.marshal);
+    expect(tabs.back, const Place.marshal());
+    expect(
+      PhoneTabs.pageOf(const Place.threads()),
+      isNot(PhoneTabs.pageOf(const Place.marshal())),
+    );
   });
 }

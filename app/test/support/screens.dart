@@ -184,6 +184,7 @@ import 'package:marshal_app/src/ui/settings/general_section.dart';
 import 'package:marshal_app/src/ui/settings/host_grants_block.dart';
 
 import 'inference.dart';
+import 'fake_services.dart';
 
 import 'package:marshal_app/src/ui/settings/hosts_section.dart';
 import 'package:marshal_app/src/ui/settings/models_section.dart';
@@ -223,6 +224,8 @@ import 'package:marshal_app/src/ui/project/project_recall_view.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
+import 'package:marshal_app/src/ui/places/talk_place.dart';
+import 'package:marshal_app/src/ui/scope/studio_scope.dart';
 import 'package:marshal_app/src/ui/shell/placeholder.dart';
 import 'package:marshal_app/src/ui/shell/conversations.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
@@ -560,6 +563,46 @@ Widget _shell({
     content: (_) => place.kind == PlaceKind.floor
         ? _floorScreen(state: state)
         : plannedPlace(place, nav),
+  );
+}
+
+/// The shell on Marshal's own pages (marshal-opens-on-watch W3–W6): Factory
+/// watch, the list of threads on its own page, and an open thread, with the
+/// phone bar's New thread, Threads count and gauge dot.
+Widget _shellMarshal({StateKind? state, Place place = const Place.marshal()}) {
+  final desk = talkFixtureDesk();
+  final inference = inferenceFixture(shellNow);
+  final nav = shellNavFor(place);
+  return StudioScope(
+    services: fakeServices(
+      store: desk.store,
+      talks: desk,
+      inference: inference,
+    ),
+    child: Shell(
+      nav: nav,
+      hosts: shellHosts,
+      place: place,
+      state: state,
+      now: shellNow,
+      inference: inference,
+      onRetry: () {},
+      onSelect: (_) {},
+      onLeaveSettings: () {},
+      onAddProject: () {},
+      onNew: () {},
+      onNewThread: () {},
+      content: (navigation) => TalkPlaceHost(
+        place: place,
+        desk: desk,
+        navigation: navigation,
+        watch: (at) => marshalPage(
+          home: marshalHome(),
+          watch: marshalWatch(),
+          framed: false,
+        ),
+      ),
+    ),
   );
 }
 
@@ -7536,6 +7579,22 @@ final screens = <ScreenCase>[
         kind: () => _shellNow(state: kind, host: 'local', id: 'wo-rebase'),
     },
   ),
+  // Marshal's own pages inside the shell (marshal-opens-on-watch W3–W6):
+  // Factory watch, the list as its own page, and an open thread, with the
+  // phone's New thread, Threads count and gauge dot.
+  for (final (name, place) in const [
+    ('marshal', Place.marshal()),
+    ('marshal threads', Place.threads()),
+    ('marshal thread', Place.talk(host: 'local', id: 't-1')),
+  ])
+    ScreenCase(
+      name: 'shell · $name',
+      ready: () => _shellMarshal(place: place),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _shellMarshal(place: place, state: kind),
+      },
+    ),
   ScreenCase(
     name: 'shell · navigation expanded',
     ready: () => _shell(expanded: true),

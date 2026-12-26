@@ -414,6 +414,14 @@ TalkDesk talkDesk({StateKind? state, List<Thread>? threads}) => TalkDesk(
   threads: _FixtureThreads(state, threads ?? talkThreads),
 );
 
+/// A desk whose thread pages open a seeded transcript, for the shell's own
+/// Marshal screen fixtures.
+TalkDesk talkFixtureDesk({StateKind? state}) => TalkFixtureDesk(
+  store: TalkFixtureStore(),
+  clientFor: talkClient,
+  threads: _FixtureThreads(state, talkThreads),
+);
+
 /// The list beside a thread not started.
 Widget talkListScreen({StateKind? state}) {
   final desk = talkDesk(state: state);

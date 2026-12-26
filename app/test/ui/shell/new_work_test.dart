@@ -161,7 +161,6 @@ void main() {
   for (final (name, place, first) in [
     ('Now', const Place.now(), 'New thread'),
     ('Work', const Place.floor(), 'New thread'),
-    ('Marshal', const Place.marshal(), 'New thread'),
     ('Agents', const Place(PlaceKind.chats), 'New agent'),
     ('More', const Place(PlaceKind.more), 'New thread'),
   ]) {

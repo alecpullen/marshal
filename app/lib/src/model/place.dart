@@ -75,6 +75,9 @@ const marshalThreadSegment = 'thread';
 /// What follows a thread to name the page of its documents.
 const marshalDocumentsSegment = 'documents';
 
+/// The word after `/marshal` that names the list of threads.
+const marshalThreadsSegment = 'threads';
+
 /// The path segment of the Agents place: `/agents` is the place itself,
 /// `/agents/<host>/<root>` (or `/agents/<root>`, for no named host) a project's
 /// new agent, and `/agents/new` that entry before a project is chosen.
@@ -155,6 +158,7 @@ class Place {
     this.show,
     this.talk,
     this.documents = false,
+    this.threadList = false,
   }) : assert(
          kind != PlaceKind.project || id != null || conversation,
          'a project place names its project, unless it is the conversation '
@@ -182,6 +186,15 @@ class Place {
        assert(
          draft == null || (kind == PlaceKind.marshal && id == null),
          'only a Marshal place has a draft, and a draft names no task',
+       ),
+       assert(
+         !threadList ||
+             (kind == PlaceKind.marshal &&
+                 host == null &&
+                 id == null &&
+                 talk == null &&
+                 draft == null),
+         'only the Marshal list of threads sets threadList',
        );
 
   /// The Factory Floor: Studio's default home screen.
@@ -229,9 +242,15 @@ class Place {
   /// Back; [host] names the daemon that holds it, and is omitted by a link
   /// that was written without knowing which one answers — the fleet is asked
   /// instead, exactly as a host-less thread link is. Neither is set by the
-  /// sidebar's entry, which restores the selected host's last task.
+  /// sidebar's entry, which opens Factory watch (the Marshal list opens on
+  /// Factory watch).
   const Place.marshal({String? host, String? id})
     : this(PlaceKind.marshal, host: host, id: id);
+
+  /// The list of threads as a page of its own (`/marshal/threads`), for a
+  /// window with no room for it beside what is open. Where there is room it is
+  /// the bare place, whose list is already on screen.
+  const Place.threads() : this(PlaceKind.marshal, threadList: true);
 
   /// A talk with Marshal (marshal-threads T11): the thread [id] on [host], or
   /// with no [id] one not started yet.
@@ -241,6 +260,9 @@ class Place {
   /// Whether a talk's place is the page of its documents, which a window
   /// with no room beside the talk opens them on.
   final bool documents;
+
+  /// Whether this is [Place.threads].
+  final bool threadList;
 
   /// The thread a Marshal place shows: its id, empty for one not started, or
   /// null for any other place.
@@ -408,6 +430,7 @@ class Place {
       draft: draft,
       talk: talk,
       documents: documents,
+      threadList: threadList,
       show: kind == PlaceKind.now ? (show ?? this.show) : this.show,
     );
   }
@@ -440,6 +463,7 @@ class Place {
     show: show,
     talk: talk,
     documents: documents,
+    threadList: threadList,
   );
 
   @override
@@ -453,6 +477,7 @@ class Place {
       other.draft == draft &&
       other.talk == talk &&
       other.documents == documents &&
+      other.threadList == threadList &&
       other.show == show &&
       mapEquals(other.query, query);
 
@@ -467,6 +492,7 @@ class Place {
     show,
     talk,
     documents,
+    threadList,
     Object.hashAllUnordered(
       query.entries.map((entry) => Object.hash(entry.key, entry.value)),
     ),
@@ -480,6 +506,7 @@ class Place {
       '${draft == null ? '' : ', draft $draft'}'
       '${talk == null ? '' : ', thread $talk'}'
       '${documents ? ', documents' : ''}'
+      '${threadList ? ', threads' : ''}'
       '${show == null ? '' : ', show $show'}'
       '${section == null ? '' : ', $section'}'
       '${query.isEmpty ? '' : ', $query'})';
@@ -702,16 +729,19 @@ Place _placeOf(List<String> parts) {
           ? Place(PlaceKind.thread, host: parts[1], id: parts[2])
           : _unknown;
     case marshalSegment:
-      // `/marshal` is the destination with no task named: the selected host's
-      // last one, or its recent ones and New. `/marshal/<task>` names a task
-      // and asks the hosts which one holds it; `/marshal/<host>/<task>` names
-      // the host as well; `/marshal/new/<draft>` is a draft New opened, which
-      // is no task yet, and `/marshal/<host>/new/<draft>` is a draft started
-      // for a host already known (Ask Marshal on a Floor item). `new` is a
-      // host's position, which is what reserves it. `/marshal/<host>/home` is
-      // that host's own conversation, for a link that knows the host and no
-      // task.
+      // `/marshal` is Factory watch and the threads beside it, with no task
+      // named; `/marshal/threads` is the list as a page of its own on a narrow
+      // window. `/marshal/<task>` names a task and asks the hosts which one
+      // holds it; `/marshal/<host>/<task>` names the host as well;
+      // `/marshal/new/<draft>` is a draft New opened, which is no task yet,
+      // and `/marshal/<host>/new/<draft>` is a draft started for a host
+      // already known (Ask Marshal on a Floor item). `new` is a host's
+      // position, which is what reserves it. `/marshal/<host>/home` is that
+      // host's own conversation, for a link that knows the host and no task.
       if (parts.length == 1) return const Place.marshal();
+      if (parts[1] == marshalThreadsSegment) {
+        return parts.length == 2 ? const Place.threads() : _unknown;
+      }
       if (parts[1] == marshalThreadSegment) {
         if (parts.length == 2) return const Place.talk();
         if (parts.length == 4) {
@@ -847,6 +877,7 @@ String _conversationPath(Place place) {
 /// `/marshal/<task>` or `/marshal/<host>/<task>`: the path [parsePlace] reads
 /// back as a Marshal place.
 String _marshalPath(Place place) {
+  if (place.threadList) return '/$marshalSegment/$marshalThreadsSegment';
   final talk = place.talk;
   if (talk != null) {
     final base = '/$marshalSegment/$marshalThreadSegment';

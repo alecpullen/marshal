@@ -7,12 +7,10 @@ import '../marshal/talk_page.dart';
 import '../scope/studio_scope.dart';
 import '../shell/shell.dart' show PlaceNavigation;
 
-/// Where the Marshal page's last open entry is kept on this device.
-const talkLastOpenKey = 'marshal-last';
-
 /// The Marshal page (marshal-threads T11, T14): the list, beside the thread or
-/// Factory watch that is open. A window without room for both draws the list
-/// for the bare place, as a phone opens on it.
+/// Factory watch that is open. The bare place opens on Factory watch at every
+/// width; a window without room for both draws the list alone at
+/// [Place.threads], as a phone opens on it.
 class TalkPlaceHost extends StatelessWidget {
   const TalkPlaceHost({
     super.key,
@@ -37,35 +35,31 @@ class TalkPlaceHost extends StatelessWidget {
       place.host == null &&
       place.id == null &&
       place.talk == null &&
-      place.draft == null;
+      place.draft == null &&
+      !place.threadList;
 
   @override
   Widget build(BuildContext context) {
     final services = StudioScope.of(context);
-    final preferences = services.preferences;
     final store = services.fleet.store;
     return LayoutBuilder(
       builder: (context, box) {
         final split = SplitFrame.fits(box.maxWidth);
-        var shown = place;
-        if (_bare(place) && split) {
-          final last = preferences.readPreference?.call(talkLastOpenKey);
-          if (last != null && last.startsWith('/marshal')) {
-            shown = parsePlace(last);
-          }
-        }
-        if (!_bare(shown) && shown.draft == null) {
-          preferences.writePreference?.call(
-            talkLastOpenKey,
-            formatPlace(shown),
-          );
-        }
-        final watchHost = shown.host != null && shown.talk == null
-            ? shown.host!
+        final bare = _bare(place);
+        final threadsPage = place.threadList;
+        // The bare place always opens on Factory watch, and so does the list
+        // page where the list has room beside it.
+        final onWatch = bare || (threadsPage && split);
+        final watchHost =
+            place.host != null && place.talk == null && !threadsPage
+            ? place.host!
             : navigation.host ?? store.hosts.firstOrNull?.name ?? '';
+        final shown = onWatch
+            ? Place.marshal(host: watchHost.isEmpty ? null : watchHost)
+            : place;
         final list = TalkList(
           desk: desk,
-          place: shown,
+          place: onWatch ? const Place.marshal() : place,
           now: store.now,
           watchHost: watchHost,
           onOpen: navigation.go,
@@ -95,16 +89,19 @@ class TalkPlaceHost extends StatelessWidget {
         // becomes.
         final page = FadeOnChange(on: (shown.talk, shown.id), child: open);
         if (split) return SplitFrame(list: list, page: page);
-        if (!_bare(shown)) return page;
-        final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TopBarScope.maybeOf(context)?.bar(title: 'Marshal') ??
-                TopBar(title: 'Marshal', compact: compact),
-            Expanded(child: list),
-          ],
-        );
+        if (bare) return page;
+        if (threadsPage) {
+          final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TopBarScope.maybeOf(context)?.bar(title: 'Threads') ??
+                  TopBar(title: 'Threads', compact: compact),
+              Expanded(child: list),
+            ],
+          );
+        }
+        return page;
       },
     );
   }

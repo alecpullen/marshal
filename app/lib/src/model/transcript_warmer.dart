@@ -34,7 +34,11 @@ class TranscriptWarmer {
     final tried = _tried[key];
     if (tried != null && _now().difference(tried) < _retryAfter) return;
     _running.add(key);
-    _tried[key] = _now();
+    final now = _now();
+    // Drop tries whose retry window has passed so the map stays bounded by
+    // the conversations touched in the last thirty seconds.
+    _tried.removeWhere((_, at) => now.difference(at) >= _retryAfter);
+    _tried[key] = now;
     try {
       final answer = await saved(host, sessionId);
       if (answer.state == 'saved') {

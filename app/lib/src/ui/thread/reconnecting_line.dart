@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 
 import '../../model/age.dart';
@@ -29,9 +31,12 @@ class ReconnectingLine extends StatelessWidget {
         if (store.roots.isEmpty) return const SizedBox.shrink();
         if (store.connecting) {
           const words = 'Reconnecting… You can start typing.';
-          final age = lastActive == null
-              ? null
-              : 'Saved ${relativeAge(lastActive!, now)} ago';
+          final ago = lastActive == null ? null : relativeAge(lastActive!, now);
+          final age = switch (ago) {
+            null => null,
+            'now' => 'Saved just now',
+            _ => 'Saved $ago ago',
+          };
           return LayoutBuilder(
             builder: (context, constraints) {
               final style = e.small.tint(e.muted);
@@ -43,23 +48,26 @@ class ReconnectingLine extends StatelessWidget {
                       _widthOf(context, words, style) +
                           Space.s8 +
                           _widthOf(context, age, style);
-              return Row(
-                children: [
-                  const Dot(Status.idle, pulse: false),
-                  const SizedBox(width: Space.s6),
-                  Expanded(
-                    child: Text(
-                      words,
-                      style: style,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+              return Padding(
+                padding: const EdgeInsets.only(bottom: Space.s8),
+                child: Row(
+                  children: [
+                    const Dot(Status.idle, pulse: false),
+                    const SizedBox(width: Space.s6),
+                    Expanded(
+                      child: Text(
+                        words,
+                        style: style,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-                  if (withAge) ...[
-                    const SizedBox(width: Space.s8),
-                    Text(age, style: style, maxLines: 1),
+                    if (withAge) ...[
+                      const SizedBox(width: Space.s8),
+                      Text(age, style: style, maxLines: 1),
+                    ],
                   ],
-                ],
+                ),
               );
             },
           );
@@ -71,15 +79,18 @@ class ReconnectingLine extends StatelessWidget {
           _ => null,
         };
         if (reason == null) return const SizedBox.shrink();
-        return Row(
-          children: [
-            Expanded(child: Text(reason, style: e.small.tint(e.err))),
-            const SizedBox(width: Space.s8),
-            Btn(
-              store.status == StackStatus.gone ? 'Reopen' : 'Try again',
-              onTap: store.reopen,
-            ),
-          ],
+        return Padding(
+          padding: const EdgeInsets.only(bottom: Space.s8),
+          child: Row(
+            children: [
+              Expanded(child: Text(reason, style: e.small.tint(e.err))),
+              const SizedBox(width: Space.s8),
+              Btn(
+                store.status == StackStatus.gone ? 'Reopen' : 'Try again',
+                onTap: () => unawaited(store.reopen()),
+              ),
+            ],
+          ),
         );
       },
     );
@@ -94,6 +105,8 @@ class ReconnectingLine extends StatelessWidget {
       textScaler: MediaQuery.textScalerOf(context),
       maxLines: 1,
     )..layout();
-    return painter.width;
+    final width = painter.width;
+    painter.dispose();
+    return width;
   }
 }

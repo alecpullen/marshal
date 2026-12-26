@@ -82,7 +82,16 @@ class StackCache {
     final (nodes, wakes) = StackStore._nodesOf(snapshot);
     _put(
       key,
-      _Cached(nodes, snapshot.roots, wakes, DateTime.now(), snapshot.rev, etag),
+      _Cached(
+        nodes,
+        snapshot.roots,
+        wakes,
+        DateTime.now(),
+        // A stored transcript's revision means nothing to the live one
+        // (spec D3): it names no validator, so it keeps none.
+        etag.isEmpty ? 0 : snapshot.rev,
+        etag,
+      ),
     );
   }
 
@@ -252,10 +261,11 @@ class StackStore extends ChangeNotifier {
   /// What the store has.
   StackStatus get status => _status;
 
-  /// Whether the session cannot be written to yet: nothing of it has been read
-  /// since this store was started. False for a seeded store, which follows no
-  /// session, and false once a read has answered or failed, so a failure never
-  /// keeps a person from trying to send.
+  /// Whether the session cannot be written to yet: its first read is still in
+  /// flight, or it is a session store showing a kept saved tree while its
+  /// opener runs. False for a seeded store, which follows no session, and
+  /// false once the live tree has replaced the saved one or the opening
+  /// failed, so a failure never keeps a person from trying to send.
   bool get connecting =>
       _openEvents != null &&
       (_status == StackStatus.loading ||
@@ -359,9 +369,7 @@ class StackStore extends ChangeNotifier {
     } catch (_) {
       return;
     }
-    if (_disposed || _status != StackStatus.loading || _nodes.isNotEmpty) {
-      return;
-    }
+    if (_disposed || _nodes.isNotEmpty) return;
     if (answer.state != 'saved') return;
     final stack = answer.stack;
     if (stack == null) return;
@@ -378,7 +386,9 @@ class StackStore extends ChangeNotifier {
     _etag = '';
     _restoredRev = null;
     _keptSince = DateTime.now();
-    _status = StackStatus.ready;
+    // A failed open that answered first keeps its failure and its words:
+    // the saved messages stay under it, with *Try again* (spec F3).
+    if (_status == StackStatus.loading) _status = StackStatus.ready;
     notifyListeners();
   }
 
@@ -592,7 +602,9 @@ class StackStore extends ChangeNotifier {
   /// while idle. What is held, if anything, stays — a transcript read is never
   /// thrown away — and the screen offers to open it again.
   void _gone() {
-    if (_status == StackStatus.ready) return;
+    // A live tree shown as ready is left as it is; a kept saved tree is not
+    // live, so a 404 for it records that this session has to be reopened.
+    if (_status == StackStatus.ready && _keptSince == null) return;
     if (_status == StackStatus.gone) return;
     _failure = null;
     _status = StackStatus.gone;

@@ -284,7 +284,10 @@ class _TalkListState extends State<TalkList> {
           status: talkStatus(thread),
           age: at == null ? null : relativeAge(at, widget.now),
           selected: place.talk == thread.id,
-          onIntent: widget.onWarm == null || thread.sessionID == null
+          onIntent:
+              widget.onWarm == null ||
+                  thread.sessionID == null ||
+                  thread.sessionID!.isEmpty
               ? null
               : () => widget.onWarm!(entry.host, thread.sessionID!),
           onTap: () =>

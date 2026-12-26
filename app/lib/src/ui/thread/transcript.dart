@@ -1665,7 +1665,7 @@ class _TranscriptState extends State<Transcript> {
                 ),
               ),
             ),
-          if (widget.store.opener == null)
+          if (widget.store.opener == null || widget.store.roots.isEmpty)
             if (widget.store.keptSince case final since?)
               Padding(
                 padding: const EdgeInsets.symmetric(

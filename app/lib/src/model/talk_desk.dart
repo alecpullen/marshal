@@ -30,10 +30,12 @@ class TalkDesk extends ChangeNotifier {
     required this.store,
     required BridgeClient Function(String host) clientFor,
     ThreadsModel? threads,
+    StackCache? stacks,
     this._pick,
     this.readPreference,
     this.writePreference,
   }) : _clientFor = clientFor,
+       stacks = stacks ?? StackCache(),
        threads = threads ?? ThreadsModel.forFleet(store, clientFor);
 
   static const _draftKey = 'talk-draft';
@@ -381,8 +383,9 @@ class TalkDesk extends ChangeNotifier {
     );
   }
 
-  /// The threads' transcripts as they were last shown.
-  final stacks = StackCache();
+  /// The threads' transcripts as they were last shown. The window hands in
+  /// the cache its warmer reads into, so a warmed thread is drawn at once.
+  final StackCache stacks;
 
   /// The transcript of a thread. Its agent is started first, since an idle
   /// one is closed.

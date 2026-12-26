@@ -1134,22 +1134,10 @@ class _TalkPageState extends State<TalkPage> {
                     const SizedBox(height: Space.s8),
                   ],
                   if (held)
-                    ListenableBuilder(
-                      listenable: store,
-                      builder: (context, _) =>
-                          store.connecting ||
-                              storeReason != null ||
-                              store.status == StackStatus.error ||
-                              store.status == StackStatus.gone
-                          ? Padding(
-                              padding: const EdgeInsets.only(bottom: Space.s8),
-                              child: ReconnectingLine(
-                                store: store,
-                                lastActive: DateTime.tryParse(thread.activeAt),
-                                now: widget.now ?? DateTime.now(),
-                              ),
-                            )
-                          : const SizedBox.shrink(),
+                    ReconnectingLine(
+                      store: store,
+                      lastActive: DateTime.tryParse(thread.activeAt),
+                      now: widget.now ?? widget.desk.store.now,
                     ),
                   if (progress?.loading ?? false) ...[
                     Text(

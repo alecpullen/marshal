@@ -943,6 +943,61 @@ void main() {
     store.dispose();
   });
 
+  test('a quick refusal still shows the saved messages', () async {
+    final saved = Completer<SavedTranscript>();
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (sessionId, subagentId) async => _tree('s-1', 3, ['live:1']),
+      saved: () => saved.future,
+      events: () => _RecordedStream(<String>[]),
+      opener: () async =>
+          throw BridgeFailure(409, '{"error":"the session cannot be opened"}'),
+    );
+
+    store.start();
+    await _settleAll();
+    expect(store.status, StackStatus.error, reason: 'the opener refused first');
+
+    saved.complete(
+      SavedTranscript(
+        sessionID: 's-1',
+        state: 'saved',
+        stack: _tree('s-1', 1, ['saved:1']),
+      ),
+    );
+    await _settleAll();
+
+    expect(store.status, StackStatus.error);
+    expect(store.failure, 'the session cannot be opened');
+    expect(_held(store).keys, ['saved:1']);
+    store.dispose();
+  });
+
+  test('a saved tree the bridge no longer holds says it is gone', () async {
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (sessionId, subagentId) async =>
+          throw BridgeFailure(404, '{"error":"closed"}'),
+      saved: () async => SavedTranscript(
+        sessionID: 's-1',
+        state: 'saved',
+        stack: _tree('s-1', 1, ['saved:1']),
+      ),
+      events: () => _RecordedStream(<String>[]),
+      opener: () async {},
+    );
+
+    store.start();
+    await _settleAll();
+
+    expect(store.status, StackStatus.gone);
+    expect(store.connecting, isFalse, reason: 'the line offers Reopen');
+    expect(_held(store).keys, ['saved:1']);
+    store.dispose();
+  });
+
   test('a first live read that fails says so', () async {
     final store = StackStore(
       BridgeClient(_UnusedTransport()),

@@ -1448,6 +1448,7 @@ class _ShellState extends State<Shell> {
       projectsOnly: true,
       onAddProject: widget.onAddProject,
       onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+      onWarm: widget.onWarm,
       stateMessage: _tabState(),
       onSelect: (place) => _leave(() => _select(place)),
     ),
@@ -3991,6 +3992,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           : () => unawaited(_openNewProject(context)),
       onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
       onNewThread: widget.services.talks == null ? null : _newThread,
+      onWarm: widget.services.fleet.warm,
       onSelect: navigation.go,
     );
     return ConversationsFrame(

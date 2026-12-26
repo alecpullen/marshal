@@ -230,10 +230,15 @@ Future<void> main([List<String> args = const []]) async {
   // it answered on, and its reads are what the Overview's card and the inbox's
   // network and draft asks come from.
   late final SignalsStore signals;
+  // Transcripts as they were last shown, so one opened again is drawn at once.
+  // The warmer and every page share this one cache: what was read ahead is
+  // what the page reads (spec F5).
+  final stacks = StackCache();
   // The threads with Marshal on every host, and the boxes they are written in.
   final talks = TalkDesk(
     store: store,
     clientFor: (name) => _clientFor(hosts, name),
+    stacks: stacks,
     pick: pickTextFile,
     readPreference: preferenceStore?.read,
     writePreference: preferenceStore?.write,
@@ -389,8 +394,6 @@ Future<void> main([List<String> args = const []]) async {
     fleet: store,
   );
   final page = kIsWeb ? startPlaceFromPage(Uri.base) : null;
-  // Transcripts as they were last shown, so one opened again is drawn at once.
-  final stacks = StackCache();
   final warmer = TranscriptWarmer(
     cache: stacks,
     saved: (host, sessionId) =>

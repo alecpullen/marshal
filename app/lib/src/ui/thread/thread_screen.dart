@@ -1468,12 +1468,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// session is not open yet, and when it could not be opened (spec F2, F3).
   /// It draws nothing in any other state.
   Widget _reconnectingLine(StackStore store) => Padding(
-    padding: const EdgeInsets.fromLTRB(
-      Layout.pageSide,
-      0,
-      Layout.pageSide,
-      Space.s8,
-    ),
+    padding: const EdgeInsets.symmetric(horizontal: Layout.pageSide),
     child: Align(
       alignment: Alignment.topCenter,
       heightFactor: 1,

@@ -52,12 +52,21 @@ func TestSavedTranscriptOfAProjectSession(t *testing.T) {
 		}
 		return listing(map[string]any{"sessionId": "stored-1", "title": "old"}), nil
 	})
+	if err := f.ws.AddProject(root); err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+	// The Studio has already listed the project, so the saved read answers
+	// from the listing cache and must not start the control agent.
+	if _, err := f.listRoot(context.Background(), root); err != nil {
+		t.Fatalf("listRoot: %v", err)
+	}
+	f.newControl = func() (*Child, error) {
+		t.Error("a saved transcript read started the control agent")
+		return nil, errors.New("must not start")
+	}
 	f.newRuntime = func(a Agent) (*Child, error) {
 		t.Errorf("a saved transcript read started a runtime for %s", a.ID)
 		return nil, errors.New("must not start")
-	}
-	if err := f.ws.AddProject(root); err != nil {
-		t.Fatalf("AddProject: %v", err)
 	}
 	var reads [][2]string
 	f.readTranscript = func(_ context.Context, d, sessionID string) ([]byte, error) {
@@ -174,6 +183,10 @@ func TestSavedTranscriptOfNothing(t *testing.T) {
 	s := &Server{mux: http.NewServeMux(), fleet: tf.Fleet}
 	s.mux.HandleFunc("GET /api/sessions/{id}/saved", s.sessionSaved)
 
+	tf.newControl = func() (*Child, error) {
+		t.Error("a saved transcript read started the control agent")
+		return nil, errors.New("must not start")
+	}
 	for _, id := range []string{"nobody", "ctl-sess"} {
 		w := httptest.NewRecorder()
 		s.mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/sessions/"+id+"/saved", nil))

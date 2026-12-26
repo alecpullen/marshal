@@ -4643,7 +4643,7 @@ final screens = <ScreenCase>[
     ready: () => talkReconnectingScreen(),
     states: {
       for (final kind in requiredStates)
-        kind: () => talkPageScreen(state: kind),
+        kind: () => talkReconnectingScreen(state: kind),
     },
   ),
   ScreenCase(
@@ -4651,7 +4651,7 @@ final screens = <ScreenCase>[
     ready: () => talkReconnectingScreen(failed: true),
     states: {
       for (final kind in requiredStates)
-        kind: () => talkPageScreen(state: kind),
+        kind: () => talkReconnectingScreen(failed: true, state: kind),
     },
   ),
   ScreenCase(
@@ -8190,14 +8190,16 @@ final screens = <ScreenCase>[
     name: 'thread · reconnecting',
     ready: () => _reconnectingScreen(),
     states: {
-      for (final kind in requiredStates) kind: () => _threadScreen(state: kind),
+      for (final kind in requiredStates)
+        kind: () => _reconnectingScreen(state: kind),
     },
   ),
   ScreenCase(
     name: 'thread · reconnecting · failed',
     ready: () => _reconnectingScreen(failed: true),
     states: {
-      for (final kind in requiredStates) kind: () => _threadScreen(state: kind),
+      for (final kind in requiredStates)
+        kind: () => _reconnectingScreen(failed: true, state: kind),
     },
   ),
   ScreenCase(
@@ -9073,10 +9075,11 @@ StackStore _reconnectingStore({bool failed = false}) {
 /// A conversation showing its saved messages while its session opens, with
 /// the message box the line stands above (spec F1–F3). With [failed] the
 /// opening refused.
-Widget _reconnectingScreen({bool failed = false}) {
+Widget _reconnectingScreen({StateKind? state, bool failed = false}) {
   final view = ThreadViewState();
   final store = _reconnectingStore(failed: failed);
   return _threadScreen(
+    state: state,
     store: store,
     view: view,
     composer: ThreadComposer(

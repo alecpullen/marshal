@@ -31,17 +31,22 @@ func (f *Fleet) SavedTranscript(ctx context.Context, id string, threadDir func(s
 		return out, nil
 	}
 	live := func(sessionID string) (contract.SavedTranscript, error) {
+		// A session that has not been opened yet has no id of its own to
+		// name: the answer is for the id the caller asked about.
+		if strings.TrimSpace(sessionID) == "" {
+			sessionID = id
+		}
 		return contract.SavedTranscript{SessionID: sessionID, State: savedLive}, nil
 	}
 
 	// A factory worker keeps its transcript beside the work item, and the
 	// factory's own read already never starts it.
 	if a, ok := f.factoryWorkerForTranscript(id); ok {
-		wt, err := f.FactoryWorkerTranscript(ctx, id)
-		if err != nil {
-			return contract.SavedTranscript{}, err
-		}
+		wt := f.factoryWorkerTranscriptFor(ctx, a)
 		out.SessionID = a.SessionID
+		if out.SessionID == "" {
+			out.SessionID = id
+		}
 		switch wt.State {
 		case transcriptLive:
 			return live(a.SessionID)
@@ -87,7 +92,7 @@ func (f *Fleet) SavedTranscript(ctx context.Context, id string, threadDir func(s
 		if _, owned := f.ownedSessions()[id]; owned {
 			return contract.SavedTranscript{}, ErrUnknownSession
 		}
-		root, err := f.rootOfSession(ctx, id)
+		root, err := f.rootOfSessionStored(ctx, id)
 		if err != nil {
 			return contract.SavedTranscript{}, err
 		}

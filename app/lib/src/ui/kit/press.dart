@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
@@ -80,11 +81,15 @@ class _PressState extends State<Press> {
     widget.onIntent!();
   }
 
-  void _enter() {
-    setState(() => _hovered = true);
+  void _arm() {
     if (widget.onTap == null || widget.onIntent == null) return;
     _intent?.cancel();
     _intent = Timer(Motion.fast, _tellIntent);
+  }
+
+  void _enter() {
+    setState(() => _hovered = true);
+    _arm();
   }
 
   void _exit() {
@@ -156,7 +161,17 @@ class _PressState extends State<Press> {
           onEnter: (_) => _enter(),
           onExit: (_) => _exit(),
           child: Listener(
-            onPointerDown: (_) => _tellIntent(),
+            // The primary button is what opens a row. A secondary click
+            // opens its menu, and a middle click is no intent to open it.
+            // A drag-scroll press reports the primary button and cannot be
+            // told apart at pointer-down.
+            onPointerDown: (event) {
+              if (event.buttons != kPrimaryButton) return;
+              _tellIntent();
+            },
+            // A touch has no hover-exit: let the next tap tell it again.
+            onPointerUp: (_) => _told = false,
+            onPointerCancel: (_) => _told = false,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTap,

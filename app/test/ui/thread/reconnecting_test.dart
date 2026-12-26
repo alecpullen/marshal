@@ -95,7 +95,7 @@ StackSnapshot _liveTree() => const StackSnapshot(
 /// the opener refuses with the bridge's words; otherwise the opener waits
 /// until [connect] is called.
 class _Reconnect {
-  _Reconnect({this.failOpen = false, StackSnapshot? saved})
+  _Reconnect({this.failOpen = false, this.gone = false, StackSnapshot? saved})
     : saved = saved ?? _savedTree() {
     final tree = this.saved;
     store = StackStore(
@@ -114,11 +114,15 @@ class _Reconnect {
         }
         await opened.future;
       },
-      fetcher: (_, _) async => live,
+      fetcher: (_, _) async {
+        if (gone) throw BridgeFailure(404, '{"error":"closed"}');
+        return live;
+      },
     );
   }
 
   final bool failOpen;
+  final bool gone;
   String savedState = 'saved';
   StackSnapshot saved;
   StackSnapshot live = _liveTree();
@@ -300,6 +304,18 @@ void main() {
     expect(r.opens, 2, reason: 'Try again opens the session again');
     expect(find.text('This session belongs to someone else.'), findsOneWidget);
     expect(find.text(_savedWords), findsOneWidget);
+  });
+
+  testWidgets('a saved tree the bridge no longer holds offers Reopen', (
+    tester,
+  ) async {
+    final r = _Reconnect(gone: true);
+    await _pumpAgent(tester, r.store);
+    await r.connect(tester);
+
+    expect(find.text('This agent was closed while idle.'), findsOneWidget);
+    expect(find.text('Reopen'), findsOneWidget);
+    expect(find.text(_savedWords), findsOneWidget, reason: 'the messages stay');
   });
 
   testWidgets('the messages do not move when the live ones arrive', (

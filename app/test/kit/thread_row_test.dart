@@ -136,4 +136,60 @@ void main() {
     await tester.pump(Motion.fast);
     expect(told, 0);
   });
+
+  testWidgets('a disabled row tells nothing', (tester) async {
+    var told = 0;
+    await pump(tester, onIntent: () => told++);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    final centre = tester.getCenter(find.byType(ThreadRow));
+    await mouse.moveTo(centre);
+    await tester.pump();
+    await mouse.down(centre);
+    await mouse.up();
+    await tester.pump(Motion.fast);
+    expect(told, 0);
+  });
+
+  testWidgets('a second rest tells it again', (tester) async {
+    var told = 0;
+    await pump(tester, onTap: () {}, onIntent: () => told++);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(find.byType(ThreadRow)));
+    await tester.pump();
+    await tester.pump(Motion.fast);
+    expect(told, 1);
+
+    await mouse.moveTo(const Offset(400, 400));
+    await tester.pump();
+    await mouse.moveTo(tester.getCenter(find.byType(ThreadRow)));
+    await tester.pump();
+    await tester.pump(Motion.fast);
+    expect(told, 2, reason: 'the pointer left and came back');
+  });
+
+  testWidgets('a secondary click tells nothing', (tester) async {
+    var told = 0;
+    await pump(tester, onTap: () {}, onIntent: () => told++);
+    final centre = tester.getCenter(find.byType(ThreadRow));
+    tester.binding.handlePointerEvent(
+      PointerDownEvent(
+        position: centre,
+        buttons: kSecondaryButton,
+        kind: PointerDeviceKind.mouse,
+      ),
+    );
+    tester.binding.handlePointerEvent(
+      PointerUpEvent(
+        position: centre,
+        buttons: kSecondaryButton,
+        kind: PointerDeviceKind.mouse,
+      ),
+    );
+    await tester.pump();
+    expect(told, 0);
+  });
 }

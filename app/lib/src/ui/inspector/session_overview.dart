@@ -314,12 +314,7 @@ class _SessionOverviewPanelState extends State<SessionOverviewPanel> {
               Dot(status, tooltip: words),
               const SizedBox(width: Space.s8),
               Expanded(
-                child: Text(
-                  child.label,
-                  style: e.bodyStrong,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                child: CutText(child.label, style: e.bodyStrong, maxLines: 1),
               ),
               const SizedBox(width: Space.s8),
               Text('#${child.id}', style: e.monoSmall.tint(e.muted)),

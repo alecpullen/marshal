@@ -189,10 +189,9 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
                 ),
               const SizedBox(width: Space.s8),
               Expanded(
-                child: Text(
+                child: CutText(
                   age == null ? 'Saved transcript' : 'Read $age ago',
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: e.small.tint(e.muted),
                 ),
               ),

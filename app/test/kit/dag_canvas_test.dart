@@ -640,6 +640,8 @@ void main() {
       ),
       width: 1000,
     );
+    // A CutText settles its tooltip on the frame after its first layout.
+    await tester.pump();
     expect(tester.hasRunningAnimations, isFalse);
   });
 

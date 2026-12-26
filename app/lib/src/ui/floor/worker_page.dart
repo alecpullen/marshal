@@ -218,11 +218,10 @@ class WorkerPage extends StatelessWidget {
           Expanded(
             child: Tip(
               message: '${roleWords(worker.role)} · $title',
-              child: Text(
+              child: CutText(
                 '${roleWords(worker.role)} · $title',
                 style: e.title,
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
               ),
             ),
           ),

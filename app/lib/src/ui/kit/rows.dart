@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'box.dart';
+import 'cut_text.dart';
 import 'hairline.dart';
 import 'press.dart';
 import 'spark.dart';
@@ -153,18 +154,16 @@ class _Row extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      CutText(
                         row.name,
                         maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: row.mono ? e.mono : e.bodyStrong,
                       ),
                       if (row.description.isNotEmpty) ...[
                         const SizedBox(height: Space.s2),
-                        Text(
+                        CutText(
                           row.description,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: e.small.tint(e.muted),
                         ),
                       ],
@@ -186,10 +185,9 @@ class _Row extends StatelessWidget {
                   const SizedBox(width: Space.s12),
                   ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: maxValue),
-                    child: Text(
+                    child: CutText(
                       value,
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.end,
                       style: e.small.tint(e.muted),
                     ),

@@ -599,7 +599,6 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           return (words: 'In the backlog: ${entry.title}', ok: true);
         },
       },
-
       item: view,
       holds: HoldCommands.of(store, host, item.id),
       onRetryCaller: () => unawaited(store.readCaller(host)),

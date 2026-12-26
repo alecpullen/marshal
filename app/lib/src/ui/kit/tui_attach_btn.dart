@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'press.dart';
 import 'surface.dart';
 import 'tip.dart';
@@ -53,10 +54,9 @@ class TuiAttachBtn extends StatelessWidget {
                   ),
                   const SizedBox(width: Space.s4),
                   Flexible(
-                    child: Text(
+                    child: CutText(
                       text,
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: e.monoSmall.tint(e.accent),
                     ),
                   ),

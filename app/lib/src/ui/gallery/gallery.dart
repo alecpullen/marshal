@@ -206,6 +206,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Peek', [_peek()]),
         ..._section('Factory Floor', _factoryFloor(e)),
         ..._section('SectionPage', [_sectionPage()]),
+        ..._section('CutText', _cutTexts(e)),
       ],
     );
   }
@@ -349,12 +350,11 @@ class _GalleryState extends State<Gallery> {
         textBaseline: TextBaseline.alphabetic,
         children: [
           Flexible(
-            child: Text(
+            child: CutText(
               name == 'label'
                   ? 'Section label'
                   : 'Should recovery survive a daemon restart?',
               maxLines: 1,
-              overflow: TextOverflow.ellipsis,
               style: style,
             ),
           ),
@@ -362,6 +362,17 @@ class _GalleryState extends State<Gallery> {
           Text(name, style: e.monoSmall.tint(e.muted)),
         ],
       ),
+  ];
+
+  List<Widget> _cutTexts(Ember e) => [
+    SizedBox(
+      width: 96,
+      child: CutText(
+        'A sentence long enough to be cut with an ellipsis',
+        style: e.body,
+      ),
+    ),
+    SizedBox(width: 400, child: CutText('A sentence that fits', style: e.body)),
   ];
 
   List<Widget> _boxes() => [

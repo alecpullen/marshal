@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'gauge_button.dart';
 import 'hairline.dart';
@@ -54,14 +55,7 @@ class HostChip extends StatelessWidget {
             children: [
               Dot(status, tooltip: tooltip),
               const SizedBox(width: Space.s4),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.monoSmall,
-                ),
-              ),
+              Flexible(child: CutText(label, maxLines: 1, style: e.monoSmall)),
             ],
           ),
         ),
@@ -178,19 +172,9 @@ class TopBar extends StatelessWidget {
         hasSubtitle: subtitle != null,
         hasExtras: extras.isNotEmpty,
         children: [
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.strong,
-          ),
+          CutText(title, maxLines: 1, style: e.strong),
           if (subtitle != null)
-            Text(
-              subtitle!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: e.monoSmall.tint(e.muted),
-            ),
+            CutText(subtitle!, maxLines: 1, style: e.monoSmall.tint(e.muted)),
           if (extras.isNotEmpty) _ExtrasStrip(children: extras),
         ],
       ),
@@ -254,12 +238,7 @@ class TopBar extends StatelessWidget {
                     const SizedBox(width: Space.s6),
                   ],
                   Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.bodyStrong,
-                    ),
+                    child: CutText(title, maxLines: 1, style: e.bodyStrong),
                   ),
                   if (search != null) ...[
                     const SizedBox(width: Space.s6),
@@ -295,10 +274,9 @@ class TopBar extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     if (subtitle != null && !giveWay)
-                      Text(
+                      CutText(
                         subtitle!,
                         maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: e.monoSmall.tint(e.muted),
                       ),
                     if (!giveWay) ...extras,

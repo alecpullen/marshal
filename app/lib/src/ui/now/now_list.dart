@@ -505,12 +505,7 @@ class _NowListState extends State<NowList> {
         child: Row(
           children: [
             Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.label.tint(colour),
-              ),
+              child: CutText(label, maxLines: 1, style: e.label.tint(colour)),
             ),
             if (!folded) ...[
               const SizedBox(width: Space.s8),

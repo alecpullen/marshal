@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -31,6 +32,10 @@ void main() {
           await tester.pumpWidget(
             EmberApp(brightness: Brightness.light, home: build()),
           );
+          // A CutText learns it is cut after layout and adds its Tip on the
+          // next frame.
+          await tester.pump();
+          await tester.pump();
           final problems = untipped(tester);
           expect(problems, isEmpty, reason: problems.join('\n'));
         });
@@ -106,6 +111,20 @@ List<String> untipped(WidgetTester tester) {
     final tips = _countInside<Tip>(element);
     if (tips < checks) {
       problems.add('CheckStrip: $tips tooltips, $checks checks');
+    }
+  }
+
+  for (final element in find.byType(RichText).evaluate()) {
+    final render = element.renderObject;
+    if (render is! RenderParagraph || !render.didExceedMaxLines) continue;
+    final tip = _nearest<Tip>(element);
+    final tipped = tip != null && (tip.widget as Tip).message.trim().isNotEmpty;
+    final exempt = _nearestWhere(element, (e) {
+      final w = e.widget;
+      return w is CutText && !w.tip;
+    });
+    if (!tipped && exempt == null) {
+      problems.add('cut text "${render.text.toPlainText()}"');
     }
   }
 

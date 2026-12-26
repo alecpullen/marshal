@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'running_bar.dart';
 import 'vocabulary.dart';
@@ -60,19 +61,13 @@ class LiveRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  headline,
-                  style: e.bodyStrong,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                CutText(headline, style: e.bodyStrong, maxLines: 2),
                 if (detail != null) ...[
                   const SizedBox(height: Space.s2),
-                  Text(
+                  CutText(
                     detail,
                     style: (mono ? e.monoSmall : e.small).tint(e.muted),
                     maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
                 if (!failed && !inline) ...[

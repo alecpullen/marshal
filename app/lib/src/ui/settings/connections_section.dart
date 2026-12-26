@@ -655,13 +655,7 @@ class _ProbeAnswerState extends State<_ProbeAnswer> {
             padding: const EdgeInsets.only(bottom: Space.s4),
             child: Row(
               children: [
-                Expanded(
-                  child: Text(
-                    id,
-                    style: e.mono,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
+                Expanded(child: CutText(id, style: e.mono)),
                 if (window != null)
                   Padding(
                     padding: const EdgeInsets.only(right: Space.s8),

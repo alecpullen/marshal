@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'vocabulary.dart';
 
 /// One plan window of a provider: its name, how full it is from 0 to 1, and —
@@ -64,22 +65,14 @@ class ProviderBlock extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.baseline,
           textBaseline: TextBaseline.alphabetic,
           children: [
-            Expanded(
-              child: Text(
-                reading.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.title,
-              ),
-            ),
+            Expanded(child: CutText(reading.name, maxLines: 1, style: e.title)),
             if (reading.tag.isNotEmpty) ...[
               const SizedBox(width: Space.s8),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: Space.s32 * 5),
-                child: Text(
+                child: CutText(
                   reading.tag,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: e.small.tint(e.muted),
                 ),
               ),
@@ -129,12 +122,7 @@ class ProviderBlock extends StatelessWidget {
         children: [
           SizedBox(
             width: scaler.scale(Space.s32 * 3),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: e.small.tint(e.muted),
-            ),
+            child: CutText(label, maxLines: 1, style: e.small.tint(e.muted)),
           ),
           const SizedBox(width: Space.s8),
           Expanded(child: mid),

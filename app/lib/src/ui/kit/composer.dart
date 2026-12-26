@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart'
 
 import '../tokens.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'icon_btn.dart';
 import 'menu.dart';
 import 'pill.dart';
@@ -290,14 +291,7 @@ class Composer extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Flexible(
-                child: Text(
-                  pick.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.small,
-                ),
-              ),
+              Flexible(child: CutText(pick.label, maxLines: 1, style: e.small)),
               if (pick.tail.isNotEmpty)
                 Text(pick.tail, maxLines: 1, softWrap: false, style: e.small),
               const SizedBox(width: Space.s6),
@@ -324,18 +318,12 @@ class Composer extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
+                  CutText(
                     '${quote.on}: ${quote.quote}',
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: e.small.tint(e.muted),
                   ),
-                  Text(
-                    quote.text,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.small,
-                  ),
+                  CutText(quote.text, maxLines: 2, style: e.small),
                 ],
               ),
             ),

@@ -133,10 +133,9 @@ class _NowDetailState extends State<NowDetail> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: Text(
+              child: CutText(
                 widget.label ?? _toneLabel(entry),
                 maxLines: 2,
-                overflow: TextOverflow.ellipsis,
                 style: e.label.tint(tone.color(e)),
               ),
             ),
@@ -390,10 +389,9 @@ class _NowDetailState extends State<NowDetail> {
     final e = Ember.of(context);
     return Press(
       onTap: onTap,
-      builder: (context, state) => Text(
+      builder: (context, state) => CutText(
         label,
         maxLines: 1,
-        overflow: TextOverflow.ellipsis,
         style: e.small
             .tint(state.hovered ? e.fg : e.accent)
             .copyWith(decoration: TextDecoration.underline),

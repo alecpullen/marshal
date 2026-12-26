@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'brand_mark.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'hover_menu.dart';
 import 'menu.dart';
@@ -103,16 +104,10 @@ class TalkRow extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.bodyStrong,
-                    ),
-                    Text(
+                    CutText(title, maxLines: 1, style: e.bodyStrong),
+                    CutText(
                       line,
                       maxLines: card ? 2 : 1,
-                      overflow: TextOverflow.ellipsis,
                       style: e.small.tint(e.muted),
                     ),
                   ],

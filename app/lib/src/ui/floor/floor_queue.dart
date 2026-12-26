@@ -208,32 +208,25 @@ class FloorQueue extends StatelessWidget {
                   textBaseline: TextBaseline.alphabetic,
                   children: [
                     Expanded(
-                      child: Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.bodyStrong,
-                      ),
+                      child: CutText(name, maxLines: 1, style: e.bodyStrong),
                     ),
                     const SizedBox(width: Space.s8),
                     Text(laneFacts, maxLines: 1, style: e.small.tint(e.muted)),
                   ],
                 ),
                 const SizedBox(height: Space.s2),
-                Text(
+                CutText(
                   since != null
                       ? 'Unreachable since ${exactTimeLabel(since)}: its items '
                             'wait, and no effect is sent to it'
                       : 'Reachable',
                   maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                   style: e.small.tint(since != null ? e.err : e.muted),
                 ),
                 const SizedBox(height: Space.s2),
-                Text(
+                CutText(
                   rack.capacityWords,
                   maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                   style: e.small.tint(e.muted),
                 ),
               ],
@@ -300,12 +293,7 @@ class FloorQueue extends StatelessWidget {
       if (lane.step.trim().isNotEmpty) lane.step.trim(),
       if (lane.heldFor.trim().isNotEmpty) lane.heldFor.trim(),
     ].join(' · ');
-    final factsText = Text(
-      facts,
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
-      style: e.small.tint(e.muted),
-    );
+    final factsText = CutText(facts, maxLines: 2, style: e.small.tint(e.muted));
     return _row(
       context,
       onTap: open,
@@ -326,10 +314,9 @@ class FloorQueue extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
+                CutText(
                   lane.title ?? lane.itemID ?? '',
                   maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                   style: e.bodyStrong,
                 ),
                 if (facts.isNotEmpty) ...[
@@ -381,19 +368,9 @@ class FloorQueue extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  row.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.bodyStrong,
-                ),
+                CutText(row.title, maxLines: 2, style: e.bodyStrong),
                 const SizedBox(height: Space.s2),
-                Text(
-                  row.step,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.small.tint(e.muted),
-                ),
+                CutText(row.step, maxLines: 2, style: e.small.tint(e.muted)),
                 const SizedBox(height: Space.s6),
                 Wrap(
                   spacing: Space.s6,
@@ -436,12 +413,7 @@ class FloorQueue extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            row.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: e.bodyStrong,
-          ),
+          CutText(row.title, maxLines: 2, style: e.bodyStrong),
           const SizedBox(height: Space.s2),
           Text(row.reason, style: e.small.tint(e.muted)),
           if (row.waitsOn.isNotEmpty && onOpenOrder != null) ...[

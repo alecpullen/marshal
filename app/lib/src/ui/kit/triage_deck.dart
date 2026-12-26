@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'ask_card.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
@@ -80,10 +81,9 @@ class TriageCard extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: Text(
+              child: CutText(
                 eyebrow,
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: e.caption.tint(eyebrowInk),
               ),
             ),

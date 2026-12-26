@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'press.dart';
 import 'tip.dart';
@@ -63,11 +64,10 @@ class StepHeader extends StatelessWidget {
         Expanded(
           // The title has most of the row; the result keeps to its right edge.
           flex: 3,
-          child: Text(
+          child: CutText(
             headline,
             style: large ? e.title : e.bodyStrong,
             maxLines: large ? 3 : 2,
-            overflow: TextOverflow.ellipsis,
           ),
         ),
         if (result != null) ...[
@@ -75,12 +75,11 @@ class StepHeader extends StatelessWidget {
           // A result is read, not decoration: design-system.md §2 keeps
           // `faint` for what never carries information by itself.
           Expanded(
-            child: Text(
+            child: CutText(
               result,
               style: e.monoSmall.tint(resultFailed ? e.err : e.muted),
               textAlign: TextAlign.end,
               maxLines: 2,
-              overflow: TextOverflow.ellipsis,
             ),
           ),
         ],

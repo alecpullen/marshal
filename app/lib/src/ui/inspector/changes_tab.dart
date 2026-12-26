@@ -231,11 +231,10 @@ class ChangesTab extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: Text(
+              child: CutText(
                 path,
                 style: e.monoSmall.tint(e.muted),
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
               ),
             ),
             const SizedBox(width: Space.s8),
@@ -288,11 +287,10 @@ class ChangesTab extends StatelessWidget {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
+                      child: CutText(
                         'line ${comment.line} · ${comment.side}',
                         style: e.monoSmall.tint(e.muted),
                         maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                     if (comment.resolved)
@@ -310,11 +308,10 @@ class ChangesTab extends StatelessWidget {
                 ),
                 if (comment.quote.isNotEmpty) ...[
                   const SizedBox(height: Space.s6),
-                  Text(
+                  CutText(
                     comment.quote,
                     style: e.mono.tint(e.muted),
                     maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
                 const SizedBox(height: Space.s6),

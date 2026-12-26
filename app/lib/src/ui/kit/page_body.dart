@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'vocabulary.dart';
 import 'large_title.dart';
 import 'top_bar.dart';
@@ -101,12 +102,7 @@ class PageBody extends StatelessWidget {
     final heading = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: e.heading,
-        ),
+        CutText(title, maxLines: 2, style: e.heading),
         if (subtitle != null) ...[
           const SizedBox(height: Space.s4),
           Text(subtitle!, style: e.body.tint(e.muted)),

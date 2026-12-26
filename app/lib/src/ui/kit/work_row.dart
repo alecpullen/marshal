@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'ask_card.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'hairline.dart';
 import 'hover_menu.dart';
@@ -218,10 +219,9 @@ class WorkRow extends StatelessWidget {
 
   bool get _hasSentence => sentence.isNotEmpty || warning != null;
 
-  Widget _title(Ember e, {int maxLines = 1}) => Text(
+  Widget _title(Ember e, {int maxLines = 1}) => CutText(
     title,
     maxLines: maxLines,
-    overflow: TextOverflow.ellipsis,
     style: e.bodyStrong,
     strutStyle: _titleStrut(e),
   );
@@ -363,12 +363,7 @@ class WorkRow extends StatelessWidget {
           ],
           if (flush && where != null) ...[
             const SizedBox(height: Space.s2),
-            Text(
-              where,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: e.caption.tint(e.muted),
-            ),
+            CutText(where, maxLines: 1, style: e.caption.tint(e.muted)),
           ],
           // On a phone the actions sit under the sentence, in thumb reach
           // (Studio redesign D16); on desktop they sit inline, below.
@@ -634,12 +629,13 @@ class _CutText extends StatelessWidget {
 
   // The span's style goes on the Text itself, where the default style is
   // merged under it as for any other line.
-  Widget _text(TextSpan span) => Text.rich(
+  Widget _text(TextSpan span) => CutText.rich(
     TextSpan(children: span.children),
     style: span.style,
     maxLines: maxLines,
-    overflow: TextOverflow.ellipsis,
     strutStyle: strut,
+    // This widget's own tip says the whole sentence.
+    tip: false,
   );
 
   @override

@@ -253,12 +253,7 @@ class FloorTimeline extends StatelessWidget {
         child: Tip(
           message: title,
           onTapOwned: false,
-          child: Text(
-            title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: e.bodyStrong,
-          ),
+          child: CutText(title, maxLines: 2, style: e.bodyStrong),
         ),
       ),
     );

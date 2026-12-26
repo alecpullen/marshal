@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'box.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'pill.dart';
 import 'press.dart';
 import 'tip.dart';
@@ -205,10 +206,9 @@ class AskCard extends StatelessWidget {
                     Flexible(
                       child: Press(
                         onTap: onOpenSource,
-                        builder: (context, state) => Text(
+                        builder: (context, state) => CutText(
                           source,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: e.small.tint(state.hovered ? e.fg : e.muted),
                         ),
                       ),

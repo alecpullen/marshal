@@ -161,24 +161,13 @@ class _HostGrantsBlockState extends State<HostGrantsBlock> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    origin,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.bodyStrong,
-                  ),
+                  CutText(origin, maxLines: 1, style: e.bodyStrong),
                   const SizedBox(height: Space.s2),
-                  Text(
-                    project,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.small.tint(e.muted),
-                  ),
+                  CutText(project, maxLines: 1, style: e.small.tint(e.muted)),
                   const SizedBox(height: Space.s4),
-                  Text(
+                  CutText(
                     row.words,
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: e.small.tint(row.granted ? e.ok : e.muted),
                   ),
                 ],

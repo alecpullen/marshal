@@ -33,14 +33,7 @@ Widget recallMeta(
   final row = Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Flexible(
-        child: Text(
-          title,
-          style: style,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
+      Flexible(child: CutText(title, style: style, maxLines: 1)),
       Text(rest, style: style, maxLines: 1, softWrap: false),
     ],
   );

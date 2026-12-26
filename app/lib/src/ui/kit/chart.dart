@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
@@ -146,17 +147,11 @@ class Chart extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      bar.label,
-                      style: e.small,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
+                    CutText(bar.label, style: e.small, maxLines: 2),
+                    CutText(
                       _value(bar),
                       style: e.small.tint(e.muted),
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),

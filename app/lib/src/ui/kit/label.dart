@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'press.dart';
 import 'vocabulary.dart';
 
@@ -32,12 +33,7 @@ class Label extends StatelessWidget {
           child: Row(
             children: [
               Flexible(
-                child: Text(
-                  text,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.label.tint(e.muted),
-                ),
+                child: CutText(text, maxLines: 1, style: e.label.tint(e.muted)),
               ),
               if (count != null) ...[
                 const SizedBox(width: Space.s6),

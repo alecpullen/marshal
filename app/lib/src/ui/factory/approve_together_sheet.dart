@@ -967,10 +967,9 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
+                    CutText(
                       draft.title.trim().isEmpty ? draft.id : draft.title,
                       maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                       style: e.bodyStrong,
                     ),
                     if (draft.priority case final priority?

@@ -61,12 +61,7 @@ class _BacklogPickedState extends State<BacklogPicked> {
                   child: Tip(
                     message: pick.where.isEmpty ? pick.title : pick.where,
                     onTapOwned: false,
-                    child: Text(
-                      pick.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.small,
-                    ),
+                    child: CutText(pick.title, maxLines: 1, style: e.small),
                   ),
                 ),
                 IconBtn(

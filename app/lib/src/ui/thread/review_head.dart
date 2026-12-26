@@ -92,14 +92,7 @@ class ReviewHead extends StatelessWidget {
         children: [
           Text('#${pull.number}', style: e.mono.tint(e.muted)),
           const SizedBox(width: Space.s8),
-          Expanded(
-            child: Text(
-              pull.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: e.title,
-            ),
-          ),
+          Expanded(child: CutText(pull.title, maxLines: 2, style: e.title)),
           const SizedBox(width: Space.s12),
           Text('+${pull.adds}', style: e.monoSmall.tint(e.ok)),
           const SizedBox(width: Space.s6),
@@ -107,11 +100,10 @@ class ReviewHead extends StatelessWidget {
         ],
       ),
       const SizedBox(height: Space.s4),
-      Text(
+      CutText(
         '${pull.repo} · ${pull.destination} · head ${_shortHead()} · checks '
         'ran on this head',
         maxLines: 2,
-        overflow: TextOverflow.ellipsis,
         style: e.monoSmall.tint(e.muted),
       ),
     ],

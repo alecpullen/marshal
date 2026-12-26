@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'press.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -102,12 +103,7 @@ class Btn extends StatelessWidget {
             : filled
             ? e.onAccent
             : e.fg;
-        final labelText = Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: e.body.tint(ink),
-        );
+        final labelText = CutText(label, maxLines: 1, style: e.body.tint(ink));
         Widget body = Container(
           // At least 28; taller only when the text is scaled up — or when it is
           // the narrow layout's full-width action, or a phone's field.

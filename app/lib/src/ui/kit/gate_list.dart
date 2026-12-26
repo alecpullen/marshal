@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
@@ -52,20 +53,14 @@ class GateList extends StatelessWidget {
                 ),
                 const SizedBox(width: Space.s8),
                 Expanded(
-                  child: Text(
-                    check.name,
-                    style: e.body,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  child: CutText(check.name, style: e.body, maxLines: 1),
                 ),
                 if (check.detail.isNotEmpty) ...[
                   const SizedBox(width: Space.s8),
-                  Text(
+                  CutText(
                     check.detail,
                     style: e.monoSmall.tint(e.muted),
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
               ],

@@ -416,14 +416,7 @@ class NowTriageView extends StatelessWidget {
               ),
             ),
             const SizedBox(width: Space.s8),
-            Expanded(
-              child: Text(
-                entry.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.body,
-              ),
-            ),
+            Expanded(child: CutText(entry.title, maxLines: 1, style: e.body)),
             const SizedBox(width: Space.s8),
             Text(word, style: e.caption.tint(stopped ? e.err : e.warn)),
           ],

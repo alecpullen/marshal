@@ -677,10 +677,9 @@ class _FloorListView extends StatelessWidget {
                 const SizedBox(width: Space.s4),
               ],
               Flexible(
-                child: Text(
+                child: CutText(
                   group.title,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: e.label.tint(colour),
                 ),
               ),
@@ -1036,23 +1035,13 @@ class _FloorListView extends StatelessWidget {
                 const Dot(Status.failed, tooltip: 'This item is unreadable'),
                 const SizedBox(width: Space.s8),
                 Expanded(
-                  child: Text(
-                    heading,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.bodyStrong,
-                  ),
+                  child: CutText(heading, maxLines: 2, style: e.bodyStrong),
                 ),
               ],
             ),
             if (id.isNotEmpty && id != heading) ...[
               const SizedBox(height: Space.s2),
-              Text(
-                id,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.monoSmall.tint(e.muted),
-              ),
+              CutText(id, maxLines: 1, style: e.monoSmall.tint(e.muted)),
             ],
             const SizedBox(height: Space.s8),
             StateMessage.error(

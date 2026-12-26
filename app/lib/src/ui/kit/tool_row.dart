@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'press.dart';
 import 'vocabulary.dart';
@@ -66,12 +67,11 @@ class ToolRow extends StatelessWidget {
       ToolOutcome.running => e.fg,
     };
     final result = this.result;
-    Widget resultText(String value) => Text(
+    Widget resultText(String value) => CutText(
       value,
       style: e.monoSmall.tint(resultColour),
       textAlign: TextAlign.end,
       maxLines: 1,
-      overflow: TextOverflow.ellipsis,
     );
     final row = Padding(
       padding: const EdgeInsets.only(
@@ -95,24 +95,14 @@ class ToolRow extends StatelessWidget {
             // everything that is left and the row runs to its right edge.
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: Sizes.propertyLabel),
-              child: Text(
-                verb,
-                style: e.mono.tint(e.muted),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              child: CutText(verb, style: e.mono.tint(e.muted), maxLines: 1),
             )
           else
             Text(verb, style: e.mono.tint(e.muted)),
           const SizedBox(width: Space.s8),
           Expanded(
             flex: showStatus ? 3 : 1,
-            child: Text(
-              target,
-              style: e.mono,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+            child: CutText(target, style: e.mono, maxLines: 1),
           ),
           if (result != null) ...[
             const SizedBox(width: Space.s12),

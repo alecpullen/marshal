@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'ask_card.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
@@ -166,12 +167,16 @@ class _ExcerptState extends State<_Excerpt> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                widget.text,
-                style: e.mono,
-                maxLines: cut && !_all ? _lines : null,
-                overflow: cut && !_all ? TextOverflow.ellipsis : null,
-              ),
+              if (cut && !_all)
+                // Show all sits directly under the excerpt (spec T3).
+                CutText(
+                  widget.text,
+                  style: e.mono,
+                  maxLines: _lines,
+                  tip: false,
+                )
+              else
+                Text(widget.text, style: e.mono),
               if (cut) ...[
                 const SizedBox(height: Space.s8),
                 Btn(

@@ -1070,13 +1070,7 @@ class _ProviderFormState extends State<ProviderForm> with _Submitting {
               padding: const EdgeInsets.only(bottom: Space.s4),
               child: Row(
                 children: [
-                  Expanded(
-                    child: Text(
-                      '$name/$id',
-                      style: e.mono,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
+                  Expanded(child: CutText('$name/$id', style: e.mono)),
                   if (window != null)
                     Text('$window tokens', style: e.small.tint(e.muted)),
                 ],

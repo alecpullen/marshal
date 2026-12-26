@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'box.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'hairline.dart';
 import 'press.dart';
@@ -144,10 +145,9 @@ class Lanes extends StatelessWidget {
             Dot(cell.status, tooltip: cell.status.word),
             const SizedBox(width: Space.s6),
             Flexible(
-              child: Text(
+              child: CutText(
                 cell.words,
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: cell.selected ? e.bodyStrong : e.small,
               ),
             ),
@@ -155,12 +155,7 @@ class Lanes extends StatelessWidget {
         ),
         if (note != null && note.isNotEmpty) ...[
           const SizedBox(height: Space.s2),
-          Text(
-            note,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: e.monoSmall.tint(e.muted),
-          ),
+          CutText(note, maxLines: 2, style: e.monoSmall.tint(e.muted)),
         ],
       ],
     );

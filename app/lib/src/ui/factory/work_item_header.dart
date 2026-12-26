@@ -187,34 +187,15 @@ class WorkItemHeader extends StatelessWidget {
     final muted = e.small.tint(e.muted);
     if (_underBar(context)) return _barMeta(context);
     final parts = <Widget>[
-      Flexible(
-        child: Text(
-          meta.stageWords,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: muted,
-        ),
-      ),
+      Flexible(child: CutText(meta.stageWords, maxLines: 1, style: muted)),
       if (meta.host case final host? when host.isNotEmpty) ...[
         Text(' · ', style: muted),
-        Flexible(
-          child: Text(
-            host,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: muted,
-          ),
-        ),
+        Flexible(child: CutText(host, maxLines: 1, style: muted)),
       ],
       if (meta.model case final model? when model.isNotEmpty) ...[
         Text(' · ', style: muted),
         Flexible(
-          child: Text(
-            model,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.mono.tint(e.muted),
-          ),
+          child: CutText(model, maxLines: 1, style: e.mono.tint(e.muted)),
         ),
       ],
       if (meta.pr case final pr? when pr.isNotEmpty) ...[
@@ -226,12 +207,7 @@ class WorkItemHeader extends StatelessWidget {
       if (meta.spend case final spend? when spend.isNotEmpty) ...[
         Text(' · ', style: muted),
         Flexible(
-          child: Text(
-            spend,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.mono.tint(e.muted),
-          ),
+          child: CutText(spend, maxLines: 1, style: e.mono.tint(e.muted)),
         ),
       ],
     ];
@@ -285,10 +261,9 @@ class WorkItemHeader extends StatelessWidget {
   }
 
   Widget _link(String words, {required TextStyle style, VoidCallback? onTap}) {
-    final text = Text(
+    final text = CutText(
       words,
       maxLines: 1,
-      overflow: TextOverflow.ellipsis,
       style: onTap == null
           ? style
           : style.copyWith(decoration: TextDecoration.underline),

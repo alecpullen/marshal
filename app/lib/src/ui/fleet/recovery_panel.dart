@@ -225,12 +225,7 @@ class _RecoveryCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: Text(
-                  row.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.bodyStrong,
-                ),
+                child: CutText(row.title, maxLines: 2, style: e.bodyStrong),
               ),
               const SizedBox(width: Space.s12),
               Pill(row.stateWord),
@@ -244,12 +239,7 @@ class _RecoveryCard extends StatelessWidget {
           ],
           if (checkout.isNotEmpty) ...[
             const SizedBox(height: Space.s8),
-            Text(
-              checkout,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: e.monoSmall.tint(e.faint),
-            ),
+            CutText(checkout, maxLines: 2, style: e.monoSmall.tint(e.faint)),
           ],
           if (resume || pause || onOpen != null) ...[
             const SizedBox(height: Space.s12),

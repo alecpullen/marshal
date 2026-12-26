@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'icon_btn.dart';
 import 'running_bar.dart';
@@ -770,10 +771,9 @@ class _DagNodeCard extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: Text(
+                child: CutText(
                   node.badge,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: e.monoSmall.tint(e.muted),
                 ),
               ),
@@ -782,21 +782,15 @@ class _DagNodeCard extends StatelessWidget {
               const SizedBox(width: Space.s4),
               Flexible(
                 flex: 3,
-                child: Text(
+                child: CutText(
                   word,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: e.caption.tint(e.muted),
                 ),
               ),
             ],
           ),
-          Text(
-            node.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.bodyStrong,
-          ),
+          CutText(node.title, maxLines: 1, style: e.bodyStrong),
           Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -805,20 +799,18 @@ class _DagNodeCard extends StatelessWidget {
                 children: [
                   Expanded(
                     flex: 2,
-                    child: Text(
+                    child: CutText(
                       node.workerLabel,
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: e.monoSmall.tint(e.muted),
                     ),
                   ),
                   if (node.metricLabel.isNotEmpty) ...[
                     const SizedBox(width: Space.s6),
                     Flexible(
-                      child: Text(
+                      child: CutText(
                         node.metricLabel,
                         maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.end,
                         style: e.monoSmall.tint(e.muted),
                       ),

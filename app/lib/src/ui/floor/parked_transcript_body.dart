@@ -120,6 +120,12 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
       builder: (context, _) {
         final store = widget.store;
         final padded = const EdgeInsets.all(Space.s16);
+        // The latch lasts only while a read is in flight: once the store
+        // leaves `loading` its answer has been given, and a later retry starts
+        // afresh from the record as it then stands.
+        if (store.status != ParkedTranscriptStatus.loading) {
+          _latchedLive = false;
+        }
         return switch (store.status) {
           ParkedTranscriptStatus.live => widget.live(),
           ParkedTranscriptStatus.loading => _loading(padded),

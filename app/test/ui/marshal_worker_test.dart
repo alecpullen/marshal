@@ -904,6 +904,76 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('a retry after a failure starts from the record as it then '
+      'stands', (tester) async {
+    final first = Completer<FactoryWorkerTranscript>();
+    final retry = Completer<FactoryWorkerTranscript>();
+    var calls = 0;
+    final store = ParkedTranscriptStore(
+      () => switch (++calls) {
+        1 => first.future,
+        2 => Future<FactoryWorkerTranscript>.error(Exception('again')),
+        _ => retry.future,
+      },
+    );
+    final items = <FactoryItem>[_workerItem()];
+    final factory = _ShownFactory({'local': items});
+    addTearDown(factory.dispose);
+    await pumpKit(
+      tester,
+      WorkerPage(
+        host: 'local',
+        id: 'ag-a',
+        view: ThreadViewState(),
+        density: Density.reading,
+        now: now,
+        factory: factory,
+        parkedTranscriptFor: (_, _) => store,
+        live: (_, _, _) => const Text('Live conversation'),
+      ),
+      width: 900,
+      height: 1000,
+    );
+    await settle(tester);
+    expect(find.text('Live conversation'), findsOneWidget);
+
+    // The first read fails and the record moves to parked before the retry.
+    first.completeError(Exception('boom'));
+    await settle(tester);
+    expect(find.text('Try again'), findsOneWidget);
+    items
+      ..clear()
+      ..add(_workerItem(parked: true));
+    factory.notifyListeners();
+    await settle(tester);
+    expect(find.text('Try again'), findsOneWidget);
+
+    await tester.tap(find.text('Try again'));
+    await settle(tester);
+
+    // The retry's latch starts fresh: the parked record decides, so the page
+    // waits with the task's shape rather than reusing the old live promise.
+    expect(find.text('Live conversation'), findsNothing);
+    final loading = tester
+        .widgetList<StateMessage>(find.byType(StateMessage))
+        .where((m) => m.kind == StateKind.loading);
+    expect(loading, isNotEmpty);
+    expect(loading.first.shape, LoadingShape.task);
+
+    retry.complete(
+      FactoryWorkerTranscript(
+        agentID: 'ag-a',
+        state: 'parked',
+        stack: snapshotOf(session: 'sess-a', line: 'Saved worker line'),
+        readAt: '2026-11-17T11:56:00Z',
+      ),
+    );
+    await settle(tester);
+    expect(find.textContaining('Saved worker line'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }
 
 /// A Factory store that counts every item hold the detail takes and releases.

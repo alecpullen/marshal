@@ -329,6 +329,58 @@ void main() {
     store.dispose();
   });
 
+  // A replaced agent process numbers its tree from 1 again.
+  test(
+    'a tree from a restarted agent replaces one with a higher rev',
+    () async {
+      final fetcher = _Fetcher(_tree('s-1', 38, ['turn:1']));
+      final store = _store(fetcher);
+      await store.refresh();
+      expect(store.rev, 38);
+
+      fetcher.snapshot = _tree('s-1', 1, ['turn:1', 'turn:2']);
+      await store.refresh();
+      expect(store.rev, 1);
+      expect(store.roots, ['turn:1', 'turn:2']);
+
+      store.onUpdate({
+        'kind': 'stack_patch',
+        'rev': 2,
+        'baseRev': 1,
+        'roots': ['turn:1', 'turn:2', 'turn:3'],
+        'upsert': [
+          {'id': 'turn:3', 'kind': 'turn'},
+        ],
+      });
+      expect(store.roots, ['turn:1', 'turn:2', 'turn:3']);
+      store.dispose();
+    },
+  );
+
+  test('an agent restarted under an open stream is read again', () async {
+    final fetcher = _Fetcher(_tree('s-1', 38, ['turn:1']));
+    final stream = _RecordedStream(<String>[]);
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: fetcher.call,
+      events: () => stream,
+    );
+    store.start();
+    await _settleAll();
+    final calls = fetcher.calls;
+
+    fetcher.snapshot = _tree('s-1', 1, ['turn:1', 'turn:2']);
+    stream._events.add(
+      const StreamEvent(id: 9, data: '{"type":"bridge_restarted"}'),
+    );
+    await _settleAll();
+
+    expect(fetcher.calls, calls + 1);
+    expect(store.roots, ['turn:1', 'turn:2']);
+    store.dispose();
+  });
+
   test('recorded sequence ends equal to its final snapshot', () async {
     for (final name in const ['turn-arrives.json', 'turn-settles.json']) {
       final sequence = _Sequence.load(name);

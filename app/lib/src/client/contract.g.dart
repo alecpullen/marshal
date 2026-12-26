@@ -17573,6 +17573,7 @@ class FactoryHostSettings {
     this.workerEnv,
     this.waitForFullSpeed,
     this.backlogCheck,
+    this.quickDecisions,
   });
 
   final int lanes;
@@ -17669,6 +17670,9 @@ class FactoryHostSettings {
   final bool? waitForFullSpeed;
   /// BacklogCheck is the background check of review notes. Absent is off.
   final FactoryBacklogCheck? backlogCheck;
+  /// QuickDecisions names the model that answers small yes/no questions for
+  /// the factory. Nil means none is chosen.
+  final FactoryQuickDecisions? quickDecisions;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -17706,6 +17710,10 @@ class FactoryHostSettings {
       backlogCheck: _objectOrNull(
         json['backlogCheck'],
         FactoryBacklogCheck.fromJson,
+      ),
+      quickDecisions: _objectOrNull(
+        json['quickDecisions'],
+        FactoryQuickDecisions.fromJson,
       ),
     );
   }
@@ -17771,6 +17779,37 @@ class FactoryHostSettings {
     }
     if (backlogCheck != null) {
       json['backlogCheck'] = backlogCheck!.toJson();
+    }
+    if (quickDecisions != null) {
+      json['quickDecisions'] = quickDecisions!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryQuickDecisions is a decision model and the one to try when it does
+/// not answer, each "&lt;provider&gt;/&lt;model&gt;" (quick decisions spec Q1).
+class FactoryQuickDecisions {
+  const FactoryQuickDecisions({
+    required this.model,
+    this.fallback,
+  });
+
+  final String model;
+  final String? fallback;
+
+  factory FactoryQuickDecisions.fromJson(Map<String, dynamic> json) {
+    return FactoryQuickDecisions(
+      model: json['model'] as String,
+      fallback: json['fallback'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (fallback != null) {
+      json['fallback'] = fallback;
     }
     return json;
   }
@@ -30663,6 +30702,7 @@ class PictureReview {
     required this.projectURL,
     required this.tokenRef,
     required this.model,
+    this.firstLook,
     this.unknown = const {},
   });
 
@@ -30674,6 +30714,9 @@ class PictureReview {
   final String tokenRef;
   /// Model is the provider/model that looks at the pictures.
   final String model;
+  /// FirstLook is how quick decisions take part: "" is off, "record" keeps
+  /// their answers, "decide" lets them take the first look (spec Q2).
+  final String? firstLook;
 
   /// JSON members this build does not name, kept so a round trip
   /// writes back what the bridge said.
@@ -30681,7 +30724,7 @@ class PictureReview {
 
   factory PictureReview.fromJson(Map<String, dynamic> json) {
     final unknown = <String, dynamic>{};
-    const known = <String>{'enabled', 'projectUrl', 'tokenRef', 'model'};
+    const known = <String>{'enabled', 'projectUrl', 'tokenRef', 'model', 'firstLook'};
     for (final entry in json.entries) {
       if (!known.contains(entry.key)) unknown[entry.key] = entry.value;
     }
@@ -30690,6 +30733,7 @@ class PictureReview {
       projectURL: json['projectUrl'] as String,
       tokenRef: json['tokenRef'] as String,
       model: json['model'] as String,
+      firstLook: json['firstLook'] as String?,
       unknown: unknown,
     );
   }
@@ -30700,6 +30744,9 @@ class PictureReview {
     json['projectUrl'] = projectURL;
     json['tokenRef'] = tokenRef;
     json['model'] = model;
+    if (firstLook != null) {
+      json['firstLook'] = firstLook;
+    }
     return json;
   }
 }

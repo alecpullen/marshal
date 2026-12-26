@@ -586,6 +586,45 @@ func (c *FactoryController) reconcileCompletionStep(ctx context.Context, item Fa
 	return c.stopCompletionStep(item.ID, n, "uncertain", reason)
 }
 
+// readyMergeDraft takes the item's own delivery pull request out of draft for a
+// merge a person authorized, and answers the pull request as it reads
+// afterwards. A pull request that is not a draft is answered unchanged and
+// nothing is sent. The reason is empty when the merge may go on, and otherwise
+// says why it may not (spec D1, D3, D5).
+func (c *FactoryController) readyMergeDraft(ctx context.Context, item FactoryItem, step FactoryMergeStep, forge FactoryForge, repo Repo, pr FactoryPR, cred Credential) (FactoryPR, string) {
+	if !pr.Draft {
+		return pr, ""
+	}
+	if !factoryDeliveryStep(item, step) {
+		return pr, fmt.Sprintf("pull request #%d is still a draft; mark it ready on the forge, then merge again", step.Number)
+	}
+	if err := forge.SetFactoryDraft(ctx, repo, pr, false, cred); err != nil {
+		return pr, fmt.Sprintf("pull request #%d could not be taken out of draft: %v", step.Number, err)
+	}
+	after, err := forge.GetFactoryPR(ctx, repo, step.Number, cred)
+	if err != nil {
+		return pr, fmt.Sprintf("pull request #%d could not be read after it was taken out of draft: %v", step.Number, err)
+	}
+	if factoryForgeID(after) != factoryMergeStepID(step) || after.HeadSHA != step.HeadSHA || after.BaseRef != step.BaseRef || after.State != "open" || after.Draft {
+		return after, fmt.Sprintf("pull request #%d changed while it was taken out of draft; refresh the review", step.Number)
+	}
+	return after, ""
+}
+
+// restoreMergeDraft puts the item's own delivery pull request back in draft
+// after the forge refused its merge, when the journal still holds it as one,
+// because the ready step only accepts a draft (spec D4). It answers the text to
+// add to the refusal when the draft could not be restored, and "" otherwise.
+func (c *FactoryController) restoreMergeDraft(ctx context.Context, item FactoryItem, step FactoryMergeStep, forge FactoryForge, repo Repo, pr FactoryPR, cred Credential) string {
+	if !factoryDeliveryStep(item, step) || !item.PRs[len(item.PRs)-1].Draft || pr.State != "open" || pr.Draft {
+		return ""
+	}
+	if err := forge.SetFactoryDraft(ctx, repo, pr, true, cred); err != nil {
+		return fmt.Sprintf("; the pull request could not be put back in draft: %v", err)
+	}
+	return ""
+}
+
 // runCompletionStep prepares and dispatches one reviewed merge.
 //
 // The fresh read comes first: a pull request that moved, closed or already
@@ -641,6 +680,10 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 			return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("checks for pull request #%d at %s are %s", step.Number, factorySeedShortSHA(step.HeadSHA), state))
 		}
 	}
+	pr, draftReason := c.readyMergeDraft(ctx, item, step, forge, repo, pr, cred)
+	if draftReason != "" {
+		return c.stopCompletionStep(item.ID, n, "failed", draftReason)
+	}
 	if wrote, err := c.setCompletionStepState(item.ID, n, "prepared", ""); err != nil || !wrote {
 		return err
 	}
@@ -666,14 +709,18 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 		return c.confirmCompletionStep(item.ID, n, after, "merged")
 	}
 	if errors.Is(mergeErr, ErrFactoryMergeRejected) {
+		restore := ""
+		if afterErr == nil {
+			restore = c.restoreMergeDraft(ctx, item, step, forge, repo, after, cred)
+		}
 		if factoryMergeRefusedForConflict(mergeErr) {
 			// The forge refused because the pull request conflicts with its base:
 			// the batch stops with that said, and the conflict is journalled as a
 			// detection, so the item is repaired instead of left looking ready.
-			reason := fmt.Sprintf("pull request #%d conflicts with %s, so the forge refused the merge (%s); the factory is sending the implementer to resolve the conflict, and the merge can be tried again once the item is ready", step.Number, step.BaseRef, mergeErr.Error())
+			reason := fmt.Sprintf("pull request #%d conflicts with %s, so the forge refused the merge (%s); the factory is sending the implementer to resolve the conflict, and the merge can be tried again once the item is ready", step.Number, step.BaseRef, mergeErr.Error()) + restore
 			return c.stopCompletionStepConflict(item.ID, n, "failed", reason)
 		}
-		return c.stopCompletionStep(item.ID, n, "failed", mergeErr.Error())
+		return c.stopCompletionStep(item.ID, n, "failed", mergeErr.Error()+restore)
 	}
 	reason := fmt.Sprintf("the merge of #%d is not proven", step.Number)
 	if afterErr != nil {

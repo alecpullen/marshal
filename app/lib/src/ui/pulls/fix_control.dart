@@ -38,7 +38,7 @@ PrActions pullCardActions(
       : merge ??
             () => unawaited(confirmMerge(context, pull: pull, model: model)),
   mergeNote: pull.fromFactoryItem ? workItemMergeNote : null,
-  openOnForge: openOnForge,
+  openOnForge: openOnForge ?? LinkOpener.forAddress(context, pull.address),
   fullLog: fullLog,
   watch: watch,
   openSource: openSource,

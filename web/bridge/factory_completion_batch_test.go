@@ -44,6 +44,10 @@ type batchForge struct {
 	ciHeads    []string
 	ci         *FactoryCI
 	ciErr      error
+	// drafts records every SetFactoryDraft value, and draftErr is what that
+	// call answers when set.
+	drafts   []bool
+	draftErr error
 }
 
 func (f *batchForge) ObserveFactoryCI(_ context.Context, _ Repo, head string, _ Credential) (FactoryCI, error) {
@@ -61,8 +65,16 @@ func (f *batchForge) FindFactoryPR(context.Context, Repo, string, string, Creden
 	return nil, errors.New("merge batches do not find pull requests")
 }
 
-func (f *batchForge) SetFactoryDraft(context.Context, Repo, FactoryPR, bool, Credential) error {
-	return errors.New("merge batches do not set drafts")
+func (f *batchForge) SetFactoryDraft(_ context.Context, _ Repo, pr FactoryPR, draft bool, _ Credential) error {
+	f.drafts = append(f.drafts, draft)
+	if f.draftErr != nil {
+		return f.draftErr
+	}
+	if stored, ok := f.prs[pr.Number]; ok {
+		stored.Draft = draft
+		f.prs[pr.Number] = stored
+	}
+	return nil
 }
 
 func (f *batchForge) GetFactoryPR(_ context.Context, _ Repo, number int, _ Credential) (FactoryPR, error) {

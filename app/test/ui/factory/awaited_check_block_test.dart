@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/work_item_model.dart'
     show FactoryAwaitedCheck;
 import 'package:marshal_app/src/ui/factory/awaited_check_block.dart';
+import 'package:marshal_app/src/ui/kit/kit.dart';
 
 import '../../support/kit.dart';
 
@@ -45,6 +46,22 @@ void main() {
     await tester.pump();
 
     expect(copied, 'https://argos.example.com/approval/1');
+  });
+
+  testWidgets('Open link opens the approval', (tester) async {
+    final opened = <Uri>[];
+    await pumpKit(
+      tester,
+      LinkOpener(
+        open: opened.add,
+        child: const AwaitedCheckBlock(check: check),
+      ),
+    );
+
+    await tester.tap(find.text('Open link'));
+    await tester.pump();
+
+    expect(opened, [Uri.parse('https://argos.example.com/approval/1')]);
   });
 
   testWidgets('a check with no link offers no copy', (tester) async {

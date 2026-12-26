@@ -10,6 +10,7 @@ import 'src/client/bridge_client.dart';
 import 'src/client/contract.g.dart';
 import 'src/client/fleet_profiles.dart';
 import 'src/client/host.dart';
+import 'src/client/link_opener.dart';
 import 'src/client/host_discovery_stub.dart'
     if (dart.library.io) 'src/client/host_discovery_io.dart';
 import 'src/client/platform.dart' show isPhone, runsLocalDaemon;
@@ -966,6 +967,10 @@ Future<void> main([List<String> args = const []]) async {
           // The Defaults tab's model pickers offer the refs this host
           // serves, read the same way the retry card reads them.
           readModels: () => retryModelChoices(client),
+          readQuickDecisions: () async => (await client.factoryHostSettings())
+              .settings
+              .quickDecisions
+              ?.model,
           // The expected-checks editor writes checks for the project's own
           // forge: its repository says which one, and a Gitea or Forgejo
           // repository reports CI as commit statuses.
@@ -1010,40 +1015,43 @@ Future<void> main([List<String> args = const []]) async {
   );
   usePathUrlStrategy();
   runApp(
-    AnimatedBuilder(
-      animation: Listenable.merge([preferences, appMode]),
-      builder: (context, _) => askFirst
-          ? EmberApp(
-              brightness: preferences.brightness,
-              home: FirstRunScreen(
-                onRunHere: () async {
-                  await installLocalDaemon();
-                  appMode.choose(AppMode.runHere);
-                },
-                onConnect: (name, address) async {
-                  final url = urlHostAddress(address);
-                  if (url == null) {
-                    return const FirstRunAnswer.failed(
-                      'That is not an address. Use the one the daemon’s proxy '
-                      'publishes, such as https://box.tailnet.ts.net',
+    LinkOpener(
+      open: addressOpener(),
+      child: AnimatedBuilder(
+        animation: Listenable.merge([preferences, appMode]),
+        builder: (context, _) => askFirst
+            ? EmberApp(
+                brightness: preferences.brightness,
+                home: FirstRunScreen(
+                  onRunHere: () async {
+                    await installLocalDaemon();
+                    appMode.choose(AppMode.runHere);
+                  },
+                  onConnect: (name, address) async {
+                    final url = urlHostAddress(address);
+                    if (url == null) {
+                      return const FirstRunAnswer.failed(
+                        'That is not an address. Use the one the daemon’s proxy '
+                        'publishes, such as https://box.tailnet.ts.net',
+                      );
+                    }
+                    final answer = await probeUrlHost(url);
+                    final failure = answer.failure;
+                    if (failure != null) return FirstRunAnswer.failed(failure);
+                    final given = name.trim();
+                    urlHosts.add(
+                      UrlHost(name: given.isEmpty ? url.host : given, url: url),
                     );
-                  }
-                  final answer = await probeUrlHost(url);
-                  final failure = answer.failure;
-                  if (failure != null) return FirstRunAnswer.failed(failure);
-                  final given = name.trim();
-                  urlHosts.add(
-                    UrlHost(name: given.isEmpty ? url.host : given, url: url),
-                  );
-                  appMode.choose(AppMode.connect);
-                  return FirstRunAnswer.answered(version: answer.version);
-                },
+                    appMode.choose(AppMode.connect);
+                    return FirstRunAnswer.answered(version: answer.version);
+                  },
+                ),
+              )
+            : EmberApp.router(
+                brightness: preferences.brightness,
+                routerConfig: router,
               ),
-            )
-          : EmberApp.router(
-              brightness: preferences.brightness,
-              routerConfig: router,
-            ),
+      ),
     ),
   );
   factory.start();

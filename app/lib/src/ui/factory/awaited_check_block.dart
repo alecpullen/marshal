@@ -1,10 +1,8 @@
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
-
 import '../../model/work_item_model.dart' show FactoryAwaitedCheck;
 import '../kit/kit.dart';
 
 /// The check outside Marshal that waits for the person: its name, its own words, and its
-/// link with *Copy link* (spec W5).
+/// link with *Open link* and *Copy link* (spec W5, open-link D1).
 class AwaitedCheckBlock extends StatelessWidget {
   const AwaitedCheckBlock({super.key, required this.check});
 
@@ -28,17 +26,7 @@ class AwaitedCheckBlock extends StatelessWidget {
         ],
         if (url.isNotEmpty) ...[
           const SizedBox(height: Space.s12),
-          Row(
-            children: [
-              Expanded(child: Text(url, style: e.mono)),
-              const SizedBox(width: Space.s8),
-              Btn(
-                'Copy link',
-                icon: Glyphs.doc_on_doc,
-                onTap: () => Clipboard.setData(ClipboardData(text: url)),
-              ),
-            ],
-          ),
+          LinkActions(address: url),
         ],
         const SizedBox(height: Space.s12),
         Text(

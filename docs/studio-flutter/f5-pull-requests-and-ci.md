@@ -361,9 +361,9 @@ draft of the card mapping and it was moved into `PullView`.
   shipping, the agent that made the pull request has finished its turn, and
   steering one would redirect nothing. Both carry the same text. The button is
   disabled with a tooltip when no thread is left to hear it.
-- **Open on forge** is drawn disabled: the app's lanes have no URL opener, and
-  a button that cannot open anything is not drawn as working. A later phase
-  with a browser integration wires it.
+- **Open on forge** opens the pull request on its forge. It is off only in a
+  build that cannot open an address (open-link D4, D7), where the button is
+  drawn disabled.
 - **The review head's report** appears when the record carries one. Only the
   detail route fills it and only a factory item has one, so an agent thread
   shows none until F6's work items read the detail route.

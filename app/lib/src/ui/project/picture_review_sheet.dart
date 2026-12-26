@@ -51,13 +51,19 @@ class _PictureReviewState extends ChangeNotifier {
     enabled = draft?.pictureReviewEnabled ?? false;
     projectUrl = draft?.pictureReviewProjectUrl ?? '';
     modelRef = draft?.pictureReviewModel ?? '';
+    firstLook = _firstLookOf(draft?.pictureReviewFirstLook ?? '');
     url.text = projectUrl;
   }
+
+  /// Only the three modes the bridge accepts; anything else is off.
+  static String _firstLookOf(String mode) =>
+      mode == 'record' || mode == 'decide' ? mode : '';
 
   final ProjectModel model;
   bool enabled = false;
   String projectUrl = '';
   String modelRef = '';
+  String firstLook = '';
   bool saving = false;
   bool replacing = false;
   bool _disposed = false;
@@ -136,6 +142,7 @@ class _PictureReviewState extends ChangeNotifier {
     final wantEnabled = enabled;
     final wantUrl = projectUrl.trim();
     final wantModel = modelRef.trim();
+    final wantFirstLook = _firstLookOf(firstLook);
     final wantRef = pictureReviewTokenRef(wantUrl);
     final startDraft = model.draft;
     final storedRef = startDraft?.pictureReviewTokenRef.trim() ?? '';
@@ -187,6 +194,9 @@ class _PictureReviewState extends ChangeNotifier {
       }
       if (current.pictureReviewModel != wantModel) {
         model.setPictureReviewModel(wantModel);
+      }
+      if (current.pictureReviewFirstLook != wantFirstLook) {
+        model.setPictureReviewFirstLook(wantFirstLook);
       }
       if (context.mounted) Navigator.maybePop(context);
     } catch (cause) {
@@ -298,6 +308,41 @@ class _PictureReviewBody extends StatelessWidget {
           'in Argos.',
           style: e.small.tint(e.muted),
         ),
+        if (state.enabled) ...[
+          const SizedBox(height: Space.s16),
+          const Label('First look by quick decisions'),
+          const SizedBox(height: Space.s8),
+          Segmented(
+            labels: const ['Off', 'Record only', 'On'],
+            index: switch (state.firstLook) {
+              'record' => 1,
+              'decide' => 2,
+              _ => 0,
+            },
+            onChanged: (i) {
+              state.firstLook = const ['', 'record', 'decide'][i];
+              state.changed();
+            },
+          ),
+          const SizedBox(height: Space.s8),
+          Text(switch (state.firstLook) {
+            'record' =>
+              'Quick decisions answer too, and only the check\u2019s words '
+                  'change.',
+            'decide' =>
+              'Quick decisions look first. The model above checks what they '
+                  'flag.',
+            _ => 'The model above looks at every picture.',
+          }, style: e.small.tint(e.muted)),
+          if (!state.model.hasQuickDecisionsModel) ...[
+            const SizedBox(height: Space.s8),
+            Text(
+              'Choose a quick decisions model in Settings \u203a Inference '
+              'first.',
+              style: e.small.tint(e.warn),
+            ),
+          ],
+        ],
         if (missing != null) ...[
           const SizedBox(height: Space.s8),
           Text(missing, style: e.small.tint(e.warn)),

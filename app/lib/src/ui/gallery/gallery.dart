@@ -88,6 +88,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Box', _boxes()),
         ..._section('Hairline', _hairlines()),
         ..._section('Btn', _buttons()),
+        ..._section('LinkActions', _linkActions()),
         ..._section('SplitBtn', _splitButtons()),
         ..._section('IconBtn', _iconButtons()),
         ..._section('NewButton', _newButtons()),
@@ -433,6 +434,13 @@ class _GalleryState extends State<Gallery> {
       Btn('Discard'),
       Btn('Open on forge', icon: Glyphs.arrow_up_right),
     ]),
+  ];
+
+  List<Widget> _linkActions() => [
+    LinkOpener(
+      open: (_) {},
+      child: const LinkActions(address: 'https://argos.example.com/approval/1'),
+    ),
   ];
 
   List<Widget> _iconButtons() => [

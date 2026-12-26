@@ -78,7 +78,19 @@ func (d deliveryAdapter) Cancel(ctx context.Context, i FactoryItem) error {
 }
 
 func (d deliveryAdapter) Observe(ctx context.Context, i FactoryItem) (FactoryObservation, error) {
-	return d.h.effects.Observe(ctx, i)
+	o, err := d.h.effects.Observe(ctx, i)
+	if err == nil {
+		// forcePRHead makes the ready fixture's pull request report a foreign
+		// head; both reads must agree on it so the ownership stop fires at once
+		// instead of waiting for the forge to catch up (spec D1).
+		d.h.mu.Lock()
+		force := d.h.forcePRHead
+		d.h.mu.Unlock()
+		if force {
+			o.RemoteHead = "external-head"
+		}
+	}
+	return o, err
 }
 func (d deliveryAdapter) Execute(ctx context.Context, i FactoryItem, e FactoryEffect) (FactoryOutcome, error) {
 	h := d.h
@@ -641,6 +653,21 @@ func TestFactoryEndToEndInterrupted(t *testing.T) {
 		h.mu.Lock()
 		h.forcePRHead = true
 		h.mu.Unlock()
+		// Age the item's own publish past the settle window so the agreeing
+		// foreign head is a real change, as it would be minutes later (spec D2).
+		aged := time.Now().Add(-3 * time.Minute)
+		var err error
+		i, err = h.store.Update(i.ID, "fixture-age-publish", i.Version, json.RawMessage(`{"kind":"fixture_age_publish"}`), func(dst *FactoryItem) error {
+			for n := range dst.History {
+				if dst.History[n].Kind == "effect_completed" && (dst.History[n].Message == "publish" || dst.History[n].Message == "restack") {
+					dst.History[n].At = aged
+				}
+			}
+			return nil
+		}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
 		h.loseKind = "set_draft"
 		h.controller.monitorReadyOnce(context.Background())
 		i = h.tick()

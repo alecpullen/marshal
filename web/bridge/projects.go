@@ -292,6 +292,11 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 		pr.ProjectURL = strings.TrimSpace(pr.ProjectURL)
 		pr.TokenRef = strings.TrimSpace(pr.TokenRef)
 		pr.Model = strings.TrimSpace(pr.Model)
+		switch pr.FirstLook {
+		case "", "record", "decide":
+		default:
+			return ProjectSettings{}, Repo{}, fmt.Errorf("%w: pictureReview.firstLook must be off, record or decide", errInvalidProjectSettings)
+		}
 		if pr.ProjectURL != "" {
 			if _, err := parseArgosProject(pr.ProjectURL); err != nil {
 				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: pictureReview.projectUrl: %v", errInvalidProjectSettings, err)

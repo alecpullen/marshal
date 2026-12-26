@@ -214,6 +214,9 @@ App shell & config
   internal/buildinfo/      a binary's version: the release stamp when there is one, else dev+<12 hex of the commit>, with +dirty for a modified tree
   internal/trust/          folder-trust store, resolver, project-config hashing
   internal/credentials/    OS-keychain secret store
+  internal/credentials/keyfile/  credentials.Store in one private 0600 file (0700 dir)
+  internal/credentials/signins/  where a subscription's sign-in is kept: the OS
+                           keyring, or a private file on Linux ([credentials] sign_ins)
   internal/oauth/          OAuth 2.1 + PKCE client (loopback, DCR)
   internal/workspacecfg/   sandbox workspace TOML: parse, validate, patch, render
   internal/testenv/        test helpers immune to ambient XDG_*/home env

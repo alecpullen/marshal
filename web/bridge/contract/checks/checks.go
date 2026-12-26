@@ -493,6 +493,9 @@ type ProviderFact struct {
 	// HasToken is whether a subscription token is stored for the daemon's
 	// account.
 	HasToken bool
+	// TokenPlace is where that token is kept: "file" for a private file,
+	// "keyring" for the OS keyring, empty when unknown or none is stored.
+	TokenPlace string
 	// KeyringErr is why the credential store could not be opened, empty when
 	// it could.
 	KeyringErr string
@@ -549,6 +552,8 @@ func Provider(facts []ProviderFact) Check {
 			}
 		case f.ProbeErr != "":
 			unsure = append(unsure, fmt.Sprintf("%s (%s): %s did not answer: %s", f.Name, f.Kind, f.Endpoint, f.ProbeErr))
+		case f.Kind == "subscription" && f.TokenPlace != "":
+			good = append(good, fmt.Sprintf("%s (%s): signed in, kept in %s", f.Name, f.Kind, tokenPlacePhrase(f.TokenPlace)))
 		default:
 			good = append(good, f.Name+" ("+f.Kind+")")
 		}
@@ -564,6 +569,19 @@ func Provider(facts []ProviderFact) Check {
 	}
 	return check(CheckIDProvider, CheckOK,
 		strings.Join(good, ", ")+" ready for the daemon's account", "")
+}
+
+// tokenPlacePhrase names where a subscription token is kept in the operator's
+// words.
+func tokenPlacePhrase(place string) string {
+	switch place {
+	case "file":
+		return "a private file"
+	case "keyring":
+		return "the keyring"
+	default:
+		return place
+	}
 }
 
 // ---------------------------------------------------------------------------

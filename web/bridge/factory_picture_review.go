@@ -77,6 +77,7 @@ type factoryPictureRecord struct {
 type factoryPictureLook struct {
 	Fault   bool   `json:"fault"`
 	Problem string `json:"problem,omitempty"`
+	Why     string `json:"why,omitempty"`
 }
 
 // factoryLookRequest and factoryLookAnswer are the bridge's own copies of
@@ -1190,7 +1191,7 @@ func (p *factoryPictureReviews) cachedLook(itemID, key string) (factoryLookAnswe
 	if !ok {
 		return factoryLookAnswer{}, false
 	}
-	return factoryLookAnswer{Fault: look.Fault, Problem: look.Problem}, true
+	return factoryLookAnswer{Fault: look.Fault, Problem: look.Problem, Why: look.Why}, true
 }
 
 // storeLook remembers one answer, saving the record.
@@ -1199,7 +1200,7 @@ func (p *factoryPictureReviews) storeLook(itemID, key string, ans factoryLookAns
 		if rec.Looks == nil {
 			rec.Looks = map[string]factoryPictureLook{}
 		}
-		rec.Looks[key] = factoryPictureLook{Fault: ans.Fault, Problem: ans.Problem}
+		rec.Looks[key] = factoryPictureLook{Fault: ans.Fault, Problem: ans.Problem, Why: ans.Why}
 		return true
 	})
 }

@@ -106,7 +106,7 @@ func Decide(ctx context.Context, name string, pc config.ProviderConfig, r Decide
 	}
 	apiKey, err := ResolveAPIKey(pc)
 	if err != nil {
-		return nil, fmt.Errorf("provider %q: %v", name, err)
+		return nil, fmt.Errorf("provider %q: %w", name, err)
 	}
 
 	questions := make(map[string]decideWireQuestion, len(r.Questions))
@@ -135,7 +135,7 @@ func Decide(ctx context.Context, name string, pc config.ProviderConfig, r Decide
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
-		return nil, fmt.Errorf("provider %q: decide request: %s", name, scrubKey(err.Error(), apiKey))
+		return nil, fmt.Errorf("provider %q: decide request: %w", name, scrubKeyErr(err, apiKey))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if apiKey != "" {
@@ -144,12 +144,12 @@ func Decide(ctx context.Context, name string, pc config.ProviderConfig, r Decide
 	client := withStaticHeaders(defaultHTTPClient(), pc.BaseURL, pc.Headers)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("provider %q: decide: %s", name, scrubKey(err.Error(), apiKey))
+		return nil, fmt.Errorf("provider %q: decide: %w", name, scrubKeyErr(err, apiKey))
 	}
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, decideMaxAnswer+1))
 	if err != nil {
-		return nil, fmt.Errorf("provider %q: decide: %s", name, scrubKey(err.Error(), apiKey))
+		return nil, fmt.Errorf("provider %q: decide: %w", name, scrubKeyErr(err, apiKey))
 	}
 	if len(answer) > decideMaxAnswer {
 		return nil, fmt.Errorf("provider %q: decide answer is too large", name)
@@ -174,6 +174,9 @@ func Decide(ctx context.Context, name string, pc config.ProviderConfig, r Decide
 		ans, ok := parsed.Answers[qname]
 		if !ok || ans.Noul == nil {
 			return nil, fmt.Errorf("provider %q: decide answer is missing %q", name, qname)
+		}
+		if ans.Type != "noul" {
+			return nil, fmt.Errorf("provider %q: decide answer for %q has type %q, want noul", name, qname, ans.Type)
 		}
 		v := *ans.Noul
 		if math.IsNaN(v) || v < 0 || v > 1 {
@@ -219,4 +222,23 @@ func scrubKey(s, key string) string {
 		return s
 	}
 	return strings.ReplaceAll(s, key, "***")
+}
+
+// scrubbedError keeps the wrapped error's chain while scrubbing the key from
+// its message.
+type scrubbedError struct {
+	msg string
+	err error
+}
+
+func (e *scrubbedError) Error() string { return e.msg }
+func (e *scrubbedError) Unwrap() error { return e.err }
+
+// scrubKeyErr scrubs the key from err while keeping errors.Is and errors.As
+// working on the chain.
+func scrubKeyErr(err error, key string) error {
+	if err == nil {
+		return nil
+	}
+	return &scrubbedError{msg: scrubKey(err.Error(), key), err: err}
 }

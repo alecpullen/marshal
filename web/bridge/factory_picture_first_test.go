@@ -184,6 +184,52 @@ func TestFirstLookOnConfirmsWhatItFlags(t *testing.T) {
 	}
 }
 
+func TestFirstLookWhySurvivesCache(t *testing.T) {
+	f := newPictureReviewFixture(t)
+	f.settings.FirstLook = factoryFirstLookDecide
+	var calls atomic.Int32
+	f.firstSeams(&FactoryQuickDecisions{Model: "d/clef-2"}, &calls, func(string) (factoryFirstLook, error) {
+		return factoryFirstLook{Model: "d/clef-2", Scores: map[string]float64{"cutoff": 0.96}}, nil
+	})
+	_, afterSHA, _ := f.addScreen("home.png", "home", "changed", 1, picturePNG(t, 4, 4, 1), picturePNG(t, 4, 4, 2))
+	f.second[afterSHA] = factoryLookAnswer{Fault: true, Why: "the text is cut off at the right edge"}
+	final, ok := f.review(f.item("h1"), f.ci("h1", 5, ""))
+	if !ok {
+		t.Fatal("first check was false")
+	}
+	const want = "the text is cut off at the right edge (cut off: 96%)."
+	if !strings.Contains(final.LogTail, want) {
+		t.Fatalf("log = %q", final.LogTail)
+	}
+
+	// Restart: the second look is read from the record, and its why must
+	// survive so the check reads the same.
+	restarted := newFactoryPictureReviews(nil, f.p.dir, f.clock.now)
+	restarted.settings = f.p.settings
+	restarted.token = f.p.token
+	restarted.newArgos = f.p.newArgos
+	restarted.sleep = f.p.sleep
+	restarted.look = f.p.look
+	restarted.quick = f.p.quick
+	restarted.first = f.p.first
+	restartedP := f.p
+	f.p = restarted
+	f.argos.mu.Lock()
+	f.argos.build = argosBuild{Number: 6, HeadSHA: "h2", BaseSHA: "base-2", Status: "finished"}
+	f.argos.mu.Unlock()
+	second, ok := f.review(f.item("h2"), f.ci("h2", 6, ""))
+	f.p = restartedP
+	if !ok {
+		t.Fatal("second check was false")
+	}
+	if f.lookCalls != 1 {
+		t.Fatalf("look calls after restart = %d, want 1", f.lookCalls)
+	}
+	if !strings.Contains(second.LogTail, want) {
+		t.Fatalf("cached second look lost its why: %q", second.LogTail)
+	}
+}
+
 func TestFirstLookOnDropsWhatTheSecondLookRejects(t *testing.T) {
 	f := newPictureReviewFixture(t)
 	f.settings.FirstLook = factoryFirstLookDecide

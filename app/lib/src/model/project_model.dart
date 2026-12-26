@@ -576,7 +576,11 @@ class ProjectDraft {
     final pictureUrl = pictureReviewProjectUrl.trim();
     final pictureToken = pictureReviewTokenRef.trim();
     final pictureModel = pictureReviewModel.trim();
-    final firstLook = pictureReviewFirstLook.trim();
+    final firstLook = switch (pictureReviewFirstLook.trim().toLowerCase()) {
+      'record' => 'record',
+      'decide' => 'decide',
+      _ => '',
+    };
     if (!pictureReviewEnabled &&
         pictureUrl.isEmpty &&
         pictureToken.isEmpty &&

@@ -439,6 +439,14 @@ void main() {
     expect(find.text('If it does not answer'), findsOneWidget);
   });
 
+  testWidgets('a stored pair shows both rows', (tester) async {
+    final (order, _) = await quickOrder(chosen: true);
+    await pumpOrder(tester, order);
+    expect(find.text('clef-2:35b-a3b'), findsOneWidget);
+    expect(find.text('If it does not answer'), findsOneWidget);
+    expect(find.text('jev-1.14'), findsOneWidget);
+  });
+
   testWidgets('no decision model says so', (tester) async {
     final (order, _) = await quickOrder(withModels: false);
     await pumpOrder(tester, order);
@@ -454,7 +462,6 @@ class _QuickBridge implements Transport {
 
   Map<String, dynamic> settings = inferenceSettings.toJson();
   final ModelsConfig models;
-  final writes = <Request>[];
 
   Map<String, dynamic> get _state => {
     'settings': settings,
@@ -471,7 +478,6 @@ class _QuickBridge implements Transport {
     final Object body;
     switch (request.path) {
       case '/api/factory/host-settings' when request.method == 'PUT':
-        writes.add(request);
         settings = jsonDecode(jsonEncode(request.body)) as Map<String, dynamic>;
         body = _state;
       case '/api/factory/host-settings':

@@ -12755,6 +12755,7 @@ InferenceRouting _quickRouting({
   required bool withModels,
 }) {
   final base = inferenceRouting();
+  final baseState = base.settings!;
   final settings = contract.FactoryHostSettings.fromJson({
     ...inferenceSettings.toJson(),
     if (chosen)
@@ -12767,10 +12768,11 @@ InferenceRouting _quickRouting({
   return InferenceRouting(
     settings: contract.FactoryHostSettingsState(
       settings: settings,
-      slotLimit: 8,
-      effective: 2,
-      laneCeiling: 8,
-      eTag: '"one"',
+      slotLimit: baseState.slotLimit,
+      effective: baseState.effective,
+      laneCeiling: baseState.laneCeiling,
+      effectiveReason: baseState.effectiveReason,
+      eTag: baseState.eTag,
     ),
     models: ModelsConfig(
       budgets: models.budgets,

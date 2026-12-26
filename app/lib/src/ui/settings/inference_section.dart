@@ -348,6 +348,14 @@ class InferenceSection extends StatelessWidget {
     final pools = order.pools;
     if (pools.shown == null) {
       return [
+        if (order.note case final note?) ...[
+          _Message(note),
+          const SizedBox(height: Space.s12),
+        ],
+        if (order.refusal case final refusal?) ...[
+          _Message('Not saved: $refusal', failed: true),
+          const SizedBox(height: Space.s12),
+        ],
         const StateMessage.empty(
           message:
               'No provider pool is set up on this host. Add one to the host\u2019s '
@@ -455,13 +463,6 @@ class InferenceSection extends StatelessWidget {
     ];
   }
 
-  // The model's own half of a provider/model reference, for an anchor too
-  // narrow to show the whole reference on a phone.
-  String _modelName(String ref) {
-    final at = ref.indexOf('/');
-    return at > 0 && at < ref.length - 1 ? ref.substring(at + 1) : ref;
-  }
-
   List<Widget> _quickDecisions(BuildContext context) {
     final e = Ember.of(context);
     final saving = order.saving;
@@ -497,7 +498,7 @@ class InferenceSection extends StatelessWidget {
                     'whether a picture has a fault',
                 control: _pickModel(
                   tooltip: 'Change the quick decisions model',
-                  display: model.isEmpty ? 'None' : _modelName(model),
+                  display: model.isEmpty ? 'None' : modelName(model),
                   choices: ['', ...models],
                   words: (ref) => ref.isEmpty ? 'None' : ref,
                   selected: model,
@@ -516,7 +517,7 @@ class InferenceSection extends StatelessWidget {
                       'looks instead',
                   control: _pickModel(
                     tooltip: 'Change the quick decisions fallback',
-                    display: fallback.isEmpty ? 'None' : _modelName(fallback),
+                    display: fallback.isEmpty ? 'None' : modelName(fallback),
                     choices: ['', ...models],
                     words: (ref) => ref.isEmpty ? 'None' : ref,
                     selected: fallback,

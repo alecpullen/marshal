@@ -89,6 +89,7 @@ class Scripted {
     Future<ExternalAgents> Function()? readAgents,
     Future<String?> Function()? person,
     Future<List<ModelChoice>> Function()? readModels,
+    Future<String?> Function()? readQuickDecisions,
     Future<void> Function(String ref, String value)? putSecret,
   }) => ProjectModel(
     root: '/home/u/alpha',
@@ -107,6 +108,7 @@ class Scripted {
     readAgents: readAgents,
     person: person,
     readModels: readModels,
+    readQuickDecisions: readQuickDecisions,
     putSecret: putSecret,
   );
 }
@@ -1353,6 +1355,25 @@ void main() {
         isFalse,
       );
     });
+
+    test(
+      'the quick decisions read reports a model, and fails closed',
+      () async {
+        final named = Scripted().model(
+          readQuickDecisions: () async => ' ollama-cloud/clef:27b ',
+        );
+        addTearDown(named.dispose);
+        await named.load();
+        expect(named.hasQuickDecisionsModel, isTrue);
+
+        final failed = Scripted().model(
+          readQuickDecisions: () async => throw StateError('no settings'),
+        );
+        addTearDown(failed.dispose);
+        await failed.load();
+        expect(failed.hasQuickDecisionsModel, isFalse);
+      },
+    );
 
     test('off with nothing set writes no member', () async {
       final fixture = Scripted();

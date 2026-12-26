@@ -562,6 +562,10 @@ abstract final class Sizes {
   /// The label column of a phone's work-item page.
   static const double phonePropertyLabel = 84;
 
+  /// The label column of a work item's outline, wide enough for
+  /// "Pull request".
+  static const double outlineLabel = 84;
+
   /// One revealed action of a `SwipeRow`.
   static const double swipeAction = 76;
 

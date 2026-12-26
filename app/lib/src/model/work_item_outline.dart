@@ -1,7 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
-import 'factory_priority.dart';
+import 'factory_store.dart';
 import 'floor_model.dart' show FloorOrderSummary;
 import 'inference_model.dart' show modelName, providerOfModel;
 import 'item_overview_store.dart' show FactoryItemOverview, overviewTime;
@@ -17,7 +19,7 @@ import 'work_item_model.dart'
 class WorkItemMaker {
   const WorkItemMaker(this.value, {this.detail = ''});
 
-  /// The model, the external agent, "<name> pool", or "The project's default".
+  /// The model, the external agent, `<name> pool`, or "The project's default".
   final String value;
 
   /// "Openscale · low effort", or empty when neither is known.
@@ -289,4 +291,89 @@ String _firstSentence(String text) {
   if (trimmed.isEmpty) return '';
   final match = RegExp(r'^(.*?[.!?])(?:\s|$)').firstMatch(trimmed);
   return match?.group(1) ?? trimmed;
+}
+
+/// Reads overviews for outlines and keeps the last few (spec O7, O8).
+class OutlineReader extends ChangeNotifier {
+  OutlineReader({required this.factory, DateTime Function()? now})
+    : _now = now ?? DateTime.now;
+
+  final FactoryStore factory;
+  final DateTime Function() _now;
+
+  /// How long an answer stays fresh, and how many answers are kept.
+  static const freshFor = Duration(seconds: 30);
+  static const keep = 50;
+
+  final _held = <String, _HeldOutline>{};
+  final _reading = <String, Future<void>>{};
+  final _unsupported = <String>{};
+  bool _disposed = false;
+
+  /// The overview held for the item, or null.
+  FactoryItemOverview? of(String host, String id) =>
+      _held[_key(host, id)]?.overview;
+
+  /// Asks for the item's overview unless a fresh one is held, one is on its
+  /// way, or [host] does not serve them. Never throws; a failure is dropped.
+  Future<void> want(String host, String id) {
+    if (_disposed || _unsupported.contains(host)) return Future.value();
+    final key = _key(host, id);
+    final active = _reading[key];
+    if (active != null) return active;
+    final held = _held[key];
+    if (held != null) {
+      final version = factory.byId(host, id)?.version;
+      if (version != null &&
+          held.version == version &&
+          _now().difference(held.at) < freshFor) {
+        return Future.value();
+      }
+    }
+    final done = Completer<void>();
+    _reading[key] = done.future;
+    unawaited(
+      _read(host, id, key).whenComplete(() {
+        _reading.remove(key);
+        if (!done.isCompleted) done.complete();
+      }),
+    );
+    return done.future;
+  }
+
+  Future<void> _read(String host, String id, String key) async {
+    try {
+      final overview = await factory.readOverview(host, id);
+      if (_disposed) return;
+      if (overview == null) {
+        _unsupported.add(host);
+        return;
+      }
+      final version = factory.byId(host, id)?.version;
+      _held.remove(key);
+      _held[key] = _HeldOutline(overview, version, _now());
+      while (_held.length > keep) {
+        _held.remove(_held.keys.first);
+      }
+      notifyListeners();
+    } catch (_) {
+      // A failed read is dropped; the next want asks again.
+    }
+  }
+
+  static String _key(String host, String id) => '$host\u0000$id';
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
+class _HeldOutline {
+  const _HeldOutline(this.overview, this.version, this.at);
+
+  final FactoryItemOverview overview;
+  final int? version;
+  final DateTime at;
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
@@ -7,6 +9,7 @@ import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/work_item_outline.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -15,6 +18,7 @@ import 'package:marshal_app/src/ui/kit/press.dart' show Press;
 import '../../model/support.dart';
 import '../../support/floor_list.dart';
 import '../../support/kit.dart';
+import '../../support/outline.dart';
 
 /// The Floor's attention list (floor-attention D1, D3, D4, D9, D10): the rows,
 /// the three groupings, the folds and the one health line.
@@ -162,6 +166,7 @@ void main() {
     ),
     StateKind? state,
     String? stateDetail,
+    OutlineReader? outlines,
     void Function(FloorListRow row)? onOpen,
     void Function(String host, String id)? onSelectOrder,
     void Function(FloorGrouping grouping)? onGrouping,
@@ -169,6 +174,7 @@ void main() {
   }) => FloorScreen(
     model: model,
     now: now,
+    outlines: outlines,
     groups: floorListGroups(
       model.allOrders,
       statuses,
@@ -1072,6 +1078,300 @@ void main() {
         height: 900,
       );
       expect(movedDot, findsNothing);
+    });
+  });
+
+  group('the outline', () {
+    FactoryItem outlinedItem() => factoryItem(
+      id: 'wo-outline',
+      title: 'Checks station on the assembly line',
+      state: 'implementing',
+      project: '/home/u/marshal',
+      plan: [for (var i = 1; i <= 6; i++) '## Task $i\nDo step $i.\n'].join(),
+      effects: [
+        factoryEffect(
+          'implement',
+          poolModel: 'openscale.so/deepseek-v4.1-flash',
+        ),
+        factoryEffect('review', poolModel: 'opencode-go/deepseek-v4.1-flash'),
+      ],
+      prs: [factoryPR(number: 857, draft: true)],
+      rounds: [
+        factoryRound(
+          number: 1,
+          causes: const ['first'],
+          ci: factoryCI(checks: [factoryCheck()]),
+        ),
+      ],
+    );
+
+    FloorModel outlinedModel() => floor([outlinedItem()]);
+
+    OutlineReader readerFor(
+      FloorModel model, {
+      Future<FactoryItemOverview?> Function(String host, String id)? onRead,
+    }) {
+      final factory = OutlineTestFactory({
+        for (final order in model.allOrders)
+          (order.host, order.item.id): order.item,
+      })..onRead = onRead ?? (host, id) async => outlineOverview(itemID: id);
+      addTearDown(factory.dispose);
+      final reader = outlineReader(factory);
+      addTearDown(reader.dispose);
+      return reader;
+    }
+
+    testWidgets('resting on a row shows who builds and reviews it', (
+      tester,
+    ) async {
+      final model = outlinedModel();
+      final reader = readerFor(
+        model,
+        onRead: (host, id) async => outlineOverview(
+          itemID: id,
+          goal: 'The assembly line shows its checks as a station of their own.',
+          steps: [
+            outlineStep(1, 'Read the event', 'done'),
+            outlineStep(2, 'Shape the row', 'done'),
+            outlineStep(3, 'Each page uses its shape', 'doing'),
+            outlineStep(4, 'Write the test', 'pending'),
+          ],
+          rounds: [outlineRound(1, line: 'Sent back: 4 faults. More.')],
+        ),
+      );
+      await pumpKit(
+        tester,
+        screen(
+          model,
+          statuses: {
+            ('strix', 'wo-outline'): factoryStatusOf(
+              'wo-outline',
+              waitingOn: 'worker',
+            ),
+          },
+          outlines: reader,
+        ),
+        width: 1440,
+        height: 900,
+      );
+
+      await hover(
+        tester,
+        find.descendant(
+          of: find.byType(FloorList),
+          matching: find.text('Checks station on the assembly line'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+
+      expect(find.text('Builder'), findsOneWidget);
+      expect(find.text('Reviewer'), findsOneWidget);
+      expect(find.text('deepseek-v4.1-flash'), findsNWidgets(2));
+      expect(find.text('Openscale · default effort'), findsOneWidget);
+      expect(find.text('2 of 4 steps done'), findsOneWidget);
+      expect(find.text('Now: Each page uses its shape'), findsOneWidget);
+      expect(find.text('Pull request'), findsOneWidget);
+      expect(find.text('#857 draft'), findsOneWidget);
+      expect(find.text('Round 1: Sent back: 4 faults.'), findsOneWidget);
+    });
+
+    testWidgets('the outline opens before the overview has arrived and fills '
+        'in after', (tester) async {
+      final model = outlinedModel();
+      final pending = Completer<FactoryItemOverview?>();
+      final reader = readerFor(model, onRead: (host, id) => pending.future);
+      await pumpKit(
+        tester,
+        screen(
+          model,
+          statuses: {
+            ('strix', 'wo-outline'): factoryStatusOf(
+              'wo-outline',
+              waitingOn: 'worker',
+            ),
+          },
+          outlines: reader,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await hover(
+        tester,
+        find.descendant(
+          of: find.byType(FloorList),
+          matching: find.text('Checks station on the assembly line'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Builder'), findsOneWidget);
+      expect(find.text('6 steps'), findsOneWidget);
+      expect(find.text('1 of 4 steps done'), findsNothing);
+
+      pending.complete(
+        outlineOverview(
+          itemID: 'wo-outline',
+          steps: [
+            outlineStep(1, 'Read the event', 'done'),
+            outlineStep(2, 'Shape the row', 'doing'),
+            outlineStep(3, 'Write the test', 'pending'),
+            outlineStep(4, 'Approve it', 'pending'),
+          ],
+        ),
+      );
+      await tester.pump();
+      expect(find.text('1 of 4 steps done'), findsOneWidget);
+      expect(find.text('Now: Shape the row'), findsOneWidget);
+    });
+
+    testWidgets('the item open beside the list has no outline', (tester) async {
+      final model = outlinedModel();
+      final reader = readerFor(model);
+      final statuses = {
+        ('strix', 'wo-outline'): factoryStatusOf(
+          'wo-outline',
+          waitingOn: 'worker',
+        ),
+      };
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 304,
+          child: FloorList(
+            column: true,
+            outlines: reader,
+            selected: (host: 'strix', id: 'wo-outline'),
+            groups: floorGroupsOf(model, now, statuses: statuses),
+            grouping: FloorGrouping.waitingOn,
+            folded: const {},
+            onOpen: (_) {},
+            onAct: (_) {},
+            onGrouping: (_) {},
+            onToggleGroup: (_) {},
+          ),
+        ),
+        width: 800,
+        height: 900,
+      );
+      await hover(
+        tester,
+        find.descendant(
+          of: find.byType(FloorList),
+          matching: find.text('Checks station on the assembly line'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Builder'), findsNothing);
+    });
+
+    testWidgets('sweeping over rows reads nothing', (tester) async {
+      final model = floor([outlinedItem(), answeredQuestion()]);
+      final factory = OutlineTestFactory({
+        for (final order in model.allOrders)
+          (order.host, order.item.id): order.item,
+      })..onRead = (host, id) async => outlineOverview(itemID: id);
+      addTearDown(factory.dispose);
+      final reader = outlineReader(factory);
+      addTearDown(reader.dispose);
+      await pumpKit(
+        tester,
+        screen(
+          model,
+          statuses: {
+            ('strix', 'wo-outline'): factoryStatusOf(
+              'wo-outline',
+              waitingOn: 'worker',
+            ),
+            ...decemberStatuses(),
+          },
+          outlines: reader,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      final first = find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Checks station on the assembly line'),
+      );
+      final second = find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Restack the capture branch'),
+      );
+      final mouse = await hover(tester, first);
+      await tester.pump(const Duration(milliseconds: 80));
+      await mouse.moveTo(tester.getCenter(second));
+      await tester.pump(const Duration(milliseconds: 80));
+      await mouse.moveTo(const Offset(1, 1));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(factory.reads, isEmpty);
+    });
+
+    testWidgets('over the priority word only its own tooltip shows', (
+      tester,
+    ) async {
+      final model = outlinedModel();
+      final reader = readerFor(model);
+      await pumpKit(
+        tester,
+        screen(
+          model,
+          statuses: {
+            ('strix', 'wo-outline'): factoryStatusOf(
+              'wo-outline',
+              waitingOn: 'worker',
+              priority: 'high',
+              effectivePriority: 'high',
+            ),
+          },
+          outlines: reader,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await hover(
+        tester,
+        find.descendant(
+          of: find.byType(FloorList),
+          matching: find.text('High'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Runs ahead of normal and low work'), findsOneWidget);
+      expect(find.text('Builder'), findsNothing);
+    });
+
+    testWidgets('a press on a row with an outline open opens the item', (
+      tester,
+    ) async {
+      final model = outlinedModel();
+      final reader = readerFor(model);
+      final opened = <String>[];
+      await pumpKit(
+        tester,
+        screen(
+          model,
+          statuses: {
+            ('strix', 'wo-outline'): factoryStatusOf(
+              'wo-outline',
+              waitingOn: 'worker',
+            ),
+          },
+          outlines: reader,
+          onSelectOrder: (host, id) => opened.add(id),
+        ),
+        width: 1440,
+        height: 900,
+      );
+      final title = find.descendant(
+        of: find.byType(FloorList),
+        matching: find.text('Checks station on the assembly line'),
+      );
+      await hover(tester, title);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Builder'), findsOneWidget);
+      await tester.tap(title.first);
+      await tester.pump();
+      expect(opened, ['wo-outline']);
     });
   });
 }

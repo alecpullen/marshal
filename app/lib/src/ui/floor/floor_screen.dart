@@ -18,6 +18,7 @@ import '../../model/rack_model.dart'
     show RackChildTint, RackSlot, parkedGroupKey, rackFolded, workerRackKey;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
+import '../../model/work_item_outline.dart';
 import '../factory/hold_sheets.dart';
 import '../factory/route_change_sheet.dart';
 import '../kit/kit.dart';
@@ -80,6 +81,7 @@ class FloorScreen extends StatefulWidget {
     this.showTimeline = false,
     this.groups,
     this.grouping = FloorGrouping.waitingOn,
+    this.outlines,
     this.foldOverrides,
     this.queueChainItem,
     this.health = const FloorHealthLine(
@@ -254,6 +256,9 @@ class FloorScreen extends StatefulWidget {
   /// orders and the bridge's statuses (floor-attention D3, D4). Null asks the
   /// screen to project groups from the order summaries alone.
   final List<FloorListGroup>? groups;
+
+  /// Reads the overviews a row's outline adds; null draws no outline.
+  final OutlineReader? outlines;
 
   /// How the groups are grouped.
   final FloorGrouping grouping;
@@ -2663,6 +2668,7 @@ class _FloorScreenState extends State<FloorScreen> {
     final target = column ? shown : _detailTarget;
     return FloorList(
       column: column,
+      outlines: widget.outlines,
       selected: _detailOn && target != null
           ? (host: target.$1, id: target.$2)
           : null,

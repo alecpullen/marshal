@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -1488,6 +1489,10 @@ func (w *factoryWorkers) synthesizeTurnReport(ctx context.Context, item FactoryI
 	if lastErr == nil {
 		lastErr = fmt.Errorf("%w: no route answered the report", ErrFactoryUncertain)
 	}
+	// The person reads only the plain sentence above (R5); the provider's own
+	// refusal may name an account, so it is kept in the daemon's log alone.
+	slog.Default().Warn("webbridge: factory report not written by an approved model",
+		"item", item.ID, "effect", effect.ID, "role", worker.Role, "err", lastErr)
 	return FactoryReport{}, "", "", &factoryReportUnreadError{Role: worker.Role, Tried: tried, Err: lastErr}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -600,5 +601,71 @@ func TestAnOlderUnconfirmedStopKeepsItsWords(t *testing.T) {
 		if explain.Recommend == nil || explain.Recommend.Label != "Check again" {
 			t.Fatalf("code %q: recommendation = %+v, want Check again", code, explain.Recommend)
 		}
+	}
+}
+
+// TestTheSecondModelWritesAReviewersReport replays the failure that started
+// this change: a pool approval whose first provider is full, a finished
+// reviewer turn, and the second model writing its report with no stop raised.
+func TestTheSecondModelWritesAReviewersReport(t *testing.T) {
+	fx, stack := reportTurnFixture(t, "", "")
+	approval := fx.dw.item.Approvals[0]
+	approval.ImplementerPoolRoutes = []FactoryProviderPoolRoute{
+		{Model: "test/full"},
+		{Model: "test/open"},
+	}
+	fx.dw.item.Approvals[0] = approval
+	accessible := true
+	fx.answer = func(req factorySynthRequest) (factorySynthResponse, error) {
+		if reportRouteModel(t, req) == "test/full" {
+			return factorySynthResponse{}, limitedReportError("ollama-cloud")
+		}
+		return factorySynthResponse{
+			Outcome: "complete", Summary: "the change is sound",
+			InputsAccessible: &accessible, Model: reportRouteModel(t, req),
+		}, nil
+	}
+	reviewer := fx.dw.workers[0]
+	reviewer.Role = "reviewer"
+	resolved, err := fx.workers.resolveTurnReport(context.Background(), fx.dw.item,
+		FactoryEffect{ID: "op1", Kind: "review", WorkerRole: "reviewer", ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head"},
+		reviewer, stack, "final:turn:1")
+	if err != nil {
+		t.Fatalf("resolveTurnReport: %v", err)
+	}
+	if resolved.Route != "test/open" || len(fx.requests) != 2 {
+		t.Fatalf("route = %q after %d requests, want test/open after two", resolved.Route, len(fx.requests))
+	}
+	if got := reportRouteModel(t, fx.requests[0]); got != "test/full" {
+		t.Fatalf("first request model = %q, want test/full", got)
+	}
+	if !strings.Contains(resolved.ReportEvent, "test/open wrote this report") {
+		t.Fatalf("report event = %q, want the second model named", resolved.ReportEvent)
+	}
+}
+
+// TestReportUnreadLogsTheLastProviderError: the person reads only the plain
+// sentence, and the provider's own refusal — which may name an account —
+// reaches the daemon's log alone.
+func TestReportUnreadLogsTheLastProviderError(t *testing.T) {
+	sink := &syncBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	fx, stack := reportTurnFixture(t, "test/full", "test/open")
+	fx.answer = func(req factorySynthRequest) (factorySynthResponse, error) {
+		return factorySynthResponse{}, limitedReportError("ollama-cloud")
+	}
+	_, err := fx.workers.resolveTurnReport(context.Background(), fx.dw.item,
+		FactoryEffect{ID: "op1", Kind: "implement"}, fx.dw.workers[0], stack, "final:turn:1")
+	if !errors.Is(err, ErrFactoryUncertain) {
+		t.Fatalf("err = %v, want ErrFactoryUncertain", err)
+	}
+	if strings.Contains(err.Error(), "ollama-cloud") || strings.Contains(err.Error(), "HTTP 429") {
+		t.Fatalf("the sentence a person reads holds the provider's body: %v", err)
+	}
+	logged := sink.String()
+	if !strings.Contains(logged, "ollama-cloud") || !strings.Contains(logged, "HTTP 429") {
+		t.Fatalf("the daemon log did not record the provider's refusal: %q", logged)
 	}
 }

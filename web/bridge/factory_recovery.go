@@ -675,10 +675,12 @@ func (c *FactoryController) recoveryContinuationOutcome(ctx context.Context, ite
 		if !ok {
 			return out, false
 		}
-		report, err = synthesizer.SynthesizeRecoveredReport(ctx, item, e, *worker, proof.Report)
+		var event string
+		report, event, err = synthesizer.SynthesizeRecoveredReport(ctx, item, e, *worker, proof.Report)
 		if err != nil {
 			return out, false
 		}
+		out.ReportEvent = event
 	}
 	out.Report = &report
 	out.Worker = worker
@@ -1052,7 +1054,8 @@ func factoryCollectRetryable(item FactoryItem, e FactoryEffect) bool {
 			newest = h.Message
 		}
 	}
-	return failures > 0 && failures <= factoryCollectRetries && factoryCollectUncertainText(newest)
+	return failures > 0 && failures <= factoryCollectRetries &&
+		(e.FailureCode == factoryFailureReportUnwritable || factoryCollectUncertainText(newest))
 }
 
 // factoryCollectUncertainText reports whether a journalled collection failure
@@ -1328,6 +1331,10 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 				next.State = factoryDelegatedUncertain
 				last.Delegated = &next
 			}
+			var reportUnread *factoryReportUnreadError
+			if errors.As(err, &reportUnread) {
+				last.FailureCode = factoryFailureReportUnwritable
+			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: err.Error()})
 			if dst.State != "stopping" {
 				factoryDecision(dst, "recovery", err.Error(), c.now())
@@ -1385,6 +1392,10 @@ func (c *FactoryController) applyCollected(item FactoryItem, e FactoryEffect, ou
 				next := *d
 				next.State = factoryDelegatedUncertain
 				last.Delegated = &next
+			}
+			var reportUnread *factoryReportUnreadError
+			if errors.As(cerr, &reportUnread) {
+				last.FailureCode = factoryFailureReportUnwritable
 			}
 			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "turn_collecting_failed", EffectID: e.ID, Message: cerr.Error()})
 			if dst.State != "stopping" {

@@ -10,6 +10,18 @@ import 'transport.dart';
 /// preview listener in (contract.PreviewOriginHeader).
 const previewOriginHeader = 'X-Marshal-Preview-Origin';
 
+/// A transcript's tree, or that it is the one the caller already holds.
+class StackRead {
+  const StackRead({this.snapshot, this.etag = ''});
+
+  /// Null when the bridge answered that nothing changed.
+  final StackSnapshot? snapshot;
+
+  /// The validator of what the caller now holds; empty from a bridge that
+  /// sends none.
+  final String etag;
+}
+
 /// A client that reaches a daemon published at [url], the address its proxy
 /// publishes (native apps D1), over HTTPS.
 ///
@@ -1900,6 +1912,35 @@ class BridgeClient {
         StackSnapshot.fromJson,
         query: {if (subagentId != 0) 'subagent': '$subagentId'},
       );
+
+  /// GET /api/sessions/{id}/stack, naming the tree the caller holds with [etag].
+  Future<StackRead> stackRead(
+    String sessionId, {
+    int subagentId = 0,
+    String? etag,
+  }) async {
+    final response = await _transport.send(
+      Request(
+        path: '/api/sessions/${Uri.encodeComponent(sessionId)}/stack',
+        query: {if (subagentId != 0) 'subagent': '$subagentId'},
+        headers: {'If-None-Match': ?etag},
+      ),
+    );
+    if (response.notModified) {
+      return StackRead(etag: etag ?? '');
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return StackRead(
+      snapshot: StackSnapshot.fromJson(_object(response)),
+      etag: response.headers['etag'] ?? '',
+    );
+  }
+
+  /// GET /api/sessions/{id}/saved: the stored transcript, which starts nothing.
+  Future<SavedTranscript> savedTranscript(String sessionId) => _objectOf(
+    '/api/sessions/${Uri.encodeComponent(sessionId)}/saved',
+    SavedTranscript.fromJson,
+  );
 
   /// GET /api/sessions/{id}/recall?q=&cursor=: the active project's live
   /// transcripts and archived generations searched for one literal phrase.

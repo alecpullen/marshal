@@ -111,6 +111,8 @@ void main() {
       'writePreference',
       // Added after R1: the device's preferences a screen listens to.
       'general',
+      // Added for transcript-opens-fast: reads a conversation ahead of its page.
+      'warm',
     };
 
     final fields = RegExp(

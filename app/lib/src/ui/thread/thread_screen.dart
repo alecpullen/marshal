@@ -23,6 +23,7 @@ import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
 import '../recall/recall_panel.dart';
 import 'child_panel.dart';
+import 'reconnecting_line.dart';
 import 'review_head.dart';
 import 'session_progress.dart';
 import 'thread_composer.dart';
@@ -730,6 +731,14 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// read: null while the first read is still running or the transcript is
   /// ready.
   Widget? _refusal(StackStore store) {
+    // A transcript that is already held stays: a failed open or a session
+    // closed while idle is said in the line above the message box, not over
+    // the messages (spec F3).
+    if (store.roots.isNotEmpty &&
+        (store.status == StackStatus.error ||
+            store.status == StackStatus.gone)) {
+      return null;
+    }
     final Widget? message = switch (store.status) {
       StackStatus.loading || StackStatus.ready => null,
       StackStatus.unsupported => StateMessage.unavailable(
@@ -1134,6 +1143,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
           // refused, above the field it would be typed in (agent control,
           // decision 4).
           if (_budgetAsk != null) _budgetBanner(_budgetAsk!),
+          _reconnectingLine(store),
           _composer(),
         ],
       );
@@ -1448,10 +1458,30 @@ class _ThreadScreenState extends State<ThreadScreen> {
         // session's progress stays in reach (design.md D4). A refusal has no
         // progress to show.
         if (refusal == null) _progressStrip(context, store),
+        _reconnectingLine(store),
         _composer(),
       ],
     );
   }
+
+  /// The line above the message box: while saved messages are shown and the
+  /// session is not open yet, and when it could not be opened (spec F2, F3).
+  /// It draws nothing in any other state.
+  Widget _reconnectingLine(StackStore store) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: Layout.pageSide),
+    child: Align(
+      alignment: Alignment.topCenter,
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Layout.reading),
+        child: ReconnectingLine(
+          store: store,
+          lastActive: widget.thread.lastActive,
+          now: widget.now ?? DateTime.now(),
+        ),
+      ),
+    ),
+  );
 
   /// The composer at the foot of the conversation, when the host gives one.
   ///
@@ -1697,12 +1727,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// The words a connection that is not live reports, or null while the
   /// transcript holds its snapshot (design.md D4: connectivity outranks the
   /// current work). A store that cannot be read says so in its own state's
-  /// words rather than the strip's.
+  /// words rather than the strip's; a transcript that is held says it in the
+  /// line above the message box, not here again (spec F3).
   String? get _connectionWords => switch (widget.store.status) {
     StackStatus.ready => null,
     StackStatus.loading => 'Connecting to the agent…',
     StackStatus.error =>
-      widget.store.failure ?? 'The connection to the agent was lost.',
+      widget.store.roots.isNotEmpty
+          ? null
+          : widget.store.failure ?? 'The connection to the agent was lost.',
     StackStatus.unsupported => null,
     StackStatus.gone => null,
   };

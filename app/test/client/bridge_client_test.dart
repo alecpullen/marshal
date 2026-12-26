@@ -2192,6 +2192,53 @@ void main() {
       ),
     );
   });
+
+  test('a stack read names what it holds', () async {
+    const stack =
+        '{"sessionId":"s-1","rev":1,"roots":["turn:1"],'
+        '"nodes":[{"id":"turn:1","kind":"turn"}]}';
+    fake.replyOnce(
+      'GET',
+      '/api/sessions/s-1/stack',
+      const FakeReply(200, headers: {'etag': '"v1"'}, body: stack),
+    );
+    fake.replyOnce(
+      'GET',
+      '/api/sessions/s-1/stack',
+      const FakeReply(304, headers: {'etag': '"v1"'}),
+    );
+
+    final first = await client.stackRead('s-1');
+    expect(first.snapshot?.rev, 1);
+    expect(first.etag, '"v1"');
+    expect(fake.requests.last.headers['if-none-match'], isNull);
+    expect(fake.requests.last.uri, '/api/sessions/s-1/stack');
+
+    final second = await client.stackRead('s-1', etag: first.etag);
+    expect(second.snapshot, isNull);
+    expect(second.etag, '"v1"');
+    expect(fake.requests.last.headers['if-none-match'], '"v1"');
+  });
+
+  test('a saved transcript read answers its state', () async {
+    fake.reply(
+      'GET',
+      '/api/sessions/s-1/saved',
+      const FakeReply(
+        200,
+        body:
+            '{"sessionId":"s-1","state":"saved","stack":{"sessionId":"s-1",'
+            '"rev":1,"roots":["turn:1"],"nodes":[{"id":"turn:1",'
+            '"kind":"turn"}]}}',
+      ),
+    );
+
+    final saved = await client.savedTranscript('s-1');
+
+    expect(saved.state, 'saved');
+    expect(saved.stack?.sessionID, 's-1');
+    expect(fake.requests.single.uri, '/api/sessions/s-1/saved');
+  });
 }
 
 /// One backlog entry as the bridge answers it: every field a screen reads, so

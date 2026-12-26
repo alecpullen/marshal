@@ -78,7 +78,12 @@ class ShellSidebar extends StatelessWidget {
     this.onProjectFilter,
     this.onOpenProjectPage,
     this.lanes = const {},
+    this.onWarm,
   });
+
+  /// Reads a conversation's transcript ahead of its page (spec F5). Null reads
+  /// none.
+  final Future<void> Function(String host, String sessionId)? onWarm;
 
   final String? projectFilter;
   final void Function(String project)? onProjectFilter;
@@ -116,6 +121,7 @@ class ShellSidebar extends StatelessWidget {
     onProjectFilter: onProjectFilter,
     onOpenProjectPage: onOpenProjectPage,
     lanes: lanes,
+    onWarm: onWarm,
   );
 }
 

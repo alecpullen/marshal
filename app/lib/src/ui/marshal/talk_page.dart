@@ -26,6 +26,7 @@ import '../scope/studio_scope.dart';
 import '../shared/agent_permission_box.dart';
 import '../shared/item_link.dart';
 import '../shared/start_frame.dart';
+import '../thread/reconnecting_line.dart';
 import '../thread/thread_composer.dart';
 import '../thread/transcript.dart';
 import 'backlog_picked.dart';
@@ -1132,21 +1133,12 @@ class _TalkPageState extends State<TalkPage> {
                     Text(line, style: e.small.tint(e.muted)),
                     const SizedBox(height: Space.s8),
                   ],
-                  if (held && storeReason != null) ...[
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(storeReason, style: e.small.tint(e.err)),
-                        ),
-                        const SizedBox(width: Space.s8),
-                        Btn(
-                          status == StackStatus.gone ? 'Reopen' : 'Try again',
-                          onTap: () => unawaited(store.reopen()),
-                        ),
-                      ],
+                  if (held)
+                    ReconnectingLine(
+                      store: store,
+                      lastActive: DateTime.tryParse(thread.activeAt),
+                      now: widget.now ?? widget.desk.store.now,
                     ),
-                    const SizedBox(height: Space.s8),
-                  ],
                   if (progress?.loading ?? false) ...[
                     Text(
                       'Reading the updates on its work items…',

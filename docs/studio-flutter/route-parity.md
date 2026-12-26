@@ -310,6 +310,7 @@ until the work it names lands.
 | POST | `/api/sessions/X/commands/X` | runCommand |  |
 | GET | `/api/sessions/X/roster` | sessionRoster |  |
 | GET | `/api/sessions/X/stack` | stack |  |
+| GET | `/api/sessions/X/saved` | savedTranscript | transcript-opens-fast: the stored transcript, read without starting the agent |
 | POST | `/api/sessions/X/steer` | steer |  |
 | POST | `/api/sessions/X/subagents/X/cancel` | cancelSubagent | agent control, decision 2: a live subagent is cancelled from its own thread |
 | POST | `/api/sessions/X/subagents/X/steer` | steerSubagent | agent control, decision 3: a live subagent is steered through its own composer |

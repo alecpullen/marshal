@@ -1409,7 +1409,7 @@ func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children [
 }
 
 func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff string) (string, error) {
-	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "", "", true, nil)
+	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "", "", true, nil, "")
 }
 
 // buildFactoryPromptWithCheckout is buildFactoryPrompt with the sections a
@@ -1418,7 +1418,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 // is sent (publish never rewinds a branch), and for a review the own base the
 // item's change is read from when its branch merged the target (D5). Every
 // other caller passes none, so its prompt is byte for byte what it was.
-func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, handedOver, reviewOwnBase string, picturesSeeded bool, raisedNits map[int]float64) (string, error) {
+func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, handedOver, reviewOwnBase string, picturesSeeded bool, raisedNits map[int]float64, screens string) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -1472,6 +1472,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		b.WriteString(factoryStepsReviewSection(item))
 		b.WriteString(factoryReviewOwnChangeSection(effect.ExpectedBase, reviewOwnBase, effect.ExpectedHead))
 		b.WriteString(factoryOCREvidenceSection(item, effect))
+		b.WriteString(screens)
 		b.WriteString(factoryReviewerDescriptionSection(item))
 	} else if effect.Kind == "describe" {
 		// The describe step rewrites an item's description that a repair round

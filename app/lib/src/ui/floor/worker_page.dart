@@ -207,6 +207,22 @@ class WorkerPage extends StatelessWidget {
     final e = Ember.of(context);
     final (:item, :worker) = record;
     final title = item.title.trim().isEmpty ? item.id : item.title.trim();
+    final name = '${roleWords(worker.role)} · $title';
+    final dot = Dot(switch (recordedStateOf(record)) {
+      WorkerState.failed => Status.failed,
+      WorkerState.finished => Status.ready,
+      _ => running ? Status.running : Status.idle,
+    });
+    final scope = TopBarScope.maybeOf(context);
+    if (onBack == null &&
+        MediaQuery.sizeOf(context).width < Layout.narrow &&
+        scope != null) {
+      return scope.bar(
+        title: name,
+        subtitle: storedStateWord(record),
+        extras: [dot],
+      );
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Space.s12,
@@ -216,17 +232,13 @@ class WorkerPage extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Dot(switch (recordedStateOf(record)) {
-            WorkerState.failed => Status.failed,
-            WorkerState.finished => Status.ready,
-            _ => running ? Status.running : Status.idle,
-          }),
+          dot,
           const SizedBox(width: Space.s8),
           Expanded(
             child: Tip(
-              message: '${roleWords(worker.role)} · $title',
+              message: name,
               child: Text(
-                '${roleWords(worker.role)} · $title',
+                name,
                 style: e.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,

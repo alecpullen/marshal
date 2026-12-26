@@ -1155,7 +1155,10 @@ landmark, the title is the page's heading, and focus goes through it left to
 right before the sidebar and the page.
 
 Below `Layout.narrow` nothing changes: each page draws its own `TopBar` or
-large title, with the shell's `GaugeButton` beside its *New*.
+large title, with the shell's `GaugeButton` beside its *New*. On a
+conversation's page — a thread, or a talk with Marshal — the first row has
+Back, its title and the gauge's icon alone, with no search and no *New*, and a
+page has one way back.
 
 The bar's *New* is one `SplitBtn` with two choices: **New thread** ("Talk a
 feature through with Marshal") and **New agent** ("A coding agent working in a

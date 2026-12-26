@@ -12,9 +12,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/internal/app/config"
 	"marshal/internal/credentials"
+	"marshal/internal/credentials/signins"
 	"marshal/internal/daemon"
 	"marshal/internal/llm/provider"
 	"marshal/web/bridge/contract/checks"
@@ -881,3 +883,106 @@ func TestDaemonCheckSocketFactsComeFromTheFileSystem(t *testing.T) {
 // keep config imported for the fixtures above, which write one through the
 // production loader's own path.
 var _ = config.UserConfigPath
+
+// subscriptionCheckSetup writes the subscription config and scripts the
+// service, daemon, listener and socket facts every provider check reads.
+func subscriptionCheckSetup(t *testing.T) string {
+	t.Helper()
+	home := daemonTestEnv(t)
+	daemonWriteUserConfig(t, home, strings.Join([]string{
+		"[providers.codex]",
+		`type = "openai_codex"`,
+		`auth = "oauth"`,
+		`base_url = "https://chatgpt.example/backend-api"`,
+		"",
+	}, "\n"))
+	checkTestServiceManager(t, map[string]string{
+		"systemctl --user show": "LoadState=loaded\nActiveState=active\nMainPID=1\n",
+		"loginctl show-user":    "Linger=yes\n",
+	})
+	checkTestDaemon(t, daemon.Info{}, nil)
+	checkTestProbe(t, ListenerProbe{})
+	checkTestStat(t, nil)
+	return home
+}
+
+// TestDaemonCheckNamesWhereASignInIsKept: a ready subscription says whether
+// its token is in the keyring or in a private file.
+func TestDaemonCheckNamesWhereASignInIsKept(t *testing.T) {
+	const tokenJSON = `{"access_token":"fixture-access","refresh_token":"fixture-refresh","token_type":"Bearer"}`
+
+	t.Run("a private file", func(t *testing.T) {
+		subscriptionCheckSetup(t)
+		store := signins.Open(signins.Options{
+			Mode: "file",
+			Dir:  filepath.Join(t.TempDir(), "sign-ins"),
+		})
+		if err := store.Set("marshal:provider:codex", []byte(tokenJSON)); err != nil {
+			t.Fatalf("seed the sign-in: %v", err)
+		}
+		checkSubscriptionAuth(t, func(string) (credentials.Store, error) { return store, nil })
+
+		stdout, stderr, err := checkTestRun(t, "--json")
+		if err != nil {
+			t.Fatalf("daemon check: %v\nstderr: %s", err, stderr)
+		}
+		got := checkByID(t, checkTestDecode(t, stdout), checks.CheckIDProvider)
+		if got.Status != checks.CheckOK {
+			t.Fatalf("subscription = %q, want %q (%s)", got.Status, checks.CheckOK, got.Detail)
+		}
+		if !strings.Contains(got.Detail, "signed in, kept in a private file") {
+			t.Fatalf("detail = %q, want it to name the private file", got.Detail)
+		}
+	})
+
+	t.Run("the keyring", func(t *testing.T) {
+		subscriptionCheckSetup(t)
+		mem := credentials.NewMemStore()
+		store := signins.Open(signins.Options{
+			Mode: "auto",
+			Dir:  filepath.Join(t.TempDir(), "sign-ins"),
+			Keyring: func() (credentials.Store, error) {
+				return mem, nil
+			},
+			Wait:         time.Second,
+			FileFallback: true,
+		})
+		if err := store.Set("marshal:provider:codex", []byte(tokenJSON)); err != nil {
+			t.Fatalf("seed the sign-in: %v", err)
+		}
+		checkSubscriptionAuth(t, func(string) (credentials.Store, error) { return store, nil })
+
+		stdout, stderr, err := checkTestRun(t, "--json")
+		if err != nil {
+			t.Fatalf("daemon check: %v\nstderr: %s", err, stderr)
+		}
+		got := checkByID(t, checkTestDecode(t, stdout), checks.CheckIDProvider)
+		if got.Status != checks.CheckOK {
+			t.Fatalf("subscription = %q, want %q (%s)", got.Status, checks.CheckOK, got.Detail)
+		}
+		if !strings.Contains(got.Detail, "signed in, kept in the keyring") {
+			t.Fatalf("detail = %q, want it to name the keyring", got.Detail)
+		}
+	})
+}
+
+// TestDaemonCheckNamesTheSettingWhenNothingTakesIt: where no place would take
+// a sign-in, the check names the setting that lets a private file take it.
+func TestDaemonCheckNamesTheSettingWhenNothingTakesIt(t *testing.T) {
+	subscriptionCheckSetup(t)
+	checkSubscriptionAuth(t, func(string) (credentials.Store, error) {
+		return nil, credentials.ErrKeyringUnavailable
+	})
+
+	stdout, _, err := checkTestRun(t, "--json")
+	if err == nil {
+		t.Fatal("an inaccessible keyring exited zero, want a failing check")
+	}
+	got := checkByID(t, checkTestDecode(t, stdout), checks.CheckIDProvider)
+	if got.Status != checks.CheckFail {
+		t.Fatalf("provider = %q, want %q (%s)", got.Status, checks.CheckFail, got.Detail)
+	}
+	if want := `Set sign_ins = "file" under [credentials] to keep it in a private file.`; !strings.Contains(got.Detail, want) {
+		t.Fatalf("detail = %q, want it to say %q", got.Detail, want)
+	}
+}

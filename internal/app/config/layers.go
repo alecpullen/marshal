@@ -893,9 +893,9 @@ func assignReflect(dst reflect.Value, value any) error {
 }
 
 // normalizeCredentials applies the [credentials] defaults and refuses a value
-// Marshal does not know. An empty value is the keychain, as it is unwritten;
-// anything but "keychain" or "file" fails the config rather than silently
-// choosing a store the user did not ask for.
+// Marshal does not know. An empty value is the keychain for agent_keys and auto
+// for sign_ins, as it is unwritten; anything else fails the config rather than
+// silently choosing a store the user did not ask for.
 func normalizeCredentials(c *CredentialsConfig) error {
 	switch c.AgentKeys {
 	case "":
@@ -903,6 +903,13 @@ func normalizeCredentials(c *CredentialsConfig) error {
 	case AgentKeysKeychain, AgentKeysFile:
 	default:
 		return fmt.Errorf(`[credentials] agent_keys = %q: use "keychain" or "file"`, c.AgentKeys)
+	}
+	switch c.SignIns {
+	case "":
+		c.SignIns = SignInsAuto
+	case SignInsAuto, SignInsKeychain, SignInsFile:
+	default:
+		return fmt.Errorf(`[credentials] sign_ins = %q: use "auto", "keychain" or "file"`, c.SignIns)
 	}
 	return nil
 }

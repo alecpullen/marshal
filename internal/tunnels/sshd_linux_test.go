@@ -735,12 +735,17 @@ marshal = %q
 	})
 	soloControl := filepath.Join(hostsDir, "solo.ctl")
 	waitFor(t, "solo's master to exit", func() bool { return len(masters(t, soloControl)) == 0 })
-	if _, err := os.Stat(solo.Socket); !os.IsNotExist(err) {
-		t.Fatalf("solo's socket file survived its removal: %v", err)
-	}
-	if _, err := os.Stat(soloControl); !os.IsNotExist(err) {
-		t.Fatalf("solo's control socket survived its removal: %v", err)
-	}
+	// The master's exit and the runner's removal of its files are two steps:
+	// the runner deletes the socket files after the stopped goroutine closes,
+	// so each path is waited for rather than read once.
+	waitFor(t, "solo's socket file to be removed", func() bool {
+		_, err := os.Stat(solo.Socket)
+		return os.IsNotExist(err)
+	})
+	waitFor(t, "solo's control socket to be removed", func() bool {
+		_, err := os.Stat(soloControl)
+		return os.IsNotExist(err)
+	})
 	if err := f.checkMaster(soloControl, "solo"); err == nil {
 		t.Fatal("solo's master still answers after its host was removed")
 	}

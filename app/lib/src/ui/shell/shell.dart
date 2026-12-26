@@ -89,6 +89,7 @@ import '../scope/studio_scope.dart';
 import '../sections/unsaved_guard.dart';
 import '../settings/settings_place.dart';
 import '../marshal/talk_items.dart';
+import '../marshal/talk_list.dart' show talksWaiting;
 import '../places/talk_place.dart';
 import '../shared/new_menu.dart';
 import '../shared/item_link.dart';
@@ -718,6 +719,7 @@ class _ShellState extends State<Shell> {
       button: (context, large) => InferenceButton(
         model: inference,
         large: large,
+        iconOnly: widget.place.kind == PlaceKind.marshal,
         onAllUsage: () => _openInference(0),
         onOrder: () => _openInference(1),
       ),
@@ -1067,7 +1069,7 @@ class _ShellState extends State<Shell> {
           views: page?.views,
           title: page?.title ?? placeTitle(place, widget.nav),
           facts: facts,
-          actions: actions,
+          actions: [...actions, ?_threadsButton()],
         );
     }
   }
@@ -1104,6 +1106,50 @@ class _ShellState extends State<Shell> {
   void _barNewThread() {
     final open = widget.onNewThread;
     if (open != null) _leave(open);
+  }
+
+  /// The *Threads* button: on Factory watch, where the list is not beside it
+  /// (marshal-opens-on-watch W5, W7).
+  Widget? _threadsButton() {
+    final place = widget.place;
+    if (place.kind != PlaceKind.marshal) return null;
+    if (place.talk != null ||
+        place.id != null ||
+        place.draft != null ||
+        place.threadList) {
+      return null;
+    }
+    if (MediaQuery.sizeOf(context).width >= Layout.medium) return null;
+    final desk = StudioScope.maybeOf(context)?.talks;
+    if (desk == null) return null;
+    return ListenableBuilder(
+      listenable: desk.threads,
+      builder: (context, _) {
+        final waiting = talksWaiting(desk.threads);
+        return IconBtn(
+          Glyphs.chat_bubble_2,
+          tooltip: waiting > 0
+              ? 'Threads · $waiting ${waiting == 1 ? 'waits' : 'wait'} for you'
+              : 'Threads',
+          count: waiting,
+          onTap: () => _leave(() => widget.onSelect(const Place.threads())),
+        );
+      },
+    );
+  }
+
+  /// The Marshal page's New when the list is not beside it: one tap starts a
+  /// thread, with words where there is room for them and a plus on a thread
+  /// (marshal-opens-on-watch W4, W7).
+  NewDirect? _marshalNewDirect() {
+    final place = widget.place;
+    if (place.kind != PlaceKind.marshal) return null;
+    if (StudioScope.maybeOf(context)?.talks == null) return null;
+    if (MediaQuery.sizeOf(context).width >= Layout.medium) return null;
+    // A thread not started yet has no New.
+    if (place.talk == '') return null;
+    final words = place.talk == null && place.id == null;
+    return NewDirect('New thread', onTap: _barNewThread, words: words);
   }
 
   /// The *Inference* page, at its Usage tab (0) or its Order tab (1).
@@ -1219,6 +1265,7 @@ class _ShellState extends State<Shell> {
         ...actions,
         if (within == null && choices.isNotEmpty) NewButton(choices),
       ],
+      trailing: [?_threadsButton()],
     );
   }
 
@@ -1447,8 +1494,9 @@ class _ShellState extends State<Shell> {
   Widget _body() {
     final content = _bodyContent();
     final choices = _docked ? const <MenuChoice>[] : _newChoices();
-    if (choices.isEmpty) return content;
-    return NewScope(choices: choices, child: content);
+    final direct = _marshalNewDirect();
+    if (choices.isEmpty && direct == null) return content;
+    return NewScope(choices: choices, direct: direct, child: content);
   }
 
   List<MenuChoice> _newChoices() => phoneNewChoices(

@@ -89,6 +89,7 @@ class TopBar extends StatelessWidget {
     this.leading,
     this.search,
     this.status,
+    this.trailing = const [],
     this.compact = false,
   });
 
@@ -112,6 +113,10 @@ class TopBar extends StatelessWidget {
 
   /// The shell's chrome: Needs you (compact).
   final Widget? status;
+
+  /// Controls the shell puts after the gauge button and before New, beside the
+  /// title row's actions on a phone (the Marshal page's *Threads*).
+  final List<Widget> trailing;
 
   final bool compact;
 
@@ -138,7 +143,14 @@ class TopBar extends StatelessWidget {
         // (design-system.md §4, §11): the title and the shell's chrome stay
         // and the actions keep their row.
         final giveWay = !wideEnough && textScaler.scale(1) > 1;
-        if (compact) return _compact(context, e, giveWay: giveWay);
+        if (compact) {
+          return _compact(
+            context,
+            e,
+            maxWidth: constraints.maxWidth,
+            giveWay: giveWay,
+          );
+        }
         return Surface.flush(
           level: SurfaceLevel.surface,
           bordered: false,
@@ -217,8 +229,18 @@ class TopBar extends StatelessWidget {
   /// the second the page's subtitle, extras, facts and actions when any. At
   /// enlarged text that is too narrow in text units (`giveWay`) the second row
   /// keeps only the actions.
-  Widget _compact(BuildContext context, Ember e, {bool giveWay = false}) {
+  Widget _compact(
+    BuildContext context,
+    Ember e, {
+    required double maxWidth,
+    bool giveWay = false,
+  }) {
     final gauge = GaugeScope.maybeOf(context);
+    final direct = NewScope.directOf(context);
+    // A phone's controls already take the 44 touch box, so the row needs no
+    // gap between them; a wider compact bar gives each its space back.
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final gap = narrow ? 0.0 : Space.s6;
     // New always sits beside the title, at its far end.
     final beside = actions.whereType<NewButton>().toList();
     final rest = [
@@ -229,13 +251,35 @@ class TopBar extends StatelessWidget {
     // `+` or `⋯` is a control wrapped for nothing. Without New they stay under
     // a title whose page has more to say on that row.
     final said = subtitle != null || extras.isNotEmpty || facts.isNotEmpty;
+    final hasNew = direct != null || beside.isNotEmpty;
     final inline =
-        (beside.isNotEmpty || !said) &&
+        (hasNew || !said) &&
         rest.every(
           (action) => action is IconBtn || (action is Menu && action.icon),
         );
     final left = inline ? const <Widget>[] : rest;
     final second = giveWay ? left.isNotEmpty : said || left.isNotEmpty;
+    // The direct button shows its words only while the title keeps its room.
+    Widget? directButton;
+    var directWords = false;
+    if (direct != null) {
+      directWords =
+          direct.words &&
+          _directWordsFit(
+            context,
+            maxWidth,
+            direct.label,
+            leading: leading != null,
+            inlineIcons: inline ? rest.length : 0,
+            search: search != null,
+            status: status != null,
+            gauge: gauge != null,
+            trailing: trailing.length,
+          );
+      directButton = directWords
+          ? Btn(direct.label, icon: Glyphs.plus, onTap: direct.onTap)
+          : IconBtn(Glyphs.plus, tooltip: direct.label, onTap: direct.onTap);
+    }
     return Surface.flush(
       level: SurfaceLevel.surface,
       bordered: false,
@@ -251,7 +295,7 @@ class TopBar extends StatelessWidget {
                 children: [
                   if (leading != null) ...[
                     leading!,
-                    const SizedBox(width: Space.s6),
+                    if (gap > 0) SizedBox(width: gap),
                   ],
                   Expanded(
                     child: Text(
@@ -261,20 +305,29 @@ class TopBar extends StatelessWidget {
                       style: e.bodyStrong,
                     ),
                   ),
+                  if (inline)
+                    for (final action in rest) action,
                   if (search != null) ...[
-                    const SizedBox(width: Space.s6),
+                    if (gap > 0) SizedBox(width: gap),
                     search!,
                   ],
                   if (status != null) ...[
-                    const SizedBox(width: Space.s6),
+                    if (gap > 0) SizedBox(width: gap),
                     status!,
                   ],
-                  if (inline) ...rest,
                   if (gauge != null) ...[
-                    const SizedBox(width: Space.s6),
+                    if (gap > 0) SizedBox(width: gap),
                     gauge.button(context, false),
                   ],
-                  ...beside,
+                  for (final action in trailing) ...[
+                    if (gap > 0) SizedBox(width: gap),
+                    action,
+                  ],
+                  if (directButton != null) ...[
+                    if (directWords && gap > 0) SizedBox(width: gap),
+                    directButton,
+                  ] else
+                    ...beside,
                 ],
               ),
             ),
@@ -313,6 +366,38 @@ class TopBar extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Whether a direct New's words leave the title at least `Space.s32 * 4`.
+bool _directWordsFit(
+  BuildContext context,
+  double maxWidth,
+  String label, {
+  required bool leading,
+  required int inlineIcons,
+  required bool search,
+  required bool status,
+  required bool gauge,
+  required int trailing,
+}) {
+  final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+  final box = narrow ? Sizes.touch : Sizes.control;
+  final gap = narrow ? 0.0 : Space.s6;
+  var used = 0.0;
+  if (leading) used += box + gap;
+  used += inlineIcons * box;
+  if (search) used += box + gap;
+  if (status) used += box + gap;
+  if (gauge) used += box + gap;
+  used += trailing * (box + gap);
+  final painter = TextPainter(
+    text: TextSpan(text: label, style: Ember.of(context).body),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+    maxLines: 1,
+  )..layout();
+  final words = Space.s12 * 2 + Sizes.iconRow + Space.s6 + painter.width;
+  return maxWidth - used - gap - words >= Space.s32 * 4;
 }
 
 /// Takes what a page puts in the shell's bar. On a phone it answers the page's

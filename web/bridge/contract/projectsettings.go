@@ -72,6 +72,10 @@ type FactoryDefaults struct {
 	// ReviewerPool names the host provider pool reviews draw from when the handoff
 	// states neither a reviewer pool nor a reviewer route.
 	ReviewerPool string `json:"reviewerPool,omitempty"`
+	// ChecksNotWaited are checks the factory does not wait for in this project
+	// while they are pending. It is read when the checks are, and is not a field
+	// a work item inherits. A check a plan expects is waited for all the same.
+	ChecksNotWaited []FactoryCheckKey `json:"checksNotWaited,omitempty"`
 }
 
 // FactoryOCRProfile is one safe OCR profile choice a project's settings read

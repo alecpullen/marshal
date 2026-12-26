@@ -64,6 +64,7 @@ enum ProjectField {
   ciPoll,
   ciWait,
   expectedChecks,
+  checksNotWaited,
   reviewerInstructions,
   plannerDelegation,
   answerRecommendation,
@@ -178,6 +179,7 @@ class ProjectDraft {
     this.expectedChecksChoice = ExpectedChecksChoice.inherit,
     this.expectedChecks = const [],
     this.expectedChecksText = '',
+    this.checksNotWaited = const [],
     this.reviewerInstructions = '',
     this.plannerDelegation = false,
     this.designatedClient = '',
@@ -207,6 +209,10 @@ class ProjectDraft {
       for (final check in factory?.expectedChecks ?? const <FactoryCheckKey>[])
         ExpectedCheck.of(check),
     ];
+    final checksNotWaited = [
+      for (final check in factory?.checksNotWaited ?? const <FactoryCheckKey>[])
+        ExpectedCheck.of(check),
+    ];
     return ProjectDraft(
       agentRoute: RouteSpec.of(settings.routing),
       implementerRoute: RouteSpec.of(factory?.implementerRouting),
@@ -234,6 +240,7 @@ class ProjectDraft {
           : ExpectedChecksChoice.custom,
       expectedChecks: expectedChecks,
       expectedChecksText: formatExpectedChecks(expectedChecks),
+      checksNotWaited: checksNotWaited,
       reviewerInstructions: factory?.reviewerInstructions ?? '',
       plannerDelegation: settings.plannerDelegationEnabled ?? false,
       designatedClient: settings.designatedMCPClientID ?? '',
@@ -320,6 +327,10 @@ class ProjectDraft {
   /// while it does not parse, so an edit is never silently dropped.
   final String expectedChecksText;
 
+  /// Checks the factory does not wait for in this project while they are
+  /// pending. A check a plan expects is waited for all the same.
+  final List<ExpectedCheck> checksNotWaited;
+
   final String reviewerInstructions;
   final bool plannerDelegation;
   final String designatedClient;
@@ -385,6 +396,7 @@ class ProjectDraft {
     Object? expectedChecksChoice = _unset,
     Object? expectedChecks = _unset,
     Object? expectedChecksText = _unset,
+    Object? checksNotWaited = _unset,
     String? reviewerInstructions,
     bool? plannerDelegation,
     String? designatedClient,
@@ -419,6 +431,9 @@ class ProjectDraft {
     expectedChecksText: expectedChecksText == _unset
         ? this.expectedChecksText
         : expectedChecksText as String,
+    checksNotWaited: checksNotWaited == _unset
+        ? this.checksNotWaited
+        : checksNotWaited as List<ExpectedCheck>,
     reviewerInstructions: reviewerInstructions ?? this.reviewerInstructions,
     plannerDelegation: plannerDelegation ?? this.plannerDelegation,
     designatedClient: designatedClient ?? this.designatedClient,
@@ -501,6 +516,13 @@ class ProjectDraft {
         ];
     }
     _putOrRemove(factory, 'reviewerInstructions', reviewerInstructions.trim());
+    if (checksNotWaited.isEmpty) {
+      factory.remove('checksNotWaited');
+    } else {
+      factory['checksNotWaited'] = [
+        for (final check in checksNotWaited) check.toKey().toJson(),
+      ];
+    }
     // On is the bridge's own default, so a project that leaves it on stores
     // nothing; only turning it off is a value worth carrying.
     if (answerRecommendation) {
@@ -1299,6 +1321,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       ProjectField.expectedChecks =>
         draft.expectedChecksChoice != base.expectedChecksChoice ||
             !listEquals(draft.expectedChecks, base.expectedChecks),
+      ProjectField.checksNotWaited => !listEquals(
+        draft.checksNotWaited,
+        base.checksNotWaited,
+      ),
       ProjectField.reviewerInstructions =>
         draft.reviewerInstructions != base.reviewerInstructions,
       ProjectField.plannerDelegation =>
@@ -1600,6 +1626,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     ),
   );
 
+  /// Sets the checks this project does not wait for while they are pending.
+  void setChecksNotWaited(List<ExpectedCheck> checks) =>
+      _edit((draft) => draft.copyWith(checksNotWaited: checks));
+
   void setReviewerInstructions(String text) =>
       _edit((draft) => draft.copyWith(reviewerInstructions: text));
   void setPlannerDelegation(bool enabled) =>
@@ -1806,6 +1836,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
           expectedChecksChoice: base.expectedChecksChoice,
           expectedChecks: base.expectedChecks,
           expectedChecksText: base.expectedChecksText,
+        ),
+        ProjectField.checksNotWaited => draft.copyWith(
+          checksNotWaited: base.checksNotWaited,
         ),
         ProjectField.reviewerInstructions => draft.copyWith(
           reviewerInstructions: base.reviewerInstructions,

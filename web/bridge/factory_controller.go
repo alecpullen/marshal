@@ -5517,6 +5517,7 @@ func NewFactoryController(store *FactoryStore, effects FactoryEffects, now func(
 		if fx, ok := effects.(*factoryEffects); ok && fx != nil {
 			fx.setPictureStore(&store.pictures)
 			fx.pictures = newFactoryPictureReviews(fx.fleet, filepath.Join(store.dir, "picture-reviews"), now)
+			fx.setMarkChecks(c.markChecks)
 		}
 	}
 	if store != nil {
@@ -8660,7 +8661,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	c.clearLaneWant(i.ID)
 	c.clearPartnerWait(i.ID)
 	c.clearHostWait(i.ID)
-	if e == nil && reflect.DeepEqual(next, i) {
+	if e == nil && factorySameInSubstance(next, i) {
 		return nil
 	}
 	if e != nil && factoryLaneEffects[e.Kind] && c.factoryNotAlongsideLaneHeld(i.ID) != "" {

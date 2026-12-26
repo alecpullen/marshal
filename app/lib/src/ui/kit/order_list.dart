@@ -5,6 +5,7 @@ import 'box.dart';
 import 'hairline.dart';
 import 'icon_btn.dart';
 import 'menu.dart';
+import 'pill.dart';
 import 'press.dart';
 import 'surface.dart';
 import 'tip.dart';
@@ -13,17 +14,35 @@ import 'vocabulary.dart';
 /// One row of an [OrderList].
 @immutable
 class OrderItem {
-  const OrderItem({required this.id, required this.title, this.detail = ''});
+  const OrderItem({
+    required this.id,
+    required this.title,
+    this.detail = '',
+    this.state = '',
+    this.tight = false,
+    this.next = false,
+  });
 
   final String id;
   final String title;
   final String detail;
+
+  /// What the row is doing now: "65% of the week used", "No lane free", or "".
+  final String state;
+
+  /// Whether [state] is drawn as a warning.
+  final bool tight;
+
+  /// Whether the next piece of work would take this row, which is marked
+  /// *Next* at the title's right.
+  final bool next;
 }
 
 /// A short list a person puts in order (design-system.md §5): the providers a
 /// priority's work tries, first to last. A row is moved by dragging its grip,
-/// or from its menu, which also removes it, so no move needs a pointer. The
-/// last row cannot be removed. [additions] are the rows that may be added.
+/// or from its menu, which also removes it and changes its model, so no move
+/// needs a pointer. The last row cannot be removed. [onAdd] opens the sheet
+/// that adds a row to the list.
 class OrderList extends StatelessWidget {
   const OrderList({
     super.key,
@@ -31,8 +50,9 @@ class OrderList extends StatelessWidget {
     required this.items,
     this.onMove,
     this.onRemove,
-    this.additions = const [],
-    this.addLabel = 'Add a provider',
+    this.onAdd,
+    this.onChange,
+    this.addLabel = 'Add to this list',
   });
 
   /// Which list this is, so a drag stays in it and a menu says it: "High".
@@ -40,7 +60,10 @@ class OrderList extends StatelessWidget {
   final List<OrderItem> items;
   final void Function(int from, int to)? onMove;
   final void Function(int index)? onRemove;
-  final List<MenuChoice> additions;
+  final VoidCallback? onAdd;
+
+  /// Changes the model and effort of the row at the index.
+  final void Function(int index)? onChange;
   final String addLabel;
 
   @override
@@ -54,22 +77,19 @@ class OrderList extends StatelessWidget {
             if (i > 0) const Hairline(),
             _row(context, i),
           ],
-          if (additions.isNotEmpty) ...[
+          if (onAdd case final add?) ...[
             if (items.isNotEmpty) const Hairline(),
-            Menu(
-              choices: additions,
-              anchor: (context, toggle) => Press(
-                onTap: toggle,
-                ringInside: true,
-                builder: (context, state) => Container(
-                  color: state.hovered ? e.hover : null,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Space.s16,
-                    vertical: Space.s12,
-                  ),
-                  alignment: Alignment.centerLeft,
-                  child: Text(addLabel, style: e.bodyStrong.tint(e.accent)),
+            Press(
+              onTap: add,
+              ringInside: true,
+              builder: (context, state) => Container(
+                color: state.hovered ? e.hover : null,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Space.s16,
+                  vertical: Space.s12,
                 ),
+                alignment: Alignment.centerLeft,
+                child: Text(addLabel, style: e.bodyStrong.tint(e.accent)),
               ),
             ),
           ],
@@ -96,6 +116,7 @@ class OrderList extends StatelessWidget {
     final item = items[index];
     final onMove = this.onMove;
     final onRemove = this.onRemove;
+    final onChange = this.onChange;
     final grip = Icon(
       Glyphs.line_horizontal_3,
       size: Sizes.iconRow,
@@ -127,31 +148,63 @@ class OrderList extends StatelessWidget {
             const SizedBox(width: Space.s12),
           ],
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  item.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.bodyStrong,
-                ),
-                if (item.detail.isNotEmpty)
-                  Text(
-                    item.detail,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.small.tint(e.muted),
+            child: Semantics(
+              label: [
+                item.title,
+                if (item.next) 'Next',
+                item.detail,
+                item.state,
+              ].where((part) => part.isNotEmpty).join(', '),
+              excludeSemantics: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          item.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: e.bodyStrong,
+                        ),
+                      ),
+                      if (item.next) ...[
+                        const SizedBox(width: Space.s8),
+                        const Pill('Next'),
+                      ],
+                    ],
                   ),
-              ],
+                  if (item.detail.isNotEmpty)
+                    Text(
+                      item.detail,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: e.small.tint(e.muted),
+                    ),
+                  if (item.state.isNotEmpty)
+                    Text(
+                      item.state,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: e.small.tint(item.tight ? e.warn : e.muted),
+                    ),
+                ],
+              ),
             ),
           ),
-          if (onMove != null || onRemove != null)
+          if (onMove != null || onRemove != null || onChange != null)
             Menu(
               icon: true,
               alignEnd: true,
               choices: [
+                if (onChange != null)
+                  MenuChoice(
+                    'Change model or effort',
+                    '',
+                    onSelect: () => onChange(index),
+                  ),
                 if (onMove != null) ...[
                   MenuChoice(
                     'Move up',
@@ -179,7 +232,7 @@ class OrderList extends StatelessWidget {
               ],
               anchor: (context, toggle) => IconBtn(
                 Glyphs.ellipsis,
-                tooltip: 'Move or remove ${item.title} in $name',
+                tooltip: 'Change, move or remove ${item.title} in $name',
                 onTap: toggle,
               ),
             ),

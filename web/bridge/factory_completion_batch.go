@@ -636,6 +636,7 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 			return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("cannot verify checks for pull request #%d at %s", step.Number, factorySeedShortSHA(step.HeadSHA)))
 		}
 		conf := item.Approvals[len(item.Approvals)-1].Config
+		c.markChecks(item, &ci)
 		if state, _ := EvaluateFactoryCI(ci, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged); state != "passed" {
 			return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("checks for pull request #%d at %s are %s", step.Number, factorySeedShortSHA(step.HeadSHA), state))
 		}

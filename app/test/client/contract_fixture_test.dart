@@ -159,6 +159,8 @@ final _codecs = <String, _Codec>{
       FactoryItemStatus.fromJson(_object(json)).toJson(),
   'FactoryAwaitedCheck': (json) =>
       FactoryAwaitedCheck.fromJson(_object(json)).toJson(),
+  'FactoryOptionalCheck': (json) =>
+      FactoryOptionalCheck.fromJson(_object(json)).toJson(),
   'FactoryWorkerStatus': (json) =>
       FactoryWorkerStatus.fromJson(_object(json)).toJson(),
   'FactoryPendingPlanChange': (json) =>

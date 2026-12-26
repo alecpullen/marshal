@@ -606,6 +606,14 @@ func factoryValidateDefaults(d *FactoryDefaults) error {
 			return fmt.Errorf("factory defaults: expectedChecks[%d] has an invalid check identity", n)
 		}
 	}
+	if len(d.ChecksNotWaited) > 50 {
+		return fmt.Errorf("factory defaults: checksNotWaited must not have more than 50 entries, got %d", len(d.ChecksNotWaited))
+	}
+	for n, k := range d.ChecksNotWaited {
+		if k.Name == "" || (k.Kind != "check_run" && k.Kind != "commit_status") || (k.Kind == "check_run" && k.AppID <= 0) || (k.Kind == "commit_status" && k.AppID != 0) {
+			return fmt.Errorf("factory defaults: checksNotWaited[%d] has an invalid check identity", n)
+		}
+	}
 	if err := factoryValidateOCRDefault(d.OCR); err != nil {
 		return fmt.Errorf("factory defaults: ocr %v", err)
 	}

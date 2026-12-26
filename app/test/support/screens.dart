@@ -175,6 +175,7 @@ import 'package:marshal_app/src/ui/library/suggestions_section.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
+import 'package:marshal_app/src/ui/settings/order_add_sheet.dart';
 import 'package:marshal_app/src/ui/settings/factory_section.dart';
 import 'package:marshal_app/src/ui/settings/general_section.dart';
 import 'package:marshal_app/src/ui/settings/host_grants_block.dart';
@@ -187,6 +188,7 @@ import 'package:marshal_app/src/ui/settings/network_section.dart';
 import 'package:marshal_app/src/ui/settings/secrets_section.dart';
 import 'package:marshal_app/src/model/disk_model.dart';
 import 'package:marshal_app/src/model/inference_model.dart';
+import 'package:marshal_app/src/model/order_model.dart';
 import 'package:marshal_app/src/ui/inference/inference_button.dart';
 import 'package:marshal_app/src/ui/settings/inference_section.dart';
 import 'package:marshal_app/src/model/agent_accounts_model.dart';
@@ -3899,8 +3901,11 @@ Widget _settings({
   int inferenceTab = 0,
   AgentAccountsModel? accounts,
   InferenceRouting? routing,
+  List<contract.FactoryPoolChoice>? choices,
+  OrderSide? side,
+  Map<String, contract.ExternalAgent> externalAgents = const {},
 }) {
-  final inference = inferenceFixture(shellNow, plans: plans);
+  final inference = inferenceFixture(shellNow, plans: plans, choices: choices);
   inference.tab.value = inferenceTab;
   final preferences = GeneralPreferences();
   final hosts = HostsModel.fixture(
@@ -4305,7 +4310,11 @@ Widget _settings({
       SettingsSectionKind.inference: (state) => InferenceSection(
         model: inference,
         usage: usage,
-        order: orderFixture(routing: routing),
+        order: orderFixture(
+          routing: routing,
+          agents: externalAgents,
+          side: side,
+        ),
         host: 'local',
         state: state,
       ),
@@ -5892,6 +5901,34 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(state: kind),
     },
   ),
+  // The priority menu says each tier's order, and ends with *Change the order*
+  // (provider lists S7): the words are the Order tab's for this item's pool.
+  ScreenCase(
+    name: 'work item · priority menu open',
+    ready: () => _priorityMenu(),
+    states: {
+      for (final kind in requiredStates) kind: () => _priorityMenu(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · priority order',
+    ready: () => _workItemScreen(orderOf: _priorityWords, onOrder: () {}),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          orderOf: (tier) => switch (tier) {
+            FactoryPriority.urgent => '',
+            FactoryPriority.high =>
+              'Claude agent, then Ollama Cloud, then Openscale',
+            FactoryPriority.normal => 'Openscale, then Ollama Cloud',
+            FactoryPriority.low =>
+              'On this machine, then Openscale, then Ollama Cloud',
+          },
+          onOrder: () {},
+        ),
+    },
+  ),
   // A ready item whose pull request is on Forgejo or Gitea names only a forge
   // id: Merge and complete is enabled and sends it.
   ScreenCase(
@@ -5921,6 +5958,16 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _awaitedCheckScreen(state: kind),
+    },
+  ),
+  // A pending check the plan does not expect, which is all the item waits for
+  // (spec N3): the page names it and offers Don't wait for this check.
+  ScreenCase(
+    name: "work item · a check that isn't required",
+    ready: () => _optionalCheckScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _optionalCheckScreen(state: kind),
     },
   ),
   // The work item's Pictures part (pictures P5): the approved picture, then the
@@ -7731,6 +7778,110 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 4, state: kind),
     },
   ),
+  ScreenCase(
+    name: 'Inference order',
+    ready: () => _inferenceOrder(agent: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _inferenceOrder(agent: true, state: kind),
+    },
+  ),
+  // The add sheet over the Order tab (picture 3): opened from the High list.
+  ScreenCase(
+    name: 'Inference order · add sheet',
+    ready: () => _addSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _addSheet(state: kind),
+    },
+  ),
+  // Picture 3: the sheet once a provider and its model are chosen.
+  ScreenCase(
+    name: 'Inference order · add sheet · provider chosen',
+    ready: () => _addSheet(chosen: true),
+    states: {
+      for (final kind in requiredStates) kind: () => _addSheet(state: kind),
+    },
+  ),
+  for (final (name, args) in const [
+    (
+      'reviews',
+      (
+        side: OrderSide.reviews,
+        agent: false,
+        full: false,
+        allClosed: false,
+        shared: false,
+        older: false,
+      ),
+    ),
+    (
+      'agent full',
+      (
+        side: OrderSide.builds,
+        agent: true,
+        full: true,
+        allClosed: false,
+        shared: false,
+        older: false,
+      ),
+    ),
+    (
+      'every row closed',
+      (
+        side: OrderSide.builds,
+        agent: true,
+        full: false,
+        allClosed: true,
+        shared: false,
+        older: false,
+      ),
+    ),
+    (
+      'one shared pool',
+      (
+        side: OrderSide.builds,
+        agent: false,
+        full: false,
+        allClosed: false,
+        shared: true,
+        older: false,
+      ),
+    ),
+    (
+      'older daemon',
+      (
+        side: OrderSide.builds,
+        agent: false,
+        full: false,
+        allClosed: false,
+        shared: false,
+        older: true,
+      ),
+    ),
+  ])
+    ScreenCase(
+      name: 'Inference order · $name',
+      ready: () => _inferenceOrder(
+        side: args.side,
+        agent: args.agent,
+        full: args.full,
+        allClosed: args.allClosed,
+        shared: args.shared,
+        older: args.older,
+      ),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _inferenceOrder(
+            side: args.side,
+            agent: args.agent,
+            full: args.full,
+            allClosed: args.allClosed,
+            shared: args.shared,
+            older: args.older,
+            state: kind,
+          ),
+      },
+    ),
   ScreenCase(
     name: 'settings · inference · order',
     ready: () => _settings(section: 4, inferenceTab: 1),
@@ -10664,6 +10815,33 @@ Widget _awaitedCheckScreen({StateKind? state}) => _workItemScreen(
   ),
 );
 
+Widget _optionalCheckScreen({StateKind? state}) => _workItemScreen(
+  state: state,
+  itemState: 'checking',
+  decisionKind: null,
+  status: contract.FactoryItemStatus(
+    itemID: 'item-8',
+    retryNeedsRounds: false,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '',
+    waitingOn: 'checks',
+    waitingSince: '2026-12-12T09:00:00Z',
+    optionalCheck: contract.FactoryOptionalCheck(
+      key: const contract.FactoryCheckKey(
+        kind: 'commit_status',
+        name: 'Delete preview Worker',
+        appID: 0,
+      ),
+      url: 'https://argos.example.com/owner/repo/actions/runs/12/jobs/34',
+      until: shellNow
+          .add(const Duration(minutes: 24))
+          .toUtc()
+          .toIso8601String(),
+    ),
+  ),
+);
+
 Widget _workItemScreen({
   StateKind? state,
   String id = 'item-8',
@@ -10714,10 +10892,14 @@ Widget _workItemScreen({
   HoldCommands? holds,
   ItemPicturesModel? pictures,
   int tab = 0,
+  String Function(FactoryPriority tier)? orderOf,
+  VoidCallback? onOrder,
 }) => WorkItemScreen(
   holds: holds,
   pictures: pictures,
   initialTab: tab,
+  orderOf: orderOf,
+  onOrder: onOrder,
   item: wmodel.WorkItemView.of(
     'local',
     _withHold(
@@ -10842,6 +11024,7 @@ Widget _workItemScreen({
   onAnswerWorkerAsk: workerAsk.isEmpty
       ? null
       : (ask, action, {reply, answers}) async {},
+  onDoNotWait: () async {},
 );
 
 /// [item] with a hold on it, the events of that hold, or other words for its
@@ -12447,6 +12630,233 @@ Widget _signInSheet({StateKind? state}) {
     },
     child: _settings(section: 5, state: state, accounts: accounts),
   );
+}
+
+/// The Order tab as the screen registry names it: [side] shown, Claude in the
+/// factory pool when [agent], [full] or [allClosed] states its rows, a shared
+/// pool when [shared], and no pool states when [older].
+Widget _inferenceOrder({
+  StateKind? state,
+  OrderSide side = OrderSide.builds,
+  bool agent = false,
+  bool full = false,
+  bool allClosed = false,
+  bool shared = false,
+  bool older = false,
+}) {
+  // The reviews side has no model on this machine (picture 2); its pool is
+  // named 'reviews' in the fixture, and 'factory' when the two share a pool.
+  final reviews = side == OrderSide.reviews && !shared;
+  final rows = [
+    if (agent)
+      ('agent:claude/haiku', allClosed ? 'paused' : (full ? 'full' : 'open')),
+    ('openscale.so/deepseek-v4.1-flash', allClosed ? 'paused' : 'slower'),
+    ('ollama-cloud/deepseek-v4.1-flash', allClosed ? 'full' : 'open'),
+    if (!reviews) ('local/qwen3-coder', allClosed ? 'full' : 'open'),
+  ];
+  final next = rows.indexWhere((r) => r.$2 == 'open');
+  final until = shellNow
+      .add(const Duration(hours: 3))
+      .toUtc()
+      .toIso8601String();
+  final choices = older
+      ? null
+      : [
+          for (final tier in orderTiers)
+            contract.FactoryPoolChoice(
+              pool: reviews ? 'reviews' : 'factory',
+              tier: tier,
+              rows: [
+                for (final (i, (model, state)) in rows.indexed)
+                  contract.FactoryPoolChoiceRow(
+                    model: model,
+                    state: state,
+                    next: i == next,
+                    until: state == 'paused' ? until : null,
+                  ),
+              ],
+            ),
+        ];
+  return _settings(
+    section: 4,
+    inferenceTab: 1,
+    state: state,
+    side: side,
+    choices: choices,
+    externalAgents: agent ? {'claude': claudeAgent} : const {},
+    routing: shared
+        ? inferenceRouting(reviewerPool: 'factory')
+        : agent
+        ? inferenceRouting(settings: _agentSettings())
+        : reviews
+        ? inferenceRouting(settings: _reviewsSettings())
+        : null,
+  );
+}
+
+/// The inference settings with the local model taken out of the reviewer pool,
+/// as a host with no model on this machine to review with has it.
+contract.FactoryHostSettings _reviewsSettings() {
+  final json = inferenceSettings.toJson();
+  final pools = [
+    for (final pool in json['providerPools'] as List)
+      if ((pool as Map)['name'] == 'reviews')
+        {
+          ...Map<String, dynamic>.from(pool),
+          'routes': [
+            for (final route in pool['routes'] as List)
+              if ((route as Map)['model'] != 'local/qwen3-coder') route,
+          ],
+        }
+      else
+        pool,
+  ];
+  return contract.FactoryHostSettings.fromJson({
+    ...json,
+    'providerPools': pools,
+  });
+}
+
+/// The providers the add sheet offers on the builds side, with one of each
+/// state the sheet draws: a chosen-able agent, a provider with how full it is,
+/// one already in the list, and one that cannot be used now.
+List<OrderAddition> _orderAdditions() => [
+  OrderAddition(
+    id: 'agent:claude',
+    name: 'Claude agent',
+    fact: '',
+    agent: true,
+    models: [
+      ModelChoice(
+        ref: 'agent:claude/haiku',
+        provider: 'agent:claude',
+        model: 'haiku',
+        thinkingLevels: const ['low', 'high'],
+      ),
+    ],
+  ),
+  OrderAddition(
+    id: 'openscale.so',
+    name: 'Openscale',
+    fact: '20% of the week used',
+    models: [
+      ModelChoice(
+        ref: 'openscale.so/deepseek-v4.1-flash',
+        provider: 'openscale.so',
+        model: 'deepseek-v4.1-flash',
+        thinkingLevels: const ['high'],
+      ),
+    ],
+  ),
+  OrderAddition(
+    id: 'ollama-cloud',
+    name: 'Ollama Cloud',
+    fact: '',
+    listed: true,
+    models: [
+      ModelChoice(
+        ref: 'ollama-cloud/deepseek-v4.1-flash',
+        provider: 'ollama-cloud',
+        model: 'deepseek-v4.1-flash',
+      ),
+    ],
+  ),
+  const OrderAddition(
+    id: 'local',
+    name: 'This machine',
+    fact: '',
+    models: [],
+    problem: 'Its model is not running',
+  ),
+];
+
+/// Each priority's order in words, as the item's pool states it (picture 6).
+String _priorityWords(FactoryPriority tier) => switch (tier) {
+  FactoryPriority.urgent => '',
+  FactoryPriority.high => 'Claude agent, then Ollama Cloud, then Openscale',
+  FactoryPriority.normal => 'Openscale, then Ollama Cloud',
+  FactoryPriority.low => 'On this machine, then Openscale, then Ollama Cloud',
+};
+
+/// The item's priority menu opened from its priority button (picture 6).
+Widget _priorityMenu({StateKind? state}) => Opened(
+  open: (context) => pressButton(context, 'Urgent'),
+  child: _workItemScreen(state: state, orderOf: _priorityWords, onOrder: () {}),
+);
+
+/// The add sheet opened over the Order tab, for High on the builds side. Only
+/// the ready page has an Add button, so the other states show the page alone.
+Widget _addSheet({StateKind? state, bool chosen = false}) {
+  final page = _settings(section: 4, inferenceTab: 1, state: state);
+  if (state != null) return page;
+  if (chosen) return _addSheetChosen(page);
+  return Opened(
+    open: (context) {
+      unawaited(
+        showOrderSheet(
+          context,
+          list: 'High',
+          side: OrderSide.builds,
+          additions: _orderAdditions(),
+        ),
+      );
+      return true;
+    },
+    child: page,
+  );
+}
+
+/// The add sheet after a provider is chosen (picture 3): the provider row is
+/// selected, and the model, effort and note rows show under it. The sheet is
+/// drawn above the page, so the row is pressed from the root, once its frame
+/// has drawn it; a press that finds nothing is retried.
+Widget _addSheetChosen(Widget page) {
+  var opened = false;
+  return Opened(
+    open: (context) {
+      if (!opened) {
+        opened = true;
+        unawaited(
+          showOrderSheet(
+            context,
+            list: 'High',
+            side: OrderSide.builds,
+            additions: _orderAdditions(),
+          ),
+        );
+        return false;
+      }
+      return pressRowWhere((text) => text == 'Claude agent');
+    },
+    child: page,
+  );
+}
+
+/// The inference settings with Claude's haiku added to the factory pool, at
+/// low effort, on a metered budget of its own.
+contract.FactoryHostSettings _agentSettings() {
+  final json = inferenceSettings.toJson();
+  final pools = [
+    for (final pool in json['providerPools'] as List)
+      if ((pool as Map)['name'] == 'factory')
+        {
+          ...Map<String, dynamic>.from(pool),
+          'routes': [
+            ...pool['routes'] as List,
+            {'model': 'agent:claude/haiku', 'thinking': 'low'},
+          ],
+        }
+      else
+        pool,
+  ];
+  return contract.FactoryHostSettings.fromJson({
+    ...json,
+    'providerPools': pools,
+    'providerBudgets': {
+      ...Map<String, dynamic>.from(json['providerBudgets'] as Map),
+      'agent:claude': {'turns': 2, 'kind': 'metered'},
+    },
+  });
 }
 
 /// Inference › Order with a provider kept to one person.

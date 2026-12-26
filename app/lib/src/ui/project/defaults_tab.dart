@@ -256,6 +256,14 @@ class DefaultsTab extends StatelessWidget {
             onTap: () => _checks(context),
           ),
           RowItem(
+            name: "Checks it doesn't wait for",
+            description:
+                'Checks the factory skips while they are pending; a plan\'s '
+                'expected checks still hold',
+            value: _notWaitedWords(draft),
+            onTap: () => _notWaited(context),
+          ),
+          RowItem(
             name: 'Rounds',
             description: 'How many repair rounds an item may take',
             value: _words(draft.rounds),
@@ -920,6 +928,26 @@ class DefaultsTab extends StatelessWidget {
       ),
     ),
   );
+
+  /// The sheet listing the checks the factory does not wait for, where each
+  /// can be removed from the project's settings (spec N4).
+  void _notWaited(BuildContext context) => unawaited(
+    Sheet.show<Object>(
+      context,
+      Sheet(
+        title: "Checks it doesn't wait for",
+        actions: [Btn('Done', onTap: () => Navigator.maybePop(context))],
+        child: _NotWaitedSheet(model: model),
+      ),
+    ),
+  );
+
+  /// What the Checks it doesn't wait for row says the draft holds.
+  static String _notWaitedWords(ProjectDraft draft) {
+    final count = draft.checksNotWaited.length;
+    if (count == 0) return 'None';
+    return '$count ${count == 1 ? 'check' : 'checks'}';
+  }
 
   /// What the Expected checks row says the draft holds: whether it follows the
   /// app, cannot be saved as typed, or states this many checks.
@@ -1647,6 +1675,68 @@ class _ChecksSheetState extends State<_ChecksSheet> {
     _addObserved(
       ExpectedCheck(kind: ExpectedCheck.commitStatusKind, name: context),
     );
+  }
+}
+
+/// The checks the factory does not wait for, by name, each removable.
+class _NotWaitedSheet extends StatefulWidget {
+  const _NotWaitedSheet({required this.model});
+
+  final ProjectModel model;
+
+  @override
+  State<_NotWaitedSheet> createState() => _NotWaitedSheetState();
+}
+
+class _NotWaitedSheetState extends State<_NotWaitedSheet> {
+  @override
+  void initState() {
+    super.initState();
+    widget.model.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    widget.model.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final draft = widget.model.draft;
+    if (draft == null) {
+      return Text(
+        'The settings have not been read yet, so no check can be edited here.',
+        style: e.small.tint(e.muted),
+      );
+    }
+    final checks = draft.checksNotWaited;
+    if (checks.isEmpty) {
+      return Text(
+        'The factory adds nothing here by itself. You can add a check from an '
+        'item that is waiting for it.',
+        style: e.small.tint(e.muted),
+      );
+    }
+    return Rows([
+      for (final (at, check) in checks.indexed)
+        RowItem(
+          name: check.words,
+          description: check.kind == ExpectedCheck.checkRunKind
+              ? 'A check run'
+              : 'A commit status',
+          value: 'Remove',
+          onTap: () => widget.model.setChecksNotWaited([
+            for (final (i, each) in checks.indexed)
+              if (i != at) each,
+          ]),
+        ),
+    ]);
   }
 }
 

@@ -384,6 +384,7 @@ var fixtureTypes = map[string]reflect.Type{
 	// factory_status.go — the derived status served beside the journal record.
 	"FactoryItemStatus":        reflect.TypeOf(FactoryItemStatus{}),
 	"FactoryAwaitedCheck":      reflect.TypeOf(FactoryAwaitedCheck{}),
+	"FactoryOptionalCheck":     reflect.TypeOf(FactoryOptionalCheck{}),
 	"FactoryWorkerStatus":      reflect.TypeOf(FactoryWorkerStatus{}),
 	"FactoryPendingPlanChange": reflect.TypeOf(FactoryPendingPlanChange{}),
 	"FactoryStatuses":          reflect.TypeOf(FactoryStatuses{}),

@@ -10844,22 +10844,25 @@ ItemPicturesModel _workItemPictures() {
   );
 }
 
-Widget _awaitedCheckScreen({StateKind? state}) => _workItemScreen(
-  state: state,
-  itemState: 'checking',
-  decisionKind: null,
-  status: contract.FactoryItemStatus(
-    itemID: 'item-8',
-    retryNeedsRounds: false,
-    unpushed: 0,
-    unpushedKnown: false,
-    observedAt: '',
-    waitingOn: 'person',
-    waitingSince: '2026-12-12T09:00:00Z',
-    awaitedCheck: const contract.FactoryAwaitedCheck(
-      name: 'Approval within Argos',
-      detail: '328 added — waiting for your decision',
-      url: 'https://argos.example.com/projects/neararc/pictures/compare/approval/0123456789abcdef0123456789abcdef?view=all',
+Widget _awaitedCheckScreen({StateKind? state}) => LinkOpener(
+  open: (_) {},
+  child: _workItemScreen(
+    state: state,
+    itemState: 'checking',
+    decisionKind: null,
+    status: contract.FactoryItemStatus(
+      itemID: 'item-8',
+      retryNeedsRounds: false,
+      unpushed: 0,
+      unpushedKnown: false,
+      observedAt: '',
+      waitingOn: 'person',
+      waitingSince: '2026-12-12T09:00:00Z',
+      awaitedCheck: const contract.FactoryAwaitedCheck(
+        name: 'Approval within Argos',
+        detail: '328 added — waiting for your decision',
+        url: 'https://argos.example.com/projects/neararc/pictures/compare/approval/0123456789abcdef0123456789abcdef?view=all',
+      ),
     ),
   ),
 );

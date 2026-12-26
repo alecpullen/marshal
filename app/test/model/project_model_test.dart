@@ -1327,6 +1327,33 @@ void main() {
       expect((written['routing'] as Map<String, dynamic>)['model'], 'kept');
     });
 
+    test('first look goes out only when it is not off', () async {
+      final withFirstLook = {...full, 'firstLook': 'record'};
+      final fixture = Scripted(settings: stored(pictureReview: withFirstLook));
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+      expect(model.draft!.pictureReviewFirstLook, 'record');
+      expect(model.sourceOf(ProjectField.pictureReview), FieldSource.inherited);
+
+      model.setPictureReviewFirstLook('decide');
+      expect(
+        model.sourceOf(ProjectField.pictureReview),
+        FieldSource.overridden,
+      );
+      await model.save();
+      var written = fixture.writes.last.settings.toJson();
+      expect((written['pictureReview'] as Map)['firstLook'], 'decide');
+
+      model.setPictureReviewFirstLook('');
+      await model.save();
+      written = fixture.writes.last.settings.toJson();
+      expect(
+        (written['pictureReview'] as Map).containsKey('firstLook'),
+        isFalse,
+      );
+    });
+
     test('off with nothing set writes no member', () async {
       final fixture = Scripted();
       final model = fixture.model();

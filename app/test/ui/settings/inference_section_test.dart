@@ -1,5 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/order_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/settings/inference_section.dart';
@@ -336,4 +340,158 @@ void main() {
       expect(order.order('high'), before);
     },
   );
+
+  Future<(OrderModel, _QuickBridge)> quickOrder({
+    bool withModels = true,
+    bool chosen = false,
+  }) async {
+    final bridge = _QuickBridge(
+      models: ModelsConfig(
+        budgets: inferenceModels.budgets,
+        customAgents: inferenceModels.customAgents,
+        providers: inferenceModels.providers,
+        models: inferenceModels.models,
+        overrides: inferenceModels.overrides,
+        discovered: withModels
+            ? const {
+                'ollama-cloud': [
+                  DiscoveredModel(id: 'clef-2:35b-a3b'),
+                  DiscoveredModel(id: 'deepseek-v4.1-flash'),
+                ],
+                'opencode-go': [DiscoveredModel(id: 'jev-1.14')],
+              }
+            : const {},
+      ),
+    );
+    if (chosen) {
+      bridge.settings = {
+        ...bridge.settings,
+        'quickDecisions': {
+          'model': 'ollama-cloud/clef-2:35b-a3b',
+          'fallback': 'opencode-go/jev-1.14',
+        },
+      };
+    }
+    final order = OrderModel(
+      client: BridgeClient(bridge),
+      host: 'local',
+      projects: () => ['/home/u/marshal'],
+    );
+    await order.load();
+    return (order, bridge);
+  }
+
+  Future<void> pumpOrder(WidgetTester tester, OrderModel order) async {
+    final model = inferenceFixture(now);
+    model.tab.value = 1;
+    final usage = usageFixture(now);
+    addTearDown(model.dispose);
+    addTearDown(usage.dispose);
+    addTearDown(order.dispose);
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1000,
+        height: 2400,
+        child: InferenceSection(
+          model: model,
+          usage: usage,
+          order: order,
+          host: 'local',
+        ),
+      ),
+      width: 1100,
+      height: 2500,
+    );
+  }
+
+  testWidgets('a quick decisions model can be chosen and cleared', (
+    tester,
+  ) async {
+    final (order, bridge) = await quickOrder();
+    await pumpOrder(tester, order);
+    expect(find.text('Quick decisions'), findsOneWidget);
+
+    await tester.tap(find.text('None').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ollama-cloud/clef-2:35b-a3b').hitTestable());
+    await tester.pumpAndSettle();
+    expect(order.quickDecisions!.model, 'ollama-cloud/clef-2:35b-a3b');
+    expect(bridge.stored.quickDecisions!.model, 'ollama-cloud/clef-2:35b-a3b');
+
+    await tester.tap(find.text('clef-2:35b-a3b').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('None').hitTestable());
+    await tester.pumpAndSettle();
+    expect(order.quickDecisions, isNull);
+    expect(bridge.settings.containsKey('quickDecisions'), isFalse);
+  });
+
+  testWidgets('the fallback waits for a model', (tester) async {
+    final (order, _) = await quickOrder();
+    await pumpOrder(tester, order);
+    expect(find.text('If it does not answer'), findsNothing);
+
+    await tester.tap(find.text('None').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ollama-cloud/clef-2:35b-a3b').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('If it does not answer'), findsOneWidget);
+  });
+
+  testWidgets('no decision model says so', (tester) async {
+    final (order, _) = await quickOrder(withModels: false);
+    await pumpOrder(tester, order);
+    expect(
+      find.text('None of your providers lists a decision model yet.'),
+      findsOneWidget,
+    );
+  });
+}
+
+class _QuickBridge implements Transport {
+  _QuickBridge({required this.models});
+
+  Map<String, dynamic> settings = inferenceSettings.toJson();
+  final ModelsConfig models;
+  final writes = <Request>[];
+
+  Map<String, dynamic> get _state => {
+    'settings': settings,
+    'slotLimit': 8,
+    'effective': 2,
+    'laneCeiling': 8,
+    'etag': '"1"',
+  };
+
+  FactoryHostSettings get stored => FactoryHostSettings.fromJson(settings);
+
+  @override
+  Future<Response> send(Request request) async {
+    final Object body;
+    switch (request.path) {
+      case '/api/factory/host-settings' when request.method == 'PUT':
+        writes.add(request);
+        settings = jsonDecode(jsonEncode(request.body)) as Map<String, dynamic>;
+        body = _state;
+      case '/api/factory/host-settings':
+        body = _state;
+      case '/api/models':
+        body = models.toJson();
+      case '/api/factory/defaults':
+        body = {
+          ...inferenceRouting().defaults.values.single.toJson(),
+          'fields': {
+            'implementerPool': {'value': 'factory', 'source': 'project'},
+            'reviewerPool': {'value': 'reviews', 'source': 'project'},
+          },
+        };
+      default:
+        return const Response(status: 404);
+    }
+    return Response(status: 200, body: jsonEncode(body));
+  }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
 }

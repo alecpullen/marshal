@@ -961,6 +961,10 @@ Future<void> main([List<String> args = const []]) async {
           // The Defaults tab's model pickers offer the refs this host
           // serves, read the same way the retry card reads them.
           readModels: () => retryModelChoices(client),
+          readQuickDecisions: () async => (await client.factoryHostSettings())
+              .settings
+              .quickDecisions
+              ?.model,
           // The expected-checks editor writes checks for the project's own
           // forge: its repository says which one, and a Gitea or Forgejo
           // repository reports CI as commit statuses.

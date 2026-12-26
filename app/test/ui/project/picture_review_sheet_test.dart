@@ -12,6 +12,7 @@ import 'package:marshal_app/src/ui/project/picture_review_sheet.dart';
 ProjectModel _model({
   Map<String, Object?>? pictureReview,
   Future<void> Function(String ref, String value)? putSecret,
+  bool quickModel = true,
 }) => ProjectModel(
   root: '/home/u/alpha',
   name: 'alpha',
@@ -31,6 +32,7 @@ ProjectModel _model({
   readModels: () async => const [
     ModelChoice(ref: 'test/vision', provider: 'test', model: 'vision'),
   ],
+  readQuickDecisions: () async => quickModel ? 'ollama-cloud/clef:27b' : null,
   putSecret: putSecret,
 );
 
@@ -49,8 +51,13 @@ Future<ProjectModel> _open(
   WidgetTester tester, {
   Map<String, Object?>? pictureReview,
   Future<void> Function(String ref, String value)? putSecret,
+  bool quickModel = true,
 }) async {
-  final model = _model(pictureReview: pictureReview, putSecret: putSecret);
+  final model = _model(
+    pictureReview: pictureReview,
+    putSecret: putSecret,
+    quickModel: quickModel,
+  );
   addTearDown(model.dispose);
   await model.load();
   await tester.pumpWidget(
@@ -474,6 +481,67 @@ void main() {
       'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
     );
     expect(model.draft!.pictureReviewModel, 'test/vision');
+  });
+
+  testWidgets('the first look mode is saved', (tester) async {
+    final model = await _open(
+      tester,
+      pictureReview: {
+        'enabled': true,
+        'projectUrl': 'https://app.argos-ci.com/team/site',
+        'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+        'model': 'test/vision',
+      },
+    );
+    expect(find.text('First look by quick decisions'), findsOneWidget);
+    await tester.tap(find.text('Record only'));
+    await tester.pump();
+    expect(
+      find.text(
+        'Quick decisions answer too, and only the check\u2019s words change.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(Btn, 'Done'));
+    await tester.pumpAndSettle();
+    expect(model.draft!.pictureReviewFirstLook, 'record');
+
+    // Off writes no firstLook member.
+    await tester.tap(find.text('Open picture review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Off').last);
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, 'Done'));
+    await tester.pumpAndSettle();
+    expect(model.draft!.pictureReviewFirstLook, '');
+  });
+
+  testWidgets('a missing model is said', (tester) async {
+    await _open(
+      tester,
+      quickModel: false,
+      pictureReview: {
+        'enabled': true,
+        'projectUrl': 'https://app.argos-ci.com/team/site',
+        'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+        'model': 'test/vision',
+        'firstLook': 'record',
+      },
+    );
+    expect(
+      find.text(
+        'Choose a quick decisions model in Settings \u203a Inference first.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('On').last);
+    await tester.pump();
+    expect(
+      find.text(
+        'Choose a quick decisions model in Settings \u203a Inference first.',
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('it fits a 390 px phone', (tester) async {

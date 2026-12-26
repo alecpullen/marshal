@@ -959,6 +959,11 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   // Sessions and the fleet's own screen.
   await r.call('stack', () => c.stack('session-1'));
   await r.call(
+    'stackRead',
+    () => c.stackRead('session-1', subagentId: 2, etag: '"abc"'),
+  );
+  await r.call('savedTranscript', () => c.savedTranscript('session-1'));
+  await r.call(
     'recall',
     () => c.recall('session-1', query: 'daemon reconnect'),
   );

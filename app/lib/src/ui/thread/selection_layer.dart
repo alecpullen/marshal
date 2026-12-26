@@ -49,6 +49,10 @@ class SelectionLayer extends StatefulWidget {
 class SelectionLayerState extends State<SelectionLayer> {
   final keys = <String, GlobalKey>{};
 
+  /// The layer's own gesture detector, so a hit-test walk knows where the
+  /// rows end and the shell above the layer begins.
+  final _detectorKey = GlobalKey();
+
   Timer? _auto;
   Offset? _last;
   int _clicks = 0;
@@ -136,16 +140,16 @@ class SelectionLayerState extends State<SelectionLayer> {
   }
 
   void _down(PointerDownEvent event) {
+    // Selection by dragging is the mouse's alone: a finger scrolls the list,
+    // and a finger's hold selects a word through the long-press recogniser.
+    if (event.kind != PointerDeviceKind.mouse) return;
     if (event.buttons == kSecondaryButton) {
       _showMenu(event.position);
       return;
     }
-    // A mouse reports which button it pressed; a touch or trackpad tap
-    // reports none. Anything but a reported non-primary button starts a
-    // selection.
-    if (event.kind == PointerDeviceKind.mouse &&
-        event.buttons != 0 &&
-        (event.buttons & kPrimaryButton) == 0) {
+    // A mouse reports which button it pressed. Anything but a reported
+    // non-primary button starts a selection.
+    if (event.buttons != 0 && (event.buttons & kPrimaryButton) == 0) {
       return;
     }
     final at = anchorAt(event.position);
@@ -180,7 +184,7 @@ class SelectionLayerState extends State<SelectionLayer> {
   }
 
   void _move(PointerMoveEvent event) {
-    if (_last == null) return;
+    if (event.kind != PointerDeviceKind.mouse || _last == null) return;
     _last = event.position;
     final at = anchorAt(event.position);
     if (at != null) selection.extend(at);
@@ -233,9 +237,84 @@ class SelectionLayerState extends State<SelectionLayer> {
     });
   }
 
-  /// The Copy menu where the pointer was. It is the kit's `Box` and `Btn`: a
-  /// popover anchored to a point rather than to a control.
-  void _showMenu(Offset global) {
+  /// Copies the whole text of one row's node from the store.
+  Future<void> _copyMessage(String nodeId) async {
+    final text = widget.store.plainText(nodeId);
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+  }
+
+  /// A finger held still on a word selects it and opens the menu there.
+  void _longPress(Offset global) {
+    final at = anchorAt(global);
+    if (at == null) return;
+    selection.selectWord(at);
+    _showMenu(global, messageNodeId: at.nodeId);
+  }
+
+  /// A tap by touch that nothing else took clears the selection.
+  void _tap() {
+    _hideMenu();
+    selection.clear();
+  }
+
+  /// Whether the press at [global] landed on a link or a control that has a
+  /// gesture of its own, which keeps the press rather than the layer.
+  bool _hitsControl(Offset global, int viewId) {
+    final result = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(result, global, viewId);
+    final own = _detectorKey.currentContext?.findRenderObject();
+    RenderObject? scrollable;
+    for (final key in keys.values) {
+      final row = key.currentContext;
+      if (row == null) continue;
+      scrollable = Scrollable.maybeOf(row)?.notificationContext
+          ?.findRenderObject();
+      if (scrollable != null) break;
+    }
+    for (final entry in result.path) {
+      final target = entry.target;
+      if (identical(target, own)) break;
+      if (target is TextSpan && target.recognizer != null) return true;
+      if (target is RenderSemanticsGestureHandler &&
+          !identical(target, scrollable)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Map<Type, GestureRecognizerFactory> _touchGestures() => {
+    TapGestureRecognizer:
+        GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+          () => TapGestureRecognizer(debugOwner: this),
+          (instance) {
+            instance
+              ..supportedDevices = _touchDevices
+              ..onTap = _tap;
+          },
+        ),
+    _TouchLongPressRecognizer:
+        GestureRecognizerFactoryWithHandlers<_TouchLongPressRecognizer>(
+          () => _TouchLongPressRecognizer(onControl: _hitsControl),
+          (instance) {
+            instance
+              ..supportedDevices = _touchDevices
+              ..onLongPressStart = (details) =>
+                  _longPress(details.globalPosition);
+          },
+        ),
+  };
+
+  static const _touchDevices = {
+    PointerDeviceKind.touch,
+    PointerDeviceKind.stylus,
+  };
+
+  /// The Copy menu where the pointer was, inside the window. It is the kit's
+  /// `Box` and `Btn`: a popover anchored to a point rather than to a control.
+  /// A long press adds Copy the message, which copies all of that row's text.
+  void _showMenu(Offset global, {String? messageNodeId}) {
     final overlay = Overlay.of(context);
     _menu?.remove();
     final entry = OverlayEntry(
@@ -244,19 +323,37 @@ class SelectionLayerState extends State<SelectionLayer> {
           Positioned.fill(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: _hideMenu,
+              onTap: () {
+                _hideMenu();
+                if (messageNodeId != null) selection.clear();
+              },
             ),
           ),
-          Positioned(
-            left: global.dx,
-            top: global.dy,
+          CustomSingleChildLayout(
+            delegate: _MenuAt(global),
             child: Box(
-              child: Btn(
-                'Copy',
-                onTap: () {
-                  unawaited(copy());
-                  _hideMenu();
-                },
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Btn(
+                    'Copy',
+                    onTap: () {
+                      unawaited(copy());
+                      _hideMenu();
+                    },
+                  ),
+                  if (messageNodeId != null) ...[
+                    const SizedBox(height: Space.s8),
+                    Btn(
+                      'Copy the message',
+                      onTap: () {
+                        unawaited(_copyMessage(messageNodeId));
+                        _hideMenu();
+                      },
+                    ),
+                  ],
+                ],
               ),
             ),
           ),
@@ -287,16 +384,78 @@ class SelectionLayerState extends State<SelectionLayer> {
           const SingleActivator(LogicalKeyboardKey.keyA, control: true): () =>
               selection.selectAll(widget.order),
         },
-        child: Listener(
-          onPointerDown: _down,
-          onPointerMove: _move,
-          onPointerUp: _up,
-          onPointerCancel: _cancel,
-          child: widget.child,
+        child: RawGestureDetector(
+          key: _detectorKey,
+          gestures: _touchGestures(),
+          child: Listener(
+            onPointerDown: _down,
+            onPointerMove: _move,
+            onPointerUp: _up,
+            onPointerCancel: _cancel,
+            child: widget.child,
+          ),
         ),
       ),
     );
   }
+}
+
+/// A long press by touch or stylus that yields to a link or a control under
+/// the finger: when the press lands on one, it leaves the arena so the
+/// control's own gesture keeps it.
+class _TouchLongPressRecognizer extends LongPressGestureRecognizer {
+  _TouchLongPressRecognizer({required this.onControl});
+
+  final bool Function(Offset global, int viewId) onControl;
+  Offset? _down;
+  int? _viewId;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _down = event.position;
+    _viewId = event.viewId;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void didExceedDeadline() {
+    final at = _down;
+    final viewId = _viewId;
+    if (at != null && viewId != null && onControl(at, viewId)) {
+      resolve(GestureDisposition.rejected);
+      return;
+    }
+    super.didExceedDeadline();
+  }
+}
+
+/// Places a popover at its anchor point, kept inside the window by one
+/// spacing token.
+class _MenuAt extends SingleChildLayoutDelegate {
+  const _MenuAt(this.at);
+
+  final Offset at;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      constraints.loosen();
+
+  @override
+  Offset getPositionForChild(Size size, Size child) {
+    double place(double want, double extent, double childExtent) {
+      final room = extent - childExtent - Space.s8;
+      if (room <= Space.s8) return 0;
+      return want.clamp(Space.s8, room).toDouble();
+    }
+
+    return Offset(
+      place(at.dx, size.width, child.width),
+      place(at.dy, size.height, child.height),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_MenuAt old) => old.at != at;
 }
 
 /// The layer the rows below a transcript register with.

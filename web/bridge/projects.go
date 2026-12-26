@@ -333,6 +333,21 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 		default:
 			return ProjectSettings{}, Repo{}, fmt.Errorf(`%w: quickChecks.nits must be "", "record" or "on"`, errInvalidProjectSettings)
 		}
+		qc.Screens = strings.TrimSpace(qc.Screens)
+		qc.ScreensModel = strings.TrimSpace(qc.ScreensModel)
+		switch qc.Screens {
+		case "", "record", "on":
+		default:
+			return ProjectSettings{}, Repo{}, fmt.Errorf(`%w: quickChecks.screens must be "", "record" or "on"`, errInvalidProjectSettings)
+		}
+		if qc.Screens != "" {
+			if qc.ScreensModel == "" {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: quickChecks.screensModel is required when quickChecks.screens is not off", errInvalidProjectSettings)
+			}
+			if _, _, ok := parseBridgeModelRef(qc.ScreensModel); !ok {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: quickChecks.screensModel must be a provider/model reference", errInvalidProjectSettings)
+			}
+		}
 		ps.QuickChecks = &qc
 	}
 	return ps, repo, nil

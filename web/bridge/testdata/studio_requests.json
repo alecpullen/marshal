@@ -2219,6 +2219,13 @@
     ]
   },
   {
+    "method": "savedTranscript",
+    "http": "GET",
+    "path": "/api/sessions/session-1/saved",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "scanPlugin",
     "http": "POST",
     "path": "/api/library/plugins/scan",
@@ -2491,6 +2498,15 @@
     "http": "GET",
     "path": "/api/sessions/session-1/stack",
     "query": [],
+    "body": []
+  },
+  {
+    "method": "stackRead",
+    "http": "GET",
+    "path": "/api/sessions/session-1/stack",
+    "query": [
+      "subagent"
+    ],
     "body": []
   },
   {

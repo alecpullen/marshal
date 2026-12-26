@@ -82,6 +82,7 @@ import 'src/model/session_access_model.dart';
 import 'src/model/share_model.dart';
 import 'src/model/signals_store.dart';
 import 'src/model/stack_store.dart';
+import 'src/model/transcript_warmer.dart';
 import 'src/model/thread_inspector_models.dart';
 import 'src/model/talk_desk.dart';
 import 'src/model/thread_ref.dart' as threads;
@@ -91,6 +92,7 @@ import 'src/model/order_model.dart';
 import 'src/model/usage_model.dart';
 import 'src/model/watches_model.dart';
 import 'src/model/work_item_model.dart' show retryModelChoices;
+import 'src/model/work_item_outline.dart';
 import 'src/model/nav_model.dart' show projectName;
 import 'src/model/overview_model.dart'
     show readFleetAudit, readFleetAuditRecords, readFleetUsage;
@@ -198,6 +200,9 @@ Future<void> main([List<String> args = const []]) async {
   );
   // The work items: the one poller of the factory's list (F6 decision 14).
   final factory = FactoryStore(hosts);
+  // The overviews a Work or Now row's outline adds when the pointer rests on
+  // it (spec O7, O8), kept beside the factory store.
+  final outline = OutlineReader(factory: factory);
   // This window's appearance and transcript density: Settings' General
   // section sets them, and the sections F7 built read them back. They are this
   // device's own, so a reload or a reopened window opens on the choice last
@@ -229,10 +234,15 @@ Future<void> main([List<String> args = const []]) async {
   // it answered on, and its reads are what the Overview's card and the inbox's
   // network and draft asks come from.
   late final SignalsStore signals;
+  // Transcripts as they were last shown, so one opened again is drawn at once.
+  // The warmer and every page share this one cache: what was read ahead is
+  // what the page reads (spec F5).
+  final stacks = StackCache();
   // The threads with Marshal on every host, and the boxes they are written in.
   final talks = TalkDesk(
     store: store,
     clientFor: (name) => _clientFor(hosts, name),
+    stacks: stacks,
     pick: pickTextFile,
     readPreference: preferenceStore?.read,
     writePreference: preferenceStore?.write,
@@ -388,12 +398,17 @@ Future<void> main([List<String> args = const []]) async {
     fleet: store,
   );
   final page = kIsWeb ? startPlaceFromPage(Uri.base) : null;
-  // Transcripts as they were last shown, so one opened again is drawn at once.
-  final stacks = StackCache();
+  final warmer = TranscriptWarmer(
+    cache: stacks,
+    saved: (host, sessionId) =>
+        _clientFor(hosts, host).savedTranscript(sessionId),
+    stack: (host, sessionId) => _clientFor(hosts, host).stackRead(sessionId),
+  );
   final services = StudioServices(
     talks: talks,
     fleet: FleetServices(
       store: store,
+      warm: warmer.warm,
       // A thread place opens its own session's transcript on the client
       // that reaches its host (F3): the same client the inbox answers with.
       // A session is opened on the bridge before it is followed, because a
@@ -406,6 +421,7 @@ Future<void> main([List<String> args = const []]) async {
           thread.id,
           cache: stacks,
           host: thread.host,
+          saved: () => client.savedTranscript(thread.id),
           opener: thread.kind == threads.ThreadKind.session
               ? () => sessionOpens.open(
                   thread.host,
@@ -510,6 +526,7 @@ Future<void> main([List<String> args = const []]) async {
     ),
     factory: FactoryServices(
       factory: factory,
+      outline: outline,
       drainFor: drains.drainFor,
       observeDrain: drains.observeDrain,
       pauseRunningWork: drains.pauseRunningWork,

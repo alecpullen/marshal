@@ -32,6 +32,7 @@ import '../../model/signals_store.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
+import '../../model/work_item_outline.dart' show OutlineReader;
 import '../shell/shell.dart'
     show
         ChildThreadBuilder,
@@ -50,6 +51,7 @@ class FleetServices {
   const FleetServices({
     required this.store,
     this.threadStore,
+    this.warm,
     this.subagentStore,
     this.childThreadFor,
     this.deleteSessionFor,
@@ -60,6 +62,10 @@ class FleetServices {
 
   final FleetStore store;
   final StackStore Function(model.ThreadRef thread)? threadStore;
+
+  /// Reads a conversation's transcript ahead of its page (spec F5). Null reads
+  /// none.
+  final Future<void> Function(String host, String sessionId)? warm;
   final StackStore Function(model.ThreadRef thread, int subagentId)?
   subagentStore;
   final ChildThreadBuilder? childThreadFor;
@@ -75,6 +81,7 @@ class FleetServices {
 class FactoryServices {
   const FactoryServices({
     this.factory,
+    this.outline,
     this.queueFor,
     this.drainFor,
     this.observeDrain,
@@ -90,6 +97,10 @@ class FactoryServices {
   });
 
   final FactoryStore? factory;
+
+  /// Reads and keeps the overviews a work item's outline adds (spec O7, O8).
+  final OutlineReader? outline;
+
   final QueueModel Function(String host)? queueFor;
   final HostDrain Function(String host)? drainFor;
   final Future<void> Function(String host)? observeDrain;

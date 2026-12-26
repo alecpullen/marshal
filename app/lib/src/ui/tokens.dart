@@ -562,6 +562,10 @@ abstract final class Sizes {
   /// The label column of a phone's work-item page.
   static const double phonePropertyLabel = 84;
 
+  /// The label column of a work item's outline, wide enough for
+  /// "Pull request".
+  static const double outlineLabel = 84;
+
   /// One revealed action of a `SwipeRow`.
   static const double swipeAction = 76;
 
@@ -581,6 +585,9 @@ abstract final class Layout {
 
   /// The *Inference* panel under the bar's gauge button.
   static const double inference = 360;
+
+  /// The width of a `Peek`'s bubble.
+  static const double peek = 360;
 
   /// A menu whose explanations are meant to stay on one line.
   static const double menuWide = 304;

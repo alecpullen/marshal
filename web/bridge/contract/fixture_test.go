@@ -45,6 +45,7 @@ var fixtureFiles = []string{
 	"recipes.json",
 	"review.json",
 	"runs.json",
+	"savedtranscript.json",
 	"schedules.json",
 	"secrets.json",
 	"session.json",
@@ -357,6 +358,10 @@ var fixtureTypes = map[string]reflect.Type{
 	"FactoryWorkerProgress": reflect.TypeOf(FactoryWorkerProgress{}),
 	// factory_transcript.go — a factory worker's transcript read without a runtime.
 	"FactoryWorkerTranscript": reflect.TypeOf(FactoryWorkerTranscript{}),
+	// saved_transcript.go — a session's stored transcript, read without a runtime.
+	"SavedTranscriptSaved":       reflect.TypeOf(SavedTranscript{}),
+	"SavedTranscriptLive":        reflect.TypeOf(SavedTranscript{}),
+	"SavedTranscriptUnavailable": reflect.TypeOf(SavedTranscript{}),
 	// statuslinks.go — one agent's revocable public link.
 	"StatusLink":        reflect.TypeOf(StatusLink{}),
 	"StatusLinkCreate":  reflect.TypeOf(StatusLinkCreate{}),
@@ -439,6 +444,8 @@ var fixtureTypes = map[string]reflect.Type{
 	"FactoryQuickDecisions":    reflect.TypeOf(FactoryQuickDecisions{}),
 	"FactorySecondLook":        reflect.TypeOf(FactorySecondLook{}),
 	"FactoryNitSecondLook":     reflect.TypeOf(FactoryNitSecondLook{}),
+	"FactoryScreensLook":       reflect.TypeOf(FactoryScreensLook{}),
+	"FactoryScreensFault":      reflect.TypeOf(FactoryScreensFault{}),
 	"MirrorHealth":             reflect.TypeOf(MirrorHealth{}),
 	"WorkspaceHealth":          reflect.TypeOf(WorkspaceHealth{}),
 	"VerifyCommands":           reflect.TypeOf(VerifyCommands{}),

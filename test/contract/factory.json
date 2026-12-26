@@ -1559,12 +1559,64 @@
         "serious": 0.89,
         "raised": true
       }
-    ]
+    ],
+    "screens": {
+      "mode": "on",
+      "round": 2,
+      "changed": 28,
+      "looked": 28,
+      "faults": [
+        {
+          "shot": {
+            "screen": "work item",
+            "case": "ready",
+            "width": 390,
+            "theme": "dark",
+            "before": "aa11",
+            "after": "bb22"
+          },
+          "problem": "Text or a control is cut off by an edge or runs out of its box.",
+          "sure": "cut off: 96%"
+        }
+      ]
+    }
   },
   "FactoryNitSecondLook": {
     "index": 1,
     "title": "The request never ends",
     "serious": 0.89,
     "raised": true
+  },
+  "FactoryScreensLook": {
+    "mode": "on",
+    "round": 2,
+    "changed": 28,
+    "looked": 28,
+    "faults": [
+      {
+        "shot": {
+          "screen": "work item",
+          "case": "ready",
+          "width": 390,
+          "theme": "dark",
+          "before": "aa11",
+          "after": "bb22"
+        },
+        "problem": "Text or a control is cut off by an edge or runs out of its box.",
+        "sure": "cut off: 96%"
+      }
+    ]
+  },
+  "FactoryScreensFault": {
+    "shot": {
+      "screen": "work item",
+      "case": "ready",
+      "width": 390,
+      "theme": "dark",
+      "before": "aa11",
+      "after": "bb22"
+    },
+    "problem": "Text or a control is cut off by an edge or runs out of its box.",
+    "sure": "cut off: 96%"
   }
 }

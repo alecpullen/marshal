@@ -38,6 +38,7 @@ const _fixtures = [
   'providerusage',
   'recipes',
   'runs',
+  'savedtranscript',
   'schedules',
   'secrets',
   'session',
@@ -194,6 +195,10 @@ final _codecs = <String, _Codec>{
       FactorySecondLook.fromJson(_object(json)).toJson(),
   'FactoryNitSecondLook': (json) =>
       FactoryNitSecondLook.fromJson(_object(json)).toJson(),
+  'FactoryScreensLook': (json) =>
+      FactoryScreensLook.fromJson(_object(json)).toJson(),
+  'FactoryScreensFault': (json) =>
+      FactoryScreensFault.fromJson(_object(json)).toJson(),
   'EditSnapshot': (json) => EditSnapshot.fromJson(_object(json)).toJson(),
   'SelectedFile': (json) => SelectedFile.fromJson(_object(json)).toJson(),
   'ReviewFinding': (json) => ReviewFinding.fromJson(_object(json)).toJson(),
@@ -452,6 +457,13 @@ final _codecs = <String, _Codec>{
   // factorytranscript.json
   'FactoryWorkerTranscript': (json) =>
       FactoryWorkerTranscript.fromJson(_object(json)).toJson(),
+  // savedtranscript.json
+  'SavedTranscriptSaved': (json) =>
+      SavedTranscript.fromJson(_object(json)).toJson(),
+  'SavedTranscriptLive': (json) =>
+      SavedTranscript.fromJson(_object(json)).toJson(),
+  'SavedTranscriptUnavailable': (json) =>
+      SavedTranscript.fromJson(_object(json)).toJson(),
   // statuslinks.json
   'StatusLink': (json) => StatusLink.fromJson(_object(json)).toJson(),
   'StatusLinkCreate': (json) =>

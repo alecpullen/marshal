@@ -8,9 +8,11 @@ import '../../model/now_model.dart' show stageWordOf;
 import '../../model/floor_model.dart' show FloorUnreadableRow, hostLossWords;
 import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/work_item_model.dart' show exactTimeLabel;
+import '../../model/work_item_outline.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
 import '../shared/phone_row.dart';
+import '../shared/work_item_outline_view.dart';
 import '../shared/work_row_parts.dart';
 import '../shell/keys.dart';
 import 'floor_wait.dart';
@@ -100,6 +102,7 @@ class FloorList extends StatefulWidget {
     this.actionsFor,
     this.phone = false,
     this.column = false,
+    this.outlines,
     this.allActionsFor,
     this.menuFor,
     this.onOpenFullPage,
@@ -127,6 +130,9 @@ class FloorList extends StatefulWidget {
   /// A phone's list (Studio redesign D16): rows from edge to edge with swipe
   /// and long press, and no header: the page's large title says Work.
   final bool phone;
+
+  /// Reads the overviews the outline adds; null draws no outline.
+  final OutlineReader? outlines;
 
   /// Every action a phone row admits, for its long press.
   final List<AskAction> Function(BuildContext context, FloorListRow row)?
@@ -422,6 +428,7 @@ class _FloorListState extends State<FloorList> {
             actionsFor: widget.actionsFor,
             phone: widget.phone,
             column: widget.column,
+            outlines: widget.outlines,
             allActionsFor: widget.allActionsFor,
             menuFor: widget.menuFor,
             selecting: widget.selecting,
@@ -456,6 +463,7 @@ class _FloorListView extends StatelessWidget {
     this.menuFor,
     this.phone = false,
     this.column = false,
+    this.outlines,
     this.allActionsFor,
     this.selecting = false,
     this.picked = const {},
@@ -468,6 +476,7 @@ class _FloorListView extends StatelessWidget {
   final bool still;
   final bool phone;
   final bool column;
+  final OutlineReader? outlines;
   final bool selecting;
   final Set<(String, String)> picked;
   final void Function(FloorListRow row)? onPick;
@@ -820,6 +829,18 @@ class _FloorListView extends StatelessWidget {
         selected!.host == order.host &&
         selected!.id == order.item.id;
     final isPicked = picked.contains((order.host, order.item.id));
+    final statusTip = _statusTip(row);
+    Widget outlineView({required bool showTitle}) {
+      final outline = workItemOutlineOf(
+        order,
+        now: _outlineNow(row, statusTip: statusTip, sentence: sentence),
+        overview: outlines?.of(order.host, order.item.id),
+        holdsUp: row.blockedQueuedCount,
+        host: showHosts ? order.host : '',
+      );
+      return WorkItemOutlineView(outline, status: status, showTitle: showTitle);
+    }
+
     if (phone) {
       final project = order.projectName.trim();
       final where = [
@@ -849,48 +870,85 @@ class _FloorListView extends StatelessWidget {
               ? null
               : (context) => allActionsFor!(context, row),
           onOpen: selecting ? () => onPick?.call(row) : () => onOpen(row),
-          statusTip: _statusTip(row),
+          statusTip: statusTip,
           tail: tail,
           warning: warning,
+          outlineListenable: outlines,
+          onHold: outlines == null
+              ? null
+              : () => unawaited(outlines!.want(order.host, order.item.id)),
+          outline: outlines == null
+              ? null
+              : (context) => outlineView(showTitle: false),
         ),
       );
     }
     final form = column
         ? WorkRowForm.list
         : (narrow ? WorkRowForm.narrow : WorkRowForm.wide);
+    final peeked = outlines != null && !(column && isSelected);
+    final rowWidget = LayoutBuilder(
+      builder: (context, constraints) => WorkRow(
+        status: status,
+        title: title,
+        sentence: sentence,
+        stage: StageMarker(
+          stages: floorStageLabels.length,
+          current: stage,
+          status: status,
+          tooltip: stageWordOf(order.stage),
+        ),
+        where: showHosts ? order.host : null,
+        age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
+        actions: selecting || column
+            ? const []
+            : (actions.length > 2 ? actions.take(2).toList() : actions),
+        menu:
+            selecting || !WorkRow.fitsMenu(context, constraints.maxWidth, form)
+            ? null
+            : menuFor?.call(context, row),
+        selected: selecting ? isPicked : isSelected,
+        onTap: selecting ? () => onPick?.call(row) : () => onOpen(row),
+        form: form,
+        statusTip: statusTip,
+        peeked: peeked,
+        tail: tail,
+        warning: warning,
+      ),
+    );
     return _decorateRow(
       context,
       row,
-      LayoutBuilder(
-        builder: (context, constraints) => WorkRow(
-          status: status,
-          title: title,
-          sentence: sentence,
-          stage: StageMarker(
-            stages: floorStageLabels.length,
-            current: stage,
-            status: status,
-            tooltip: stageWordOf(order.stage),
-          ),
-          where: showHosts ? order.host : null,
-          age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
-          actions: selecting || column
-              ? const []
-              : (actions.length > 2 ? actions.take(2).toList() : actions),
-          menu:
-              selecting ||
-                  !WorkRow.fitsMenu(context, constraints.maxWidth, form)
-              ? null
-              : menuFor?.call(context, row),
-          selected: selecting ? isPicked : isSelected,
-          onTap: selecting ? () => onPick?.call(row) : () => onOpen(row),
-          form: form,
-          statusTip: _statusTip(row),
-          tail: tail,
-          warning: warning,
-        ),
-      ),
+      peeked
+          ? Peek(
+              side: column ? PeekSide.beside : PeekSide.below,
+              listenable: outlines,
+              onRest: () =>
+                  unawaited(outlines!.want(order.host, order.item.id)),
+              builder: (context) => outlineView(showTitle: true),
+              child: rowWidget,
+            )
+          : rowWidget,
     );
+  }
+
+  /// The outline's line about now: the row's status words, sentence and age,
+  /// each once, leaving the status words out when the sentence starts with
+  /// them.
+  static String _outlineNow(
+    FloorListRow row, {
+    required String statusTip,
+    required String sentence,
+  }) {
+    final tip = statusTip.trim();
+    final said = sentence.trim();
+    final parts = <String>[
+      if (tip.isNotEmpty && !said.toLowerCase().startsWith(tip.toLowerCase()))
+        tip,
+      if (said.isNotEmpty) said,
+      if (row.forLabel.trim().isNotEmpty) row.forLabel.trim(),
+    ];
+    return parts.join(' \u00B7 ');
   }
 
   /// A row while several are picked (W4): a check before it, and the reason

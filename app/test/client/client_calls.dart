@@ -511,6 +511,8 @@ const Map<String, String> clientCalls = {
   'saveRecipe': 'live/automations_test.dart',
   'saveSchedule': 'live/automations_test.dart',
   'saveWorkingDraft': 'live/factory_test.dart',
+  'savedTranscript':
+      'requests only: the saved read is covered by the bridge tests',
   'scanPlugin': 'requests only: a plugin scan needs a staged archive on disk',
   'schedules': 'live/automations_test.dart',
   'secrets': 'live/settings_test.dart',
@@ -560,6 +562,8 @@ const Map<String, String> clientCalls = {
   'skills': 'live/library_test.dart',
   'spawn': 'live/fleet_test.dart',
   'stack': 'live/fleet_test.dart',
+  'stackRead':
+      'requests only: the live suite reads a transcript through `stack`',
   'startBacklogEntry':
       'requests only: the backlog store is per-project state the fixture '
       'does not seed',

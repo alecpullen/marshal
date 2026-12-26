@@ -254,7 +254,12 @@ class Shell extends StatefulWidget {
     this.projectFilter,
     this.onProjectFilter,
     this.hostLanes = const {},
+    this.onWarm,
   });
+
+  /// Reads a conversation's transcript ahead of its page (spec F5). Null reads
+  /// none.
+  final Future<void> Function(String host, String sessionId)? onWarm;
 
   /// Whether Work's address names an item no host holds: a phone then draws the
   /// list with its notice, and keeps the tab bar under it.
@@ -862,6 +867,7 @@ class _ShellState extends State<Shell> {
         : (project) => _leave(() => widget.onProjectFilter!(project)),
     onOpenProjectPage: (place) => _leave(() => widget.onSelect(place)),
     lanes: widget.hostLanes,
+    onWarm: widget.onWarm,
   );
 
   /// The place's content, handed the shell's one way of leaving: the sidebar,
@@ -1442,6 +1448,7 @@ class _ShellState extends State<Shell> {
       projectsOnly: true,
       onAddProject: widget.onAddProject,
       onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+      onWarm: widget.onWarm,
       stateMessage: _tabState(),
       onSelect: (place) => _leave(() => _select(place)),
     ),
@@ -2260,6 +2267,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       draft.dispose();
     }
     _paletteDesk.dispose();
+    // The outline reader was built beside the factory store in main and has
+    // no other owner, so it ends with the shell that reads it.
+    widget.services.factory.outline?.dispose();
     super.dispose();
   }
 
@@ -2503,6 +2513,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             if (itemPage && !_phone) _moveToWork(place);
             _phoneTabs.visit(place, workItem: itemPage);
             final shell = Shell(
+              onWarm: widget.services.fleet.warm,
               projectFilter: _floorProjectFilter,
               onProjectFilter: _filterProject,
               hostLanes: _phone ? const {} : _hostLanes(store.hosts),
@@ -3364,6 +3375,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             : '\$${spend.spentUSD.toStringAsFixed(2)} today',
         state: _state(store),
         staleAge: _staleAge(store),
+        outlines: widget.services.factory.outline,
         moved: widget.services.places.seen == null
             ? null
             : (entry) {
@@ -3984,6 +3996,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           : () => unawaited(_openNewProject(context)),
       onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
       onNewThread: widget.services.talks == null ? null : _newThread,
+      onWarm: widget.services.fleet.warm,
       onSelect: navigation.go,
     );
     return ConversationsFrame(

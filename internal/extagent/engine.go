@@ -370,6 +370,10 @@ func (e *Engine) ensure(ctx context.Context) error {
 	// adapter the limits were proved on, and its version must be new enough.
 	limited := e.deps.Limits != nil
 	server := e.deps.Server
+	// A turn that runs for a factory step is a worker's: its session loads the
+	// project's own setup and not the person's.
+	driver, _ := acpwire.UsageDriverFromContext(ctx)
+	worker := driver.ItemID != ""
 	kind := ""
 	var known Known
 	if limited {
@@ -382,13 +386,13 @@ func (e *Engine) ensure(ctx context.Context) error {
 		}
 		known = found
 		kind = found.Limits
-	} else if server != nil {
+	} else if found, ok := CatalogFor(cfg.Command); ok {
 		// An ordinary session keeps the agent's own tools. Its limits form is
 		// still read when the agent has one, so a Marshal tool's own name can
-		// be read from the adapter's _meta.
-		if found, ok := CatalogFor(cfg.Command); ok {
-			kind = found.Limits
-		}
+		// be read from the adapter's _meta, a worker needs the form its options
+		// take even with no server, and the reuse test below asks the same
+		// question on a worker's turn and a person's (hasWorkerForm).
+		kind = found.Limits
 	}
 
 	binding, ok, err := e.load()
@@ -429,8 +433,14 @@ func (e *Engine) ensure(ctx context.Context) error {
 	}
 
 	e.mu.Lock()
+	// A factory worker's session and a person's are opened with different setup
+	// (workerParams), so a turn whose driver differs from the live connection's
+	// reopens the process rather than reusing one opened the other way. A
+	// limited session takes its own options either way, and an agent with no
+	// worker form is opened the same way whoever the turn is for, so neither
+	// needs a reopen.
 	live := e.conn != nil && e.sessionID != "" && e.sessionID == binding.SessionID &&
-		e.root == root && e.key.same(key)
+		e.root == root && e.key.same(key) && (limited || !hasWorkerForm(kind) || e.conn.worker == worker)
 	e.mu.Unlock()
 
 	e.binding = binding
@@ -476,6 +486,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 		return errClosed
 	}
 	c := newConn(transport, title, e.handlers())
+	c.worker = worker
 
 	// initialize is bounded by the engine's own lifetime as well as its caller:
 	// a close aborts it, rather than waiting out the 60-second bound with a

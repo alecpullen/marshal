@@ -56,6 +56,28 @@ func (l Limits) sessionParams(kind string, params map[string]any) error {
 	return ErrNotLimited
 }
 
+// workerParams adds, to a session/new or session/load call's params, what keeps
+// the person's own settings, plugins and MCP servers out of a factory worker's
+// session, in the form kind's adapter takes. The project's own settings and the
+// servers already in params stay, and so do the agent's own tools. A kind it has
+// no form for leaves params as they are.
+func workerParams(kind string, params map[string]any) {
+	if !hasWorkerForm(kind) {
+		return
+	}
+	params["_meta"] = map[string]any{"claudeCode": map[string]any{"options": map[string]any{
+		"settingSources":  []string{"project", "local"},
+		"strictMcpConfig": true,
+	}}}
+}
+
+// hasWorkerForm reports whether workerParams changes a session's params for
+// kind. A kind it has no form for is opened the same way whoever the turn is
+// for, so a connection of its own is never reopened for the worker flag.
+func hasWorkerForm(kind string) bool {
+	return kind == "claude"
+}
+
 // toolName is the tool's own name in an update or a permission request, "" when the
 // adapter did not say.
 func toolName(kind string, meta json.RawMessage) string {

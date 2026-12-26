@@ -61,16 +61,28 @@ class RowMoved {
   final String what;
 }
 
-/// What a [WorkRow] says at the end of its sentence's line: the priority as a
-/// word, then a dot for an item that moved. It is never cut.
+/// The set a row's item belongs to: a small outlined tag at the row's end.
+@immutable
+class RowSet {
+  const RowSet(this.title, {required this.tooltip, this.onTap});
+
+  final String title;
+  final String tooltip;
+  final VoidCallback? onTap;
+}
+
+/// What a [WorkRow] says at the end of its sentence's line: the set it belongs
+/// to, the priority as a word, then a dot for an item that moved. It is never
+/// cut.
 @immutable
 class RowTail {
-  const RowTail({this.priority, this.moved});
+  const RowTail({this.set, this.priority, this.moved});
 
+  final RowSet? set;
   final RowPriority? priority;
   final RowMoved? moved;
 
-  bool get isEmpty => priority == null && moved == null;
+  bool get isEmpty => set == null && priority == null && moved == null;
 }
 
 /// The one warning a [WorkRow] says, as words in its sentence.
@@ -130,9 +142,18 @@ class WorkRow extends StatelessWidget {
     this.tail = const RowTail(),
     this.warning,
     this.menu,
+    this.number,
+    this.grip,
   }) : assert(actions.length <= 2, 'A WorkRow shows at most two actions.');
 
   final Status status;
+
+  /// The row's place in the queue, drawn in the dot's place when set.
+  final int? number;
+
+  /// The handle a queued row is dragged by, drawn before the age in the list
+  /// form while the row is hovered or focused.
+  final Widget? grip;
 
   /// One line, ellipsised.
   final String title;
@@ -214,6 +235,7 @@ class WorkRow extends StatelessWidget {
       semanticsLabel ??
           [
             title,
+            if (number != null) 'number $number in the queue',
             statusTip ?? status.word,
             if (sentence.isNotEmpty) sentence,
           ].join(', '),
@@ -268,7 +290,33 @@ class WorkRow extends StatelessWidget {
     );
   }
 
+  /// The set tag: an outlined `caption` in `muted`, cut to `Sizes.rowSet`, with
+  /// its own press and focus so pressing it never opens the row.
+  Widget _setTag(Ember e, RowSet set) {
+    final tag = ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: Sizes.rowSet),
+      child: CutText(set.title, maxLines: 1, style: e.caption.tint(e.muted)),
+    );
+    final framed = Press(
+      onTap: set.onTap,
+      radius: Radii.control,
+      builder: (context, state) => Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s4,
+          vertical: Space.s2,
+        ),
+        decoration: BoxDecoration(
+          border: Border.all(color: e.border, width: Sizes.border),
+          borderRadius: BorderRadius.circular(Radii.control),
+        ),
+        child: tag,
+      ),
+    );
+    return Tip(message: set.tooltip, child: framed);
+  }
+
   Widget _tail(Ember e) {
+    final set = tail.set;
     final priority = tail.priority;
     final moved = tail.moved;
     final strut = _sentenceStrut(e);
@@ -276,6 +324,9 @@ class WorkRow extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (set != null) _setTag(e, set),
+        if (set != null && (priority != null || moved != null))
+          const SizedBox(width: Space.s6),
         if (priority != null)
           Tip(
             message: priority.tooltip,
@@ -328,6 +379,18 @@ class WorkRow extends StatelessWidget {
           if (!tail.isEmpty) ...[const SizedBox(width: Space.s8), _tail(e)],
         ],
       );
+
+  Widget _lead(Ember e) {
+    final number = this.number;
+    if (number == null) return Dot(status, tooltip: statusTip);
+    return Tip(
+      message: statusTip ?? status.word,
+      child: Semantics(
+        label: 'number $number in the queue',
+        child: Text('$number', style: e.monoSmall.tint(e.faint)),
+      ),
+    );
+  }
 
   Widget _age(Ember e) {
     final text = Text(
@@ -455,7 +518,7 @@ class WorkRow extends StatelessWidget {
             padding: const EdgeInsets.only(top: Space.s4),
             child: Align(
               alignment: Alignment.topLeft,
-              child: Dot(status, tooltip: statusTip),
+              child: _lead(e),
             ),
           ),
         ),
@@ -578,7 +641,7 @@ class WorkRow extends StatelessWidget {
                     padding: const EdgeInsets.only(top: Space.s4),
                     child: Align(
                       alignment: Alignment.topLeft,
-                      child: Dot(status, tooltip: statusTip),
+                      child: _lead(e),
                     ),
                   ),
                 ),
@@ -589,6 +652,11 @@ class WorkRow extends StatelessWidget {
                       Row(
                         children: [
                           Expanded(child: _title(e)),
+                          if (grip != null &&
+                              (state.hovered || state.focused)) ...[
+                            const SizedBox(width: Space.s4),
+                            grip!,
+                          ],
                           const SizedBox(width: Space.s8),
                           trailing(
                             ageTip == null

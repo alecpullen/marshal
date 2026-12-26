@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -493,5 +494,147 @@ void main() {
       ),
     );
     expect(hasTip(tester, find.text('5h'), '2026-11-17 06:12 UTC'), isFalse);
+  });
+
+  testWidgets('a numbered row says its place and draws no dot', (tester) async {
+    final handle = tester.ensureSemantics();
+    await pumpKit(
+      tester,
+      WorkRow(
+        status: Status.idle,
+        number: 1,
+        statusTip: 'Queued',
+        title: 'Prioritize intake queue labels',
+        sentence: 'Starts next',
+        age: '2m',
+      ),
+    );
+    expect(find.byType(Dot), findsNothing);
+    expect(find.text('1'), findsOneWidget);
+    expect(styleOf(tester, '1').color, e.faint);
+    expect(
+      tester.getSemantics(find.byType(WorkRow)).label,
+      contains('number 1 in the queue'),
+    );
+    expect(hasTip(tester, find.text('1'), 'Queued'), isTrue);
+    handle.dispose();
+  });
+
+  testWidgets('the handle is drawn on hover and on focus, and takes no room '
+      'otherwise', (tester) async {
+    const handleKey = ValueKey('grip');
+    Widget row() => SizedBox(
+      width: 360,
+      child: WorkRow(
+        status: Status.idle,
+        number: 1,
+        title: 'Prioritize intake queue labels',
+        sentence: 'Starts next',
+        age: '2m',
+        form: WorkRowForm.list,
+        onTap: () {},
+        grip: const SizedBox(key: handleKey, width: 13, height: 13),
+      ),
+    );
+    await pumpKit(tester, row());
+    expect(find.byKey(handleKey), findsNothing);
+    final plain = tester.getSize(find.byType(WorkRow)).height;
+
+    final mouse = await hover(
+      tester,
+      find.text('Prioritize intake queue labels'),
+    );
+    expect(find.byKey(handleKey), findsOneWidget);
+    await mouse.moveTo(const Offset(1, 1));
+    await tester.pump();
+    expect(find.byKey(handleKey), findsNothing);
+
+    expect(tester.getSize(find.byType(WorkRow)).height, plain);
+  });
+
+  testWidgets('the handle is drawn on focus', (tester) async {
+    const handleKey = ValueKey('grip');
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 360,
+        child: WorkRow(
+          status: Status.idle,
+          number: 1,
+          title: 'Prioritize intake queue labels',
+          sentence: 'Starts next',
+          age: '2m',
+          form: WorkRowForm.list,
+          onTap: () {},
+          grip: const SizedBox(key: handleKey, width: 13, height: 13),
+        ),
+      ),
+    );
+    expect(find.byKey(handleKey), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(find.byKey(handleKey), findsOneWidget);
+  });
+
+  testWidgets('pressing the tag does not open the row', (tester) async {
+    var rows = 0;
+    var tags = 0;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 720,
+        child: WorkRow(
+          status: Status.running,
+          title: 'Telemetry host reachability chips',
+          sentence: 'Reviewer reading telemetry_bar.dart',
+          age: '12m',
+          onTap: () => rows++,
+          tail: RowTail(
+            set: RowSet(
+              'The queue spec',
+              tooltip: 'Show only the items submitted together',
+              onTap: () => tags++,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('The queue spec'));
+    expect((rows, tags), (0, 1));
+  });
+
+  testWidgets('a long tag is cut and says itself in a tooltip', (tester) async {
+    const long = 'The very long name of a submission submitted together';
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 720,
+        child: WorkRow(
+          status: Status.running,
+          title: 'A row',
+          sentence: 'A sentence',
+          age: '12m',
+          tail: RowTail(
+            set: RowSet(
+              long,
+              tooltip: 'Show only the items submitted together',
+              onTap: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final tag = find.text(long);
+    expect(tag, findsOneWidget);
+    expect(
+      tester
+          .getSize(
+            find.ancestor(of: tag, matching: find.byType(ConstrainedBox)).first,
+          )
+          .width,
+      lessThanOrEqualTo(Sizes.rowSet),
+    );
+    expect(hasTip(tester, tag, long), isTrue);
   });
 }

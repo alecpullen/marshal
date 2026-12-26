@@ -1,6 +1,7 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/kit/press.dart';
 
 import '../support/kit.dart';
 
@@ -14,7 +15,7 @@ void main() {
         width: 800,
         child: WorkerRack(
           label: 'Workers',
-          slots: [],
+          groups: [RackGroupData(slots: [])],
           hint: 'Click a slot to open in TUI',
         ),
       ),
@@ -37,23 +38,27 @@ void main() {
           child: WorkerRack(
             label: 'Workers',
             hint: 'Click a slot to open in TUI',
-            slots: [
-              RackSlotData(
-                slotCode: 'W1',
-                host: 'studio-box',
-                role: 'Implementer',
-                detail: 'WO-12 · PR #102',
-                status: Status.running,
-                tooltip: 'marshal attach ag-1 --host studio-box',
-                onTap: () => taps++,
-              ),
-              const RackSlotData(
-                slotCode: 'W2',
-                host: 'mac-mini',
-                role: 'Reviewer',
-                detail: 'WO-13 · Waiting',
-                status: Status.needsYou,
-                tooltip: 'marshal attach ag-2 --host mac-mini',
+            groups: [
+              RackGroupData(
+                slots: [
+                  RackSlotData(
+                    slotCode: 'W1',
+                    host: 'studio-box',
+                    role: 'Implementer',
+                    detail: 'WO-12 · PR #102',
+                    status: Status.running,
+                    tooltip: 'marshal attach ag-1 --host studio-box',
+                    onTap: () => taps++,
+                  ),
+                  const RackSlotData(
+                    slotCode: 'W2',
+                    host: 'mac-mini',
+                    role: 'Reviewer',
+                    detail: 'WO-13 · Waiting',
+                    status: Status.needsYou,
+                    tooltip: 'marshal attach ag-2 --host mac-mini',
+                  ),
+                ],
               ),
             ],
           ),
@@ -101,20 +106,24 @@ void main() {
         width: 800,
         child: WorkerRack(
           label: 'Workers',
-          slots: [
-            RackSlotData(
-              slotCode: 'W1',
-              host: 'studio-box',
-              role: 'Implementer',
-              detail: 'WO-12',
-              status: Status.running,
-              tooltip: 'Implementer · file.edit · Todo: write the test',
-              summary: 'file.edit',
-              route: 'ollama-cloud/deepseek-v4.1-flash:1017',
-              age: '2m',
-              progress: [
-                RackProgressData(label: 'Todos', total: 7, done: 3),
-                RackProgressData(label: 'Plan tasks', total: 5),
+          groups: [
+            RackGroupData(
+              slots: [
+                RackSlotData(
+                  slotCode: 'W1',
+                  host: 'studio-box',
+                  role: 'Implementer',
+                  detail: 'WO-12',
+                  status: Status.running,
+                  tooltip: 'Implementer · file.edit · Todo: write the test',
+                  summary: 'file.edit',
+                  route: 'ollama-cloud/deepseek-v4.1-flash:1017',
+                  age: '2m',
+                  progress: [
+                    RackProgressData(label: 'Todos', total: 7, done: 3),
+                    RackProgressData(label: 'Plan tasks', total: 5),
+                  ],
+                ),
               ],
             ),
           ],
@@ -150,15 +159,19 @@ void main() {
         width: 800,
         child: WorkerRack(
           label: 'Workers',
-          slots: [
-            RackSlotData(
-              slotCode: 'W1',
-              host: 'studio-box',
-              role: 'Implementer',
-              detail: 'WO-12',
-              status: Status.running,
-              tooltip: 'Implementer',
-              summary: 'Running the whole of the integration suite ' * 6,
+          groups: [
+            RackGroupData(
+              slots: [
+                RackSlotData(
+                  slotCode: 'W1',
+                  host: 'studio-box',
+                  role: 'Implementer',
+                  detail: 'WO-12',
+                  status: Status.running,
+                  tooltip: 'Implementer',
+                  summary: 'Running the whole of the integration suite ' * 6,
+                ),
+              ],
             ),
           ],
         ),
@@ -196,30 +209,34 @@ void main() {
                 child: const WorkerRack(
                   label: 'Workers',
                   hint: 'Click a slot to open in TUI',
-                  slots: [
-                    RackSlotData(
-                      slotCode: 'W1',
-                      host: 'studio-box',
-                      role: 'Implementer',
-                      detail: 'WO-12 · PR #102',
-                      status: Status.running,
-                      tooltip: 'marshal attach ag-1',
-                    ),
-                    RackSlotData(
-                      slotCode: 'W2',
-                      host: 'mac-mini',
-                      role: 'Reviewer',
-                      detail: 'WO-13 · PR #105',
-                      status: Status.needsYou,
-                      tooltip: 'marshal attach ag-2',
-                    ),
-                    RackSlotData(
-                      slotCode: 'W3',
-                      host: 'gpu-01',
-                      role: 'Verifier',
-                      detail: 'WO-14 · Tests',
-                      status: Status.ready,
-                      tooltip: 'marshal attach ag-3',
+                  groups: [
+                    RackGroupData(
+                      slots: [
+                        RackSlotData(
+                          slotCode: 'W1',
+                          host: 'studio-box',
+                          role: 'Implementer',
+                          detail: 'WO-12 · PR #102',
+                          status: Status.running,
+                          tooltip: 'marshal attach ag-1',
+                        ),
+                        RackSlotData(
+                          slotCode: 'W2',
+                          host: 'mac-mini',
+                          role: 'Reviewer',
+                          detail: 'WO-13 · PR #105',
+                          status: Status.needsYou,
+                          tooltip: 'marshal attach ag-2',
+                        ),
+                        RackSlotData(
+                          slotCode: 'W3',
+                          host: 'gpu-01',
+                          role: 'Verifier',
+                          detail: 'WO-14 · Tests',
+                          status: Status.ready,
+                          tooltip: 'marshal attach ag-3',
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -264,7 +281,12 @@ void main() {
       tester,
       SizedBox(
         width: 800,
-        child: WorkerRack(label: 'Workers', slots: [slot]),
+        child: WorkerRack(
+          label: 'Workers',
+          groups: [
+            RackGroupData(slots: [slot]),
+          ],
+        ),
       ),
       width: 900,
       height: 900,
@@ -403,36 +425,40 @@ void main() {
           width: 800,
           child: WorkerRack(
             label: 'Lanes & workers',
-            slots: [
-              const RackSlotData(
-                slotCode: 'L01',
-                host: 'studio-box',
-                role: 'Empty',
-                detail: 'Lane 1',
-                status: Status.idle,
-                tooltip: 'Lane 1 · empty',
-              ),
-              slotWith(
-                open: true,
-                onToggle: () {},
-                children: const [
-                  RackChildData(
-                    label: 'a',
-                    statusWord: 'running',
-                    tone: RackChildTone.running,
-                    tooltip: 'a',
+            groups: [
+              RackGroupData(
+                slots: [
+                  const RackSlotData(
+                    slotCode: 'L01',
+                    host: 'studio-box',
+                    role: 'Empty',
+                    detail: 'Lane 1',
+                    status: Status.idle,
+                    tooltip: 'Lane 1 · empty',
                   ),
-                  RackChildData(
-                    label: 'b',
-                    statusWord: 'running',
-                    tone: RackChildTone.running,
-                    tooltip: 'b',
-                  ),
-                  RackChildData(
-                    label: 'c',
-                    statusWord: 'running',
-                    tone: RackChildTone.running,
-                    tooltip: 'c',
+                  slotWith(
+                    open: true,
+                    onToggle: () {},
+                    children: const [
+                      RackChildData(
+                        label: 'a',
+                        statusWord: 'running',
+                        tone: RackChildTone.running,
+                        tooltip: 'a',
+                      ),
+                      RackChildData(
+                        label: 'b',
+                        statusWord: 'running',
+                        tone: RackChildTone.running,
+                        tooltip: 'b',
+                      ),
+                      RackChildData(
+                        label: 'c',
+                        statusWord: 'running',
+                        tone: RackChildTone.running,
+                        tooltip: 'c',
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -468,16 +494,20 @@ void main() {
           width: 358,
           child: WorkerRack(
             label: 'Workers',
-            slots: [
-              slotWith(
-                open: true,
-                onToggle: () {},
-                children: const [
-                  RackChildData(
-                    label: 'scout',
-                    statusWord: 'running',
-                    tone: RackChildTone.running,
-                    tooltip: "Open scout's transcript",
+            groups: [
+              RackGroupData(
+                slots: [
+                  slotWith(
+                    open: true,
+                    onToggle: () {},
+                    children: const [
+                      RackChildData(
+                        label: 'scout',
+                        statusWord: 'running',
+                        tone: RackChildTone.running,
+                        tooltip: "Open scout's transcript",
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -510,26 +540,30 @@ void main() {
           child: WorkerRack(
             label: 'Workers',
             hint: 'Click a slot to open in TUI',
-            slots: [
-              RackSlotData(
-                slotCode: 'W1',
-                host: 'studio-box-under-the-stairs',
-                role: 'Implementer',
-                detail: detail,
-                status: Status.needsYou,
-                tooltip: 'marshal attach ag-1',
-                summary: summary,
-                age: '2m',
-                onTap: () => taps++,
-              ),
-              const RackSlotData(
-                slotCode: 'L2',
-                host: 'mac-mini',
-                role: 'Empty',
-                detail: 'Lane 2',
-                status: Status.idle,
-                stateWord: 'Free',
-                tooltip: 'Lane 2 · empty',
+            groups: [
+              RackGroupData(
+                slots: [
+                  RackSlotData(
+                    slotCode: 'W1',
+                    host: 'studio-box-under-the-stairs',
+                    role: 'Implementer',
+                    detail: detail,
+                    status: Status.needsYou,
+                    tooltip: 'marshal attach ag-1',
+                    summary: summary,
+                    age: '2m',
+                    onTap: () => taps++,
+                  ),
+                  const RackSlotData(
+                    slotCode: 'L2',
+                    host: 'mac-mini',
+                    role: 'Empty',
+                    detail: 'Lane 2',
+                    status: Status.idle,
+                    stateWord: 'Free',
+                    tooltip: 'Lane 2 · empty',
+                  ),
+                ],
               ),
             ],
           ),
@@ -566,6 +600,7 @@ void main() {
   group('the collapsible rack', () {
     RackSlotData lane(int n, {bool free = false}) => RackSlotData(
       slotCode: 'L$n',
+      laneNumber: n,
       host: 'studio-box',
       role: free ? 'Empty' : 'Order $n',
       detail: 'Lane $n',
@@ -609,7 +644,7 @@ void main() {
       bool parkedOpen = false,
       VoidCallback? onToggle,
       VoidCallback? onToggleParked,
-      List<RackSlotData>? slots,
+      List<RackGroupData>? groups,
       double width = 900,
     }) => pumpKit(
       tester,
@@ -623,14 +658,18 @@ void main() {
           parkedOpen: parkedOpen,
           onToggleParked: onToggleParked ?? () {},
           hint: 'Click a worker',
-          slots:
-              slots ??
+          groups:
+              groups ??
               [
-                lane(1),
-                lane(2, free: true),
-                worker('Implementer'),
-                parked('Reviewer'),
-                parked('Verifier'),
+                RackGroupData(
+                  slots: [
+                    lane(1),
+                    lane(2, free: true),
+                    worker('Implementer'),
+                    parked('Reviewer'),
+                    parked('Verifier'),
+                  ],
+                ),
               ],
         ),
       ),
@@ -680,19 +719,139 @@ void main() {
       expect(find.text('Click a worker'), findsOneWidget);
     });
 
-    testWidgets('running workers come first, then lanes, then the parked', (
+    testWidgets('lanes come before workers with none, then the parked', (
       tester,
     ) async {
       await pumpRack(tester, open: true);
 
-      final worker = tester.getTopLeft(find.text('Implementer')).dy;
-      final lanes = tester.getTopLeft(find.text('Lanes')).dy;
       final lane = tester.getTopLeft(find.text('L1')).dy;
+      final worker = tester.getTopLeft(find.text('Implementer')).dy;
       final group = tester.getTopLeft(find.text('2 parked')).dy;
-      expect(worker, lessThan(lanes));
-      expect(lanes, lessThan(lane));
-      expect(lane, lessThan(group));
+      expect(lane, lessThan(worker));
+      expect(worker, lessThan(group));
       expect(find.text('Free'), findsOneWidget);
+    });
+
+    testWidgets('a lane with a worker is one row', (tester) async {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 800,
+          child: WorkerRack(
+            label: 'Workers',
+            groups: [
+              RackGroupData(
+                slots: [
+                  RackSlotData(
+                    slotCode: 'L1',
+                    laneNumber: 1,
+                    host: 'studio-box',
+                    role: 'WO-12 · Rack collapse',
+                    detail: 'Implementer · Ollama Cloud',
+                    status: Status.running,
+                    tooltip: 'Lane 1 · WO-12',
+                    age: '2m',
+                    summary: 'file.edit',
+                    progress: const [
+                      RackProgressData(label: 'Todos', total: 3, done: 1),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        width: 900,
+      );
+
+      expect(find.text('L1'), findsOneWidget);
+      expect(find.text('WO-12 · Rack collapse'), findsOneWidget);
+      expect(find.text('Implementer · Ollama Cloud'), findsOneWidget);
+      expect(find.text('Todos 1 of 3'), findsOneWidget);
+      // One row: no second card for the worker.
+      expect(
+        find.descendant(
+          of: find.byType(WorkerRack),
+          matching: find.byType(Press),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a held lane says why it is held', (tester) async {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 800,
+          child: WorkerRack(
+            label: 'Workers',
+            groups: [
+              RackGroupData(
+                slots: [
+                  RackSlotData(
+                    slotCode: 'L2',
+                    laneNumber: 2,
+                    host: 'studio-box',
+                    role: 'WO-13 · Decision',
+                    detail: 'Holds its lane, waiting for you',
+                    status: Status.needsYou,
+                    tooltip: 'Lane 2 · WO-13',
+                    onTap: () {},
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        width: 900,
+      );
+
+      expect(find.text('L2'), findsOneWidget);
+      expect(find.text('WO-13 · Decision'), findsOneWidget);
+      expect(find.text('Holds its lane, waiting for you'), findsOneWidget);
+    });
+
+    testWidgets('a second host has a heading and its notes', (tester) async {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 800,
+          child: WorkerRack(
+            label: 'Workers',
+            groups: const [
+              RackGroupData(
+                name: 'studio-box',
+                facts: '2 lanes · 1 held',
+                notes: ['Reachable'],
+                slots: [],
+              ),
+              RackGroupData(
+                name: 'mac-mini',
+                facts: '1 lane · 1 held',
+                notes: [
+                  'Unreachable since 09:12',
+                  'no capacity reported',
+                ],
+                lost: true,
+                slots: [],
+              ),
+            ],
+          ),
+        ),
+        width: 900,
+      );
+
+      expect(find.text('studio-box'), findsOneWidget);
+      expect(find.text('mac-mini'), findsOneWidget);
+      expect(find.text('2 lanes · 1 held'), findsOneWidget);
+      expect(find.text('1 lane · 1 held'), findsOneWidget);
+      expect(find.text('Unreachable since 09:12'), findsOneWidget);
+      expect(find.text('no capacity reported'), findsOneWidget);
+      expect(
+        styleOf(tester, 'Unreachable since 09:12').color,
+        tokens().err,
+      );
+      expect(styleOf(tester, 'no capacity reported').color, tokens().muted);
     });
 
     testWidgets('the parked group is closed, counted and tipped', (
@@ -721,10 +880,14 @@ void main() {
         tester,
         open: true,
         parkedOpen: true,
-        slots: [
-          worker('Implementer'),
-          parked('Reviewer', onTap: () => taps++),
-          parked('Verifier', status: Status.needsYou),
+        groups: [
+          RackGroupData(
+            slots: [
+              worker('Implementer'),
+              parked('Reviewer', onTap: () => taps++),
+              parked('Verifier', status: Status.needsYou),
+            ],
+          ),
         ],
       );
 
@@ -750,7 +913,13 @@ void main() {
     testWidgets('a rack with nothing parked draws no parked group', (
       tester,
     ) async {
-      await pumpRack(tester, open: true, slots: [worker('Implementer')]);
+      await pumpRack(
+        tester,
+        open: true,
+        groups: [
+          RackGroupData(slots: [worker('Implementer')]),
+        ],
+      );
 
       expect(find.byTooltip('Show the parked agents'), findsNothing);
       expect(find.text('2 parked'), findsNothing);
@@ -761,11 +930,20 @@ void main() {
     ) async {
       await pumpRack(
         tester,
-        slots: [worker('Implementer', status: Status.needsYou)],
+        groups: [
+          RackGroupData(
+            slots: [worker('Implementer', status: Status.needsYou)],
+          ),
+        ],
       );
       expect(find.byTooltip('A worker needs you'), findsOneWidget);
 
-      await pumpRack(tester, slots: [worker('Implementer')]);
+      await pumpRack(
+        tester,
+        groups: [
+          RackGroupData(slots: [worker('Implementer')]),
+        ],
+      );
       expect(find.byTooltip('A worker needs you'), findsNothing);
       expect(find.byTooltip('A worker failed'), findsNothing);
     });
@@ -777,7 +955,12 @@ void main() {
         tester,
         SizedBox(
           width: 800,
-          child: WorkerRack(label: 'Workers', slots: [worker('Implementer')]),
+          child: WorkerRack(
+            label: 'Workers',
+            groups: [
+              RackGroupData(slots: [worker('Implementer')]),
+            ],
+          ),
         ),
         width: 900,
       );
@@ -795,11 +978,15 @@ void main() {
           open: true,
           parkedOpen: true,
           width: width + 64,
-          slots: [
-            lane(1),
-            lane(2, free: true),
-            worker('Implementer'),
-            for (var i = 0; i < 12; i++) parked('Reviewer $i'),
+          groups: [
+            RackGroupData(
+              slots: [
+                lane(1),
+                lane(2, free: true),
+                worker('Implementer'),
+                for (var i = 0; i < 12; i++) parked('Reviewer $i'),
+              ],
+            ),
           ],
         );
 

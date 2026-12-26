@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/gallery/gallery.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -55,7 +56,7 @@ void main() {
     ('dark', Brightness.dark),
   ]) {
     testWidgets('the gallery matches its $name golden', (tester) async {
-      await _pumpGallery(tester, brightness, fullHeight: true);
+      await _pumpGallery(tester, brightness, fullHeight: true, hoverGrip: true);
       await expectLater(
         find.byKey(_shot),
         matchesGoldenFile('goldens/gallery_$name.png'),
@@ -127,6 +128,7 @@ Future<void> _pumpGallery(
   WidgetTester tester,
   Brightness brightness, {
   bool fullHeight = false,
+  bool hoverGrip = false,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1024, 800);
@@ -147,6 +149,14 @@ Future<void> _pumpGallery(
       1024,
       page.position.maxScrollExtent + page.position.viewportDimension,
     );
+    await tester.pump();
+  }
+  if (hoverGrip) {
+    final row = find.byKey(const ValueKey('gallery-grip-row'));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(row));
     await tester.pump();
   }
 }

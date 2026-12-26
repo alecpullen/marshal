@@ -25,6 +25,9 @@ class LoadingPlaceholder extends StatelessWidget {
 
   static double _width(int i) => _widths[i % _widths.length];
 
+  /// A row's second line, always shorter than the title above it.
+  static double _subWidth(int i) => _width(i) * 0.6;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
@@ -100,7 +103,7 @@ class LoadingPlaceholder extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       for (var i = 0; i < count; i++) ...[
-        if (i > 0) const Hairline(),
+        if (i > 0) const SizedBox(width: double.infinity, child: Hairline()),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: Space.s12),
           child: Row(
@@ -113,7 +116,7 @@ class LoadingPlaceholder extends StatelessWidget {
                   children: [
                     _bar(e, fraction: _width(i)),
                     const SizedBox(height: Space.s6),
-                    _bar(e, height: Space.s6, fraction: _width(i + 2)),
+                    _bar(e, height: Space.s6, fraction: _subWidth(i)),
                   ],
                 ),
               ),

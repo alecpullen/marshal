@@ -197,7 +197,7 @@ class _BodyState extends State<_Body> {
     if (model.unread) {
       return [
         (_) => switch (model.failure) {
-          null => const StateMessage.loading(),
+          null => const StateMessage.loading(shape: LoadingShape.rows),
           BacklogReadFailure.unreachable => StateMessage.unavailable(
             host: widget.host,
             action: retry,
@@ -408,7 +408,7 @@ class _BodyState extends State<_Body> {
         });
         return const Padding(
           padding: EdgeInsets.all(Space.s8),
-          child: StateMessage.loading(shape: LoadingShape.rows, lines: 2),
+          child: StateMessage.loading(lines: 2),
         );
       },
     ];

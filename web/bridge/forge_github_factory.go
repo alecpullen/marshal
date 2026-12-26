@@ -374,6 +374,7 @@ func (g *githubForge) BranchPRs(ctx context.Context, repo Repo, head string, cre
 			break
 		}
 	}
+	factoryNewestPRsFirst(out)
 	return out, nil
 }
 

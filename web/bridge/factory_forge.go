@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"sort"
 	"time"
 )
 
@@ -20,6 +21,13 @@ type BranchPRForge interface {
 	// BranchPRs answers the pull requests from head in repo itself, in every
 	// state, newest first, at most 10.
 	BranchPRs(ctx context.Context, repo Repo, head string, cred Credential) ([]FactoryPR, error)
+}
+
+// factoryNewestPRsFirst orders one branch's pull requests by number, highest
+// first. A forge lists them by when they last changed, and answers two that
+// changed in the same second in either order.
+func factoryNewestPRsFirst(prs []FactoryPR) {
+	sort.SliceStable(prs, func(i, j int) bool { return prs[i].Number > prs[j].Number })
 }
 
 // FactoryForgeOperation names one operation the factory asks a forge to

@@ -157,7 +157,25 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 		// running sum rather than the last reporter's figure:
 		// UpdateSwarmRoleTokens assigns, and three scouts writing their own
 		// spend to one row leaves it showing roughly a third of the phase.
-		var scoutTokens atomic.Int64
+		// Counting and publishing are one step: scouts report in parallel, and
+		// one that read its sum first and published it last would put an older
+		// sum back.
+		var (
+			scoutMu     sync.Mutex
+			scoutTokens int
+		)
+		// The roster names this row "scouts", not the runner's "repo_scout"
+		// role, so the name is spelled out rather than derived:
+		// UpdateSwarmRoleTokens matches the row name exactly and silently does
+		// nothing when it does not match.
+		reportScout := func(usage schema.TokenUsage, spent int) {
+			scoutMu.Lock()
+			defer scoutMu.Unlock()
+			meter.Observe(agent.RoleRepoScout, usage)
+			o.State.UpdateSwarmTokens(meter.Total(), o.MaxTotalTokens)
+			scoutTokens += spent
+			o.State.UpdateSwarmRoleTokens("scouts", scoutTokens)
+		}
 		for _, focus := range focuses {
 			runner, err := o.NewRunner(agent.RoleRepoScout, ScopeReadOnly)
 			if err != nil {
@@ -168,20 +186,14 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 			var hasRealUsage atomic.Bool
 			runner.UsageObserver = func(usage schema.TokenUsage) {
 				hasRealUsage.Store(true)
-				meter.Observe(agent.RoleRepoScout, usage)
 				// Scouts spend real tokens too: publish them to the roster so
 				// the total and the scout row reflect the parallel phase
 				// instead of lagging behind an estimate computed later.
-				o.State.UpdateSwarmTokens(meter.Total(), o.MaxTotalTokens)
-				// The roster names this row "scouts", not the runner's
-				// "repo_scout" role, so the name is spelled out rather than
-				// derived: UpdateSwarmRoleTokens matches the row name exactly
-				// and silently does nothing when it does not match.
 				spent := usage.TotalTokens
 				if spent == 0 {
 					spent = usage.PromptTokens + usage.CompletionTokens
 				}
-				o.State.UpdateSwarmRoleTokens("scouts", int(scoutTokens.Add(int64(spent))))
+				reportScout(usage, spent)
 			}
 			jobs = append(jobs, scoutJob{
 				focus:        focus,
@@ -219,13 +231,14 @@ func (o *Orchestrator) Run(ctx context.Context, goal string) error {
 				} else {
 					ts.AddFinding(Finding{Agent: "repo_scout", Area: j.focus.Area, Content: task.Summary})
 					if !j.hasRealUsage.Load() {
-						o.observe(meter, agent.RoleRepoScout, j.prompt, task.Summary)
-						// observe attributes the estimate to the runner's role
-						// name, which is not a roster row; add it to the scouts
-						// row's running sum so a mixed phase (some scouts
-						// reporting real usage, some estimated) still totals.
-						est := EstimateText(j.prompt) + EstimateText(task.Summary)
-						o.State.UpdateSwarmRoleTokens("scouts", int(scoutTokens.Add(int64(est))))
+						// Add the estimate to the scouts row's running sum, so a
+						// mixed phase (some scouts reporting real usage, some
+						// estimated) still totals.
+						usage := schema.TokenUsage{
+							PromptTokens:     EstimateText(j.prompt),
+							CompletionTokens: EstimateText(task.Summary),
+						}
+						reportScout(usage, usage.PromptTokens+usage.CompletionTokens)
 					}
 				}
 			}(job)

@@ -128,6 +128,52 @@ List<String> untipped(WidgetTester tester) {
     }
   }
 
+  for (final element in find.byType(Btn).evaluate()) {
+    final button = element.widget as Btn;
+    if (button.onTap != null || button.reasonShown) continue;
+    if (button.reason != null && button.reason!.trim().isNotEmpty) continue;
+    if (button.label.endsWith('…') || button.label.endsWith('...')) continue;
+    final tip = _nearest<Tip>(element);
+    if (tip != null && (tip.widget as Tip).message.trim().isNotEmpty) continue;
+    var inside = false;
+    void visit(Element e) {
+      if (inside) return;
+      if (e.widget is Tip && (e.widget as Tip).message.trim().isNotEmpty) {
+        inside = true;
+        return;
+      }
+      e.visitChildren(visit);
+    }
+
+    visit(element);
+    if (inside) continue;
+    problems.add('disabled button "${button.label}"');
+  }
+
+  bool hasAge(String? age) =>
+      age != null && age.trim().isNotEmpty && age.trim() != '\u2013';
+  for (final element in find.byType(WorkRow).evaluate()) {
+    final row = element.widget as WorkRow;
+    if (row.flush || !hasAge(row.age)) continue;
+    if (row.ageTip == null) {
+      problems.add('age "${row.age}" on WorkRow "${row.title}"');
+    }
+  }
+  for (final element in find.byType(TalkRow).evaluate()) {
+    final row = element.widget as TalkRow;
+    if (!hasAge(row.age)) continue;
+    if (row.ageTip == null) {
+      problems.add('age "${row.age}" on TalkRow "${row.title}"');
+    }
+  }
+  for (final element in find.byType(ActivityRow).evaluate()) {
+    final row = element.widget as ActivityRow;
+    if (!hasAge(row.age)) continue;
+    if (row.ageTip == null) {
+      problems.add('age "${row.age}" on ActivityRow');
+    }
+  }
+
   for (final element in find.byType(Tip).evaluate()) {
     if ((element.widget as Tip).message.trim().isEmpty) {
       problems.add('an empty tooltip');

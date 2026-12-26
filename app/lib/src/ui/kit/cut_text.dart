@@ -83,11 +83,7 @@ class _CutTextState extends State<CutText> {
             ),
     );
     if (!widget.tip || !_cut) return child;
-    return Tip(
-      message: widget.text ?? span!.toPlainText(),
-      onTapOwned: false,
-      child: child,
-    );
+    return Tip(message: widget.text ?? span!.toPlainText(), child: child);
   }
 }
 

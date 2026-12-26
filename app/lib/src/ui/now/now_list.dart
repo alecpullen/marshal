@@ -5,6 +5,7 @@ import '../../model/age.dart';
 import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/inbox_model.dart' show AskState;
 import '../../model/now_model.dart';
+import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../../model/work_item_outline.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
@@ -554,6 +555,7 @@ class _NowListState extends State<NowList> {
                   ),
             where: entry.where,
             age: since == null ? '' : relativeAge(since, widget.now),
+            ageTip: since == null ? null : exactTimeLabel(since),
             actions: widget.actionsFor?.call(context, entry) ?? const [],
             menu:
                 WorkRow.fitsMenu(

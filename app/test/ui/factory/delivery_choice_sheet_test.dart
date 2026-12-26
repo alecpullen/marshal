@@ -157,7 +157,14 @@ void main() {
         reason: 'the primary is drawn disabled while the choice is in flight',
       );
       expect(
-        hasTip(tester, primary(newPullRequestLabel), deliverySending),
+        hasTip(
+          tester,
+          find.descendant(
+            of: primary(newPullRequestLabel),
+            matching: find.text(newPullRequestLabel),
+          ),
+          deliverySending,
+        ),
         isTrue,
       );
       expect(find.text('Sending…'), findsOneWidget);

@@ -254,7 +254,11 @@ void main() {
         reason: 'only an acceptance the bridge would take is primary',
       );
       expect(
-        hasTip(tester, cardAccept(), reason),
+        hasTip(
+          tester,
+          find.descendant(of: cardAccept(), matching: find.text(acceptLabel)),
+          reason,
+        ),
         isTrue,
         reason: 'a disabled acceptance says why it cannot be sent',
       );
@@ -284,7 +288,14 @@ void main() {
 
     // Nothing typed: the acceptance is drawn disabled and says why.
     expect(tester.widget<Btn>(sheetAccept()).onTap, isNull);
-    expect(hasTip(tester, sheetAccept(), acceptReasonRequired), isTrue);
+    expect(
+      hasTip(
+        tester,
+        find.descendant(of: sheetAccept(), matching: find.text(acceptLabel)),
+        acceptReasonRequired,
+      ),
+      isTrue,
+    );
 
     // Whitespace is not a reason either.
     await tester.enterText(sheetReason(), '   ');

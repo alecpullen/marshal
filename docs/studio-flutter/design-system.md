@@ -231,7 +231,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 |---|---|---|
 | `Box` | A bordered group | The only container with a border. Border colour is `border`, `attention` or `failing`. No fill, no shadow |
 | `Hairline` | A one-pixel divider | Between rows in a `Box`, between regions of the shell |
-| `Btn` | A text button | Primary or plain. **At most one primary in any group of actions**; it is first. Destructive actions are plain and confirm. `opens` draws a chevron after the label, for a button that shows a value and opens a `Menu` of the others. `expand` together with `opens` is a field that shows a value: the label at the left, the chevron at the right end, as wide as the space it is given, `Sizes.control` high on a wide window and `Sizes.touch` below `Layout.narrow` |
+| `Btn` | A text button | Primary or plain. **At most one primary in any group of actions**; it is first. Destructive actions are plain and confirm. `opens` draws a chevron after the label, for a button that shows a value and opens a `Menu` of the others. `expand` together with `opens` is a field that shows a value: the label at the left, the chevron at the right end, as wide as the space it is given, `Sizes.control` high on a wide window and `Sizes.touch` below `Layout.narrow`. A button with no `onTap` is disabled, and says why in `reason` (a tooltip and its semantics hint) unless `reasonShown` says the words are already beside it; a button that names what is under way ("Sending…") needs no reason |
 | `IconBtn` | An icon-only button | Tooltip is required by its constructor |
 | `SplitBtn` | A button and its menu in one outline | The main part does what its label says, or what was asked last; the chevron opens a `Menu` of the other choices, with the current one marked. The two parts are one control high inside one border, split by a line; on a phone each still takes the 44 target. An empty `label` draws the icon alone, named by `semanticLabel`. It is a wide window's *New* control (see "The top bar above every page" in §10) |
 | `NewButton`, `NewScope` | A phone's *New* | One button with a plus, tooltip "New", that opens a `wide` `Menu` at its right edge: the page's own default first. It is a `TitleButton` (never primary) in a large title's row and an `IconBtn` in a compact `TopBar`, at the far end of the title's row. A `LargeTitleScaffold` under a `NewScope` ends its row with it |
@@ -675,7 +675,9 @@ rebuilds never reaches it:
   project, host, environment, pull request, check, ask. Do not introduce a
   synonym.
 - Times are relative and short: "8m", "1h 12m", "2d". Exact times are in the
-  tooltip.
+  tooltip. An age — a row's "since when" — carries its exact time in a `Tip`;
+  a duration ("41s" on a finished step) is not an age and has none, and when no
+  time is known there is none.
 - A tooltip names the control or states the consequence. It does not repeat
   visible text.
 
@@ -683,7 +685,9 @@ rebuilds never reaches it:
 
 - **Tooltips.** Every icon-only control, status dot, chip with an icon, bar
   and strip has one. Text cut with "…" has one while it is cut, saying all of
-  it, and none while it fits (`CutText`). With a mouse, a tip opens after 500 ms over its target
+  it, and none while it fits (`CutText`). A disabled button says why in a
+  `Tip` and its semantics hint, unless the words are already drawn beside it;
+  a button that names what is under way needs none. With a mouse, a tip opens after 500 ms over its target
   and closes as soon as the pointer leaves. The bubble sits below the target
   with an 8 px gap and flips above when only that side has room. It stays
   within the viewport and lets clicks and scrolling go
@@ -1337,7 +1341,7 @@ widget tree; none needs a daemon.
 | · `kit components do not fetch` | A file under `ui/kit/` imports `model/` or `client/` |
 | · `terminal colours stay in the terminal widget` | `termBlue`, `termMagenta` or `termCyan` is used under `ui/` outside `tokens.dart` and `terminal_view.dart` |
 | · `text is cut only by CutText` | `TextOverflow.ellipsis` or `TextOverflow.fade` appears under `ui/` outside `kit/cut_text.dart` |
-| `tooltips_test.dart` | Any screen, pumped with fixture data at each width, contains an icon-only control, dot, chip icon or strip without a tooltip, or cut text with no tooltip above it |
+| `tooltips_test.dart` | Any screen, pumped with fixture data at each width, contains an icon-only control, dot, chip icon or strip without a tooltip, cut text with no tooltip above it, a disabled button with no reason, or an age without its exact time |
 | `states_test.dart` | A registered screen lacks a case for loading, empty, stale, error, unavailable or unauthorized |
 | `contrast_test.dart` | A token pair in §2 falls below its ratio in either theme |
 | `gallery_test.dart` | A kit component is missing from the gallery, or a gallery golden differs in light or dark |

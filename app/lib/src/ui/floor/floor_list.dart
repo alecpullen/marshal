@@ -849,6 +849,7 @@ class _FloorListView extends StatelessWidget {
           sentence: sentence,
           where: where.isEmpty ? null : where,
           age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
+          ageTip: row.since == null ? null : exactTimeLabel(row.since!),
           // An ask's choices, and a paused item's two, are drawn under it; the
           // rest is a swipe away.
           pills:
@@ -904,6 +905,7 @@ class _FloorListView extends StatelessWidget {
         ),
         where: showHosts ? order.host : null,
         age: row.forLabel.isEmpty ? '\u2013' : row.forLabel,
+        ageTip: row.since == null ? null : exactTimeLabel(row.since!),
         actions: selecting || column
             ? const []
             : (actions.length > 2 ? actions.take(2).toList() : actions),

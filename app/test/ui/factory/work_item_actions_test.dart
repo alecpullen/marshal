@@ -613,7 +613,10 @@ void main() {
       expect(tester.widget<Btn>(accept).onTap, isNull);
       expect(
         find
-            .ancestor(of: accept, matching: find.byType(Tip))
+            .ancestor(
+              of: find.descendant(of: accept, matching: find.text(acceptLabel)),
+              matching: find.byType(Tip),
+            )
             .evaluate()
             .isNotEmpty,
         isTrue,
@@ -630,7 +633,14 @@ void main() {
       final answer = find.widgetWithText(Btn, 'Answer');
       expect(answer, findsOneWidget);
       expect(tester.widget<Btn>(answer).onTap, isNull);
-      expect(hasTip(tester, answer, 'Type your answer first'), isTrue);
+      expect(
+        hasTip(
+          tester,
+          find.descendant(of: answer, matching: find.text('Answer')),
+          'Type your answer first',
+        ),
+        isTrue,
+      );
     });
   });
 

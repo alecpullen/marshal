@@ -118,6 +118,7 @@ class WorkRow extends StatelessWidget {
     this.stage,
     this.where,
     required this.age,
+    this.ageTip,
     this.actions = const [],
     this.selected = false,
     this.onTap,
@@ -147,6 +148,11 @@ class WorkRow extends StatelessWidget {
 
   /// How long it has waited or run: "6h", "12m".
   final String age;
+
+  /// The exact time behind [age], for its tooltip (design-system.md §8), or
+  /// null when there is no exact time to show. A [flush] phone row draws none:
+  /// holding the row opens its sheet.
+  final String? ageTip;
 
   /// The inline actions, at most two: at the right of the wide row, and
   /// under the sentence in the narrow form.
@@ -320,8 +326,16 @@ class WorkRow extends StatelessWidget {
         ],
       );
 
-  Widget _age(Ember e) =>
-      Text(age, style: e.monoSmall.tint(e.muted), strutStyle: _titleStrut(e));
+  Widget _age(Ember e) {
+    final text = Text(
+      age,
+      style: e.monoSmall.tint(e.muted),
+      strutStyle: _titleStrut(e),
+    );
+    final tip = ageTip;
+    if (flush || tip == null) return text;
+    return Tip(message: tip, child: text);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -567,7 +581,17 @@ class WorkRow extends StatelessWidget {
                         children: [
                           Expanded(child: _title(e)),
                           const SizedBox(width: Space.s8),
-                          trailing(Text(age, style: e.monoSmall.tint(e.muted))),
+                          trailing(
+                            ageTip == null
+                                ? Text(age, style: e.monoSmall.tint(e.muted))
+                                : Tip(
+                                    message: ageTip!,
+                                    child: Text(
+                                      age,
+                                      style: e.monoSmall.tint(e.muted),
+                                    ),
+                                  ),
+                          ),
                         ],
                       ),
                       const SizedBox(height: Space.s2),
@@ -591,8 +615,18 @@ class WorkRow extends StatelessWidget {
   );
 
   Widget _action(AskAction action) => action.primary
-      ? Btn.primary(action.label, onTap: action.onTap, pill: flush)
-      : Btn(action.label, onTap: action.onTap, pill: flush);
+      ? Btn.primary(
+          action.label,
+          onTap: action.onTap,
+          pill: flush,
+          reason: action.onTap == null ? action.note : null,
+        )
+      : Btn(
+          action.label,
+          onTap: action.onTap,
+          pill: flush,
+          reason: action.onTap == null ? action.note : null,
+        );
 }
 
 /// The first of [spans] that fits on at most [maxLines] lines, or the last,

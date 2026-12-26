@@ -440,9 +440,13 @@ class _GalleryState extends State<Gallery> {
       Btn('Full log', onTap: () {}),
     ]),
     _row(const [
-      Btn.primary('Start agent'),
-      Btn('Discard'),
-      Btn('Open on forge', icon: Glyphs.arrow_up_right),
+      Btn.primary('Start agent', reason: 'Nothing has changed'),
+      Btn('Discard', reason: 'Nothing to discard'),
+      Btn(
+        'Open on forge',
+        icon: Glyphs.arrow_up_right,
+        reason: 'This sample has no forge link',
+      ),
     ]),
   ];
 
@@ -746,11 +750,17 @@ class _GalleryState extends State<Gallery> {
       ageTip: '2026-11-17 11:52 UTC',
       detail: 'implement_started',
     ),
-    ActivityRow(who: 'You', text: 'revision 1 was approved', age: '12m'),
+    ActivityRow(
+      who: 'You',
+      text: 'revision 1 was approved',
+      age: '12m',
+      ageTip: '2026-11-17 11:48 UTC',
+    ),
     ActivityRow(
       who: 'The reviewer',
       text: 'left one finding',
       age: '4m',
+      ageTip: '2026-11-17 11:56 UTC',
       detail: 'review_completed',
     ),
     // The factory's own check in place of a person (factory auto-settle R3):
@@ -1343,6 +1353,7 @@ class _GalleryState extends State<Gallery> {
               sentence: 'Should the capture branch keep the old shim?',
               where: 'marshal',
               age: '6h',
+              ageTip: '2026-11-17 11:52 UTC',
               flush: true,
               form: WorkRowForm.narrow,
               actions: [
@@ -1370,6 +1381,7 @@ class _GalleryState extends State<Gallery> {
         title: 'Checks station on the assembly line',
         sentence: '',
         age: '40m',
+        ageTip: '2026-11-17 11:52 UTC',
         onTap: _noop,
         selected: true,
         form: WorkRowForm.list,
@@ -1388,6 +1400,7 @@ class _GalleryState extends State<Gallery> {
         title: 'Worker rack TUI attach handoff',
         sentence: '10 of 12 checks passed',
         age: '4m',
+        ageTip: '2026-11-17 11:48 UTC',
         onTap: _noop,
         form: WorkRowForm.list,
         tail: const RowTail(moved: _moved),
@@ -1400,6 +1413,7 @@ class _GalleryState extends State<Gallery> {
         title: 'Telemetry host reachability chips',
         sentence: 'Implementer is working · step 4 of 7',
         age: '3m',
+        ageTip: '2026-11-17 11:47 UTC',
         onTap: _noop,
         form: WorkRowForm.list,
         tail: const RowTail(
@@ -1428,6 +1442,7 @@ class _GalleryState extends State<Gallery> {
               ),
               where: 'marshal · studio-box',
               age: '6h',
+              ageTip: '2026-11-17 11:52 UTC',
               tail: const RowTail(
                 priority: RowPriority(
                   RowPriorityLevel.urgent,
@@ -1455,6 +1470,7 @@ class _GalleryState extends State<Gallery> {
               ),
               where: 'marshal · studio-box',
               age: '5h',
+              ageTip: '2026-11-17 11:10 UTC',
               actions: [
                 AskAction('Retry on new base', primary: true, onTap: _noop),
               ],
@@ -1474,6 +1490,7 @@ class _GalleryState extends State<Gallery> {
               ),
               where: 'marshal · mac-mini',
               age: '12m',
+              ageTip: '2026-11-17 11:52 UTC',
               tail: const RowTail(priority: _high, moved: _moved),
               warning: const RowWarning('same finding in 3 reviews'),
               selected: true,
@@ -1493,6 +1510,7 @@ class _GalleryState extends State<Gallery> {
               ),
               where: 'marshal · studio-box',
               age: '1h',
+              ageTip: '2026-11-17 11:10 UTC',
               actions: [AskAction('Merge', primary: true, onTap: _noop)],
               menu: [MenuChoice('Hold\u2026', 'You have it', onSelect: _noop)],
               onTap: _noop,
@@ -1893,6 +1911,7 @@ class _GalleryState extends State<Gallery> {
             line: 'Which columns should it have?',
             status: Status.needsYou,
             age: '2m',
+            ageTip: '2026-11-17 11:52 UTC',
             selected: true,
             onTap: _noop,
           ),
@@ -1901,6 +1920,7 @@ class _GalleryState extends State<Gallery> {
             line: 'Working',
             status: Status.running,
             age: '1h',
+            ageTip: '2026-11-17 11:10 UTC',
             onTap: _noop,
           ),
         ],

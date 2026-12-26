@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../model/age.dart';
 import '../../model/marshal_watch_model.dart';
+import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../kit/kit.dart';
 
 /// What Marshal is watching, beside its conversation (marshal-always-on D16):
@@ -66,6 +67,7 @@ class _WatchPanelState extends State<WatchPanel> {
               title: decision.recommended?.label ?? 'Decision',
               sentence: decision.question,
               age: relativeAge(decision.createdAt, widget.now),
+              ageTip: exactTimeLabel(decision.createdAt),
               onTap: widget.onJumpToDecision == null
                   ? null
                   : () => widget.onJumpToDecision!(decision.id),
@@ -175,6 +177,7 @@ class _WatchPanelState extends State<WatchPanel> {
             title: c.title,
             sentence: c.sentence,
             age: since == null ? '' : relativeAge(since, widget.now),
+            ageTip: since == null ? null : exactTimeLabel(since),
             onTap: !expandable
                 ? null
                 : () => setState(() => _open = open ? null : c.id),
@@ -299,6 +302,7 @@ class MarshalActionRow extends StatelessWidget {
       title: action.title,
       sentence: action.reason,
       age: relativeAge(action.at, now),
+      ageTip: exactTimeLabel(action.at),
       onTap: open == null || action.itemId.isEmpty
           ? null
           : () => open(action.itemId),

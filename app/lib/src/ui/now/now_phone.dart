@@ -4,6 +4,7 @@ import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/age.dart';
 import '../../model/nav_model.dart' show projectName;
 import '../../model/now_model.dart';
+import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../../model/work_item_outline.dart';
 import '../kit/kit.dart';
 import '../shared/new_menu.dart';
@@ -419,6 +420,7 @@ class _NowPhoneListState extends State<NowPhoneList> {
             ? '$project \u00B7 ${entry.host}'
             : project,
         age: age,
+        ageTip: since == null ? null : exactTimeLabel(since),
         // An ask's choices are drawn under it; everything else is a swipe away.
         pills:
             entry.kind == NowGroupKind.needsYou ||

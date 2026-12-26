@@ -7,7 +7,7 @@ import '../../model/now_model.dart';
 import '../../model/thread_ref.dart' show ThreadKind;
 import '../../model/thread_progress.dart' show ThreadItem;
 import '../../model/work_item_model.dart'
-    show Stage, isStoppedByCause, lastActiveOfItem;
+    show Stage, exactTimeLabel, isStoppedByCause, lastActiveOfItem;
 import '../factory/hold_sheets.dart' show HoldCommands;
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../floor/floor_wait.dart' show waitStatus, waitWord;
@@ -233,6 +233,7 @@ class TalkItemList extends StatelessWidget {
                   tooltip: stageWordOf(order!.stage),
                 ),
           age: at == null || work == null ? '' : relativeAge(at, work!.now),
+          ageTip: at == null || work == null ? null : exactTimeLabel(at),
           onTap: () => onOpen(item.id),
         ),
       );

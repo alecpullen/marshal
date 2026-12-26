@@ -5,6 +5,7 @@ import '../../model/marshal_watch_model.dart' show MarshalWatchModel;
 import '../../model/place.dart';
 import '../../model/talk_desk.dart';
 import '../../model/threads_model.dart';
+import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 
@@ -278,6 +279,7 @@ class _TalkListState extends State<TalkList> {
           line: several ? '${entry.host} · ${thread.line}' : thread.line,
           status: talkStatus(thread),
           age: at == null ? null : relativeAge(at, widget.now),
+          ageTip: at == null ? null : exactTimeLabel(at),
           selected: place.talk == thread.id,
           onTap: () =>
               widget.onOpen(Place.talk(host: entry.host, id: thread.id)),
@@ -413,23 +415,24 @@ class _TalkListState extends State<TalkList> {
                 items: [
                   for (final each in old) row(each),
                   for (final task in tasks)
-                    MotionRow(
-                      'task/${task.id}',
-                      TalkRow(
-                        title: (task.title ?? '').trim().isEmpty
-                            ? 'Earlier talk'
-                            : task.title!.trim(),
-                        line: 'Read only',
-                        age: switch (DateTime.tryParse(task.updatedAt)) {
-                          final at? => relativeAge(at, widget.now),
-                          null => null,
-                        },
-                        selected: place.id == task.id,
-                        onTap: () => widget.onOpen(
-                          Place.marshal(host: widget.watchHost, id: task.id),
+                    () {
+                      final at = DateTime.tryParse(task.updatedAt);
+                      return MotionRow(
+                        'task/${task.id}',
+                        TalkRow(
+                          title: (task.title ?? '').trim().isEmpty
+                              ? 'Earlier talk'
+                              : task.title!.trim(),
+                          line: 'Read only',
+                          age: at == null ? null : relativeAge(at, widget.now),
+                          ageTip: at == null ? null : exactTimeLabel(at),
+                          selected: place.id == task.id,
+                          onTap: () => widget.onOpen(
+                            Place.marshal(host: widget.watchHost, id: task.id),
+                          ),
                         ),
-                      ),
-                    ),
+                      );
+                    }(),
                 ],
               ),
           ],

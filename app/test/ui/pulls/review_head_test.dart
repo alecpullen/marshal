@@ -187,7 +187,10 @@ void main() {
     expect(
       hasTip(
         tester,
-        find.widgetWithText(Btn, 'Send back'),
+        find.descendant(
+          of: find.widgetWithText(Btn, 'Send back'),
+          matching: find.text('Send back'),
+        ),
         'The agent that shipped this has ended, so there is nothing to send '
         'it back to',
       ),

@@ -148,6 +148,7 @@ import 'package:marshal_app/src/model/agent_options_model.dart';
 import 'package:marshal_app/src/model/agent_registry_model.dart';
 import 'package:marshal_app/src/model/watches_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' as wmodel;
+import 'package:marshal_app/src/model/work_item_outline.dart';
 import 'package:marshal_app/src/ui/automations/automations_place.dart';
 import 'package:marshal_app/src/ui/automations/bots_tab.dart';
 import 'package:marshal_app/src/ui/automations/recipes_tab.dart';
@@ -209,6 +210,7 @@ import 'package:marshal_app/src/ui/inspector/inspect_tab.dart';
 import 'package:marshal_app/src/ui/inspector/preview_tab.dart';
 import 'package:marshal_app/src/ui/inspector/terminal_tab.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/shared/work_item_outline_view.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/model/merge_phase.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
@@ -1066,6 +1068,110 @@ Widget _paletteScreen({StateKind? state}) {
           ],
           onClose: noop,
         ),
+      ),
+    ],
+  );
+}
+
+/// Work with its outline open: one row of the list and the outline it rests
+/// on, as the picture of the feature shows it.
+Widget _workOutlineOpen({StateKind? state}) {
+  if (state != null) {
+    return PageBody(
+      title: 'Work',
+      children: [
+        switch (state) {
+          StateKind.loading => const StateMessage.loading(lines: 4),
+          StateKind.empty => const StateMessage.empty(
+            message: 'Nothing needs you',
+          ),
+          StateKind.error => StateMessage.error(
+            message: 'The work list could not be read.',
+            retry: StateAction('Try again', onTap: () {}),
+          ),
+          StateKind.unavailable => const StateMessage.unavailable(
+            host: 'studio-box',
+          ),
+          StateKind.unauthorized => const StateMessage.unauthorized(
+            host: 'studio-box',
+          ),
+          StateKind.stale => const StateMessage.stale(
+            age: '4m',
+            detail: 'The fleet has not answered; this is what it last said.',
+          ),
+          StateKind.planned => const StateMessage.planned(
+            name: 'Outline',
+            note: 'Outlines are not drawn yet.',
+          ),
+        },
+      ],
+    );
+  }
+  const outline = WorkItemOutline(
+    title: 'Checks station on the assembly line',
+    now: 'Implementing · 12m',
+    goal:
+        'The assembly line shows its checks as a station of their own, with '
+        'each check’s name and state.',
+    facts: [
+      OutlineFact(
+        'Builder',
+        'deepseek-v4.1-flash',
+        note: 'Openscale · low effort',
+      ),
+      OutlineFact(
+        'Reviewer',
+        'deepseek-v4.1-flash',
+        note: 'Opencode Go · default effort',
+      ),
+      OutlineFact(
+        'Plan',
+        '4 of 6 steps done',
+        note: 'Now: each page uses its shape',
+      ),
+      OutlineFact('Rounds', '4 of 10', note: 'Round 3 was sent back: 1 fault'),
+      OutlineFact(
+        'Pull request',
+        '#857 draft · 6 of 6 checks passed',
+        passed: true,
+      ),
+      OutlineFact('Holds up', '1 queued item'),
+    ],
+  );
+  return PageBody(
+    title: 'Work',
+    children: [
+      const SizedBox(height: Space.s8),
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth < Layout.peek
+              ? constraints.maxWidth
+              : Layout.peek;
+          return Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s8,
+            crossAxisAlignment: WrapCrossAlignment.start,
+            children: [
+              if (constraints.maxWidth >= Layout.workList + Layout.peek)
+                SizedBox(
+                  width: Layout.workList,
+                  child: WorkRow(
+                    status: Status.running,
+                    title: 'Checks station on the assembly line',
+                    sentence: 'Implementing',
+                    age: '12m',
+                  ),
+                ),
+              SizedBox(
+                width: width,
+                child: const Surface(
+                  level: SurfaceLevel.card,
+                  child: WorkItemOutlineView(outline, status: Status.running),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     ],
   );
@@ -5062,6 +5168,14 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _shellWork(state: kind, host: 'local', id: 'wo-rebase'),
+    },
+  ),
+  ScreenCase(
+    name: 'work · outline open',
+    ready: () => _workOutlineOpen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workOutlineOpen(state: kind),
     },
   ),
   // A paused item selected: Resume and Close on its row and in its pane.

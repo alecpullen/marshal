@@ -124,6 +124,7 @@ class WorkRow extends StatelessWidget {
     this.semanticsLabel,
     this.statusTip,
     this.flush = false,
+    this.peeked = false,
     this.tail = const RowTail(),
     this.warning,
     this.menu,
@@ -166,6 +167,10 @@ class WorkRow extends StatelessWidget {
   /// A phone's list row: `card`-filled from edge to edge with a hairline under
   /// it, its actions drawn as pills and [where] on a line of its own.
   final bool flush;
+
+  /// Whether a [Peek] around the row says the sentence in full, so a cut
+  /// sentence draws no tooltip of its own.
+  final bool peeked;
 
   /// The priority and the *Moved* dot.
   final RowTail tail;
@@ -250,7 +255,7 @@ class WorkRow extends StatelessWidget {
       ],
       maxLines: maxLines,
       strut: _sentenceStrut(e),
-      tip: !flush,
+      tip: !flush && !peeked,
     );
   }
 

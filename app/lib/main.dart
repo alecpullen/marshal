@@ -91,6 +91,7 @@ import 'src/model/order_model.dart';
 import 'src/model/usage_model.dart';
 import 'src/model/watches_model.dart';
 import 'src/model/work_item_model.dart' show retryModelChoices;
+import 'src/model/work_item_outline.dart';
 import 'src/model/nav_model.dart' show projectName;
 import 'src/model/overview_model.dart'
     show readFleetAudit, readFleetAuditRecords, readFleetUsage;
@@ -198,6 +199,9 @@ Future<void> main([List<String> args = const []]) async {
   );
   // The work items: the one poller of the factory's list (F6 decision 14).
   final factory = FactoryStore(hosts);
+  // The overviews a Work or Now row's outline adds when the pointer rests on
+  // it (spec O7, O8), kept beside the factory store.
+  final outline = OutlineReader(factory: factory);
   // This window's appearance and transcript density: Settings' General
   // section sets them, and the sections F7 built read them back. They are this
   // device's own, so a reload or a reopened window opens on the choice last
@@ -510,6 +514,7 @@ Future<void> main([List<String> args = const []]) async {
     ),
     factory: FactoryServices(
       factory: factory,
+      outline: outline,
       drainFor: drains.drainFor,
       observeDrain: drains.observeDrain,
       pauseRunningWork: drains.pauseRunningWork,

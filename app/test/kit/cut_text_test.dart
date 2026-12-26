@@ -103,4 +103,28 @@ void main() {
     await settle(tester);
     expect(find.byType(Tip), findsNothing);
   });
+
+  testWidgets('an explicit tipMessage shows whether or not the text is cut', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 600,
+        child: CutText(long, tipMessage: 'More than the text says'),
+      ),
+    );
+    await settle(tester);
+    expect(hasTip(tester, find.text(long), 'More than the text says'), isTrue);
+
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 80,
+        child: CutText(long, tipMessage: 'More than the text says'),
+      ),
+    );
+    await settle(tester);
+    expect(hasTip(tester, find.text(long), 'More than the text says'), isTrue);
+  });
 }

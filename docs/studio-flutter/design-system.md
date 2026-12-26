@@ -263,7 +263,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
 | `Tip` | The one tooltip | `Tip` names a control or states its consequence in one short bubble. It appears after 500 ms over its target and lets pointer events pass through; a `Peek` opens the same way with several facts about a row and never on a control |
-| `CutText` | Text that may be shortened with "…" | The only way the app cuts text (`overflow: TextOverflow.ellipsis` appears nowhere else). While it is cut it carries a `Tip` with all of it; while it fits it carries none, so a tooltip around it still shows. `tip: false` only where the whole text is one press away in the same place or a `Peek` already says it |
+| `CutText` | Text that may be shortened with "…" | The only way the app cuts text (`overflow: TextOverflow.ellipsis` appears nowhere else). While it is cut it carries a `Tip` with all of it; while it fits it carries none, so a tooltip around it still shows. A `tipMessage` says more than the text does (the exact time behind an age, the route behind a title) and is shown whether or not it is cut. `tip: false` only where the whole text is one press away in the same place or a `Peek` already says it |
 | `Peek` | A bubble with more than a line to say about the row beneath the pointer | Opens beside a narrow row or below a wide one after the same 500 ms as a `Tip`, stays inside the window and takes no pointer events. A `Tip` inside its target shows alone. It is for several facts about a row, never for a control's name or consequence, which is a `Tip` |
 | `PropertyList` | A two-column list of facts | The label in `small` `muted` at `labelWidth` (120), the value in `small` `fg` or `mono`. Rows are `Space.s8` apart. A value with `onTap` is `accent` and underlined and starts at the value column; on the narrow layout its label is centred on the 44 target. A `tone` colours the value and a `note` says why under it in `muted`. `spread` drops the label column and sets each value at the right edge, for a narrow column of short values |
 | `PlanChecklist` | A work item's plan, step by step | A `label` "Plan" with "N of M done", then one row per step between `Hairline`s: a circled glyph in the state's colour, the title (two lines at most, `muted` when not started) and, at the right, its time in mono. Five states a plan reports - done (`ok`), being done (`active`), left for later and not confirmed (both `warn`, and both say so in words), not started (`faint`) - and `stopped` (`err`) for a page drawn without the daemon's overview. With `fold`, a plan whose steps are all done is one row, "All N steps done" with its `total`, that opens and closes them |
@@ -689,7 +689,9 @@ rebuilds never reaches it:
 
 - **Tooltips.** Every icon-only control, status dot, chip with an icon, bar
   and strip has one. Text cut with "…" has one while it is cut, saying all of
-  it, and none while it fits (`CutText`). A disabled button says why in a
+  it, and none while it fits; a tooltip that says more than the text itself
+  does (an exact time, a route) is shown whether or not it is cut
+  (`CutText.tipMessage`). A disabled button says why in a
   `Tip` and its semantics hint, unless the words are already drawn beside it;
   a button that names what is under way needs none. With a mouse, a tip opens after 500 ms over its target
   and closes as soon as the pointer leaves. The bubble sits below the target

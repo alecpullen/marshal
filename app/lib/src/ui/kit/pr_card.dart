@@ -352,7 +352,15 @@ class PrCard extends StatelessWidget {
         // until that item merges, so Merge is replaced by the way to it —
         // not drawn beside it as a second, failing button (§7).
         if (mergeFirst != null)
-          Btn(mergeFirst.label, onTap: mergeFirst.onOpen)
+          Btn(
+            mergeFirst.label,
+            onTap: mergeFirst.onOpen,
+            // The explanation the Tip carried, said only while the button is
+            // disabled: a pressable button with words gets no tooltip (T4, T7).
+            reason: mergeFirst.onOpen == null
+                ? 'Its base is another item’s branch: that item merges first'
+                : null,
+          )
         // A merge this build cannot perform is drawn disabled with the reason,
         // never as a button that would fail (F5: a factory item's merge needs
         // the reviewed identity F6's work items carry).

@@ -287,6 +287,8 @@ class _EnvironmentDesignerState extends State<EnvironmentDesigner> {
                   ? 'Save your edits first'
                   : (model.builds?.versions.isEmpty ?? true)
                   ? 'Build the draft first'
+                  : model.builtDraftStale
+                  ? 'Build the draft again'
                   : 'The newest build has not passed',
             ),
           ],

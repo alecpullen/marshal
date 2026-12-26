@@ -17,6 +17,7 @@ class CutText extends StatefulWidget {
     this.strutStyle,
     this.softWrap,
     this.tip = true,
+    this.tipMessage,
   }) : span = null;
 
   const CutText.rich(
@@ -28,6 +29,7 @@ class CutText extends StatefulWidget {
     this.strutStyle,
     this.softWrap,
     this.tip = true,
+    this.tipMessage,
   }) : text = null;
 
   final String? text;
@@ -41,6 +43,13 @@ class CutText extends StatefulWidget {
   /// False only where the whole text is one press away in the same place, or a
   /// [Peek] says it (spec T3). Say which in a comment beside it.
   final bool tip;
+
+  /// The tooltip's words when they say more than the text itself does (an
+  /// exact time behind an age, the route behind a title). Defaults to the plain
+  /// text. When given the tooltip is shown whether or not the text is cut, so
+  /// the extra meaning is never lost; otherwise it appears only while cut
+  /// (design-system.md §9, spec T1).
+  final String? tipMessage;
 
   @override
   State<CutText> createState() => _CutTextState();
@@ -82,8 +91,12 @@ class _CutTextState extends State<CutText> {
               overflow: TextOverflow.ellipsis,
             ),
     );
-    if (!widget.tip || !_cut) return child;
-    return Tip(message: widget.text ?? span!.toPlainText(), child: child);
+    final explicit = widget.tipMessage;
+    if (!widget.tip || (explicit == null && !_cut)) return child;
+    return Tip(
+      message: explicit ?? widget.text ?? span!.toPlainText(),
+      child: child,
+    );
   }
 }
 

@@ -298,9 +298,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
                 action.label,
                 primary: action.primary,
                 onTap: _openTap(action),
-                note: _openTap(action) == null
-                    ? 'This ask names no item to open'
-                    : null,
+                note: _openNote(action),
               ),
         ],
         AskPlacement.thread => _offered(ask),
@@ -636,6 +634,17 @@ class _AnswerableAskState extends State<AnswerableAsk> {
       return open == null ? null : () => open(opens);
     }
     return widget.onOpenSource;
+  }
+
+  /// Why an open action cannot be pressed, from the condition that disabled it:
+  /// an item named with no opener, or a source this screen cannot open (T5).
+  String? _openNote(model.AskAction action) {
+    if (_openTap(action) != null) return null;
+    final opens = action.opens;
+    if (opens != null && opens.isNotEmpty) {
+      return 'This item cannot be opened here';
+    }
+    return 'This screen cannot open it';
   }
 
   /// What [action] does when it is tapped, or null when it cannot be: an ask

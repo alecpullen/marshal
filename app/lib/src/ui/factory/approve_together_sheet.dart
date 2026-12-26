@@ -302,15 +302,17 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   bool get _blocked =>
       _running || _discarding || _checking || _lost || _missing.isNotEmpty;
 
-  /// Why nothing may be sent now, in words the button's tooltip shows.
+  /// Why nothing may be sent now, in words the button's tooltip shows. The
+  /// work in flight comes first: while a check or a program runs, the first the
+  /// person can act on is waiting, not rechecking the set (T5).
   String? get _blockedReason {
+    if (_checking) return 'The set is being checked';
+    if (_running) return 'An approval is under way';
+    if (_discarding) return 'The drafts are being discarded';
     if (_missing.isNotEmpty) {
       return 'The reviewed set has changed; check it again first';
     }
     if (_lost) return 'Check the set again first';
-    if (_checking) return 'The set is being checked';
-    if (_running) return 'An approval is under way';
-    if (_discarding) return 'The drafts are being discarded';
     return null;
   }
 
@@ -715,9 +717,13 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                               ? 'Approve the selected'
                               : 'Approve the ${selected.length} selected')),
               onTap: _blocked || selected.isEmpty ? null : () => _run(selected),
+              // While checking or approving the label names what is under way
+              // ("Checking the set…", "Approving…"), so it needs no reason;
+              // under a discard the label does not, and every blocked state
+              // else says why (T4, T5).
               reason: selected.isEmpty && !_blocked
                   ? 'Choose at least one draft'
-                  : _checking || _running || _discarding
+                  : _checking || _running
                   ? null
                   : _blockedReason,
             ),
@@ -731,10 +737,10 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
               onTap: _blocked || unapproved.isEmpty
                   ? null
                   : () => _run(unapproved),
+              // This label never names the work under way, so it keeps its
+              // reason in every blocked state (T4, T5).
               reason: unapproved.isEmpty && !_blocked
                   ? 'Nothing is left to approve'
-                  : _checking || _running || _discarding
-                  ? null
                   : _blockedReason,
             ),
             if (widget.onDiscard != null)

@@ -253,11 +253,9 @@ class FloorTimeline extends StatelessWidget {
       onTap: row.onTap,
       child: Align(
         alignment: Alignment.centerLeft,
-        child: Tip(
-          message: title,
-          onTapOwned: false,
-          child: CutText(title, maxLines: 2, style: e.bodyStrong),
-        ),
+        // CutText carries the full title while it is cut; a title that fits
+        // repeats nothing (T1, §9).
+        child: CutText(title, maxLines: 2, style: e.bodyStrong),
       ),
     );
   }

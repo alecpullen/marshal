@@ -89,10 +89,16 @@ class MarshalDecisionCard extends StatelessWidget {
     for (final (index, option) in decision.options.indexed)
       () {
         final tap = !decision.canAnswer ? null : _press(option);
+        final sendingThis = decision.sending == option.id;
         return AskAction(
-          decision.sending == option.id ? 'Sending…' : option.label,
+          sendingThis ? 'Sending…' : option.label,
           primary: index == 0 && option.recommended,
-          note: tap != null
+          // A button that names what is under way ("Sending…") needs no
+          // reason; the others say why while a send is in flight, and the
+          // blocked reason wins whenever the bridge gave one (T4, T5).
+          note: decision.sending != null
+              ? (sendingThis ? null : 'An answer is already being sent')
+              : tap != null
               ? decision.blocked
               : decision.blocked ??
                     (option.opensItem != null && onOpenItem == null

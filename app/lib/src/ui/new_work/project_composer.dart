@@ -247,16 +247,12 @@ class _ProjectComposerState extends State<ProjectComposer> {
               // quiet until the bridge answers.
               Btn.primary(
                 submitLabel,
-                onTap: model.startBlocked
-                    ? null
-                    : model.starting
+                onTap: model.startBlocked || model.starting
                     ? null
                     : () => unawaited(_send()),
-                reason: model.startBlocked
-                    ? model.startBlocker
-                    : model.starting
-                    ? null
-                    : null,
+                // The blocker is drawn just above the button, so the reason is
+                // already in words beside it (T4).
+                reasonShown: model.startBlocked,
               ),
               if (model.startBlocked && widget.onSetUpModel != null)
                 Btn('Set up a model', onTap: widget.onSetUpModel),

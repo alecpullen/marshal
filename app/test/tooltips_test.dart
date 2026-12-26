@@ -173,6 +173,13 @@ List<String> untipped(WidgetTester tester) {
       problems.add('age "${row.age}" on ActivityRow');
     }
   }
+  for (final element in find.byType(TriageCard).evaluate()) {
+    final card = element.widget as TriageCard;
+    if (!hasAge(card.age)) continue;
+    if (card.ageTip == null) {
+      problems.add('age "${card.age}" on TriageCard');
+    }
+  }
 
   for (final element in find.byType(Tip).evaluate()) {
     if ((element.widget as Tip).message.trim().isEmpty) {

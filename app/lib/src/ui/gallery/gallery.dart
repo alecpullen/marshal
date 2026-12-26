@@ -1965,6 +1965,7 @@ class _GalleryState extends State<Gallery> {
         card: TriageCard(
           eyebrow: 'Question · implementer',
           age: '6h',
+          ageTip: '2026-12-26 08:00 UTC',
           context: 'Restack the capture branch · marshal',
           title: 'Should the capture branch keep the old shim?',
           body:
@@ -1990,6 +1991,7 @@ class _GalleryState extends State<Gallery> {
         card: TriageCard(
           eyebrow: 'Stopped',
           age: '5h',
+          ageTip: '2026-12-26 09:00 UTC',
           context: 'marshal · studio-box · Implement, round 1 of 3',
           title: 'Restack after the rebase',
           body:
@@ -2021,6 +2023,7 @@ class _GalleryState extends State<Gallery> {
         card: TriageCard(
           eyebrow: 'Question · implementer',
           age: '1h',
+          ageTip: '2026-12-26 13:00 UTC',
           context: 'Restack the capture branch · marshal',
           title: 'Which branch should this land on?',
           body:

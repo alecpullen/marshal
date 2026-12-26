@@ -20,6 +20,7 @@ class TriageCard extends StatelessWidget {
     super.key,
     required this.eyebrow,
     required this.age,
+    this.ageTip,
     required this.context,
     required this.title,
     this.body,
@@ -33,6 +34,10 @@ class TriageCard extends StatelessWidget {
   /// "Question · implementer" or "Stopped".
   final String eyebrow;
   final String age;
+
+  /// The exact time behind the age, when it is a relative one (T6). Null gives
+  /// none.
+  final String? ageTip;
 
   /// "Restack the capture branch · marshal".
   final String context;
@@ -88,7 +93,13 @@ class TriageCard extends StatelessWidget {
               ),
             ),
             const SizedBox(width: Space.s8),
-            Text(age, style: e.monoSmall.tint(e.muted)),
+            if (ageTip case final tip?)
+              Tip(
+                message: tip,
+                child: Text(age, style: e.monoSmall.tint(e.muted)),
+              )
+            else
+              Text(age, style: e.monoSmall.tint(e.muted)),
           ],
         ),
         const SizedBox(height: Space.s8),

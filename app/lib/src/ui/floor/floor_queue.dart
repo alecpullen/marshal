@@ -296,7 +296,18 @@ class FloorQueue extends StatelessWidget {
       if (lane.step.trim().isNotEmpty) lane.step.trim(),
       if (lane.heldFor.trim().isNotEmpty) lane.heldFor.trim(),
     ].join(' · ');
-    final factsText = CutText(facts, maxLines: 2, style: e.small.tint(e.muted));
+    final since = lane.heldSince;
+    // The held-since exact time rides in the same tip as the facts, so a cut
+    // facts line does not hide the time it was added to show (T6).
+    final heldTip = since == null
+        ? null
+        : 'Held since ${exactTimeLabel(since)}';
+    final factsText = CutText(
+      facts,
+      maxLines: 2,
+      style: e.small.tint(e.muted),
+      tipMessage: heldTip == null ? null : '$heldTip\n$facts',
+    );
     return _row(
       context,
       onTap: open,
@@ -324,13 +335,7 @@ class FloorQueue extends StatelessWidget {
                 ),
                 if (facts.isNotEmpty) ...[
                   const SizedBox(height: Space.s2),
-                  if (lane.heldSince case final since?)
-                    Tip(
-                      message: 'Held since ${exactTimeLabel(since)}',
-                      child: factsText,
-                    )
-                  else
-                    factsText,
+                  factsText,
                 ],
               ],
             ),

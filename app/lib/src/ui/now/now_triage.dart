@@ -6,6 +6,7 @@ import '../../model/age.dart';
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
 import '../../model/triage_model.dart';
+import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../inbox/answerable_ask.dart' show askKindOf;
 import '../kit/kit.dart';
 import '../kit/press.dart';
@@ -94,6 +95,8 @@ TriageCard triageCardOf(
   return TriageCard(
     eyebrow: eyebrow,
     age: entry.since == null ? '' : relativeAge(entry.since!, now),
+    // The exact time behind the relative age (T6); none when no time is known.
+    ageTip: entry.since == null ? null : exactTimeLabel(entry.since!),
     context: contextParts.join(' · '),
     title: title,
     body: body,

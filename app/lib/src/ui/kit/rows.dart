@@ -29,6 +29,7 @@ class RowItem {
     required this.name,
     required this.description,
     this.value,
+    this.valueTip,
     this.spark,
     this.trailing,
     this.control,
@@ -42,6 +43,7 @@ class RowItem {
   /// [description] saying so (design-system.md §7).
   const RowItem.planned({required this.name, required this.description})
     : value = null,
+      valueTip = null,
       spark = null,
       trailing = null,
       control = null,
@@ -53,6 +55,10 @@ class RowItem {
   final String name;
   final String description;
   final String? value;
+
+  /// What the value means beyond its words, such as the exact time behind a
+  /// relative age (design-system.md §8, §9). Null gives none.
+  final String? valueTip;
 
   /// A day's readings, drawn beside the value: a watch's samples.
   final RowSpark? spark;
@@ -190,6 +196,7 @@ class _Row extends StatelessWidget {
                       maxLines: 1,
                       textAlign: TextAlign.end,
                       style: e.small.tint(e.muted),
+                      tipMessage: row.valueTip,
                     ),
                   ),
                 ],

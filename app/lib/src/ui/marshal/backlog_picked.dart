@@ -58,10 +58,15 @@ class _BacklogPickedState extends State<BacklogPicked> {
               key: ValueKey(pick.id),
               children: [
                 Expanded(
-                  child: Tip(
-                    message: pick.where.isEmpty ? pick.title : pick.where,
-                    onTapOwned: false,
-                    child: CutText(pick.title, maxLines: 1, style: e.small),
+                  child: CutText(
+                    pick.title,
+                    maxLines: 1,
+                    style: e.small,
+                    // The pick's route stays in the tip, beside the full title
+                    // when it is cut, so neither hides the other (T1).
+                    tipMessage: pick.where.isEmpty
+                        ? null
+                        : '${pick.title} — ${pick.where}',
                   ),
                 ),
                 IconBtn(

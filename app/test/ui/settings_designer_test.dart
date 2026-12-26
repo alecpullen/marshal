@@ -333,6 +333,16 @@ mode = "open"
     await model.saveDraft();
     await tester.pumpAndSettle();
     expect(publish().onTap, isNull, reason: 'the saved draft is unbuilt');
+    // The reason says what would enable it: the draft must be built again
+    // (T5), not that the build failed.
+    expect(
+      tester
+          .widget<Tip>(
+            find.ancestor(of: find.text('Publish'), matching: find.byType(Tip)),
+          )
+          .message,
+      'Build the draft again',
+    );
 
     await model.build();
     await tester.pumpAndSettle();

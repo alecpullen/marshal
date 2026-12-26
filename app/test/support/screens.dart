@@ -9172,7 +9172,9 @@ Widget _threadScreen({
   pull: pull,
   state: state,
   composer: composer,
-  asks: asks,
+  // A loading fixture is a page before its data arrives: an ask is part of
+  // that data, so it is not shown in the synthetic loading state.
+  asks: state == StateKind.loading ? const [] : asks,
   held: held,
   holdBy: holdBy,
   side: side,

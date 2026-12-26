@@ -939,7 +939,7 @@ class _TalkPageState extends State<TalkPage> {
       return Padding(
         padding: const EdgeInsets.all(Space.s24),
         child: _threads.loading
-            ? const StateMessage.loading()
+            ? const StateMessage.loading(shape: LoadingShape.conversation)
             : failure != null
             ? StateMessage.error(
                 message: failure,
@@ -1040,7 +1040,7 @@ class _TalkPageState extends State<TalkPage> {
             reason: 'This agent has no transcript to read.',
           )
         : opening
-        ? const StateMessage.loading()
+        ? const StateMessage.loading(shape: LoadingShape.conversation)
         : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1052,7 +1052,9 @@ class _TalkPageState extends State<TalkPage> {
               ? Padding(
                   padding: const EdgeInsets.all(Space.s24),
                   child: thread.state == ThreadState.threadWorking
-                      ? const StateMessage.loading()
+                      ? const StateMessage.loading(
+                          shape: LoadingShape.conversation,
+                        )
                       : card ??
                             StateMessage.empty(
                               message: thread.unsent != null

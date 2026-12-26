@@ -131,6 +131,7 @@ Future<void> pumpThread(
   void Function(Place place)? onOpenAssignment,
   Future<void> Function(String assignmentId)? onRetryAssignment,
   void Function(String nodeId)? onOpenNode,
+  Future<void> Function(bool on)? onHold,
   bool unfolded = true,
 }) async {
   if (unfolded) unfold(store, view);
@@ -160,6 +161,7 @@ Future<void> pumpThread(
         onOpenAssignment: onOpenAssignment,
         onRetryAssignment: onRetryAssignment,
         onOpenNode: onOpenNode,
+        onHold: onHold,
       ),
     ),
   );

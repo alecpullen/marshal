@@ -654,32 +654,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
     );
   }
 
-  Widget _thread(BuildContext context) {
+  Widget _thread(BuildContext context, {bool loading = false}) {
     final store = widget.store;
-    if (store.status == StackStatus.loading) {
-      return const StateMessage.loading(lines: 4);
-    }
-    if (store.status == StackStatus.unsupported) {
-      return StateMessage.unavailable(
-        host: widget.thread.host,
-        lastSeen: 'now',
-      );
-    }
-    if (store.status == StackStatus.error) {
-      return StateMessage.error(
-        // The bridge's own words when it refused for a reason it named — a
-        // session's owner, say — and the screen's sentence when it did not
-        // (P7 decision 7).
-        message: store.failure ?? 'The transcript could not be read.',
-        retry: StateAction('Try again', onTap: store.refresh),
-      );
-    }
-    if (store.status == StackStatus.gone) {
-      return StateMessage.error(
-        message: 'This agent was closed while idle.',
-        retry: StateAction('Reopen', onTap: store.reopen),
-      );
-    }
     // When the wide dock is collapsed the running count and a path to the
     // subagents list move into the header (D3): the panel that carries
     // them is not visible.
@@ -745,8 +721,39 @@ class _ThreadScreenState extends State<ThreadScreen> {
         if (_deleteFailure != null) _failureLine(_deleteFailure!),
         const Hairline(),
         if (widget.child != null) _childBand(widget.child!),
-        Expanded(child: _body(context, store)),
+        Expanded(
+          child: _refusal(store) ?? _body(context, store, loading: loading),
+        ),
       ],
+    );
+  }
+
+  /// What stands in place of the conversation when its transcript cannot be
+  /// read: null while the first read is still running or the transcript is
+  /// ready.
+  Widget? _refusal(StackStore store) {
+    final Widget? message = switch (store.status) {
+      StackStatus.loading || StackStatus.ready => null,
+      StackStatus.unsupported => StateMessage.unavailable(
+        host: widget.thread.host,
+        lastSeen: 'now',
+      ),
+      StackStatus.error => StateMessage.error(
+        // The bridge's own words when it refused for a reason it named — a
+        // session's owner, say — and the screen's sentence when it did not
+        // (P7 decision 7).
+        message: store.failure ?? 'The transcript could not be read.',
+        retry: StateAction('Try again', onTap: store.refresh),
+      ),
+      StackStatus.gone => StateMessage.error(
+        message: 'This agent was closed while idle.',
+        retry: StateAction('Reopen', onTap: store.reopen),
+      ),
+    };
+    if (message == null) return null;
+    return Padding(
+      padding: const EdgeInsets.all(Layout.pageSide),
+      child: Align(alignment: Alignment.topLeft, child: message),
     );
   }
 
@@ -878,7 +885,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   /// The transcript, or its outline beside an expanded inspector, with the
   /// inspector at the right (decision 3).
-  Widget _body(BuildContext context, StackStore store) {
+  Widget _body(BuildContext context, StackStore store, {bool loading = false}) {
     // A child opened beside the parent takes the right column (D3): the
     // conversation stays central and the child's own plan, messages and
     // controls are next to it. Below the medium width there is no column,
@@ -888,7 +895,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
       return Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(child: _conversation(store)),
+          Expanded(child: _conversation(store, loading: loading)),
           const Hairline.vertical(),
           SizedBox(width: Layout.inspector, child: side),
         ],
@@ -896,10 +903,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
     }
     final inspector = widget.inspector;
     if (inspector == null || _inspectorTabs.isEmpty) {
-      return _conversation(store);
+      return _conversation(store, loading: loading);
     }
     if (MediaQuery.sizeOf(context).width < Layout.medium) {
-      return _conversation(store);
+      return _conversation(store, loading: loading);
     }
     final expanded = inspector.width == InspectorWidth.expanded;
     return Row(
@@ -911,7 +918,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
         if (expanded)
           SizedBox(width: Layout.inspector, child: _outline(context, store))
         else
-          Expanded(child: _conversation(store)),
+          Expanded(child: _conversation(store, loading: loading)),
         const Hairline.vertical(),
         if (expanded)
           Expanded(child: _panel(context))
@@ -1006,84 +1013,119 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// [Layout.inspector]: a phone held sideways gives the whole thread 296
   /// points, and a head at its full cap would leave the conversation none and
   /// overflow the column (native apps 3, task 2).
-  Widget _conversation(StackStore store) => LayoutBuilder(
-    builder: (context, constraints) => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // A head takes two fifths of the body when there is not a window's
-        // worth of height to give it, and `Layout.inspector` when there is:
-        // a phone held sideways leaves the whole thread 296 points, where a
-        // head at its full cap would leave the conversation none and overflow
-        // the column (native apps 3, task 2). A window keeps the cap it had
-        // before, so this is not a change to every screen shorter than 1000
-        // points — the phone is the case that needed it.
-        _pullHeader(
-          maxHeight: constraints.maxHeight < Layout.narrow
-              ? constraints.maxHeight * 2 / 5
-              : Layout.inspector,
-        ),
-        Expanded(
-          // An empty transcript with something waiting on the person is not
-          // empty: the transcript still draws, so its pinned-ask path shows
-          // what the Inbox holds. Only a thread with neither says so.
-          child: _rowsOf(store).isEmpty && !_hasVisibleAsks
-              ? widget.emptyMessage != null
-                    ? Padding(
-                        padding: const EdgeInsets.all(Space.s16),
-                        child: StateMessage.empty(
-                          message: widget.emptyMessage!,
+  Widget _conversation(
+    StackStore store, {
+    bool loading = false,
+  }) => LayoutBuilder(
+    builder: (context, constraints) {
+      final connecting = loading || store.status == StackStatus.loading;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // A head takes two fifths of the body when there is not a window's
+          // worth of height to give it, and `Layout.inspector` when there is:
+          // a phone held sideways leaves the whole thread 296 points, where a
+          // head at its full cap would leave the conversation none and overflow
+          // the column (native apps 3, task 2). A window keeps the cap it had
+          // before, so this is not a change to every screen shorter than 1000
+          // points — the phone is the case that needed it.
+          _pullHeader(
+            maxHeight: constraints.maxHeight < Layout.narrow
+                ? constraints.maxHeight * 2 / 5
+                : Layout.inspector,
+          ),
+          Expanded(
+            // While the first read is in flight the only placeholder is the
+            // transcript's own area, and something waiting on the person is
+            // still drawn. An empty transcript with something waiting on the
+            // person is not empty: the transcript still draws, so its
+            // pinned-ask path shows what the Inbox holds. Only a thread with
+            // neither says so.
+            child: connecting && !_hasVisibleAsks
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      Layout.pageSide,
+                      Space.s8,
+                      Layout.pageSide,
+                      Space.s16,
+                    ),
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      heightFactor: 1,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: Layout.reading,
                         ),
-                      )
-                    : StateMessage.empty(
-                        message: 'Nothing has happened in this transcript yet.',
-                        action: StateAction(
-                          'Start an agent',
-                          onTap: widget.onNewWork ?? () {},
+                        child: StateMessage.loading(
+                          lines: 4,
+                          shape: widget.emptyMessage != null
+                              ? LoadingShape.task
+                              : LoadingShape.conversation,
                         ),
-                      )
-              : Transcript(
-                  kind: widget.child == null && widget.thread.planning
-                      ? TranscriptKind.chat
-                      : TranscriptKind.coding,
-                  store: store,
-                  view: widget.view,
-                  selection: _selection,
-                  // A child's screen draws the child's transcript: the parent's
-                  // asks belong to the parent's conversation (decision 1).
-                  asks: widget.child == null ? widget.asks : const [],
-                  running: _turnRunning,
-                  home: (
-                    host: widget.thread.host,
-                    project: widget.thread.project,
+                      ),
+                    ),
+                  )
+                : _rowsOf(store).isEmpty && !_hasVisibleAsks
+                ? widget.emptyMessage != null
+                      ? Padding(
+                          padding: const EdgeInsets.all(Space.s16),
+                          child: StateMessage.empty(
+                            message: widget.emptyMessage!,
+                          ),
+                        )
+                      : StateMessage.empty(
+                          message:
+                              'Nothing has happened in this transcript yet.',
+                          action: StateAction(
+                            'Start an agent',
+                            onTap: widget.onNewWork ?? () {},
+                          ),
+                        )
+                : Transcript(
+                    kind: widget.child == null && widget.thread.planning
+                        ? TranscriptKind.chat
+                        : TranscriptKind.coding,
+                    store: store,
+                    view: widget.view,
+                    selection: _selection,
+                    // A child's screen draws the child's transcript: the parent's
+                    // asks belong to the parent's conversation (decision 1).
+                    asks: widget.child == null ? widget.asks : const [],
+                    running: _turnRunning,
+                    home: (
+                      host: widget.thread.host,
+                      project: widget.thread.project,
+                    ),
+                    onOpenChanges: widget.onOpenWorkItem,
+                    onAnswer: widget.onAnswer,
+                    now: widget.now,
+                    onOpenNode: _openNode,
+                    onOpenHandoff: widget.onOpenHandoff,
+                    onOpenAssignment: widget.onOpenAssignment,
+                    onRetryAssignment: widget.onRetryAssignment,
+                    onOpenSubagent: widget.onOpenSubagent,
                   ),
-                  onOpenChanges: widget.onOpenWorkItem,
-                  onAnswer: widget.onAnswer,
-                  now: widget.now,
-                  onOpenNode: _openNode,
-                  onOpenHandoff: widget.onOpenHandoff,
-                  onOpenAssignment: widget.onOpenAssignment,
-                  onRetryAssignment: widget.onRetryAssignment,
-                  onOpenSubagent: widget.onOpenSubagent,
-                ),
-        ),
-        // The compact step and activity strip stays above the composer,
-        // whatever the inspector's width (design.md D4): the active step,
-        // the running count and what waits on the person stay in reach.
-        // A conversation with too little height for the four-row plan window
-        // — a phone held sideways — keeps the strip to one line, so the
-        // strip never pushes the conversation out of the window (D2).
-        _progressStrip(
-          context,
-          store,
-          compact: constraints.maxHeight < Layout.inspector,
-        ),
-        // An agent stopped at its budget says why its next prompt would be
-        // refused, above the field it would be typed in (agent control,
-        // decision 4).
-        if (_budgetAsk != null) _budgetBanner(_budgetAsk!),
-        _composer(),
-      ],
-    ),
+          ),
+          // The compact step and activity strip stays above the composer,
+          // whatever the inspector's width (design.md D4): the active step,
+          // the running count and what waits on the person stay in reach.
+          // A conversation with too little height for the four-row plan window
+          // — a phone held sideways — keeps the strip to one line, so the
+          // strip never pushes the conversation out of the window (D2).
+          if (!connecting)
+            _progressStrip(
+              context,
+              store,
+              compact: constraints.maxHeight < Layout.inspector,
+            ),
+          // An agent stopped at its budget says why its next prompt would be
+          // refused, above the field it would be typed in (agent control,
+          // decision 4).
+          if (_budgetAsk != null) _budgetBanner(_budgetAsk!),
+          _composer(),
+        ],
+      );
+    },
   );
 
   /// Whether an ask is waiting as of the screen's clock. The transcript
@@ -1434,7 +1476,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// The Overview is the exception: it is projected from this screen's own
   /// stack and thread, so it never waits for a host's Inspect request.
   Widget _inspectorBodyFor(InspectorTab tab) {
-    if (tab == InspectorTab.overview) return _overviewPanel();
+    if (tab == InspectorTab.overview) {
+      if (widget.store.status == StackStatus.loading) {
+        return const StateMessage.loading(shape: LoadingShape.rows);
+      }
+      return _overviewPanel();
+    }
     final build = widget.inspectorBody;
     if (build != null) return build(tab);
     return StateMessage.planned(
@@ -1757,7 +1804,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
       flattenRows(store, widget.view);
 
   Widget _stateOnly(BuildContext context, StateKind state) => switch (state) {
-    StateKind.loading => const StateMessage.loading(lines: 4),
+    StateKind.loading => _thread(context, loading: true),
     StateKind.empty => StateMessage.empty(
       message: 'Nothing has happened in this transcript yet.',
       action: StateAction('Start an agent', onTap: () {}),

@@ -168,12 +168,18 @@ void main() {
   testWidgets('opening marshal after a thread opens factory watch', (
     tester,
   ) async {
-    await open(tester, place: const Place.floor());
+    await open(
+      tester,
+      place: const Place.talk(host: 'local', id: 't-1'),
+      size: const Size(1440, 900),
+    );
+    expect(shownThread(tester), 't-1');
 
     await tester.tap(find.byTooltip('Marshal').first);
     await settle(tester);
 
     expect(find.byType(MarshalPlace), findsOneWidget);
+    expect(find.byType(TalkList), findsOneWidget);
     expect(shownThread(tester), isNull);
   });
 

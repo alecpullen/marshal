@@ -213,6 +213,38 @@ void main() {
     expect(find.byTooltip('New thread'), findsNothing);
   });
 
+  testWidgets('a window with no room for the list beside the page has '
+      'Threads', (tester) async {
+    await open(tester, size: const Size(800, 900));
+
+    expect(find.byType(MarshalPlace), findsOneWidget);
+    expect(find.byType(TalkList), findsNothing);
+    expect(find.byTooltip('Threads'), findsOneWidget);
+  });
+
+  testWidgets('a window with the navigation expanded has Threads when the '
+      'list loses its room', (tester) async {
+    await open(tester, size: const Size(1200, 900));
+    expect(find.byType(TalkList), findsOneWidget);
+    expect(find.byTooltip('Threads'), findsNothing);
+
+    await tester.tap(find.byTooltip('Expand the navigation'));
+    await settle(tester);
+
+    expect(find.byType(MarshalPlace), findsOneWidget);
+    expect(find.byType(TalkList), findsNothing);
+    expect(find.byTooltip('Threads'), findsOneWidget);
+  });
+
+  testWidgets('at the width the list fits beside the page, only the list is '
+      'offered', (tester) async {
+    await open(tester, size: const Size(1079, 900));
+
+    expect(find.byType(MarshalPlace), findsOneWidget);
+    expect(find.byType(TalkList), findsOneWidget);
+    expect(find.byTooltip('Threads'), findsNothing);
+  });
+
   testWidgets("a thread's title is readable beside a usage warning at 390", (
     tester,
   ) async {

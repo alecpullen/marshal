@@ -628,6 +628,19 @@ class _ShellState extends State<Shell> {
   /// Whether the window is wide enough for the panel to stand beside the page.
   bool get _docked => MediaQuery.sizeOf(context).width >= Layout.narrow;
 
+  /// The width the page has to itself: the window less the navigation panel
+  /// standing beside it, which is what `ShellDesktop` hands the page and what
+  /// `TalkPlaceHost` splits on. A phone has the whole window.
+  double get _pageWidth {
+    final window = MediaQuery.sizeOf(context).width;
+    if (!_docked) return window;
+    final labelled = _open && _wide;
+    return window - (labelled ? Layout.sidebarLabelled : Layout.rail);
+  }
+
+  /// Whether Marshal's list has room beside its page.
+  bool get _marshalSplit => SplitFrame.fits(_pageWidth);
+
   /// Whether the first place's panel has been settled; see
   /// [didChangeDependencies].
   bool _panelSettled = false;
@@ -1132,7 +1145,7 @@ class _ShellState extends State<Shell> {
         place.threadList) {
       return null;
     }
-    if (MediaQuery.sizeOf(context).width >= Layout.medium) return null;
+    if (_marshalSplit) return null;
     final desk = StudioScope.maybeOf(context)?.talks;
     if (desk == null) return null;
     return ListenableBuilder(
@@ -1158,7 +1171,7 @@ class _ShellState extends State<Shell> {
     final place = widget.place;
     if (place.kind != PlaceKind.marshal) return null;
     if (StudioScope.maybeOf(context)?.talks == null) return null;
-    if (MediaQuery.sizeOf(context).width >= Layout.medium) return null;
+    if (_marshalSplit) return null;
     // A thread not started yet has no New.
     if (place.talk == '') return null;
     final words = place.talk == null && place.id == null;

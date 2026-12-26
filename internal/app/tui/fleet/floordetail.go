@@ -738,15 +738,16 @@ func floorUnmergedNeedOfItem(item contract.FactoryItem) (string, bool) {
 	return "", false
 }
 
-// floorItemTitle is a work item's title from the host's list, lowered to read
-// inside a sentence, or a phrase when the list does not hold it.
+// floorItemTitle is a work item's title from the host's list, quoted as it is
+// written to read inside a sentence, or a phrase when the list does not hold
+// it.
 func (m Model) floorItemTitle(id string) string {
 	for _, item := range m.state.Factory.Items {
 		if item.ID != id {
 			continue
 		}
 		if title := strings.TrimSpace(item.Title); title != "" {
-			return floorLower(title)
+			return floorQuoted(title)
 		}
 	}
 	return "a need of this item"

@@ -212,6 +212,12 @@ class _NarrationState extends State<Narration> {
     return _ProseTable(rows: rows, columns: columns);
   }
 
+  /// A run of prose as it is drawn. In a document a line break inside a
+  /// paragraph is a space, as Markdown reads it; elsewhere it is kept, because a
+  /// reply's writer broke the line on purpose.
+  String _prose(String text) =>
+      widget.document ? text.replaceAll(RegExp(r'[ \t]*\n[ \t]*'), ' ') : text;
+
   /// The spans of one inline run, each role taken from the tokens.
   List<InlineSpan> _inline(
     BuildContext context,
@@ -223,7 +229,7 @@ class _NarrationState extends State<Narration> {
     final spans = <InlineSpan>[];
     for (final node in nodes ?? const <md.Node>[]) {
       if (node is md.Text) {
-        spans.add(TextSpan(text: node.text, style: plain));
+        spans.add(TextSpan(text: _prose(node.text), style: plain));
         continue;
       }
       if (node is! md.Element) continue;
@@ -231,19 +237,22 @@ class _NarrationState extends State<Narration> {
         case 'code':
           spans.add(TextSpan(text: node.textContent, style: e.mono));
         case 'strong':
-          spans.add(TextSpan(text: node.textContent, style: e.bodyStrong));
+          spans.add(
+            TextSpan(text: _prose(node.textContent), style: e.bodyStrong),
+          );
         case 'a':
           // The link's words are what a reader sees; the address is not drawn.
           // It is followed only where the caller says what it opens.
           final open = widget.linkFor?.call(node.attributes['href'] ?? '');
+          final words = _prose(node.textContent);
           if (open == null) {
-            spans.add(TextSpan(text: node.textContent, style: e.reading));
+            spans.add(TextSpan(text: words, style: e.reading));
           } else {
             final tap = TapGestureRecognizer()..onTap = open;
             _taps.add(tap);
             spans.add(
               TextSpan(
-                text: node.textContent,
+                text: words,
                 style: e.reading
                     .tint(e.accent)
                     .copyWith(

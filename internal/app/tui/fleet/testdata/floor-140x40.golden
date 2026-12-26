@@ -8,7 +8,7 @@
 │ Waiting on checks (1)                                                                        ││ [1] Complete                             │
 │ Wait on CI                   ▰▰▰▱▱ Waiting for checks to start            20m                ││ [2] Merge and complete                   │
 │ Queued (1)                                                                                   ││ [3] Reopen                               │
-│ Build the queue view         ▰▱▱▱▱ Waits for draft the queue view          2h                ││                                          │
+│ Build the queue view         ▰▱▱▱▱ Waits for “Draft the queue view”        2h                ││                                          │
 │ Merged today (1)                                                                             ││ Stage                                    │
 │ Ship the queue view          ▰▰▰▰▰ Merged and completed                 18:13                ││ ▰▰▰▰▰ Ready                              │
 │                                                                                              ││                                          │

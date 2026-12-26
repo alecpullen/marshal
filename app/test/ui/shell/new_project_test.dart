@@ -440,4 +440,86 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('the chosen credential is ticked', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final fixture = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      ], now: now),
+    );
+    final bridge = fixture!.bridges['local']!;
+    await tester.runAsync(() => fixture.refresh());
+    bridge
+      ..reply(
+        'GET',
+        '/api/projects/new',
+        json({'projectsDir': '/home/u/projects', 'creations': []}),
+      )
+      ..reply(
+        'GET',
+        '/api/credentials',
+        json([
+          {'id': 'forgejo', 'kind': 'vault', 'ref': 'git/forgejo', 'set': true},
+        ]),
+      );
+
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+
+    tester.view.physicalSize = const Size(600, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newProjectFor: (host) => NewProjectModel(
+              clients: {'local': fixture.clientFor('local')},
+              host: host,
+              poll: Duration.zero,
+            ),
+          ),
+          initialPlace: const Place.floor(),
+        ),
+      ),
+    );
+    await settleIo(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBarBottom),
+        matching: find.text('Agents'),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Add a project'));
+    await settleIo(tester);
+
+    await tester.tap(find.widgetWithText(Btn, 'Clone').first);
+    await tester.pump();
+
+    List<String> ticked() => [
+      for (final choice in tester.widget<Menu>(find.byType(Menu)).choices)
+        if (choice.selected) choice.name,
+    ];
+    expect(ticked(), ["Host's own git"]);
+
+    await tester.tap(find.widgetWithText(Btn, "Host's own git"));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('forgejo'));
+    await tester.pump();
+
+    expect(ticked(), ['forgejo']);
+  });
 }

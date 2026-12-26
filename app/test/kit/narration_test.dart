@@ -7,6 +7,50 @@ import '../support/kit.dart';
 void main() {
   final e = tokens();
 
+  testWidgets('a document joins a wrapped paragraph', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 400,
+        child: Narration(text: 'one\ntwo', document: true),
+      ),
+    );
+    expect(find.text('one two', findRichText: true), findsOneWidget);
+    expect(find.text('one\ntwo', findRichText: true), findsNothing);
+  });
+
+  testWidgets('a document joins a wrapped list item', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 400,
+        child: Narration(text: '- one\n  two', document: true),
+      ),
+    );
+    expect(find.text('one two', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('a reply keeps its line breaks', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(width: 400, child: Narration(text: 'one\ntwo')),
+    );
+    expect(find.text('one\ntwo', findRichText: true), findsOneWidget);
+    expect(find.text('one two', findRichText: true), findsNothing);
+  });
+
+  testWidgets('a document keeps a break that was asked for', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 400,
+        child: Narration(text: 'one  \ntwo', document: true),
+      ),
+    );
+    expect(find.text('one\ntwo', findRichText: true), findsOneWidget);
+    expect(find.text('one two', findRichText: true), findsNothing);
+  });
+
   testWidgets('a paragraph is read at the reading role', (tester) async {
     await pumpKit(
       tester,

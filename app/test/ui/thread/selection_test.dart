@@ -180,9 +180,9 @@ void main() {
       tester,
       'Clean up the test fixtures nobody uses any more.',
     );
-    await tester.tapAt(at);
+    await tester.tapAt(at, kind: PointerDeviceKind.mouse);
     await tester.pump(const Duration(milliseconds: 40));
-    await tester.tapAt(at);
+    await tester.tapAt(at, kind: PointerDeviceKind.mouse);
     await tester.pump();
     await _copy(tester);
 
@@ -208,7 +208,7 @@ void main() {
       'Clean up the test fixtures nobody uses any more.',
     );
     for (var i = 0; i < 3; i++) {
-      await tester.tapAt(at);
+      await tester.tapAt(at, kind: PointerDeviceKind.mouse);
       await tester.pump(const Duration(milliseconds: 40));
     }
     await tester.pump();
@@ -229,10 +229,16 @@ void main() {
     const message = 'Clean up the test fixtures nobody uses any more.';
     // A plain click at the row's start, then a shift click further along the
     // same row: the copy keeps the first anchor rather than restarting.
-    await tester.tapAt(tester.getTopLeft(find.text(message)));
+    await tester.tapAt(
+      tester.getTopLeft(find.text(message)),
+      kind: PointerDeviceKind.mouse,
+    );
     await tester.pump(const Duration(milliseconds: 500));
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.tapAt(_centreOf(tester, message));
+    await tester.tapAt(
+      _centreOf(tester, message),
+      kind: PointerDeviceKind.mouse,
+    );
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await tester.pump();
     await _copy(tester);

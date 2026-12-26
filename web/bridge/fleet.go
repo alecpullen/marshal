@@ -2566,6 +2566,7 @@ func (f *Fleet) spawn(ctx context.Context, root string, opts SpawnOptions, tag *
 	// from a client's (P4 D10 decision 1).
 	rt.reg.TrackFleet(out.SessionID, agentCwd)
 	rt.reg.setOCRWorker(out.SessionID, a.OCRWorker)
+	rt.reg.setPolicy(out.SessionID, f.factoryRestorePolicy(a))
 	// The agent reports this session's runs from other connections from here
 	// on (P5 F5, plan 4c). An older agent without the method is left as it
 	// was: following never fails a spawn.
@@ -3580,7 +3581,7 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 		rt.sessionID = a.SessionID
 		f.sessionAgent[a.SessionID] = a.ID
 		f.mu.Unlock()
-		if err := rt.reg.LoadFleetRoutedOCR(ctx, cwd, a.SessionID, f.factoryRestoreRoute(a), ocrWorker); err != nil {
+		if err := rt.reg.LoadFleetRoutedOCR(ctx, cwd, a.SessionID, f.factoryRestoreRoute(a), ocrWorker, f.factoryRestorePolicy(a)); err != nil {
 			f.mu.Lock()
 			delete(f.sessionAgent, a.SessionID)
 			rt.sessionID = ""
@@ -3591,7 +3592,7 @@ func (f *Fleet) restoreSession(ctx context.Context, rt *agentRuntime, a Agent) e
 		// this child never heard the follow the last one did (P5 4c).
 		f.followAgentSession(ctx, rt, a.SessionID)
 	} else {
-		if err := rt.reg.LoadRoutedOCR(ctx, cwd, a.SessionID, f.factoryRestoreRoute(a), ocrWorker); err != nil {
+		if err := rt.reg.LoadRoutedOCR(ctx, cwd, a.SessionID, f.factoryRestoreRoute(a), ocrWorker, f.factoryRestorePolicy(a)); err != nil {
 			return fmt.Errorf("restore session %s for agent %s: %w", a.SessionID, a.ID, err)
 		}
 		f.mu.Lock()

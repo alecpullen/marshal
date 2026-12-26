@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -93,6 +95,13 @@ func sentRouting(t *testing.T, tr *captureTransport, method string) map[string]a
 // read them.
 func routedParkedWorker(t *testing.T) (*Fleet, FactoryItem, FactoryWorker) {
 	t.Helper()
+	return routedParkedWorkerWith(t, nil)
+}
+
+// routedParkedWorkerWith is routedParkedWorker with the item's first approval
+// config changed by edit before the approval is stored.
+func routedParkedWorkerWith(t *testing.T, edit func(*FactoryConfig)) (*Fleet, FactoryItem, FactoryWorker) {
+	t.Helper()
 	f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
 	f.git = nil // the retained checkout is a fixture, not a repository
 	if err := f.ParkFactoryWorker(context.Background(), w); err != nil {
@@ -115,6 +124,9 @@ func routedParkedWorker(t *testing.T) (*Fleet, FactoryItem, FactoryWorker) {
 	approvals := loopItem().Approvals
 	approvals[0].Config.ImplementerRouting = json.RawMessage(`{"profile":"single","overrides":{"implementer":"p/impl"}}`)
 	approvals[0].Config.ReviewerRouting = json.RawMessage(`{"profile":"single","overrides":{"reviewer":"p/rev"}}`)
+	if edit != nil {
+		edit(&approvals[0].Config)
+	}
 	parked := w
 	parked.Parked = true
 	i, err = s.Update(i.ID, "prepare", i.Version, json.RawMessage(`{"kind":"prepare"}`), func(dst *FactoryItem) error {
@@ -431,4 +443,217 @@ func TestFactoryFollowUpReviewerRoutingLifecycle(t *testing.T) {
 			t.Fatalf("effect = %+v, want fresh reviewer spawn on revision 2", e)
 		}
 	})
+}
+
+// TestFactoryResumeRestoresTheApprovedMode: an implementer approved with Auto is
+// loaded in Act with Auto, and no verify key, as its spawn sends none.
+func TestFactoryResumeRestoresTheApprovedMode(t *testing.T) {
+	f, _, parked := routedParkedWorkerWith(t, func(c *FactoryConfig) { c.ImplementerAuto = true })
+	tr := &captureTransport{}
+	f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
+	if err := f.Resume(context.Background(), parked.AgentID); err != nil {
+		t.Fatal(err)
+	}
+	policy := sentPolicy(t, tr, "session/load")
+	if policy == nil {
+		t.Fatal("session/load carried no policy")
+	}
+	if policy["mode"] != "act" || policy["auto"] != true {
+		t.Fatalf("policy = %v, want act with auto", policy)
+	}
+	if _, ok := policy["verify"]; ok {
+		t.Fatalf("policy = %v, an implementer sends no verify key", policy)
+	}
+}
+
+// TestFactoryResumeRestoresAReviewerInAsk: a parked reviewer is loaded in Ask,
+// with no Auto and the build-and-test grant.
+func TestFactoryResumeRestoresAReviewerInAsk(t *testing.T) {
+	f, _, parked := routedParkedWorkerWith(t, func(c *FactoryConfig) { c.ImplementerAuto = true })
+	a, ok := f.ws.Agent(parked.AgentID)
+	if !ok {
+		t.Fatal("no agent")
+	}
+	a.FactoryRole = "reviewer"
+	if err := f.ws.PutAgent(a); err != nil {
+		t.Fatal(err)
+	}
+	tr := &captureTransport{}
+	f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
+	if err := f.Resume(context.Background(), parked.AgentID); err != nil {
+		t.Fatal(err)
+	}
+	policy := sentPolicy(t, tr, "session/load")
+	if policy == nil {
+		t.Fatal("session/load carried no policy")
+	}
+	if policy["mode"] != "ask" || policy["auto"] != false || policy["verify"] != true {
+		t.Fatalf("policy = %v, want ask, auto off, verify", policy)
+	}
+}
+
+// TestFactoryResumeKeepsAutoOff: an approval without Auto restores it as an
+// explicit false, not as an absent key the agent would read as its default.
+func TestFactoryResumeKeepsAutoOff(t *testing.T) {
+	f, _, parked := routedParkedWorkerWith(t, func(c *FactoryConfig) { c.ImplementerAuto = false })
+	tr := &captureTransport{}
+	f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
+	if err := f.Resume(context.Background(), parked.AgentID); err != nil {
+		t.Fatal(err)
+	}
+	tr.mu.Lock()
+	var raw string
+	for _, frame := range tr.seen {
+		if frame.method == "session/load" {
+			raw = frame.params
+		}
+	}
+	tr.mu.Unlock()
+	if !strings.Contains(raw, `"auto":false`) {
+		t.Fatalf("session/load params %s carry no explicit auto false", raw)
+	}
+}
+
+// TestARestoredOrdinaryAgentSendsNoPolicy: an agent that is not a factory worker
+// is loaded with no policy, as before.
+func TestARestoredOrdinaryAgentSendsNoPolicy(t *testing.T) {
+	f, _, parked := routedParkedWorker(t)
+	a, ok := f.ws.Agent(parked.AgentID)
+	if !ok {
+		t.Fatal("no agent")
+	}
+	a.FactoryItemID = ""
+	if err := f.ws.PutAgent(a); err != nil {
+		t.Fatal(err)
+	}
+	tr := &captureTransport{}
+	f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
+	if err := f.Resume(context.Background(), parked.AgentID); err != nil {
+		t.Fatal(err)
+	}
+	if policy := sentPolicy(t, tr, "session/load"); policy != nil {
+		t.Fatalf("an ordinary agent's load carried policy %v", policy)
+	}
+}
+
+// TestAFreshResumeSendsTheSameMode: the attested fresh resume opens its new
+// session in the same mode a spawn gives that role.
+func TestAFreshResumeSendsTheSameMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		role string
+		auto bool
+		want map[string]any
+	}{
+		{"implementer with auto", "implementer", true, map[string]any{"mode": "act", "auto": true}},
+		{"implementer without auto", "implementer", false, map[string]any{"mode": "act", "auto": false}},
+		{"reviewer", "reviewer", true, map[string]any{"mode": "ask", "auto": false, "verify": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, item, parked := routedParkedWorkerWith(t, func(c *FactoryConfig) { c.ImplementerAuto = tc.auto })
+			a, ok := f.ws.Agent(parked.AgentID)
+			if !ok {
+				t.Fatal("no agent")
+			}
+			a.FactoryRole = tc.role
+			if err := f.ws.PutAgent(a); err != nil {
+				t.Fatal(err)
+			}
+			parked.Role = tc.role
+			tr := &captureTransport{}
+			f.newRuntime = func(Agent) (*Child, error) { return &Child{Transport: tr}, nil }
+			if _, err := f.ResumeFactoryWorkerFresh(context.Background(), item, parked); err != nil {
+				t.Fatal(err)
+			}
+			policy := sentPolicy(t, tr, "session/new")
+			if policy == nil {
+				t.Fatal("session/new carried no policy")
+			}
+			if !reflect.DeepEqual(policy, tc.want) {
+				t.Fatalf("policy = %v, want %v", policy, tc.want)
+			}
+		})
+	}
+}
+
+// TestAProcessRestartRestoresTheMode: after a load that names a policy, a
+// restart's resume sends the same policy, and none for a session that has none.
+func TestAProcessRestartRestoresTheMode(t *testing.T) {
+	tr := &captureTransport{results: map[string]json.RawMessage{"session/load": json.RawMessage(`{}`)}}
+	child := &Child{Transport: tr}
+	if err := child.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(child.Stop)
+	reg := NewRegistry(child)
+	ctx, cancel := testContext(t)
+	defer cancel()
+	want := &sessionPolicy{Mode: "ask", Auto: boolPtr(false), Verify: boolPtr(true)}
+	if err := reg.LoadFleetRoutedOCR(ctx, AgentPath("/w"), "s-factory", nil, nil, want); err != nil {
+		t.Fatalf("load factory session: %v", err)
+	}
+	if err := reg.LoadFleetRoutedOCR(ctx, AgentPath("/w"), "s-plain", nil, nil, nil); err != nil {
+		t.Fatalf("load plain session: %v", err)
+	}
+	reg.resumeAll()
+
+	resumed := map[string]map[string]any{}
+	tr.mu.Lock()
+	for _, frame := range tr.seen {
+		if frame.method != "session/resume" {
+			continue
+		}
+		var params map[string]any
+		if err := json.Unmarshal([]byte(frame.params), &params); err != nil {
+			t.Fatalf("decode session/resume: %v", err)
+		}
+		id, _ := params["sessionId"].(string)
+		policy, _ := params["policy"].(map[string]any)
+		resumed[id] = policy
+	}
+	tr.mu.Unlock()
+	if got := resumed["s-factory"]; !reflect.DeepEqual(got, map[string]any{"mode": "ask", "auto": false, "verify": true}) {
+		t.Fatalf("factory session resumed with policy %v", got)
+	}
+	if got, ok := resumed["s-plain"]; !ok || got != nil {
+		t.Fatalf("plain session resumed with policy %v (present %v), want none", got, ok)
+	}
+}
+
+// TestAPooledSeatRestoresWithAuto: an implementer the pool started on an agent
+// is loaded with Auto on, whatever the item says, as its spawn ran it; a worker
+// on a model keeps the item's own Auto.
+func TestAPooledSeatRestoresWithAuto(t *testing.T) {
+	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	created, err := s.Create(factoryReq(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals := loopItem().Approvals
+	approvals[0].Config.ImplementerAuto = false
+	seat := FactoryProviderPoolRoute{Model: "agent:claude/haiku", Thinking: "low"}
+	item, err := s.Update(created.ID, "prepare", created.Version, json.RawMessage(`{"kind":"prepare"}`), func(dst *FactoryItem) error {
+		dst.State = "repairing"
+		dst.Approvals = approvals
+		dst.Effects = []FactoryEffect{{ID: "spawn-1", Kind: "spawn", Status: "completed", WorkerRole: "implementer", PoolRoute: &seat}}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.f.SetFactoryController(NewFactoryController(s, nil, time.Now))
+
+	seated := Agent{FactoryItemID: item.ID, FactoryRole: "implementer", FactorySpawnEffectID: "spawn-1"}
+	if got := fx.f.factoryRestorePolicy(seated); got == nil || got.Auto == nil || !*got.Auto || got.Mode != "act" {
+		t.Fatalf("a pooled seat's restore policy = %+v, want act with Auto on", got)
+	}
+	modelled := Agent{FactoryItemID: item.ID, FactoryRole: "implementer", FactorySpawnEffectID: "spawn-2"}
+	if got := fx.f.factoryRestorePolicy(modelled); got == nil || got.Auto == nil || *got.Auto {
+		t.Fatalf("a model worker's restore policy = %+v, want Auto off as the item says", got)
+	}
 }

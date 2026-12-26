@@ -352,10 +352,9 @@ class _SidebarState extends State<Sidebar> {
               ),
               const SizedBox(width: Space.s4),
               Expanded(
-                child: Text(
+                child: CutText(
                   host.name,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: (selected ? e.bodyStrong : e.body).tint(
                     down ? e.err : (host.live ? e.fg : e.muted),
                   ),
@@ -368,10 +367,9 @@ class _SidebarState extends State<Sidebar> {
                 constraints: const BoxConstraints(
                   maxWidth: Layout.sidebarLabelled / 2,
                 ),
-                child: Text(
+                child: CutText(
                   lanes ?? words,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: lanes != null
                       ? e.monoSmall.tint(e.muted)
                       : e.caption.tint(down ? e.err : e.muted),

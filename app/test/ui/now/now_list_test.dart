@@ -248,6 +248,38 @@ void main() {
     expect(message.kind, StateKind.empty);
   });
 
+  testWidgets('an entry with no time has no tooltip on its age', (
+    tester,
+  ) async {
+    const noTime = NowEntry(
+      host: 'strix',
+      id: 'no-time',
+      kind: NowGroupKind.running,
+      title: 'A running item with no time',
+      sentence: 'Running',
+    );
+    await pump(
+      tester,
+      NowList(
+        groups: const [
+          NowGroup(NowGroupKind.running, [noTime]),
+        ],
+        now: shellNow,
+      ),
+    );
+    final row = tester.widget<WorkRow>(find.byType(WorkRow));
+    expect(row.age, '');
+    expect(row.ageTip, isNull);
+    final ageText = find.descendant(
+      of: find.byType(WorkRow),
+      matching: find.byWidgetPredicate((w) => w is Text && w.data == ''),
+    );
+    expect(
+      find.ancestor(of: ageText, matching: find.byType(Tip)),
+      findsNothing,
+    );
+  });
+
   testWidgets('the empty state keeps running work below it', (tester) async {
     final groups = [
       NowGroup(NowGroupKind.running, [

@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'press.dart';
 
 /// One suggestion a [SuggestionMenu] offers: what choosing it puts in the
@@ -247,12 +248,7 @@ class _Row extends StatelessWidget {
           children: [
             Text(item.title, style: e.mono, maxLines: 1),
             if (item.detail != null)
-              Text(
-                item.detail!,
-                style: e.small.tint(e.muted),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              CutText(item.detail!, style: e.small.tint(e.muted), maxLines: 1),
           ],
         ),
       ),

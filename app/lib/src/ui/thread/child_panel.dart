@@ -182,12 +182,7 @@ class _ChildPanelState extends State<ChildPanel> {
               Dot(_statusOf(state), tooltip: words),
               const SizedBox(width: Space.s8),
               Expanded(
-                child: Text(
-                  target,
-                  style: e.bodyStrong,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                child: CutText(target, style: e.bodyStrong, maxLines: 1),
               ),
               const SizedBox(width: Space.s8),
               Text(words, style: e.small.tint(e.muted)),

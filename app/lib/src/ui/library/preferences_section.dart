@@ -113,6 +113,11 @@ class _PreferencesSectionState extends State<PreferencesSection> {
     // A stale revision or a busy write disables every control: an action is
     // never sent against a version the ledger no longer holds.
     final blocked = model.busy || model.stale;
+    final blockedReason = model.stale
+        ? 'Read the list again first'
+        : model.busy
+        ? 'A change is still being saved'
+        : null;
     final retry = StateAction('Read the preferences again', onTap: model.load);
     final suggestions = widget.suggestions;
     final canConvert = suggestions?.pending.isNotEmpty ?? false;
@@ -189,11 +194,12 @@ class _PreferencesSectionState extends State<PreferencesSection> {
 
     final convertControl = suggestions == null
         ? const SizedBox.shrink()
-        : canConvert
-        ? Btn('Convert a suggestion', onTap: blocked ? null : _convert)
-        : Tip(
-            message: 'No project suggestion is waiting to be converted',
-            child: Btn('Convert a suggestion', onTap: null),
+        : Btn(
+            'Convert a suggestion',
+            onTap: canConvert && !blocked ? _convert : null,
+            reason: canConvert
+                ? blockedReason
+                : 'No project suggestion is waiting to be converted',
           );
 
     return Column(
@@ -210,7 +216,11 @@ class _PreferencesSectionState extends State<PreferencesSection> {
           spacing: Space.s8,
           runSpacing: Space.s8,
           children: [
-            Btn('Write a preference', onTap: blocked ? null : _create),
+            Btn(
+              'Write a preference',
+              onTap: blocked ? null : _create,
+              reason: blockedReason,
+            ),
             convertControl,
           ],
         ),
@@ -285,6 +295,11 @@ class _PreferencesSectionState extends State<PreferencesSection> {
     // A stale revision or a busy write disables every control: an action is
     // never sent against a version the ledger no longer holds.
     final blocked = model.busy || model.stale;
+    final blockedReason = model.stale
+        ? 'Read the list again first'
+        : model.busy
+        ? 'A change is still being saved'
+        : null;
     final unavailable = _unavailable(entry);
     return AskCard(
       kind: AskKind.preference,
@@ -316,13 +331,18 @@ class _PreferencesSectionState extends State<PreferencesSection> {
               : () => model.approve(entry, entry.text),
           note: unavailable
               ? 'Every cited source turn is unavailable; dismiss it instead'
-              : null,
+              : blockedReason,
         ),
         AskAction(
           'Dismiss',
           onTap: blocked ? null : () => model.dismiss(entry),
+          note: blockedReason,
         ),
-        AskAction('Edit', onTap: blocked ? null : () => _edit(entry)),
+        AskAction(
+          'Edit',
+          onTap: blocked ? null : () => _edit(entry),
+          note: blockedReason,
+        ),
       ],
     );
   }
@@ -330,6 +350,11 @@ class _PreferencesSectionState extends State<PreferencesSection> {
   Widget _activeCard(BuildContext context, PreferenceEntry entry) {
     final model = widget.model;
     final blocked = model.busy || model.stale;
+    final blockedReason = model.stale
+        ? 'Read the list again first'
+        : model.busy
+        ? 'A change is still being saved'
+        : null;
     final manual = entry.origin == 'manual';
     return AskCard(
       kind: AskKind.preference,
@@ -352,8 +377,13 @@ class _PreferencesSectionState extends State<PreferencesSection> {
           'Edit',
           primary: true,
           onTap: blocked ? null : () => _edit(entry),
+          note: blockedReason,
         ),
-        AskAction('Forget', onTap: blocked ? null : () => model.forget(entry)),
+        AskAction(
+          'Forget',
+          onTap: blocked ? null : () => model.forget(entry),
+          note: blockedReason,
+        ),
       ],
     );
   }

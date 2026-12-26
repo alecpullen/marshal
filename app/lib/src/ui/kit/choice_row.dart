@@ -61,6 +61,11 @@ class ChoiceRow extends StatelessWidget {
                 onTap: onChanged == null || c == choice
                     ? null
                     : () => onChanged!(c),
+                reason: onChanged == null
+                    ? 'This setting cannot be changed here'
+                    : c == choice
+                    ? 'This is the current choice'
+                    : null,
               ),
           ],
         ),

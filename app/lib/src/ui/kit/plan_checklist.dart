@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'hairline.dart';
 import 'press.dart';
 import 'tip.dart';
@@ -178,10 +179,9 @@ class _StepRow extends StatelessWidget {
             ),
             const SizedBox(width: Space.s8),
             Expanded(
-              child: Text(
+              child: CutText(
                 step.title,
                 maxLines: 2,
-                overflow: TextOverflow.ellipsis,
                 style: pending ? e.body.tint(e.muted) : e.body,
               ),
             ),

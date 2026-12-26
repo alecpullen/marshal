@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'hairline.dart';
 import 'surface.dart';
 
@@ -91,14 +92,7 @@ class ListHeader extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.baseline,
                 textBaseline: TextBaseline.alphabetic,
                 children: [
-                  Flexible(
-                    child: Text(
-                      title!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.title,
-                    ),
-                  ),
+                  Flexible(child: CutText(title!, maxLines: 1, style: e.title)),
                   if (count != null) ...[
                     const SizedBox(width: Space.s8),
                     Text('$count', style: e.monoSmall.tint(e.muted)),

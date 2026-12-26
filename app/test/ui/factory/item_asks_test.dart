@@ -730,7 +730,14 @@ void main() {
     final retry = tester.widget<Btn>(find.widgetWithText(Btn, retryLabel));
     expect(retry.onTap, isNull, reason: 'a retry with no round is not offered');
     expect(
-      hasTip(tester, find.widgetWithText(Btn, retryLabel), needsRoundsNote),
+      hasTip(
+        tester,
+        find.descendant(
+          of: find.widgetWithText(Btn, retryLabel),
+          matching: find.text(retryLabel),
+        ),
+        needsRoundsNote,
+      ),
       isTrue,
       reason: 'a disabled retry says why it cannot be sent',
     );
@@ -909,7 +916,10 @@ void main() {
     expect(
       hasTip(
         tester,
-        find.widgetWithText(Btn, retryLabel),
+        find.descendant(
+          of: find.widgetWithText(Btn, retryLabel),
+          matching: find.text(retryLabel),
+        ),
         'Pushes the kept work, then waits for checks',
       ),
       isTrue,
@@ -1355,7 +1365,10 @@ void main() {
     expect(
       hasTip(
         tester,
-        find.widgetWithText(Btn, 'Merge and complete'),
+        find.descendant(
+          of: find.widgetWithText(Btn, 'Merge and complete'),
+          matching: find.text('Merge and complete'),
+        ),
         noMergeTargetNote,
       ),
       isTrue,
@@ -1542,7 +1555,14 @@ void main() {
 
     // Nothing typed: the adoption is drawn disabled, and says why (§7).
     expect(tester.widget<Btn>(sheetAdopt()).onTap, isNull);
-    expect(hasTip(tester, sheetAdopt(), adoptHeadReasonRequired), isTrue);
+    expect(
+      hasTip(
+        tester,
+        find.descendant(of: sheetAdopt(), matching: find.text(adoptHeadLabel)),
+        adoptHeadReasonRequired,
+      ),
+      isTrue,
+    );
 
     // Whitespace is not a reason either.
     await tester.enterText(sheetReason(), '   ');

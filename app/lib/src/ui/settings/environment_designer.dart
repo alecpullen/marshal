@@ -270,16 +270,26 @@ class _EnvironmentDesignerState extends State<EnvironmentDesigner> {
           runSpacing: Space.s8,
           children: [
             Btn(
-              model.saveState == SaveState.saving ? 'Saving' : 'Save draft',
+              model.saveState == SaveState.saving ? 'Saving…' : 'Save draft',
               onTap:
                   model.hasUnsavedEdits && model.saveState != SaveState.saving
                   ? _save
                   : null,
+              reason: model.hasUnsavedEdits ? null : 'Nothing has changed',
             ),
             Btn(model.building ? 'Building' : 'Build', onTap: _build),
             Btn.primary(
               'Publish',
               onTap: model.canPublish ? () => model.publish() : null,
+              reason: model.canPublish
+                  ? null
+                  : model.hasUnsavedEdits
+                  ? 'Save your edits first'
+                  : (model.builds?.versions.isEmpty ?? true)
+                  ? 'Build the draft first'
+                  : model.builtDraftStale
+                  ? 'Build the draft again'
+                  : 'The newest build has not passed',
             ),
           ],
         ),

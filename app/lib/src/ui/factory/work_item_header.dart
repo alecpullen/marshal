@@ -187,34 +187,15 @@ class WorkItemHeader extends StatelessWidget {
     final muted = e.small.tint(e.muted);
     if (_underBar(context)) return _barMeta(context);
     final parts = <Widget>[
-      Flexible(
-        child: Text(
-          meta.stageWords,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: muted,
-        ),
-      ),
+      Flexible(child: CutText(meta.stageWords, maxLines: 1, style: muted)),
       if (meta.host case final host? when host.isNotEmpty) ...[
         Text(' · ', style: muted),
-        Flexible(
-          child: Text(
-            host,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: muted,
-          ),
-        ),
+        Flexible(child: CutText(host, maxLines: 1, style: muted)),
       ],
       if (meta.model case final model? when model.isNotEmpty) ...[
         Text(' · ', style: muted),
         Flexible(
-          child: Text(
-            model,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.mono.tint(e.muted),
-          ),
+          child: CutText(model, maxLines: 1, style: e.mono.tint(e.muted)),
         ),
       ],
       if (meta.pr case final pr? when pr.isNotEmpty) ...[
@@ -226,12 +207,7 @@ class WorkItemHeader extends StatelessWidget {
       if (meta.spend case final spend? when spend.isNotEmpty) ...[
         Text(' · ', style: muted),
         Flexible(
-          child: Text(
-            spend,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.mono.tint(e.muted),
-          ),
+          child: CutText(spend, maxLines: 1, style: e.mono.tint(e.muted)),
         ),
       ],
     ];
@@ -285,10 +261,9 @@ class WorkItemHeader extends StatelessWidget {
   }
 
   Widget _link(String words, {required TextStyle style, VoidCallback? onTap}) {
-    final text = Text(
+    final text = CutText(
       words,
       maxLines: 1,
-      overflow: TextOverflow.ellipsis,
       style: onTap == null
           ? style
           : style.copyWith(decoration: TextDecoration.underline),
@@ -302,10 +277,11 @@ class WorkItemHeader extends StatelessWidget {
     // A disabled acceptance is never primary: only an answer the bridge would
     // take is (design C5).
     final filled = primary && action.primary;
+    final reason = action.onTap == null ? action.note : null;
     final button = filled
-        ? Btn.primary(action.label, onTap: action.onTap)
-        : Btn(action.label, onTap: action.onTap);
-    final note = action.note;
+        ? Btn.primary(action.label, onTap: action.onTap, reason: reason)
+        : Btn(action.label, onTap: action.onTap, reason: reason);
+    final note = action.onTap == null ? null : action.note;
     return note == null ? button : Tip(message: note, child: button);
   }
 }

@@ -63,6 +63,11 @@ class ModelsSection extends StatelessWidget {
           Btn(
             'Add provider',
             onTap: _canAddProvider ? () => unawaited(add(context)) : null,
+            reason: _canAddProvider
+                ? null
+                : model.canWrite
+                ? 'Connect to this host before adding a provider'
+                : 'This host is read-only',
           ),
       ],
       emptyAction: add == null || !_canAddProvider

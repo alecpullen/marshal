@@ -1,4 +1,5 @@
 import '../../model/audit_log_model.dart';
+import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
 
@@ -61,6 +62,8 @@ class AuditSection extends StatelessWidget {
           name: '${row.who} ${row.what}',
           description: _rowDescription(row),
           value: row.age,
+          // The exact time behind the relative age (design-system.md §8, T6).
+          valueTip: exactTimeLabel(row.at),
           onTap: onTap,
         ),
         detail: (context, row) => _RecordDetail(
@@ -277,7 +280,7 @@ class _RecordDetail extends StatelessWidget {
             children: [
               _Fact('Who', row.who),
               _Fact('What', row.what),
-              _Fact('When', row.age),
+              _Fact('When', row.age, tip: exactTimeLabel(row.at)),
               _Fact('Where', row.surface),
               _Fact('Route', row.detail, mono: true),
               if (row.refused && row.reason.isNotEmpty)
@@ -343,15 +346,20 @@ class _RecordDetail extends StatelessWidget {
 
 /// One term and what it says, as a record's facts are read.
 class _Fact extends StatelessWidget {
-  const _Fact(this.term, this.meaning, {this.mono = false});
+  const _Fact(this.term, this.meaning, {this.mono = false, this.tip});
 
   final String term;
   final String meaning;
   final bool mono;
 
+  /// What the meaning says beyond its words, such as the exact time behind a
+  /// relative age (§8, T6).
+  final String? tip;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final meaningText = Text(meaning, style: mono ? e.mono : e.body);
     return Padding(
       padding: const EdgeInsets.only(bottom: Space.s12),
       child: Column(
@@ -359,7 +367,10 @@ class _Fact extends StatelessWidget {
         children: [
           Text(term, style: e.small.tint(e.muted)),
           const SizedBox(height: Space.s2),
-          Text(meaning, style: mono ? e.mono : e.body),
+          if (tip case final tip?)
+            Tip(message: tip, child: meaningText)
+          else
+            meaningText,
         ],
       ),
     );

@@ -353,11 +353,10 @@ class _ThreadComposerState extends State<ThreadComposer> {
               if (recipient != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: Space.s4),
-                  child: Text(
+                  child: CutText(
                     recipient,
                     style: e.small.tint(e.muted),
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               if (widget.referenceSlot != null)

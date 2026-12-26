@@ -120,7 +120,14 @@ void main() {
     final merge = tester.widget<Btn>(find.widgetWithText(Btn, 'Merge'));
     expect(merge.onTap, isNull);
     expect(
-      hasTip(tester, find.widgetWithText(Btn, 'Merge'), note),
+      hasTip(
+        tester,
+        find.descendant(
+          of: find.widgetWithText(Btn, 'Merge'),
+          matching: find.text('Merge'),
+        ),
+        note,
+      ),
       isTrue,
       reason: 'a disabled merge says why',
     );

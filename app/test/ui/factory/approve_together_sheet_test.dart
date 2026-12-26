@@ -93,6 +93,28 @@ void main() {
     expect(asked, hasLength(1));
   });
 
+  testWidgets('the disabled Approve says what would enable it', (tester) async {
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1')],
+        approve: (ids) => allApproved(ids, []),
+      ),
+      height: 900,
+    );
+    String tip(String label) => tester
+        .widget<Tip>(
+          find.ancestor(of: find.text(label).first, matching: find.byType(Tip)),
+        )
+        .message;
+
+    expect(tip('Approve the selected'), 'Choose at least one draft');
+
+    await tester.tap(find.text('Approve all'));
+    await tester.pumpAndSettle();
+    expect(tip('Approve all'), 'Nothing is left to approve');
+  });
+
   testWidgets('a partial approval offers the rest', (tester) async {
     final asked = <List<String>>[];
     await pumpKit(
@@ -971,6 +993,14 @@ void main() {
       isNull,
       reason: 'a row cannot be changed while the discard is in flight',
     );
+    // Both approve buttons say why while the discard is in flight, since
+    // neither label names it (T4, T5).
+    for (final label in ['Approve the 2 selected', 'Approve all']) {
+      final tip = tester.widget<Tip>(
+        find.ancestor(of: find.text(label), matching: find.byType(Tip)),
+      );
+      expect(tip.message, 'The drafts are being discarded', reason: label);
+    }
 
     // The bridge answers: the sheet closes.
     done.complete();
@@ -1277,6 +1307,19 @@ void main() {
       expect(
         tester.widget<Btn>(find.widgetWithText(Btn, 'Set priority')).onTap,
         isNull,
+      );
+      // The label that does not name the check says why it cannot be pressed
+      // (T4, T5); "Checking the set…" needs none.
+      expect(
+        tester
+            .widget<Tip>(
+              find.ancestor(
+                of: find.text('Approve all 1 reviewed'),
+                matching: find.byType(Tip),
+              ),
+            )
+            .message,
+        'The set is being checked',
       );
       gate.complete(const ['wo-1 is at version 4, not 1']);
       await tester.pumpAndSettle();

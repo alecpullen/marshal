@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'press.dart';
 
 /// The search field at the head of the labelled navigation: it looks like a
@@ -37,10 +38,9 @@ class SearchButton extends StatelessWidget {
         child: Row(
           children: [
             Expanded(
-              child: Text(
+              child: CutText(
                 label,
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: e.caption.tint(e.muted),
               ),
             ),

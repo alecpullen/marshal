@@ -372,6 +372,7 @@ class _ProjectPageState extends State<ProjectPage> {
         Btn(
           saving ? 'Saving…' : 'Save',
           onTap: model.dirty && !saving ? () => unawaited(model.save()) : null,
+          reason: model.dirty ? null : 'Nothing has changed',
         ),
     ];
   }

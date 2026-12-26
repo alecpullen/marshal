@@ -259,15 +259,9 @@ class _WorkerPageState extends State<WorkerPage> {
           dot,
           const SizedBox(width: Space.s8),
           Expanded(
-            child: Tip(
-              message: name,
-              child: Text(
-                name,
-                style: e.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
+            // CutText carries the full name while it is cut; a name that fits
+            // repeats nothing (T1, §9).
+            child: CutText(name, style: e.title, maxLines: 1),
           ),
         ],
       ),

@@ -48,10 +48,9 @@ class AgentsTab extends StatelessWidget {
                     Dot(_statusOf(worker.state)),
                     const SizedBox(width: Space.s6),
                     Flexible(
-                      child: Text(
+                      child: CutText(
                         worker.words,
                         maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: e.bodyStrong,
                       ),
                     ),
@@ -61,16 +60,10 @@ class AgentsTab extends StatelessWidget {
                 // none, never the agent's id.
                 worker.model.isEmpty
                     ? Text('—', style: e.mono.tint(e.faint))
-                    : Text(
-                        worker.model,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.mono,
-                      ),
-                Text(
+                    : CutText(worker.model, maxLines: 1, style: e.mono),
+                CutText(
                   worker.stateWords,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: e.small.tint(e.muted),
                 ),
                 // How long the worker has worked: from its start to now while
@@ -78,10 +71,9 @@ class AgentsTab extends StatelessWidget {
                 // when the record names no start.
                 switch (worker.workedFor(at)) {
                   null => Text('—', style: e.mono.tint(e.faint)),
-                  final span => Text(
+                  final span => CutText(
                     durationWords(span),
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: e.monoSmall.tint(e.muted),
                   ),
                 },

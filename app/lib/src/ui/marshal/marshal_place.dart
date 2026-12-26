@@ -424,7 +424,7 @@ class _MarshalPlaceState extends State<MarshalPlace> {
           child: Row(
             children: [
               Expanded(
-                child: Text.rich(
+                child: CutText.rich(
                   TextSpan(
                     children: [
                       if (waiting > 0)
@@ -448,7 +448,6 @@ class _MarshalPlaceState extends State<MarshalPlace> {
                     ],
                   ),
                   maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               const SizedBox(width: Space.s8),
@@ -809,12 +808,7 @@ class _CompactLine extends StatelessWidget {
     return Row(
       children: [
         Expanded(
-          child: Text(
-            sentence,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: e.small.tint(e.muted),
-          ),
+          child: CutText(sentence, maxLines: 2, style: e.small.tint(e.muted)),
         ),
         ?menu,
       ],

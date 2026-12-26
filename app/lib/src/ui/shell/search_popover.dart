@@ -332,19 +332,9 @@ class _Row extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            hit.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.body,
-          ),
+          CutText(hit.title, maxLines: 1, style: e.body),
           if (detail != null)
-            Text(
-              detail,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: e.small.tint(e.muted),
-            ),
+            CutText(detail, maxLines: 1, style: e.small.tint(e.muted)),
         ],
       ),
     );

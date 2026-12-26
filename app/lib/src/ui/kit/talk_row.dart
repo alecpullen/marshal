@@ -2,10 +2,12 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'brand_mark.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'hover_menu.dart';
 import 'menu.dart';
 import 'press.dart';
+import 'tip.dart';
 import 'vocabulary.dart';
 
 /// A talk with Marshal in a list (design-system.md §5): a mark, its title, how
@@ -23,6 +25,7 @@ class TalkRow extends StatelessWidget {
     this.icon,
     this.draw,
     this.age,
+    this.ageTip,
     this.selected = false,
     this.card = false,
     this.onTap,
@@ -41,6 +44,9 @@ class TalkRow extends StatelessWidget {
   /// The mark the kit paints in place of [icon].
   final IconDraw? draw;
   final String? age;
+
+  /// The exact time behind [age], for its tooltip (design-system.md §8).
+  final String? ageTip;
   final bool selected;
   final bool card;
   final VoidCallback? onTap;
@@ -109,16 +115,10 @@ class TalkRow extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.bodyStrong,
-                    ),
-                    Text(
+                    CutText(title, maxLines: 1, style: e.bodyStrong),
+                    CutText(
                       line,
                       maxLines: card ? 2 : 1,
-                      overflow: TextOverflow.ellipsis,
                       style: e.small.tint(e.muted),
                     ),
                   ],
@@ -126,7 +126,17 @@ class TalkRow extends StatelessWidget {
               ),
               if (age != null || (choices?.isNotEmpty ?? false)) ...[
                 const SizedBox(width: Space.s8),
-                trailing(Text(age ?? '', style: e.monoSmall.tint(e.muted))),
+                trailing(
+                  ageTip == null
+                      ? Text(age ?? '', style: e.monoSmall.tint(e.muted))
+                      : Tip(
+                          message: ageTip!,
+                          child: Text(
+                            age ?? '',
+                            style: e.monoSmall.tint(e.muted),
+                          ),
+                        ),
+                ),
               ],
             ],
           ),

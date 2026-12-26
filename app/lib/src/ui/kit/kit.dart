@@ -48,6 +48,7 @@ export 'check_strip.dart';
 export 'choice_row.dart';
 export 'command_palette.dart';
 export 'composer.dart';
+export 'cut_text.dart';
 export 'dag_canvas.dart';
 export 'detail_pane.dart';
 export 'diff_view.dart';

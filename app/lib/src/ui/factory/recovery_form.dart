@@ -234,6 +234,11 @@ class _RecoveryFormState extends State<RecoveryForm> {
               keeping ? keepThinkingLabel : _thinking,
               icon: Glyphs.chevron_down,
               onTap: usable ? toggle : null,
+              reason: usable
+                  ? null
+                  : !widget.enabled
+                  ? 'The retry is under way'
+                  : 'Choose a model first',
             ),
           ),
         ),
@@ -255,6 +260,7 @@ class _RecoveryFormState extends State<RecoveryForm> {
             _model.isEmpty ? keepModelLabel : _model,
             icon: Glyphs.chevron_down,
             onTap: widget.enabled ? () => _pick(context) : null,
+            reason: widget.enabled ? null : 'The retry is under way',
           ),
         ),
         const SizedBox(height: Space.s12),

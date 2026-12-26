@@ -262,6 +262,36 @@ void main() {
     expect(opened, 1);
   });
 
+  testWidgets('the disabled Save says what would enable it', (tester) async {
+    final model = _model();
+    await _pumpTall(
+      tester,
+      ProjectPage(model: model, initialTab: 3, now: _now),
+    );
+    await tester.pump();
+    String tip() => tester
+        .widget<Tip>(
+          find.ancestor(
+            of: find.text('Save').first,
+            matching: find.byType(Tip),
+          ),
+        )
+        .message;
+
+    expect(tip(), 'Nothing has changed');
+
+    model.setRounds('7');
+    await tester.pump();
+    expect(
+      tester.widget<Btn>(find.widgetWithText(Btn, 'Save')).onTap,
+      isNotNull,
+    );
+    expect(
+      find.ancestor(of: find.text('Save').first, matching: find.byType(Tip)),
+      findsNothing,
+    );
+  });
+
   testWidgets('discovery shows its report', (tester) async {
     final model = _model();
     await _pumpTall(

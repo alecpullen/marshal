@@ -54,14 +54,7 @@ class ReconnectingLine extends StatelessWidget {
                   children: [
                     const Dot(Status.idle, pulse: false),
                     const SizedBox(width: Space.s6),
-                    Expanded(
-                      child: Text(
-                        words,
-                        style: style,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                    Expanded(child: CutText(words, style: style, maxLines: 1)),
                     if (withAge) ...[
                       const SizedBox(width: Space.s8),
                       Text(age, style: style, maxLines: 1),

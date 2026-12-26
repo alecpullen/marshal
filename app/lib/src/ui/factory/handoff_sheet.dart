@@ -114,25 +114,24 @@ class _ApproveAction extends StatelessWidget {
     // review's own failure line already says where the conversion stands.
     // "Check again" is the one control that replays.
     if (model.conversionOutcome == DraftConversion.uncertain) {
-      return Tip(
-        message:
+      return Btn.primary(
+        'Create the factory draft',
+        reason:
             model.failure ??
             'The bridge has not said whether this became a work item. '
                 'Check again settles it.',
-        child: Btn.primary('Create the factory draft', onTap: null),
       );
     }
     final blocker = model.blockers.isEmpty ? null : model.blockers.first;
-    final approve = Btn.primary(
+    return Btn.primary(
       // Creating a factory item is not starting work: the item runs when it is
       // approved in the factory, so the label says what the request does.
       'Create the factory draft',
       onTap: blocker != null
           ? null
           : () => unawaited(_approveAndClose(context, model)),
+      reason: blocker,
     );
-    if (blocker == null) return approve;
-    return Tip(message: blocker, child: approve);
   }
 }
 
@@ -695,7 +694,11 @@ class _HandoffFormState extends State<HandoffForm> {
               ),
             ),
             if (model.canAddCriterion)
-              Btn('Add criterion', onTap: _locked ? null : model.addCriterion),
+              Btn(
+                'Add criterion',
+                onTap: _locked ? null : model.addCriterion,
+                reason: _locked ? 'This draft can no longer be changed' : null,
+              ),
           ],
         ),
         const SizedBox(height: Space.s4),
@@ -805,6 +808,9 @@ class _HandoffFormState extends State<HandoffForm> {
                   onTap: _locked
                       ? null
                       : () => model.removeCriterion(criterion.id),
+                  reason: _locked
+                      ? 'This draft can no longer be changed'
+                      : null,
                 ),
               ],
             ),
@@ -838,6 +844,11 @@ class _HandoffFormState extends State<HandoffForm> {
         label,
         icon: choices.length > 1 ? Glyphs.chevron_down : null,
         onTap: _locked || choices.length < 2 ? null : toggle,
+        reason: _locked
+            ? 'This draft can no longer be changed'
+            : choices.length < 2
+            ? 'There is only one choice'
+            : null,
       ),
     );
   }
@@ -985,6 +996,7 @@ class _HandoffFormState extends State<HandoffForm> {
             onTap: _locked
                 ? null
                 : () => model.setNoRequiredCIAcknowledged(!acknowledged),
+            reason: _locked ? 'This draft can no longer be changed' : null,
           ),
         ),
         if (acknowledged) ...[
@@ -1057,6 +1069,9 @@ class _HandoffFormState extends State<HandoffForm> {
                       'Reset',
                       icon: Glyphs.arrow_counterclockwise,
                       onTap: _locked ? null : () => widget.model.reset(field),
+                      reason: _locked
+                          ? 'This draft can no longer be changed'
+                          : null,
                     ),
                   ],
                 ],
@@ -1133,6 +1148,7 @@ class _HandoffFormState extends State<HandoffForm> {
         widget.model.words(field),
         icon: Glyphs.chevron_down,
         onTap: _locked ? null : toggle,
+        reason: _locked ? 'This draft can no longer be changed' : null,
       ),
     );
   }

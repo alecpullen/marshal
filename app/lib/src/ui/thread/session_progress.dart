@@ -149,12 +149,7 @@ class SessionProgress extends StatelessWidget {
   Widget _line(Ember e, String words, Color tone, {int lines = 2}) => Tip(
     message: words,
     onTapOwned: false,
-    child: Text(
-      words,
-      style: e.small.tint(tone),
-      maxLines: lines,
-      overflow: TextOverflow.ellipsis,
-    ),
+    child: CutText(words, style: e.small.tint(tone), maxLines: lines),
   );
 
   @override
@@ -268,11 +263,10 @@ Widget progressControl(
   bool mono = false,
 }) {
   if (onTap == null) {
-    return Text(
+    return CutText(
       label,
       style: (mono ? e.monoSmall : e.small).tint(e.muted),
       maxLines: 1,
-      overflow: TextOverflow.ellipsis,
     );
   }
   return Tip(

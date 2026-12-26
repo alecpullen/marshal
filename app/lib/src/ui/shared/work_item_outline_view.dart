@@ -38,12 +38,7 @@ class WorkItemOutlineView extends StatelessWidget {
           const SizedBox(height: Space.s4),
         ],
         if (outline.goal.isNotEmpty) ...[
-          Text(
-            outline.goal,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: e.small.tint(e.muted),
-          ),
+          CutText(outline.goal, maxLines: 2, style: e.small.tint(e.muted)),
           const SizedBox(height: Space.s8),
         ],
         if (outline.facts.isNotEmpty) ...[

@@ -2,6 +2,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'press.dart';
 import 'vocabulary.dart';
 
@@ -261,10 +262,9 @@ class _SwipeRowState extends State<SwipeRow>
             Icon(icon, size: Sizes.iconRow, color: e.onAccent),
             const SizedBox(height: Space.s4),
           ],
-          Text(
+          CutText(
             action.label,
             maxLines: 3,
-            overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: e.caption.tint(e.onAccent),
           ),

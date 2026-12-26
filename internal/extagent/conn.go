@@ -67,6 +67,11 @@ type conn struct {
 	mu      sync.Mutex
 	session string // the session the engine is on, "" until it has one
 	loading bool   // session/load runs: its updates are the replay, and dropped
+
+	// worker reports whether the sessions this connection opens are a factory
+	// worker's (workerParams). It is set before the first session is opened and
+	// never changed after.
+	worker bool
 }
 
 // newConn starts reading t, which speaks the named agent's ACP, and answers
@@ -130,8 +135,13 @@ func (c *conn) newSession(ctx context.Context, cwd string, limits *Limits, serve
 		if err := limits.sessionParams(kind, params); err != nil {
 			return sessionResult{}, err
 		}
-	} else if server != nil {
-		server.serverParams(params)
+	} else {
+		if server != nil {
+			server.serverParams(params)
+		}
+		if c.worker {
+			workerParams(kind, params)
+		}
 	}
 
 	var result sessionResult
@@ -160,8 +170,13 @@ func (c *conn) loadSession(ctx context.Context, id, cwd string, limits *Limits, 
 		if err := limits.sessionParams(kind, params); err != nil {
 			return sessionResult{}, err
 		}
-	} else if server != nil {
-		server.serverParams(params)
+	} else {
+		if server != nil {
+			server.serverParams(params)
+		}
+		if c.worker {
+			workerParams(kind, params)
+		}
 	}
 
 	c.setLoading(true)

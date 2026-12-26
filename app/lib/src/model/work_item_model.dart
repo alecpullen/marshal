@@ -20,7 +20,11 @@ import 'thread_ref.dart';
 // A stop's explain reaches its card through the model, so `ui/` reads
 // `model/` and never `client/` (test/boundary_test.dart).
 export '../client/contract.g.dart'
-    show FactoryExplain, FactoryExplainAction, FactoryAwaitedCheck;
+    show
+        FactoryExplain,
+        FactoryExplainAction,
+        FactoryAwaitedCheck,
+        FactoryOptionalCheck;
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
 /// is the wait on CI between the implementer's push and the reviewer: an item
@@ -732,6 +736,21 @@ String _providerLimitedSentence(String message, DateTime? reference) {
 String _targetBranchOf(FactoryItem item) {
   final approval = item.approvals.isEmpty ? null : item.approvals.last;
   return (approval?.config ?? item.draft.config).targetBranch.trim();
+}
+
+/// The host pool [item]'s implementer draws from, as its approved configuration
+/// names it, else its draft's; "" when it pins a route or names none.
+String _implementerPoolOf(FactoryItem item) {
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  return ((approval?.config ?? item.draft.config).implementerPool ?? '').trim();
+}
+
+/// Whether the item's implementer is pinned to one route: the configuration
+/// the item runs on names a route, not a pool.
+bool _implementerPinnedOf(FactoryItem item) {
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  final routing = (approval?.config ?? item.draft.config).implementerRouting;
+  return !RouteSpec.of(routing).isEmpty;
 }
 
 /// One line of the Now block: a name, its words, and an optional value.
@@ -4338,6 +4357,7 @@ class WorkItemView {
     required this.asks,
     this.workerAsks = const [],
     this.awaitedCheck,
+    this.optionalCheck,
     required this.proposals,
     this.planChange,
     this.convergence,
@@ -4361,6 +4381,8 @@ class WorkItemView {
     this.projectRoot = '',
     this.acceptanceCriteria = const [],
     this.priority = const PriorityInfo.normal(),
+    this.implementerPool = '',
+    this.implementerPinned = false,
     this.canSetPriority = false,
     this.blockedQueuedCount = 0,
     this.canSoftStart = false,
@@ -4409,6 +4431,18 @@ class WorkItemView {
   /// The item's own priority and the effective tier the bridge derived for it
   /// (factory queue priority D2), never re-derived here.
   final PriorityInfo priority;
+
+  /// The host pool the item's implementer draws from, or "" when it pins one
+  /// route. Its order says where a priority's work goes.
+  final String implementerPool;
+
+  /// Whether a person pinned the implementer to one route. A pinned item's
+  /// lists do not decide where it goes.
+  final bool implementerPinned;
+
+  /// The pool whose order the priority menu states: "" for a pinned item, which
+  /// keeps the plain menu, and for an item on no pool.
+  String get ordersPool => implementerPinned ? '' : implementerPool;
 
   /// Whether the item admits a `set_priority` command (D5): false for an item
   /// that is stopping, stopped, closed or discarded.
@@ -4623,6 +4657,8 @@ class WorkItemView {
       leftForPerson: item.leftForPerson ?? const [],
       partOf: item.submission?.title.trim() ?? '',
       priority: _priorityOfItem(item, status, byID),
+      implementerPool: _implementerPoolOf(item),
+      implementerPinned: _implementerPinnedOf(item),
       canSetPriority: !const {
         'stopping',
         'stopped',
@@ -4649,6 +4685,7 @@ class WorkItemView {
           if (request != null) WorkItemWorkerAsk.of(item, request),
       ],
       awaitedCheck: status?.awaitedCheck,
+      optionalCheck: status?.optionalCheck,
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       mergeOrder: mergeOrderOf(item, items: items),
@@ -4945,6 +4982,10 @@ class WorkItemView {
   /// The check outside Marshal that waits for the person's decision, when the
   /// bridge's status names one (spec W5).
   final FactoryAwaitedCheck? awaitedCheck;
+
+  /// The pending check this item's plan does not expect, when that is all the
+  /// item waits for (spec N3).
+  final FactoryOptionalCheck? optionalCheck;
 
   /// The reviewed pull request its merge names, or null when the item holds
   /// no open one. A merge with no identity is drawn disabled rather than

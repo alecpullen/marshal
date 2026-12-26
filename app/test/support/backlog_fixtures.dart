@@ -181,6 +181,15 @@ class FakeBacklog implements Transport {
   final requests = <Request>[];
   final closes = <BacklogNotesClose>[];
 
+  /// The status a PUT of one id answers instead, when set.
+  final putFailures = <String, int>{};
+
+  /// The status a read of one id answers instead, when set.
+  final readFailures = <String, int>{};
+
+  /// What the close route dropped, kept so a reopen can read it back.
+  final _closed = <String, BacklogEntry>{};
+
   Response _json(Object body) => Response(status: 200, body: jsonEncode(body));
 
   @override
@@ -201,6 +210,15 @@ class FakeBacklog implements Transport {
         for (final id in close.iDs)
           if (!skip.containsKey(id)) id,
       ];
+      for (final id in closed) {
+        final note = notes.where((n) => n.entry.id == id).firstOrNull;
+        final base = note?.entry ?? writtenEntry(id, id);
+        _closed[id] = BacklogEntry.fromJson({
+          ...base.toJson(),
+          'state': 'dropped',
+          'version': base.version + 1,
+        });
+      }
       notes.removeWhere((note) => closed.contains(note.entry.id));
       return _json(
         BacklogNotesClosed(
@@ -225,15 +243,46 @@ class FakeBacklog implements Transport {
     }
     if (path.startsWith('$root/')) {
       final id = path.substring(root.length + 1);
+      if (request.method == 'PUT') {
+        if (putFailures[id] case final status?) {
+          return Response(
+            status: status,
+            body: '{"error":"it changed since it was read"}',
+          );
+        }
+        final raw = request.body;
+        final body = raw is Map<String, dynamic>
+            ? raw
+            : jsonDecode(jsonEncode(raw)) as Map<String, dynamic>;
+        final state = body['state'] as String? ?? 'dropped';
+        final at = written.indexWhere((e) => e.id == id);
+        if (at >= 0) {
+          final old = written[at];
+          final entry = writtenEntry(
+            old.id,
+            old.title,
+            state: state,
+            version: old.version + 1,
+          );
+          written[at] = entry;
+          return _json({'entry': entry.toJson()});
+        }
+        if (_closed[id] case final old?) {
+          final entry = BacklogEntry.fromJson({
+            ...old.toJson(),
+            'state': state,
+            'version': old.version + 1,
+          });
+          _closed[id] = entry;
+          return _json({'entry': entry.toJson()});
+        }
+      }
+      if (readFailures[id] case final status?) {
+        return Response(status: status, body: '{"error":"not_found"}');
+      }
       final at = written.indexWhere((e) => e.id == id);
-      if (request.method == 'PUT' && at >= 0) {
-        final old = written.removeAt(at);
-        final entry = writtenEntry(
-          old.id,
-          old.title,
-          state: 'dropped',
-          version: old.version + 1,
-        );
+      if (at >= 0) return _json({'entry': written[at].toJson()});
+      if (_closed[id] case final entry?) {
         return _json({'entry': entry.toJson()});
       }
       if (skip[id] case final state?) {

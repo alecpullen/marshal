@@ -760,6 +760,7 @@ func (g *giteaForge) BranchPRs(ctx context.Context, repo Repo, head string, cred
 			break
 		}
 	}
+	factoryNewestPRsFirst(out)
 	return out, nil
 }
 

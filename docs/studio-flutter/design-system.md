@@ -292,7 +292,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `ToolRow` | One tool call | Verb and target in mono, the result at the right. Indented to the step's text. Transcript calls show a compact outcome mark and a chevron when the output can open inline. `err` colours a failed outcome |
 | `DocumentPanel` | The documents beside a talk: the spec and the plans (§10) | A tab for each (no tab row while there is no document to name), then the current one's words block by block. What changed since the last look is filled `diffAdded` and says "Changed", so it is never colour alone. A commented block is filled `selected`, each comment under it behind an `accent` bar with who and when and a control that resolves it. A block is a control: pressing it, or Enter on it, opens a comment field under it (Escape closes it, `⌘↵`/`Ctrl+↵` adds). `docked` draws it on `surface` behind a hairline with a close control, `Layout.documents` wide and never under `Layout.documentsMin`; on its own page it has neither, and a line says a paragraph can be pressed |
 | `PlansCard` | The card that approves plans (§10) | The plans in build order, what the factory's check found, and at most one primary. A `quiet` action has no outline; it is the way out in every state that still waits on the person. It guards a press: buttons ignore presses for 600 ms after the card appears or changes, a held key presses once, nothing takes the keyboard by itself, and `busy` replaces the buttons while a request is out |
-| `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour. A table's columns are each at least as wide as their longest word, and share the rest of the width by what they hold. When the words alone are wider than the space, the table pans inside its own frame, by a finger, a trackpad, a horizontal wheel or the two chevrons under it, as a `DagCanvas` does (§4). A link is its words alone unless `linkFor` answers what following it does: then it is `accent` and underlined, as a `PropertyList` value that opens something is. `document` sizes headings by their level (`heading`, `title`, `strong`), for a part of a document |
+| `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour. A table's columns are each at least as wide as their longest word, and share the rest of the width by what they hold. When the words alone are wider than the space, the table pans inside its own frame, by a finger, a trackpad, a horizontal wheel or the two chevrons under it, as a `DagCanvas` does (§4). A link is its words alone unless `linkFor` answers what following it does: then it is `accent` and underlined, as a `PropertyList` value that opens something is. `document` sizes headings by their level (`heading`, `title`, `strong`), for a part of a document. In a document a single line break inside a paragraph is a space; a reply keeps its breaks |
 | `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, the agent's thinking, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | A running dot, headline, and latest line. Inline transcript calls use a quiet dot and elapsed time when the start is known. The factory run view can show a progress bar |
@@ -304,7 +304,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `ProviderBlock` | One provider's plan | Its name, what it is doing at the right, a line for each window (bar `muted`, `warn` near the limit, `err` at it) or for its full-speed lanes, and quiet lines for when it resets |
 | `Segmented` | One of a few views, in one outline | The chart's window, what a list is grouped by. The chosen one is filled with `selected`. Views of a page are `Tabs`; a setting is `ChoiceRow` |
 | `Toggle` | An on or off rule | For a rule with exactly two values. It takes a tooltip, and with no `onChanged` the row beside it says why |
-| `OrderList` | A short list a person puts in order | A grip to drag, a menu with *Move up*, *Move down* and *Remove* so no move needs a pointer, and *Add a provider* at the foot. The last row cannot be removed |
+| `OrderList` | A short list a person puts in order | A row is three lines: its provider, its model and effort, and its state in `small` (muted, or the warning colour when it is tight, at most two lines). *Next* is a `Pill` at the title's right on the row the next turn would take. A grip drags a row; its menu first changes the model and effort, then moves it, then removes it, so no move needs a pointer. The last row cannot be removed. *Add to this list* at the foot opens the add sheet |
 | `ShareList` | Where a total went | A name, a bar against the largest and the amount in mono; the bar sits under the name on a narrow list |
 | `DayChart` | An amount a day | A bar for each day with its amount over it and the day under it; today is `accent`. Where days have no room for words only every few are named and the amounts are in the tooltips |
 | `AttentionLine` | One line above a list | Something holding work up, in `warn`, with one link to it |
@@ -1032,6 +1032,18 @@ What it must not be used for:
   sidebar's (`NavRow`).
 - Children as workers. A child never becomes a `RackSlotData` of its own and
   never changes a lane's fill.
+
+### `OrderList`'s state, *Next* and the add sheet (added for provider lists)
+
+A row's state line says how full its provider is now, in words from the
+daemon's pool choice (`Full until …`, `No lane free`, `82% used, kept for high
+priority`). It wraps to two lines at most, and the title and model stay on one
+line each with an ellipsis. *Next* is the kit's `Pill` and is also in the row's
+semantics label. *Add to this list* is one press that opens `showOrderSheet`
+(`app/lib/src/ui/settings/order_add_sheet.dart`): a `Sheet` titled "Add to High"
+or the row's provider when editing, the providers as `Rows` (one chosen, one
+listed or with a problem taking no press), then a model `Menu` and an effort
+`Menu`. Its confirm is disabled until a provider and a model are chosen.
 
 ### `TimeTrack` (added for the Floor's attention list)
 

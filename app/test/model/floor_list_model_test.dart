@@ -1157,7 +1157,7 @@ void main() {
         'item-top',
         'item-other',
       ]);
-      expect(rows[1].nowLine, 'Ready to merge after the base (item-bas)');
+      expect(rows[1].nowLine, 'Ready to merge after “The base” (item-bas)');
       expect(rows[0].nowLine, 'Ready to merge');
     });
 
@@ -1254,7 +1254,59 @@ void main() {
         now,
       );
       final queued = groups.singleWhere((group) => group.key == 'queued');
-      expect(queued.rows.single.nowLine, 'Waits for the queue spec');
+      expect(queued.rows.single.nowLine, 'Waits for “The queue spec”');
+    });
+
+    test('a title that starts with a name keeps its capital', () {
+      final items = [
+        itemWaiting(
+          'item-1',
+          waitingOn: 'person',
+          title: "Claude's plan usage",
+        ),
+        itemWaiting('item-2', state: 'queued', needs: const ['item-1']),
+      ];
+      final statuses = {
+        ('strix', 'item-1'): statusOf(id: 'item-1', waitingOn: 'person'),
+        ('strix', 'item-2'): statusOf(id: 'item-2', waitingOn: 'need'),
+      };
+      final groups = floorListGroups(
+        ordersOf(items),
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+      final queued = groups.singleWhere((group) => group.key == 'queued');
+      expect(queued.rows.single.nowLine, 'Waits for “Claude\'s plan usage”');
+    });
+
+    test('the need the daemon names is the one named', () {
+      final items = [
+        itemWaiting('item-1', waitingOn: 'person', title: 'First need'),
+        itemWaiting('item-3', waitingOn: 'person', title: 'Named need'),
+        itemWaiting(
+          'item-2',
+          state: 'queued',
+          needs: const ['item-1', 'item-3'],
+        ),
+      ];
+      final statuses = {
+        ('strix', 'item-1'): statusOf(id: 'item-1', waitingOn: 'person'),
+        ('strix', 'item-3'): statusOf(id: 'item-3', waitingOn: 'person'),
+        ('strix', 'item-2'): statusOf(
+          id: 'item-2',
+          waitingOn: 'need',
+          waitingItems: const ['item-3'],
+        ),
+      };
+      final groups = floorListGroups(
+        ordersOf(items),
+        statuses,
+        FloorGrouping.waitingOn,
+        now,
+      );
+      final queued = groups.singleWhere((group) => group.key == 'queued');
+      expect(queued.rows.single.nowLine, 'Waits for “Named need”');
     });
 
     test('a need the Floor does not hold is not called a lane', () {
@@ -1267,6 +1319,20 @@ void main() {
       );
       expect(
         queuedLine(item, {('strix', 'item-2'): statusOf(waitingOn: 'need')}),
+        'Waits for a need',
+      );
+    });
+
+    test('an unlisted need under a named party is still called a need', () {
+      // The bridge named a party the Floor does not know, and the item's own
+      // need is not on this Floor either: it waits for a need, not its turn.
+      final item = itemWaiting(
+        'item-2',
+        state: 'queued',
+        needs: const ['elsewhere'],
+      );
+      expect(
+        queuedLine(item, {('strix', 'item-2'): statusOf(waitingOn: 'newer')}),
         'Waits for a need',
       );
     });
@@ -1311,7 +1377,10 @@ void main() {
         now,
       );
       final queued = groups.singleWhere((group) => group.key == 'queued');
-      expect(queued.rows.single.nowLine, 'Waiting for the base work to finish');
+      expect(
+        queued.rows.single.nowLine,
+        'Waiting for “The base work” to finish',
+      );
     });
 
     test('a not-alongside wait counts the partners after the first', () {
@@ -1338,7 +1407,7 @@ void main() {
       final queued = groups.singleWhere((group) => group.key == 'queued');
       expect(
         queued.rows.single.nowLine,
-        'Waiting for the base work and 1 more to finish',
+        'Waiting for “The base work” and 1 more to finish',
       );
     });
   });

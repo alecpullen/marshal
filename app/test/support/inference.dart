@@ -150,55 +150,98 @@ ProviderUsageModel inferencePlans(
   ],
 );
 
-FactoryHealth inferenceHealth(DateTime now, {bool paused = false}) =>
-    FactoryHealth(
-      scheduler: 'running',
-      lastPassAt: _at(now),
-      failures: 0,
-      lastErrorAt: '',
-      forgePausedTil: '',
-      failingItems: 0,
-      idleItems: 0,
-      providerPools: const [
-        FactoryProviderPoolStatus(
-          provider: 'ollama-cloud',
-          reserved: 1,
-          turns: 3,
-          inFlight: 1,
-          inFlightKnown: true,
-        ),
-        FactoryProviderPoolStatus(
-          provider: 'openscale.so',
-          reserved: 2,
-          turns: 6,
-          fullSpeedTurns: 2,
-          inFlight: 2,
-          inFlightKnown: true,
-        ),
-      ],
-      providerPauses: [
-        if (paused)
-          FactoryProviderPause(
-            provider: 'ollama-cloud',
-            until: _at(now.add(const Duration(hours: 2))),
-          ),
-      ],
-    );
+FactoryHealth inferenceHealth(
+  DateTime now, {
+  bool paused = false,
+  List<FactoryPoolChoice>? poolChoices,
+}) => FactoryHealth(
+  poolChoices: poolChoices,
+  scheduler: 'running',
+  lastPassAt: _at(now),
+  failures: 0,
+  lastErrorAt: '',
+  forgePausedTil: '',
+  failingItems: 0,
+  idleItems: 0,
+  providerPools: const [
+    FactoryProviderPoolStatus(
+      provider: 'ollama-cloud',
+      reserved: 1,
+      turns: 3,
+      inFlight: 1,
+      inFlightKnown: true,
+    ),
+    FactoryProviderPoolStatus(
+      provider: 'openscale.so',
+      reserved: 2,
+      turns: 6,
+      fullSpeedTurns: 2,
+      inFlight: 2,
+      inFlightKnown: true,
+    ),
+  ],
+  providerPauses: [
+    if (paused)
+      FactoryProviderPause(
+        provider: 'ollama-cloud',
+        until: _at(now.add(const Duration(hours: 2))),
+      ),
+  ],
+);
 
 InferenceModel inferenceFixture(
   DateTime now, {
   ProviderUsageModel? plans,
   bool paused = false,
   InferenceRouting? routing,
+  List<FactoryPoolChoice>? choices,
 }) => InferenceModel.fixture(
   usage: plans ?? inferencePlans(now),
   routing: {'local': routing ?? inferenceRouting()},
-  health: {'local': inferenceHealth(now, paused: paused)},
+  health: {'local': inferenceHealth(now, paused: paused, poolChoices: choices)},
   now: () => now,
 );
 
-OrderModel orderFixture({InferenceRouting? routing}) =>
-    OrderModel.fixture(host: 'local', routing: routing ?? inferenceRouting());
+/// Claude as the host's external agent: Haiku and Sonnet, each at its efforts.
+final claudeAgent = ExternalAgent(
+  command: 'claude',
+  title: 'Claude',
+  plans: false,
+  options: const [
+    AgentOption(
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      values: [
+        AgentOptionValue(value: 'haiku', name: 'Haiku'),
+        AgentOptionValue(value: 'sonnet', name: 'Sonnet'),
+      ],
+    ),
+    AgentOption(
+      id: 'effort',
+      category: 'thought_level',
+      name: 'Effort',
+      values: [
+        AgentOptionValue(value: 'low', name: 'Low'),
+        AgentOptionValue(value: 'high', name: 'High'),
+      ],
+    ),
+  ],
+);
+
+OrderModel orderFixture({
+  InferenceRouting? routing,
+  Map<String, ExternalAgent> agents = const {},
+  OrderSide? side,
+}) {
+  final order = OrderModel.fixture(
+    host: 'local',
+    routing: routing ?? inferenceRouting(),
+    agents: agents,
+  );
+  if (side != null) order.chooseSide(side);
+  return order;
+}
 
 UsageReport _report(List<UsagePoint> series) => UsageReport(
   range: '7d',

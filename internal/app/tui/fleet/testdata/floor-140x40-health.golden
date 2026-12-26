@@ -8,7 +8,7 @@
 │ Waiting on checks (1)                                                                        ││ 21:43, so no work is being started.      │
 │ Wait on CI                   ▰▰▰▱▱ Waiting for checks to start            20m                ││ 30m ago                                  │
 │ Queued (1)                                                                                   ││                                          │
-│ Build the queue view         ▰▱▱▱▱ Waits for draft the queue view          2h                ││ Scheduler                                │
+│ Build the queue view         ▰▱▱▱▱ Waits for “Draft the queue view”        2h                ││ Scheduler                                │
 │ Merged today (1)                                                                             ││ The last 2 passes failed: github:        │
 │ Ship the queue view          ▰▰▰▰▰ Merged and completed                 18:13                ││ secondary rate limit                     │
 │                                                                                              ││ 9m ago                                   │

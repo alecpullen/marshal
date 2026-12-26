@@ -172,6 +172,11 @@ func (c *FactoryController) Health() FactoryHealth {
 	if pools := c.providerPoolStatus(); len(pools) > 0 {
 		out.ProviderPools = pools
 	}
+	// What each host pool would do with new work now, by priority: read after
+	// obsMu is released, like the pool status above.
+	if choices := c.poolChoices(); len(choices) > 0 {
+		out.PoolChoices = choices
+	}
 	if c.store != nil {
 		if _, host := c.factorySignalsAt(c.now()); len(host) > 0 {
 			out.Signals = host

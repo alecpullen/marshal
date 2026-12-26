@@ -1294,6 +1294,13 @@ func (q *factoryQueueContext) checksAnswered(i FactoryItem, since, now time.Time
 	if ci == nil || !ci.Complete || ci.HeadSHA != head {
 		return false
 	}
+	if len(i.Approvals) == 0 {
+		return false
+	}
+	conf := i.Approvals[len(i.Approvals)-1].Config
+	if state, _ := EvaluateFactoryCI(*ci, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged); state == "waiting" {
+		return false
+	}
 	if now.Sub(since) <= q.c.readyPollInterval(i) {
 		return false
 	}
@@ -1353,6 +1360,26 @@ func readyNeedsReason(view factoryItemView, ids []string) string {
 		return "its own work is done; it can be marked ready once " + label + " is ready"
 	}
 	return "its own work is done; it can be marked ready once " + label + " and " + strconv.Itoa(len(ids)-1) + " more are ready"
+}
+
+// optionalCheck is factoryOptionalCheck over the controller's last observation of i, or
+// the round's own evidence when there is none for its head. It answers false for an item
+// that is not in checking.
+func (q *factoryQueueContext) optionalCheck(i FactoryItem) (FactoryCheck, bool) {
+	if q == nil || q.c == nil || i.State != "checking" || len(i.Rounds) == 0 {
+		return FactoryCheck{}, false
+	}
+	r := i.Rounds[len(i.Rounds)-1]
+	head := r.HeadSHA
+	obs, _, ok := q.c.LastObservation(i.ID)
+	if !ok {
+		obs = FactoryObservation{}
+	}
+	ci := r.CI
+	if obs.CI != nil && obs.CI.HeadSHA == head {
+		ci = obs.CI
+	}
+	return factoryOptionalCheck(i, ci)
 }
 
 // checksAnsweredReason says, in words, what the scheduler is about to do for an

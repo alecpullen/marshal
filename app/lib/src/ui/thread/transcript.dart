@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/rendering.dart' show ScrollDirection;
 
 import '../../model/age.dart';
 import '../../model/factory_job.dart';
@@ -588,6 +589,15 @@ class _TranscriptState extends State<Transcript> {
   double _lastPixels = 0;
   bool _keeping = false;
 
+  bool _holding = false;
+
+  /// Whether the person is moving the list towards earlier rows right now.
+  bool _movingEarlier = false;
+
+  /// Whether a person is moving the list now: a finger is on it, or it is still
+  /// gliding from one. Nothing else moves the list until it ends.
+  bool get _held => _holding;
+
   bool _lastFindOpen = false;
   String _lastFindQuery = '';
   int _lastFindIndex = 0;
@@ -853,6 +863,7 @@ class _TranscriptState extends State<Transcript> {
   /// difference, so the person keeps what they were reading (design.md D4).
   void _keepAnchor() {
     if (!mounted || !_controller.hasClients) return;
+    if (_held) return;
     final position = _controller.position;
     final pixels = position.pixels;
     final moved = (pixels - _lastPixels).abs() > 0.5;
@@ -1003,6 +1014,9 @@ class _TranscriptState extends State<Transcript> {
     if (old.store != widget.store) {
       old.store.removeListener(_onStore);
       widget.store.addListener(_onStore);
+      // Another transcript is another list: no drag from the old one holds it.
+      _holding = false;
+      _movingEarlier = false;
       // Another transcript — a child switched, or another session's — is
       // another tree: its nodes are what it holds now, never events this one
       // appended, so nothing is counted as unseen across the switch.
@@ -1047,6 +1061,8 @@ class _TranscriptState extends State<Transcript> {
 
   @override
   void dispose() {
+    _holding = false;
+    _movingEarlier = false;
     _factory?.removeListener(_onFactory);
     _preferences?.removeListener(_onLayoutChoice);
     _releaseItem();
@@ -1470,8 +1486,10 @@ class _TranscriptState extends State<Transcript> {
   /// A list of unlike rows only estimates its end until it has built them, so
   /// the move is made again, a few frames at most, while the end moves away.
   void _followSoon([int tries = 4]) {
+    if (_held) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_controller.hasClients) return;
+      if (_held) return;
       if (tries < 4 && !widget.view.following) return;
       final position = _controller.position;
       if (tries < 4 && position.pixels >= position.maxScrollExtent) return;
@@ -1519,11 +1537,82 @@ class _TranscriptState extends State<Transcript> {
       _restedAt = null;
       if (was) setState(() {});
     }
-    if (atEnd == widget.view.following) return;
-    widget.view.following = atEnd;
-    // Returning to the live end is reading the live end: nothing the
-    // session appended there is unseen.
-    if (atEnd) widget.view.clearUnseen();
+    if (_held) return;
+    if (atEnd) {
+      // Moving towards earlier rows is not following, even while the list
+      // still sits within the end's slop.
+      if (_movingEarlier) return;
+      if (widget.view.following) return;
+      widget.view.following = true;
+      // Returning to the live end is reading the live end: nothing the
+      // session appended there is unseen.
+      widget.view.clearUnseen();
+      return;
+    }
+    if (widget.view.following) widget.view.following = false;
+  }
+
+  /// A ScrollNotification from the transcript's own list, at depth 0. A drag
+  /// holds the list from start to the end of its glide; a move towards earlier
+  /// rows stops following at once, and coming to rest at the end resumes it.
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    if (notification is ScrollStartNotification &&
+        notification.dragDetails != null) {
+      _holding = true;
+    } else if (notification is UserScrollNotification) {
+      switch (notification.direction) {
+        case ScrollDirection.forward:
+          _movingEarlier = true;
+          widget.view.following = false;
+        case ScrollDirection.reverse:
+          _movingEarlier = false;
+        case ScrollDirection.idle:
+          _movingEarlier = false;
+          if (!_held) _settleAtEnd();
+      }
+    } else if (notification is ScrollEndNotification) {
+      if (_held) {
+        _endHold();
+      } else {
+        _movingEarlier = false;
+      }
+    }
+    return false;
+  }
+
+  /// The hold is over: follow when the list rests at the end, and otherwise
+  /// take the reading place anew so an old anchor does not pull it back.
+  void _endHold() {
+    _holding = false;
+    _movingEarlier = false;
+    if (!mounted || !_controller.hasClients) return;
+    final position = _controller.position;
+    if (_atEnd(position)) {
+      _lastPixels = position.pixels;
+      widget.view.following = true;
+      widget.view.clearUnseen();
+      _followSoon();
+    } else {
+      widget.view.following = false;
+      // The rows' boxes are the previous frame's until this frame lays out,
+      // so the reading place is taken after it.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _held || !_controller.hasClients) return;
+        if (widget.view.following) return;
+        _lastPixels = _controller.position.pixels;
+        widget.view.rememberAnchor(_captureAnchor());
+      });
+    }
+  }
+
+  /// Coming to rest outside a drag: follow again when it is at the end.
+  void _settleAtEnd() {
+    if (!mounted || !_controller.hasClients) return;
+    if (!_atEnd(_controller.position)) return;
+    if (widget.view.following) return;
+    widget.view.following = true;
+    widget.view.clearUnseen();
   }
 
   /// The asks pinned after one row: those whose step is this row, and — after
@@ -1595,6 +1684,7 @@ class _TranscriptState extends State<Transcript> {
     // cleared and the rows that are the live end are taken as seen.
     widget.view.clearUnseen();
     _countSeen();
+    _movingEarlier = false;
     widget.view.following = true;
     if (_controller.hasClients) {
       _controller.jumpTo(_controller.position.maxScrollExtent);
@@ -1665,17 +1755,18 @@ class _TranscriptState extends State<Transcript> {
                 ),
               ),
             ),
-          if (widget.store.keptSince case final since?)
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: Layout.pageSide,
-                vertical: Space.s4,
+          if (widget.store.opener == null || widget.store.roots.isEmpty)
+            if (widget.store.keptSince case final since?)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Layout.pageSide,
+                  vertical: Space.s4,
+                ),
+                child: StateMessage.stale(
+                  age: relativeAge(since, widget.now ?? DateTime.now()),
+                  detail: 'Reading it again',
+                ),
               ),
-              child: StateMessage.stale(
-                age: relativeAge(since, widget.now ?? DateTime.now()),
-                detail: 'Reading it again',
-              ),
-            ),
           if (widget.view.findOpen)
             _FindBar(
               view: widget.view,
@@ -1696,122 +1787,131 @@ class _TranscriptState extends State<Transcript> {
               ),
             ),
           Expanded(
-            child: SelectionLayer(
-              selection: _selection,
-              store: widget.store,
-              order: _publishShown(),
-              controller: _controller,
-              child: _rows.isEmpty
-                  ? _asksAlone()
-                  : Builder(
-                      builder: (context) {
-                        final items = _entries;
-                        final heads = _agentHeads();
-                        Widget row(BuildContext context, int index) {
-                          final item = items[index];
-                          final last = index == items.length - 1;
-                          final pinned = _asksFor([item.id, ...item.ids], last);
-                          // A turn's footer follows its last drawn row, which
-                          // is the one before the next turn's first.
-                          final closes =
-                              last || items[index + 1].turnId != item.turnId;
-                          final footer = !closes
-                              ? null
-                              : widget.turnFooter?.call(context, item.turnId);
-                          return Align(
-                            alignment: Alignment.topCenter,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                maxWidth: Layout.reading,
+            child: NotificationListener<ScrollNotification>(
+              onNotification: _onScrollNotification,
+              child: SelectionLayer(
+                selection: _selection,
+                store: widget.store,
+                order: _publishShown(),
+                controller: _controller,
+                child: _rows.isEmpty
+                    ? _asksAlone()
+                    : Builder(
+                        builder: (context) {
+                          final items = _entries;
+                          final heads = _agentHeads();
+                          Widget row(BuildContext context, int index) {
+                            final item = items[index];
+                            final last = index == items.length - 1;
+                            final pinned = _asksFor([
+                              item.id,
+                              ...item.ids,
+                            ], last);
+                            // A turn's footer follows its last drawn row, which
+                            // is the one before the next turn's first.
+                            final closes =
+                                last || items[index + 1].turnId != item.turnId;
+                            final footer = !closes
+                                ? null
+                                : widget.turnFooter?.call(context, item.turnId);
+                            return Align(
+                              alignment: Alignment.topCenter,
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: Layout.reading,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (heads.containsKey(item.id))
+                                      TranscriptSpeaker(
+                                        _kind == TranscriptKind.worker
+                                            ? 'Worker'
+                                            : 'Agent',
+                                        at: heads[item.id],
+                                      )
+                                    // The answer stands clear of the steps.
+                                    else if (!_bubbles &&
+                                        item.kind == ReadingKind.answer)
+                                      const SizedBox(height: Space.s12),
+                                    _itemWidget(item),
+                                    for (final ask in pinned)
+                                      _PinnedAsk(
+                                        indent: widget.asksFlush
+                                            ? 0
+                                            : Sizes.row,
+                                        ask: ask,
+                                        now: widget.now,
+                                        onAnswer: widget.onAnswer,
+                                        namesHost: widget.asksNameHost,
+                                      ),
+                                    ?footer,
+                                    if (last) ..._pending(),
+                                    if (last) ?widget.tail,
+                                  ],
+                                ),
                               ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  if (heads.containsKey(item.id))
-                                    TranscriptSpeaker(
-                                      _kind == TranscriptKind.worker
-                                          ? 'Worker'
-                                          : 'Agent',
-                                      at: heads[item.id],
-                                    )
-                                  // The answer stands clear of the steps.
-                                  else if (!_bubbles &&
-                                      item.kind == ReadingKind.answer)
-                                    const SizedBox(height: Space.s12),
-                                  _itemWidget(item),
-                                  for (final ask in pinned)
-                                    _PinnedAsk(
-                                      indent: widget.asksFlush ? 0 : Sizes.row,
-                                      ask: ask,
-                                      now: widget.now,
-                                      onAnswer: widget.onAnswer,
-                                      namesHost: widget.asksNameHost,
-                                    ),
-                                  ?footer,
-                                  if (last) ..._pending(),
-                                  if (last) ?widget.tail,
-                                ],
-                              ),
-                            ),
-                          );
-                        }
+                            );
+                          }
 
-                        final split = _splitOf(items);
-                        if (split == null) {
-                          return ListView.builder(
+                          final split = _splitOf(items);
+                          if (split == null) {
+                            return ListView.builder(
+                              key: _listKey,
+                              controller: _controller,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: Layout.pageSide,
+                                vertical: Space.s12,
+                              ),
+                              itemCount: items.length,
+                              itemBuilder: row,
+                            );
+                          }
+                          // Two halves growing away from the origin: only what
+                          // is near the window is built, whichever way it goes.
+                          return CustomScrollView(
                             key: _listKey,
                             controller: _controller,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: Layout.pageSide,
-                              vertical: Space.s12,
-                            ),
-                            itemCount: items.length,
-                            itemBuilder: row,
+                            center: _originKey,
+                            slivers: [
+                              SliverPadding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  Layout.pageSide,
+                                  Space.s12,
+                                  Layout.pageSide,
+                                  0,
+                                ),
+                                sliver: SliverList.builder(
+                                  // A sliver out of sight still builds its
+                                  // first child, at every patch: a sliver of
+                                  // space costs nothing where a row does. It
+                                  // has a height, or the list builds past it.
+                                  itemCount: split + 1,
+                                  itemBuilder: (context, index) => index == 0
+                                      ? const SizedBox(height: Space.s2)
+                                      : row(context, split - index),
+                                ),
+                              ),
+                              SliverPadding(
+                                key: _originKey,
+                                padding: const EdgeInsets.fromLTRB(
+                                  Layout.pageSide,
+                                  0,
+                                  Layout.pageSide,
+                                  Space.s12,
+                                ),
+                                sliver: SliverList.builder(
+                                  itemCount: items.length - split,
+                                  itemBuilder: (context, index) =>
+                                      row(context, split + index),
+                                ),
+                              ),
+                            ],
                           );
-                        }
-                        // Two halves growing away from the origin: only what
-                        // is near the window is built, whichever way it goes.
-                        return CustomScrollView(
-                          key: _listKey,
-                          controller: _controller,
-                          center: _originKey,
-                          slivers: [
-                            SliverPadding(
-                              padding: const EdgeInsets.fromLTRB(
-                                Layout.pageSide,
-                                Space.s12,
-                                Layout.pageSide,
-                                0,
-                              ),
-                              sliver: SliverList.builder(
-                                // A sliver out of sight still builds its
-                                // first child, at every patch: a sliver of
-                                // space costs nothing where a row does. It
-                                // has a height, or the list builds past it.
-                                itemCount: split + 1,
-                                itemBuilder: (context, index) => index == 0
-                                    ? const SizedBox(height: Space.s2)
-                                    : row(context, split - index),
-                              ),
-                            ),
-                            SliverPadding(
-                              key: _originKey,
-                              padding: const EdgeInsets.fromLTRB(
-                                Layout.pageSide,
-                                0,
-                                Layout.pageSide,
-                                Space.s12,
-                              ),
-                              sliver: SliverList.builder(
-                                itemCount: items.length - split,
-                                itemBuilder: (context, index) =>
-                                    row(context, split + index),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
+                        },
+                      ),
+              ),
             ),
           ),
         ],

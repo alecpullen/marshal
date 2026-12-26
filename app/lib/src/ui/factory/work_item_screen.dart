@@ -2114,7 +2114,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   Widget _picturesBody(BuildContext context, ItemPicturesModel model) {
     switch (model.kind) {
       case ItemPicturesKind.none:
-        return const SizedBox.shrink();
+        // An item with no pictures still says what the look found when the
+        // worker made none (own screens V6); without a look it draws nothing.
+        if (model.screensLine == null) return const SizedBox.shrink();
+        break;
       case ItemPicturesKind.loading:
         return const Padding(
           padding: EdgeInsets.only(top: Space.s16),
@@ -2134,20 +2137,36 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       case ItemPicturesKind.ready:
         break;
     }
-    if (model.approved.isEmpty && model.shots.isEmpty) {
+    if (model.approved.isEmpty &&
+        model.shots.isEmpty &&
+        model.screensLine == null) {
       return const SizedBox.shrink();
     }
-    final theme = Ember.of(context).isDark ? 'dark' : 'light';
+    final e = Ember.of(context);
+    final theme = e.isDark ? 'dark' : 'light';
     final shots = model.shots;
-    final ready = [
+    // A picture with a confirmed fault comes first, then the ready state at
+    // 390 and 1440 in the theme in force.
+    final faulted = [
       for (final shot in shots)
+        if (model.faultOf(shot) != null) shot,
+    ];
+    final rest = [
+      for (final shot in shots)
+        if (model.faultOf(shot) == null) shot,
+    ];
+    final ready = [
+      for (final shot in rest)
         if (shot.caseName == 'ready' &&
             (shot.width == 390 || shot.width == 1440) &&
             shot.theme == theme)
           shot,
     ];
-    final shown = _showAllPictures ? shots : ready;
-    final hidden = shots.length - ready.length;
+    final shown = _showAllPictures
+        ? [...faulted, ...rest]
+        : [...faulted, ...ready];
+    final hidden = shots.length - shown.length;
+    final line = model.screensLine;
     return Padding(
       padding: const EdgeInsets.only(top: Space.s16),
       child: Column(
@@ -2155,6 +2174,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         children: [
           const Label('Pictures'),
           const SizedBox(height: Space.s8),
+          if (line != null) ...[
+            Text(line, style: e.small.tint(e.muted)),
+            const SizedBox(height: Space.s8),
+          ],
           for (final picture in model.approved)
             Padding(
               padding: const EdgeInsets.only(bottom: Space.s12),
@@ -2167,9 +2190,11 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                 semanticLabel: '${picture.name}, approved picture',
               ),
             ),
-          for (final shot in shown)
+          for (final shot in shown) ...[
             Padding(
-              padding: const EdgeInsets.only(bottom: Space.s12),
+              padding: EdgeInsets.only(
+                bottom: model.faultOf(shot) == null ? Space.s12 : Space.s4,
+              ),
               child: PicturePair(
                 before: shot.before.isEmpty
                     ? null
@@ -2179,6 +2204,17 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                     '${shot.screen}, ${shot.caseName}, ${shot.width}, ${shot.theme}',
               ),
             ),
+            if (model.faultOf(shot) case final fault?)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Space.s12),
+                child: Text(
+                  fault.sure.isEmpty
+                      ? fault.problem
+                      : '${fault.problem} (${fault.sure})',
+                  style: e.small.tint(e.warn),
+                ),
+              ),
+          ],
           if (!_showAllPictures && hidden > 0)
             Align(
               alignment: Alignment.centerLeft,

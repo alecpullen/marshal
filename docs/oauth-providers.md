@@ -18,13 +18,20 @@ interchangeable: the codex endpoint is streaming-only, requires a specific
 
 ## Setup
 
-1. Run `/connect` in the TUI.
-2. Pick **OpenAI (ChatGPT subscription)**.
-3. A browser window opens; sign in with your ChatGPT account.
-4. Marshal stores the resulting tokens in your OS keyring under
-   `marshal:provider:<name>` and proceeds to model selection.
+1. Open the sign-in: in the Studio, **Settings › Connections › Add provider ›
+   ChatGPT subscription** (or **Sign in again** on the row), or in the TUI
+   `/connect` and pick **OpenAI (ChatGPT subscription)**.
+2. Open the page the panel shows on any device and type the short code there;
+   in the TUI press `c` if it started with the browser instead. The page is
+   `auth.openai.com/codex/device`, and the code lasts fifteen minutes.
+3. Once it is approved, Marshal stores the tokens under
+   `marshal:provider:<name>` in your OS keyring, or — on a Linux machine whose
+   keyring cannot keep them — in a private file under `<data dir>/sign-ins/`,
+   and proceeds to model selection.
 
-There is no API key to paste. The provider entry in `config.toml` looks like:
+There is no API key to paste. A machine with no display starts with a code by
+itself, and the browser loopback flow is still offered when you switch to it.
+The provider entry in `config.toml` looks like:
 
 ```toml
 [providers.codex]
@@ -70,7 +77,22 @@ If you need a supported, contractually-backed integration, use the
   rejects `system` input messages.
 - **Refresh is automatic.** A background worker refreshes proactively using
   the server's `earliest_refresh_at` hint, and the provider refreshes inline
-  as a safety net. Both paths share one mutex, so they cannot race.
+  as a safety net. Both paths share one mutex, so they cannot race. Across
+  Marshal processes, a per-sign-in lock file in the data directory ensures
+  only one renewal runs at a time, because ChatGPT replaces the refresh token
+  at each use and refuses the old one.
+- **Where the sign-in is kept.** `[credentials] sign_ins` in the user config
+  is `"auto"` (the default), `"keychain"` (never a file) or `"file"` (always
+  the file); a project config cannot set it. On Linux, auto keeps the token in
+  the keyring when it can save it and read it back within five seconds, and
+  otherwise in a private file `<data dir>/sign-ins/<id>.json` (`0600`, in a
+  `0700` directory). A keyring that prompts or hangs counts as unable, and a
+  file or directory other users can read is refused, not repaired. The file is
+  not encrypted: anything running as your user can read it, as it can the API
+  keys in `config.toml` and Codex's own `auth.json`. A sign-in stays where it
+  was saved, so a renewal of a file-kept sign-in never moves it back to the
+  keyring. On macOS and Windows auto only uses the keychain. `marshal daemon
+  check` reports where a subscription's sign-in is kept.
 - **Re-authentication.** If a refresh is rejected, the provider surfaces an
   auth-required error and the TUI offers a `/connect` hint. ACP sessions get a
   recoverable error naming the TUI, since ACP has no login flow.

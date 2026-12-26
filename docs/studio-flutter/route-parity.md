@@ -209,6 +209,9 @@ until the work it names lands.
 | POST | `/api/models/providers` | createProvider |  |
 | PUT | `/api/models/providers` | setProviders |  |
 | PUT | `/api/models/providers/X/key` | setProviderKey |  |
+| GET | `/api/models/providers/X/sign-in` | providerSignIn |  |
+| POST | `/api/models/providers/X/sign-in` | startProviderSignIn |  |
+| DELETE | `/api/models/providers/X/sign-in` | endProviderSignIn |  |
 | PUT | `/api/models/routing` | setRouting |  |
 | GET | `/api/models/templates` | providerTemplates | the agent's provider catalog, read on the control session; a method-not-found answers an empty list |
 | GET | `/api/models/usage` | planUsage |  |
@@ -310,6 +313,7 @@ until the work it names lands.
 | POST | `/api/sessions/X/commands/X` | runCommand |  |
 | GET | `/api/sessions/X/roster` | sessionRoster |  |
 | GET | `/api/sessions/X/stack` | stack |  |
+| GET | `/api/sessions/X/saved` | savedTranscript | transcript-opens-fast: the stored transcript, read without starting the agent |
 | POST | `/api/sessions/X/steer` | steer |  |
 | POST | `/api/sessions/X/subagents/X/cancel` | cancelSubagent | agent control, decision 2: a live subagent is cancelled from its own thread |
 | POST | `/api/sessions/X/subagents/X/steer` | steerSubagent | agent control, decision 3: a live subagent is steered through its own composer |

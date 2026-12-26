@@ -45,9 +45,9 @@ func newIdleProject(t *testing.T, timeout time.Duration, configure func(*fakePro
 	return &idleProject{fleet: f, pc: pc, fake: fake, timers: timers}
 }
 
-// setIdleLastActive writes a tracked session's last activity through the
-// registry's own map under its lock: there is no setter, and this is the only
-// field a test moves.
+// setIdleLastActive makes at the last moment a tracked session did anything:
+// its last activity and, when a turn has ended, that turn's end. It writes
+// through the registry's own map under its lock, because there is no setter.
 func setIdleLastActive(t *testing.T, reg *Registry, id string, at time.Time) {
 	t.Helper()
 	reg.mu.Lock()
@@ -57,6 +57,9 @@ func setIdleLastActive(t *testing.T, reg *Registry, id string, at time.Time) {
 		t.Fatalf("session %s is not tracked", id)
 	}
 	info.lastActive = at
+	if !info.lastTurnEnd.IsZero() {
+		info.lastTurnEnd = at
+	}
 }
 
 // closedSessions returns the session ids the fake was asked to close.
@@ -249,6 +252,65 @@ func TestARunningSessionIsKept(t *testing.T) {
 	}
 	if !p.pc.reg.sessionTracked(idleSessionID) {
 		t.Fatal("the running session is no longer tracked")
+	}
+}
+
+// TestASessionWithATurnInFlightIsKept: a prompt the bridge sent is not a run
+// in the agent's status, so the registry's own mark keeps the session, however
+// long the turn has worked or waited on a question.
+func TestASessionWithATurnInFlightIsKept(t *testing.T) {
+	p := newIdleProject(t, 30*time.Minute, nil)
+	p.fake.results["session/status"] = map[string]any{}
+	now := time.Now()
+	p.pc.reg.beginTurn(idleSessionID)
+	setIdleLastActive(t, p.pc.reg, idleSessionID, now.Add(-time.Hour))
+
+	if closed := p.fleet.sweepIdleSessions(ctlContext(t), now); len(closed) != 0 {
+		t.Fatalf("closed = %v, want nothing while a turn is in flight", closed)
+	}
+	if got := closedSessions(p.fake); len(got) != 0 {
+		t.Fatalf("the sweep closed a session in the middle of its turn: %v", got)
+	}
+}
+
+// TestALongTurnLeavesTheWholeTimeout: a session whose last activity is older
+// than the timeout, because its turn was long, is kept for the timeout after
+// the turn ends and closed after that.
+func TestALongTurnLeavesTheWholeTimeout(t *testing.T) {
+	p := newIdleProject(t, 30*time.Minute, nil)
+	p.fake.results["session/status"] = map[string]any{}
+	now := time.Now()
+	p.pc.reg.beginTurn(idleSessionID)
+	setIdleLastActive(t, p.pc.reg, idleSessionID, now.Add(-time.Hour))
+	p.pc.reg.endTurn(idleSessionID)
+
+	if closed := p.fleet.sweepIdleSessions(ctlContext(t), now); len(closed) != 0 {
+		t.Fatalf("closed = %v, want nothing just after the turn", closed)
+	}
+	closed := p.fleet.sweepIdleSessions(ctlContext(t), now.Add(31*time.Minute))
+	if len(closed) != 1 || closed[0] != idleSessionID {
+		t.Fatalf("closed = %v, want [%s] once the timeout has passed", closed, idleSessionID)
+	}
+}
+
+// TestCloseIfIdleRechecksTheTurn: a turn that starts between the candidate
+// list and the close keeps the session.
+func TestCloseIfIdleRechecksTheTurn(t *testing.T) {
+	p := newIdleProject(t, 30*time.Minute, nil)
+	now := time.Now()
+	cutoff := now.Add(-30 * time.Minute)
+	setIdleLastActive(t, p.pc.reg, idleSessionID, now.Add(-time.Hour))
+	if got := p.pc.reg.idleCandidates(cutoff); len(got) != 1 {
+		t.Fatalf("candidates = %v, want the session", got)
+	}
+	p.pc.reg.beginTurn(idleSessionID)
+
+	closed, err := p.pc.reg.closeIfIdle(ctlContext(t), idleSessionID, cutoff)
+	if err != nil {
+		t.Fatalf("closeIfIdle: %v", err)
+	}
+	if closed {
+		t.Fatal("closeIfIdle closed a session whose turn had started")
 	}
 }
 

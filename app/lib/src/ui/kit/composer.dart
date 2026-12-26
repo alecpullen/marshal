@@ -367,10 +367,12 @@ class Composer extends StatelessWidget {
     return KeyEventResult.handled;
   }
 
-  /// [send] under the words that say which keys do it, where keys are typed,
-  /// or the words that say why it is off.
+  /// [send] under the words that say which keys do it, where keys are typed.
+  /// A disabled button carries its own reason, so it needs no second tip.
   Widget _sendTip(BuildContext context, Widget send) =>
-      _softKeyboard || MediaQuery.sizeOf(context).width < Layout.narrow
+      _softKeyboard ||
+          MediaQuery.sizeOf(context).width < Layout.narrow ||
+          onSend == null
       ? send
       : Tip(
           message: sendBlocked ?? 'Enter to send, Shift+Enter for a new line',
@@ -727,6 +729,7 @@ class Composer extends StatelessWidget {
                               icon: Glyphs.arrow_up,
                               semanticLabel:
                                   sendBlocked ?? (running ? 'Steer' : 'Send'),
+                              reason: sendBlocked,
                               onTap: onSend,
                             )
                           : Btn.primary(
@@ -734,6 +737,7 @@ class Composer extends StatelessWidget {
                               icon: Glyphs.arrow_up,
                               semanticLabel:
                                   sendBlocked ?? (running ? 'Steer' : 'Send'),
+                              reason: sendBlocked,
                               onTap: onSend,
                             ),
                     ),

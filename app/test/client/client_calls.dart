@@ -399,7 +399,16 @@ const Map<String, String> clientCalls = {
   'projectSettings': 'live/hosts_projects_test.dart',
   'promoteMemory': 'live/library_test.dart',
   'prompt': 'live/fleet_test.dart',
+  'providerSignIn':
+      'requests only: a sign-in needs the device endpoints the fixture does '
+      'not serve',
   'providerTemplates': 'live/settings_test.dart',
+  'startProviderSignIn':
+      'requests only: a sign-in needs the device endpoints the fixture does '
+      'not serve',
+  'endProviderSignIn':
+      'requests only: signing out reaches the subscription store the fixture '
+      'does not hold',
   'planUsage':
       'requests only: no screen reads it yet, and a reading needs a provider '
       'with a usage reader the fixture does not configure',
@@ -502,6 +511,8 @@ const Map<String, String> clientCalls = {
   'saveRecipe': 'live/automations_test.dart',
   'saveSchedule': 'live/automations_test.dart',
   'saveWorkingDraft': 'live/factory_test.dart',
+  'savedTranscript':
+      'requests only: the saved read is covered by the bridge tests',
   'scanPlugin': 'requests only: a plugin scan needs a staged archive on disk',
   'schedules': 'live/automations_test.dart',
   'secrets': 'live/settings_test.dart',
@@ -551,6 +562,8 @@ const Map<String, String> clientCalls = {
   'skills': 'live/library_test.dart',
   'spawn': 'live/fleet_test.dart',
   'stack': 'live/fleet_test.dart',
+  'stackRead':
+      'requests only: the live suite reads a transcript through `stack`',
   'startBacklogEntry':
       'requests only: the backlog store is per-project state the fixture '
       'does not seed',

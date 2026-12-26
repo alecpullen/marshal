@@ -191,7 +191,12 @@ class TalkList extends StatefulWidget {
     required this.watchHost,
     this.watchedItems,
     this.state,
+    this.onWarm,
   });
+
+  /// Reads a conversation's transcript ahead of its page (spec F5). Null reads
+  /// none.
+  final Future<void> Function(String host, String sessionId)? onWarm;
 
   final TalkDesk desk;
 
@@ -281,6 +286,12 @@ class _TalkListState extends State<TalkList> {
           age: at == null ? null : relativeAge(at, widget.now),
           ageTip: at == null ? null : exactTimeLabel(at),
           selected: place.talk == thread.id,
+          onIntent:
+              widget.onWarm == null ||
+                  thread.sessionID == null ||
+                  thread.sessionID!.isEmpty
+              ? null
+              : () => widget.onWarm!(entry.host, thread.sessionID!),
           onTap: () =>
               widget.onOpen(Place.talk(host: entry.host, id: thread.id)),
           choices: talkChoices(

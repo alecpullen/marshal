@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart'
-    show BridgeUnreachable, Request, Response, Transport;
+    show BridgeFailure, BridgeUnreachable, Request, Response, Transport;
 import 'package:marshal_app/src/model/connections_model.dart';
 import 'package:marshal_app/src/model/provider_usage_model.dart';
 
@@ -449,6 +449,200 @@ void main() {
       expect(row.balances, isEmpty);
       expect(row.usageAge, isNull);
       expect(row.usageError, isNull);
+    });
+  });
+
+  group('a subscription provider', () {
+    Future<(ConnectionsModel, FakeBridge)> modelFor(
+      Map<String, Map<String, dynamic>> providers, {
+      FakeReply Function()? templates,
+      FakeReply Function()? signIn,
+    }) async {
+      final box = await socketBridge();
+      final bridge = box.bridge;
+      bridge
+        ..reply('GET', '/api/repos', const FakeReply(200, body: '[]'))
+        ..reply('GET', '/api/credentials', const FakeReply(200, body: '[]'))
+        ..reply(
+          'GET',
+          '/api/models',
+          FakeReply(
+            200,
+            body: jsonEncode({
+              'providers': providers,
+              'models': <String, dynamic>{},
+              'overrides': <String, dynamic>{},
+              'discovered': <String, dynamic>{},
+              'customAgents': <String>[],
+              'budgets': {
+                'dailyUsd': 0,
+                'perAgentUsd': 0,
+                'onDailyCap': 'pause',
+                'onAgentCap': 'pause',
+              },
+            }),
+          ),
+        )
+        ..reply(
+          'GET',
+          '/api/models/templates',
+          (templates ??
+              () => FakeReply(
+                200,
+                body: jsonEncode([
+                  {
+                    'id': 'openai-codex',
+                    'label': 'OpenAI (ChatGPT subscription)',
+                    'type': 'openai_codex',
+                    'baseUrl': 'https://chatgpt.com/backend-api',
+                    'auth': 'oauth',
+                    'toolCalling': true,
+                  },
+                ]),
+              ))(),
+        )
+        ..reply(
+          'PUT',
+          '/api/models/providers',
+          const FakeReply(200, body: '{}'),
+        );
+      if (signIn != null) {
+        for (final name in ['codex-sub', 'openai-codex']) {
+          bridge.reply('GET', '/api/models/providers/$name/sign-in', signIn());
+        }
+        bridge.reply(
+          'DELETE',
+          '/api/models/providers/codex-sub/sign-in',
+          FakeReply(200, body: jsonEncode({'state': 'out', 'kept': 'file'})),
+        );
+      }
+      final model = ConnectionsModel(BridgeClient(box.transport));
+      await model.load();
+      return (model, bridge);
+    }
+
+    Map<String, Map<String, dynamic>> codexProvider() => {
+      'codex-sub': {
+        'type': 'openai_codex',
+        'baseUrl': 'https://chatgpt.com/backend-api',
+        'toolCalling': true,
+        'template': 'openai-codex',
+        'auth': 'oauth',
+        'hasKey': false,
+        'keySource': 'none',
+      },
+    };
+
+    test('a subscription that is signed out needs attention', () async {
+      HttpOverrides.global = null;
+      final (model, _) = await modelFor(
+        codexProvider(),
+        signIn: () =>
+            FakeReply(200, body: jsonEncode({'state': 'out', 'kept': 'file'})),
+      );
+      addTearDown(model.dispose);
+      final row = model.items.singleWhere((one) => one.id == 'codex-sub');
+      expect(row.signIn?.state, 'out');
+      expect(row.needsAttention, isTrue);
+      expect(row.value, 'Signed out');
+      expect(row.facts, contains(('Kept in', 'a private file')));
+      expect(row.facts.any((fact) => fact.$1 == 'Key'), isFalse);
+    });
+
+    test('removing a subscription signs it out first', () async {
+      HttpOverrides.global = null;
+      final (model, bridge) = await modelFor(
+        codexProvider(),
+        signIn: () => FakeReply(
+          200,
+          body: jsonEncode({'state': 'in', 'kept': 'file', 'plan': 'plus'}),
+        ),
+      );
+      addTearDown(model.dispose);
+      await model.removeProvider('codex-sub');
+
+      final writes = bridge.requests
+          .where((r) => r.method != 'GET')
+          .map((r) => '${r.method} ${r.uri}')
+          .toList();
+      expect(writes.first, 'DELETE /api/models/providers/codex-sub/sign-in');
+      expect(writes.last, 'PUT /api/models/providers');
+
+      // A sign-out that fails stops the removal and is shown.
+      final box = await socketBridge();
+      final failing = box.bridge
+        ..reply('GET', '/api/repos', const FakeReply(200, body: '[]'))
+        ..reply('GET', '/api/credentials', const FakeReply(200, body: '[]'))
+        ..reply(
+          'GET',
+          '/api/models',
+          FakeReply(
+            200,
+            body: jsonEncode({
+              'providers': codexProvider(),
+              'models': <String, dynamic>{},
+              'overrides': <String, dynamic>{},
+              'discovered': <String, dynamic>{},
+              'customAgents': <String>[],
+              'budgets': {
+                'dailyUsd': 0,
+                'perAgentUsd': 0,
+                'onDailyCap': 'pause',
+                'onAgentCap': 'pause',
+              },
+            }),
+          ),
+        )
+        ..reply(
+          'GET',
+          '/api/models/templates',
+          FakeReply(
+            200,
+            body: jsonEncode([
+              {
+                'id': 'openai-codex',
+                'label': 'OpenAI (ChatGPT subscription)',
+                'type': 'openai_codex',
+                'auth': 'oauth',
+              },
+            ]),
+          ),
+        )
+        ..reply(
+          'GET',
+          '/api/models/providers/codex-sub/sign-in',
+          FakeReply(200, body: jsonEncode({'state': 'in', 'kept': 'file'})),
+        )
+        ..reply(
+          'DELETE',
+          '/api/models/providers/codex-sub/sign-in',
+          const FakeReply(500, body: '{"error":"the host did not answer"}'),
+        );
+      final second = ConnectionsModel(BridgeClient(box.transport));
+      addTearDown(second.dispose);
+      await second.load();
+      await expectLater(
+        second.removeProvider('codex-sub'),
+        throwsA(isA<BridgeFailure>()),
+      );
+      expect(
+        failing.requests.where(
+          (r) => r.method == 'PUT' && r.uri == '/api/models/providers',
+        ),
+        isEmpty,
+      );
+    });
+
+    test('an older host offers no subscription', () async {
+      HttpOverrides.global = null;
+      final (model, _) = await modelFor(
+        const {},
+        signIn: () => const FakeReply(501, body: '{"error":"not found"}'),
+      );
+      addTearDown(model.dispose);
+      expect(model.subscriptionsSupported, isFalse);
+      expect(model.templates.single.subscription, isFalse);
+      expect(model.items, isEmpty);
     });
   });
 }

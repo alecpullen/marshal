@@ -64,7 +64,10 @@ import 'src/model/new_work_model.dart';
 import 'src/model/parked_transcript_store.dart';
 import 'src/model/per_host.dart';
 import 'src/model/place.dart';
+import 'src/model/now_data.dart';
+import 'src/model/now_model.dart' show nowGroups;
 import 'src/model/place_host.dart' show placeHost, readOwner;
+import 'src/model/tray_glance.dart';
 import 'src/model/plan_handoff_model.dart';
 import 'src/model/project_friction_model.dart';
 import 'src/model/project_model.dart';
@@ -82,6 +85,7 @@ import 'src/model/session_access_model.dart';
 import 'src/model/share_model.dart';
 import 'src/model/signals_store.dart';
 import 'src/model/stack_store.dart';
+import 'src/model/transcript_warmer.dart';
 import 'src/model/thread_inspector_models.dart';
 import 'src/model/talk_desk.dart';
 import 'src/model/thread_ref.dart' as threads;
@@ -233,10 +237,15 @@ Future<void> main([List<String> args = const []]) async {
   // it answered on, and its reads are what the Overview's card and the inbox's
   // network and draft asks come from.
   late final SignalsStore signals;
+  // Transcripts as they were last shown, so one opened again is drawn at once.
+  // The warmer and every page share this one cache: what was read ahead is
+  // what the page reads (spec F5).
+  final stacks = StackCache();
   // The threads with Marshal on every host, and the boxes they are written in.
   final talks = TalkDesk(
     store: store,
     clientFor: (name) => _clientFor(hosts, name),
+    stacks: stacks,
     pick: pickTextFile,
     readPreference: preferenceStore?.read,
     writePreference: preferenceStore?.write,
@@ -392,12 +401,17 @@ Future<void> main([List<String> args = const []]) async {
     fleet: store,
   );
   final page = kIsWeb ? startPlaceFromPage(Uri.base) : null;
-  // Transcripts as they were last shown, so one opened again is drawn at once.
-  final stacks = StackCache();
+  final warmer = TranscriptWarmer(
+    cache: stacks,
+    saved: (host, sessionId) =>
+        _clientFor(hosts, host).savedTranscript(sessionId),
+    stack: (host, sessionId) => _clientFor(hosts, host).stackRead(sessionId),
+  );
   final services = StudioServices(
     talks: talks,
     fleet: FleetServices(
       store: store,
+      warm: warmer.warm,
       // A thread place opens its own session's transcript on the client
       // that reaches its host (F3): the same client the inbox answers with.
       // A session is opened on the bridge before it is followed, because a
@@ -410,6 +424,7 @@ Future<void> main([List<String> args = const []]) async {
           thread.id,
           cache: stacks,
           host: thread.host,
+          saved: () => client.savedTranscript(thread.id),
           opener: thread.kind == threads.ThreadKind.session
               ? () => sessionOpens.open(
                   thread.host,
@@ -1069,6 +1084,16 @@ Future<void> main([List<String> args = const []]) async {
     await startTray(
       mode: kIsWeb ? null : appMode,
       hosts: () => trayHostLines(hosts),
+      glances: () => trayGlancesOf(
+        hosts: hosts,
+        store: store,
+        inbox: inbox,
+        factory: factory,
+        inference: inference,
+      ),
+      openPlace: sections.openFromNotification,
+      setPaused: (host, paused) =>
+          paused ? factory.pause(host) : factory.resume(host),
       onTrayUnavailable: (reason) =>
           preferenceStore?.write(trayUnavailablePreference, reason),
     );
@@ -1084,6 +1109,51 @@ List<TrayHostLine> trayHostLines(HostRegistry hosts) => [
   for (final host in hosts.hosts)
     TrayHostLine(name: host.name, reach: _trayReach(host.reach)),
 ];
+
+/// Every host as the tray's menu shows it, from what the Studio already holds.
+///
+/// It is the app's own read, handed to the tray so the tray opens no socket
+/// for it: Now's groups for what needs a person and what runs, the
+/// Inference panel's providers, and each host's factory health for its pause.
+List<TrayHostGlance> trayGlancesOf({
+  required HostRegistry hosts,
+  required FleetStore store,
+  required InboxModel inbox,
+  required FactoryStore factory,
+  required InferenceModel inference,
+}) {
+  final hostStates = <TrayHostState>[
+    for (final host in hosts.hosts)
+      (
+        name: host.name,
+        connected: host.reach == HostReach.live,
+        state: TrayHostLine(
+          name: host.name,
+          reach: _trayReach(host.reach),
+        ).words,
+      ),
+  ];
+  final (:floor, :statuses) = nowDataOf(
+    store: store,
+    inbox: inbox,
+    factory: factory,
+  );
+  final groups = nowGroups(
+    asks: inbox.asks,
+    orders: floor.allOrders,
+    statuses: statuses,
+    now: store.now,
+  );
+  return trayGlances(
+    hosts: hostStates,
+    groups: groups,
+    orders: floor.allOrders,
+    statuses: statuses,
+    providersOn: inference.providersOn,
+    healthOf: factory.healthOf,
+    now: store.now,
+  );
+}
 
 /// The fleet's reach in the tray's words. A host still dialling has not
 /// answered, which is the same thing the menu can say of one that has stopped:

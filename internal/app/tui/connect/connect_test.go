@@ -876,28 +876,196 @@ func TestOAuthCopyLinkCopiesFullURL(t *testing.T) {
 	m.oauthDisplay = &oauthDisplay{}
 	full := "https://auth.openai.com/oauth/authorize?state=" + strings.Repeat("x", 180) + "&code_challenge=complete"
 	m.oauthDisplay.ShowURL(full)
-	if view := ansi.Strip(m.View(80, 24)); !strings.Contains(view, "[c] Copy sign-in link") {
-		t.Fatalf("missing copy action: %s", view)
+	if view := ansi.Strip(m.View(80, 24)); !strings.Contains(view, "[c] Sign in with a code instead") {
+		t.Fatalf("missing code action: %s", view)
 	}
-	for _, key := range []tea.KeyPressMsg{tea.KeyPressMsg{Code: 'c'}, tea.KeyPressMsg{Code: tea.KeyEnter}} {
-		_, cmd := m.Update(key)
-		if cmd == nil {
-			t.Fatal("copy action returned no command")
-		}
-		msg, ok := cmd().(CopyLinkMsg)
-		if !ok || msg.URL != full {
-			t.Fatalf("copy action did not preserve the complete URL: %T", msg)
-		}
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("copy action returned no command")
+	}
+	msg, ok := cmd().(CopyLinkMsg)
+	if !ok || msg.URL != full {
+		t.Fatalf("copy action did not preserve the complete URL: %T", msg)
 	}
 }
 
 func TestOAuthCopyWaitsForURL(t *testing.T) {
 	m := newTestWizard(t, Opts{Cfg: config.Default()})
 	m.step = stepOAuthLogin
-	_, cmd := m.Update(tea.KeyPressMsg{Code: 'c'})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd != nil {
 		t.Fatal("copy should wait until the authorization URL exists")
 	}
+}
+
+// waitLoginStarted waits until the prompt host has seen n login attempts.
+func waitLoginStarted(t *testing.T, h *promptLoginHost, n int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		h.mu.Lock()
+		got := len(h.started)
+		h.mu.Unlock()
+		if got >= n {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("login did not start %d attempts", n)
+}
+
+// TestCSwitchesToACode: c on the sign-in step stops the browser attempt and
+// starts one with a code, and the panel shows the page, the code and the
+// waiting line.
+func TestCSwitchesToACode(t *testing.T) {
+	cfg := config.Default()
+	cfg.Privacy.RemoteProvidersAllowed = true
+	opener := &stubOpener{}
+	host := newPromptLoginHost(testHost(t, newMemAuth()))
+	m := newTestWizard(t, Opts{Cfg: cfg, Host: host, OpenBrowser: opener.open})
+	m, cmd := m.Update(pickerPicked("openai-codex"))
+	if m.step != stepOAuthLogin || m.oauthCode {
+		t.Fatalf("step = %v oauthCode = %v, want a browser attempt", m.step, m.oauthCode)
+	}
+	go func() { cmd() }()
+	waitLoginStarted(t, host, 1)
+	openedBefore := len(opener.snapshot())
+	oldGen := m.oauthGen
+
+	m, codeCmd := m.Update(tea.KeyPressMsg{Code: 'c'})
+	if codeCmd == nil {
+		t.Fatal("c started no code attempt")
+	}
+	if !m.oauthCode {
+		t.Fatal("c did not switch the attempt to a code")
+	}
+	if m.oauthGen == oldGen {
+		t.Fatal("c did not advance the attempt generation")
+	}
+	go func() { codeCmd() }()
+	waitLoginStarted(t, host, 2)
+	host.mu.Lock()
+	codeOpts := host.started[1]
+	host.mu.Unlock()
+	if !codeOpts.Code {
+		t.Fatalf("second attempt options = %+v, want Code", codeOpts)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for m.oauthPrompt().Code == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	view := ansi.Strip(m.View(80, 24))
+	for _, want := range []string{"https://auth.example/device", "WXKT-4R9QZ", "Waiting for you to approve it"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("code panel missing %q:\n%s", want, view)
+		}
+	}
+	if got := len(opener.snapshot()); got != openedBefore {
+		t.Fatalf("a code attempt opened a browser: %d -> %d", openedBefore, got)
+	}
+	m.stopOAuth()
+}
+
+// TestNoDisplayStartsWithACode: a session with no display cannot open a
+// browser for the loopback flow, so it starts with a code and its timeout is
+// the code's fifteen minutes.
+func TestNoDisplayStartsWithACode(t *testing.T) {
+	old := hasOAuthDisplay
+	hasOAuthDisplay = func() bool { return false }
+	t.Cleanup(func() { hasOAuthDisplay = old })
+	cfg := config.Default()
+	cfg.Privacy.RemoteProvidersAllowed = true
+	opener := &stubOpener{}
+	host := newPromptLoginHost(testHost(t, newMemAuth()))
+	m := newTestWizard(t, Opts{Cfg: cfg, Host: host, OpenBrowser: opener.open})
+	m, cmd := m.Update(pickerPicked("openai-codex"))
+	if m.step != stepOAuthLogin || !m.oauthCode {
+		t.Fatalf("step = %v oauthCode = %v, want a code attempt at once", m.step, m.oauthCode)
+	}
+	go func() { cmd() }()
+	waitLoginStarted(t, host, 1)
+	host.mu.Lock()
+	opts := host.started[0]
+	deadline := host.deadlines[0]
+	host.mu.Unlock()
+	if !opts.Code {
+		t.Fatalf("options = %+v, want Code", opts)
+	}
+	if left := time.Until(deadline); left < 14*time.Minute || left > 15*time.Minute+time.Second {
+		t.Fatalf("code attempt timeout = %v, want about 15 minutes", left)
+	}
+	if got := opener.snapshot(); len(got) != 0 {
+		t.Fatalf("a code-only session opened a browser: %v", got)
+	}
+	m.stopOAuth()
+}
+
+// TestLeavingEndsACodeSignIn: Esc ends a code attempt's context, and its late
+// result cannot advance the wizard.
+func TestLeavingEndsACodeSignIn(t *testing.T) {
+	old := hasOAuthDisplay
+	hasOAuthDisplay = func() bool { return false }
+	t.Cleanup(func() { hasOAuthDisplay = old })
+	cfg := config.Default()
+	cfg.Privacy.RemoteProvidersAllowed = true
+	host := newPromptLoginHost(testHost(t, newMemAuth()))
+	m := newTestWizard(t, Opts{Cfg: cfg, Host: host, OpenBrowser: func(string) error { return nil }})
+	m, cmd := m.Update(pickerPicked("openai-codex"))
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	waitLoginStarted(t, host, 1)
+	gen := m.oauthGen
+
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	select {
+	case err := <-host.ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("code sign-in ended with %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("leaving did not end the code sign-in's context")
+	}
+	var msg tea.Msg
+	select {
+	case msg = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the code sign-in command did not return")
+	}
+	updated, _ := m.Update(msg)
+	if updated.step == stepProbing || updated.step == stepPickModel {
+		t.Fatalf("a cancelled code sign-in advanced the wizard to %v", updated.step)
+	}
+	if updated.oauthGen == gen {
+		t.Errorf("leaving did not advance the attempt generation (%d)", gen)
+	}
+}
+
+// TestALateBrowserResultIsIgnoredAfterC: a result from the browser attempt
+// that c replaced must not advance the wizard.
+func TestALateBrowserResultIsIgnoredAfterC(t *testing.T) {
+	cfg := config.Default()
+	cfg.Privacy.RemoteProvidersAllowed = true
+	host := newPromptLoginHost(testHost(t, newMemAuth()))
+	m := newTestWizard(t, Opts{Cfg: cfg, Host: host, OpenBrowser: func(string) error { return nil }})
+	m, cmd := m.Update(pickerPicked("openai-codex"))
+	go func() { cmd() }()
+	waitLoginStarted(t, host, 1)
+	oldGen := m.oauthGen
+	name := m.providerName
+
+	m, codeCmd := m.Update(tea.KeyPressMsg{Code: 'c'})
+	if codeCmd == nil {
+		t.Fatal("c started no code attempt")
+	}
+	go func() { codeCmd() }()
+	waitLoginStarted(t, host, 2)
+
+	updated, _ := m.Update(OAuthDoneMsg{Provider: name, Gen: oldGen})
+	if updated.step != stepOAuthLogin {
+		t.Fatalf("late browser result advanced to %v, want stepOAuthLogin", updated.step)
+	}
+	m.stopOAuth()
 }
 
 // oauthURLTail is the end of longOAuthURL. A page that ends at the URL's end
@@ -950,7 +1118,7 @@ func oauthURLRows(view string) []string {
 		case !inURL:
 		case row == "",
 			strings.Contains(row, "URL lines"),
-			strings.HasPrefix(row, "[c] Copy"),
+			strings.HasPrefix(row, "[c] Sign in with a code"),
 			strings.Contains(row, "Waiting for you"),
 			strings.Contains(row, "Opening your browser"):
 			inURL = false
@@ -995,8 +1163,8 @@ func TestOAuthLoginLongURLPagesToTheEnd(t *testing.T) {
 		if got := lipgloss.Height(view); got > h {
 			t.Fatalf("frame is %d rows tall, want at most %d:\n%s", got, h, plain)
 		}
-		if !strings.Contains(plain, "[c] Copy sign-in link") || !strings.Contains(plain, "[Esc] cancel") {
-			t.Fatalf("copy and cancel instructions are not both visible:\n%s", plain)
+		if !strings.Contains(plain, "[c] Sign in with a code instead") || !strings.Contains(plain, "[Esc] cancel") {
+			t.Fatalf("code and cancel instructions are not both visible:\n%s", plain)
 		}
 		rows := oauthURLRows(view)
 		if len(rows) == 0 {
@@ -2574,6 +2742,43 @@ func TestAllProviderResultDoesNotReopenLaterWizardStep(t *testing.T) {
 	}
 }
 
+// promptLoginHost records each sign-in attempt, shows its prompt at once,
+// and blocks until its context ends.
+type promptLoginHost struct {
+	acpclient.Host
+	mu        sync.Mutex
+	started   []acpclient.LoginOptions
+	deadlines []time.Time
+	ended     chan error
+}
+
+func newPromptLoginHost(host acpclient.Host) *promptLoginHost {
+	return &promptLoginHost{Host: host, ended: make(chan error, 4)}
+}
+
+func (h *promptLoginHost) PrepareProviderLogin(context.Context, string) error { return nil }
+
+func (h *promptLoginHost) LoginProvider(ctx context.Context, _ string, opts acpclient.LoginOptions, show func(acpclient.LoginPrompt)) error {
+	deadline, _ := ctx.Deadline()
+	h.mu.Lock()
+	h.started = append(h.started, opts)
+	h.deadlines = append(h.deadlines, deadline)
+	h.mu.Unlock()
+	if opts.Code {
+		show(acpclient.LoginPrompt{
+			URL:       "https://auth.example/device",
+			Code:      "WXKT-4R9QZ",
+			ExpiresAt: time.Now().Add(15 * time.Minute),
+		})
+	} else {
+		show(acpclient.LoginPrompt{URL: "https://auth.example/authorize"})
+	}
+	<-ctx.Done()
+	err := ctx.Err()
+	h.ended <- err
+	return err
+}
+
 // blockingLoginHost is a client host whose browser login blocks until its
 // context is cancelled, which is what lets a test observe cancellation
 // rather than a flow that finished on its own.
@@ -2586,7 +2791,7 @@ type blockingLoginHost struct {
 
 func (h *blockingLoginHost) PrepareProviderLogin(context.Context, string) error { return nil }
 
-func (h *blockingLoginHost) LoginProvider(ctx context.Context, _ string, _ func(url string)) error {
+func (h *blockingLoginHost) LoginProvider(ctx context.Context, _ string, _ acpclient.LoginOptions, _ func(acpclient.LoginPrompt)) error {
 	h.once.Do(func() { close(h.started) })
 	<-ctx.Done()
 	err := ctx.Err()

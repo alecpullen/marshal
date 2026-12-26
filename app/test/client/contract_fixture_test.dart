@@ -34,9 +34,11 @@ const _fixtures = [
   'planner',
   'projectsettings',
   'projects',
+  'provider_sign_in',
   'providerusage',
   'recipes',
   'runs',
+  'savedtranscript',
   'schedules',
   'secrets',
   'session',
@@ -193,6 +195,10 @@ final _codecs = <String, _Codec>{
       FactorySecondLook.fromJson(_object(json)).toJson(),
   'FactoryNitSecondLook': (json) =>
       FactoryNitSecondLook.fromJson(_object(json)).toJson(),
+  'FactoryScreensLook': (json) =>
+      FactoryScreensLook.fromJson(_object(json)).toJson(),
+  'FactoryScreensFault': (json) =>
+      FactoryScreensFault.fromJson(_object(json)).toJson(),
   'EditSnapshot': (json) => EditSnapshot.fromJson(_object(json)).toJson(),
   'SelectedFile': (json) => SelectedFile.fromJson(_object(json)).toJson(),
   'ReviewFinding': (json) => ReviewFinding.fromJson(_object(json)).toJson(),
@@ -377,6 +383,7 @@ final _codecs = <String, _Codec>{
   'ProbeRequest': (json) => ProbeRequest.fromJson(_object(json)).toJson(),
   'ProbeResult': (json) => ProbeResult.fromJson(_object(json)).toJson(),
   'ProviderKey': (json) => ProviderKey.fromJson(_object(json)).toJson(),
+  'ProviderSignIn': (json) => ProviderSignIn.fromJson(_object(json)).toJson(),
   'ProviderTemplate': (json) =>
       ProviderTemplate.fromJson(_object(json)).toJson(),
   'ProviderView': (json) => ProviderView.fromJson(_object(json)).toJson(),
@@ -450,6 +457,13 @@ final _codecs = <String, _Codec>{
   // factorytranscript.json
   'FactoryWorkerTranscript': (json) =>
       FactoryWorkerTranscript.fromJson(_object(json)).toJson(),
+  // savedtranscript.json
+  'SavedTranscriptSaved': (json) =>
+      SavedTranscript.fromJson(_object(json)).toJson(),
+  'SavedTranscriptLive': (json) =>
+      SavedTranscript.fromJson(_object(json)).toJson(),
+  'SavedTranscriptUnavailable': (json) =>
+      SavedTranscript.fromJson(_object(json)).toJson(),
   // statuslinks.json
   'StatusLink': (json) => StatusLink.fromJson(_object(json)).toJson(),
   'StatusLinkCreate': (json) =>

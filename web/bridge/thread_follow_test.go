@@ -329,6 +329,18 @@ func TestThreadIsNotWokenDuringATurn(t *testing.T) {
 	if !ok {
 		t.Fatal("the thread has no live registry after its first wake")
 	}
+	// The first update clearing from pending only means its turn was admitted,
+	// not that the turn ended: endTurn clears Busy once the agent answers. Wait
+	// for that ending before holding the session busy, so the end cannot land
+	// after the mark. endTurn writes ownTurn, accepting and Busy, and busySince
+	// last under reg.mu; a false Busy with a zero busySince is the end of the
+	// turn rather than the moment before it.
+	waitFor(t, 5*time.Second, "the first turn to end", func() bool {
+		reg.mu.Lock()
+		defer reg.mu.Unlock()
+		info, ok := reg.sessions[current.SessionID]
+		return ok && !info.Busy && !info.ownTurn && !info.accepting && info.busySince.IsZero()
+	})
 	reg.mu.Lock()
 	info := reg.sessions[current.SessionID]
 	info.Busy = true

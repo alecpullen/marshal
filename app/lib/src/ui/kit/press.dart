@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
@@ -32,9 +35,15 @@ class Press extends StatefulWidget {
     this.semanticHint,
     this.selected = false,
     this.ringInside = false,
+    this.onIntent,
   });
 
   final VoidCallback? onTap;
+
+  /// Told once when the pointer has rested on the control for `Motion.fast`, or
+  /// when it is pressed, whichever is first: a person is about to open it. It is
+  /// told again only after the pointer has left. It changes nothing on screen.
+  final VoidCallback? onIntent;
 
   /// Draws the control for its current state.
   final Widget Function(BuildContext context, PressState state) builder;
@@ -64,6 +73,42 @@ class Press extends StatefulWidget {
 class _PressState extends State<Press> {
   bool _hovered = false;
   bool _focused = false;
+  Timer? _intent;
+  bool _told = false;
+
+  /// Tells [Press.onIntent] that the person is about to open the control, once
+  /// until the pointer has left it.
+  void _tellIntent() {
+    _intent?.cancel();
+    _intent = null;
+    if (_told || widget.onTap == null || widget.onIntent == null) return;
+    _told = true;
+    widget.onIntent!();
+  }
+
+  void _arm() {
+    if (widget.onTap == null || widget.onIntent == null) return;
+    _intent?.cancel();
+    _intent = Timer(Motion.fast, _tellIntent);
+  }
+
+  void _enter() {
+    setState(() => _hovered = true);
+    _arm();
+  }
+
+  void _exit() {
+    setState(() => _hovered = false);
+    _intent?.cancel();
+    _intent = null;
+    _told = false;
+  }
+
+  @override
+  void dispose() {
+    _intent?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -119,12 +164,31 @@ class _PressState extends State<Press> {
         },
         // Hover is the mouse's alone, whatever the focus highlight mode.
         child: MouseRegion(
-          onEnter: (_) => setState(() => _hovered = true),
-          onExit: (_) => setState(() => _hovered = false),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.onTap,
-            child: child,
+          onEnter: (_) => _enter(),
+          onExit: (_) => _exit(),
+          child: Listener(
+            // The primary button is what opens a row. A secondary click
+            // opens its menu, and a middle click is no intent to open it.
+            // A drag-scroll press reports the primary button and cannot be
+            // told apart at pointer-down.
+            onPointerDown: (event) {
+              if (event.buttons != kPrimaryButton) return;
+              _tellIntent();
+            },
+            // A touch has no hover-exit: let the next tap tell it again. A
+            // mouse that is still resting on the control keeps it told, as
+            // the doc promises.
+            onPointerUp: (_) {
+              if (!_hovered) _told = false;
+            },
+            onPointerCancel: (_) {
+              if (!_hovered) _told = false;
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              child: child,
+            ),
           ),
         ),
       ),

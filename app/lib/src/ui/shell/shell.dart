@@ -26,6 +26,7 @@ import '../../model/marshal_model.dart';
 import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/new_work_model.dart';
+import '../../model/now_data.dart';
 import '../../model/now_model.dart'
     show
         FactoryItemStatus,
@@ -254,7 +255,12 @@ class Shell extends StatefulWidget {
     this.projectFilter,
     this.onProjectFilter,
     this.hostLanes = const {},
+    this.onWarm,
   });
+
+  /// Reads a conversation's transcript ahead of its page (spec F5). Null reads
+  /// none.
+  final Future<void> Function(String host, String sessionId)? onWarm;
 
   /// Whether Work's address names an item no host holds: a phone then draws the
   /// list with its notice, and keeps the tab bar under it.
@@ -862,6 +868,7 @@ class _ShellState extends State<Shell> {
         : (project) => _leave(() => widget.onProjectFilter!(project)),
     onOpenProjectPage: (place) => _leave(() => widget.onSelect(place)),
     lanes: widget.hostLanes,
+    onWarm: widget.onWarm,
   );
 
   /// The place's content, handed the shell's one way of leaving: the sidebar,
@@ -1442,6 +1449,7 @@ class _ShellState extends State<Shell> {
       projectsOnly: true,
       onAddProject: widget.onAddProject,
       onNew: widget.onNew == null ? null : () => _leave(widget.onNew!),
+      onWarm: widget.onWarm,
       stateMessage: _tabState(),
       onSelect: (place) => _leave(() => _select(place)),
     ),
@@ -2506,6 +2514,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             if (itemPage && !_phone) _moveToWork(place);
             _phoneTabs.visit(place, workItem: itemPage);
             final shell = Shell(
+              onWarm: widget.services.fleet.warm,
               projectFilter: _floorProjectFilter,
               onProjectFilter: _filterProject,
               hostLanes: _phone ? const {} : _hostLanes(store.hosts),
@@ -3826,40 +3835,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   /// The factory's items and their statuses, as Now draws them.
   ({FloorModel floor, Map<(String, String), FactoryItemStatus> statuses})
-  _nowData() {
-    final store = widget.services.fleet.store;
-    final inbox = widget.services.attention.inbox;
-    final factory = widget.services.factory.factory;
-    final items = [
-      if (factory != null)
-        for (final host in store.hosts)
-          for (final item in factory.items(host: host.name))
-            (host: host.name, item: item),
-    ];
-    final statuses = {
-      for (final entry in items)
-        (entry.host, entry.item.id): ?factory?.statusOf(
-          entry.host,
-          entry.item.id,
-        ),
-    };
-    final floor = buildFloorModel(
-      items: items,
-      independentAgents: const [],
-      hosts: const [],
-      needsYouCount: inbox.asks.length,
-      readyPullCount: widget.services.attention.pulls?.readyCount ?? 0,
-      statuses: statuses,
-      merges: factory?.mergePhases ?? const {},
-      itemSignals: {
-        for (final entry in items)
-          (entry.host, entry.item.id):
-              factory?.signalsOf(entry.host, entry.item.id) ?? const [],
-      },
-      now: store.now,
-    );
-    return (floor: floor, statuses: statuses);
-  }
+  _nowData() => nowDataOf(
+    store: widget.services.fleet.store,
+    inbox: widget.services.attention.inbox,
+    factory: widget.services.factory.factory,
+    readyPulls: widget.services.attention.pulls?.readyCount ?? 0,
+  );
 
   /// How many entries Now's *Needs you* holds, for the phone's badge.
   int _needsYou() {
@@ -3988,6 +3969,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           : () => unawaited(_openNewProject(context)),
       onNew: widget.services.compose.newWorkFor == null ? null : _newWork,
       onNewThread: widget.services.talks == null ? null : _newThread,
+      onWarm: widget.services.fleet.warm,
       onSelect: navigation.go,
     );
     return ConversationsFrame(

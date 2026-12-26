@@ -274,7 +274,7 @@ func TestRaisedNitsInARepairPrompt(t *testing.T) {
 	if len(raised) != 2 || raised[2] != 0.94 || raised[0] != 0.82 {
 		t.Fatalf("raised = %v", raised)
 	}
-	prompt, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, raised)
+	prompt, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, raised, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestRaisedNitsInARepairPrompt(t *testing.T) {
 func TestNoRaisedNitsKeepsThePromptBytes(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "factory")
 	item, effect := repairPromptFixture(t, "")
-	baseline, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, nil)
+	baseline, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestNoRaisedNitsKeepsThePromptBytes(t *testing.T) {
 	if raised != nil {
 		t.Fatalf("raised = %v, want none without a record", raised)
 	}
-	with, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, raised)
+	with, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, raised, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func TestNoRaisedNitsKeepsThePromptBytes(t *testing.T) {
 func TestRecordOnlyKeepsThePromptBytes(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "factory")
 	item, effect := repairPromptFixture(t, dir)
-	baseline, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, nil)
+	baseline, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestRecordOnlyKeepsThePromptBytes(t *testing.T) {
 	if raised != nil {
 		t.Fatalf("raised = %v, want none in record only", raised)
 	}
-	with, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, raised)
+	with, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, raised, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -218,4 +218,128 @@ void main() {
     await tester.pump();
     expect(find.byType(Sheet), findsOneWidget);
   });
+
+  testWidgets('a picture to check comes first', (tester) async {
+    final model = ItemPicturesModel.seeded(
+      approved: const [],
+      shots: const [
+        ItemShotView(
+          screen: 'work item',
+          caseName: 'ready',
+          width: 1440,
+          theme: 'light',
+          before: 'b3',
+          after: 'b4',
+        ),
+        ItemShotView(
+          screen: 'work item',
+          caseName: 'empty',
+          width: 390,
+          theme: 'light',
+          before: 'e1',
+          after: 'e2',
+        ),
+        ItemShotView(
+          screen: 'work item',
+          caseName: 'ready',
+          width: 390,
+          theme: 'light',
+          before: 'b1',
+          after: 'b2',
+        ),
+      ],
+      bytes: {
+        'b1': _onePixel,
+        'b2': _onePixel,
+        'b3': _onePixel,
+        'b4': _onePixel,
+        'e1': _onePixel,
+        'e2': _onePixel,
+      },
+      screens: ItemScreensLookView(
+        round: 1,
+        changed: 28,
+        looked: 28,
+        faults: [
+          ItemScreensFaultView(
+            screen: 'work item',
+            caseName: 'empty',
+            width: 390,
+            theme: 'light',
+            problem: 'Text or a control is cut off by an edge.',
+            sure: 'cut off: 96%',
+          ),
+        ],
+      ),
+    );
+    await openChanges(tester, model);
+    final pairs = tester
+        .widgetList<PicturePair>(find.byType(PicturePair))
+        .toList();
+    expect(pairs.length, 3);
+    expect(pairs.first.semanticLabel, 'work item, empty, 390, light');
+    expect(
+      find.text('Text or a control is cut off by an edge. (cut off: 96%)'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Looked at 28 changed pictures: 1 to check'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('no pictures to check still says so', (tester) async {
+    final model = ItemPicturesModel.seeded(
+      kind: ItemPicturesKind.none,
+      screens: ItemScreensLookView(round: 1, changed: 0, looked: 0),
+    );
+    await openChanges(tester, model);
+    expect(find.text('No pictures to check'), findsOneWidget);
+  });
+
+  testWidgets('it fits a 390 px phone', (tester) async {
+    final model = ItemPicturesModel.seeded(
+      approved: const [],
+      shots: const [
+        ItemShotView(
+          screen: 'work item',
+          caseName: 'ready',
+          width: 390,
+          theme: 'light',
+          before: 'b1',
+          after: 'b2',
+        ),
+      ],
+      bytes: {'b1': _onePixel, 'b2': _onePixel},
+      screens: ItemScreensLookView(
+        round: 1,
+        changed: 28,
+        looked: 12,
+        faults: [
+          ItemScreensFaultView(
+            screen: 'work item',
+            caseName: 'ready',
+            width: 390,
+            theme: 'light',
+            problem:
+                'Text or a control is cut off by an edge or runs out of its '
+                'box.',
+            sure: 'cut off: 96%',
+          ),
+        ],
+      ),
+    );
+    await openChanges(tester, model, width: 390);
+    expect(tester.takeException(), isNull);
+    expect(
+      find.text('Looked at 12 of 28 changed pictures: 1 to check'),
+      findsOneWidget,
+    );
+  });
 }
+
+final Uint8List _onePixel = Uint8List.fromList(
+  base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+  ),
+);

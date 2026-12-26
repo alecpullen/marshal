@@ -174,6 +174,8 @@ import 'package:marshal_app/src/ui/library/skills_tab.dart';
 import 'package:marshal_app/src/ui/library/preferences_section.dart';
 import 'package:marshal_app/src/ui/library/suggestions_section.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
+import 'package:marshal_app/src/model/subscription_sign_in_model.dart';
+import 'package:marshal_app/src/ui/settings/subscription_sheet.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
 import 'package:marshal_app/src/ui/settings/order_add_sheet.dart';
@@ -4073,6 +4075,9 @@ Widget _settings({
     },
   );
   final connections = ConnectionsModel.fixture(
+    signIns: const {
+      'chatgpt': ProviderSignIn(state: 'in', kept: 'file', plan: 'plus'),
+    },
     repos: const [
       Repo(
         id: 'acme-widgets',
@@ -4124,7 +4129,7 @@ Widget _settings({
         set: true,
       ),
     ],
-    models: modelsConfig,
+    models: _connectionsModels(),
     capabilities: const {
       'acme-gitea-widgets': ForgeCapabilityReport(
         forge: 'forgejo',
@@ -4539,6 +4544,28 @@ const _settingsModels = ModelsConfig(
   ),
 );
 
+/// The Connections fixture adds one subscription provider to the local one,
+/// so the row actions and facts are drawn.
+ModelsConfig _connectionsModels() => ModelsConfig(
+  providers: {
+    ..._settingsModels.providers,
+    'chatgpt': const ProviderView(
+      type: 'openai_codex',
+      baseURL: 'https://chatgpt.com/backend-api',
+      toolCalling: true,
+      template: 'openai-codex',
+      auth: 'oauth',
+      hasKey: false,
+      keySource: 'none',
+    ),
+  },
+  models: _settingsModels.models,
+  overrides: _settingsModels.overrides,
+  discovered: _settingsModels.discovered,
+  customAgents: _settingsModels.customAgents,
+  budgets: _settingsModels.budgets,
+);
+
 /// The global models config with no provider at all: the first-run Models
 /// state, where the empty slots still make rows and Add provider is offered.
 const _settingsNoProvider = ModelsConfig(
@@ -4743,6 +4770,22 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => talkGoneScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · reconnecting',
+    ready: () => talkReconnectingScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkReconnectingScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · reconnecting · failed',
+    ready: () => talkReconnectingScreen(failed: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkReconnectingScreen(failed: true, state: kind),
     },
   ),
   ScreenCase(
@@ -6094,6 +6137,99 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates)
         kind: () =>
             _workItemScreen(state: kind, pictures: _workItemPictures(), tab: 2),
+    },
+  ),
+  // The quick look at a worker's screens (own screens V6): one picture to
+  // check, nothing to check, and no changed picture at all.
+  ScreenCase(
+    name: 'work item · pictures · one fault',
+    ready: () => _workItemScreen(
+      pictures: _workItemPictures(
+        screens: ItemScreensLookView(
+          round: 1,
+          changed: 28,
+          looked: 28,
+          faults: [
+            ItemScreensFaultView(
+              screen: 'work item',
+              caseName: 'ready',
+              width: 390,
+              theme: 'light',
+              problem:
+                  'Text or a control is cut off by an edge or runs out of its '
+                  'box.',
+              sure: 'cut off: 96%',
+            ),
+          ],
+        ),
+      ),
+      tab: 2,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          pictures: _workItemPictures(
+            screens: ItemScreensLookView(
+              round: 1,
+              changed: 28,
+              looked: 28,
+              faults: [
+                ItemScreensFaultView(
+                  screen: 'work item',
+                  caseName: 'ready',
+                  width: 390,
+                  theme: 'light',
+                  problem:
+                      'Text or a control is cut off by an edge or runs out of '
+                      'its box.',
+                  sure: 'cut off: 96%',
+                ),
+              ],
+            ),
+          ),
+          tab: 2,
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · pictures · nothing to check',
+    ready: () => _workItemScreen(
+      pictures: _workItemPictures(
+        screens: ItemScreensLookView(round: 1, changed: 28, looked: 28),
+      ),
+      tab: 2,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          pictures: _workItemPictures(
+            screens: ItemScreensLookView(round: 1, changed: 28, looked: 28),
+          ),
+          tab: 2,
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · pictures · no pictures to check',
+    ready: () => _workItemScreen(
+      pictures: ItemPicturesModel.seeded(
+        kind: ItemPicturesKind.none,
+        screens: ItemScreensLookView(round: 1, changed: 0, looked: 0),
+      ),
+      tab: 2,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          pictures: ItemPicturesModel.seeded(
+            kind: ItemPicturesKind.none,
+            screens: ItemScreensLookView(round: 1, changed: 0, looked: 0),
+          ),
+          tab: 2,
+        ),
     },
   ),
   // The page with the daemon's overview (work-item-overview): the read's own
@@ -7776,6 +7912,26 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 2, state: kind),
     },
   ),
+  // The subscription sign-in sheet (S1–S7): the code while it waits, the
+  // approved subscription while its models are read and once they are, and
+  // each way the sign-in can fail.
+  for (final caseEntry in <String, Widget Function()>{
+    'waiting': _signInWaiting,
+    'signed in': _signInSignedIn,
+    'reading its models': _signInReadingModels,
+    'ran out': _signInRanOut,
+    'refused': _signInRefused,
+    'unavailable': _signInUnavailable,
+    'offline': _signInOffline,
+  }.entries)
+    ScreenCase(
+      name: 'settings · subscription · ${caseEntry.key}',
+      ready: caseEntry.value,
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _settings(section: 2, state: kind),
+      },
+    ),
   // The subscription plans a host's providers report (subscription usage design
   // U5, decision 2): a legacy two-window plan, a current one with a balance and
   // its month window, and Codex's two windows, all drawn above the rows.
@@ -8283,6 +8439,22 @@ final screens = <ScreenCase>[
     ready: () => _threadScreen(),
     states: {
       for (final kind in requiredStates) kind: () => _threadScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · reconnecting',
+    ready: () => _reconnectingScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _reconnectingScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · reconnecting · failed',
+    ready: () => _reconnectingScreen(failed: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _reconnectingScreen(failed: true, state: kind),
     },
   ),
   ScreenCase(
@@ -9109,6 +9281,66 @@ Widget _marshalThreadScreen({StateKind? state}) {
       model: composer,
       view: view,
       agentOptions: _marshalOptions(),
+    ),
+  );
+}
+
+/// A transport that never answers: a fixture store that reads through its own
+/// seams sends nothing.
+class _NoRequests implements Transport {
+  @override
+  Future<Response> send(Request request) async =>
+      throw StateError('the reconnecting fixture sends no request');
+
+  @override
+  Stream<String> lines(Request request) =>
+      throw StateError('the reconnecting fixture opens no stream');
+}
+
+/// A store that shows its saved messages while its session opens, so the page
+/// draws the reconnecting line above the message box (spec F2). With [failed]
+/// the open fails and the line says why, with Try again (spec F3).
+StackStore _reconnectingStore({bool failed = false}) {
+  final client = BridgeClient(_NoRequests());
+  final opened = Completer<void>();
+  final store = StackStore(
+    client,
+    's-1',
+    events: () => client.sessionEvents('s-1'),
+    saved: () async => contract.SavedTranscript(
+      sessionID: 's-1',
+      state: 'saved',
+      stack: _threadSnapshot(),
+    ),
+    opener: () async {
+      if (failed) {
+        throw BridgeFailure(
+          403,
+          '{"error":"This session belongs to someone else."}',
+        );
+      }
+      await opened.future;
+    },
+    fetcher: (_, _) => Completer<StackSnapshot>().future,
+  );
+  store.start();
+  return store;
+}
+
+/// A conversation showing its saved messages while its session opens, with
+/// the message box the line stands above (spec F1–F3). With [failed] the
+/// opening refused.
+Widget _reconnectingScreen({StateKind? state, bool failed = false}) {
+  final view = ThreadViewState();
+  final store = _reconnectingStore(failed: failed);
+  return _threadScreen(
+    state: state,
+    store: store,
+    view: view,
+    composer: ThreadComposer(
+      model: ComposerModel.fixture(view: view),
+      view: view,
+      connection: store,
     ),
   );
 }
@@ -10927,7 +11159,7 @@ Widget _ocrChecksTab({StateKind? state}) => SingleChildScrollView(
 /// [deliveryMerged] is the item its delivery choice is asked on: its delivery
 /// pull request merged, so the item reads as a merge waiting on the person
 /// rather than as work still going (factory reliability, finding 3).
-ItemPicturesModel _workItemPictures() {
+ItemPicturesModel _workItemPictures({ItemScreensLookView? screens}) {
   final png = Uint8List.fromList(
     base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -10975,6 +11207,7 @@ ItemPicturesModel _workItemPictures() {
         after: 'b8',
       ),
     ],
+    screens: screens,
     // Every digest the fixture names has real bytes, so no picture tile is
     // left loading or missing in the shot.
     bytes: {
@@ -16656,4 +16889,106 @@ class _OpenInferenceState extends State<_OpenInference> {
 Widget _overviewAt(ItemOverviewStatus status) => overviewScreen(
   OverviewStage.review,
   overview: overviewView(OverviewStage.review, status: status),
+);
+
+/// The sign-in sheet's frame for a fixture: what the route draws, over a
+/// plain surface.
+Widget _signInFrame({
+  required SubscriptionSignInModel signIn,
+  ProbeAnswer? fixedProbe,
+  bool fixedProbing = false,
+}) {
+  final model = ConnectionsModel.fixture();
+  return LinkOpener(
+    open: (_) {},
+    child: Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Layout.reading),
+        child: Builder(
+          builder: (context) => Surface(
+            level: SurfaceLevel.card,
+            padding: EdgeInsets.zero,
+            child: buildSubscriptionSignInSheet(
+              context,
+              model: model,
+              signIn: signIn,
+              name: 'openai-codex',
+              host: '127.0.0.1',
+              fixedProbe: fixedProbe,
+              fixedProbing: fixedProbing,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+final _signInNow = DateTime.utc(2026, 12, 26, 10);
+
+SubscriptionSignInModel _waitingSignIn() => SubscriptionSignInModel.fixture(
+  signIn: ProviderSignIn(
+    state: 'waiting',
+    url: 'https://auth.openai.com/codex/device',
+    code: 'WXKT-4R9QZ',
+    expiresAt: _signInNow
+        .add(const Duration(minutes: 14, seconds: 32))
+        .toIso8601String(),
+    kept: 'file',
+  ),
+  now: () => _signInNow,
+);
+
+Widget _signInWaiting() => _signInFrame(signIn: _waitingSignIn());
+
+Widget _signInSignedIn() => _signInFrame(
+  signIn: SubscriptionSignInModel.fixture(
+    signIn: const ProviderSignIn(state: 'in', kept: 'file', plan: 'plus'),
+    now: () => _signInNow,
+  ),
+  fixedProbe: const ProbeAnswer(
+    models: [
+      ('gpt-6-astra', null),
+      ('gpt-5.6-sol', null),
+      ('gpt-5.6-terra', null),
+      ('gpt-5.6-luna', null),
+      ('gpt-5.6-nova', null),
+      ('gpt-5.6-vega', null),
+    ],
+  ),
+);
+
+Widget _signInReadingModels() => _signInFrame(
+  signIn: SubscriptionSignInModel.fixture(
+    signIn: const ProviderSignIn(state: 'in', kept: 'file', plan: 'plus'),
+    now: () => _signInNow,
+  ),
+  fixedProbing: true,
+);
+
+Widget _signInFailed(String reason, String message) => _signInFrame(
+  signIn: SubscriptionSignInModel.fixture(
+    signIn: ProviderSignIn(
+      state: 'failed',
+      reason: reason,
+      message: message,
+      kept: 'file',
+    ),
+    now: () => _signInNow,
+  ),
+);
+
+Widget _signInRanOut() => _signInFailed('expired', 'The sign-in code ran out');
+
+Widget _signInRefused() =>
+    _signInFailed('refused', 'ChatGPT refused the sign-in');
+
+Widget _signInUnavailable() =>
+    _signInFailed('unavailable', 'ChatGPT did not offer a sign-in code');
+
+Widget _signInOffline() => _signInFrame(
+  signIn: SubscriptionSignInModel.fixture(
+    failure: 'The Studio could not reach the daemon.',
+    now: () => _signInNow,
+  ),
 );

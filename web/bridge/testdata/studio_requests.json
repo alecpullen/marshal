@@ -797,6 +797,13 @@
     ]
   },
   {
+    "method": "endProviderSignIn",
+    "http": "DELETE",
+    "path": "/api/models/providers/provider-1/sign-in",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "environment",
     "http": "GET",
     "path": "/api/workspaces/env-1",
@@ -1654,6 +1661,13 @@
     ]
   },
   {
+    "method": "providerSignIn",
+    "http": "GET",
+    "path": "/api/models/providers/provider-1/sign-in",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "providerTemplates",
     "http": "GET",
     "path": "/api/models/templates",
@@ -2205,6 +2219,13 @@
     ]
   },
   {
+    "method": "savedTranscript",
+    "http": "GET",
+    "path": "/api/sessions/session-1/saved",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "scanPlugin",
     "http": "POST",
     "path": "/api/library/plugins/scan",
@@ -2480,6 +2501,15 @@
     "body": []
   },
   {
+    "method": "stackRead",
+    "http": "GET",
+    "path": "/api/sessions/session-1/stack",
+    "query": [
+      "subagent"
+    ],
+    "body": []
+  },
+  {
     "method": "startBacklogEntry",
     "http": "POST",
     "path": "/api/factory/backlog/entry-1/start",
@@ -2503,6 +2533,13 @@
     "method": "startEnvironmentBuild",
     "http": "POST",
     "path": "/api/workspaces/env-1/builds",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "startProviderSignIn",
+    "http": "POST",
+    "path": "/api/models/providers/provider-1/sign-in",
     "query": [],
     "body": []
   },

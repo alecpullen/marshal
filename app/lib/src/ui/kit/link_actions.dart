@@ -47,9 +47,17 @@ Uri? _addressUri(String? raw) {
 /// An outside address and what a person does with it: the address in `mono` on
 /// its own line, then *Open link* and *Copy link* (spec D1, D3).
 class LinkActions extends StatelessWidget {
-  const LinkActions({super.key, required this.address});
+  const LinkActions({
+    super.key,
+    required this.address,
+    this.openLabel = 'Open link',
+  });
 
   final String address;
+
+  /// The label of the button that opens [address]: *Open link* unless the
+  /// caller names it for what the address is.
+  final String openLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -65,7 +73,7 @@ class LinkActions extends StatelessWidget {
           runSpacing: Space.s8,
           children: [
             if (open != null)
-              Btn('Open link', icon: Glyphs.arrow_up_right, onTap: open),
+              Btn(openLabel, icon: Glyphs.arrow_up_right, onTap: open),
             Btn(
               'Copy link',
               icon: Glyphs.doc_on_doc,

@@ -173,12 +173,27 @@ const synthesizeImplementerSchema = `{
 // synthesizeReviewerSchema is the reviewer's structured-output schema. It
 // never asks for a narration, so a review can never be mistaken for an
 // implementation's write-up.
+//
+// findingCounts sits directly after outcome and before summary because the
+// order matters: a model that writes in schema order commits to the finding
+// counts before it lists the findings, which is what keeps a long list from
+// being dropped.
 const synthesizeReviewerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings", "findingAnswers", "ocrDispositions"],
+  "required": ["outcome", "findingCounts", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings", "noFindingsReason", "findingAnswers", "ocrDispositions"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
+    "findingCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blocking", "shouldFix", "nit"],
+      "properties": {
+        "blocking": {"type": "integer"},
+        "shouldFix": {"type": "integer"},
+        "nit": {"type": "integer"}
+      }
+    },
     "summary": {"type": "string"},
     "question": {"type": "string"},
     "reason": {"type": "string", "description": "Why the turn did not finish; required when outcome is incomplete or needs_input."},
@@ -213,6 +228,7 @@ const synthesizeReviewerSchema = `{
         }
       }
     },
+    "noFindingsReason": {"type": "string"},
     "findingAnswers": {
       "type": "array",
       "items": {
@@ -283,9 +299,15 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 
 	var lastErr error
 	var meter synthesizeMeter
+	downgraded := false
 	for attempt := 1; attempt <= synthesizeMaxAttempts; attempt++ {
-		out, err := synthesizeCallWithRetries(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier, options.ThinkingOptions), &meter, options)
-		if err != nil {
+		var out synthesizeAnswer
+		var err error
+		for {
+			out, err = synthesizeCallWithRetries(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier, options.ThinkingOptions), &meter, options)
+			if err == nil {
+				break
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				// The caller's own cancellation, or the ceiling this whole
 				// call runs under, ended the answer and is never retried:
@@ -299,9 +321,12 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 			}
 			// A provider that rejects json_schema outright is downgraded once,
 			// on the same conversation: nothing the model said is being
-			// repaired, only the mechanism it answered through.
-			if attempt == 1 && tier == synthesizeTierSchema && synthesizeSchemaRejected(err) {
+			// repaired, only the mechanism it answered through. The downgrade
+			// spends no answer attempt, so the first parsed answer still gets
+			// the checks and the one repair turn a first answer is owed.
+			if attempt == 1 && !downgraded && tier == synthesizeTierSchema && synthesizeSchemaRejected(err) {
 				tier = synthesizeDowngrade(caps)
+				downgraded = true
 				lastErr = err
 				continue
 			}
@@ -309,7 +334,7 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 		}
 
 		raw := out.jsonBytes()
-		res, verr := synthesizeParse(raw, role, params.OCRContext, params.ReviewContext, params.PlanSteps...)
+		res, verr := synthesizeParse(raw, role, params.OCRContext, params.ReviewContext, attempt == synthesizeMaxAttempts, synthesizeTurnText(params), params.PlanSteps...)
 		if verr == nil {
 			res.Attempts = attempt
 			res.Usage = meter.snapshot()
@@ -926,7 +951,7 @@ func synthesizeBalancedObject(text string, start int) (obj []byte, end int) {
 // synthesizeParse unmarshals and normalizes one answer, returning the report or
 // the exact reason it is not usable. The reason is what the repair turn is told
 // and what a caller sees after the retry, so it names the field that is wrong.
-func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext, review *acpwire.SynthesizeReviewContext, planSteps ...acpwire.SynthesizePlanStep) (acpwire.SynthesizeReportResult, error) {
+func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext, review *acpwire.SynthesizeReviewContext, last bool, turn string, planSteps ...acpwire.SynthesizePlanStep) (acpwire.SynthesizeReportResult, error) {
 	var res acpwire.SynthesizeReportResult
 	if len(raw) == 0 {
 		return res, errors.New("the answer carried no JSON object")
@@ -992,6 +1017,17 @@ func synthesizeParse(raw []byte, role string, ocr *acpwire.SynthesizeOCRContext,
 	}
 
 	if role == acpwire.SynthesizeRoleReviewer {
+		// The completeness check reads the reviewer's own counts before the
+		// normalization below can drop a nameless nit from the list.
+		if outcome == acpwire.SynthesizeOutcomeComplete && res.InputsAccessible != nil && *res.InputsAccessible {
+			var check synthesizeReviewCheck
+			if err := json.Unmarshal(raw, &check); err != nil {
+				return res, fmt.Errorf("the answer's finding check is not valid: %v", err)
+			}
+			if err := synthesizeCheckFindings(check, res.Findings, res.Summary, turn, last); err != nil {
+				return res, err
+			}
+		}
 		if err := synthesizeNormalizeReview(&res, outcome, ocr, review); err != nil {
 			return res, err
 		}
@@ -1609,12 +1645,13 @@ Never write operationId, continuationId, baseSha, headSha or any other identifie
 Rules:
 - Use outcome "complete" only when the review actually finished. It needs a summary, an inputsAccessible flag, and the reviewer's findings.
 - Report every finding the reviewer reported, with the severity the reviewer gave it: "blocking", "should-fix" or "nit". Never drop a finding, never merge two into one, and never downgrade or upgrade a severity — a "blocking" finding stays "blocking".
+- First count the findings that still stand in the turn, by severity, into findingCounts; then list every one of them in findings. A finding that stands from an earlier round counts. One the turn says is fixed does not, nor does an OCR item apart from the finding made of it. When none stands, every count is 0.
 - Quote the reviewer's own title, or use its first line; keep its path, line and body. Do not invent a finding, a file or a line number.
 - Set outsideRepair true only for a finding the reviewer says is outside the repair or was there before this change. Leave it false for a finding the reviewer says this change introduced, for one inside the repair's changes, on a first review, and when the reviewer does not say.
 - When the review context lists required finding answers — each with its id — transcribe the reviewer's answer for every one into findingAnswers: {"id": the id, "fixed": true if the reviewer says the repair fixed it, false if it did not, "verdict": "accepted" or "rejected" when the reviewer accepted or rejected the implementer's dispute or deferral, "reason": the reviewer's reason}. Every listed id must appear once. Leave findingAnswers empty when no ids are listed.
 - When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
 - OCR evidence is never something the review needed. When OCR evidence is the only thing that was missing, partial or unavailable, set inputsAccessible to true and keep the outcome "complete".
-- findings is an empty array only when the reviewer completed the review and found nothing.
+- findings is an empty array only when the reviewer completed the review and found nothing; when the list is empty, set noFindingsReason to why no finding stands, and leave it empty when there are findings.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a non-empty reason saying why the review was cut off or never reached a verdict. The reason is required: an incomplete answer with an empty reason is refused and costs the one repair retry. Never report "incomplete" work as "complete".
 - When the question offered the person ways forward — a list of options, one of them the reviewer's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the reviewer's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.
 - Set personOnly true only when the turn said plainly that only a person can decide, and said why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access the reviewer does not have, or it would edit another feature's files. That is the turn's own sentence, not your judgement of the question: when it said nothing of the kind, leave personOnly false, because the factory then takes the recommended choice and the reviewer carries on. Never set personOnly true for an offer the turn expected a person to pick from.`
@@ -1640,6 +1677,22 @@ Rules:
 - Ground every field in the turn's own messages and the supplied git context. Do not invent files, commands, tests, results or commit subjects.
 - Copy any mention of a discarded or abandoned subagent into narration.limitations verbatim; the caller checks that accounting.
 - excerpts: at most 6, each with a repository-relative path exactly as the turn wrote it, an optional language tag, and the code itself. Leave out an excerpt whose path you are unsure of rather than guessing.`
+}
+
+// synthesizeTurnText is the finished turn's own words: its final message and
+// any earlier assistant messages, in order. The completeness doubt reads it
+// for words about standing findings; an implementer's turn never uses it.
+func synthesizeTurnText(params acpwire.SynthesizeReportParams) string {
+	var parts []string
+	if final := strings.TrimSpace(params.FinalMessage); final != "" {
+		parts = append(parts, final)
+	}
+	for _, msg := range params.RecentAssistantMessages {
+		if msg = strings.TrimSpace(msg); msg != "" {
+			parts = append(parts, msg)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 // synthesizeUserPrompt is the single user message the synthesizer reads: the

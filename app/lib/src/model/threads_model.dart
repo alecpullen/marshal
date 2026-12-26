@@ -164,9 +164,18 @@ class ThreadsModel extends ChangeNotifier {
   /// Reads every host again.
   Future<void> reload() => Future.wait([for (final h in _hosts()) refresh(h)]);
 
-  /// Puts what a route answered into the list at once, ahead of the delta.
+  /// Puts what a route answered into the list at once, ahead of the delta. An
+  /// answer that arrives after a newer one was read changes nothing: a thread
+  /// is made before its session exists, and the list that names the session can
+  /// overtake the reply that does not.
   void _keep(String host, Thread thread) {
-    final list = [..._lists[host] ?? const <Thread>[]]
+    final held = _lists[host] ?? const <Thread>[];
+    if (held.any(
+      (each) => each.id == thread.id && each.revision > thread.revision,
+    )) {
+      return;
+    }
+    final list = [...held]
       ..removeWhere((each) => each.id == thread.id)
       ..insert(0, thread);
     _lists[host] = List.unmodifiable(list);
@@ -182,7 +191,7 @@ class ThreadsModel extends ChangeNotifier {
 
   Future<Thread> create(String host, ThreadCreateRequest request) async {
     final thread = await _clientFor(host).createThread(request);
-    _keep(host, thread);
+    adopt(host, thread);
     return thread;
   }
 

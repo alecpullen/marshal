@@ -194,6 +194,8 @@ class ProjectDraft {
     this.pictureReviewModel = '',
     this.pictureReviewFirstLook = '',
     this.quickChecksNits = '',
+    this.quickChecksScreens = '',
+    this.quickChecksScreensModel = '',
   });
 
   /// Reads [settings] as the tab draws it. An absent value stays empty, which
@@ -260,6 +262,9 @@ class ProjectDraft {
       pictureReviewModel: settings.pictureReview?.model ?? '',
       pictureReviewFirstLook: settings.pictureReview?.firstLook ?? '',
       quickChecksNits: (settings.quickChecks?.nits ?? '').trim(),
+      quickChecksScreens: (settings.quickChecks?.screens ?? '').trim(),
+      quickChecksScreensModel: (settings.quickChecks?.screensModel ?? '')
+          .trim(),
     );
   }
 
@@ -388,6 +393,13 @@ class ProjectDraft {
   /// answers, 'on' uses them (spec O3).
   final String quickChecksNits;
 
+  /// How quick decisions look at a worker's screens: '' is off, 'record' keeps
+  /// the answers, 'on' tells the reviewer where to look (own screens V4).
+  final String quickChecksScreens;
+
+  /// The provider/model that takes the second look at a flagged screen.
+  final String quickChecksScreensModel;
+
   /// This draft with the named fields replaced.
   ///
   /// The checks members take a sentinel rather than `??`, so an empty list,
@@ -423,6 +435,8 @@ class ProjectDraft {
     String? pictureReviewModel,
     String? pictureReviewFirstLook,
     String? quickChecksNits,
+    String? quickChecksScreens,
+    String? quickChecksScreensModel,
   }) => ProjectDraft(
     agentRoute: agentRoute ?? this.agentRoute,
     implementerRoute: implementerRoute ?? this.implementerRoute,
@@ -464,6 +478,9 @@ class ProjectDraft {
     pictureReviewFirstLook:
         pictureReviewFirstLook ?? this.pictureReviewFirstLook,
     quickChecksNits: quickChecksNits ?? this.quickChecksNits,
+    quickChecksScreens: quickChecksScreens ?? this.quickChecksScreens,
+    quickChecksScreensModel:
+        quickChecksScreensModel ?? this.quickChecksScreensModel,
   );
 
   /// What the implementer pass runs on right now: its own route, or the
@@ -613,11 +630,23 @@ class ProjectDraft {
     // Quick decisions: a mode for each use, keeping members this build does
     // not know, as `ocr` and `pictureReview` do.
     final quickNits = quickChecksNits.trim();
+    final quickScreens = quickChecksScreens.trim();
+    final quickScreensModel = quickChecksScreensModel.trim();
     final quick = <String, dynamic>{...?stored.quickChecks?.toJson()};
     if (quickNits.isEmpty) {
       quick.remove('nits');
     } else {
       quick['nits'] = quickNits;
+    }
+    if (quickScreens.isEmpty) {
+      quick.remove('screens');
+    } else {
+      quick['screens'] = quickScreens;
+    }
+    if (quickScreensModel.isEmpty) {
+      quick.remove('screensModel');
+    } else {
+      quick['screensModel'] = quickScreensModel;
     }
     if (quick.isEmpty) {
       json.remove('quickChecks');
@@ -1389,7 +1418,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
             draft.pictureReviewTokenRef != base.pictureReviewTokenRef ||
             draft.pictureReviewModel != base.pictureReviewModel ||
             draft.pictureReviewFirstLook != base.pictureReviewFirstLook,
-      ProjectField.quickChecks => draft.quickChecksNits != base.quickChecksNits,
+      ProjectField.quickChecks =>
+        draft.quickChecksNits != base.quickChecksNits ||
+            draft.quickChecksScreens != base.quickChecksScreens ||
+            draft.quickChecksScreensModel != base.quickChecksScreensModel,
     };
     return overridden ? FieldSource.overridden : FieldSource.inherited;
   }
@@ -1748,6 +1780,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _edit((draft) => draft.copyWith(pictureReviewFirstLook: mode.trim()));
   void setQuickChecksNits(String mode) =>
       _edit((draft) => draft.copyWith(quickChecksNits: mode.trim()));
+  void setQuickChecksScreens(String mode) =>
+      _edit((draft) => draft.copyWith(quickChecksScreens: mode.trim()));
+  void setQuickChecksScreensModel(String model) =>
+      _edit((draft) => draft.copyWith(quickChecksScreensModel: model.trim()));
   void setPictureReviewTokenRef(String ref) =>
       _edit((draft) => draft.copyWith(pictureReviewTokenRef: ref.trim()));
 
@@ -1939,6 +1975,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         ),
         ProjectField.quickChecks => draft.copyWith(
           quickChecksNits: base.quickChecksNits,
+          quickChecksScreens: base.quickChecksScreens,
+          quickChecksScreensModel: base.quickChecksScreensModel,
         ),
       },
     );

@@ -662,22 +662,40 @@ which is what makes a key entered in the Studio reach the daemon. A key that is
 present but whose endpoint is unreachable is a warning, not a failure: the key is
 not what went wrong.
 
-**A Codex subscription, and the keyring.** Subscription tokens live in the OS
-credential store (`marshal:provider:<name>`), so the question is whether the
-daemon's account can open that store at all. On a server that is usually
-`unknown` or `fail`, and deliberately so:
+**A Codex subscription, and the keyring.** Subscription tokens are kept in the
+store chosen by `[credentials] sign_ins` in the user config: `"auto"` (the
+default), `"keychain"` (never a file) or `"file"` (always the private file).
+On Linux, auto uses the OS credential store (`marshal:provider:<name>`) when it
+can save the token and read it back within five seconds, and otherwise keeps
+it in a private file under `<data dir>/sign-ins/` (`0600` in a `0700`
+directory). The file is not encrypted; anything running as the daemon's
+account can read it. A keyring that prompts or hangs counts as unable, and a
+file or directory other users can read is refused, not repaired. On macOS and
+Windows auto only uses the keychain.
 
-- A headless account has no unlocked keyring: `credentials: no OS keyring
-  backend available`. The check reports `no credential store` and explains the
-  consequence — a token cannot be stored **or refreshed** without a desktop
-  session.
+- A subscription whose token is stored reports whether it is in a private file
+  or the keyring: `signed in, kept in a private file` or `signed in, kept in
+  the keyring`.
+- Only where no place would take a sign-in — `sign_ins = "keychain"`, or a
+  platform with no file fallback — does the check report `no credential
+  store`, and it ends by naming the setting: `Set sign_ins = "file" under
+  [credentials] to keep it in a private file.`
 - A store that opens but holds no token reports `no stored token`, which is the
   ordinary "not signed in yet" state.
 
-**Signing in on the host, over an SSH forward.** The subscription flow redirects
-the browser to a loopback listener on the server (ports 1455, then 1457, at
-`/auth/callback`). The sign-in runs in the TUI's connect panel — Settings ›
-Models, "Sign in" — on the host, as the daemon's account, and the panel shows the
+**Signing in, with a code on any device.** The usual subscription sign-in uses
+a short code: the Studio's **Add provider › ChatGPT subscription** (or **Sign
+in again** on the Connections row) and the TUI's connect panel both show a page
+and a code, and a person opens the page on any device and approves it there.
+The daemon runs the sign-in, so the browser need not be on its machine or have
+a route to its loopback listener. In the TUI press `c` on the sign-in step to
+switch to a code; a session with no display (`DISPLAY` and `WAYLAND_DISPLAY`
+both unset on Linux) starts with one by itself. The code lasts fifteen minutes.
+
+**Or over an SSH forward, with the browser loopback.** The browser flow
+redirects to a loopback listener on the server (ports 1455, then 1457, at
+`/auth/callback`). It runs in the TUI's connect panel — Settings › Models,
+"Sign in" — on the host, as the daemon's account, and the panel shows the
 authorization URL it opened. From your own machine, forward those ports and open
 that URL in the browser you already have; the callback lands on the server's
 listener and the token is written to the server's store, for the daemon's
@@ -690,13 +708,7 @@ ssh -N -L 1455:127.0.0.1:1455 -L 1457:127.0.0.1:1457 you@box.example.com
 ssh -t you@box.example.com 'marshal'    # Settings › Models › Sign in, then open the URL it shows
 ```
 
-Keep the forwarding session open until the TUI reports the sign-in finished. The
-same `LoginProvider` operation is what a client drives over ACP, so a headless
-sign-in works through any surface that offers it; the TUI is the supported
-host-side path today. **Browser-only sign-in from the Studio is not offered**,
-and must not be advertised: it needs a supported provider flow the Studio can
-drive, with the callback reaching the daemon, and that is not implemented or
-tested here.
+Keep the forwarding session open until the TUI reports the sign-in finished.
 
 **Token material stays off every report.** No token, key, password or
 authorization code appears in `marshal daemon check`, in `status`, in

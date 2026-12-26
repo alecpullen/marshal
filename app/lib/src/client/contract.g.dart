@@ -11619,6 +11619,7 @@ class FactorySecondLook {
     required this.mode,
     this.round,
     required this.nits,
+    this.screens,
   });
 
   /// Mode is the project's mode now.
@@ -11627,6 +11628,9 @@ class FactorySecondLook {
   final int? round;
   /// every nit asked about
   final List<FactoryNitSecondLook> nits;
+  /// Screens is what was said about the round's pictures, absent when they
+  /// were not looked at.
+  final FactoryScreensLook? screens;
 
   factory FactorySecondLook.fromJson(Map<String, dynamic> json) {
     return FactorySecondLook(
@@ -11635,6 +11639,10 @@ class FactorySecondLook {
       nits: _list(
         json['nits'],
         (value) => _object(value, FactoryNitSecondLook.fromJson),
+      ),
+      screens: _objectOrNull(
+        json['screens'],
+        FactoryScreensLook.fromJson,
       ),
     );
   }
@@ -11648,6 +11656,88 @@ class FactorySecondLook {
     json['nits'] = [
       for (final value in nits) value.toJson(),
     ];
+    if (screens != null) {
+      json['screens'] = screens!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryScreensLook is one look at a round's changed pictures.
+class FactoryScreensLook {
+  const FactoryScreensLook({
+    required this.mode,
+    required this.round,
+    required this.changed,
+    required this.looked,
+    required this.faults,
+  });
+
+  /// the mode it ran in
+  final String mode;
+  final int round;
+  /// pictures there were to look at
+  final int changed;
+  final int looked;
+  final List<FactoryScreensFault> faults;
+
+  factory FactoryScreensLook.fromJson(Map<String, dynamic> json) {
+    return FactoryScreensLook(
+      mode: json['mode'] as String,
+      round: (json['round'] as num).toInt(),
+      changed: (json['changed'] as num).toInt(),
+      looked: (json['looked'] as num).toInt(),
+      faults: _list(
+        json['faults'],
+        (value) => _object(value, FactoryScreensFault.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['mode'] = mode;
+    json['round'] = round;
+    json['changed'] = changed;
+    json['looked'] = looked;
+    json['faults'] = [
+      for (final value in faults) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryScreensFault is one confirmed fault and the picture it is in.
+class FactoryScreensFault {
+  const FactoryScreensFault({
+    required this.shot,
+    required this.problem,
+    this.sure,
+  });
+
+  final FactoryShot shot;
+  final String problem;
+  /// "cut off: 96%"
+  final String? sure;
+
+  factory FactoryScreensFault.fromJson(Map<String, dynamic> json) {
+    return FactoryScreensFault(
+      shot: _object(
+        json['shot'],
+        FactoryShot.fromJson,
+      ),
+      problem: json['problem'] as String,
+      sure: json['sure'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['shot'] = shot.toJson();
+    json['problem'] = problem;
+    if (sure != null) {
+      json['sure'] = sure;
+    }
     return json;
   }
 }
@@ -28068,6 +28158,77 @@ class ProviderKey {
   }
 }
 
+/// ProviderSignIn is where a subscription's sign-in stands: the answer of
+/// GET, POST and DELETE /api/models/providers/{name}/sign-in.
+class ProviderSignIn {
+  const ProviderSignIn({
+    required this.state,
+    this.url,
+    this.code,
+    this.expiresAt,
+    this.reason,
+    this.message,
+    this.kept,
+    this.plan,
+  });
+
+  /// State is "out", "waiting", "in" or "failed". "failed" is only the last
+  /// attempt's; it is "in" when an older sign-in still stands.
+  final String state;
+  /// URL, Code and ExpiresAt are set while State is "waiting".
+  final String? url;
+  final String? code;
+  final String? expiresAt;
+  /// Reason is why the last attempt failed: "expired", "refused",
+  /// "unavailable", "storage" or "network". Message is its sentence.
+  final String? reason;
+  final String? message;
+  /// Kept is "keychain" or "file": where the sign-in is, or would go.
+  final String? kept;
+  /// Plan is the subscription's plan, when known.
+  final String? plan;
+
+  factory ProviderSignIn.fromJson(Map<String, dynamic> json) {
+    return ProviderSignIn(
+      state: json['state'] as String,
+      url: json['url'] as String?,
+      code: json['code'] as String?,
+      expiresAt: json['expiresAt'] as String?,
+      reason: json['reason'] as String?,
+      message: json['message'] as String?,
+      kept: json['kept'] as String?,
+      plan: json['plan'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['state'] = state;
+    if (url != null) {
+      json['url'] = url;
+    }
+    if (code != null) {
+      json['code'] = code;
+    }
+    if (expiresAt != null) {
+      json['expiresAt'] = expiresAt;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (message != null) {
+      json['message'] = message;
+    }
+    if (kept != null) {
+      json['kept'] = kept;
+    }
+    if (plan != null) {
+      json['plan'] = plan;
+    }
+    return json;
+  }
+}
+
 /// ProviderTemplate is one entry of the provider catalog a client offers when
 /// someone adds a provider: GET /api/models/templates' answer, one per entry.
 /// The fields and their JSON are the agent's own (acpwire.ProviderTemplate), so
@@ -30785,10 +30946,16 @@ class ProjectSettings {
 class QuickChecks {
   const QuickChecks({
     this.nits,
+    this.screens,
+    this.screensModel,
     this.unknown = const {},
   });
 
   final String? nits;
+  /// Screens is the mode for the pictures a worker made (own screens V4).
+  final String? screens;
+  /// ScreensModel is the provider/model that takes the second look.
+  final String? screensModel;
 
   /// JSON members this build does not name, kept so a round trip
   /// writes back what the bridge said.
@@ -30796,12 +30963,14 @@ class QuickChecks {
 
   factory QuickChecks.fromJson(Map<String, dynamic> json) {
     final unknown = <String, dynamic>{};
-    const known = <String>{'nits'};
+    const known = <String>{'nits', 'screens', 'screensModel'};
     for (final entry in json.entries) {
       if (!known.contains(entry.key)) unknown[entry.key] = entry.value;
     }
     return QuickChecks(
       nits: json['nits'] as String?,
+      screens: json['screens'] as String?,
+      screensModel: json['screensModel'] as String?,
       unknown: unknown,
     );
   }
@@ -30810,6 +30979,12 @@ class QuickChecks {
     final json = <String, dynamic>{...unknown};
     if (nits != null) {
       json['nits'] = nits;
+    }
+    if (screens != null) {
+      json['screens'] = screens;
+    }
+    if (screensModel != null) {
+      json['screensModel'] = screensModel;
     }
     return json;
   }
@@ -33347,6 +33522,53 @@ class RunListEntry {
     json['at'] = at;
     if (error != null) {
       json['error'] = error;
+    }
+    return json;
+  }
+}
+
+/// SavedTranscript is a session's transcript as its project's database holds it,
+/// read without starting, resuming or attaching anything.
+class SavedTranscript {
+  const SavedTranscript({
+    required this.sessionID,
+    required this.state,
+    this.stack,
+    this.reason,
+  });
+
+  /// SessionID is the session the answer is for.
+  final String sessionID;
+  /// State is "live" (the session is open: read its stack instead), "saved"
+  /// (Stack is the stored transcript) or "unavailable" (Reason says why).
+  final String state;
+  /// Stack is the stored transcript, as session/stack would answer it, for
+  /// State "saved". Its revision means nothing to the live transcript's.
+  final StackSnapshot? stack;
+  /// Reason is the bridge's words for State "unavailable".
+  final String? reason;
+
+  factory SavedTranscript.fromJson(Map<String, dynamic> json) {
+    return SavedTranscript(
+      sessionID: json['sessionId'] as String,
+      state: json['state'] as String,
+      stack: _objectOrNull(
+        json['stack'],
+        StackSnapshot.fromJson,
+      ),
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['state'] = state;
+    if (stack != null) {
+      json['stack'] = stack!.toJson();
+    }
+    if (reason != null) {
+      json['reason'] = reason;
     }
     return json;
   }

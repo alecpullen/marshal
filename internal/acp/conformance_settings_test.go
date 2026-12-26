@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"marshal/internal/acp/service"
+	"marshal/internal/acpclient"
 	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
@@ -921,10 +922,10 @@ func loginProviderRunsTheFlow(t *testing.T, open openSettings) {
 	var shown []string
 	done := make(chan error, 1)
 	go func() {
-		done <- host.LoginProvider(context.Background(), "codex-test", func(u string) {
+		done <- host.LoginProvider(context.Background(), "codex-test", acpclient.LoginOptions{}, func(prompt acpclient.LoginPrompt) {
 			mu.Lock()
 			defer mu.Unlock()
-			shown = append(shown, u)
+			shown = append(shown, prompt.URL)
 		})
 	}()
 
@@ -994,7 +995,7 @@ func loginProviderCodesAnUnavailableKeychain(t *testing.T, open openSettings) {
 	auth.engineErr = fmt.Errorf("OS keychain unavailable — OAuth tokens cannot be stored: %w", credentials.ErrKeyringUnavailable)
 	host, _ := open(t, service.Deps{State: newConfigState(t, "s1", config.Default(), t.TempDir()), Auth: auth})
 
-	err := host.LoginProvider(context.Background(), "codex", func(string) {})
+	err := host.LoginProvider(context.Background(), "codex", acpclient.LoginOptions{}, func(acpclient.LoginPrompt) {})
 	var coded *acpwire.Error
 	if !errors.As(err, &coded) || coded.Code != acpwire.CodeKeyringUnavailable {
 		t.Fatalf("err = %v, want a coded keyring_unavailable error", err)

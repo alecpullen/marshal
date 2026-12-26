@@ -69,6 +69,7 @@ class TalkPlaceHost extends StatelessWidget {
           now: store.now,
           watchHost: watchHost,
           onOpen: navigation.go,
+          onWarm: services.fleet.warm,
           watchedItems: services.factory.factory
               ?.items(host: watchHost)
               .where((i) => i.state != 'closed' && i.state != 'discarded')

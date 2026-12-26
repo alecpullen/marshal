@@ -351,9 +351,11 @@ external-agent reviewer spec](../external-agent-reviewer/feature-spec.md)
 - Marshal's subagent settings do not reach an external agent's worker: none are
   sent to it and its prompt has no delegation section (D7), and preflight does not
   ask for the snapshot a Marshal worker binds. Report structuring still runs on a
-  Marshal model (V7, D8): the first of the implementer's, reviewer's and
-  follow-up reviewer's routes that names one, else the host's implementer slot and
-  then its default model.
+  Marshal model (V7, D8): the implementer's approved pool or route, the reviewer's,
+  then the follow-up reviewer's, asked in that order. External agents are passed
+  over, a model named twice is asked once, and a provider with no usage left moves
+  the report to the next model at once; when none names a model, the host's own
+  implementer slot answers, then its default model.
 
 ### Plan 5 — Plan first is a thread
 

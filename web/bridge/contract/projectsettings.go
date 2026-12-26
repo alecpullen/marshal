@@ -143,6 +143,10 @@ type ProjectSettings struct {
 // dartgen:keep-unknown
 type QuickChecks struct {
 	Nits string `json:"nits,omitempty"`
+	// Screens is the mode for the pictures a worker made (own screens V4).
+	Screens string `json:"screens,omitempty"`
+	// ScreensModel is the provider/model that takes the second look.
+	ScreensModel string `json:"screensModel,omitempty"`
 }
 
 // PictureReview is a project's picture review settings (spec P1).

@@ -18,6 +18,7 @@ class ThreadRow extends StatelessWidget {
     required this.kind,
     this.selected = false,
     this.onTap,
+    this.onIntent,
   });
 
   final Status status;
@@ -28,11 +29,16 @@ class ThreadRow extends StatelessWidget {
   final bool selected;
   final VoidCallback? onTap;
 
+  /// Told once when the pointer has rested on the row long enough (or it is
+  /// pressed) that a person is about to open it (spec F5).
+  final VoidCallback? onIntent;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     return Press(
       onTap: onTap,
+      onIntent: onIntent,
       selected: selected,
       builder: (context, state) => Container(
         constraints: const BoxConstraints(minHeight: Sizes.row),

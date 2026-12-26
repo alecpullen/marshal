@@ -14,6 +14,11 @@ import "encoding/json"
 // are a separate, on-demand request.
 const WireTextCap = 4096
 
+// WireSummaryCap is the most bytes of a call's summary, and of its summary
+// line, that a transcript carries. A row shows one line of either; the whole
+// answer is the call's detail.
+const WireSummaryCap = 400
+
 // WireTree is a whole stack: the turn IDs in order, and every node with
 // parents listed before their children.
 type WireTree struct {

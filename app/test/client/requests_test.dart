@@ -811,6 +811,12 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('deleteCredential', () => c.deleteCredential('cred-1'));
   await r.call('models', c.models);
   await r.call('providerTemplates', c.providerTemplates);
+  await r.call('providerSignIn', () => c.providerSignIn('provider-1'));
+  await r.call(
+    'startProviderSignIn',
+    () => c.startProviderSignIn('provider-1'),
+  );
+  await r.call('endProviderSignIn', () => c.endProviderSignIn('provider-1'));
   await r.call('planUsage', c.planUsage);
   await r.call(
     'createProvider',
@@ -952,6 +958,11 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
 
   // Sessions and the fleet's own screen.
   await r.call('stack', () => c.stack('session-1'));
+  await r.call(
+    'stackRead',
+    () => c.stackRead('session-1', subagentId: 2, etag: '"abc"'),
+  );
+  await r.call('savedTranscript', () => c.savedTranscript('session-1'));
   await r.call(
     'recall',
     () => c.recall('session-1', query: 'daemon reconnect'),

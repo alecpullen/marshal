@@ -19,12 +19,29 @@ package acpclient
 
 import (
 	"context"
+	"time"
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 )
+
+// LoginOptions chooses how a subscription signs in: the browser loopback, or
+// a device code a person types on any device.
+type LoginOptions struct {
+	// Code asks for a device code instead of opening a browser.
+	Code bool
+}
+
+// LoginPrompt is what a sign-in shows the person: the authorization URL for
+// the browser flow, or the page and short code for a code sign-in.
+type LoginPrompt struct {
+	URL string
+	// Code and ExpiresAt are set only for a code sign-in.
+	Code      string
+	ExpiresAt time.Time
+}
 
 // Host is the transport the TUI holds: what the agent side is, independent of
 // any one session. It gains its groups' methods plan by plan (spec Migration
@@ -166,13 +183,14 @@ type Host interface {
 	// ACP: config/login_provider (exists).
 	PrepareProviderLogin(ctx context.Context, name string) error
 
-	// LoginProvider runs the browser sign-in for the provider called name and
-	// stores its tokens. It calls show once with the authorization URL, which
-	// the client opens, and returns when the sign-in ends.
+	// LoginProvider runs the sign-in for the provider called name and stores
+	// its tokens. It calls show once with what the person needs: the
+	// authorization URL for the browser flow, or the page and code for a code
+	// sign-in. It returns when the sign-in ends.
 	//
 	// ACP: config/login_provider (exists). show is fed by the call's
 	// progress notification.
-	LoginProvider(ctx context.Context, name string, show func(url string)) error
+	LoginProvider(ctx context.Context, name string, opts LoginOptions, show func(LoginPrompt)) error
 
 	// SaveUserValue writes value at the dotted TOML path tomlPath of the user
 	// config, leaving the rest of the file alone. value is a bool, string,

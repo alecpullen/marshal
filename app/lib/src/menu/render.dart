@@ -23,12 +23,51 @@ class RenderHost with TrayListener implements TrayHost {
 
   bool _ready = false;
 
+  /// The last menu that was set, so an unchanged menu is not sent again and
+  /// a menu that was refused is tried again.
+  TrayMenu? _last;
+
+  /// The words last put beside the icon, or null when none have been set.
+  String? _title;
+
+  /// The numbers the plugin knows items by, kept for the life of the app: a
+  /// click in a menu that was open across a rebuild is looked up in the new
+  /// one, and the plugin gives every new item a new number of its own.
+  final _numbers = <String, int>{};
+
+  MenuItem _numbered(String key, MenuItem item) =>
+      item..id = _numbers.putIfAbsent(key, () => 1024 + _numbers.length);
+
   @override
   Future<void> show(TrayMenu menu) async {
     await _ensureIcon();
-    await trayManager.setContextMenu(
-      Menu(items: [for (final entry in menu.entries) _item(entry)]),
-    );
+    if (_last == menu) return;
+    await trayManager.setContextMenu(Menu(items: _items(menu.entries)));
+    _last = menu;
+    final previous = _title;
+    if (menu.iconText != previous &&
+        !(menu.iconText.isEmpty && previous == null)) {
+      _title = menu.iconText;
+      try {
+        await trayManager.setTitle(menu.iconText);
+      } on MissingPluginException {
+        // A platform with no words beside the icon still gets its menu.
+      }
+    }
+  }
+
+  List<MenuItem> _items(List<Object> entries, {String parent = ''}) {
+    final out = <MenuItem>[];
+    for (var index = 0; index < entries.length; index++) {
+      final entry = entries[index];
+      if (entry is TraySeparator) {
+        out.add(_numbered('separator:$parent:$index', MenuItem.separator()));
+      } else {
+        final item = entry as TrayItem;
+        out.add(_numbered(item.id, _item(item)));
+      }
+    }
+    return out;
   }
 
   @override
@@ -75,9 +114,16 @@ class RenderHost with TrayListener implements TrayHost {
     _ready = true;
   }
 
-  MenuItem _item(Object entry) {
-    if (entry is TraySeparator) return MenuItem.separator();
-    final item = entry as TrayItem;
+  MenuItem _item(TrayItem item) {
+    if (item.children.isNotEmpty) {
+      // A row with children opens to them and is never itself an action.
+      return MenuItem.submenu(
+        key: item.id,
+        label: item.label,
+        disabled: !item.enabled,
+        submenu: Menu(items: _items(item.children, parent: item.id)),
+      );
+    }
     // A disabled row gets no click handler at all, so the plugin cannot
     // deliver a click the app would have to ignore.
     void Function(MenuItem)? onClick;

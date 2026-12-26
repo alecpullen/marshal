@@ -115,6 +115,12 @@ type (
 	FactorySecondLook = contract.FactorySecondLook
 	// FactoryNitSecondLook is contract.FactoryNitSecondLook: one nit's answer.
 	FactoryNitSecondLook = contract.FactoryNitSecondLook
+	// FactoryScreensLook is contract.FactoryScreensLook: one look at a round's
+	// changed pictures.
+	FactoryScreensLook = contract.FactoryScreensLook
+	// FactoryScreensFault is contract.FactoryScreensFault: one confirmed fault
+	// and the picture it is in.
+	FactoryScreensFault = contract.FactoryScreensFault
 	// FactoryGrant is contract.FactoryGrant.
 	FactoryGrant = contract.FactoryGrant
 	// FactoryWorker is contract.FactoryWorker.

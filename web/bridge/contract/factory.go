@@ -451,6 +451,25 @@ type FactorySecondLook struct {
 	// Round is the review the answers are about, 0 when there are none.
 	Round int                    `json:"round,omitempty"`
 	Nits  []FactoryNitSecondLook `json:"nits"` // every nit asked about
+	// Screens is what was said about the round's pictures, absent when they
+	// were not looked at.
+	Screens *FactoryScreensLook `json:"screens,omitempty"`
+}
+
+// FactoryScreensLook is one look at a round's changed pictures.
+type FactoryScreensLook struct {
+	Mode    string                `json:"mode"` // the mode it ran in
+	Round   int                   `json:"round"`
+	Changed int                   `json:"changed"` // pictures there were to look at
+	Looked  int                   `json:"looked"`
+	Faults  []FactoryScreensFault `json:"faults"`
+}
+
+// FactoryScreensFault is one confirmed fault and the picture it is in.
+type FactoryScreensFault struct {
+	Shot    FactoryShot `json:"shot"`
+	Problem string      `json:"problem"`
+	Sure    string      `json:"sure,omitempty"` // "cut off: 96%"
 }
 
 // FactoryNitSecondLook is one answer. Index is the finding's place in the
@@ -1479,6 +1498,10 @@ type FactoryOutcome struct {
 	// on the wire: CompleteFactoryEffect copies it onto the effect's own
 	// FailureCode.
 	FailureCode string `json:"-"`
+	// ReportEvent is the report_model history message when a later approved
+	// model wrote this report, or "" when the first choice did. A
+	// bridge-internal carrier, never on the wire.
+	ReportEvent string `json:"-"`
 }
 
 // FactoryPublishRewind is a publication the bridge refused because the

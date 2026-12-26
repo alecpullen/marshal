@@ -26,9 +26,12 @@ allows an external agent for the first review, the later reviews, or both.
   open rendered pictures with its own tools.
 - **V6. The automated review is unchanged.** It runs first, on the same session, and its evidence is
   in the prompt whichever agent reads it.
-- **V7. A Marshal model still structures the report.** The first of these that names a model:
-  the implementer's route, the reviewer's, the follow-up reviewer's. When none does, the host's own
-  implementer slot answers, then its default model. An item is refused when none of these exists.
+- **V7. A Marshal model still structures the report.** A report is asked of each
+  approved Marshal model in turn: the implementer's (its pool's routes, or its
+  route), the reviewer's, then the follow-up reviewer's, with external agents passed
+  over and a repeat asked once. A provider limit moves to the next model at once;
+  when none names a model, the host's own implementer slot answers, then its default
+  model. An item is refused when none of these exists.
 - **V8. A review never continues on the wrong agent.** A parked reviewer is reused only when it runs
   on what the next review's route names; otherwise a new one starts.
 

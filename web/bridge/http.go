@@ -862,6 +862,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sessions/{id}/access", s.getAccess)
 	s.mux.HandleFunc("PATCH /api/sessions/{id}/access", s.patchAccess)
 	s.mux.HandleFunc("GET /api/sessions/{id}/stack", s.sessionStack)
+	s.mux.HandleFunc("GET /api/sessions/{id}/saved", s.sessionSaved)
 	// Recall (ML-05): a literal phrase search over the active project's live
 	// and archived history, its source inspection, and the cited quote into the
 	// unsent draft. The agent composes every answer; the bridge relays it.
@@ -2532,7 +2533,7 @@ func (s *Server) sessionStack(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeRaw(w, result)
+	writeJSONConditional(w, r, result)
 }
 
 // sessionRecall proxies the session's literal phrase search over the active

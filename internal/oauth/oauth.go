@@ -124,6 +124,12 @@ type Engine struct {
 	// directory.
 	CacheDir string
 
+	// Renewing, when set, is held across one renewal so that no other
+	// process renews the same tokens. It blocks until it has the lock or
+	// ctx ends. An error is logged, and the renewal goes ahead as it does
+	// without a lock.
+	Renewing func(ctx context.Context) (release func(), err error)
+
 	// clock is replaced in tests to keep expiry math deterministic.
 	clock func() time.Time
 
@@ -387,9 +393,44 @@ func (e *Engine) ForceRefreshAfterRejection(ctx context.Context, rejectedAccess 
 	return e.refreshLocked(ctx, stored, key)
 }
 
+// holdRenewal takes the cross-process renewal lock when the engine has one.
+// The call is bounded to 45 seconds, longer than one token request. A failure
+// is logged and the renewal goes ahead without the lock, as it did before the
+// engine had one. The returned release is never nil and is safe to call more
+// than once.
+func (e *Engine) holdRenewal(ctx context.Context) func() {
+	if e.Renewing == nil {
+		return func() {}
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	release, err := e.Renewing(lockCtx)
+	if err != nil || release == nil {
+		e.log().Warn("oauth: renewing without the renewal lock", "server", e.ServerURL, "err", err)
+		return func() {}
+	}
+	return release
+}
+
 // refreshLocked performs the refresh_token grant and persists the result.
 // The caller must hold e.mu.
 func (e *Engine) refreshLocked(ctx context.Context, stored *StoredTokens, key string) (string, error) {
+	release := e.holdRenewal(ctx) // never nil; logs why when it could not wait
+	defer release()
+	// Another process may have renewed while this one waited. Its token is
+	// the current one, and spending ours now would revoke it.
+	current, err := e.loadLocked()
+	if err == nil && current != nil {
+		if current.AccessToken != stored.AccessToken && !current.IsExpired() {
+			registerSecretsWithRedact(current.AccessToken, current.RefreshToken)
+			return current.AccessToken, nil
+		}
+		// The stored token changed but is no longer valid: renew that one,
+		// not the token this process read before it waited.
+		if current.AccessToken != stored.AccessToken || current.RefreshToken != stored.RefreshToken {
+			stored = current
+		}
+	}
 	if stored.RefreshToken == "" {
 		if delErr := e.Store.Delete(key); delErr != nil {
 			e.log().Warn("oauth: failed to delete stale token entry", "server", e.ServerURL, "err", delErr)
@@ -512,6 +553,38 @@ func (e *Engine) persistLocked(s StoredTokens) error {
 	}
 	if err := e.Store.Set(e.storageKey(), raw); err != nil {
 		return fmt.Errorf("oauth: write tokens: %w", err)
+	}
+	return nil
+}
+
+// StoreTokens replaces the stored tokens with ones a flow outside this
+// package obtained, under the renewal lock when there is one.
+func (e *Engine) StoreTokens(ctx context.Context, t StoredTokens) error {
+	if e.Store == nil {
+		return errors.New("oauth: Engine.Store is nil")
+	}
+	registerSecretsWithRedact(t.AccessToken, t.RefreshToken)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	release := e.holdRenewal(ctx)
+	defer release()
+	return e.persistLocked(t)
+}
+
+// SignOut removes the stored tokens from this machine. It is idempotent.
+// It takes the renewal lock so a refresh in another process cannot finish
+// after the delete and write the tokens back.
+func (e *Engine) SignOut(ctx context.Context) error {
+	if e.Store == nil {
+		return errors.New("oauth: Engine.Store is nil")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	release := e.holdRenewal(ctx)
+	defer release()
+	err := e.Store.Delete(e.storageKey())
+	if err != nil && !errors.Is(err, credentials.ErrNotFound) {
+		return fmt.Errorf("oauth: remove stored tokens: %w", err)
 	}
 	return nil
 }

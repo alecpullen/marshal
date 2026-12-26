@@ -26,6 +26,7 @@ import '../../model/marshal_model.dart';
 import '../../model/marshal_proposal.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/new_work_model.dart';
+import '../../model/now_data.dart';
 import '../../model/now_model.dart'
     show
         FactoryItemStatus,
@@ -3834,40 +3835,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   /// The factory's items and their statuses, as Now draws them.
   ({FloorModel floor, Map<(String, String), FactoryItemStatus> statuses})
-  _nowData() {
-    final store = widget.services.fleet.store;
-    final inbox = widget.services.attention.inbox;
-    final factory = widget.services.factory.factory;
-    final items = [
-      if (factory != null)
-        for (final host in store.hosts)
-          for (final item in factory.items(host: host.name))
-            (host: host.name, item: item),
-    ];
-    final statuses = {
-      for (final entry in items)
-        (entry.host, entry.item.id): ?factory?.statusOf(
-          entry.host,
-          entry.item.id,
-        ),
-    };
-    final floor = buildFloorModel(
-      items: items,
-      independentAgents: const [],
-      hosts: const [],
-      needsYouCount: inbox.asks.length,
-      readyPullCount: widget.services.attention.pulls?.readyCount ?? 0,
-      statuses: statuses,
-      merges: factory?.mergePhases ?? const {},
-      itemSignals: {
-        for (final entry in items)
-          (entry.host, entry.item.id):
-              factory?.signalsOf(entry.host, entry.item.id) ?? const [],
-      },
-      now: store.now,
-    );
-    return (floor: floor, statuses: statuses);
-  }
+  _nowData() => nowDataOf(
+    store: widget.services.fleet.store,
+    inbox: widget.services.attention.inbox,
+    factory: widget.services.factory.factory,
+    readyPulls: widget.services.attention.pulls?.readyCount ?? 0,
+  );
 
   /// How many entries Now's *Needs you* holds, for the phone's badge.
   int _needsYou() {

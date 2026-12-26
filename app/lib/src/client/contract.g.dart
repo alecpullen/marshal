@@ -11619,6 +11619,7 @@ class FactorySecondLook {
     required this.mode,
     this.round,
     required this.nits,
+    this.screens,
   });
 
   /// Mode is the project's mode now.
@@ -11627,6 +11628,9 @@ class FactorySecondLook {
   final int? round;
   /// every nit asked about
   final List<FactoryNitSecondLook> nits;
+  /// Screens is what was said about the round's pictures, absent when they
+  /// were not looked at.
+  final FactoryScreensLook? screens;
 
   factory FactorySecondLook.fromJson(Map<String, dynamic> json) {
     return FactorySecondLook(
@@ -11635,6 +11639,10 @@ class FactorySecondLook {
       nits: _list(
         json['nits'],
         (value) => _object(value, FactoryNitSecondLook.fromJson),
+      ),
+      screens: _objectOrNull(
+        json['screens'],
+        FactoryScreensLook.fromJson,
       ),
     );
   }
@@ -11648,6 +11656,88 @@ class FactorySecondLook {
     json['nits'] = [
       for (final value in nits) value.toJson(),
     ];
+    if (screens != null) {
+      json['screens'] = screens!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryScreensLook is one look at a round's changed pictures.
+class FactoryScreensLook {
+  const FactoryScreensLook({
+    required this.mode,
+    required this.round,
+    required this.changed,
+    required this.looked,
+    required this.faults,
+  });
+
+  /// the mode it ran in
+  final String mode;
+  final int round;
+  /// pictures there were to look at
+  final int changed;
+  final int looked;
+  final List<FactoryScreensFault> faults;
+
+  factory FactoryScreensLook.fromJson(Map<String, dynamic> json) {
+    return FactoryScreensLook(
+      mode: json['mode'] as String,
+      round: (json['round'] as num).toInt(),
+      changed: (json['changed'] as num).toInt(),
+      looked: (json['looked'] as num).toInt(),
+      faults: _list(
+        json['faults'],
+        (value) => _object(value, FactoryScreensFault.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['mode'] = mode;
+    json['round'] = round;
+    json['changed'] = changed;
+    json['looked'] = looked;
+    json['faults'] = [
+      for (final value in faults) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryScreensFault is one confirmed fault and the picture it is in.
+class FactoryScreensFault {
+  const FactoryScreensFault({
+    required this.shot,
+    required this.problem,
+    this.sure,
+  });
+
+  final FactoryShot shot;
+  final String problem;
+  /// "cut off: 96%"
+  final String? sure;
+
+  factory FactoryScreensFault.fromJson(Map<String, dynamic> json) {
+    return FactoryScreensFault(
+      shot: _object(
+        json['shot'],
+        FactoryShot.fromJson,
+      ),
+      problem: json['problem'] as String,
+      sure: json['sure'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['shot'] = shot.toJson();
+    json['problem'] = problem;
+    if (sure != null) {
+      json['sure'] = sure;
+    }
     return json;
   }
 }
@@ -30785,10 +30875,16 @@ class ProjectSettings {
 class QuickChecks {
   const QuickChecks({
     this.nits,
+    this.screens,
+    this.screensModel,
     this.unknown = const {},
   });
 
   final String? nits;
+  /// Screens is the mode for the pictures a worker made (own screens V4).
+  final String? screens;
+  /// ScreensModel is the provider/model that takes the second look.
+  final String? screensModel;
 
   /// JSON members this build does not name, kept so a round trip
   /// writes back what the bridge said.
@@ -30796,12 +30892,14 @@ class QuickChecks {
 
   factory QuickChecks.fromJson(Map<String, dynamic> json) {
     final unknown = <String, dynamic>{};
-    const known = <String>{'nits'};
+    const known = <String>{'nits', 'screens', 'screensModel'};
     for (final entry in json.entries) {
       if (!known.contains(entry.key)) unknown[entry.key] = entry.value;
     }
     return QuickChecks(
       nits: json['nits'] as String?,
+      screens: json['screens'] as String?,
+      screensModel: json['screensModel'] as String?,
       unknown: unknown,
     );
   }
@@ -30810,6 +30908,12 @@ class QuickChecks {
     final json = <String, dynamic>{...unknown};
     if (nits != null) {
       json['nits'] = nits;
+    }
+    if (screens != null) {
+      json['screens'] = screens;
+    }
+    if (screensModel != null) {
+      json['screensModel'] = screensModel;
     }
     return json;
   }

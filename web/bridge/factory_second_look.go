@@ -30,6 +30,7 @@ type factorySecondLookRecord struct {
 	EffectID string                 `json:"effectId"`
 	Model    string                 `json:"model"`
 	Nits     []FactoryNitSecondLook `json:"nits"`
+	Screens  *FactoryScreensLook    `json:"screens,omitempty"`
 }
 
 // factoryNitRequest and factoryNitAnswer are the bridge's own copies of
@@ -218,6 +219,9 @@ done:
 	}
 	sort.Ints(indexes)
 	rec := factorySecondLookRecord{Round: roundNumber, EffectID: effect.ID}
+	if existing, found, err := factoryReadSecondLook(store.dir, item.ID); err == nil && found {
+		rec.Screens = existing.Screens
+	}
 	nits := make([]FactoryNitSecondLook, 0, len(indexes))
 	for _, index := range indexes {
 		ans := answers[index]
@@ -393,20 +397,21 @@ func factoryRoundCarriesReview(round FactoryRound, effectID string) bool {
 // project's mode and the store dir.
 func factorySecondLookAnswer(storeDir string, item FactoryItem, mode string) FactorySecondLook {
 	answer := FactorySecondLook{Mode: mode, Nits: []FactoryNitSecondLook{}}
-	round, ok := factoryLatestReviewedRound(item)
-	if !ok {
+	if len(item.Rounds) == 0 {
 		return answer
 	}
 	rec, found, err := factoryReadSecondLook(storeDir, item.ID)
 	if err != nil || !found {
 		return answer
 	}
-	if rec.Round != round.Number || !factoryRoundCarriesReview(round, rec.EffectID) {
-		return answer
+	if round, ok := factoryLatestReviewedRound(item); ok && rec.Round == round.Number && factoryRoundCarriesReview(round, rec.EffectID) {
+		answer.Round = rec.Round
+		if rec.Nits != nil {
+			answer.Nits = rec.Nits
+		}
 	}
-	answer.Round = rec.Round
-	if rec.Nits != nil {
-		answer.Nits = rec.Nits
+	if rec.Screens != nil && rec.Screens.Round == item.Rounds[len(item.Rounds)-1].Number {
+		answer.Screens = rec.Screens
 	}
 	return answer
 }

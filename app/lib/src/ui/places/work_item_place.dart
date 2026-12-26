@@ -4,14 +4,17 @@ import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/factory_hold.dart';
+import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
-import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/factory_usage_model.dart';
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart';
+import '../../model/inference_model.dart';
 import '../../model/item_overview_store.dart';
 import '../../model/item_pictures_model.dart';
 import '../../model/model_choices.dart';
+import '../../model/model_words.dart';
 import '../../model/parked_transcript_store.dart';
 import '../../model/pulls_model.dart';
 import '../../model/revision_model.dart';
@@ -27,6 +30,7 @@ import '../factory/work_item_screen.dart';
 import '../floor/worker_page.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
+import '../scope/studio_scope.dart';
 import '../now/now_asks.dart' show NowAskDesk;
 import '../pulls/fix_control.dart' show pullCardActions;
 import 'work_place.dart' show TranscriptModalBody;
@@ -48,6 +52,7 @@ class WorkItemPlace extends StatefulWidget {
     this.density = Density.reading,
     this.onRetry,
     this.onOpenItem,
+    this.onOpenOrder,
     this.readModels,
     this.onSetEdges,
     this.onOpenAudit,
@@ -115,6 +120,10 @@ class WorkItemPlace extends StatefulWidget {
   /// Opens another work item's thread, on this host: what a need and a merge
   /// that waits for one do (factory-queue decision 6).
   final void Function(String itemID)? onOpenItem;
+
+  /// Opens the Order tab of Settings › Inference, from the priority menu's
+  /// *Change the order*. The shell's own route to that tab.
+  final VoidCallback? onOpenOrder;
 
   /// Builds the item's project's backlog (queue spec §6.4). Null leaves a
   /// finding as a fact, with no action that could only fail.
@@ -302,6 +311,25 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     }
   }
 
+  /// The host's routing, which the priority menu's order words come from. It
+  /// arrives after the first frame, so the menu is redrawn when it lands.
+  InferenceModel? _inference;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // A dependency, not a plain lookup: a scope that is replaced rebinds here.
+    final inference = context
+        .dependOnInheritedWidgetOfExactType<StudioScope>()
+        ?.services
+        .attention
+        .inference;
+    if (identical(inference, _inference)) return;
+    _inference?.removeListener(_changed);
+    _inference = inference;
+    _inference?.addListener(_changed);
+  }
+
   @override
   void didUpdateWidget(WorkItemPlace oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -330,6 +358,8 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     widget.factory.close(widget.thread.host, widget.thread.id);
     widget.factory.removeListener(_factoryChanged);
     widget.pulls?.removeListener(_changed);
+    _inference?.removeListener(_changed);
+    _inference = null;
     _pictures?.dispose();
     _backlog?.dispose();
     for (final view in _workerViews.values) {
@@ -418,7 +448,17 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
                 ? relativeAge(usageReadAt, widget.now ?? DateTime.now())
                 : null,
           );
+    // Where a priority's work goes is only said for an item on a host pool,
+    // and only once the host's routing has been read.
+    final routing = StudioScope.maybeOf(context)?.attention.inference
+        ?.routingFor(host);
+    final words = priorityOrderWords(routing, view.ordersPool);
+    final orderOf = words == null
+        ? null
+        : (FactoryPriority tier) => words(tier.wire);
     return WorkItemScreen(
+      orderOf: orderOf,
+      onOrder: orderOf == null ? null : widget.onOpenOrder,
       warnings: signalSentences(widget.factory.signalsOf(host, item.id)),
       askDraft: widget.askDraft,
       desk: widget.desk,

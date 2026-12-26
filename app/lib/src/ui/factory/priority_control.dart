@@ -72,6 +72,8 @@ class PriorityPickerMenu extends StatelessWidget {
     required this.onSelect,
     this.compact = false,
     this.extraChoices = const [],
+    this.orderOf,
+    this.onOrder,
   });
 
   final PriorityInfo info;
@@ -88,6 +90,27 @@ class PriorityPickerMenu extends StatelessWidget {
   /// to top and Move to bottom (factory queue page D2). Empty for a surface
   /// that only sets priority.
   final List<MenuChoice> extraChoices;
+
+  /// The order each tier's work goes to, in words, for the second line of each
+  /// tier. Null keeps the tier's own explanation.
+  final String Function(FactoryPriority tier)? orderOf;
+
+  /// Opens the Order tab, offered last in the menu. Null offers nothing, and so
+  /// does a read-only control ([onSelect] null with no [extraChoices]): such an
+  /// item keeps its read-only fact.
+  final VoidCallback? onOrder;
+
+  /// A tier's second line: its order in words when [orderOf] gives one, else its
+  /// own explanation. Urgent is the same list as High, ahead of everything.
+  String _secondLine(FactoryPriority tier) {
+    final of = orderOf;
+    if (of == null) return tier.explanation;
+    if (tier == FactoryPriority.urgent) {
+      return 'Same list as High, ahead of everything';
+    }
+    final words = of(tier);
+    return words.isEmpty ? tier.explanation : words;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -123,10 +146,13 @@ class PriorityPickerMenu extends StatelessWidget {
           for (final tier in FactoryPriority.values)
             MenuChoice(
               tier.label,
-              tier.explanation,
+              _secondLine(tier),
               onSelect: () => select(tier),
+              selected: orderOf != null && tier == info.effective,
             ),
         ...extraChoices,
+        if (onOrder case final open?)
+          MenuChoice('Change the order', '', onSelect: open),
       ],
       anchor: (context, toggle) => _anchor(context, toggle),
     );

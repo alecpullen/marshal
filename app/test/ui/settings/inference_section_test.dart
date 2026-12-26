@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/order_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/settings/inference_section.dart';
 
@@ -39,8 +41,10 @@ void main() {
     for (final tier in ['High', 'Normal', 'Low']) {
       expect(find.text(tier), findsOneWidget);
     }
-    expect(find.text('Never review on this machine'), findsOneWidget);
-    expect(find.byType(Toggle), findsNWidgets(2));
+    expect(find.text('Never review on this machine'), findsNothing);
+    expect(find.text('Builds'), findsOneWidget);
+    expect(find.text('Reviews'), findsOneWidget);
+    expect(find.byType(Toggle), findsOneWidget);
   });
 
   testWidgets('a real host: the metered rule, and nothing about this machine', (
@@ -68,15 +72,268 @@ void main() {
       width: 1100,
       height: 1700,
     );
-    expect(
-      find.text('Keep some of Ollama Cloud for high priority'),
-      findsOneWidget,
-    );
+    expect(find.text('Keep some for high priority'), findsOneWidget);
     expect(find.text('80%'), findsOneWidget);
     expect(find.text('Never review on this machine'), findsNothing);
+    expect(
+      find.text('Work you approve from now on can use a provider you add.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('the switch shows each side\'s own lists', (tester) async {
+    final model = inferenceFixture(now);
+    final usage = usageFixture(now);
+    final order = orderFixture();
+    addTearDown(model.dispose);
+    addTearDown(usage.dispose);
+    addTearDown(order.dispose);
+    model.tab.value = 1;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1000,
+        height: 1600,
+        child: InferenceSection(
+          model: model,
+          usage: usage,
+          order: order,
+          host: 'local',
+        ),
+      ),
+      width: 1100,
+      height: 1700,
+    );
+    expect(order.side, OrderSide.builds);
+    await tester.tap(find.text('Reviews'));
+    await tester.pumpAndSettle();
+    expect(order.side, OrderSide.reviews);
+    expect(find.text('Never review on this machine'), findsNothing);
+  });
+
+  testWidgets('a shared pool has no switch and says so', (tester) async {
+    final model = inferenceFixture(now);
+    final usage = usageFixture(now);
+    final order = orderFixture(
+      routing: inferenceRouting(reviewerPool: 'factory'),
+    );
+    addTearDown(model.dispose);
+    addTearDown(usage.dispose);
+    addTearDown(order.dispose);
+    model.tab.value = 1;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1000,
+        height: 1600,
+        child: InferenceSection(
+          model: model,
+          usage: usage,
+          order: order,
+          host: 'local',
+        ),
+      ),
+      width: 1100,
+      height: 1700,
+    );
+    expect(find.text('Builds'), findsNothing);
     expect(
       find.text('Builds and reviews both use this order.'),
       findsOneWidget,
     );
   });
+
+  testWidgets('a full agent is not next', (tester) async {
+    final model = inferenceFixture(
+      now,
+      choices: [
+        for (final tier in ['high', 'normal', 'low'])
+          FactoryPoolChoice(
+            pool: 'factory',
+            tier: tier,
+            rows: const [
+              FactoryPoolChoiceRow(model: 'agent:claude/haiku', state: 'full'),
+              FactoryPoolChoiceRow(
+                model: 'ollama-cloud/deepseek-v4.1-flash',
+                state: 'open',
+                next: true,
+              ),
+            ],
+          ),
+      ],
+    );
+    final usage = usageFixture(now);
+    final order = orderFixture(
+      routing: inferenceRouting(
+        settings: FactoryHostSettings.fromJson({
+          ...inferenceSettings.toJson(),
+          'providerPools': [
+            {
+              'name': 'factory',
+              'routes': [
+                {'model': 'agent:claude/haiku', 'thinking': 'low'},
+                {'model': 'ollama-cloud/deepseek-v4.1-flash'},
+              ],
+            },
+            {
+              'name': 'reviews',
+              'routes': [
+                {'model': 'ollama-cloud/deepseek-v4.1-flash'},
+              ],
+            },
+          ],
+        }),
+      ),
+      agents: {'claude': claudeAgent},
+    );
+    addTearDown(model.dispose);
+    addTearDown(usage.dispose);
+    addTearDown(order.dispose);
+    model.tab.value = 1;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1000,
+        height: 1600,
+        child: InferenceSection(
+          model: model,
+          usage: usage,
+          order: order,
+          host: 'local',
+        ),
+      ),
+      width: 1100,
+      height: 1700,
+    );
+    // One open row is next in each of the three tiers; the full row in each is
+    // not, whichever tier it sits in.
+    expect(find.text('Next'), findsNWidgets(3));
+    final fullRows = find.byWidgetPredicate(
+      (w) =>
+          w is Semantics && (w.properties.label ?? '').contains('No lane free'),
+    );
+    expect(fullRows, findsNWidgets(3));
+    for (final row in fullRows.evaluate()) {
+      expect(
+        find.descendant(
+          of: find.byWidget(row.widget),
+          matching: find.text('Next'),
+        ),
+        findsNothing,
+      );
+    }
+  });
+
+  testWidgets('a phone puts the switch under the line', (tester) async {
+    final model = inferenceFixture(now);
+    final usage = usageFixture(now);
+    final order = orderFixture();
+    addTearDown(model.dispose);
+    addTearDown(usage.dispose);
+    addTearDown(order.dispose);
+    model.tab.value = 1;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 390,
+        height: 1600,
+        child: InferenceSection(
+          model: model,
+          usage: usage,
+          order: order,
+          host: 'local',
+        ),
+      ),
+      width: 390,
+      height: 1700,
+    );
+    final line = tester.getTopLeft(
+      find.text('Work goes to the first in its list that has room.'),
+    );
+    final switcher = tester.getTopLeft(find.text('Reviews'));
+    expect(switcher.dy, greaterThan(line.dy + 10));
+  });
+
+  testWidgets(
+    'a reviews row opens its sheet even when the add list leaves it out',
+    (tester) async {
+      final model = inferenceFixture(now);
+      final usage = usageFixture(now);
+      final order = orderFixture(side: OrderSide.reviews);
+      addTearDown(model.dispose);
+      addTearDown(usage.dispose);
+      addTearDown(order.dispose);
+      model.tab.value = 1;
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 1000,
+          height: 1600,
+          child: InferenceSection(
+            model: model,
+            usage: usage,
+            order: order,
+            host: 'local',
+          ),
+        ),
+        width: 1100,
+        height: 1700,
+      );
+      // The local model is in the reviewer pool, which the add list does not
+      // offer on the reviews side: its change must still open.
+      final local = order
+          .rows('high', model)
+          .firstWhere((r) => r.model.startsWith('local/'));
+      await tester.tap(
+        find.byTooltip('Change, move or remove ${local.provider} in High'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Change model or effort'));
+      await tester.pumpAndSettle();
+      expect(find.text('Save'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Add to this list opens the sheet for that list, and Cancel changes nothing',
+    (tester) async {
+      final model = inferenceFixture(now);
+      final usage = usageFixture(now);
+      final order = orderFixture();
+      addTearDown(model.dispose);
+      addTearDown(usage.dispose);
+      addTearDown(order.dispose);
+      model.tab.value = 1;
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 1000,
+          height: 1600,
+          child: InferenceSection(
+            model: model,
+            usage: usage,
+            order: order,
+            host: 'local',
+          ),
+        ),
+        width: 1100,
+        height: 1700,
+      );
+      final before = order.order('high');
+      await tester.tap(find.text('Add to this list').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Add to High'), findsWidgets);
+      expect(
+        find.text('Builds. It goes at the end, and you can drag it up.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Builds. It goes at the end, and you can drag it up.'),
+        findsNothing,
+      );
+      expect(order.order('high'), before);
+    },
+  );
 }

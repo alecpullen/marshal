@@ -2728,12 +2728,25 @@ class _GalleryState extends State<Gallery> {
       OrderList(
         name: 'High',
         items: const [
-          OrderItem(id: 'a', title: 'Ollama', detail: 'deepseek-v4.1-flash'),
-          OrderItem(id: 'b', title: 'Openscale', detail: 'deepseek-v4.1-flash'),
+          OrderItem(
+            id: 'a',
+            title: 'Ollama Cloud',
+            detail: 'DeepSeek V4.1 Flash',
+            state: '82% used, kept for high priority',
+            tight: true,
+          ),
+          OrderItem(
+            id: 'b',
+            title: 'Openscale',
+            detail: 'DeepSeek V4.1 Flash',
+            state: 'Both full-speed lanes busy, runs slower',
+            next: true,
+          ),
         ],
         onMove: (_, _) {},
         onRemove: (_) {},
-        additions: [MenuChoice('On this machine', 'qwen3', onSelect: () {})],
+        onChange: (_) {},
+        onAdd: () {},
       ),
     ),
   ];

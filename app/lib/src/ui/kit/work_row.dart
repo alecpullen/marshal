@@ -230,6 +230,9 @@ class WorkRow extends StatelessWidget {
     maxLines: maxLines,
     style: e.bodyStrong,
     strutStyle: _titleStrut(e),
+    // A phone's row and a peeked row open their outline on a hold or beside
+    // the row, which says all of it (spec T3).
+    tip: !flush && !peeked,
   );
 
   /// The sentence, with the warning in it. Cut, it says itself in full in a
@@ -377,7 +380,13 @@ class WorkRow extends StatelessWidget {
           ],
           if (flush && where != null) ...[
             const SizedBox(height: Space.s2),
-            CutText(where, maxLines: 1, style: e.caption.tint(e.muted)),
+            CutText(
+              where,
+              maxLines: 1,
+              style: e.caption.tint(e.muted),
+              // A phone's row opens its outline on a hold (spec T3).
+              tip: !flush && !peeked,
+            ),
           ],
           // On a phone the actions sit under the sentence, in thumb reach
           // (Studio redesign D16); on desktop they sit inline, below.

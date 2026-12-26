@@ -99,7 +99,8 @@ class OutlineFact {
   final String value;
   final String note;
 
-  /// Whether the checks this fact counts have a failure, or have all passed.
+  /// Whether the checks this fact counts have a failure, or have evidence and
+  /// none has failed (the tone the item page gives them).
   final bool failed;
   final bool passed;
 }
@@ -154,14 +155,16 @@ WorkItemOutline workItemOutlineOf(
     facts.add(
       OutlineFact(
         'Plan',
-        '$done of ${steps.length} steps done',
+        done == 0
+            ? _stepsWords(steps.length)
+            : '$done of ${steps.length} steps done',
         note: doing == null ? '' : 'Now: ${doing.title}',
       ),
     );
   } else {
     final count = planTaskNumbers(plan).length;
     if (count > 0) {
-      facts.add(OutlineFact('Plan', count == 1 ? '1 step' : '$count steps'));
+      facts.add(OutlineFact('Plan', _stepsWords(count)));
     }
   }
 
@@ -185,12 +188,13 @@ WorkItemOutline workItemOutlineOf(
   final progress = ChecksProgress.of(item);
   if (item.pRs.isNotEmpty) {
     final pr = item.pRs.last;
+    final label =
+        '#${pr.number}${pr.draft ? ' draft' : ''}'
+        '${pr.state == 'merged' ? ' merged' : ''}';
     facts.add(
       OutlineFact(
         'Pull request',
-        '#${pr.number}${pr.draft ? ' draft' : ''}'
-            '${pr.state == 'merged' ? ' merged' : ''}',
-        note: progress.hasEvidence ? progress.words : '',
+        progress.hasEvidence ? '$label \u00B7 ${progress.words}' : label,
         failed: progress.hasEvidence && progress.hasFailure,
         passed: progress.hasEvidence && !progress.hasFailure,
       ),
@@ -231,6 +235,8 @@ WorkItemOutline workItemOutlineOf(
     facts: facts,
   );
 }
+
+String _stepsWords(int count) => count == 1 ? '1 step' : '$count steps';
 
 String _goalOf(FactoryItemOverview? overview, String plan) {
   final fromOverview = _goalLine(overview?.goal ?? '');
@@ -343,13 +349,15 @@ class OutlineReader extends ChangeNotifier {
 
   Future<void> _read(String host, String id, String key) async {
     try {
+      // The version the answer is read at, captured before the request so an
+      // item that moved while it was in flight asks again at the next want.
+      final version = factory.byId(host, id)?.version;
       final overview = await factory.readOverview(host, id);
       if (_disposed) return;
       if (overview == null) {
         _unsupported.add(host);
         return;
       }
-      final version = factory.byId(host, id)?.version;
       _held.remove(key);
       _held[key] = _HeldOutline(overview, version, _now());
       while (_held.length > keep) {

@@ -89,6 +89,33 @@ void main() {
     expect(find.text('Builder'), findsOneWidget);
   });
 
+  testWidgets('an idle status line wears muted ink, not faint', (tester) async {
+    await pumpKit(tester, WorkItemOutlineView(_outline(), status: Status.idle));
+    final now = tester.widget<Text>(find.text('Implementing · 12m'));
+    expect(now.style?.color, tokens().muted);
+  });
+
+  testWidgets('a failed tally takes the failed tone', (tester) async {
+    const outline = WorkItemOutline(
+      title: 'Checks station on the assembly line',
+      now: 'Implementing · 12m',
+      goal: '',
+      facts: [
+        OutlineFact(
+          'Pull request',
+          '#857 draft · 1 of 2 checks passed · 1 failed',
+          failed: true,
+        ),
+      ],
+    );
+    await pumpKit(tester, WorkItemOutlineView(outline, status: Status.running));
+    final fact = tester
+        .widget<PropertyList>(find.byType(PropertyList))
+        .properties
+        .single;
+    expect(fact.tone, Status.failed);
+  });
+
   testWidgets('it holds at a text scale of two', (tester) async {
     await pumpKit(
       tester,

@@ -271,7 +271,11 @@ func TestFactoryBaseAdvanceKeepsForeignChangesAConflict(t *testing.T) {
 			d := newRepairDriver(t)
 			obs := advancedObservation(d, "main-tip")
 			tc.mutate(&obs)
-			got, e, err := AdvanceFactory(d.i, obs, d.now)
+			item := d.i
+			if tc.name == "a remote head that differs" {
+				item = pastForgePatience(item, d.now)
+			}
+			got, e, err := AdvanceFactory(item, obs, d.now)
 			if err != nil {
 				t.Fatal(err)
 			}

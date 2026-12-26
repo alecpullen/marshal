@@ -100,6 +100,10 @@ class PullView {
   /// The project the pull request belongs to: where its settings live.
   String get projectRoot => record.projectRoot;
 
+  /// The pull request's page on its forge, or null when the record carries no
+  /// full http or https address.
+  String? get address => PullsModel.verifiedCheckSource(record.url);
+
   /// The commit the evidence above was read against: the head a review head
   /// names, and the one a confirmation binds to.
   String get headSha => record.headSHA;

@@ -74,6 +74,34 @@ void main() {
     );
   });
 
+  testWidgets('the review head opens the pull request on its forge', (
+    tester,
+  ) async {
+    final opened = <Uri>[];
+    final pull = pullView();
+    await pumpKit(
+      tester,
+      LinkOpener(
+        open: opened.add,
+        child: Builder(
+          builder: (context) => thread(
+            pull: pull,
+            pullActions: PrActions(
+              openOnForge: LinkOpener.forAddress(context, pull.address),
+            ),
+          ),
+        ),
+      ),
+      width: 900,
+      height: 1000,
+    );
+
+    await tester.tap(find.text('Open on forge'));
+    await tester.pump();
+
+    expect(opened, [Uri.parse('https://forge.example/acme/widgets/pull/131')]);
+  });
+
   testWidgets('the report is shown when the record carries one', (
     tester,
   ) async {

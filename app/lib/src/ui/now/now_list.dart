@@ -43,6 +43,7 @@ class NowList extends StatefulWidget {
     this.moved,
     this.motionScope,
     this.outlines,
+    this.statuses = const {},
   });
 
   /// What the list is narrowed to and which hosts answer: a change of it
@@ -51,6 +52,10 @@ class NowList extends StatefulWidget {
 
   /// Reads the overviews a work-item row's outline adds; null draws none.
   final OutlineReader? outlines;
+
+  /// The bridge's derived status for each host and item, which says what an
+  /// item holds up.
+  final Map<(String, String), FactoryItemStatus> statuses;
 
   /// The *Moved* mark of a row's item. Now draws the marks Work latched; it
   /// latches none of its own.
@@ -124,6 +129,9 @@ class _NowListState extends State<NowList> {
 
   /// The groups whose rows are hidden.
   final _collapsed = <NowGroupKind>{};
+
+  /// Whether the rows span more than one host, computed once per build.
+  bool _manyHosts = false;
 
   /// What moves as rows come, go and change group.
   late final _changes = RowChanges(onSettled: () => setState(() {}));
@@ -305,6 +313,12 @@ class _NowListState extends State<NowList> {
   @override
   Widget build(BuildContext context) {
     final groups = widget.groups;
+    _manyHosts =
+        {
+          for (final group in groups)
+            for (final entry in group.entries) entry.host,
+        }.length >
+        1;
     final showEmpty =
         widget.empty ||
         !groups.any(
@@ -533,6 +547,7 @@ class _NowListState extends State<NowList> {
     final rowKey = _rowKeys.putIfAbsent((entry.host, entry.id), GlobalKey.new);
     final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
     final order = entry.order;
+    final age = since == null ? '' : relativeAge(since, widget.now);
     return MotionRow(
       (entry.host, entry.id),
       move: rowMoveOf(entry.merge),
@@ -554,7 +569,7 @@ class _NowListState extends State<NowList> {
                     tooltip: tooltip,
                   ),
             where: entry.where,
-            age: since == null ? '' : relativeAge(since, widget.now),
+            age: age,
             ageTip: since == null ? null : exactTimeLabel(since),
             actions: widget.actionsFor?.call(context, entry) ?? const [],
             menu:
@@ -568,7 +583,9 @@ class _NowListState extends State<NowList> {
                 ? widget.menuFor?.call(context, entry)
                 : null,
             selected: selected,
-            peeked: order != null,
+            // The row whose page is open beside (or over) the list says more
+            // than its outline would (spec O6).
+            peeked: order != null && !selected,
             onTap: () {
               _focus.requestFocus();
               widget.onSelect?.call(entry);
@@ -577,8 +594,12 @@ class _NowListState extends State<NowList> {
                 ? WorkRowForm.narrow
                 : WorkRowForm.wide,
           );
-          if (order == null) return row;
-          final outlineNow = _outlineNow(entry, status, parts.sentence);
+          if (order == null || selected) return row;
+          final outlineNow = nowOutlineNow(
+            status: status,
+            sentence: parts.sentence,
+            age: age,
+          );
           return Peek(
             side: PeekSide.below,
             listenable: widget.outlines,
@@ -592,6 +613,12 @@ class _NowListState extends State<NowList> {
                 order,
                 now: outlineNow,
                 overview: widget.outlines?.of(order.host, order.item.id),
+                holdsUp:
+                    widget
+                        .statuses[(order.host, order.item.id)]
+                        ?.blockedQueuedCount ??
+                    0,
+                host: _manyHosts ? order.host : '',
               );
               return WorkItemOutlineView(outline, status: status);
             },
@@ -601,22 +628,24 @@ class _NowListState extends State<NowList> {
       ),
     );
   }
+}
 
-  /// The outline's line about now: the row's status words, its sentence and
-  /// its age, each once.
-  String _outlineNow(NowEntry entry, Status status, String sentence) {
-    final tip = status.word;
-    final said = sentence.trim();
-    final age = entry.since == null
-        ? ''
-        : relativeAge(entry.since!, widget.now);
-    return [
-      if (tip.isNotEmpty && !said.toLowerCase().startsWith(tip.toLowerCase()))
-        tip,
-      if (said.isNotEmpty) said,
-      if (age.isNotEmpty) age,
-    ].join(' \u00B7 ');
-  }
+/// The outline's line about now on Now: the row's status words, its sentence
+/// and its age, each once, leaving the status words out when the sentence
+/// starts with them.
+String nowOutlineNow({
+  required Status status,
+  required String sentence,
+  required String age,
+}) {
+  final tip = status.word;
+  final said = sentence.trim();
+  return [
+    if (tip.isNotEmpty && !said.toLowerCase().startsWith(tip.toLowerCase()))
+      tip,
+    if (said.isNotEmpty) said,
+    if (age.isNotEmpty) age,
+  ].join(' \u00B7 ');
 }
 
 /// The bridge's words for the row, unless the last answer to its ask failed:

@@ -86,6 +86,28 @@ void main() {
     expect(find.text('Done'), findsOneWidget);
   });
 
+  testWidgets('Open link opens the pull request', (tester) async {
+    final opened = <Uri>[];
+    await pumpKit(
+      tester,
+      LinkOpener(
+        open: opened.add,
+        child: const ShipOutcomeView(
+          result: ShipResult(
+            ShipOutcome.pullRequest,
+            url: 'https://example.com/marshal/pull/7',
+            message: 'f4-inspector',
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open link'));
+    await tester.pump();
+
+    expect(opened, [Uri.parse('https://example.com/marshal/pull/7')]);
+  });
+
   testWidgets('an opened pull request says where its checks show', (
     tester,
   ) async {

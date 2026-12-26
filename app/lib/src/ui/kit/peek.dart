@@ -128,9 +128,11 @@ class _PeekBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final window = MediaQuery.sizeOf(context);
-    final width = math.min(Layout.peek, window.width - Space.s8 * 2);
-    final maxHeight = window.height - Space.s8 * 2;
-    final content = builder(context);
+    final width = math.max(
+      0.0,
+      math.min(Layout.peek, window.width - Space.s8 * 2),
+    );
+    final maxHeight = math.max(0.0, window.height - Space.s8 * 2);
     final live = listenable;
     return SizedBox(
       width: width,
@@ -148,7 +150,7 @@ class _PeekBubble extends StatelessWidget {
               physics: const NeverScrollableScrollPhysics(),
               padding: const EdgeInsets.all(Space.s12),
               child: live == null
-                  ? content
+                  ? builder(context)
                   : ListenableBuilder(
                       listenable: live,
                       builder: (context, _) => builder(context),

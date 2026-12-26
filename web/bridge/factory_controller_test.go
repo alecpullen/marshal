@@ -661,6 +661,9 @@ func TestFactoryActivePRMovement(t *testing.T) {
 				case "identity":
 					p.NodeID = "other"
 				}
+				if movement == "head" || movement == "remote" {
+					i = pastForgePatience(i, now)
+				}
 				n, e, err := AdvanceFactory(i, obs, now)
 				if err != nil || e != nil {
 					t.Fatalf("advanced moved PR: %+v %v", e, err)

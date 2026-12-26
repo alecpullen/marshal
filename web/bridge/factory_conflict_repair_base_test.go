@@ -312,7 +312,7 @@ func TestFactoryConflictRepairStalePRBaseHealIsStrict(t *testing.T) {
 			d := staleRepairItem(t)
 			d.retry()
 			d.pushed = tc.pushed
-			got, e, err := AdvanceFactory(d.i, d.observe("clean", tc.forgeBase, "target-2"), d.now)
+			got, e, err := AdvanceFactory(d.i, d.observe("clean", tc.forgeBase, "target-2"), d.now.Add(3*time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}

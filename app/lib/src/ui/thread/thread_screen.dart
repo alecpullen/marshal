@@ -945,6 +945,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
           now: widget.now ?? DateTime.now(),
           onReviewChanges: _reviewChanges,
           onMerge: widget.onMerge,
+          onOpenOnForge: widget.pullActions?.openOnForge,
           onSendBack: widget.onSendBack,
         );
       case PullGroup.failing:

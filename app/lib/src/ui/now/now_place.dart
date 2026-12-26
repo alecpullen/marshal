@@ -337,6 +337,7 @@ class _NowPlaceState extends State<NowPlace> {
       onClearProject: widget.onClearProject,
       moved: widget.moved,
       outlines: widget.outlines,
+      statuses: widget.statuses,
       motionScope: _motionScope,
     );
     final selected = _selected(groups);
@@ -379,6 +380,7 @@ class _NowPlaceState extends State<NowPlace> {
             onClearProject: widget.onClearProject,
             moved: widget.moved,
             outlines: widget.outlines,
+            statuses: widget.statuses,
             motionScope: _motionScope,
             beside: AnimatedSwitcher(
               duration: Motion.of(context, Motion.fast),
@@ -494,6 +496,7 @@ class _NowPlaceState extends State<NowPlace> {
       onSelect: widget.onSelect,
       moved: widget.moved,
       outlines: widget.outlines,
+      statuses: widget.statuses,
       onNewWork: widget.onNewWork,
       triageCount: _triage.deck.length,
       onTriage: widget.onTriage == null

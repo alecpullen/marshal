@@ -11,10 +11,12 @@ import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/now/now_list.dart';
+import 'package:marshal_app/src/ui/now/now_phone.dart';
 import 'package:marshal_app/src/ui/now/now_place.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_services.dart';
+import '../../support/floor_list.dart' show factoryStatusOf;
 import '../../support/outline.dart';
 import '../../support/kit.dart' show hover;
 import '../../support/screens.dart' show shellNow;
@@ -46,6 +48,7 @@ void main() {
   NowEntry entry(
     NowGroupKind kind,
     String title, {
+    String host = 'strix',
     String sentence = 'The bridge sentence',
     String? where,
     DateTime? since,
@@ -55,7 +58,7 @@ void main() {
     bool blocking = false,
     FloorOrderSummary? order,
   }) => NowEntry(
-    host: 'strix',
+    host: host,
     id: title,
     kind: kind,
     title: title,
@@ -91,6 +94,7 @@ void main() {
           onSelect: list.onSelect,
           actionsFor: list.actionsFor,
           outlines: list.outlines,
+          statuses: list.statuses,
         ),
       ),
     );
@@ -354,6 +358,152 @@ void main() {
       expect(find.text('Builder'), findsOneWidget);
       expect(find.text('Reviewer'), findsOneWidget);
       expect(find.text('deepseek-v4.1-flash'), findsOneWidget);
+    });
+
+    testWidgets('the outline names what it holds up and, on several hosts, '
+        'where it runs', (tester) async {
+      final item = factoryItem(
+        id: 'wo-now',
+        title: 'A work item on Now',
+        state: 'implementing',
+        effects: [
+          factoryEffect(
+            'implement',
+            poolModel: 'openscale.so/deepseek-v4.1-flash',
+          ),
+        ],
+      );
+      final order = orderFor(item);
+      final factory = OutlineTestFactory({('strix', item.id): item})
+        ..onRead = (host, id) async => outlineOverview(itemID: id);
+      addTearDown(factory.dispose);
+      final reader = outlineReader(factory);
+      addTearDown(reader.dispose);
+      final groups = [
+        NowGroup(NowGroupKind.running, [
+          entry(NowGroupKind.running, 'A work item on Now', order: order),
+          entry(NowGroupKind.running, 'Another host’s row', host: 'other'),
+        ]),
+      ];
+      final statuses = {
+        ('strix', item.id): factoryStatusOf(item.id, blockedQueuedCount: 2),
+      };
+      await pump(
+        tester,
+        NowList(
+          groups: groups,
+          now: shellNow,
+          outlines: reader,
+          statuses: statuses,
+        ),
+        width: 1440,
+      );
+      await hover(tester, find.text('A work item on Now'));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(find.text('Holds up'), findsOneWidget);
+      expect(find.text('2 queued items'), findsOneWidget);
+      expect(find.text('Runs on'), findsOneWidget);
+      expect(find.text('strix'), findsOneWidget);
+    });
+
+    testWidgets('the row whose item is open has no outline', (tester) async {
+      final item = factoryItem(
+        id: 'wo-now',
+        title: 'A work item on Now',
+        state: 'implementing',
+        effects: [
+          factoryEffect(
+            'implement',
+            poolModel: 'openscale.so/deepseek-v4.1-flash',
+          ),
+        ],
+      );
+      final order = orderFor(item);
+      final factory = OutlineTestFactory({('strix', item.id): item})
+        ..onRead = (host, id) async => outlineOverview(itemID: id);
+      addTearDown(factory.dispose);
+      final reader = outlineReader(factory);
+      addTearDown(reader.dispose);
+      final groups = [
+        NowGroup(NowGroupKind.running, [
+          entry(NowGroupKind.running, 'A work item on Now', order: order),
+        ]),
+      ];
+      await pump(
+        tester,
+        NowList(
+          groups: groups,
+          now: shellNow,
+          selectedHost: 'strix',
+          selectedId: 'A work item on Now',
+          outlines: reader,
+        ),
+        width: 1440,
+      );
+      await hover(tester, find.text('A work item on Now'));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(find.text('Builder'), findsNothing);
+    });
+
+    testWidgets('holding a row on a phone shows the outline', (tester) async {
+      final item = factoryItem(
+        id: 'wo-now',
+        title: 'A work item on Now',
+        state: 'implementing',
+        effects: [
+          factoryEffect(
+            'implement',
+            poolModel: 'openscale.so/deepseek-v4.1-flash',
+          ),
+        ],
+      );
+      final order = orderFor(item);
+      final factory = OutlineTestFactory({('strix', item.id): item})
+        ..onRead = (host, id) async => outlineOverview(itemID: id);
+      addTearDown(factory.dispose);
+      final reader = outlineReader(factory);
+      addTearDown(reader.dispose);
+      final groups = [
+        NowGroup(NowGroupKind.running, [
+          entry(NowGroupKind.running, 'A work item on Now', order: order),
+          entry(NowGroupKind.running, 'Another host’s row', host: 'other'),
+        ]),
+      ];
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: NowPhoneList(
+            groups: groups,
+            now: shellNow,
+            actionsFor: (context, entry) => const [],
+            allActionsFor: (context, entry) => const [],
+            hosts: const ['other', 'strix'],
+            projects: const [],
+            onHost: (_) {},
+            onProject: (_) {},
+            outlines: reader,
+            statuses: {
+              ('strix', item.id): factoryStatusOf(
+                item.id,
+                blockedQueuedCount: 1,
+              ),
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.longPress(find.text('A work item on Now'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Builder'), findsOneWidget);
+      expect(find.text('Holds up'), findsOneWidget);
+      expect(find.text('1 queued item'), findsOneWidget);
+      expect(find.text('Runs on'), findsOneWidget);
     });
 
     testWidgets('a row about something else has none', (tester) async {

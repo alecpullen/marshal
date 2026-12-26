@@ -1544,5 +1544,9 @@
   },
   "FactorySettingsVersion": {
     "settingsVersion": "p1:digest-1"
+  },
+  "FactoryQuickDecisions": {
+    "model": "ollama-cloud/clef:27b",
+    "fallback": "ollama-cloud/clef-2:35b-a3b"
   }
 }

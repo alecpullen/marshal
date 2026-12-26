@@ -829,11 +829,17 @@ class _FloorListView extends StatelessWidget {
         selected!.id == order.item.id;
     final isPicked = picked.contains((order.host, order.item.id));
     final statusTip = _statusTip(row);
-    final outlineNow = _outlineNow(
-      row,
-      statusTip: statusTip,
-      sentence: sentence,
-    );
+    Widget outlineView({required bool showTitle}) {
+      final outline = workItemOutlineOf(
+        order,
+        now: _outlineNow(row, statusTip: statusTip, sentence: sentence),
+        overview: outlines?.of(order.host, order.item.id),
+        holdsUp: row.blockedQueuedCount,
+        host: showHosts ? order.host : '',
+      );
+      return WorkItemOutlineView(outline, status: status, showTitle: showTitle);
+    }
+
     if (phone) {
       final project = order.projectName.trim();
       final where = [
@@ -871,20 +877,9 @@ class _FloorListView extends StatelessWidget {
           onHold: outlines == null
               ? null
               : () => unawaited(outlines!.want(order.host, order.item.id)),
-          outline: (context) {
-            final outline = workItemOutlineOf(
-              order,
-              now: outlineNow,
-              overview: outlines?.of(order.host, order.item.id),
-              holdsUp: row.blockedQueuedCount,
-              host: showHosts ? order.host : '',
-            );
-            return WorkItemOutlineView(
-              outline,
-              status: status,
-              showTitle: false,
-            );
-          },
+          outline: outlines == null
+              ? null
+              : (context) => outlineView(showTitle: false),
         ),
       );
     }
@@ -931,16 +926,7 @@ class _FloorListView extends StatelessWidget {
               listenable: outlines,
               onRest: () =>
                   unawaited(outlines!.want(order.host, order.item.id)),
-              builder: (context) {
-                final outline = workItemOutlineOf(
-                  order,
-                  now: outlineNow,
-                  overview: outlines!.of(order.host, order.item.id),
-                  holdsUp: row.blockedQueuedCount,
-                  host: showHosts ? order.host : '',
-                );
-                return WorkItemOutlineView(outline, status: status);
-              },
+              builder: (context) => outlineView(showTitle: true),
               child: rowWidget,
             )
           : rowWidget,

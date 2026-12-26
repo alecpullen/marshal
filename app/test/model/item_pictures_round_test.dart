@@ -3,7 +3,12 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart'
-    show FactoryPictures, FactoryShot;
+    show
+        FactoryPictures,
+        FactoryScreensFault,
+        FactoryScreensLook,
+        FactorySecondLook,
+        FactoryShot;
 import 'package:marshal_app/src/model/item_pictures_model.dart';
 
 /// The model's behaviour across rounds (pictures P5).
@@ -64,5 +69,87 @@ void main() {
     expect(calls, 2);
     expect(model.round, 2);
     expect(model.shots.single.after, 'new');
+  });
+
+  test('a failed read leaves the pictures', () async {
+    final model = ItemPicturesModel.fromReads(
+      read: () async => picturesFor('a1'),
+      readPicture: (_) async => png,
+      readSecondLook: () async => throw StateError('no second look'),
+    );
+    await model.read();
+    expect(model.kind, ItemPicturesKind.ready);
+    expect(model.shots.single.after, 'a1');
+    expect(model.screens, isNull);
+    await model.ensure('a1');
+    expect(model.bytesOf('a1'), isNotNull);
+  });
+
+  test('a second look is read with the pictures', () async {
+    final model = ItemPicturesModel.fromReads(
+      read: () async => picturesFor('a1'),
+      readPicture: (_) async => png,
+      readSecondLook: () async => FactorySecondLook(
+        mode: 'on',
+        nits: const [],
+        screens: FactoryScreensLook(
+          mode: 'on',
+          round: 1,
+          changed: 28,
+          looked: 28,
+          faults: const [
+            FactoryScreensFault(
+              shot: FactoryShot(
+                screen: 'work item',
+                case_: 'ready',
+                width: 390,
+                theme: 'light',
+                after: 'a1',
+              ),
+              problem: 'Cut off at the edge.',
+              sure: 'cut off: 96%',
+            ),
+          ],
+        ),
+      ),
+    );
+    await model.read();
+    expect(model.screensLine, 'Looked at 28 changed pictures: 1 to check');
+    expect(model.faultOf(model.shots.single)?.problem, 'Cut off at the edge.');
+  });
+
+  test('each line says what was looked at', () {
+    ItemScreensLookView look(int changed, int looked, int faults) =>
+        ItemScreensLookView(
+          round: 1,
+          changed: changed,
+          looked: looked,
+          faults: [
+            for (var i = 0; i < faults; i++)
+              const ItemScreensFaultView(
+                screen: 'work item',
+                caseName: 'ready',
+                width: 390,
+                theme: 'light',
+                problem: 'Cut off.',
+              ),
+          ],
+        );
+    expect(
+      ItemPicturesModel.seeded(screens: look(0, 0, 0)).screensLine,
+      'No pictures to check',
+    );
+    expect(
+      ItemPicturesModel.seeded(screens: look(28, 28, 0)).screensLine,
+      'Looked at 28 changed pictures: nothing to check',
+    );
+    expect(
+      ItemPicturesModel.seeded(screens: look(28, 28, 1)).screensLine,
+      'Looked at 28 changed pictures: 1 to check',
+    );
+    expect(
+      ItemPicturesModel.seeded(screens: look(28, 12, 1)).screensLine,
+      'Looked at 12 of 28 changed pictures: 1 to check',
+    );
   });
 }

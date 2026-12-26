@@ -346,6 +346,14 @@ class DefaultsTab extends StatelessWidget {
             onTap: () => _quickChecks(context),
           ),
           RowItem(
+            name: "Look at a worker's screens",
+            description:
+                'Quick decisions look at the pictures a worker made and tell '
+                'the reviewer where to look.',
+            value: _screensLookWords(draft),
+            onTap: () => _screensLook(context),
+          ),
+          RowItem(
             name: 'Picture review',
             description: _pictureReviewDescription(draft),
             value: _pictureReviewWords(draft),
@@ -1085,6 +1093,204 @@ class DefaultsTab extends StatelessWidget {
       ),
     );
     if (answer is String) model.setQuickChecksNits(answer);
+  }
+
+  /// What the Look at a worker's screens row says the draft holds: Off,
+  /// Record only or On.
+  String _screensLookWords(ProjectDraft draft) =>
+      switch (draft.quickChecksScreens.trim()) {
+        'record' => 'Record only',
+        'on' => 'On',
+        _ => 'Off',
+      };
+
+  /// The Look at a worker's screens sheet: Off, Record only or On, and the
+  /// model that takes the second look (own screens V4). A mode is not saved
+  /// without a model, and the sheet says so.
+  Future<void> _screensLook(BuildContext context) async {
+    final e = Ember.of(context);
+    final draft = model.draft;
+    if (draft == null) return;
+    var needModel = false;
+    final answer = await Sheet.show<String>(
+      context,
+      Sheet(
+        title: "Look at a worker's screens",
+        actions: [Btn('Cancel', onTap: () => Navigator.maybePop(context))],
+        child: StatefulBuilder(
+          builder: (context, setSheet) {
+            final latest = model.draft ?? draft;
+            final current = latest.quickChecksScreens.trim();
+            final modelRef = latest.quickChecksScreensModel.trim();
+            void choose(String mode) {
+              if (mode.isNotEmpty && modelRef.isEmpty) {
+                setSheet(() => needModel = true);
+                return;
+              }
+              Navigator.maybePop(context, mode);
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Rows([
+                  RowItem(
+                    name: 'Off',
+                    description:
+                        'Quick decisions do not look at a worker\'s '
+                        'screens',
+                    value: current != 'record' && current != 'on'
+                        ? 'Current'
+                        : null,
+                    onTap: () => choose(''),
+                  ),
+                  RowItem(
+                    name: 'Record only',
+                    description:
+                        'Keeps the answers; the item shows what was looked at',
+                    value: current == 'record' ? 'Current' : null,
+                    onTap: () => choose('record'),
+                  ),
+                  RowItem(
+                    name: 'On',
+                    description:
+                        'Tells the reviewer where to look in the changed '
+                        'screens',
+                    value: current == 'on' ? 'Current' : null,
+                    onTap: () => choose('on'),
+                  ),
+                ]),
+                const SizedBox(height: Space.s8),
+                Rows([
+                  RowItem(
+                    name: 'Second look model',
+                    description:
+                        'The provider/model that confirms a flagged '
+                        'picture',
+                    value: modelRef.isEmpty ? 'Not set' : modelRef,
+                    mono: modelRef.isNotEmpty,
+                    onTap: () async {
+                      final picked = await _screensModelPicker(
+                        context,
+                        models: model.modelChoices,
+                        current: modelRef,
+                      );
+                      if (picked != null) {
+                        model.setQuickChecksScreensModel(picked);
+                        setSheet(() => needModel = false);
+                      }
+                    },
+                  ),
+                ]),
+                const SizedBox(height: Space.s8),
+                if (needModel) ...[
+                  Text(
+                    'Choose a second look model first.',
+                    style: e.small.tint(e.warn),
+                  ),
+                  const SizedBox(height: Space.s8),
+                ],
+                Text(
+                  'Quick decisions look at the pictures a worker made and tell '
+                  'the reviewer where to look.',
+                  style: e.small.tint(e.muted),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    if (answer is String) model.setQuickChecksScreens(answer);
+  }
+
+  /// The model picker of the Default model row, for the screens look's second
+  /// look: the models the host serves, with a field that filters them or names
+  /// one outright.
+  Future<String?> _screensModelPicker(
+    BuildContext context, {
+    required List<ModelChoice> models,
+    required String current,
+  }) async {
+    final filter = TextEditingController();
+    var chosen = RouteSpec(model: current);
+    final answer = await Sheet.show<Object>(
+      context,
+      Sheet(
+        title: 'Second look model',
+        actions: [
+          Btn.primary('Save', onTap: () => Navigator.maybePop(context, chosen)),
+        ],
+        child: StatefulBuilder(
+          builder: (context, setSheet) {
+            final e = Ember.of(context);
+            final typed = filter.text.trim();
+            final needle = typed.toLowerCase();
+            final visible = [
+              for (final choice in models)
+                if (needle.isEmpty || choice.ref.toLowerCase().contains(needle))
+                  choice,
+            ];
+            final (typedProvider, typedModel) = ModelChoice.split(typed);
+            final useTyped =
+                typedProvider.isNotEmpty &&
+                    typedModel.isNotEmpty &&
+                    !visible.any((choice) => choice.ref == typed)
+                ? typed
+                : null;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Field(
+                  label: 'Model',
+                  hint: 'provider/model',
+                  controller: filter,
+                  onChanged: (_) => setSheet(() {}),
+                ),
+                const SizedBox(height: Space.s12),
+                if (visible.isEmpty && useTyped == null)
+                  Text(
+                    'No model matches. The list is what the host last '
+                    'reported; type one as provider/model above, or pick one '
+                    'from Settings, under Models.',
+                    style: e.small.tint(e.muted),
+                  )
+                else
+                  Rows([
+                    if (useTyped != null)
+                      RowItem(
+                        name: useTyped,
+                        description: 'Use this model as typed',
+                        value: useTyped == chosen.model ? 'Current' : null,
+                        mono: true,
+                        selected: useTyped == chosen.model,
+                        onTap: () => setSheet(
+                          () => chosen = chosen.copyWith(model: useTyped),
+                        ),
+                      ),
+                    for (final choice in visible)
+                      RowItem(
+                        name: choice.ref,
+                        description: choice.thinkingLevels.isEmpty
+                            ? 'No thinking levels reported'
+                            : 'thinking ${choice.thinkingLevels.join(', ')}',
+                        value: choice.ref == chosen.model ? 'Current' : null,
+                        mono: true,
+                        selected: choice.ref == chosen.model,
+                        onTap: () => setSheet(
+                          () => chosen = chosen.copyWith(model: choice.ref),
+                        ),
+                      ),
+                  ]),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    filter.dispose();
+    if (answer is RouteSpec && answer.model.isNotEmpty) return answer.model;
+    return null;
   }
 
   /// The Open Code Review sheet: Off, or shadow with one of the profiles the

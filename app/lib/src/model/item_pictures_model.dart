@@ -41,6 +41,49 @@ class ItemShotView {
   final String after;
 }
 
+/// One confirmed fault in a changed picture, as the item shows it.
+@immutable
+class ItemScreensFaultView {
+  const ItemScreensFaultView({
+    required this.screen,
+    required this.caseName,
+    required this.width,
+    required this.theme,
+    required this.problem,
+    this.sure = '',
+  });
+
+  final String screen;
+  final String caseName;
+  final int width;
+  final String theme;
+  final String problem;
+  final String sure;
+
+  /// Whether this fault is about [shot].
+  bool isAbout(ItemShotView shot) =>
+      shot.screen == screen &&
+      shot.caseName == caseName &&
+      shot.width == width &&
+      shot.theme == theme;
+}
+
+/// What the quick look at a round's changed pictures said (own screens V6).
+@immutable
+class ItemScreensLookView {
+  const ItemScreensLookView({
+    required this.round,
+    required this.changed,
+    required this.looked,
+    this.faults = const [],
+  });
+
+  final int round;
+  final int changed;
+  final int looked;
+  final List<ItemScreensFaultView> faults;
+}
+
 /// What an item's picture read is doing (pictures P5).
 enum ItemPicturesKind {
   /// The route has not answered yet.
@@ -68,18 +111,22 @@ class ItemPicturesModel extends ChangeNotifier {
   ItemPicturesModel.withClient(BridgeClient client, {required this.itemId})
     : _client = client,
       _read = null,
-      _readPicture = null;
+      _readPicture = null,
+      _readSecondLook = null;
 
-  /// A model whose two reads are the caller's own, for a test or a fixture.
+  /// A model whose reads are the caller's own, for a test or a fixture.
   ItemPicturesModel.fromReads({
     required Future<FactoryPictures?> Function() read,
     required Future<Uint8List> Function(String sha) readPicture,
+    Future<FactorySecondLook?> Function()? readSecondLook,
     this.itemId = '',
   }) : _client = null,
        // ignore: prefer_initializing_formals
        _read = read,
        // ignore: prefer_initializing_formals
-       _readPicture = readPicture;
+       _readPicture = readPicture,
+       // ignore: prefer_initializing_formals
+       _readSecondLook = readSecondLook;
 
   /// A model holding what a caller gives it, for a test or the gallery.
   ItemPicturesModel.seeded({
@@ -88,14 +135,18 @@ class ItemPicturesModel extends ChangeNotifier {
     List<ItemShotView> shots = const [],
     Map<String, Uint8List> bytes = const {},
     Map<String, String> failures = const {},
+    ItemScreensLookView? screens,
     this.kind = ItemPicturesKind.ready,
     this.failure,
     this.round = 0,
   }) : _client = null,
        _read = null,
        _readPicture = null,
+       _readSecondLook = null,
        _approved = [...approved],
-       _shots = [...shots] {
+       _shots = [...shots],
+       // ignore: prefer_initializing_formals
+       _screens = screens {
     _bytes.addAll(bytes);
     _failures.addAll(failures);
   }
@@ -104,6 +155,7 @@ class ItemPicturesModel extends ChangeNotifier {
   final BridgeClient? _client;
   final Future<FactoryPictures?> Function()? _read;
   final Future<Uint8List> Function(String sha)? _readPicture;
+  final Future<FactorySecondLook?> Function()? _readSecondLook;
 
   ItemPicturesKind kind = ItemPicturesKind.loading;
   String? failure;
@@ -111,12 +163,40 @@ class ItemPicturesModel extends ChangeNotifier {
 
   List<ItemPictureView> _approved = const [];
   List<ItemShotView> _shots = const [];
+  ItemScreensLookView? _screens;
 
   /// The approved pictures, in the draft's order.
   List<ItemPictureView> get approved => List.unmodifiable(_approved);
 
   /// The shots the last round left behind.
   List<ItemShotView> get shots => List.unmodifiable(_shots);
+
+  /// What the quick look at the round's changed pictures said, or null when
+  /// it did not run or its read failed.
+  ItemScreensLookView? get screens => _screens;
+
+  /// The one line above the rendered pictures saying what was looked at, or
+  /// null when no look ran (own screens V6).
+  String? get screensLine {
+    final look = _screens;
+    if (look == null) return null;
+    if (look.changed == 0) return 'No pictures to check';
+    final faults = look.faults.length;
+    final tail = faults == 0 ? 'nothing to check' : '$faults to check';
+    if (look.looked < look.changed) {
+      return 'Looked at ${look.looked} of ${look.changed} changed pictures: '
+          '$tail';
+    }
+    return 'Looked at ${look.changed} changed pictures: $tail';
+  }
+
+  /// The confirmed fault in [shot], or null.
+  ItemScreensFaultView? faultOf(ItemShotView shot) {
+    for (final fault in _screens?.faults ?? const <ItemScreensFaultView>[]) {
+      if (fault.isAbout(shot)) return fault;
+    }
+    return null;
+  }
 
   final _bytes = <String, Uint8List>{};
   final _failures = <String, String>{};
@@ -179,6 +259,7 @@ class ItemPicturesModel extends ChangeNotifier {
       if (body == null) {
         _approved = const [];
         _shots = const [];
+        _screens = null;
         round = 0;
         kind = ItemPicturesKind.none;
       } else {
@@ -205,6 +286,7 @@ class ItemPicturesModel extends ChangeNotifier {
         kind = _approved.isEmpty && _shots.isEmpty
             ? ItemPicturesKind.none
             : ItemPicturesKind.ready;
+        await _readScreens();
       }
       _prune();
     } catch (error) {
@@ -244,6 +326,44 @@ class ItemPicturesModel extends ChangeNotifier {
     final client = _client;
     if (client == null) return Future.value(null);
     return client.factoryItemPictures(itemId);
+  }
+
+  /// Reads the second look beside the pictures (own screens V6). A failure is
+  /// no opinion: the pictures and whatever look was held stay as they are.
+  Future<void> _readScreens() async {
+    final read = _readSecondLook;
+    final client = _client;
+    if (read == null && client == null) return;
+    final FactorySecondLook? answer;
+    try {
+      answer = read != null
+          ? await read()
+          : await client!.factorySecondLook(itemId);
+    } catch (_) {
+      return;
+    }
+    if (_disposed) return;
+    final screens = answer?.screens;
+    if (screens == null) {
+      _screens = null;
+      return;
+    }
+    _screens = ItemScreensLookView(
+      round: screens.round,
+      changed: screens.changed,
+      looked: screens.looked,
+      faults: [
+        for (final fault in screens.faults)
+          ItemScreensFaultView(
+            screen: fault.shot.screen,
+            caseName: fault.shot.case_,
+            width: fault.shot.width,
+            theme: fault.shot.theme,
+            problem: fault.problem,
+            sure: fault.sure ?? '',
+          ),
+      ],
+    );
   }
 
   /// The digests the current pictures hold, approved first, then the shots'.

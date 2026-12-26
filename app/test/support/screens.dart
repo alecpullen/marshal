@@ -5981,6 +5981,101 @@ final screens = <ScreenCase>[
             _workItemScreen(state: kind, pictures: _workItemPictures(), tab: 2),
     },
   ),
+  // The quick look at a worker's screens (own screens V6): one picture to
+  // check, nothing to check, and no changed picture at all.
+  ScreenCase(
+    name: 'work item · pictures · one fault',
+    ready: () => _workItemScreen(
+      pictures: _workItemPictures(
+        screens: const ItemScreensLookView(
+          round: 1,
+          changed: 28,
+          looked: 28,
+          faults: [
+            ItemScreensFaultView(
+              screen: 'work item',
+              caseName: 'ready',
+              width: 390,
+              theme: 'light',
+              problem:
+                  'Text or a control is cut off by an edge or runs out of its '
+                  'box.',
+              sure: 'cut off: 96%',
+            ),
+          ],
+        ),
+      ),
+      tab: 2,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          pictures: _workItemPictures(
+            screens: const ItemScreensLookView(
+              round: 1,
+              changed: 28,
+              looked: 28,
+              faults: [
+                ItemScreensFaultView(
+                  screen: 'work item',
+                  caseName: 'ready',
+                  width: 390,
+                  theme: 'light',
+                  problem:
+                      'Text or a control is cut off by an edge or runs out of '
+                      'its box.',
+                  sure: 'cut off: 96%',
+                ),
+              ],
+            ),
+          ),
+          tab: 2,
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · pictures · nothing to check',
+    ready: () => _workItemScreen(
+      pictures: _workItemPictures(
+        screens: const ItemScreensLookView(round: 1, changed: 28, looked: 28),
+      ),
+      tab: 2,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          pictures: _workItemPictures(
+            screens: const ItemScreensLookView(
+              round: 1,
+              changed: 28,
+              looked: 28,
+            ),
+          ),
+          tab: 2,
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · pictures · no pictures to check',
+    ready: () => _workItemScreen(
+      pictures: ItemPicturesModel.seeded(
+        screens: const ItemScreensLookView(round: 1, changed: 0, looked: 0),
+      ),
+      tab: 2,
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workItemScreen(
+          state: kind,
+          pictures: ItemPicturesModel.seeded(
+            screens: const ItemScreensLookView(round: 1, changed: 0, looked: 0),
+          ),
+          tab: 2,
+        ),
+    },
+  ),
   // The page with the daemon's overview (work-item-overview): the read's own
   // loading, stale and error stand in the page; nothing to show and a host
   // that cannot serve the item are the page's.
@@ -10810,7 +10905,7 @@ Widget _ocrChecksTab({StateKind? state}) => SingleChildScrollView(
 /// [deliveryMerged] is the item its delivery choice is asked on: its delivery
 /// pull request merged, so the item reads as a merge waiting on the person
 /// rather than as work still going (factory reliability, finding 3).
-ItemPicturesModel _workItemPictures() {
+ItemPicturesModel _workItemPictures({ItemScreensLookView? screens}) {
   final png = Uint8List.fromList(
     base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -10858,6 +10953,7 @@ ItemPicturesModel _workItemPictures() {
         after: 'b8',
       ),
     ],
+    screens: screens,
     // Every digest the fixture names has real bytes, so no picture tile is
     // left loading or missing in the shot.
     bytes: {

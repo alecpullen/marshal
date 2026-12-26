@@ -10,7 +10,7 @@ import (
 
 	"marshal/internal/app/config"
 	"marshal/internal/llm/provider"
-	"marshal/internal/llm/routing"
+	"marshal/internal/quickdecide"
 )
 
 // FirstRequest asks a decision model for a first look at one picture.
@@ -75,43 +75,13 @@ func First(ctx context.Context, cfg config.Config, r FirstRequest) (FirstAnswer,
 		return FirstAnswer{}, fmt.Errorf("picturelook: %s is not a PNG, JPEG or WebP picture", r.After)
 	}
 
-	var lastErr error
-	for _, ref := range r.Models {
-		if ctx.Err() != nil {
-			return FirstAnswer{}, ctx.Err()
-		}
-		ref = strings.TrimSpace(ref)
-		name, model, ok := routing.ParseModelRef(ref)
-		if !ok {
-			lastErr = fmt.Errorf("picturelook: model %q must be a provider/model reference", ref)
-			continue
-		}
-		pc, found := cfg.Providers[name]
-		if !found {
-			lastErr = fmt.Errorf("picturelook: provider %q is not configured", name)
-			continue
-		}
-		router := routing.NewStaticRouter(cfg.RoutingConfig())
-		if _, err := router.ResolveExplicitModel(name+"/"+model, routing.RoleImplementer); err != nil && errors.Is(err, routing.ErrRemoteProviderBlocked) {
-			return FirstAnswer{}, err
-		}
-		scores, err := provider.Decide(ctx, name, pc, provider.DecideRequest{
-			Model:     model,
-			State:     firstState,
-			Images:    [][]byte{img},
-			Questions: firstQuestions,
-		})
-		if err != nil {
-			if ctx.Err() != nil {
-				return FirstAnswer{}, ctx.Err()
-			}
-			lastErr = err
-			continue
-		}
-		return FirstAnswer{Model: ref, Scores: scores}, nil
+	model, scores, err := quickdecide.Ask(ctx, cfg, r.Models, provider.DecideRequest{
+		State:     firstState,
+		Images:    [][]byte{img},
+		Questions: firstQuestions,
+	})
+	if err != nil {
+		return FirstAnswer{}, err
 	}
-	if lastErr == nil {
-		lastErr = errors.New("picturelook: no model to ask")
-	}
-	return FirstAnswer{}, lastErr
+	return FirstAnswer{Model: model, Scores: scores}, nil
 }

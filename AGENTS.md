@@ -56,7 +56,8 @@ worker's transcript), `look` (reads one `picturelook.Request` as JSON on
 standard input and prints one `picturelook.Answer` as JSON; the bridge runs it
 to look at a picture), `decide` (reads one `picturelook.FirstRequest` as JSON on
 standard input and prints one `picturelook.FirstAnswer` as JSON; the bridge runs
-it asking a decision model the picture review's four questions),
+it asking a decision model the picture review's four questions; `decide nit`
+reads one `quickdecide.NitRequest` and prints one `quickdecide.NitAnswer`),
 `calibrate-tokens`. Top-level flags are `--trust`,
 `--embedded` (run in this process, without the daemon) and `--version`.
 
@@ -256,6 +257,7 @@ Context & knowledge
   internal/commands/       slash commands (/plan, /sdd, /swarm, /settings, …)
   internal/history/        generation listing, transcript dump, archived-turn search
   internal/picturelook/    one model call about one picture: a first look and a second look
+  internal/quickdecide/    the machine's quick decisions model: the ordered ask loop, and one nit question
   internal/{export,redact,diffview}   HTML export, secret masking, styled unified diffs
 
 SDD plan authoring

@@ -22,6 +22,12 @@ const (
 	FactoryAcceptanceMaxCriteria  = contract.FactoryAcceptanceMaxCriteria
 )
 
+// Why a pending check is not waited for, from contract.
+const (
+	FactoryNotWaitedLearned = contract.FactoryNotWaitedLearned
+	FactoryNotWaitedChosen  = contract.FactoryNotWaitedChosen
+)
+
 type (
 	// FactorySubagentOverrides is contract.FactorySubagentOverrides.
 	FactorySubagentOverrides = contract.FactorySubagentOverrides
@@ -114,6 +120,8 @@ type (
 	FactoryCheckKey = contract.FactoryCheckKey
 	// FactoryCheck is contract.FactoryCheck.
 	FactoryCheck = contract.FactoryCheck
+	// FactoryOptionalCheck is contract.FactoryOptionalCheck.
+	FactoryOptionalCheck = contract.FactoryOptionalCheck
 	// FactoryChoice is contract.FactoryChoice.
 	FactoryChoice = contract.FactoryChoice
 	// FactoryCI is contract.FactoryCI.

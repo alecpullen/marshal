@@ -670,6 +670,13 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           ? null
           : (context, pull) =>
                 pullCardActions(context, pull: pull, model: widget.pulls!),
+      onDoNotWait: view.optionalCheck == null
+          ? null
+          : () => store.doNotWaitFor(
+              host,
+              item.projectRoot,
+              view.optionalCheck!.key,
+            ),
     );
   }
 

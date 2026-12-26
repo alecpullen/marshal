@@ -2144,6 +2144,17 @@ String? awaitedCheckWords(FactoryItemStatus? status) {
   return name.isEmpty ? 'Waiting for you' : 'Waiting for you: $name';
 }
 
+/// "Waiting for [name], which this project doesn't require", or null when
+/// [status] names no pending check the plan does not expect (spec N3).
+String? optionalCheckWords(FactoryItemStatus? status) {
+  final check = status?.optionalCheck;
+  if (check == null) return null;
+  final name = check.key.name.trim();
+  return name.isEmpty
+      ? "Waiting for a check this project doesn't require"
+      : "Waiting for $name, which this project doesn't require";
+}
+
 /// One order's card. [wait] is the queue's row for it when the queue says it
 /// waits on the scheduler: nothing runs for it then, so it is idle however its
 /// state reads, and its summary says what it waits for in words. [title] names

@@ -18,6 +18,7 @@ import 'floor_model.dart'
         FloorOrderSummary,
         FloorUnreadableRow,
         awaitedCheckWords,
+        optionalCheckWords,
         workerAskReason;
 import 'merge_order.dart' show shortItemID;
 import 'merge_phase.dart';
@@ -825,6 +826,8 @@ String _nowLine(
       if (_forgeCannotRead(status)) {
         return "GitHub can't be read; the factory retries";
       }
+      final optional = optionalCheckWords(status);
+      if (optional != null) return optional;
       final words = _firstLine(order.summaryLabel);
       return words.isEmpty ? 'Waits for checks' : words;
     case FloorWaitGroup.merged:

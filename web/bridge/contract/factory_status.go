@@ -95,6 +95,9 @@ type FactoryItemStatus struct {
 	// AwaitedCheck is the check a person has to decide on, when that is all the item
 	// waits for. It is nil otherwise.
 	AwaitedCheck *FactoryAwaitedCheck `json:"awaitedCheck,omitempty"`
+	// OptionalCheck is the pending check this item's plan does not expect, when
+	// that is all the item waits for. It is nil otherwise.
+	OptionalCheck *FactoryOptionalCheck `json:"optionalCheck,omitempty"`
 	// Route is the route the item's implementer turn runs on when its
 	// approved implementer pool admitted the turn on one: the canonical model
 	// reference and optional effort the effect selected (factory provider
@@ -173,6 +176,16 @@ type FactoryAwaitedCheck struct {
 	Detail string `json:"detail"`
 	// URL is where the person decides, or empty when the check carries no link.
 	URL string `json:"url,omitempty"`
+}
+
+// FactoryOptionalCheck is a pending check the item's plan does not expect.
+type FactoryOptionalCheck struct {
+	Key FactoryCheckKey `json:"key"`
+	// URL is the check's own page, or empty.
+	URL string `json:"url,omitempty"`
+	// Until is when the factory stops waiting for it by itself, or absent when
+	// it will not.
+	Until *time.Time `json:"until,omitempty"`
 }
 
 // FactoryExplain is a stop told plainly: what happened, its cause, what the

@@ -5922,6 +5922,16 @@ final screens = <ScreenCase>[
         kind: () => _awaitedCheckScreen(state: kind),
     },
   ),
+  // A pending check the plan does not expect, which is all the item waits for
+  // (spec N3): the page names it and offers Don't wait for this check.
+  ScreenCase(
+    name: "work item · a check that isn't required",
+    ready: () => _optionalCheckScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _optionalCheckScreen(state: kind),
+    },
+  ),
   // The work item's Pictures part (pictures P5): the approved picture, then the
   // ready state at 390 and 1440 in the theme in force.
   ScreenCase(
@@ -10636,6 +10646,33 @@ Widget _awaitedCheckScreen({StateKind? state}) => _workItemScreen(
   ),
 );
 
+Widget _optionalCheckScreen({StateKind? state}) => _workItemScreen(
+  state: state,
+  itemState: 'checking',
+  decisionKind: null,
+  status: contract.FactoryItemStatus(
+    itemID: 'item-8',
+    retryNeedsRounds: false,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '',
+    waitingOn: 'checks',
+    waitingSince: '2026-12-12T09:00:00Z',
+    optionalCheck: contract.FactoryOptionalCheck(
+      key: const contract.FactoryCheckKey(
+        kind: 'commit_status',
+        name: 'Delete preview Worker',
+        appID: 0,
+      ),
+      url: 'https://argos.example.com/owner/repo/actions/runs/12/jobs/34',
+      until: shellNow
+          .add(const Duration(minutes: 24))
+          .toUtc()
+          .toIso8601String(),
+    ),
+  ),
+);
+
 Widget _workItemScreen({
   StateKind? state,
   String id = 'item-8',
@@ -10814,6 +10851,7 @@ Widget _workItemScreen({
   onAnswerWorkerAsk: workerAsk.isEmpty
       ? null
       : (ask, action, {reply, answers}) async {},
+  onDoNotWait: () async {},
 );
 
 /// [item] with a hold on it, the events of that hold, or other words for its

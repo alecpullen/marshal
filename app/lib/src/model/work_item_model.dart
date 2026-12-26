@@ -20,7 +20,11 @@ import 'thread_ref.dart';
 // A stop's explain reaches its card through the model, so `ui/` reads
 // `model/` and never `client/` (test/boundary_test.dart).
 export '../client/contract.g.dart'
-    show FactoryExplain, FactoryExplainAction, FactoryAwaitedCheck;
+    show
+        FactoryExplain,
+        FactoryExplainAction,
+        FactoryAwaitedCheck,
+        FactoryOptionalCheck;
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
 /// is the wait on CI between the implementer's push and the reviewer: an item
@@ -4338,6 +4342,7 @@ class WorkItemView {
     required this.asks,
     this.workerAsks = const [],
     this.awaitedCheck,
+    this.optionalCheck,
     required this.proposals,
     this.planChange,
     this.convergence,
@@ -4649,6 +4654,7 @@ class WorkItemView {
           if (request != null) WorkItemWorkerAsk.of(item, request),
       ],
       awaitedCheck: status?.awaitedCheck,
+      optionalCheck: status?.optionalCheck,
       convergence: convergenceOf(item),
       merge: mergeTargetOf(item),
       mergeOrder: mergeOrderOf(item, items: items),
@@ -4945,6 +4951,10 @@ class WorkItemView {
   /// The check outside Marshal that waits for the person's decision, when the
   /// bridge's status names one (spec W5).
   final FactoryAwaitedCheck? awaitedCheck;
+
+  /// The pending check this item's plan does not expect, when that is all the
+  /// item waits for (spec N3).
+  final FactoryOptionalCheck? optionalCheck;
 
   /// The reviewed pull request its merge names, or null when the item holds
   /// no open one. A merge with no identity is drawn disabled rather than

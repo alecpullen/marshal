@@ -1718,9 +1718,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// How the Floor's attention list groups its rows (floor-attention D4) and
   /// which groups a person has folded (D10). Both are this device's, read from
   /// and kept in the preference store, so a reload opens on the same list.
-  late FloorGrouping _floorGrouping = floorGroupingOf(
-    widget.services.preferences.readPreference?.call(floorGroupingPreference),
-  );
+  FloorGrouping _floorGrouping = FloorGrouping.waitingOn;
 
   /// The device's choice of Now's view on a phone: 'list' or 'triage' (R6 T3),
   /// kept in the preference store like the Floor's grouping.
@@ -3348,10 +3346,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         ),
         onGrouping: (grouping) {
           setState(() => _floorGrouping = grouping);
-          widget.services.preferences.writePreference?.call(
-            floorGroupingPreference,
-            grouping.name,
-          );
         },
         onFolded: (overrides) {
           setState(() => _floorFoldOverrides = overrides);

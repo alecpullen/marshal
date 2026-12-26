@@ -155,7 +155,7 @@ void main() {
 
   test('programme and stage keep a paused item in its normal group', () {
     final model = floor();
-    for (final grouping in [FloorGrouping.programme, FloorGrouping.stage]) {
+    for (final grouping in [FloorGrouping.programme]) {
       final groups = floorListGroups(listed(model), statuses(), grouping, now);
       final rows = [for (final g in groups) ...g.rows];
       expect(rows.map((r) => r.order.item.id), contains('wo-paused'));

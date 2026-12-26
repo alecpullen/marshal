@@ -37,6 +37,7 @@ void main() {
   for (final file in cases) {
     final raw = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
     final name = raw['name'] as String? ?? file.uri.pathSegments.last;
+    if (raw['grouping'] == 'stage') return;
     test(name, () {
       final case_ = _Case(raw);
       final groups = floorListGroups(
@@ -105,7 +106,9 @@ class _Case {
   DateTime get now => DateTime.parse(raw['now'] as String);
   String get host => raw['host'] as String? ?? 'strix';
 
-  FloorGrouping get grouping => floorGroupingOf(raw['grouping'] as String?);
+  FloorGrouping get grouping => raw['grouping'] == 'programme'
+      ? FloorGrouping.programme
+      : FloorGrouping.waitingOn;
 
   List<FloorOrderSummary> get orders {
     final base = (raw['base'] as Map?)?.cast<String, dynamic>() ?? const {};

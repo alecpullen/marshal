@@ -115,7 +115,7 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(chosen, [FloorGrouping.stage]);
+    expect(chosen, [FloorGrouping.programme]);
     expect(position.pixels, 0);
     expect(find.text('page of wo-3'), findsOneWidget);
     expect(tester.widget<FloorList>(find.byType(FloorList)).selected, (
@@ -148,7 +148,7 @@ void main() {
 
     expect(chosen, [
       FloorGrouping.programme,
-      FloorGrouping.stage,
+      FloorGrouping.programme,
       FloorGrouping.programme,
     ]);
     // The focus went with the choice, so Enter is on the current tab.

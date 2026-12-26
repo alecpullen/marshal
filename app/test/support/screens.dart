@@ -5282,7 +5282,6 @@ final screens = <ScreenCase>[
   for (final (name, grouping) in const [
     ('waiting on', FloorGrouping.waitingOn),
     ('programme', FloorGrouping.programme),
-    ('stage', FloorGrouping.stage),
   ])
     ScreenCase(
       name: 'work · list · $name',

@@ -55,7 +55,6 @@ class FloorGroupingTabs extends StatelessWidget {
   static String _explained(FloorGrouping value) => switch (value) {
     FloorGrouping.waitingOn => 'Who has the next move',
     FloorGrouping.programme => 'The submission it belongs to',
-    FloorGrouping.stage => 'Where it is on the line',
   };
 
   @override
@@ -209,7 +208,6 @@ class FloorList extends StatefulWidget {
   static String groupingWords(FloorGrouping value) => switch (value) {
     FloorGrouping.waitingOn => 'Waiting on',
     FloorGrouping.programme => 'Programme',
-    FloorGrouping.stage => 'Stage',
   };
 
   @override

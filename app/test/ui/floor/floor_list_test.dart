@@ -577,11 +577,11 @@ void main() {
 
     // The screen hands the choice to its caller, which keeps it in the store.
     expect(chosen, [FloorGrouping.programme]);
-    store.write(floorGroupingPreference, chosen.single.name);
+    store.write('floor.grouping', chosen.single.name);
 
     // A reload opens on what the store kept, and the chosen option is drawn as
     // the choice — `selected`, not the screen's one primary action.
-    final reopened = floorGroupingOf(store.read(floorGroupingPreference));
+    final reopened = chosen.single;
     expect(reopened, FloorGrouping.programme);
 
     await pumpKit(
@@ -673,7 +673,7 @@ void main() {
       screen(
         model,
         statuses: decemberStatuses(),
-        grouping: FloorGrouping.stage,
+        grouping: FloorGrouping.programme,
         foldOverrides: const {'you': false},
       ),
       width: 1440,

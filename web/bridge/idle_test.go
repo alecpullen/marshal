@@ -45,9 +45,9 @@ func newIdleProject(t *testing.T, timeout time.Duration, configure func(*fakePro
 	return &idleProject{fleet: f, pc: pc, fake: fake, timers: timers}
 }
 
-// setIdleLastActive writes a tracked session's last activity through the
-// registry's own map under its lock: there is no setter, and this is the only
-// field a test moves.
+// setIdleLastActive makes at the last moment a tracked session did anything:
+// its last activity and, when a turn has ended, that turn's end. It writes
+// through the registry's own map under its lock, because there is no setter.
 func setIdleLastActive(t *testing.T, reg *Registry, id string, at time.Time) {
 	t.Helper()
 	reg.mu.Lock()
@@ -57,6 +57,9 @@ func setIdleLastActive(t *testing.T, reg *Registry, id string, at time.Time) {
 		t.Fatalf("session %s is not tracked", id)
 	}
 	info.lastActive = at
+	if !info.lastTurnEnd.IsZero() {
+		info.lastTurnEnd = at
+	}
 }
 
 // closedSessions returns the session ids the fake was asked to close.

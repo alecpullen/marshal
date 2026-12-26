@@ -1484,4 +1484,21 @@ void main() {
       expect(model.draft!.pictureReviewTokenRef, '');
     });
   });
+
+  test('the second look mode is saved and unknown members stay', () {
+    final stored = ProjectSettings.fromJson({
+      'intake': {'repoId': 'repo-1'},
+      'quickChecks': {'nits': 'record', 'futureUse': 'keep-me'},
+    });
+
+    final on = ProjectDraft.of(stored)
+        .copyWith(quickChecksNits: 'on')
+        .toJson(stored);
+    expect(on['quickChecks'], {'nits': 'on', 'futureUse': 'keep-me'});
+
+    final off = ProjectDraft.of(stored)
+        .copyWith(quickChecksNits: '')
+        .toJson(stored);
+    expect(off['quickChecks'], {'futureUse': 'keep-me'});
+  });
 }

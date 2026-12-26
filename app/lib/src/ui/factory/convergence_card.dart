@@ -112,8 +112,10 @@ class _ConvergenceFindingsState extends State<ConvergenceFindings> {
   /// stop, however fresh the object.
   String _stopOf(ConvergenceView view) => [
     for (final finding in view.findings)
-      '${finding.severity}\u0000${finding.title}\u0000${finding.path}',
+      '${finding.severity}\u0000${finding.title}\u0000${finding.path}\u0000${finding.concern ?? ''}',
     ...view.trend.map((count) => '#$count'),
+    view.secondLookMode,
+    ...view.raisedTitles,
   ].join('\n');
 
   @override
@@ -124,11 +126,24 @@ class _ConvergenceFindingsState extends State<ConvergenceFindings> {
     // Every finding a repair has to answer stays in view: a person deciding
     // readiness must be able to read the blocking and should-fix ones. The nits
     // are a review's tail, so the ones past the third fold behind one disclosure
-    // (design C5).
-    final nits = findings.where((finding) => finding.severity == 'nit').length;
-    final foldable = nits > 3 ? nits - 3 : 0;
+    // (design C5). A nit quick decisions raised is never folded (spec O6).
+    final ordinaryNits = findings
+        .where(
+          (finding) => finding.severity == 'nit' && finding.concern == null,
+        )
+        .length;
+    final foldable = ordinaryNits > 3 ? ordinaryNits - 3 : 0;
     final folded = !_all && foldable > 0;
-    final shown = findings.length - foldable;
+    final visible = <ConvergenceFinding>[];
+    var ordinarySeen = 0;
+    for (final finding in findings) {
+      final ordinaryNit = finding.severity == 'nit' && finding.concern == null;
+      if (folded && ordinaryNit) {
+        ordinarySeen++;
+        if (ordinarySeen > 3) continue;
+      }
+      visible.add(finding);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -143,17 +158,16 @@ class _ConvergenceFindingsState extends State<ConvergenceFindings> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (final (index, finding) in findings.indexed)
-                  if (!folded || index < shown) ...[
-                    if (index > 0) const Hairline(),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: Space.s16,
-                        vertical: Space.s8,
-                      ),
-                      child: _finding(e, finding),
+                for (final (index, finding) in visible.indexed) ...[
+                  if (index > 0) const Hairline(),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Space.s16,
+                      vertical: Space.s8,
                     ),
-                  ],
+                    child: _finding(e, finding),
+                  ),
+                ],
               ],
             ),
           ),
@@ -167,6 +181,16 @@ class _ConvergenceFindingsState extends State<ConvergenceFindings> {
                   : 'Show $foldable more ${foldable == 1 ? 'nit' : 'nits'}',
               onTap: () => setState(() => _all = !_all),
             ),
+          ),
+        ],
+        if (widget.view.secondLookMode == 'record' &&
+            widget.view.raisedTitles.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            'Quick decisions would raise '
+            '${widget.view.raisedTitles.length} of these nits: '
+            '${widget.view.raisedTitles.join(', ')}',
+            style: e.small.tint(e.muted),
           ),
         ],
       ],
@@ -186,6 +210,13 @@ class _ConvergenceFindingsState extends State<ConvergenceFindings> {
       if (finding.detail.isNotEmpty) ...[
         const SizedBox(height: Space.s2),
         Text(finding.detail, style: e.small.tint(e.muted)),
+      ],
+      if (finding.concern != null) ...[
+        const SizedBox(height: Space.s2),
+        Text(
+          'May be more serious: ${(finding.concern! * 100).round()}%',
+          style: e.small.tint(e.warn),
+        ),
       ],
     ],
   );

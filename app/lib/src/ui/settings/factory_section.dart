@@ -76,7 +76,9 @@ class FactorySection extends StatelessWidget {
     final retry = StateAction('Read the settings again', onTap: model.load);
     switch (state) {
       case StateKind.loading:
-        return const [StateMessage.loading(lines: 3)];
+        return const [
+          StateMessage.loading(shape: LoadingShape.fields, lines: 3),
+        ];
       case StateKind.empty:
         return [
           StateMessage.empty(
@@ -123,7 +125,7 @@ class FactorySection extends StatelessWidget {
       if (error != null) {
         return [StateMessage.error(message: error, retry: retry)];
       }
-      return const [StateMessage.loading(lines: 3)];
+      return const [StateMessage.loading(shape: LoadingShape.fields, lines: 3)];
     }
     return _lanes(context);
   }

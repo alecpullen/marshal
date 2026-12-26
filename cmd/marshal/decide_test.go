@@ -12,6 +12,7 @@ import (
 
 	"marshal/internal/app/config"
 	"marshal/internal/picturelook"
+	"marshal/internal/quickdecide"
 )
 
 func TestDecideCommand(t *testing.T) {
@@ -98,5 +99,41 @@ default = "project/clef-2"
 	}
 	if _, ok := gotCfg.Providers["project"]; ok {
 		t.Fatal("project provider leaked into the decide config")
+	}
+}
+
+func TestDecideNitCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("MARSHAL_CONFIG_DIR", "")
+	t.Setenv("MARSHAL_DATA_DIR", "")
+
+	prev := nitDecideFn
+	t.Cleanup(func() { nitDecideFn = prev })
+	var got quickdecide.NitRequest
+	nitDecideFn = func(_ context.Context, _ config.Config, r quickdecide.NitRequest) (quickdecide.NitAnswer, error) {
+		got = r
+		return quickdecide.NitAnswer{Model: "d/clef-2", Serious: 0.86}, nil
+	}
+
+	in := `{"models":["d/clef-2"],"title":"t","body":"b"}`
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"decide", "nit"}, strings.NewReader(in), &out, io.Discard); err != nil {
+		t.Fatalf("run decide nit: %v", err)
+	}
+	if len(got.Models) != 1 || got.Models[0] != "d/clef-2" || got.Title != "t" || got.Body != "b" {
+		t.Fatalf("request = %+v", got)
+	}
+	var ans quickdecide.NitAnswer
+	if err := json.Unmarshal(out.Bytes(), &ans); err != nil {
+		t.Fatalf("stdout is not an answer: %s (%v)", out.String(), err)
+	}
+	if ans.Model != "d/clef-2" || ans.Serious != 0.86 {
+		t.Fatalf("answer = %+v", ans)
+	}
+	if err := run(context.Background(), []string{"decide", "nit", "extra"}, strings.NewReader(in), io.Discard, io.Discard); err == nil {
+		t.Fatal("extra argument accepted")
 	}
 }

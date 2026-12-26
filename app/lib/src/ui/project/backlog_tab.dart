@@ -187,7 +187,7 @@ class _BacklogTabState extends State<BacklogTab> {
     final e = Ember.of(context);
     final model = widget.backlog;
     if (model.loading && !model.loaded) {
-      return const [StateMessage.loading(lines: 3)];
+      return const [StateMessage.loading(shape: LoadingShape.rows, lines: 3)];
     }
     final failure = model.failure;
     if (failure != null && model.entries.isEmpty) {
@@ -387,7 +387,10 @@ class _BacklogTabState extends State<BacklogTab> {
       onTap: () => unawaited(widget.backlog.load()),
     );
     return switch (state) {
-      StateKind.loading => const StateMessage.loading(lines: 4),
+      StateKind.loading => const StateMessage.loading(
+        shape: LoadingShape.rows,
+        lines: 4,
+      ),
       StateKind.empty => StateMessage.empty(
         message: 'Nothing in the backlog. Add what you want done later.',
         action: retry,

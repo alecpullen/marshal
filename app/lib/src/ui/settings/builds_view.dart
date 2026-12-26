@@ -99,7 +99,8 @@ class _BuildsViewState extends State<BuildsView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_loading) const StateMessage.loading(lines: 3),
+        if (_loading)
+          const StateMessage.loading(shape: LoadingShape.rows, lines: 3),
         if (error != null) ...[
           Text(error, style: e.body.tint(e.err)),
           const SizedBox(height: Space.s12),

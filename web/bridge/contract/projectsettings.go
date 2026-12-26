@@ -132,6 +132,17 @@ type ProjectSettings struct {
 	// PictureReview has the factory look at the screens a visual test build
 	// changed. Nil means off.
 	PictureReview *PictureReview `json:"pictureReview,omitempty"`
+	// QuickChecks is where this project uses quick decisions beside its
+	// reviews. Nil is off.
+	QuickChecks *QuickChecks `json:"quickChecks,omitempty"`
+}
+
+// QuickChecks holds a mode for each use: "" is off, "record" keeps the
+// answers, "on" uses them.
+//
+// dartgen:keep-unknown
+type QuickChecks struct {
+	Nits string `json:"nits,omitempty"`
 }
 
 // PictureReview is a project's picture review settings (spec P1).

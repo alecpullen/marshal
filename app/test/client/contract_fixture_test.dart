@@ -188,6 +188,11 @@ final _codecs = <String, _Codec>{
       FactorySubagentOverrides.fromJson(_object(json)).toJson(),
   'FactoryQuickDecisions': (json) =>
       FactoryQuickDecisions.fromJson(_object(json)).toJson(),
+  'QuickChecks': (json) => QuickChecks.fromJson(_object(json)).toJson(),
+  'FactorySecondLook': (json) =>
+      FactorySecondLook.fromJson(_object(json)).toJson(),
+  'FactoryNitSecondLook': (json) =>
+      FactoryNitSecondLook.fromJson(_object(json)).toJson(),
   'EditSnapshot': (json) => EditSnapshot.fromJson(_object(json)).toJson(),
   'SelectedFile': (json) => SelectedFile.fromJson(_object(json)).toJson(),
   'ReviewFinding': (json) => ReviewFinding.fromJson(_object(json)).toJson(),

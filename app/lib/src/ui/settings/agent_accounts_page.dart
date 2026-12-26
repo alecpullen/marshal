@@ -75,7 +75,9 @@ class AgentAccountsPage extends StatelessWidget {
             : null);
     switch (kind) {
       case StateKind.loading:
-        return const [StateMessage.loading(lines: 4)];
+        return const [
+          StateMessage.loading(shape: LoadingShape.fields, lines: 4),
+        ];
       case StateKind.empty:
         return [
           StateMessage.empty(

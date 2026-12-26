@@ -82,7 +82,10 @@ class _FilesTabState extends State<FilesTab> {
   /// The five states every screen that shows data has (§7), inset as the
   /// ready content is.
   Widget _stateOnly(StateKind state) => TabMessage(switch (state) {
-    StateKind.loading => const StateMessage.loading(lines: 6),
+    StateKind.loading => const StateMessage.loading(
+      shape: LoadingShape.rows,
+      lines: 6,
+    ),
     StateKind.empty => StateMessage.empty(
       message: 'The workspace has no files to show.',
       action: StateAction(
@@ -130,7 +133,9 @@ class _FilesTabState extends State<FilesTab> {
     final rows = _rows();
     if (rows.isEmpty) {
       return model.errorFor('') == null
-          ? const TabMessage(StateMessage.loading(lines: 4))
+          ? const TabMessage(
+              StateMessage.loading(shape: LoadingShape.rows, lines: 4),
+            )
           : TabMessage(
               StateMessage.error(
                 message: model.errorFor('')!,

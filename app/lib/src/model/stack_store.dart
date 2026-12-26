@@ -190,6 +190,12 @@ class StackStore extends ChangeNotifier {
   /// What the store has.
   StackStatus get status => _status;
 
+  /// Whether the session cannot be written to yet: nothing of it has been read
+  /// since this store was started. False for a seeded store, which follows no
+  /// session, and false once a read has answered or failed, so a failure never
+  /// keeps a person from trying to send.
+  bool get connecting => _openEvents != null && _status == StackStatus.loading;
+
   /// The bridge's words for the last failure, or null (P7 decision 7).
   ///
   /// A screen says these in place of its own sentence, so a refusal that names

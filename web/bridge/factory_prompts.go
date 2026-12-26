@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -1408,7 +1409,7 @@ func BuildFactoryRepairPrompt(item FactoryItem, effect FactoryEffect, children [
 }
 
 func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff string) (string, error) {
-	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "", "", true)
+	return buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, resumedFromYield, describeDiff, "", "", "", true, nil)
 }
 
 // buildFactoryPromptWithCheckout is buildFactoryPrompt with the sections a
@@ -1417,7 +1418,7 @@ func buildFactoryPrompt(item FactoryItem, effect FactoryEffect, unintegrated []F
 // is sent (publish never rewinds a branch), and for a review the own base the
 // item's change is read from when its branch merged the target (D5). Every
 // other caller passes none, so its prompt is byte for byte what it was.
-func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, handedOver, reviewOwnBase string, picturesSeeded bool) (string, error) {
+func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unintegrated []FactoryRepairChild, builtOn []factoryBuiltOn, resumedFromYield bool, describeDiff, checkoutBehind, handedOver, reviewOwnBase string, picturesSeeded bool, raisedNits map[int]float64) (string, error) {
 	if effect.ID == "" || (effect.Kind != "implement" && effect.Kind != "review" && effect.Kind != "describe") {
 		return "", fmt.Errorf("factory: unsupported prompt effect")
 	}
@@ -1554,7 +1555,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 			// it is told what the round still owes — the answered question, the
 			// interruption — and never the evidence the round before it was
 			// opened on, which it is already repairing.
-			b.WriteString(factoryRoundCausesSection(item, causes))
+			b.WriteString(factoryRoundCausesSection(item, causes, raisedNits))
 			b.WriteString(factoryUnintegratedSection(unintegrated))
 		} else if effect.Round > 1 {
 			var prev FactoryRound
@@ -1575,7 +1576,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 				// rather than diagnosing evidence of a failure. Anything else
 				// the round also owes is still named beside it (design D4).
 				b.WriteString(factoryContinuationSection(prev))
-				b.WriteString(factoryRoundCausesSection(item, causes))
+				b.WriteString(factoryRoundCausesSection(item, causes, raisedNits))
 				b.WriteString(factoryUnintegratedSection(unintegrated))
 			} else {
 				if effect.DirectCIRepair != nil {
@@ -1593,11 +1594,11 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 					// is still rendered beside it.
 					b.WriteString(factoryDirectCIRepairSection(*effect.DirectCIRepair))
 					causes.Checks = nil
-					b.WriteString(factoryRoundCausesSection(item, causes))
+					b.WriteString(factoryRoundCausesSection(item, causes, raisedNits))
 					b.WriteString(factoryUnintegratedSection(unintegrated))
 					b.WriteString("Reproduce the failing tests locally before changing code, repair the candidate within the approved scope, and run the relevant tests. If the failure is not reproducible or looks like infrastructure, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 				} else {
-					b.WriteString(factoryRoundCausesSection(item, causes))
+					b.WriteString(factoryRoundCausesSection(item, causes, raisedNits))
 					b.WriteString(factoryUnintegratedSection(unintegrated))
 					b.WriteString("For failed checks, reproduce or investigate before changing code. If not reproducible or infrastructure is suspected, return needs_input with reason not_reproducible or infrastructure_suspected. Do not disable checks to claim success.\n")
 				}
@@ -2232,12 +2233,22 @@ func factoryChosenChoice(choices []FactoryChoice, answer string) (string, bool) 
 // unfixed. The nits follow under one sentence: a round repaired for a
 // should-fix must not grow to chase nits, so a nit is optional and worth
 // fixing only in code the repair changes anyway (decision C1).
-func factoryRepairFindingsSection(c factoryRoundCauses) string {
-	var required, nits strings.Builder
+func factoryRepairFindingsSection(c factoryRoundCauses, raisedNits map[int]float64) string {
+	var required, nits, raised strings.Builder
+	type raisedNit struct {
+		score float64
+		text  string
+	}
+	var raisedList []raisedNit
 	if c.Findings != nil {
 		for index, finding := range c.Findings.Findings {
 			if finding.Severity == "nit" {
-				fmt.Fprintf(&nits, "Review finding [%s] %s %s:%d: %s\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body)
+				line := fmt.Sprintf("Review finding [%s] %s %s:%d: %s\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body)
+				if score, ok := raisedNits[index]; ok {
+					raisedList = append(raisedList, raisedNit{score: score, text: line})
+				} else {
+					nits.WriteString(line)
+				}
 				continue
 			}
 			if !factoryFindingSendsBack(finding, c.FindingsRepeat) {
@@ -2245,6 +2256,10 @@ func factoryRepairFindingsSection(c factoryRoundCauses) string {
 			}
 			fmt.Fprintf(&required, "Review finding [%s] %s %s:%d: %s (id %s)\n", finding.Severity, finding.Title, finding.Path, finding.Line, finding.Body, factoryEarlierFindingID(c.FindingsRound, index))
 		}
+	}
+	sort.SliceStable(raisedList, func(i, j int) bool { return raisedList[i].score > raisedList[j].score })
+	for _, nit := range raisedList {
+		raised.WriteString(nit.text)
 	}
 	for _, earlier := range c.UnfixedEarlier {
 		f := earlier.Finding
@@ -2255,8 +2270,12 @@ func factoryRepairFindingsSection(c factoryRoundCauses) string {
 	if required.Len() > 0 {
 		b.WriteString("For each finding above, say in your report whether you fixed it (where), dispute it (why it is not a defect), or defer it (should-fix only; why it belongs in a later change).\n")
 	}
-	if nits.Len() > 0 {
+	if nits.Len() > 0 || raised.Len() > 0 {
 		b.WriteString("These nits are optional: fix one only if it lies in code this repair changes anyway, never widen the change for a nit, and never undo an earlier round's fix for one.\n")
+		if raised.Len() > 0 {
+			b.WriteString("A second reader thinks these nits matter more. Fix each one that lies in code this repair changes, and say in your report if you leave one:\n")
+			b.WriteString(raised.String())
+		}
 		b.WriteString(nits.String())
 	}
 	return b.String()
@@ -2758,7 +2777,7 @@ func factoryInterruptedRound(i FactoryItem, prev FactoryRound) (string, bool) {
 // renders nothing at all when there is none, so a prompt for a reason the
 // factory cannot state is byte for byte the prompt it always was — and the
 // controller raises a decision rather than sending one (design D4).
-func factoryRoundCausesSection(item FactoryItem, c factoryRoundCauses) string {
+func factoryRoundCausesSection(item FactoryItem, c factoryRoundCauses, raisedNits map[int]float64) string {
 	var b strings.Builder
 	if c.Conflict != "" {
 		branch := factoryTargetBranch(item)
@@ -2798,7 +2817,7 @@ func factoryRoundCausesSection(item FactoryItem, c factoryRoundCauses) string {
 		fmt.Fprintf(&b, "That check ran on your head merged with the target commit %s, which is an older target: the target branch's head is now %s. Merge %s into your branch and reproduce the failure on the merge before you change any code: run git fetch origin %s, then git merge %s. Always merge; never rebase and never force-push. Do not push; the factory publishes your commit.\n", check.RunBase, c.ChecksTarget, buildsOn, base, mergeTarget)
 	}
 	if c.Findings != nil || len(c.UnfixedEarlier) > 0 {
-		b.WriteString(factoryRepairFindingsSection(c))
+		b.WriteString(factoryRepairFindingsSection(c, raisedNits))
 	}
 	return b.String()
 }

@@ -122,6 +122,9 @@
     "projectUrl": "https://app.argos-ci.com/team/site",
     "tokenRef": "vault:argos/team-site"
   },
+  "QuickChecks": {
+    "nits": "record"
+  },
   "ProjectSettings": {
     "autoAssessPlanChanges": true,
     "auto": true,
@@ -146,6 +149,9 @@
       "tokenRef": "vault:argos/team-site"
     },
     "plannerDelegationEnabled": true,
+    "quickChecks": {
+      "nits": "record"
+    },
     "shipTarget": "merge",
     "workspace": "workspace-1"
   },

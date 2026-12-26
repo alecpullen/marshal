@@ -681,7 +681,10 @@ class _NowPlaceState extends State<NowPlace> {
       onTap: widget.onRetry ?? () {},
     );
     return switch (state) {
-      StateKind.loading => const StateMessage.loading(lines: 4),
+      StateKind.loading => const StateMessage.loading(
+        shape: LoadingShape.rows,
+        lines: 4,
+      ),
       // Empty and stale draw through NowList, which keeps the list under
       // their message; build never reaches this method with either.
       StateKind.empty || StateKind.stale => const SizedBox.shrink(),

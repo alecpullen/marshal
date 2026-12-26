@@ -2524,6 +2524,10 @@ class _GalleryState extends State<Gallery> {
 
   List<Widget> _states() => [
     const StateMessage.loading(),
+    // Each loading shape, drawn through LoadingPlaceholder by StateMessage.
+    for (final shape in LoadingShape.values)
+      if (shape != LoadingShape.lines)
+        StateMessage.loading(shape: shape, lines: 4),
     StateMessage.empty(
       message: 'Agents you start in this project appear here.',
       action: StateAction('Start an agent', onTap: () {}),

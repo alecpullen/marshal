@@ -127,8 +127,9 @@ const linkShowKey = 'show';
 /// The path segment that names Now: `/now`, `/now/<host>/<id>`.
 const nowSegment = 'now';
 
-/// The query key Work's link names its view under: `/work?view=timeline` or
-/// `/work?view=queue`. The list is the place's own view and writes no key.
+/// The query key Work's link names its view under: `/work?view=factory`. The
+/// list is the place's own view and writes no key; an old `timeline` link
+/// opens Factory view and an old `queue` link opens the list.
 const linkViewKey = 'view';
 
 /// The path segment that names Work: `/work`, `/work/<host>/<id>`. The Floor's
@@ -313,7 +314,7 @@ class Place {
   /// Work (Studio redesign D14), with [host]'s [id] selected when both are
   /// given and [view] (`timeline` or `queue`) shown instead of the list.
   ///
-  /// `/work`, `/work/<host>/<id>` and `/work?view=timeline|queue`. It is the
+  /// `/work`, `/work/<host>/<id>` and `/work?view=factory`. It is the
   /// place the Floor was: the kind is still [PlaceKind.floor], the same as
   /// [PlaceKind.work].
   Place.work({String? host, String? id, String? view})

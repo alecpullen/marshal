@@ -61,7 +61,6 @@ import '../../model/tui_command.dart';
 import '../../model/worker_follow.dart';
 import '../../model/work_item_model.dart'
     show WorkItemView, isHistoricalItem, retryModelChoices, threadOfItem;
-import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
 import '../floor/worker_page.dart';
 import '../factory/approve_together_sheet.dart';
@@ -1795,7 +1794,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Timeline reads every shown item's timeline (D8), so the reads follow this
   /// rather than running on every poll for every row.
   FloorView _floorView = FloorView.list;
-  FloorQueueView _floorQueueView = FloorQueueView.waiting;
   String? _floorQueueChain;
 
   /// The host scope the shell's switcher names, or null for every host: what
@@ -2818,8 +2816,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   FloorView? _workViewOf(Place place) {
     if (place.kind != PlaceKind.floor) return null;
     return switch (place.workView) {
-      'timeline' => FloorView.timeline,
-      'queue' => FloorView.queue,
+      'factory' || 'timeline' => FloorView.factory,
       _ => FloorView.list,
     };
   }
@@ -2835,8 +2832,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       id: item?.id,
       view: switch (view) {
         FloorView.list => null,
-        FloorView.timeline => 'timeline',
-        FloorView.queue => 'queue',
+        FloorView.factory => 'factory',
       },
     );
     if (next == _place) return;
@@ -3313,7 +3309,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         floorQueueChain: _floorQueueChain,
         floorRange: _floorRange,
         floorView: _floorView,
-        floorQueueView: _floorQueueView,
         floorFoldOverrides: _floorFoldOverrides,
         read: _read,
         failure: _failure,
@@ -3357,7 +3352,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         },
         onViewChanged: _writeWorkView,
         onQueueChainChanged: (id) => _floorQueueChain = id,
-        onQueueViewChanged: (view) => _floorQueueView = view,
         onSelectProject: (project) =>
             setState(() => _floorProjectFilter = project),
         onSelectHost: (host) => setState(() {

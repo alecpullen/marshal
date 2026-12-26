@@ -158,7 +158,6 @@ import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
-import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
@@ -15432,7 +15431,6 @@ Widget _floorQueue({StateKind? state}) => _queuePage(
 Widget _queuePage(
   FloorModel model, {
   StateKind? state,
-  FloorQueueView view = FloorQueueView.waiting,
   String? chainItem,
 }) => FloorScreen(
   // Each tab derives its empty message from its own rows or lanes.
@@ -15441,7 +15439,6 @@ Widget _queuePage(
       : model,
   now: shellNow,
   showQueue: true,
-  initialQueueView: view,
   queueChainItem: chainItem,
   queueState: state,
   queueDetail: switch (state) {
@@ -15606,7 +15603,7 @@ Widget _floorQueueBusy({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state, view: FloorQueueView.lanes);
+  return _queuePage(model, state: state, );
 }
 
 /// The queue page with free lanes: one held, two free, and the first two
@@ -15682,7 +15679,7 @@ Widget _floorQueueFreeLanes({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state, view: FloorQueueView.lanes);
+  return _queuePage(model, state: state, );
 }
 
 /// The queue page with a Blocked list naming every blocking reason.
@@ -15785,7 +15782,7 @@ Widget _floorQueueBlocked({StateKind? state}) {
       }),
     ],
   );
-  return _queuePage(model, state: state, view: FloorQueueView.blocked);
+  return _queuePage(model, state: state, );
 }
 
 /// The queue page from a daemon that serves no claim order: Up next is left
@@ -15806,7 +15803,7 @@ Widget _floorQueueOldDaemon({StateKind? state}) {
     free: 2,
     next: null,
   );
-  return _queuePage(model, state: state, view: FloorQueueView.next);
+  return _queuePage(model, state: state);
 }
 
 /// A small queue page with an edge between two orders, for the Order graph
@@ -15860,7 +15857,6 @@ Widget _floorQueueGraph({StateKind? state, required bool folded}) {
   return _queuePage(
     model,
     state: state,
-    view: folded ? FloorQueueView.waiting : FloorQueueView.graph,
   );
 }
 
@@ -15926,7 +15922,6 @@ Widget _floorQueueLarge({StateKind? state, String? chainItem}) {
   return _queuePage(
     model,
     state: state,
-    view: FloorQueueView.graph,
     chainItem: chainItem,
   );
 }
@@ -16466,7 +16461,7 @@ Widget _floorQueueHosts({StateKind? state}) {
     },
     now: shellNow,
   );
-  return _queuePage(model, state: state, view: FloorQueueView.lanes);
+  return _queuePage(model, state: state, );
 }
 
 /// The edges sheet's fixture: a draft setting its needs among the other orders

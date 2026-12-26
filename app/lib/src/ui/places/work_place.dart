@@ -23,7 +23,6 @@ import '../../model/work_item_model.dart';
 import '../../model/worker_follow.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../factory/hold_sheets.dart';
-import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
 import '../floor/followed_worker.dart';
 import '../floor/worker_page.dart' show storedStateWord;
@@ -161,7 +160,6 @@ class WorkPlace extends StatelessWidget {
     required this.floorQueueChain,
     required this.floorRange,
     required this.floorView,
-    required this.floorQueueView,
     required this.floorFoldOverrides,
     required this.read,
     required this.failure,
@@ -179,7 +177,6 @@ class WorkPlace extends StatelessWidget {
     required this.onTimelineRange,
     required this.onViewChanged,
     required this.onQueueChainChanged,
-    required this.onQueueViewChanged,
     required this.onSelectProject,
     required this.onSelectHost,
     this.itemAsksFor,
@@ -213,7 +210,6 @@ class WorkPlace extends StatelessWidget {
   final String? floorQueueChain;
   final FloorRange floorRange;
   final FloorView floorView;
-  final FloorQueueView floorQueueView;
   final Map<String, bool> floorFoldOverrides;
   final bool read;
   final String? failure;
@@ -231,7 +227,6 @@ class WorkPlace extends StatelessWidget {
   final ValueChanged<FloorRange> onTimelineRange;
   final ValueChanged<FloorView> onViewChanged;
   final ValueChanged<String?> onQueueChainChanged;
-  final ValueChanged<FloorQueueView> onQueueViewChanged;
   final ValueChanged<String?> onSelectProject;
   final ValueChanged<String?> onSelectHost;
 
@@ -502,12 +497,9 @@ class WorkPlace extends StatelessWidget {
             services.attention.inference?.tab.value = tab;
             go(const Place(PlaceKind.settings, section: 'inference'));
           },
-          showQueue: floorView == FloorView.queue,
-          showTimeline: floorView == FloorView.timeline,
-          initialQueueView: floorQueueView,
+          showTimeline: floorView == FloorView.factory,
           queueChainItem: floorQueueChain,
           onQueueChainChanged: onQueueChainChanged,
-          onQueueViewChanged: onQueueViewChanged,
           state: state,
           stateDetail: detail,
           staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
@@ -559,8 +551,10 @@ class WorkPlace extends StatelessWidget {
             // The Timeline draws items merged on earlier days, which the hot
             // list leaves out once they are archived (spec D3): it asks the
             // bridge for closed items while it is the one shown.
-            services.factory.factory?.includeClosed(view == FloorView.timeline);
-            if (view == FloorView.timeline) {
+            services.factory.factory?.includeClosed(
+              view == FloorView.factory,
+            );
+            if (view == FloorView.factory) {
               unawaited(_readFloorTimelines(context, floorModel, store.now));
             } else {
               _hideFloorTimelines(context);
@@ -786,7 +780,7 @@ class WorkPlace extends StatelessWidget {
     }
     if (read == 0) {
       if (failed > 0) return StateKind.error;
-      return floorView == FloorView.timeline ? StateKind.loading : null;
+      return floorView == FloorView.factory ? StateKind.loading : null;
     }
     if (unavailable == orders.length) return StateKind.unavailable;
     if (stale > 0) return StateKind.stale;
@@ -1284,7 +1278,7 @@ class WorkPlace extends StatelessWidget {
     DateTime now,
   ) async {
     final factory = StudioScope.of(context).factory.factory;
-    if (factory == null || floorView != FloorView.timeline) return;
+    if (factory == null || floorView != FloorView.factory) return;
     final since = floorRangeSince(floorRange, now);
     // Every row the axis can draw, whatever the model's own set reaches back
     // to: a merge older than the range is off the axis and is not read — plus

@@ -21,7 +21,12 @@ class FloorTimeline extends StatelessWidget {
     this.onRetry,
     this.onNewWorkOrder,
     this.host,
+    this.showRange = true,
   });
+
+  /// Whether the timeline draws its own range control. The factory view puts
+  /// the same control at the right of its heading and passes false.
+  final bool showRange;
 
   /// One group per programme, in the attention list's own order, each with its
   /// rows — including an item whose timeline has not arrived, whose row is
@@ -121,8 +126,10 @@ class FloorTimeline extends StatelessWidget {
               detail: stateDetail,
             ),
           ),
-        _rangeControl(context),
-        const SizedBox(height: Space.s12),
+        if (showRange) ...[
+          _rangeControl(context),
+          const SizedBox(height: Space.s12),
+        ],
         _axis(e, since, narrow: narrow),
         const SizedBox(height: Space.s8),
         for (final (programme, rows) in groups) ...[

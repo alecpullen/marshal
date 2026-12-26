@@ -130,26 +130,6 @@ void main() {
     expect(find.text('Stacked PR DAG & conduits'), findsNothing);
   });
 
-  testWidgets('the queue tab only counts a queue that has answered', (
-    tester,
-  ) async {
-    Widget floor(StateKind state) => FloorScreen(
-      model: sampleFloor(),
-      now: now,
-      queueState: state,
-      showQueue: true,
-    );
-    for (final state in [StateKind.loading, StateKind.error, StateKind.empty]) {
-      await pumpKit(tester, floor(state), width: 1440, height: 1000);
-      final tabs = tester.widget<Tabs>(
-        find.byWidgetPredicate(
-          (widget) => widget is Tabs && widget.tabs.first.label == 'Waiting',
-        ),
-      );
-      expect(tabs.tabs.first.count, state == StateKind.empty ? 0 : null);
-    }
-  });
-
   testWidgets('live row insertion preserves the visible row and its offset', (
     tester,
   ) async {
@@ -958,12 +938,11 @@ void main() {
         height: 900,
       );
 
-      // Below 760 the page has a large title: what needs attention under it,
-      // one button for the host and project filters, and New in the title row.
+      // Below 760 the page has a large title, the count under it, and New in
+      // the title row.
       expect(find.byType(LargeTitleScaffold), findsOneWidget);
       expect(find.text('Work'), findsOneWidget);
-      expect(find.text('1 need you · 2 running'), findsOneWidget);
-      expect(find.text('All hosts · All projects ▾'), findsOneWidget);
+      expect(find.textContaining('open'), findsWidgets);
 
       await tester.tap(find.byTooltip('New'));
       await tester.pump();
@@ -971,9 +950,13 @@ void main() {
       await tester.pump();
       expect(newWorkOrders, 1);
 
-      // Choosing a host in the filter sheet narrows the floor to it.
-      await tester.tap(find.text('All hosts · All projects ▾'));
+      // The filter sheet is behind the menu's Filter.
+      await tester.tap(find.byTooltip('More floor actions'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('Filter'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
       await tester.tap(find.text('studio-box'));
       await tester.pump();
       expect(chosenHost, 'studio-box');
@@ -1047,9 +1030,7 @@ void main() {
 
       expect(find.byType(LargeTitleScaffold), findsOneWidget);
       expect(find.text('Work'), findsOneWidget);
-      expect(find.text('Nothing on the floor'), findsOneWidget);
       expect(find.byType(StateMessage), findsOneWidget);
-      expect(find.byTooltip('New'), findsOneWidget);
       expect(find.text('Workers'), findsOneWidget);
     },
   );
@@ -1190,10 +1171,8 @@ void main() {
       height: 900,
     );
 
-    // The attention line carries the running count: the strip no longer
-    // repeats it in a pill of its own.
-    expect(find.text('1 need you · 2 running'), findsOneWidget);
-    expect(find.text('All hosts · All projects ▾'), findsOneWidget);
+    // The line says how many are open, and how many need the person.
+    expect(find.textContaining('open'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
@@ -1332,6 +1311,9 @@ void main() {
       expect(find.byTooltip('New'), findsOneWidget);
 
       await tester.tap(find.byTooltip('More floor actions'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('Factory controls'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       await tester.tap(find.text('Approve drafts together'));

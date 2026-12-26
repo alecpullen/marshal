@@ -32,12 +32,12 @@ import 'floor_health.dart';
 import 'floor_item_view.dart';
 import 'floor_list.dart';
 import 'floor_plan_changes.dart';
-import 'floor_queue.dart';
+import 'floor_factory_view.dart';
+import 'floor_graph.dart';
 import 'floor_timeline.dart';
 
-/// The Floor's three views (floor-attention D1): the attention list, the
-/// Timeline and the queue.
-enum FloorView { list, timeline, queue }
+/// Work's two pages: the list, and the factory as a whole.
+enum FloorView { list, factory }
 
 /// The responsive Factory Floor control plane screen (factory-floor.md §3–§4).
 /// The key the column's Workers section keeps its fold under, with the list's
@@ -77,7 +77,6 @@ class FloorScreen extends StatefulWidget {
     this.holdFor,
     this.itemPageFor,
     this.showQueue = false,
-    this.initialQueueView = FloorQueueView.waiting,
     this.initialPicked,
     this.initialPickFailures = const {},
     this.initialPickResult,
@@ -112,7 +111,6 @@ class FloorScreen extends StatefulWidget {
     this.timelineStaleAge,
     this.onRetryTimeline,
     this.onViewChanged,
-    this.onQueueViewChanged,
     this.onQueueChainChanged,
     this.inference,
     this.onOpenInference,
@@ -217,7 +215,7 @@ class FloorScreen extends StatefulWidget {
   final List<AskAction> Function(BuildContext context, FloorListRow row)?
   rowActions;
 
-  /// Whether the screen opens on the queue rather than the list.
+  /// Whether the screen opens on the factory view rather than the list.
   /// Every action a row admits, for a phone's long press.
   final List<AskAction> Function(BuildContext context, FloorListRow row)?
   allActions;
@@ -237,7 +235,6 @@ class FloorScreen extends StatefulWidget {
   final Widget? Function(String host, String itemID)? itemPageFor;
 
   final bool showQueue;
-  final FloorQueueView initialQueueView;
 
   /// The rows a fixture opens with picked, for drawing the several-at-once
   /// bar and a failed row without a tap (W4). Null opens with selection off.
@@ -249,7 +246,7 @@ class FloorScreen extends StatefulWidget {
   /// What the last bulk action said, drawn in the bar (W4).
   final String? initialPickResult;
 
-  /// Whether the screen opens on the Timeline rather than the list, as a
+  /// Whether the screen opens on Factory view rather than the list, as a
   /// fixture that draws that view does.
   final bool showTimeline;
 
@@ -342,7 +339,6 @@ class FloorScreen extends StatefulWidget {
   /// Says which view the person is on, so a host can read the timelines only
   /// while they are shown (D8) and stop when they leave.
   final void Function(FloorView view)? onViewChanged;
-  final ValueChanged<FloorQueueView>? onQueueViewChanged;
   final ValueChanged<String?>? onQueueChainChanged;
 
   /// Re-points the named model routes on the work in flight
@@ -391,11 +387,14 @@ class _FloorScreenState extends State<FloorScreen> {
   /// an item is opened and is dropped when the set has no open item left.
   FloorSet? _set;
 
+  /// Whether the phone's Factory view page is open over the list.
+  bool _phoneFactoryOpen = false;
+
+
   /// Which of the three views (D1) the person is on.
-  late FloorView _shownView = widget.showQueue
-      ? FloorView.queue
-      : (widget.showTimeline ? FloorView.timeline : FloorView.list);
-  late FloorQueueView _queueView = widget.initialQueueView;
+  late FloorView _shownView = widget.showTimeline
+      ? FloorView.factory
+      : FloorView.list;
 
   /// The item the detail pane shows, by host and id. The address is its source
   /// when the screen has one (a link names the item, and a tap writes it
@@ -419,10 +418,9 @@ class _FloorScreenState extends State<FloorScreen> {
   final _viewportKey = GlobalKey();
   final _rowKeys = <(String, String), GlobalKey>{};
   bool _restoreAnchorQueued = false;
-  final _viewOffsets = <(FloorView, FloorQueueView?), double>{};
+  final _viewOffsets = <FloorView, double>{};
 
-  (FloorView, FloorQueueView?) get _scrollView =>
-      (_shownView, _shownView == FloorView.queue ? _queueView : null);
+  FloorView get _scrollView => _shownView;
 
   /// Whether a look is running: started on a post-frame callback and ended
   /// when the Floor is left or the document goes behind.
@@ -535,6 +533,12 @@ class _FloorScreenState extends State<FloorScreen> {
     // (floor-attention D10). A Floor reached another way opens nothing.
     if (widget.linkedItem != null) _openLinkedItem();
     widget.inference?.addListener(_inferenceChanged);
+    if (_shownView == FloorView.factory) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.onViewChanged?.call(FloorView.factory);
+      });
+    }
   }
 
   void _inferenceChanged() {
@@ -712,13 +716,11 @@ class _FloorScreenState extends State<FloorScreen> {
       _detailTarget = link == null ? null : (link.host, link.id);
       _openLinkedItem();
     }
-    // The address names the view too (`/work?view=timeline`): Back and a link
+    // The address names the view too (`/work?view=factory`): Back and a link
     // move the screen to it.
     if (oldWidget.showTimeline != widget.showTimeline ||
         oldWidget.showQueue != widget.showQueue) {
-      final next = widget.showQueue
-          ? FloorView.queue
-          : (widget.showTimeline ? FloorView.timeline : FloorView.list);
+      final next = widget.showTimeline ? FloorView.factory : FloorView.list;
       if (next != _shownView) _shownView = next;
     }
     // Pop out returns the item to a modal (D6). The selection is kept, so the
@@ -840,13 +842,20 @@ class _FloorScreenState extends State<FloorScreen> {
               state == StateKind.unauthorized ||
               state == StateKind.planned) {
             if (MediaQuery.sizeOf(context).width < Layout.narrow) {
-              return _phonePage(context, model, [
-                _healthLine(),
-                Padding(
-                  padding: const EdgeInsets.all(Space.s16),
-                  child: _stateMessage(state!, model),
-                ),
-              ]);
+              return _phonePage(
+                context,
+                model,
+                count: 0,
+                sets: const [],
+                chosenSet: null,
+                children: [
+                  _healthLine(),
+                  Padding(
+                    padding: const EdgeInsets.all(Space.s16),
+                    child: _stateMessage(state!, model),
+                  ),
+                ],
+              );
             }
             if (_columnOn) {
               return _column(
@@ -995,7 +1004,7 @@ class _FloorScreenState extends State<FloorScreen> {
               ),
               const SizedBox(height: Space.s16),
             ],
-            if (_shownView != FloorView.queue) ...[
+            if (_shownView == FloorView.list) ...[
               for (final ask in _submissionAsks(model)) ...[
                 ask,
                 const SizedBox(height: Space.s12),
@@ -1020,8 +1029,7 @@ class _FloorScreenState extends State<FloorScreen> {
           // while the Timeline and the queue draw their own states (D8, §7).
           final body = switch (_shownView) {
             FloorView.list => isEmpty ? _emptyBody(emptyMessage) : list,
-            FloorView.timeline => _timelineSection(model),
-            FloorView.queue => _queueSection(model),
+            FloorView.factory => _factoryView(model),
           };
           // The list sits closer to its header than a view with its own
           // controls does, which is how it was before there were three views.
@@ -1089,17 +1097,23 @@ class _FloorScreenState extends State<FloorScreen> {
             );
           }
 
+          final openCount = groups.fold(
+            0,
+            (total, group) =>
+                total +
+                group.rows
+                    .where((row) => row.group != FloorWaitGroup.merged)
+                    .length,
+          );
           if (phone) {
             return _phone(
               context,
               model,
-              count: listCount,
+              count: openCount,
+              sets: sets,
+              chosenSet: chosenSet,
               header: header,
-              body: switch (_shownView) {
-                FloorView.list => isEmpty ? _emptyBody(emptyMessage) : list,
-                FloorView.timeline => _timelineSection(model),
-                FloorView.queue => _queueSection(model),
-              },
+              body: isEmpty ? _emptyBody(emptyMessage) : list,
               hasRack: rack != null,
             );
           }
@@ -1122,19 +1136,6 @@ class _FloorScreenState extends State<FloorScreen> {
             children: [
               top,
               _healthLine(),
-              if (_shownView == FloorView.queue)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: Space.s16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const SizedBox(height: Space.s8),
-                      _queueTabs(model),
-                      const SizedBox(height: Space.s8),
-                      const Hairline(),
-                    ],
-                  ),
-                ),
               if (state == StateKind.stale)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -1243,18 +1244,22 @@ class _FloorScreenState extends State<FloorScreen> {
               .followedBy(model.pausedOrders)
               .where((o) => (o.host, o.item.id) == target)
               .firstOrNull;
+    final factory = _shownView == FloorView.factory;
     final place = scope?.bar(
-      title: shown == null ? 'Work' : shown.item.title,
-      parentLabel: shown == null ? null : 'Work',
-      // The path back closes the page the person opened. In the wide split
-      // the page is drawn first-of-the-group before anyone opens one, so
-      // there is nothing to close and the label is a fact, not a control.
-      onParent: _detailTarget == null
-          ? null
-          : () {
+      title: shown != null
+          ? shown.item.title
+          : (factory ? 'Factory view' : 'Work'),
+      parentLabel: shown == null && !factory ? null : 'Work',
+      // The path back closes the page the person opened, or leaves Factory
+      // view for the list.
+      onParent: shown != null && _detailTarget != null
+          ? () {
               setState(() => _detailTarget = null);
               widget.onCloseOrder?.call();
-            },
+            }
+          : factory
+          ? () => _showView(FloorView.list)
+          : null,
       actions: _barActions(model),
       // A place's facts say something of the place: with an item open the
       // path names the item, and the count would read as the item's.
@@ -1491,28 +1496,47 @@ class _FloorScreenState extends State<FloorScreen> {
   /// Work's phone page: the large title, its buttons, and [children] under it.
   Widget _phonePage(
     BuildContext context,
-    FloorModel model,
-    List<Widget> children,
-  ) {
-    final choices = _floorChoices(model);
+    FloorModel model, {
+    required int count,
+    required List<FloorSet> sets,
+    required FloorSet? chosenSet,
+    required List<Widget> children,
+  }) {
     final newWork = widget.onNewWorkOrder;
-    // The shell's scope ends the row with New; alone, the page offers what it
-    // was given.
     final alone = NewScope.maybeOf(context) == null;
+    final controls = _floorChoices(model);
+    final choices = <MenuChoice>[
+      MenuChoice(
+        'Filter',
+        'Narrow the list to a set, project or host',
+        onSelect: () =>
+            unawaited(_openPhoneFilters(context, model, sets, chosenSet)),
+      ),
+      MenuChoice(
+        'Factory view',
+        'The timeline and what waits for what',
+        onSelect: () => setState(() => _phoneFactoryOpen = true),
+      ),
+      if (controls.isNotEmpty)
+        MenuChoice(
+          'Factory controls',
+          'Approve together, change models, pause or resume',
+          onSelect: () => unawaited(_openPhoneControls(context, model)),
+        ),
+    ];
     return LargeTitleScaffold(
       title: 'Work',
       controller: _bodyScroll,
       scrollKey: _viewportKey,
       actions: [
-        if (choices.isNotEmpty)
-          Menu(
-            choices: choices,
-            anchor: (context, toggle) => TitleButton(
-              Glyphs.ellipsis,
-              tooltip: 'More floor actions',
-              onTap: toggle,
-            ),
+        Menu(
+          choices: choices,
+          anchor: (context, toggle) => TitleButton(
+            Glyphs.ellipsis,
+            tooltip: 'More floor actions',
+            onTap: toggle,
           ),
+        ),
         if (alone && newWork != null)
           NewButton([newWorkItemChoice(newWork)], large: true),
       ],
@@ -1527,106 +1551,226 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  /// Work on a phone (Studio redesign D16): the list under a large title, with
-  /// the grouping, the filters and the view switch above it and the workers in
-  /// one line at its foot. A selected item's page covers it, and the list
-  /// stays mounted underneath.
+  Future<void> _openPhoneFilters(
+    BuildContext context,
+    FloorModel model,
+    List<FloorSet> sets,
+    FloorSet? chosenSet,
+  ) => Sheet.show<void>(
+    context,
+    Sheet(
+      title: 'Filters',
+      child: Builder(
+        builder: (sheet) {
+          void pick(VoidCallback choose) {
+            Navigator.pop(sheet);
+            choose();
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (sets.isNotEmpty) ...[
+                const Label('Sets'),
+                const SizedBox(height: Space.s8),
+                Rows([
+                  RowItem(
+                    name: 'All items',
+                    description: '',
+                    selected: chosenSet == null,
+                    onTap: () => pick(() => setState(() => _set = null)),
+                  ),
+                  for (final set in sets)
+                    RowItem(
+                      name: set.title,
+                      description: set.words,
+                      selected:
+                          chosenSet?.host == set.host &&
+                          chosenSet?.id == set.id,
+                      onTap: () => pick(() => setState(() => _set = set)),
+                    ),
+                ]),
+                const SizedBox(height: Space.s16),
+              ],
+              if (widget.onSelectHost != null && model.hosts.length > 1) ...[
+                const Label('Host'),
+                const SizedBox(height: Space.s8),
+                Rows([
+                  RowItem(
+                    name: 'All hosts',
+                    description: '',
+                    selected: widget.hostFilter == null,
+                    onTap: () => pick(() => widget.onSelectHost?.call(null)),
+                  ),
+                  for (final each in model.hosts)
+                    RowItem(
+                      name: each.host,
+                      description: '',
+                      selected: each.host == widget.hostFilter,
+                      onTap: () => pick(() => widget.onSelectHost?.call(each.host)),
+                    ),
+                ]),
+                const SizedBox(height: Space.s16),
+              ],
+              if (widget.onSelectProject != null &&
+                  model.projects.length > 1) ...[
+                const Label('Project'),
+                const SizedBox(height: Space.s8),
+                Rows([
+                  RowItem(
+                    name: 'All projects',
+                    description: '',
+                    selected: model.projectFilter == null,
+                    onTap: () => pick(() => widget.onSelectProject?.call(null)),
+                  ),
+                  for (final name in model.projects)
+                    RowItem(
+                      name: name,
+                      description: '',
+                      selected: name == model.projectFilter,
+                      onTap: () =>
+                          pick(() => widget.onSelectProject?.call(name)),
+                    ),
+                ]),
+              ],
+            ],
+          );
+        },
+      ),
+    ),
+  );
+
+  Future<void> _openPhoneControls(BuildContext context, FloorModel model) =>
+      Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'Factory controls',
+          child: Builder(
+            builder: (sheet) => Rows([
+              for (final choice in _floorChoices(model))
+                RowItem(
+                  name: choice.name,
+                  description: choice.explanation,
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    choice.onSelect?.call();
+                  },
+                ),
+            ]),
+          ),
+        ),
+      );
+
+  /// Work on a phone (Studio redesign D16): the title, the list under it and
+  /// the workers in one line at its foot. Factory view is pushed over it, and a
+  /// selected item's page covers it while the list stays mounted underneath.
   Widget _phone(
     BuildContext context,
     FloorModel model, {
     required int count,
+    required List<FloorSet> sets,
+    required FloorSet? chosenSet,
     required List<Widget> header,
     required Widget body,
     required bool hasRack,
   }) {
     final e = Ember.of(context);
     final state = widget.state;
-    final said = attentionLine(model.allOrders);
-    const inset = EdgeInsets.symmetric(horizontal: Space.s16);
     final spend = model.spend;
-    final list = _phonePage(context, model, [
-      Padding(
-        padding: inset,
-        child: Row(
-          children: [
-            Expanded(child: Text(said, style: e.small.tint(e.muted))),
-            if (spend != null && spend.spentUSD > 0)
-              Text(
-                '\$${spend.spentUSD.toStringAsFixed(2)} today',
-                style: e.mono.tint(e.muted),
-              ),
-          ],
-        ),
-      ),
-      _healthLine(),
-      if (state == StateKind.stale)
+    final needs = model.needsYouCount;
+    var said = '$count open';
+    if (needs > 0) {
+      said += ' \u00B7 $needs ${needs == 1 ? 'needs' : 'need'} you';
+    }
+    const inset = EdgeInsets.symmetric(horizontal: Space.s16);
+    final chips = _filterChips(model, set: chosenSet);
+    final list = _phonePage(
+      context,
+      model,
+      count: count,
+      sets: sets,
+      chosenSet: chosenSet,
+      children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          padding: inset,
+          child: Row(
             children: [
-              StateMessage.stale(
-                age: widget.staleAge ?? '1m',
-                detail: widget.stateDetail,
-              ),
-              if (widget.onRetry != null)
-                Btn('Try again', onTap: widget.onRetry),
+              Expanded(child: Text(said, style: e.small.tint(e.muted))),
+              if (spend != null && spend.spentUSD > 0)
+                Text(
+                  '\$${spend.spentUSD.toStringAsFixed(2)} today',
+                  style: e.mono.tint(e.muted),
+                ),
             ],
           ),
         ),
-      if (header.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            Space.s16,
-            Space.s12,
-            Space.s16,
-            0,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: header,
-          ),
-        ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(Space.s16, Space.s8, Space.s16, 0),
-        child: Wrap(
-          spacing: Space.s8,
-          runSpacing: Space.s8,
-          children: [
-            PhoneFilters(
-              hosts: [for (final host in model.hosts) host.host],
-              projects: [for (final name in model.projects) (name, name)],
-              host: widget.hostFilter,
-              project: model.projectFilter,
-              onHost: (host) => widget.onSelectHost?.call(host),
-              onProject: (project) => widget.onSelectProject?.call(project),
+        if (chips.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s16,
+              Space.s8,
+              Space.s16,
+              0,
             ),
-          ],
-        ),
-      ),
-      Padding(
-        padding: inset,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_shownView == FloorView.queue) _queueTabs(model),
-            const Hairline(),
-          ],
-        ),
-      ),
-      if (_shownView == FloorView.list)
-        body
-      else
-        Padding(padding: const EdgeInsets.all(Space.s16), child: body),
-      if (hasRack) _rackLine(context, model),
-      const SizedBox(height: Space.s32),
-    ]);
+            child: Wrap(spacing: Space.s12, runSpacing: Space.s4, children: chips),
+          ),
+        _healthLine(),
+        if (state == StateKind.stale)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s16,
+              Space.s8,
+              Space.s16,
+              0,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                StateMessage.stale(
+                  age: widget.staleAge ?? '1m',
+                  detail: widget.stateDetail,
+                ),
+                if (widget.onRetry != null)
+                  Btn('Try again', onTap: widget.onRetry),
+              ],
+            ),
+          ),
+        if (header.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s16,
+              Space.s12,
+              Space.s16,
+              0,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: header,
+            ),
+          ),
+        body,
+        if (hasRack) _rackLine(context, model),
+        const SizedBox(height: Space.s32),
+      ],
+    );
 
+    final factory = _phoneFactoryOpen
+        ? PhoneBack(
+            label: 'Work',
+            onBack: () => setState(() => _phoneFactoryOpen = false),
+            child: _factoryView(model),
+          )
+        : null;
     final page = _phoneItemPage(context);
     return Stack(
       fit: StackFit.expand,
       children: [
-        Offstage(offstage: page != null, child: list),
+        Offstage(
+          offstage: page != null || factory != null,
+          child: list,
+        ),
+        ?factory,
         ?page,
       ],
     );
@@ -1870,7 +2014,9 @@ class _FloorScreenState extends State<FloorScreen> {
     // repeats it only where it has no header beside it (Timeline and Queue) or
     // is the compact bar, which has no room for a header of its own.
     final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
-    final title = _shownView == FloorView.list && !compact ? '' : 'Work';
+    final title = _shownView == FloorView.factory
+        ? 'Factory view'
+        : (_shownView == FloorView.list && !compact ? '' : 'Work');
     final subtitle = showAttention ? attentionLine(model.allOrders) : null;
     final extras = [
       for (final h in model.hosts)
@@ -1894,7 +2040,10 @@ class _FloorScreenState extends State<FloorScreen> {
         ),
     ];
     final facts = const <Widget>[];
-    final actions = <Widget>[if (showPrimaryAction) ?_workOrderAction(model)];
+    final actions = <Widget>[
+      if (showPrimaryAction) ?_workOrderAction(model),
+      ?_factoryViewButton(),
+    ];
     final scope = TopBarScope.maybeOf(context);
     // Under the shell's one bar, *New* is the bar's, as are the spend and the
     // plan usage. The views, the filter and the factory's controls are the
@@ -1962,10 +2111,10 @@ class _FloorScreenState extends State<FloorScreen> {
   List<Widget> _barActions(FloorModel model) {
     final choices = _floorChoices(
       model,
-      approve:
-          _shownView == FloorView.queue || _submissionAsks(model).length >= 2,
+      approve: _submissionAsks(model).length >= 2,
     );
     return [
+      ?_factoryViewButton(),
       if (choices.isNotEmpty)
         Menu(
           icon: true,
@@ -2361,14 +2510,27 @@ class _FloorScreenState extends State<FloorScreen> {
     ];
   }
 
-  /// Moves to one of the three views, telling the host so it can start or stop
-  /// the reads that only this view needs (D8).
-  void _showView(int index) {
-    final view = switch (index) {
-      1 => FloorView.timeline,
-      2 => FloorView.queue,
-      _ => FloorView.list,
-    };
+  /// The bar's Factory view button: a selected Btn on a wide window and an
+  /// IconBtn below `Layout.medium`, both saying the same words.
+  Widget? _factoryViewButton() {
+    final factory = _shownView == FloorView.factory;
+    final wide = MediaQuery.sizeOf(context).width >= Layout.medium;
+    final toggle = () => _showView(
+      factory ? FloorView.list : FloorView.factory,
+    );
+    if (wide) {
+      return Btn('Factory view', selected: factory, onTap: toggle);
+    }
+    return IconBtn(
+      Glyphs.rectangle_on_rectangle,
+      tooltip: 'Factory view',
+      onTap: toggle,
+    );
+  }
+
+  /// Moves between the list and Factory view, telling the host so it can start
+  /// or stop the timeline reads.
+  void _showView(FloorView view) {
     if (view == _shownView) return;
     _rememberViewOffset();
     setState(() => _shownView = view);
@@ -2376,20 +2538,102 @@ class _FloorScreenState extends State<FloorScreen> {
     widget.onViewChanged?.call(view);
   }
 
+  /// The list head's actions when the list draws its own head: the filter and
+  /// the floor's more menu, with Factory view when there is no shell bar.
+  Widget? _listHeadActions(
+    FloorModel model,
+    List<FloorSet> sets,
+    FloorSet? chosenSet,
+  ) {
+    final filter = _filterMenu(model, sets, chosenSet);
+    final choices = <MenuChoice>[
+      if (!_underBar(context))
+        MenuChoice(
+          _shownView == FloorView.factory ? 'Work' : 'Factory view',
+          'The timeline and what waits for what',
+          onSelect: () => _showView(
+            _shownView == FloorView.factory
+                ? FloorView.list
+                : FloorView.factory,
+          ),
+        ),
+      ..._floorChoices(model),
+    ];
+    if (filter == null && choices.isEmpty) return null;
+    if (_underBar(context) || choices.isEmpty) return filter;
+    final more = Menu(
+      choices: choices,
+      anchor: (context, toggle) => IconBtn(
+        Glyphs.ellipsis,
+        tooltip: 'More list actions',
+        onTap: toggle,
+      ),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (filter != null) filter,
+        const SizedBox(width: Space.s4),
+        more,
+      ],
+    );
+  }
+
+  /// The factory view: the timeline and the graph, each with its own states.
+  Widget _factoryView(FloorModel model) => FloorFactoryView(
+    timeline: _timelineSection(model, showRange: false),
+    graph: FloorGraph(
+      model: model,
+      state: widget.queueState,
+      stateDetail: widget.queueDetail,
+      staleAge: widget.queueStaleAge ?? widget.staleAge,
+      onRetry: widget.onRetryQueue ?? widget.onRetry,
+      onOpenOrder: widget.onSelectOrder == null
+          ? null
+          : (host, id) => _openOrderFor(model, host, id),
+      chainItem: _queueChainItem,
+      onSelectChainItem: _selectChainItem,
+    ),
+    range: widget.timelineRange,
+    onRange: (range) {
+      widget.onTimelineRange?.call(range);
+      _onRangeChanged?.call(range);
+    },
+  );
+
+  ValueChanged<FloorRange>? get _onRangeChanged => null;
+
   /// The Timeline view (D8): every item's time over the chosen window, grouped
   /// by programme.
-  Widget _timelineSection(FloorModel model) => FloorTimeline(
-    groups: widget.timelineGroups,
-    range: widget.timelineRange,
-    now: widget.now,
-    state: widget.timelineState,
-    stateDetail: widget.timelineDetail,
-    staleAge: widget.timelineStaleAge,
-    onRange: widget.onTimelineRange,
-    onRetry: widget.onRetryTimeline,
-    onNewWorkOrder: widget.onNewWorkOrder,
-    host: model.queueHost,
-  );
+  Widget _timelineSection(FloorModel model, {bool showRange = true}) =>
+      FloorTimeline(
+        groups: widget.timelineGroups,
+        range: widget.timelineRange,
+        now: widget.now,
+        state: widget.timelineState,
+        stateDetail: widget.timelineDetail,
+        staleAge: widget.timelineStaleAge,
+        onRange: widget.onTimelineRange,
+        onRetry: widget.onRetryTimeline,
+        onNewWorkOrder: widget.onNewWorkOrder,
+        host: model.queueHost,
+        showRange: showRange,
+      );
+
+  void _selectChainItem(String? id) {
+    setState(() => _queueChainItem = id);
+    widget.onQueueChainChanged?.call(id);
+  }
+
+  void _openOrderFor(FloorModel model, String host, String id) {
+    final order = _orderIn(model, host, id);
+    if (order == null) {
+      widget.onSelectProject?.call(null);
+      widget.onSelectOrder?.call(host, id);
+    } else {
+      _selectOrder(order, openSheet: !_panelShows && !_detailOn);
+    }
+  }
 
   /// Enters selection with [row] picked: the row's *Select* menu choice (W4).
   void _startSelecting(FloorListRow row) {
@@ -2631,11 +2875,7 @@ class _FloorScreenState extends State<FloorScreen> {
       onSet: (set) => setState(() => _set = set),
       onMoveQueueRow: widget.onMoveQueueRow,
       queueNotice: _queueNotice(model),
-      headAction: _filterMenu(
-        model,
-        sets,
-        chosenSet,
-      ),
+      headAction: _listHeadActions(model, sets, chosenSet),
       rowKey: _rowKey,
       folded: folded,
       onOpen: (row) =>
@@ -2665,64 +2905,6 @@ class _FloorScreenState extends State<FloorScreen> {
   /// What an idle floor draws where the rows would be.
   Widget _emptyBody(Widget message) =>
       Padding(padding: const EdgeInsets.all(Space.s24), child: message);
-
-  Widget _queueTabs(FloorModel model) {
-    final unread = _isUnread(widget.queueState);
-    return Tabs(
-      index: _queueView.index,
-      tabs: [
-        TabItem('Waiting', count: unread ? null : model.queue.length),
-        TabItem('Up next', count: unread ? null : model.queueNext?.length),
-        TabItem('Blocked', count: unread ? null : model.queueBlocked.length),
-        const TabItem('Lanes'),
-        const TabItem('Graph'),
-      ],
-      onChanged: (index) => _showQueueView(FloorQueueView.values[index]),
-    );
-  }
-
-  void _showQueueView(FloorQueueView view) {
-    if (view == _queueView) return;
-    _rememberViewOffset();
-    setState(() => _queueView = view);
-    _restoreViewOffset();
-    widget.onQueueViewChanged?.call(view);
-  }
-
-  void _selectChainItem(String? id) {
-    setState(() => _queueChainItem = id);
-    widget.onQueueChainChanged?.call(id);
-    if (id != null) _showQueueView(FloorQueueView.graph);
-  }
-
-  Widget _queueSection(FloorModel model) => FloorQueue(
-    model: model,
-    view: _queueView,
-    chainItem: _queueChainItem,
-    onSelectChainItem: _selectChainItem,
-    state: widget.queueState,
-    stateDetail: widget.queueDetail,
-    staleAge: widget.queueStaleAge ?? widget.staleAge,
-    onRetry: widget.onRetryQueue ?? widget.onRetry,
-    onMove: widget.onMoveQueueRow,
-    onSetPriority: widget.onSetQueuePriority,
-    onMoveToTop: widget.onMoveQueueRowTop,
-    onMoveToBottom: widget.onMoveQueueRowBottom,
-    moveFailure: widget.queueMoveFailure,
-    onOpenOrder: widget.onSelectOrder == null
-        ? null
-        : (host, id) {
-            final order = _orderIn(model, host, id);
-            if (order == null) {
-              widget.onSelectProject?.call(null);
-              widget.onSelectOrder?.call(host, id);
-            } else {
-              _selectOrder(order, openSheet: !_panelShows && !_detailOn);
-            }
-          },
-    onShowList: () => _showView(0),
-    onShowWaiting: () => _showQueueView(FloorQueueView.waiting),
-  );
 
   /// The worker rack, kept to a share of the floor: a worker's open children
   /// list scrolls inside the strip rather than pushing the lanes off the
@@ -3153,12 +3335,11 @@ class _FloorScreenState extends State<FloorScreen> {
     bool scrollToAsk = false,
   }) {
     widget.seen?.markSeen(order.host, order.item.id);
-    // A wide window has one place for an item: its page beside the list (W6).
-    if (_detailOn &&
-        _shownView != FloorView.list &&
-        MediaQuery.sizeOf(context).width >= Layout.narrow) {
-      _showView(0);
+    // An item opened from Factory view is shown in the list (W6).
+    if (_detailOn && _shownView != FloorView.list) {
+      _showView(FloorView.list);
     }
+    if (_phoneFactoryOpen) setState(() => _phoneFactoryOpen = false);
     if (_detailOn) _detailTarget = (order.host, order.item.id);
     widget.onSelectOrder?.call(order.host, order.item.id);
     if (_detailOn && mounted) setState(() {});

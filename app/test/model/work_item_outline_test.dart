@@ -34,7 +34,7 @@ FactoryEffect _turnEffect(
   String reason = '',
 }) => FactoryEffect.fromJson({
   ...factoryEffect(kind, poolModel: model, poolReason: reason).toJson(),
-  'poolRoute': {'model': model, if (thinking != null) 'thinking': thinking},
+  'poolRoute': {'model': model, 'thinking': ?thinking},
 });
 
 FactoryApproval _approval({
@@ -53,8 +53,8 @@ FactoryApproval _approval({
       ...(base['config'] as Map<String, dynamic>),
       'implementerRouting': implementerRouting,
       'reviewerRouting': reviewerRouting,
-      if (implementerPool != null) 'implementerPool': implementerPool,
-      if (reviewerPool != null) 'reviewerPool': reviewerPool,
+      'implementerPool': ?implementerPool,
+      'reviewerPool': ?reviewerPool,
       'maxRounds': maxRounds,
     },
   });

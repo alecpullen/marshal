@@ -66,7 +66,9 @@ void main() {
     }
     expect(find.text('Openscale · low effort'), findsOneWidget);
     expect(find.text('6 of 6 checks passed'), findsOneWidget);
-    final facts = tester.widget<PropertyList>(find.byType(PropertyList)).properties;
+    final facts = tester
+        .widget<PropertyList>(find.byType(PropertyList))
+        .properties;
     final checks = facts.singleWhere((fact) => fact.label == 'Pull request');
     expect(checks.note, '6 of 6 checks passed');
     expect(checks.tone, Status.ready);

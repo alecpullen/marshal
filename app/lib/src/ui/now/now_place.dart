@@ -6,6 +6,7 @@ import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
 import '../../model/triage_model.dart';
 import '../../model/work_item_model.dart' show WorkItemView;
+import '../../model/work_item_outline.dart' show OutlineReader;
 import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../kit/kit.dart';
@@ -61,7 +62,11 @@ class NowPlace extends StatefulWidget {
     this.projectFilter,
     this.onClearProject,
     this.moved,
+    this.outlines,
   });
+
+  /// Reads the overviews a work-item row's outline adds.
+  final OutlineReader? outlines;
 
   /// The *Moved* mark of a row's item.
   final MovedMark? Function(NowEntry entry)? moved;
@@ -331,6 +336,7 @@ class _NowPlaceState extends State<NowPlace> {
       projectFilter: widget.projectFilter,
       onClearProject: widget.onClearProject,
       moved: widget.moved,
+      outlines: widget.outlines,
       motionScope: _motionScope,
     );
     final selected = _selected(groups);
@@ -372,6 +378,7 @@ class _NowPlaceState extends State<NowPlace> {
             projectFilter: widget.projectFilter,
             onClearProject: widget.onClearProject,
             moved: widget.moved,
+            outlines: widget.outlines,
             motionScope: _motionScope,
             beside: AnimatedSwitcher(
               duration: Motion.of(context, Motion.fast),
@@ -486,6 +493,7 @@ class _NowPlaceState extends State<NowPlace> {
       state: blocked ? _stateMessage(widget.state!) : null,
       onSelect: widget.onSelect,
       moved: widget.moved,
+      outlines: widget.outlines,
       onNewWork: widget.onNewWork,
       triageCount: _triage.deck.length,
       onTriage: widget.onTriage == null

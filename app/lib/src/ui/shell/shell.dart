@@ -3356,6 +3356,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             : '\$${spend.spentUSD.toStringAsFixed(2)} today',
         state: _state(store),
         staleAge: _staleAge(store),
+        outlines: widget.services.factory.outline,
         moved: widget.services.places.seen == null
             ? null
             : (entry) {

@@ -94,10 +94,7 @@ class PhoneRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (view != null) ...[
-                  view,
-                  const SizedBox(height: Space.s16),
-                ],
+                if (view != null) ...[view, const SizedBox(height: Space.s16)],
                 Btn(
                   'Open',
                   expand: true,

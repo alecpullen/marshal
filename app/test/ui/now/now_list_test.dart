@@ -2,8 +2,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
+import 'package:marshal_app/src/model/dag_model.dart' show FloorDag;
+import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
 import 'package:marshal_app/src/model/now_model.dart';
+import 'package:marshal_app/src/model/thread_ref.dart' show ThreadStatus;
+import 'package:marshal_app/src/model/work_item_model.dart' show Stage;
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/now/now_list.dart';
@@ -11,6 +15,8 @@ import 'package:marshal_app/src/ui/now/now_place.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_services.dart';
+import '../../support/outline.dart';
+import '../../support/kit.dart' show hover;
 import '../../support/screens.dart' show shellNow;
 import '../../support/studio_app.dart';
 
@@ -47,6 +53,7 @@ void main() {
     int? stage,
     String? round,
     bool blocking = false,
+    FloorOrderSummary? order,
   }) => NowEntry(
     host: 'strix',
     id: title,
@@ -59,6 +66,7 @@ void main() {
     stage: stage,
     round: round,
     blocking: blocking,
+    order: order,
   );
 
   Future<void> pump(
@@ -82,6 +90,7 @@ void main() {
           staleAge: list.staleAge,
           onSelect: list.onSelect,
           actionsFor: list.actionsFor,
+          outlines: list.outlines,
         ),
       ),
     );
@@ -261,6 +270,71 @@ void main() {
       ),
     );
     expect(find.byType(StateMessage), findsOneWidget);
+  });
+
+  group('the outline', () {
+    FloorOrderSummary orderFor(FactoryItem item) => FloorOrderSummary(
+      host: 'strix',
+      item: item,
+      code: '',
+      projectName: 'alpha',
+      stage: Stage.implement,
+      status: ThreadStatus.running,
+      doneSteps: 0,
+      totalSteps: 0,
+      progressLabel: '',
+      summaryLabel: '',
+      summaryStatus: ThreadStatus.running,
+      dag: const FloorDag(nodes: [], edges: [], defaultSelectedId: null),
+    );
+
+    testWidgets("a work item's row on Now has an outline", (tester) async {
+      final item = factoryItem(
+        id: 'wo-now',
+        title: 'A work item on Now',
+        state: 'implementing',
+        effects: [
+          factoryEffect(
+            'implement',
+            poolModel: 'openscale.so/deepseek-v4.1-flash',
+          ),
+        ],
+      );
+      final order = orderFor(item);
+      final factory = OutlineTestFactory({('strix', item.id): item})
+        ..onRead = (host, id) async => outlineOverview(itemID: id);
+      addTearDown(factory.dispose);
+      final reader = outlineReader(factory);
+      addTearDown(reader.dispose);
+      final groups = [
+        NowGroup(NowGroupKind.running, [
+          entry(NowGroupKind.running, 'A work item on Now', order: order),
+        ]),
+      ];
+      await pump(
+        tester,
+        NowList(groups: groups, now: shellNow, outlines: reader),
+        width: 1440,
+      );
+      await hover(tester, find.text('A work item on Now'));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(find.text('Builder'), findsOneWidget);
+      expect(find.text('Reviewer'), findsOneWidget);
+      expect(find.text('deepseek-v4.1-flash'), findsOneWidget);
+    });
+
+    testWidgets('a row about something else has none', (tester) async {
+      final groups = [
+        NowGroup(NowGroupKind.stopped, [
+          entry(NowGroupKind.stopped, 'A stopped item'),
+        ]),
+      ];
+      await pump(tester, NowList(groups: groups, now: shellNow), width: 1440);
+      await hover(tester, find.text('A stopped item'));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Builder'), findsNothing);
+    });
   });
 
   group('motion', () {

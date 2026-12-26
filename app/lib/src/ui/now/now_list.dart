@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import '../../model/factory_hold.dart' show heldGroupTitle;
 import '../../model/age.dart';
 import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/inbox_model.dart' show AskState;
 import '../../model/now_model.dart';
+import '../../model/work_item_outline.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
+import '../shared/work_item_outline_view.dart';
 import '../shared/work_row_parts.dart';
 import '../shell/keys.dart';
 
@@ -37,11 +41,15 @@ class NowList extends StatefulWidget {
     this.onClearProject,
     this.moved,
     this.motionScope,
+    this.outlines,
   });
 
   /// What the list is narrowed to and which hosts answer: a change of it
   /// redraws the list at once, with nothing moving.
   final Object? motionScope;
+
+  /// Reads the overviews a work-item row's outline adds; null draws none.
+  final OutlineReader? outlines;
 
   /// The *Moved* mark of a row's item. Now draws the marks Work latched; it
   /// latches none of its own.
@@ -528,49 +536,89 @@ class _NowListState extends State<NowList> {
         widget.selectedHost == entry.host && widget.selectedId == entry.id;
     final rowKey = _rowKeys.putIfAbsent((entry.host, entry.id), GlobalKey.new);
     final parts = nowRowParts(entry, nowSentenceOf(entry), widget.moved);
+    final order = entry.order;
     return MotionRow(
       (entry.host, entry.id),
       move: rowMoveOf(entry.merge),
       wrap: (row) => KeyedSubtree(key: rowKey, child: row),
       LayoutBuilder(
-        builder: (context, constraints) => WorkRow(
-          status: status,
-          title: entry.title,
-          sentence: parts.sentence,
-          tail: parts.tail,
-          warning: parts.warning,
-          stage: stage == null
-              ? null
-              : StageMarker(
-                  stages: entry.stages,
-                  current: stage,
-                  status: status,
-                  tooltip: tooltip,
-                ),
-          where: entry.where,
-          age: since == null ? '' : relativeAge(since, widget.now),
-          actions: widget.actionsFor?.call(context, entry) ?? const [],
-          menu:
-              WorkRow.fitsMenu(
-                context,
-                constraints.maxWidth,
-                constraints.maxWidth < Layout.narrow
-                    ? WorkRowForm.narrow
-                    : WorkRowForm.wide,
-              )
-              ? widget.menuFor?.call(context, entry)
-              : null,
-          selected: selected,
-          onTap: () {
-            _focus.requestFocus();
-            widget.onSelect?.call(entry);
-          },
-          form: constraints.maxWidth < Layout.narrow
-              ? WorkRowForm.narrow
-              : WorkRowForm.wide,
-        ),
+        builder: (context, constraints) {
+          final row = WorkRow(
+            status: status,
+            title: entry.title,
+            sentence: parts.sentence,
+            tail: parts.tail,
+            warning: parts.warning,
+            stage: stage == null
+                ? null
+                : StageMarker(
+                    stages: entry.stages,
+                    current: stage,
+                    status: status,
+                    tooltip: tooltip,
+                  ),
+            where: entry.where,
+            age: since == null ? '' : relativeAge(since, widget.now),
+            actions: widget.actionsFor?.call(context, entry) ?? const [],
+            menu:
+                WorkRow.fitsMenu(
+                  context,
+                  constraints.maxWidth,
+                  constraints.maxWidth < Layout.narrow
+                      ? WorkRowForm.narrow
+                      : WorkRowForm.wide,
+                )
+                ? widget.menuFor?.call(context, entry)
+                : null,
+            selected: selected,
+            peeked: order != null,
+            onTap: () {
+              _focus.requestFocus();
+              widget.onSelect?.call(entry);
+            },
+            form: constraints.maxWidth < Layout.narrow
+                ? WorkRowForm.narrow
+                : WorkRowForm.wide,
+          );
+          if (order == null) return row;
+          final outlineNow = _outlineNow(entry, status, parts.sentence);
+          return Peek(
+            side: PeekSide.below,
+            listenable: widget.outlines,
+            onRest: widget.outlines == null
+                ? null
+                : () => unawaited(
+                    widget.outlines!.want(order.host, order.item.id),
+                  ),
+            builder: (context) {
+              final outline = workItemOutlineOf(
+                order,
+                now: outlineNow,
+                overview: widget.outlines?.of(order.host, order.item.id),
+              );
+              return WorkItemOutlineView(outline, status: status);
+            },
+            child: row,
+          );
+        },
       ),
     );
+  }
+
+  /// The outline's line about now: the row's status words, its sentence and
+  /// its age, each once.
+  String _outlineNow(NowEntry entry, Status status, String sentence) {
+    final tip = status.word;
+    final said = sentence.trim();
+    final age = entry.since == null
+        ? ''
+        : relativeAge(entry.since!, widget.now);
+    return [
+      if (tip.isNotEmpty && !said.toLowerCase().startsWith(tip.toLowerCase()))
+        tip,
+      if (said.isNotEmpty) said,
+      if (age.isNotEmpty) age,
+    ].join(' \u00B7 ');
   }
 }
 

@@ -49,6 +49,10 @@ class _RecordedStream extends EventStream {
 
   @override
   void stop() {}
+
+  /// The stream connects: the store treats it as a resume after a drop and
+  /// refetches.
+  void goLive() => _state.value = StreamState.live;
 }
 
 /// One recorded snapshot-and-patch sequence, as test/fixtures/stack holds it.
@@ -824,4 +828,271 @@ void main() {
       reason: 'a projection can tell an index from before disposal',
     );
   });
+
+  test('a saved transcript shows while the session opens', () async {
+    final opened = Completer<void>();
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      reader: (sessionId, subagentId, etag) async {
+        throw StateError('nothing should be read yet');
+      },
+      saved: () async => SavedTranscript(
+        sessionID: 's-1',
+        state: 'saved',
+        stack: _tree('s-1', 1, ['saved:1']),
+      ),
+      events: () => _RecordedStream(<String>[]),
+      opener: () => opened.future,
+    );
+
+    store.start();
+    await _settleAll();
+
+    expect(store.status, StackStatus.ready);
+    expect(_held(store).keys, ['saved:1']);
+    expect(store.connecting, isTrue, reason: 'the session is not open yet');
+    expect(store.keptSince, isNotNull);
+    store.dispose();
+    opened.complete();
+  });
+
+  test('the live transcript replaces the saved one', () async {
+    final opened = Completer<void>();
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (sessionId, subagentId) async => _tree('s-1', 3, ['live:1']),
+      saved: () async => SavedTranscript(
+        sessionID: 's-1',
+        state: 'saved',
+        stack: _tree('s-1', 1, ['saved:1']),
+      ),
+      events: () => _RecordedStream(<String>[]),
+      opener: () => opened.future,
+    );
+
+    store.start();
+    await _settleAll();
+    expect(_held(store).keys, ['saved:1']);
+
+    opened.complete();
+    await _settleAll();
+
+    expect(_held(store).keys, ['live:1']);
+    expect(store.connecting, isFalse);
+    expect(store.keptSince, isNull);
+    store.dispose();
+  });
+
+  test('a saved answer that comes late is dropped', () async {
+    final saved = Completer<SavedTranscript>();
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (sessionId, subagentId) async => _tree('s-1', 3, ['live:1']),
+      saved: () => saved.future,
+      events: () => _RecordedStream(<String>[]),
+      opener: () async {},
+    );
+
+    store.start();
+    await _settleAll();
+    expect(_held(store).keys, ['live:1']);
+
+    saved.complete(
+      SavedTranscript(
+        sessionID: 's-1',
+        state: 'saved',
+        stack: _tree('s-1', 1, ['saved:1']),
+      ),
+    );
+    await _settleAll();
+
+    expect(_held(store).keys, ['live:1'], reason: 'the live tree stays');
+    expect(store.rev, 3);
+    store.dispose();
+  });
+
+  test('a session that cannot be opened keeps its saved messages', () async {
+    final opened = Completer<void>();
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (sessionId, subagentId) async =>
+          throw BridgeFailure(404, '{"error":"closed"}'),
+      saved: () async => SavedTranscript(
+        sessionID: 's-1',
+        state: 'saved',
+        stack: _tree('s-1', 1, ['saved:1']),
+      ),
+      events: () => _RecordedStream(<String>[]),
+      opener: () => opened.future,
+    );
+
+    store.start();
+    await _settleAll();
+    opened.completeError(
+      BridgeFailure(409, '{"error":"the session cannot be opened"}'),
+    );
+    await _settleAll();
+
+    expect(store.status, StackStatus.error);
+    expect(store.failure, 'the session cannot be opened');
+    expect(_held(store).keys, ['saved:1']);
+    store.dispose();
+  });
+
+  test('a first live read that fails says so', () async {
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (sessionId, subagentId) async =>
+          throw BridgeFailure(500, '{"error":"the database is gone"}'),
+      saved: () async => SavedTranscript(
+        sessionID: 's-1',
+        state: 'saved',
+        stack: _tree('s-1', 1, ['saved:1']),
+      ),
+      events: () => _RecordedStream(<String>[]),
+      opener: () async {},
+    );
+
+    store.start();
+    await _settleAll();
+
+    expect(store.status, StackStatus.error);
+    expect(store.failure, 'the database is gone');
+    expect(_held(store).keys, ['saved:1'], reason: 'the messages stay');
+    store.dispose();
+  });
+
+  test('the second read names the tree it holds', () async {
+    final etags = <String?>[];
+    final stream = _RecordedStream(<String>[]);
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      reader: (sessionId, subagentId, etag) async {
+        etags.add(etag);
+        if (etag == '"v1"') return const StackRead(etag: '"v1"');
+        return StackRead(snapshot: _tree('s-1', 1, ['turn:1']), etag: '"v1"');
+      },
+      events: () => stream,
+    );
+
+    store.start();
+    await _settleAll();
+    expect(etags, [null]);
+    expect(_held(store).keys, ['turn:1']);
+
+    stream.goLive();
+    await _settleAll();
+
+    expect(etags, [null, '"v1"']);
+    expect(_held(store).keys, ['turn:1'], reason: 'a 304 changes nothing');
+    expect(store.status, StackStatus.ready);
+    store.dispose();
+  });
+
+  test('a patch drops the validator', () async {
+    final etags = <String?>[];
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      reader: (sessionId, subagentId, etag) async {
+        etags.add(etag);
+        return StackRead(snapshot: _tree('s-1', 1, ['turn:1']), etag: '"v1"');
+      },
+      events: () => _RecordedStream(<String>[]),
+    );
+
+    store.start();
+    await _settleAll();
+    expect(etags, [null]);
+
+    store.onUpdate({
+      'kind': 'stack_patch',
+      'rev': 2,
+      'baseRev': 1,
+      'roots': ['turn:1', 'turn:2'],
+      'upsert': [
+        {'id': 'turn:2', 'kind': 'turn'},
+      ],
+    });
+
+    await store.refresh();
+
+    expect(etags, [null, null], reason: 'a patched tree names no validator');
+    store.dispose();
+  });
+
+  test('a transcript opened again is current on a 304', () async {
+    final cache = StackCache();
+    final etags = <String?>[];
+    Future<StackRead> reader(
+      String sessionId,
+      int subagentId,
+      String? etag,
+    ) async {
+      etags.add(etag);
+      if (etag == '"v1"') return const StackRead(etag: '"v1"');
+      return StackRead(snapshot: _tree('s-1', 1, ['turn:1']), etag: '"v1"');
+    }
+
+    final first = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      cache: cache,
+      host: 'h',
+      reader: reader,
+      events: () => _RecordedStream(<String>[]),
+    );
+    first.start();
+    await _settleAll();
+    expect(first.rev, 1);
+    first.stop();
+    first.dispose();
+    expect(etags, [null]);
+
+    final second = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      cache: cache,
+      host: 'h',
+      reader: reader,
+      events: () => _RecordedStream(<String>[]),
+    );
+    second.start();
+    await _settleAll();
+
+    expect(etags, [null, '"v1"']);
+    expect(second.rev, 1, reason: 'the cached tree is current');
+    expect(second.keptSince, isNull);
+    expect(_held(second).keys, ['turn:1']);
+
+    second.onUpdate({
+      'kind': 'stack_patch',
+      'rev': 2,
+      'baseRev': 1,
+      'roots': ['turn:1', 'turn:2'],
+      'upsert': [
+        {'id': 'turn:2', 'kind': 'turn'},
+      ],
+    });
+
+    expect(second.rev, 2);
+    expect(_held(second).keys, ['turn:1', 'turn:2']);
+    expect(etags, [null, '"v1"'], reason: 'no other read was made');
+    second.dispose();
+  });
 }
+
+/// A one-root tree holding the nodes named by [ids].
+StackSnapshot _tree(String sessionId, int rev, List<String> ids) =>
+    StackSnapshot(
+      sessionID: sessionId,
+      rev: rev,
+      roots: ids,
+      nodes: [for (final id in ids) WireNode(id: id, kind: 'turn')],
+    );

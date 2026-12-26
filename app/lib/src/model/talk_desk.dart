@@ -392,6 +392,7 @@ class TalkDesk extends ChangeNotifier {
         sessionId,
         cache: stacks,
         host: host,
+        saved: () => _clientFor(host).savedTranscript(sessionId),
         opener: () => threads.open(host, threadId),
       );
 

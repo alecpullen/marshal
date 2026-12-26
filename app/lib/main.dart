@@ -406,6 +406,7 @@ Future<void> main([List<String> args = const []]) async {
           thread.id,
           cache: stacks,
           host: thread.host,
+          saved: () => client.savedTranscript(thread.id),
           opener: thread.kind == threads.ThreadKind.session
               ? () => sessionOpens.open(
                   thread.host,

@@ -66,12 +66,14 @@ class StackCache {
 }
 
 class _Cached {
-  _Cached(this.nodes, this.roots, this.wakes, this.at);
+  _Cached(this.nodes, this.roots, this.wakes, this.at, this.rev, this.etag);
 
   final Map<String, WireNode> nodes;
   final List<String> roots;
   final Map<String, ThreadWake> wakes;
   final DateTime at;
+  final int rev;
+  final String etag;
 }
 
 /// One session transcript's tree, as the bridge relays it.
@@ -87,8 +89,16 @@ class StackStore extends ChangeNotifier {
   /// Holds one transcript: the parent's when [subagentId] is 0, a child's
   /// otherwise.
   ///
-  /// [fetcher], [events] and [opener] are the seams a test drives without a
-  /// socket; production passes none, and all three come from [client].
+  /// [fetcher], [reader], [events] and [opener] are the seams a test drives
+  /// without a socket; production passes none, and all of them come from
+  /// [client].
+  ///
+  /// [reader] reads the tree, given the validator of the one held or null. A
+  /// test may pass [fetcher] instead, which is then asked for the whole tree
+  /// every time.
+  ///
+  /// [saved] reads the stored transcript while [opener] runs. Null reads none.
+  /// It is what shows a conversation's messages before its session is open.
   ///
   /// An [opener] is what a session has and an agent has not: the bridge is
   /// asked to open the session before its stream is followed, so a session
@@ -98,24 +108,34 @@ class StackStore extends ChangeNotifier {
     this.sessionId, {
     this.subagentId = 0,
     Future<StackSnapshot> Function(String sessionId, int subagentId)? fetcher,
+    Future<StackRead> Function(String sessionId, int subagentId, String? etag)?
+    reader,
+    this.saved,
     EventStream Function()? events,
     this.opener,
     this.cache,
     String host = '',
   }) : _cacheKey = '$host/$sessionId/$subagentId',
-       _fetcher =
-           fetcher ??
-           ((sessionId, subagentId) =>
-               client.stack(sessionId, subagentId: subagentId)),
+       _reader =
+           reader ??
+           (fetcher != null
+               ? (sessionId, subagentId, _) async =>
+                     StackRead(snapshot: await fetcher(sessionId, subagentId))
+               : (sessionId, subagentId, etag) => client.stackRead(
+                   sessionId,
+                   subagentId: subagentId,
+                   etag: etag,
+                 )),
        _openEvents = events ?? (() => client.sessionEvents(sessionId));
 
   /// A store that already holds [snapshot]: a screen's fixture, or a host that
   /// was handed a transcript. It opens no stream, and [refresh] does nothing
-  /// until it is given a [fetcher].
+  /// until it is given a [reader].
   StackStore.seeded(StackSnapshot snapshot)
     : sessionId = snapshot.sessionID,
       subagentId = snapshot.subagentID ?? 0,
-      _fetcher = null,
+      _reader = null,
+      saved = null,
       _openEvents = null,
       opener = null,
       cache = null,
@@ -145,8 +165,11 @@ class StackStore extends ChangeNotifier {
   DateTime? get keptSince => _keptSince;
   DateTime? _keptSince;
 
-  final Future<StackSnapshot> Function(String, int)? _fetcher;
+  final Future<StackRead> Function(String, int, String?)? _reader;
   final EventStream Function()? _openEvents;
+
+  /// Reads the stored transcript while [opener] runs. Null reads none.
+  final Future<SavedTranscript> Function()? saved;
 
   /// Asks the bridge to open the session, when this store is a session's.
   final Future<void> Function()? opener;
@@ -155,6 +178,14 @@ class StackStore extends ChangeNotifier {
   int _rev = 0;
   List<String> _roots = const [];
   final _nodes = <String, WireNode>{};
+
+  /// The validator of exactly the tree this store holds, or empty when it
+  /// names nothing the bridge still has.
+  String _etag = '';
+
+  /// The revision of a tree restored from the cache, kept out of [_rev] until
+  /// a 304 says the cached tree is still current.
+  int? _restoredRev;
 
   /// The bridge's words for the last failure, or null.
   String? _failure;
@@ -194,7 +225,10 @@ class StackStore extends ChangeNotifier {
   /// since this store was started. False for a seeded store, which follows no
   /// session, and false once a read has answered or failed, so a failure never
   /// keeps a person from trying to send.
-  bool get connecting => _openEvents != null && _status == StackStatus.loading;
+  bool get connecting =>
+      _openEvents != null &&
+      (_status == StackStatus.loading ||
+          opener != null && _keptSince != null && _status == StackStatus.ready);
 
   /// The bridge's words for the last failure, or null (P7 decision 7).
   ///
@@ -264,14 +298,57 @@ class StackStore extends ChangeNotifier {
 
   /// Opens the session, and follows it once the bridge has answered: a session
   /// it could not open holds no transcript to read.
+  ///
+  /// When nothing is held, the stored transcript is read while the opener
+  /// runs, so its messages show at once (spec F1); the live tree replaces them
+  /// when it arrives.
   Future<void> _openThenFollow(EventStream Function() open) async {
     _opening = true;
-    if (_keptSince == null) _setStatus(StackStatus.loading);
+    if (_keptSince == null) {
+      _setStatus(StackStatus.loading);
+    } else {
+      _setStatus(StackStatus.ready);
+    }
+    if (_nodes.isEmpty) unawaited(_readSaved());
     final opened = await _open();
     _opening = false;
     if (!opened || _disposed) return;
     _follow(open);
     await refresh();
+  }
+
+  /// Reads the stored transcript while the session opens, and adopts it when
+  /// it answers "saved" and the store still holds nothing.
+  Future<void> _readSaved() async {
+    final saved = this.saved;
+    if (saved == null) return;
+    final SavedTranscript answer;
+    try {
+      answer = await saved();
+    } catch (_) {
+      return;
+    }
+    if (_disposed || _status != StackStatus.loading || _nodes.isNotEmpty) {
+      return;
+    }
+    if (answer.state != 'saved') return;
+    final stack = answer.stack;
+    if (stack == null) return;
+    _nodes
+      ..clear()
+      ..addEntries([
+        for (final node in stack.nodes) MapEntry(node.id, _keep(node)),
+      ]);
+    _collect(_nodes, stack.roots);
+    _roots = stack.roots;
+    // A saved transcript carries no revision the live one can be compared
+    // with, so the first live answer replaces it whole (spec D3).
+    _rev = 0;
+    _etag = '';
+    _restoredRev = null;
+    _keptSince = DateTime.now();
+    _status = StackStatus.ready;
+    notifyListeners();
   }
 
   /// Asks the bridge to open the session, keeping its words when it refuses.
@@ -329,6 +406,8 @@ class StackStore extends ChangeNotifier {
     _wakes.addAll(kept.wakes);
     _roots = kept.roots;
     _keptSince = kept.at;
+    _etag = kept.etag;
+    _restoredRev = kept.rev;
     _status = StackStatus.ready;
   }
 
@@ -343,6 +422,8 @@ class StackStore extends ChangeNotifier {
       _roots,
       Map.of(_wakes),
       DateTime.now(),
+      _rev,
+      _etag,
     );
     while (cache._held.length > cache.size) {
       cache._held.remove(cache._held.keys.first);
@@ -387,11 +468,11 @@ class StackStore extends ChangeNotifier {
   }
 
   Future<void> _fetchOnce(int generation) async {
-    final fetch = _fetcher;
-    if (fetch == null) return;
-    final StackSnapshot snapshot;
+    final read = _reader;
+    if (read == null) return;
+    final StackRead answer;
     try {
-      snapshot = await fetch(sessionId, subagentId);
+      answer = await read(sessionId, subagentId, _etag.isEmpty ? null : _etag);
     } on BridgeFailure catch (failure) {
       if (_disposed || generation != _generation) return;
       if (failure.status == 501) {
@@ -400,6 +481,8 @@ class StackStore extends ChangeNotifier {
         _nodes.clear();
         _roots = const [];
         _rev = 0;
+        _etag = '';
+        _restoredRev = null;
         _failure = null;
         _status = StackStatus.unsupported;
         notifyListeners();
@@ -423,6 +506,20 @@ class StackStore extends ChangeNotifier {
       return;
     }
     if (_disposed || generation != _generation) return;
+    final snapshot = answer.snapshot;
+    if (snapshot == null) {
+      // The bridge answered that the tree held is the one it names: the
+      // cached tree is still current, and nothing else changes.
+      if (_restoredRev != null) _rev = _restoredRev!;
+      _restoredRev = null;
+      if (answer.etag.isNotEmpty) _etag = answer.etag;
+      _failure = null;
+      _status = StackStatus.ready;
+      _keptSince = null;
+      _remember();
+      notifyListeners();
+      return;
+    }
     if (snapshot.rev < _rev) {
       // The fetch started before a patch landed and answered a tree older than
       // the one already held: a slow snapshot must not rewind a patch that
@@ -438,6 +535,8 @@ class StackStore extends ChangeNotifier {
     _collect(_nodes, snapshot.roots);
     _roots = snapshot.roots;
     _rev = snapshot.rev;
+    _etag = answer.etag;
+    _restoredRev = null;
     _failure = null;
     _status = StackStatus.ready;
     _keptSince = null;
@@ -446,9 +545,14 @@ class StackStore extends ChangeNotifier {
   }
 
   /// A failed fetch keeps a snapshot already held; only a store that holds
-  /// nothing reports it, and the next event tries again.
+  /// nothing reports it, and the next event tries again. A store that shows a
+  /// kept tree while its session opens reports a failure too: the messages
+  /// stay, and the screen says it could not connect.
   void _failed(String? message) {
-    if (_status == StackStatus.ready) return;
+    if (_status == StackStatus.ready &&
+        !(opener != null && _keptSince != null)) {
+      return;
+    }
     _failure = message;
     _status = StackStatus.error;
     notifyListeners();
@@ -543,6 +647,9 @@ class StackStore extends ChangeNotifier {
       ..addAll(nodes);
     _roots = patch.roots;
     _rev = patch.rev;
+    // A patched tree is not the tree any validator names.
+    _etag = '';
+    _restoredRev = null;
     notifyListeners();
   }
 

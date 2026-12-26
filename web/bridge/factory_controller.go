@@ -1574,6 +1574,39 @@ func factoryForgeBehindSince(i FactoryItem) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// factoryOwnershipDifference says what differs between the pull request the
+// journal recorded and the one observed, for the conflict's reason (spec D6).
+func factoryOwnershipDifference(i FactoryItem, o FactoryObservation) string {
+	if len(i.PRs) == 0 || o.PR == nil {
+		return ""
+	}
+	saved := i.PRs[len(i.PRs)-1]
+	p := *o.PR
+	var parts []string
+	if p.Number != saved.Number || factoryForgeID(p) != factoryForgeID(saved) {
+		parts = append(parts, fmt.Sprintf("the pull request is #%d, not #%d", p.Number, saved.Number))
+	}
+	if p.HeadRef != saved.HeadRef {
+		parts = append(parts, fmt.Sprintf("its branch is %s, not %s", p.HeadRef, saved.HeadRef))
+	}
+	if p.BaseRef != saved.BaseRef {
+		parts = append(parts, fmt.Sprintf("it merges into %s, not %s", p.BaseRef, saved.BaseRef))
+	}
+	if p.State != "open" {
+		parts = append(parts, "it is closed")
+	}
+	if p.BaseSHA != "" && p.BaseSHA != saved.BaseSHA {
+		parts = append(parts, fmt.Sprintf("its base is %s, recorded %s", factorySeedShortSHA(p.BaseSHA), factorySeedShortSHA(saved.BaseSHA)))
+	}
+	if p.HeadSHA != saved.HeadSHA {
+		parts = append(parts, fmt.Sprintf("its head is %s, recorded %s", factorySeedShortSHA(p.HeadSHA), factorySeedShortSHA(saved.HeadSHA)))
+	}
+	if o.RemoteHead != "" && o.RemoteHead != p.HeadSHA {
+		parts = append(parts, fmt.Sprintf("the branch stands on %s", factorySeedShortSHA(o.RemoteHead)))
+	}
+	return strings.Join(parts, "; ")
+}
+
 // factoryRoundPRBase is the base the forge reports for the pull request that
 // stands behind round r. Normally it is the round's own base. A conflict repair
 // moves the round onto the target branch's head, but a forge reports a pull
@@ -2389,7 +2422,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, factoryDeriveOwnershipDraft(&i, now, fmt.Sprintf("delivery PR #%d changed identity, branch, base or remote head outside factory ownership; returning it to draft before the person answers", observed.PR.Number)), nil
 			}
 			if !(moved && (restack || needPending)) {
-				factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
+				reason := "PR identity, branch, base, or remote head changed outside factory ownership"
+				if diff := factoryOwnershipDifference(i, observed); diff != "" {
+					reason += ": " + diff
+				}
+				factoryDecision(&i, "conflict", reason, now)
 				return i, nil, nil
 			}
 		}

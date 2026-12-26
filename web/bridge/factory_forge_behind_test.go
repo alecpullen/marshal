@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -24,6 +25,14 @@ func splitReadObs(d *repairDriver, branchHead, prHead string) FactoryObservation
 	obs.HeadSHA = branchHead
 	obs.PR.HeadSHA = prHead
 	return obs
+}
+
+// pastForgePatience journals a wait that began longer ago than the forge-lag
+// patience, so a test exercising the ownership stop on a split read reaches it
+// on its next pass.
+func pastForgePatience(i FactoryItem, now time.Time) FactoryItem {
+	i.History = append(i.History, FactoryEvent{At: now.Add(-factoryForgeLagPatience - time.Minute), Kind: "pr_head_unsettled"})
+	return i
 }
 
 // TestStalePullRequestReadWaits: the branch shows the recorded head and the
@@ -217,5 +226,45 @@ func TestReadyItemStaysReadyDuringASplitRead(t *testing.T) {
 	}
 	if countFactoryHistory(got, "pr_head_unsettled") != 1 {
 		t.Fatalf("history %+v, want the wait journalled", got.History)
+	}
+}
+
+// TestOwnershipStopNamesTheHead: an ownership stop names the head the forge
+// reported and the one the journal recorded (spec D6).
+func TestOwnershipStopNamesTheHead(t *testing.T) {
+	d := newRepairDriver(t)
+	obs := splitReadObs(d, "foreign-head", "foreign-head")
+
+	got, _, err := AdvanceFactory(d.i, obs, d.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision == nil || got.Decision.Kind != "conflict" {
+		t.Fatalf("a foreign head raised %+v, want a conflict", got.Decision)
+	}
+	if !strings.Contains(got.Decision.Reason, "changed outside factory ownership") {
+		t.Fatalf("the reason lost the ownership sentence: %q", got.Decision.Reason)
+	}
+	if !strings.Contains(got.Decision.Reason, "its head is") {
+		t.Fatalf("the reason does not name the head: %q", got.Decision.Reason)
+	}
+}
+
+// TestOwnershipStopNamesTheTarget: an ownership stop on another base branch
+// names the branch it now merges into (spec D6).
+func TestOwnershipStopNamesTheTarget(t *testing.T) {
+	d := newRepairDriver(t)
+	obs := splitReadObs(d, "head", "head")
+	obs.PR.BaseRef = "other-branch"
+
+	got, _, err := AdvanceFactory(d.i, obs, d.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision == nil || got.Decision.Kind != "conflict" {
+		t.Fatalf("another base branch raised %+v, want a conflict", got.Decision)
+	}
+	if !strings.Contains(got.Decision.Reason, "it merges into") {
+		t.Fatalf("the reason does not name the target: %q", got.Decision.Reason)
 	}
 }

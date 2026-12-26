@@ -209,6 +209,13 @@ var factoryReadSurfaces = map[string]factorySurface{
 		StudioOnly: "one picture's bytes for the work item's Pictures part, served only for a digest the item names; no client tool reads a picture's bytes",
 	},
 
+	// What quick decisions said about the latest review's nits (spec O5): the
+	// item's page marks the raised ones and, in record only, names them. No
+	// client tool reads the second look.
+	"GET /api/factory/items/{id}/second-look": {
+		StudioOnly: "the work item's findings show which nits quick decisions raised; no client tool reads a second look",
+	},
+
 	// The Studio's own surfaces. Each is about the screen rather than the work:
 	// the settings version a form polls, the host settings it writes, the local
 	// drafts it edits, and the live progress line of a running worker.

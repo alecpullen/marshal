@@ -200,6 +200,25 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     return _pictures;
   }
 
+  /// What quick decisions said about the item's latest review (spec O5, O6),
+  /// read once with the item's findings and again when the latest review
+  /// changes.
+  ItemSecondLookModel? _secondLook;
+  String _secondLookKey = '';
+
+  ItemSecondLookModel? _secondLookFor(String host, String itemId) {
+    final client = widget.factory.clientFor(host);
+    if (client == null) return _secondLook;
+    if (_secondLook == null || _secondLook!.itemId != itemId) {
+      _secondLook?.removeListener(_changed);
+      _secondLook?.dispose();
+      _secondLook = ItemSecondLookModel.withClient(client, itemId: itemId);
+      _secondLook!.addListener(_changed);
+      _secondLookKey = '';
+    }
+    return _secondLook;
+  }
+
   /// The requests this item's workers are parked on, as asks a person answers
   /// here (factory reliability finding 7).
   ///
@@ -361,6 +380,8 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     _inference?.removeListener(_changed);
     _inference = null;
     _pictures?.dispose();
+    _secondLook?.removeListener(_changed);
+    _secondLook?.dispose();
     _backlog?.dispose();
     for (final view in _workerViews.values) {
       view.dispose();
@@ -409,6 +430,12 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     // read from the items themselves rather than guessed (factory-queue
     // decision 7).
     final store = widget.factory;
+    final secondLook = _secondLookFor(host, item.id);
+    final reviewKey = latestReviewKey(item);
+    if (secondLook != null && reviewKey != _secondLookKey) {
+      _secondLookKey = reviewKey;
+      if (reviewKey.isNotEmpty) unawaited(secondLook.read());
+    }
     final view = WorkItemView.of(
       host,
       item,
@@ -422,6 +449,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       caller: store.callerOf(host),
       callerState: store.callerStateOf(host),
       merge: store.mergePhaseFor(host, item.id),
+      secondLook: secondLook?.value,
     );
     // Who is asking decides what a held item offers (factory hold D18).
     if (item.hold != null && store.callerStateOf(host) == CallerState.loading) {

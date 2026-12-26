@@ -70,6 +70,7 @@ enum ProjectField {
   answerRecommendation,
   ocr,
   pictureReview,
+  quickChecks,
 }
 
 /// The Argos project page: its site and its two path segments, when the
@@ -192,6 +193,7 @@ class ProjectDraft {
     this.pictureReviewTokenRef = '',
     this.pictureReviewModel = '',
     this.pictureReviewFirstLook = '',
+    this.quickChecksNits = '',
   });
 
   /// Reads [settings] as the tab draws it. An absent value stays empty, which
@@ -257,6 +259,7 @@ class ProjectDraft {
       pictureReviewTokenRef: settings.pictureReview?.tokenRef ?? '',
       pictureReviewModel: settings.pictureReview?.model ?? '',
       pictureReviewFirstLook: settings.pictureReview?.firstLook ?? '',
+      quickChecksNits: (settings.quickChecks?.nits ?? '').trim(),
     );
   }
 
@@ -381,6 +384,10 @@ class ProjectDraft {
   /// 'decide'.
   final String pictureReviewFirstLook;
 
+  /// How quick decisions treat a review's nits: '' is off, 'record' keeps the
+  /// answers, 'on' uses them (spec O3).
+  final String quickChecksNits;
+
   /// This draft with the named fields replaced.
   ///
   /// The checks members take a sentinel rather than `??`, so an empty list,
@@ -415,6 +422,7 @@ class ProjectDraft {
     String? pictureReviewTokenRef,
     String? pictureReviewModel,
     String? pictureReviewFirstLook,
+    String? quickChecksNits,
   }) => ProjectDraft(
     agentRoute: agentRoute ?? this.agentRoute,
     implementerRoute: implementerRoute ?? this.implementerRoute,
@@ -455,6 +463,7 @@ class ProjectDraft {
     pictureReviewModel: pictureReviewModel ?? this.pictureReviewModel,
     pictureReviewFirstLook:
         pictureReviewFirstLook ?? this.pictureReviewFirstLook,
+    quickChecksNits: quickChecksNits ?? this.quickChecksNits,
   );
 
   /// What the implementer pass runs on right now: its own route, or the
@@ -599,6 +608,21 @@ class ProjectDraft {
         review['firstLook'] = firstLook;
       }
       json['pictureReview'] = review;
+    }
+
+    // Quick decisions: a mode for each use, keeping members this build does
+    // not know, as `ocr` and `pictureReview` do.
+    final quickNits = quickChecksNits.trim();
+    final quick = <String, dynamic>{...?stored.quickChecks?.toJson()};
+    if (quickNits.isEmpty) {
+      quick.remove('nits');
+    } else {
+      quick['nits'] = quickNits;
+    }
+    if (quick.isEmpty) {
+      json.remove('quickChecks');
+    } else {
+      json['quickChecks'] = quick;
     }
 
     if (plannerDelegation) {
@@ -1365,6 +1389,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
             draft.pictureReviewTokenRef != base.pictureReviewTokenRef ||
             draft.pictureReviewModel != base.pictureReviewModel ||
             draft.pictureReviewFirstLook != base.pictureReviewFirstLook,
+      ProjectField.quickChecks => draft.quickChecksNits != base.quickChecksNits,
     };
     return overridden ? FieldSource.overridden : FieldSource.inherited;
   }
@@ -1721,6 +1746,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _edit((draft) => draft.copyWith(pictureReviewModel: model.trim()));
   void setPictureReviewFirstLook(String mode) =>
       _edit((draft) => draft.copyWith(pictureReviewFirstLook: mode.trim()));
+  void setQuickChecksNits(String mode) =>
+      _edit((draft) => draft.copyWith(quickChecksNits: mode.trim()));
   void setPictureReviewTokenRef(String ref) =>
       _edit((draft) => draft.copyWith(pictureReviewTokenRef: ref.trim()));
 
@@ -1909,6 +1936,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
           pictureReviewTokenRef: base.pictureReviewTokenRef,
           pictureReviewModel: base.pictureReviewModel,
           pictureReviewFirstLook: base.pictureReviewFirstLook,
+        ),
+        ProjectField.quickChecks => draft.copyWith(
+          quickChecksNits: base.quickChecksNits,
         ),
       },
     );

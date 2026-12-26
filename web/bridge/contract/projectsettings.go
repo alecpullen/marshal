@@ -139,6 +139,8 @@ type ProjectSettings struct {
 
 // QuickChecks holds a mode for each use: "" is off, "record" keeps the
 // answers, "on" uses them.
+//
+// dartgen:keep-unknown
 type QuickChecks struct {
 	Nits string `json:"nits,omitempty"`
 }

@@ -30785,18 +30785,29 @@ class ProjectSettings {
 class QuickChecks {
   const QuickChecks({
     this.nits,
+    this.unknown = const {},
   });
 
   final String? nits;
 
+  /// JSON members this build does not name, kept so a round trip
+  /// writes back what the bridge said.
+  final Map<String, dynamic> unknown;
+
   factory QuickChecks.fromJson(Map<String, dynamic> json) {
+    final unknown = <String, dynamic>{};
+    const known = <String>{'nits'};
+    for (final entry in json.entries) {
+      if (!known.contains(entry.key)) unknown[entry.key] = entry.value;
+    }
     return QuickChecks(
       nits: json['nits'] as String?,
+      unknown: unknown,
     );
   }
 
   Map<String, dynamic> toJson() {
-    final json = <String, dynamic>{};
+    final json = <String, dynamic>{...unknown};
     if (nits != null) {
       json['nits'] = nits;
     }

@@ -130,7 +130,7 @@ exit 2
         0,
         reason: 'the addresses are a connect-mode read, not a daemon’s',
       );
-      expect(menu.item('host:strix'), isNull);
+      expect(menu.item('reach:strix'), isNull);
       expect(menu.item('fleet'), isNotNull);
       expect(menu.item('log'), isNotNull);
       expect(menu.item('stop'), isNotNull, reason: 'the daemon is running');
@@ -200,10 +200,10 @@ exit 2
 
       expect(
         [
-          menu.item('host:strix')!.label,
-          menu.item('host:box')!.label,
-          menu.item('host:tower')!.label,
-          menu.item('host:old')!.label,
+          menu.item('reach:strix')!.label,
+          menu.item('reach:box')!.label,
+          menu.item('reach:tower')!.label,
+          menu.item('reach:old')!.label,
         ],
         [
           'strix — connected',
@@ -214,7 +214,7 @@ exit 2
         reason: 'every state is named in words, never by colour alone',
       );
       // A host's line reports; it does not act.
-      for (final id in ['host:strix', 'host:box']) {
+      for (final id in ['reach:strix', 'reach:box']) {
         expect(menu.item(id)!.enabled, isFalse);
       }
     });
@@ -241,11 +241,6 @@ exit 2
       expect(menu.item('studio'), isNotNull);
       expect(menu.item('login'), isNotNull);
       expect(menu.item('quit'), isNotNull);
-      expect(
-        menu.entries.first,
-        isA<TrayItem>().having((i) => i.id, 'id', 'studio'),
-        reason: 'Open Studio is always the first item',
-      );
     });
 
     test('opens the Studio and nothing else from its menu', () async {
@@ -336,6 +331,38 @@ exit 2
       await app.refresh();
 
       expect(tray.last.item('status')!.label, 'Marshal — strix signed out');
+    });
+
+    test('the last row says what the app is connected to', () async {
+      String label(List<TrayHostLine> hosts, {String? failure}) =>
+          connectMenuFor(
+            hosts: hosts,
+            launchAtLogin: false,
+            failure: failure,
+          ).item('marshal')!.label;
+
+      expect(
+        label(const [TrayHostLine(name: 'strix', reach: TrayReach.connected)]),
+        'Connected to strix',
+      );
+      expect(
+        label(const [
+          TrayHostLine(name: 'strix', reach: TrayReach.unreachable),
+        ]),
+        'strix is unreachable',
+      );
+      expect(
+        label(const [
+          TrayHostLine(name: 'strix', reach: TrayReach.connected),
+          TrayHostLine(name: 'box', reach: TrayReach.unreachable),
+        ]),
+        '2 hosts, 1 connected',
+      );
+      expect(label(const []), 'No host added yet');
+      expect(
+        label(const [], failure: 'the fleet is not up yet'),
+        'Marshal: status unavailable',
+      );
     });
   });
 

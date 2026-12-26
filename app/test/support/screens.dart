@@ -173,6 +173,8 @@ import 'package:marshal_app/src/ui/library/skills_tab.dart';
 import 'package:marshal_app/src/ui/library/preferences_section.dart';
 import 'package:marshal_app/src/ui/library/suggestions_section.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
+import 'package:marshal_app/src/model/subscription_sign_in_model.dart';
+import 'package:marshal_app/src/ui/settings/subscription_sheet.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
 import 'package:marshal_app/src/ui/settings/order_add_sheet.dart';
@@ -3966,6 +3968,9 @@ Widget _settings({
     },
   );
   final connections = ConnectionsModel.fixture(
+    signIns: const {
+      'chatgpt': ProviderSignIn(state: 'in', kept: 'file', plan: 'plus'),
+    },
     repos: const [
       Repo(
         id: 'acme-widgets',
@@ -4017,7 +4022,7 @@ Widget _settings({
         set: true,
       ),
     ],
-    models: modelsConfig,
+    models: _connectionsModels(),
     capabilities: const {
       'acme-gitea-widgets': ForgeCapabilityReport(
         forge: 'forgejo',
@@ -4430,6 +4435,28 @@ const _settingsModels = ModelsConfig(
     onDailyCap: 'warn',
     onAgentCap: 'block',
   ),
+);
+
+/// The Connections fixture adds one subscription provider to the local one,
+/// so the row actions and facts are drawn.
+ModelsConfig _connectionsModels() => ModelsConfig(
+  providers: {
+    ..._settingsModels.providers,
+    'chatgpt': const ProviderView(
+      type: 'openai_codex',
+      baseURL: 'https://chatgpt.com/backend-api',
+      toolCalling: true,
+      template: 'openai-codex',
+      auth: 'oauth',
+      hasKey: false,
+      keySource: 'none',
+    ),
+  },
+  models: _settingsModels.models,
+  overrides: _settingsModels.overrides,
+  discovered: _settingsModels.discovered,
+  customAgents: _settingsModels.customAgents,
+  budgets: _settingsModels.budgets,
 );
 
 /// The global models config with no provider at all: the first-run Models
@@ -7661,6 +7688,26 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 2, state: kind),
     },
   ),
+  // The subscription sign-in sheet (S1–S7): the code while it waits, the
+  // approved subscription while its models are read and once they are, and
+  // each way the sign-in can fail.
+  for (final caseEntry in <String, Widget Function()>{
+    'waiting': _signInWaiting,
+    'signed in': _signInSignedIn,
+    'reading its models': _signInReadingModels,
+    'ran out': _signInRanOut,
+    'refused': _signInRefused,
+    'unavailable': _signInUnavailable,
+    'offline': _signInOffline,
+  }.entries)
+    ScreenCase(
+      name: 'settings · sign in · ${caseEntry.key}',
+      ready: caseEntry.value,
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _settings(section: 2, state: kind),
+      },
+    ),
   // The subscription plans a host's providers report (subscription usage design
   // U5, decision 2): a legacy two-window plan, a current one with a balance and
   // its month window, and Codex's two windows, all drawn above the rows.
@@ -16541,4 +16588,106 @@ class _OpenInferenceState extends State<_OpenInference> {
 Widget _overviewAt(ItemOverviewStatus status) => overviewScreen(
   OverviewStage.review,
   overview: overviewView(OverviewStage.review, status: status),
+);
+
+/// The sign-in sheet's frame for a fixture: what the route draws, over a
+/// plain surface.
+Widget _signInFrame({
+  required SubscriptionSignInModel signIn,
+  ProbeAnswer? fixedProbe,
+  bool fixedProbing = false,
+}) {
+  final model = ConnectionsModel.fixture();
+  return LinkOpener(
+    open: (_) {},
+    child: Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Layout.reading),
+        child: Builder(
+          builder: (context) => Surface(
+            level: SurfaceLevel.card,
+            padding: EdgeInsets.zero,
+            child: buildSubscriptionSignInSheet(
+              context,
+              model: model,
+              signIn: signIn,
+              name: 'openai-codex',
+              host: '127.0.0.1',
+              fixedProbe: fixedProbe,
+              fixedProbing: fixedProbing,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+final _signInNow = DateTime.utc(2026, 12, 26, 10);
+
+SubscriptionSignInModel _waitingSignIn() => SubscriptionSignInModel.fixture(
+  signIn: ProviderSignIn(
+    state: 'waiting',
+    url: 'https://auth.openai.com/codex/device',
+    code: 'WXKT-4R9QZ',
+    expiresAt: _signInNow
+        .add(const Duration(minutes: 14, seconds: 32))
+        .toIso8601String(),
+    kept: 'file',
+  ),
+  now: () => _signInNow,
+);
+
+Widget _signInWaiting() => _signInFrame(signIn: _waitingSignIn());
+
+Widget _signInSignedIn() => _signInFrame(
+  signIn: SubscriptionSignInModel.fixture(
+    signIn: const ProviderSignIn(state: 'in', kept: 'file', plan: 'plus'),
+    now: () => _signInNow,
+  ),
+  fixedProbe: const ProbeAnswer(
+    models: [
+      ('gpt-6-astra', null),
+      ('gpt-5.6-sol', null),
+      ('gpt-5.6-terra', null),
+      ('gpt-5.6-luna', null),
+      ('gpt-5.6-nova', null),
+      ('gpt-5.6-vega', null),
+    ],
+  ),
+);
+
+Widget _signInReadingModels() => _signInFrame(
+  signIn: SubscriptionSignInModel.fixture(
+    signIn: const ProviderSignIn(state: 'in', kept: 'file', plan: 'plus'),
+    now: () => _signInNow,
+  ),
+  fixedProbing: true,
+);
+
+Widget _signInFailed(String reason, String message) => _signInFrame(
+  signIn: SubscriptionSignInModel.fixture(
+    signIn: ProviderSignIn(
+      state: 'failed',
+      reason: reason,
+      message: message,
+      kept: 'file',
+    ),
+    now: () => _signInNow,
+  ),
+);
+
+Widget _signInRanOut() => _signInFailed('expired', 'The sign-in code ran out');
+
+Widget _signInRefused() =>
+    _signInFailed('refused', 'ChatGPT refused the sign-in');
+
+Widget _signInUnavailable() =>
+    _signInFailed('unavailable', 'ChatGPT did not offer a sign-in code');
+
+Widget _signInOffline() => _signInFrame(
+  signIn: SubscriptionSignInModel.fixture(
+    failure: 'The Studio could not reach the daemon.',
+    now: () => _signInNow,
+  ),
 );

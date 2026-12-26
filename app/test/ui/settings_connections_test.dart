@@ -1289,6 +1289,126 @@ void main() {
       expect(find.textContaining('sk-1'), findsNothing);
     });
   });
+
+  group('a subscription provider', () {
+    Map<String, dynamic> oauthModels() => {
+      'providers': {
+        'codex-sub': {
+          'type': 'openai_codex',
+          'baseUrl': 'https://chatgpt.com/backend-api',
+          'toolCalling': true,
+          'template': 'openai-codex',
+          'auth': 'oauth',
+          'hasKey': false,
+          'keySource': 'none',
+        },
+      },
+      'models': <String, dynamic>{},
+      'overrides': <String, dynamic>{},
+      'discovered': <String, dynamic>{},
+      'customAgents': <String>[],
+      'budgets': {
+        'dailyUsd': 0,
+        'perAgentUsd': 0,
+        'onDailyCap': 'pause',
+        'onAgentCap': 'pause',
+      },
+    };
+
+    Future<(ConnectionsModel, _Scripted)> open(
+      WidgetTester tester, {
+      required String state,
+    }) async {
+      final transport = _Scripted({
+        'GET /api/repos': const Response(status: 200, body: '[]'),
+        'GET /api/credentials': const Response(status: 200, body: '[]'),
+        'GET /api/models': Response(
+          status: 200,
+          body: jsonEncode(oauthModels()),
+        ),
+        'GET /api/models/templates': Response(
+          status: 200,
+          body: jsonEncode([
+            {
+              'id': 'openai-codex',
+              'label': 'OpenAI (ChatGPT subscription)',
+              'type': 'openai_codex',
+              'baseUrl': 'https://chatgpt.com/backend-api',
+              'auth': 'oauth',
+              'toolCalling': true,
+            },
+          ]),
+        ),
+        'GET /api/models/providers/codex-sub/sign-in': Response(
+          status: 200,
+          body: jsonEncode({'state': state, 'kept': 'file', 'plan': 'plus'}),
+        ),
+        'DELETE /api/models/providers/codex-sub/sign-in': Response(
+          status: 200,
+          body: jsonEncode({'state': 'out', 'kept': 'file'}),
+        ),
+        'PUT /api/models/providers': const Response(status: 204, body: ''),
+      });
+      final model = ConnectionsModel(BridgeClient(transport), host: 'local');
+      addTearDown(model.dispose);
+      await model.load();
+      await pump(tester, ConnectionsSection(model: model));
+      return (model, transport);
+    }
+
+    testWidgets('a signed out row offers to sign in again', (tester) async {
+      await open(tester, state: 'out');
+      expect(find.text('Signed out'), findsOneWidget);
+      expect(find.text('Sign in again'), findsOneWidget);
+      expect(find.text('Sign out'), findsNothing);
+    });
+
+    testWidgets('sign out asks first', (tester) async {
+      final (_, transport) = await open(tester, state: 'in');
+
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining(
+          'Work that uses it waits until someone signs in again. This signs '
+          'out on local only.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        transport.requests.where(
+          (request) =>
+              request.method == 'DELETE' && request.path.endsWith('/sign-in'),
+        ),
+        isEmpty,
+      );
+
+      await tester.tap(find.text('Sign out').last);
+      await tester.pumpAndSettle();
+      expect(
+        transport.requests.where(
+          (request) =>
+              request.method == 'DELETE' &&
+              request.path == '/api/models/providers/codex-sub/sign-in',
+        ),
+        hasLength(1),
+      );
+    });
+
+    testWidgets('a subscription has no set key', (tester) async {
+      await open(tester, state: 'in');
+      await tester.tap(find.text('codex-sub'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Set key'), findsNothing);
+      expect(find.text('Kept in'), findsOneWidget);
+      expect(find.text('a private file'), findsOneWidget);
+      expect(find.text('Plan'), findsOneWidget);
+      expect(find.text('plus'), findsOneWidget);
+      expect(find.text('Sign out'), findsWidgets);
+      expect(find.text('Sign in again'), findsWidgets);
+    });
+  });
 }
 
 /// A bridge that keeps what it is told, so a write shows up in the next read.

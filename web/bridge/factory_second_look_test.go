@@ -201,6 +201,139 @@ func TestSecondLookRoute(t *testing.T) {
 	}
 }
 
+func repairPromptFixture(t *testing.T, storeDir string) (FactoryItem, FactoryEffect) {
+	t.Helper()
+	i := loopItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{
+			Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-1",
+			Findings: []ReviewFinding{
+				{Severity: "nit", Title: "zeta", Path: "a.go", Line: 1, Body: "z body"},
+				{Severity: "should-fix", Title: "real fault", Path: "b.go", Line: 2, Body: "r body"},
+				{Severity: "nit", Title: "alpha", Path: "c.go", Line: 3, Body: "a body"},
+			},
+		}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
+	}
+	i.Effects = []FactoryEffect{{ID: "review-1", Kind: "review", Status: "completed", Round: 1, ApprovalRevision: 1}}
+	e := factoryNext(&i, "implement", "implementer", 2, time.Now())
+	if storeDir != "" {
+		if err := factoryWriteSecondLook(storeDir, i.ID, factorySecondLookRecord{
+			Round: 1, EffectID: "review-1", Model: "d/clef-2",
+			Nits: []FactoryNitSecondLook{
+				{Index: 0, Title: "zeta", Serious: 0.82, Raised: true},
+				{Index: 2, Title: "alpha", Serious: 0.94, Raised: true},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return i, *e
+}
+
+func TestRaisedNitsInARepairPrompt(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "factory")
+	item, effect := repairPromptFixture(t, dir)
+	raised := factoryRepairRaisedNits(item, effect, dir, "on")
+	if len(raised) != 2 || raised[2] != 0.94 || raised[0] != 0.82 {
+		t.Fatalf("raised = %v", raised)
+	}
+	prompt, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, raised)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heading := "A second reader thinks these nits matter more. Fix each one that lies in code this repair changes, and say in your report if you leave one:"
+	optional := "These nits are optional:"
+	if !strings.Contains(prompt, heading) {
+		t.Fatalf("prompt misses the raised-nits heading:\n%s", prompt)
+	}
+	if strings.Index(prompt, optional) >= strings.Index(prompt, heading) {
+		t.Fatalf("raised nits are not after the optional sentence:\n%s", prompt)
+	}
+	alpha := strings.Index(prompt, "Review finding [nit] alpha")
+	zeta := strings.Index(prompt, "Review finding [nit] zeta")
+	fault := strings.Index(prompt, "Review finding [should-fix] real fault")
+	if alpha < 0 || zeta < 0 || fault < 0 {
+		t.Fatalf("prompt misses findings:\n%s", prompt)
+	}
+	if alpha >= zeta {
+		t.Fatalf("raised nits are not highest first:\n%s", prompt)
+	}
+	if strings.Count(prompt, "alpha") != 1 || strings.Count(prompt, "zeta") != 1 {
+		t.Fatalf("a raised nit was listed twice:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "Review finding [nit] alpha") && strings.Contains(prompt, "(id ") && strings.Contains(strings.Split(prompt, "A second reader")[1], "(id ") {
+		t.Fatalf("a raised nit carries an id:\n%s", prompt)
+	}
+}
+
+func TestNoRaisedNitsKeepsThePromptBytes(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "factory")
+	item, effect := repairPromptFixture(t, "")
+	baseline, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raised := factoryRepairRaisedNits(item, effect, dir, "on")
+	if raised != nil {
+		t.Fatalf("raised = %v, want none without a record", raised)
+	}
+	with, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, raised)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseline != with {
+		t.Fatalf("prompt bytes changed without a record")
+	}
+	if strings.Contains(baseline, "A second reader") {
+		t.Fatalf("baseline names a second reader:\n%s", baseline)
+	}
+}
+
+func TestRecordOnlyKeepsThePromptBytes(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "factory")
+	item, effect := repairPromptFixture(t, dir)
+	baseline, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raised := factoryRepairRaisedNits(item, effect, dir, "record")
+	if raised != nil {
+		t.Fatalf("raised = %v, want none in record only", raised)
+	}
+	with, err := buildFactoryPromptWithCheckout(item, effect, nil, nil, false, "", "", "", "", true, raised)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseline != with {
+		t.Fatalf("record only changed the prompt bytes")
+	}
+}
+
+func TestRaisedNitsNeverOpenARepair(t *testing.T) {
+	i, published := parkedDeliveryItem(60)
+	reviewParked(t, &i, published)
+	i.Rounds[len(i.Rounds)-1].Review.Findings = []ReviewFinding{
+		{Severity: "nit", Title: "alpha", Body: "a"},
+		{Severity: "nit", Title: "zeta", Body: "z"},
+	}
+	got, e, err := AdvanceFactory(i, ciObservation(i, "passed"), published.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if e == nil || e.Kind != "set_ready" {
+		t.Fatalf("effect = %+v, want set_ready and no repair", e)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none", got.Decision)
+	}
+	for _, eff := range got.Effects {
+		if eff.Kind == "implement" && eff.Round > 1 {
+			t.Fatalf("a raised nit opened a repair: %+v", eff)
+		}
+	}
+}
+
 func TestQuickChecksSetting(t *testing.T) {
 	f := newFactoryDefaultsFixture(t)
 	for _, mode := range []string{"", "record", "on"} {

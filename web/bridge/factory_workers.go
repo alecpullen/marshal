@@ -1189,7 +1189,19 @@ func (w *factoryWorkers) Execute(ctx context.Context, item FactoryItem, effect F
 		}
 	}
 	picturesSeeded := w.pictures != nil && w.pictures.dir != ""
-	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, handedOver, reviewOwnBase, picturesSeeded)
+	// An implementer repairing for another reason is told which nits a second
+	// reader thinks matter more (spec O6). A record for another review, a
+	// project with the mode off, or a missing record leaves the prompt's bytes
+	// unchanged.
+	var raisedNits map[int]float64
+	if effect.Kind == "implement" && w.fleet != nil && w.fleet.factory != nil && w.fleet.factory.store != nil && w.fleet.ws != nil {
+		mode := ""
+		if qc := w.fleet.ws.ProjectSettingsFor(item.ProjectRoot).QuickChecks; qc != nil {
+			mode = strings.TrimSpace(qc.Nits)
+		}
+		raisedNits = factoryRepairRaisedNits(item, effect, w.fleet.factory.store.dir, mode)
+	}
+	prompt, err := buildFactoryPromptWithCheckout(item, effect, unintegrated, builtOn, factoryResumedFromYield(item, effect), describeDiff, checkoutBehind, handedOver, reviewOwnBase, picturesSeeded, raisedNits)
 	if err != nil {
 		return result, err
 	}

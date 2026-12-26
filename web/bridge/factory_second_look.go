@@ -335,6 +335,35 @@ func factoryRaisedNits(mode string, record factorySecondLookRecord, round Factor
 	return raised
 }
 
+// factoryRepairRaisedNits answers the raised nits an implement repair's prompt
+// carries: the record's raised nits for the round whose findings the repair
+// answers, when the project's mode is "on". Else nil.
+func factoryRepairRaisedNits(item FactoryItem, effect FactoryEffect, storeDir, mode string) map[int]float64 {
+	if effect.Kind != "implement" || mode != "on" || storeDir == "" {
+		return nil
+	}
+	causes := factoryRoundCausesOf(item, effect.Round, factoryEffectAt(item, effect.ID))
+	if causes.FindingsRound <= 0 || causes.Findings == nil {
+		return nil
+	}
+	var round FactoryRound
+	found := false
+	for _, r := range item.Rounds {
+		if r.Number == causes.FindingsRound {
+			round, found = r, true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	rec, ok, err := factoryReadSecondLook(storeDir, item.ID)
+	if err != nil || !ok || !factoryRoundHasReviewEffect(item, round.Number, rec.EffectID) {
+		return nil
+	}
+	return factoryRaisedNits(mode, rec, round)
+}
+
 // factoryLatestReviewedRound answers the item's latest round that has a review.
 func factoryLatestReviewedRound(item FactoryItem) (FactoryRound, bool) {
 	for i := len(item.Rounds) - 1; i >= 0; i-- {

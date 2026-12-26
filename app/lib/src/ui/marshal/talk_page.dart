@@ -1194,6 +1194,7 @@ class _TalkPageState extends State<TalkPage> {
                       ThreadComposer(
                         model: composer,
                         view: view,
+                        connection: _store,
                         hint: 'Message Marshal',
                         talk: true,
                         agentOptions: _options,

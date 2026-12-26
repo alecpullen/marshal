@@ -274,16 +274,8 @@ class InferenceProvider {
       );
     }
     for (final balance in balances) {
-      if (balance.remaining.abs() < 0.005) continue;
-      final code = (balance.currency ?? '').toUpperCase();
-      final amount = balance.remaining.toStringAsFixed(2);
-      final money = code.isEmpty || code == 'USD'
-          ? '\$$amount'
-          : '$amount $code';
-      out.add(
-        '${_capital(balance.label.isEmpty ? 'balance' : balance.label)} '
-        '$money',
-      );
+      final words = balanceWords(balance);
+      if (words != null) out.add(words);
     }
     return out;
   }
@@ -300,6 +292,16 @@ class InferenceProvider {
 
   static String _capital(String text) =>
       text.isEmpty ? text : '${text[0].toUpperCase()}${text.substring(1)}';
+}
+
+/// "Purchased $4.20", or null for a balance that is as good as zero.
+String? balanceWords(UsageBalance balance) {
+  if (balance.remaining.abs() < 0.005) return null;
+  final code = (balance.currency ?? '').toUpperCase();
+  final amount = balance.remaining.toStringAsFixed(2);
+  final money = code.isEmpty || code == 'USD' ? '\$$amount' : '$amount $code';
+  return '${InferenceProvider._capital(balance.label.isEmpty ? 'balance' : balance.label)} '
+      '$money';
 }
 
 const _weekdays = [

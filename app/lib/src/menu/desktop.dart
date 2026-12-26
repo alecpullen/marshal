@@ -5,6 +5,8 @@ import 'package:launch_at_startup/launch_at_startup.dart';
 import '../client/app_mode.dart';
 import '../daemon/cli.dart';
 import '../daemon/status.dart';
+import '../model/place.dart';
+import '../model/tray_glance.dart';
 import '../ui/shell/window_host.dart';
 import 'host.dart';
 import 'model.dart';
@@ -30,6 +32,9 @@ Future<void> startTray({
   AppModeStore? mode,
   List<TrayHostLine> Function()? hosts,
   void Function(String reason)? onTrayUnavailable,
+  List<TrayHostGlance> Function()? glances,
+  void Function(Place place)? openPlace,
+  Future<void> Function(String host, bool paused)? setPaused,
 }) async {
   await TrayApp(
     cli: DaemonCli(),
@@ -37,6 +42,9 @@ Future<void> startTray({
     mode: mode,
     hosts: hosts,
     onTrayUnavailable: onTrayUnavailable,
+    glances: glances,
+    openPlace: openPlace,
+    setPaused: setPaused,
   ).start();
 }
 
@@ -76,6 +84,9 @@ class TrayApp {
     this.mode,
     this.hosts,
     this.onTrayUnavailable,
+    this.glances,
+    this.openPlace,
+    this.setPaused,
     TrayHost? host,
   }) : _injectedHost = host;
 
@@ -98,6 +109,16 @@ class TrayApp {
   /// and this is what Settings says about it.
   final void Function(String reason)? onTrayUnavailable;
 
+  /// What the app holds about each host, read on every poll. It is the app's
+  /// own read: the tray opens no socket for it.
+  final List<TrayHostGlance> Function()? glances;
+
+  /// Opens a place in the Studio's window; the tray shows the window first.
+  final void Function(Place place)? openPlace;
+
+  /// Pauses or resumes a host's factory. It throws the reason when refused.
+  final Future<void> Function(String host, bool paused)? setPaused;
+
   /// A host the caller supplied — a test's — used instead of the real tray.
   final TrayHost? _injectedHost;
 
@@ -108,6 +129,19 @@ class TrayApp {
   String? _failure;
   bool _marshalMissing = false;
   bool _launchAtLogin = false;
+
+  /// The last menu built, so a click can be resolved to the row the person saw.
+  TrayMenu? _menu;
+
+  /// The last good read of what the app holds about each host. A failed read
+  /// keeps it (spec M12).
+  List<TrayHostGlance> _glances = const [];
+
+  /// Whether the current run of failed glance reads has been logged.
+  bool _glanceFailureLogged = false;
+
+  /// Why the last pause or resume was refused, until the next is tried.
+  String? _pauseFailure;
 
   /// Whether the OS has refused a menu-bar item, so this app runs with no
   /// icon. It is reported once and never retried: a session that has no tray
@@ -175,6 +209,7 @@ class TrayApp {
   }
 
   Future<void> _show() async {
+    final glancesNow = _readGlances();
     final menu = _connects
         // `_connectHosts()` records a failed read in `_failure`, and
         // `failure: _failure` reads it back: the two arguments are ordered
@@ -184,6 +219,8 @@ class TrayApp {
             hosts: _connectHosts(),
             launchAtLogin: _launchAtLogin,
             failure: _failure,
+            glances: glancesNow,
+            pauseFailure: _pauseFailure,
           )
         : menuFor(
             appVersion: appVersion,
@@ -193,7 +230,10 @@ class TrayApp {
             failure: _failure,
             marshalMissing: _marshalMissing,
             appImage: cli.appImagePath != null,
+            glances: glancesNow,
+            pauseFailure: _pauseFailure,
           );
+    _menu = menu;
     try {
       await _host.show(menu);
     } catch (error) {
@@ -204,6 +244,25 @@ class TrayApp {
       _trayUnavailable = true;
       onTrayUnavailable?.call(error.toString());
       cli.log('tray: no menu-bar item: $error');
+    }
+  }
+
+  /// What the app holds about each host, or the last good read when this one
+  /// throws (spec M12), logging the first failure of a run.
+  List<TrayHostGlance> _readGlances() {
+    final read = glances;
+    if (read == null) return const [];
+    try {
+      final next = read();
+      _glances = next;
+      _glanceFailureLogged = false;
+      return next;
+    } catch (error) {
+      if (!_glanceFailureLogged) {
+        _glanceFailureLogged = true;
+        cli.log('tray: what the app holds: $error');
+      }
+      return _glances;
     }
   }
 
@@ -245,6 +304,18 @@ class TrayApp {
   }
 
   Future<void> _select(String id) async {
+    final place = _menu?.item(id)?.place;
+    if (place != null) {
+      await window.show();
+      openPlace?.call(place);
+      return;
+    }
+    if (id.startsWith('pause:')) {
+      return _setPaused(id.substring('pause:'.length), true);
+    }
+    if (id.startsWith('resume:')) {
+      return _setPaused(id.substring('resume:'.length), false);
+    }
     switch (id) {
       case 'studio':
         return window.show();
@@ -271,6 +342,22 @@ class TrayApp {
         // menu draws those disabled, so nothing is asked of the app.
         return;
     }
+  }
+
+  /// Pauses or resumes one host's factory and reports a refusal under the
+  /// pause row, never as a lost daemon (spec M6).
+  Future<void> _setPaused(String host, bool paused) async {
+    _pauseFailure = null;
+    final set = setPaused;
+    if (set != null) {
+      try {
+        await set(host, paused);
+      } catch (error) {
+        _pauseFailure = 'Could not ${paused ? 'pause' : 'resume'}: $error';
+        cli.log(_pauseFailure!);
+      }
+    }
+    await refresh();
   }
 
   /// Runs one daemon command, unless this app has no daemon to command. In

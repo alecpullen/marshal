@@ -227,14 +227,94 @@ void main() {
     expect(on.item('login')!.checked, isTrue);
   });
 
-  test('Open Studio is the first menu item', () async {
-    final menu = await draw(FakeTrayHost(), status: statusWith());
+  test('with nothing known, the menu starts at Open Studio', () async {
+    final menu = await draw(FakeTrayHost());
 
     final first = menu.entries.first;
     expect(first, isA<TrayItem>());
     expect((first as TrayItem).id, 'studio');
     expect(first.label, 'Open Studio');
     expect(first.enabled, isTrue);
+  });
+
+  test('start and install stay in the main menu, stop does not', () async {
+    List<Object> top(TrayMenu menu) => [for (final e in menu.entries) e];
+    final running = await draw(FakeTrayHost(), status: statusWith());
+    final runningTop = top(running);
+    expect(
+      runningTop.any((e) => e is TrayItem && e.id == 'stop'),
+      isFalse,
+      reason: 'stop lives under the row about Marshal',
+    );
+    expect(runningTop.any((e) => e is TrayItem && e.id == 'start'), isFalse);
+    expect(runningTop.any((e) => e is TrayItem && e.id == 'install'), isFalse);
+    expect(running.item('stop'), isNotNull);
+
+    final stopped = await draw(
+      FakeTrayHost(),
+      status: statusWith(running: false, daemon: null),
+    );
+    expect(
+      stopped.entries.any((e) => e is TrayItem && e.id == 'start'),
+      isTrue,
+    );
+    expect(
+      stopped.entries.any((e) => e is TrayItem && e.id == 'stop'),
+      isFalse,
+    );
+
+    final missing = await draw(
+      FakeTrayHost(),
+      status: statusWith(installed: false, running: false, daemon: null),
+    );
+    expect(
+      missing.entries.any((e) => e is TrayItem && e.id == 'install'),
+      isTrue,
+    );
+    expect(
+      missing.entries.any((e) => e is TrayItem && e.id == 'start'),
+      isFalse,
+    );
+  });
+
+  test('the last row names the daemon’s state in a few words', () async {
+    Future<String> marshalLabel({
+      DaemonStatus? status,
+      String? failure,
+      bool marshalMissing = false,
+    }) async {
+      final menu = menuFor(
+        appVersion: '0.9.1',
+        logExists: true,
+        launchAtLogin: false,
+        status: status,
+        failure: failure,
+        marshalMissing: marshalMissing,
+      );
+      return menu.item('marshal')!.label;
+    }
+
+    expect(await marshalLabel(status: statusWith()), 'Marshal is running');
+    expect(
+      await marshalLabel(status: statusWith(running: false, daemon: null)),
+      'Marshal is stopped',
+    );
+    expect(
+      await marshalLabel(status: statusWith(daemon: null)),
+      'Marshal is not answering',
+    );
+    expect(
+      await marshalLabel(
+        status: statusWith(installed: false, running: false, daemon: null),
+      ),
+      'Marshal is not installed',
+    );
+    expect(await marshalLabel(), 'Marshal is starting');
+    expect(await marshalLabel(marshalMissing: true), 'marshal was not found');
+    expect(
+      await marshalLabel(failure: 'no such file'),
+      'Marshal: status unavailable',
+    );
   });
 
   test('closing the window hides and does not quit', () async {

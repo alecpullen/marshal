@@ -315,6 +315,9 @@ Native app
                            its menu, and never opens the daemon's socket, never
                            reads `fleet.json`, the state directory or the
                            config, and embeds no agent-side Go type.
+                           The app also hands it finished lines about each
+                           host, from what the Studio in the same process
+                           holds; the tray opens nothing for them.
                            The release workflow copies `marshal` and
                            `webbridge` into the bundle; the app does not
                            contain them.

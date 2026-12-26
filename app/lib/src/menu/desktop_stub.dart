@@ -13,6 +13,9 @@ Future<void> startTray({
   Object? mode,
   List<Object> Function()? hosts,
   void Function(String reason)? onTrayUnavailable,
+  List<Object> Function()? glances,
+  void Function(Never place)? openPlace,
+  Future<void> Function(String, bool)? setPaused,
 }) async {}
 
 /// Installs this machine's daemon. A browser runs no daemon, so there is

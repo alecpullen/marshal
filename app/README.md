@@ -39,7 +39,8 @@ lib/src/ui/            widgets: tokens.dart, the kit in kit/, the gallery in gal
 - The tray still learns everything from `marshal daemon status --json` and
   the commands in its menu. It could open the daemon's socket — Dart's
   `HttpClient` can, through `connectionFactory` — but keeps its CLI path by
-  choice.
+  choice. The app also hands it finished lines about each host, from what
+  the Studio in the same process holds; the tray opens nothing for them.
 
 Anything under `lib/src/ui/` also follows
 [the design system](../docs/studio-flutter/design-system.md). The kit's

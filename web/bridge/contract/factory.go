@@ -443,6 +443,25 @@ type FactoryPictures struct {
 	Round int `json:"round,omitempty"`
 }
 
+// FactorySecondLook is GET /api/factory/items/{id}/second-look: what quick
+// decisions said about the item's latest review.
+type FactorySecondLook struct {
+	// Mode is the project's mode now.
+	Mode string `json:"mode"`
+	// Round is the review the answers are about, 0 when there are none.
+	Round int                    `json:"round,omitempty"`
+	Nits  []FactoryNitSecondLook `json:"nits"` // every nit asked about
+}
+
+// FactoryNitSecondLook is one answer. Index is the finding's place in the
+// review's findings.
+type FactoryNitSecondLook struct {
+	Index   int     `json:"index"`
+	Title   string  `json:"title"`
+	Serious float64 `json:"serious"`
+	Raised  bool    `json:"raised"`
+}
+
 type FactoryCreate struct {
 	RequestID string        `json:"requestId"`
 	Title     string        `json:"title"`

@@ -296,7 +296,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, the agent's thinking, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | A running dot, headline, and latest line. Inline transcript calls use a quiet dot and elapsed time when the start is known. The factory run view can show a progress bar |
-| `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
+| `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7). `loading` takes a `shape`: ragged lines by default, or `rows` for a list, `changes` for a diff, `fields` for settings, `conversation` for a talk and `task` for a worker's transcript; `lines` then counts what the shape repeats |
 | `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass. A field may be handed a `focusNode`, used instead of its own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`) and a card can put it in the field it has just opened. `autofocus` puts the keyboard in the field when it opens. `Field.secret` draws what is typed as dots, for a key or a token; it is never for text a person reads, and the keyboard's suggestions never learn its value |
 | `Menu` | A popover of choices | Each item is a name and one line of explanation. A choice with no `onSelect` is disabled: its name is `muted` and its line says why. The value in use carries a check, and an optional `footer` line sits under the choices ("Applies from your next message"). A `wide` menu takes `Layout.menuWide`, so a longer line stays on one, and `alignEnd` puts its right edge on its anchor's: both *New* controls' menus do both. A choice that opens another page is `MenuChoice.place`, last, under a line and in `accent`; a menu keeps `Space.s8` from the window's edges |
 | `GaugeButton`, `GaugeScope` | The bar's one way into *Inference* | A bordered gauge button that says nothing until there is something to say: a provider past 75% of a window (`warn`) or at its limit (`err`, with when it is back), and today's spend in mono. `iconOnly` keeps the colour where there is no room for words; the tooltip always says them. `GaugeScope` carries it to a phone page's large title row and compact `TopBar`, as `NewScope` carries *New* |
@@ -616,7 +616,10 @@ A new status or kind is a change to this document first.
 Each screen that shows data handles all of these with `StateMessage`, and a
 test covers each:
 
-- **Loading** — the layout with quiet placeholders; no spinner page.
+- **Loading** — the layout with quiet placeholders; no spinner page. A page
+  keeps its own title, tabs and controls while it loads; the placeholder takes
+  the shape of what is coming (rows, changes, fields, a conversation, a task),
+  and it never replaces content already shown.
 - **Empty** — one sentence saying what would appear here, and one action
   when the screen has one.
 - **Stale** — the last data, plainly marked with its age. Never present old

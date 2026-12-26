@@ -156,11 +156,11 @@ func wireTools(evs []registry.AuditEvent, workdir string) *acpwire.WireTool {
 	wt := &acpwire.WireTool{Name: evs[0].ToolName, Display: DisplayToolName(evs[0].ToolName), Verb: CallVerb(evs[0].ToolName)}
 	for _, ev := range evs {
 		c := acpwire.WireCall{
-			CallID: ev.ToolCallID, Target: strutil.ScrubText(ToolTarget(ev)), Summary: strutil.ScrubText(DisplaySummary(ev)),
+			CallID: ev.ToolCallID, Target: strutil.ScrubText(ToolTarget(ev)), Summary: capSummary(strutil.ScrubText(DisplaySummary(ev))),
 			Error: strutil.ScrubBlock(ev.Error), ExitCode: ev.CommandExitCode, Failed: EventFailed(ev),
 			Approval: string(ev.Approval), Risk: string(ev.Risk), Role: ev.AgentRole,
 			DurationMs: ev.Duration.Milliseconds(), At: ms(ev.Timestamp),
-			Subject: CallSubject(ev, workdir), SummaryLine: SummaryLine(ev), DiffStat: CallDiffStat(ev),
+			Subject: CallSubject(ev, workdir), SummaryLine: capSummary(SummaryLine(ev)), DiffStat: CallDiffStat(ev),
 			HookHint: HookHint(ev.Hooks), KilledReason: strutil.ScrubText(ev.Sandbox.KilledReason), JobID: JobStartID(ev),
 		}
 		if EventFailed(ev) {
@@ -277,6 +277,19 @@ func capText(s string) (string, bool) {
 		cut--
 	}
 	return s[:cut], true
+}
+
+// capSummary cuts s to acpwire.WireSummaryCap bytes at a character's start.
+// A cut one ends in "…", within the cap.
+func capSummary(s string) string {
+	if len(s) <= acpwire.WireSummaryCap {
+		return s
+	}
+	cut := acpwire.WireSummaryCap - len("…")
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // capTail keeps the last acpwire.WireTextCap bytes of s, for output whose end

@@ -560,6 +560,17 @@ The worker transcript sheet also uses a quiet dot and a status label.
 Transcript status changes can fade with the kit motion. Disclosures open
 immediately and scrolling follows only while the reader is at the live end.
 
+Selection and following follow the person's hand. A finger's drag scrolls the
+transcript and never selects or starts edge scrolling; the mouse's drag still
+selects across rows and scrolls at an edge. Holding a finger still on a message
+selects the word there and opens the menu with *Copy* and *Copy the message*
+(all of that row's text); a tap elsewhere clears it, and holding a link or a
+control does what that control does. Nothing moves the list while a finger is
+on it or it is still gliding — new lines wait — and scrolling towards earlier
+messages (finger, wheel or trackpad) stops following at once. Following resumes
+when the person comes to rest at the live end, or presses *Jump to live*;
+find, a revealed row and *Jump to live* still move the list.
+
 Added for the visual fixes: `Notice`. A warning the harness writes into a
 conversation — a snapshot not recorded, a rollback, a compaction — was drawn
 as `Narration`, so it read as the agent speaking: six lines of paths in the

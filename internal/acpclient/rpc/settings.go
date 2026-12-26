@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"time"
 
+	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/llm/routing"
@@ -258,22 +259,29 @@ func (h *Host) PrepareProviderLogin(ctx context.Context, name string) error {
 	return h.conn.Call(ctx, acpwire.MethodLoginProvider, params, nil)
 }
 
-// LoginProvider runs the browser sign-in for the provider called name, handing
-// each progress value's URL to show. show runs on the connection's read
+// LoginProvider runs the sign-in for the provider called name, handing each
+// progress value to show: the authorization URL for the browser flow, or the
+// page and code for a code sign-in. show runs on the connection's read
 // goroutine as the value arrives, before the response does, so it must return
 // promptly and must not call back into this connection.
-func (h *Host) LoginProvider(ctx context.Context, name string, show func(url string)) error {
+func (h *Host) LoginProvider(ctx context.Context, name string, opts acpclient.LoginOptions, show func(acpclient.LoginPrompt)) error {
 	sessionID, err := h.currentID()
 	if err != nil {
 		return err
 	}
-	params := acpwire.LoginParams{SessionID: sessionID, Name: name}
+	params := acpwire.LoginParams{SessionID: sessionID, Name: name, Code: opts.Code}
 	progress := func(value json.RawMessage) {
 		var p acpwire.LoginProgress
 		if err := json.Unmarshal(value, &p); err != nil {
 			return
 		}
-		show(p.URL)
+		prompt := acpclient.LoginPrompt{URL: p.URL, Code: p.Code}
+		if p.ExpiresAt != "" {
+			if at, err := time.Parse(time.RFC3339, p.ExpiresAt); err == nil {
+				prompt.ExpiresAt = at
+			}
+		}
+		show(prompt)
 	}
 	return h.conn.CallWithProgress(ctx, acpwire.MethodLoginProvider, params, nil, progress)
 }

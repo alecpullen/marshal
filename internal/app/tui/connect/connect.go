@@ -3,6 +3,8 @@ package connect
 import (
 	"context"
 	"net/url"
+	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -140,6 +142,9 @@ type Model struct {
 	// Every attempt advances it and stopOAuth advances it again, so a late
 	// completion from an abandoned flow can never advance the wizard.
 	oauthGen uint64
+	// oauthCode says the current attempt signs in with a device code rather
+	// than opening a browser.
+	oauthCode bool
 	// oauthPage is the paged viewport over the wrapped sign-in link: the
 	// full link has to be readable when the browser did not open and no
 	// clipboard carries it.
@@ -307,20 +312,38 @@ func (m *Model) View(maxW, maxH int) string {
 	case stepProbing:
 		b.WriteString(m.renderProbing(pw))
 	case stepOAuthLogin:
-		b.WriteString(hintStyle().Render("Waiting for you to finish signing in…"))
-		b.WriteString("\n")
-		// The URL is the fallback when the browser did not open (headless
-		// session, no xdg-open, a sandboxed terminal). Showing the whole
-		// link is not optional: a truncated one cannot be opened, and when
-		// the copy hotkey's clipboard path reaches nothing — an SSH session
-		// whose terminal ignores OSC 52 — the visible link is the only way
-		// to sign in.
-		if u := m.oauthURL(); u != "" {
-			b.WriteString(mutedStyle().Render("If no browser opened, visit:"))
-			b.WriteString("\n")
-			b.WriteString(m.renderOAuthURL(u, pw, maxH))
+		prompt := m.oauthPrompt()
+		if m.oauthCode || prompt.Code != "" {
+			b.WriteString(hintStyle().Render("Waiting for you to approve it"))
+			b.WriteString("\n\n")
+			if prompt.URL != "" {
+				b.WriteString(mutedStyle().Render("Open this page on any device:"))
+				b.WriteString("\n")
+				b.WriteString(m.renderOAuthURL(prompt.URL, pw, maxH))
+				b.WriteString("\n\n")
+			} else {
+				b.WriteString(mutedStyle().Render("Asking ChatGPT for a code…"))
+				b.WriteString("\n")
+			}
+			if prompt.Code != "" {
+				b.WriteString(mutedStyle().Render("Enter this code there:"))
+				b.WriteString("\n")
+				b.WriteString(titleStyle().Render(prompt.Code))
+				b.WriteString("\n")
+			}
 		} else {
-			b.WriteString(mutedStyle().Render("Opening your browser…"))
+			b.WriteString(hintStyle().Render("Waiting for you to finish signing in…"))
+			b.WriteString("\n")
+			// The URL is the fallback when the browser did not open (headless
+			// session, no xdg-open, a sandboxed terminal). Showing the whole
+			// link is not optional: a truncated one cannot be opened.
+			if u := prompt.URL; u != "" {
+				b.WriteString(mutedStyle().Render("If no browser opened, visit:"))
+				b.WriteString("\n")
+				b.WriteString(m.renderOAuthURL(u, pw, maxH))
+			} else {
+				b.WriteString(mutedStyle().Render("Opening your browser…"))
+			}
 		}
 	case stepBaseURL, stepAPIKey:
 		b.WriteString(m.renderInput(pw))
@@ -364,19 +387,25 @@ func (m *Model) renderRenameInput(pw int) string {
 // subtitle, the waiting line, the lead-in, the copy and cancel hints, the error
 // block and its footer all draw rows of their own.
 func (m *Model) renderOAuthURL(u string, pw, maxH int) string {
-	fixed := 6 // frame border, title, waiting line, lead-in, copy hint, footer
+	fixed := 6 // frame border, title, waiting line, lead-in, hint, footer
 	if m.subtitle != "" {
 		fixed++
+	}
+	if m.oauthCode {
+		fixed += 3
 	}
 	if m.err != "" {
 		fixed += lipgloss.Height(errStyle().Render(m.err))
 	}
 	viewport := max(maxH-fixed, 0)
 	rows, scrollable := m.oauthPage.Render(u, pw-2, viewport)
-	hint := "[c] Copy sign-in link"
+	hint := "[c] Sign in with a code instead"
+	if m.oauthCode {
+		hint = "The code is typed on that page"
+	}
 	if scrollable && viewport <= 1 {
 		// A one-row viewport has no room for the position indicator, so the
-		// paging keys ride on the copy hint instead of vanishing.
+		// paging keys ride on the hint instead of vanishing.
 		hint += " · PgUp/PgDn"
 	}
 	return strings.Join(append(rows, hintStyle().Render(hint)), "\n")
@@ -422,24 +451,33 @@ type OAuthDoneMsg struct {
 type CopyLinkMsg struct{ URL string }
 
 // oauthDisplay is the connect panel's record of the running sign-in's
-// authorization URL.
+// prompt: the authorization URL, or the page and code.
 type oauthDisplay struct {
-	mu  sync.Mutex
-	url string
+	mu     sync.Mutex
+	prompt acpclient.LoginPrompt
 }
 
-// ShowURL records the URL so the panel can render it.
-func (d *oauthDisplay) ShowURL(u string) {
+// ShowPrompt records what the sign-in wants the person to do.
+func (d *oauthDisplay) ShowPrompt(p acpclient.LoginPrompt) {
 	d.mu.Lock()
-	d.url = u
+	d.prompt = p
 	d.mu.Unlock()
 }
 
-func (d *oauthDisplay) URL() string {
+// ShowURL records the browser flow's authorization URL.
+func (d *oauthDisplay) ShowURL(u string) {
+	d.ShowPrompt(acpclient.LoginPrompt{URL: u})
+}
+
+// Prompt returns the latest prompt, or a zero one before it arrives.
+func (d *oauthDisplay) Prompt() acpclient.LoginPrompt {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.url
+	return d.prompt
 }
+
+// URL returns the authorization URL, or "" before it arrives.
+func (d *oauthDisplay) URL() string { return d.Prompt().URL }
 
 // oauthLogin runs the browser flow in a tea.Cmd. The agent side blocks on the
 // loopback callback, so this Cmd blocks until the user finishes, the caller
@@ -455,16 +493,28 @@ func (d *oauthDisplay) URL() string {
 // browser is a UI concern, so the TUI opens it and then records the URL for
 // its panel — the order the engine itself used.
 func oauthLogin(ctx context.Context, host acpclient.Host, providerName string, gen uint64, display *oauthDisplay, open func(url string) error) tea.Cmd {
-	if open == nil {
+	return oauthLoginWith(ctx, host, providerName, gen, display, open, acpclient.LoginOptions{})
+}
+
+// oauthLoginCode runs the code flow in a tea.Cmd: no browser is opened, and
+// show records the page and code for the panel.
+func oauthLoginCode(ctx context.Context, host acpclient.Host, providerName string, gen uint64, display *oauthDisplay) tea.Cmd {
+	return oauthLoginWith(ctx, host, providerName, gen, display, nil, acpclient.LoginOptions{Code: true})
+}
+
+func oauthLoginWith(ctx context.Context, host acpclient.Host, providerName string, gen uint64, display *oauthDisplay, open func(url string) error, opts acpclient.LoginOptions) tea.Cmd {
+	if open == nil && !opts.Code {
 		open = mcpauth.OpenBrowser
 	}
 	return func() tea.Msg {
 		if err := host.PrepareProviderLogin(ctx, providerName); err != nil {
 			return OAuthDoneMsg{Provider: providerName, Gen: gen, Err: err}
 		}
-		err := host.LoginProvider(ctx, providerName, func(u string) {
-			_ = open(u)
-			display.ShowURL(u)
+		err := host.LoginProvider(ctx, providerName, opts, func(prompt acpclient.LoginPrompt) {
+			if !opts.Code && prompt.URL != "" {
+				_ = open(prompt.URL)
+			}
+			display.ShowPrompt(prompt)
 		})
 		return OAuthDoneMsg{Provider: providerName, Gen: gen, Err: err}
 	}
@@ -475,11 +525,27 @@ func oauthLogin(ctx context.Context, host acpclient.Host, providerName string, g
 // has been abandoned.
 const oauthLoginTimeout = 5 * time.Minute
 
+// oauthCodeLoginTimeout bounds a code sign-in: the code itself lasts fifteen
+// minutes from when ChatGPT issues it.
+const oauthCodeLoginTimeout = 15 * time.Minute
+
+// hasOAuthDisplay reports whether this session can open a browser for the
+// loopback flow. On Linux a session with neither DISPLAY nor WAYLAND_DISPLAY
+// cannot, so the sign-in starts with a code instead. Replaced in tests.
+var hasOAuthDisplay = defaultHasOAuthDisplay
+
+func defaultHasOAuthDisplay() bool {
+	if runtime.GOOS != "linux" {
+		return true
+	}
+	return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
+}
+
 func tick() tea.Cmd {
 	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return TickMsg{} })
 }
 
-// stopOAuth aborts an in-flight browser login and invalidates its result.
+// stopOAuth aborts an in-flight login and invalidates its result.
 // Cancelling the attempt's context is what releases the loopback port the
 // sign-in holds, so the next attempt can bind it at once. It returns the
 // advanced generation, which a fresh attempt stamps on its own result.
@@ -896,23 +962,47 @@ func (m *Model) enterOAuthLogin() (*Model, tea.Cmd) {
 		m.err = "sign-in needs the agent side: no client host"
 		return m, nil
 	}
+	// A session with no display cannot open a browser for the loopback
+	// callback, so it signs in with a code from the start.
+	return m.startOAuth(!hasOAuthDisplay())
+}
+
+// startOAuth replaces any previous attempt with a new one: the browser
+// loopback unless code is set, in which case the device-code sign-in.
+func (m *Model) startOAuth(code bool) (*Model, tea.Cmd) {
+	m.oauthCode = code
 	m.oauthDisplay = &oauthDisplay{}
+	m.oauthPage = oauthurl.Body{}
+	m.err = ""
+	m.footer = "[Esc] cancel"
 	// A fresh attempt supersedes any abandoned one: stopOAuth releases the
 	// previous login's loopback port and advances the generation so its late
 	// result cannot advance this attempt.
 	gen := m.stopOAuth()
-	ctx, cancel := context.WithTimeout(context.Background(), oauthLoginTimeout)
+	timeout := oauthLoginTimeout
+	if code {
+		timeout = oauthCodeLoginTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	m.oauthCancel = cancel
+	if code {
+		return m, oauthLoginCode(ctx, m.host, m.providerName, gen, m.oauthDisplay)
+	}
 	return m, oauthLogin(ctx, m.host, m.providerName, gen, m.oauthDisplay, m.openBrowser)
 }
 
 // oauthURL returns the authorization URL the running flow has produced, or
 // "" when it has not been shown yet.
 func (m *Model) oauthURL() string {
+	return m.oauthPrompt().URL
+}
+
+// oauthPrompt returns what the running flow has shown, or a zero prompt.
+func (m *Model) oauthPrompt() acpclient.LoginPrompt {
 	if m.oauthDisplay == nil {
-		return ""
+		return acpclient.LoginPrompt{}
 	}
-	return m.oauthDisplay.URL()
+	return m.oauthDisplay.Prompt()
 }
 
 // handleOAuthDone advances to model selection on success, or shows the
@@ -927,11 +1017,22 @@ func (m *Model) handleOAuthDone(msg OAuthDoneMsg) (*Model, tea.Cmd) {
 	// generation so a duplicate delivery of the same result is stale too.
 	m.stopOAuth()
 	if msg.Err != nil {
+		// No loopback port was free, so the browser way cannot start here.
+		// A code sign-in needs none, and starts by itself.
+		if !m.oauthCode && noLoopbackPort(msg.Err) {
+			return m.startOAuth(true)
+		}
 		m.err = "sign-in failed: " + msg.Err.Error()
 		m.footer = "[Esc] cancel"
 		return m, nil
 	}
 	return m.enterProbing()
+}
+
+// noLoopbackPort reports whether err is the engine's refusal to bind a
+// registered loopback port.
+func noLoopbackPort(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "no registered loopback port")
 }
 
 // WizardProbeResult carries a setup probe's completion together with the
@@ -1045,7 +1146,13 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (*Model, tea.Cmd) {
 	ks := k.String()
 	switch m.step {
 	case stepOAuthLogin:
-		if ks == "c" || ks == "enter" {
+		if ks == "c" {
+			if m.oauthCode {
+				return m, nil
+			}
+			return m.startOAuth(true)
+		}
+		if ks == "enter" {
 			if u := m.oauthURL(); u != "" {
 				return m, func() tea.Msg { return CopyLinkMsg{URL: u} }
 			}

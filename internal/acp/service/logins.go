@@ -5,10 +5,12 @@ import (
 	"errors"
 	"log/slog"
 
+	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/commands"
 	"marshal/internal/credentials"
+	"marshal/internal/llm/provider"
 	"marshal/internal/oauth"
 )
 
@@ -40,16 +42,30 @@ func (h *Host) PrepareProviderLogin(ctx context.Context, name string) error {
 	return nil
 }
 
-// LoginProvider runs the browser sign-in for name and stores its tokens. The
-// engine's Open is never set: show is how the client hears of the URL. Its
-// errors are coded the way PrepareProviderLogin's are, so a client sees the
-// same keychain sentence whichever call surfaces the failure.
-func (h *Host) LoginProvider(ctx context.Context, name string, show func(url string)) error {
+// LoginProvider runs the sign-in for name and stores its tokens. With Code it
+// runs the code sign-in; otherwise the browser loopback. The engine's Open is
+// never set: show is how the client hears of the URL or the code. Its errors
+// are coded the way PrepareProviderLogin's are, so a client sees the same
+// keychain sentence whichever call surfaces the failure.
+func (h *Host) LoginProvider(ctx context.Context, name string, opts acpclient.LoginOptions, show func(acpclient.LoginPrompt)) error {
 	engine, err := h.AuthResolver().CodexOAuthEngine(name)
 	if err != nil {
 		return loginError(err)
 	}
-	return loginError(engine.Authorize(ctx, &urlDisplay{show: show}))
+	if opts.Code {
+		err := provider.AuthorizeCodexDevice(ctx, engine, func(dc provider.DeviceCode) {
+			if show != nil {
+				show(acpclient.LoginPrompt{URL: dc.URL, Code: dc.Code, ExpiresAt: dc.ExpiresAt})
+			}
+		})
+		return loginError(err)
+	}
+	display := &urlDisplay{show: func(url string) {
+		if show != nil {
+			show(acpclient.LoginPrompt{URL: url})
+		}
+	}}
+	return loginError(engine.Authorize(ctx, display))
 }
 
 // PrepareMCPLogin checks that the OAuth sign-in for server can start: the

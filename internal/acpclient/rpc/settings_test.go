@@ -110,7 +110,7 @@ func TestAHostCallBeforeAnAttachFails(t *testing.T) {
 	wantNoSession("ForgetModels", host.ForgetModels(ctx, "probe"))
 	wantNoSession("RenameModels", host.RenameModels(ctx, "a", "b"))
 	wantNoSession("PrepareProviderLogin", host.PrepareProviderLogin(ctx, "probe"))
-	wantNoSession("LoginProvider", host.LoginProvider(ctx, "probe", func(string) {}))
+	wantNoSession("LoginProvider", host.LoginProvider(ctx, "probe", acpclient.LoginOptions{}, func(acpclient.LoginPrompt) {}))
 	wantNoSession("SaveUserValue", host.SaveUserValue(ctx, "web.search_key", "k"))
 	wantNoSession("SaveUserProviders", host.SaveUserProviders(ctx, nil, nil, nil))
 	wantNoSession("SaveProviderKey", host.SaveProviderKey(ctx, "probe", "sk-1"))
@@ -326,8 +326,8 @@ func TestHostCallsNameTheCurrentSession(t *testing.T) {
 
 	// config/login_provider's sign-in, whose URL is checked separately.
 	params, err = callHost(t, a, acpwire.MethodLoginProvider, "s1", struct{}{}, func() error {
-		return host.LoginProvider(ctx, "probe", func(url string) {
-			t.Errorf("show was called with %q for a sign-in that reported no URL", url)
+		return host.LoginProvider(ctx, "probe", acpclient.LoginOptions{}, func(prompt acpclient.LoginPrompt) {
+			t.Errorf("show was called with %+v for a sign-in that reported no URL", prompt)
 		})
 	})
 	if err != nil {
@@ -506,10 +506,10 @@ func TestLoginProviderHandsTheURLToShow(t *testing.T) {
 	host, a := dialScripted(t, DialOptions{})
 	attachScripted(t, host, a, "s1", acpwire.SessionStatus{WorkingDir: "B"})
 
-	urls := make(chan string, 4)
+	urls := make(chan acpclient.LoginPrompt, 4)
 	out := make(chan error, 1)
 	go func() {
-		out <- host.LoginProvider(context.Background(), "probe", func(url string) { urls <- url })
+		out <- host.LoginProvider(context.Background(), "probe", acpclient.LoginOptions{}, func(prompt acpclient.LoginPrompt) { urls <- prompt })
 	}()
 
 	req := a.next(t)
@@ -524,7 +524,10 @@ func TestLoginProviderHandsTheURLToShow(t *testing.T) {
 		t.Fatalf("config/login_provider params = %+v, want a sign-in for probe", params)
 	}
 
-	a.send(t, progressFrame(t, string(req.ID), acpwire.LoginProgress{URL: "https://example.test/auth"}))
+	a.send(t, progressFrame(t, string(req.ID), acpwire.LoginProgress{
+		URL: "https://example.test/auth", Code: "ABCD-EFGH",
+		ExpiresAt: "2026-12-26T23:45:00Z",
+	}))
 	a.answer(t, req, struct{}{})
 	if err := awaitCall(t, out); err != nil {
 		t.Fatalf("LoginProvider: %v", err)
@@ -532,15 +535,16 @@ func TestLoginProviderHandsTheURLToShow(t *testing.T) {
 
 	select {
 	case got := <-urls:
-		if got != "https://example.test/auth" {
-			t.Fatalf("show saw %q, want the authorization URL", got)
+		if got.URL != "https://example.test/auth" || got.Code != "ABCD-EFGH" ||
+			!got.ExpiresAt.Equal(time.Date(2026, 12, 26, 23, 45, 0, 0, time.UTC)) {
+			t.Fatalf("show saw %+v, want the URL, code and expiry", got)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("show was never called")
 	}
 	select {
 	case got := <-urls:
-		t.Fatalf("show was called again with %q", got)
+		t.Fatalf("show was called again with %+v", got)
 	case <-time.After(100 * time.Millisecond):
 	}
 }

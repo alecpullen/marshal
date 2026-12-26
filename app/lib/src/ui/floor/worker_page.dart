@@ -156,7 +156,13 @@ class WorkerPage extends StatelessWidget {
       builder: (context, follower) {
         final store = follower.store;
         final record = follower.record;
-        final isLive = store.status == ParkedTranscriptStatus.live;
+        final recordedLive =
+            record != null &&
+            recordedStateOf(record) == WorkerState.working &&
+            live != null;
+        final isLive =
+            store.status == ParkedTranscriptStatus.live ||
+            (store.status == ParkedTranscriptStatus.loading && recordedLive);
         final placed = (record?.item.placement?.name ?? '').trim();
         final page = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -178,6 +184,7 @@ class WorkerPage extends StatelessWidget {
                 stateWord: storedStateWord(record),
                 factory: factory,
                 onOpenChanges: onOpenChanges,
+                recordedLive: recordedLive,
                 home: record == null
                     ? null
                     : (host: host, project: record.item.projectRoot),

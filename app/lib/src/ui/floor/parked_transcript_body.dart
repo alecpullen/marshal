@@ -41,7 +41,12 @@ class ParkedTranscriptBody extends StatefulWidget {
     this.home,
     this.view,
     this.stateWord = 'Parked',
+    this.recordedLive = false,
   });
+
+  /// Whether the item's record says the worker is working. While the first read
+  /// is still running the body then draws [live] rather than placeholders.
+  final bool recordedLive;
 
   /// The reading position this body shares with the live conversation, so a
   /// worker that starts or parks keeps the person's place. Null gives the
@@ -111,10 +116,16 @@ class _ParkedTranscriptBodyState extends State<ParkedTranscriptBody> {
         final padded = const EdgeInsets.all(Space.s16);
         return switch (store.status) {
           ParkedTranscriptStatus.live => widget.live(),
-          ParkedTranscriptStatus.loading => Padding(
-            padding: padded,
-            child: const StateMessage.loading(lines: 4),
-          ),
+          ParkedTranscriptStatus.loading =>
+            widget.recordedLive
+                ? widget.live()
+                : Padding(
+                    padding: padded,
+                    child: const StateMessage.loading(
+                      lines: 4,
+                      shape: LoadingShape.task,
+                    ),
+                  ),
           ParkedTranscriptStatus.error => _message(
             padded,
             StateMessage.error(

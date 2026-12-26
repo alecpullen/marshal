@@ -7,12 +7,14 @@ import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
-import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
+import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/ui/floor/worker_page.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/worker_detail.dart';
 import 'package:marshal_app/src/ui/thread/thread_composer.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart' show Transcript;
 
+import '../model/support.dart';
 import '../support/kit.dart';
 
 /// The read-only worker beside Marshal (supervisor design D4, plan 07-blocker
@@ -20,6 +22,63 @@ import '../support/kit.dart';
 /// task change during load and close. It counts the Factory item subscriptions
 /// and commands, and inspecting a worker never changes the parent draft's
 /// recipient.
+/// A Factory store holding [items] on one host, with no transport behind it.
+class _ShownFactory extends FactoryStore {
+  _ShownFactory(this._byHost) : super(HostRegistry(discovery: () async => []));
+
+  final Map<String, List<FactoryItem>> _byHost;
+
+  @override
+  List<FactoryItem> items({String? host, String? projectRoot}) =>
+      List.unmodifiable(_byHost[host] ?? const <FactoryItem>[]);
+
+  @override
+  FactoryItem? byId(String host, String id) =>
+      items(host: host).where((item) => item.id == id).firstOrNull;
+}
+
+FactoryItem _workerItem({bool parked = false}) => factoryItem(
+  id: 'wo-1',
+  title: 'Follow the worker',
+  state: 'implementing',
+  project: '/home/u/alpha',
+  workers: [
+    factoryWorker(
+      agentId: 'ag-a',
+      sessionId: 'sess-a',
+      role: 'implementer',
+      parked: parked,
+    ),
+  ],
+  effects: [
+    factoryEffect(
+      'spawn',
+      id: 'effect-implementer',
+      status: 'completed',
+      workerRole: 'implementer',
+    ),
+    factoryEffect(
+      'implement',
+      id: 'effect-implement',
+      status: 'dispatched',
+      workerRole: 'implementer',
+    ),
+  ],
+);
+
+/// A live builder whose state the test can hold across a rebuild.
+class _LiveProbe extends StatefulWidget {
+  const _LiveProbe({super.key});
+
+  @override
+  State<_LiveProbe> createState() => _LiveProbeState();
+}
+
+class _LiveProbeState extends State<_LiveProbe> {
+  @override
+  Widget build(BuildContext context) => const Text('Live conversation');
+}
+
 void main() {
   final now = DateTime.utc(2026, 12, 10, 9, 30);
 
@@ -666,6 +725,123 @@ void main() {
       findsOneWidget,
     );
     expect(find.byType(EditableText), findsNothing);
+  });
+
+  Future<void> pumpWorker(
+    WidgetTester tester, {
+    required FactoryItem item,
+    required ParkedTranscriptStore store,
+    required Widget Function() live,
+  }) async {
+    final factory = _ShownFactory({
+      'local': [item],
+    });
+    addTearDown(factory.dispose);
+    await pumpKit(
+      tester,
+      WorkerPage(
+        host: 'local',
+        id: 'ag-a',
+        view: ThreadViewState(),
+        density: Density.reading,
+        now: now,
+        factory: factory,
+        parkedTranscriptFor: (_, _) => store,
+        live: (_, _, _) => live(),
+      ),
+      width: 900,
+      height: 1000,
+    );
+    await settle(tester);
+  }
+
+  testWidgets('a working worker opens as a conversation at once', (
+    tester,
+  ) async {
+    final answer = Completer<FactoryWorkerTranscript>();
+    final store = ParkedTranscriptStore(() => answer.future);
+    await pumpWorker(
+      tester,
+      item: _workerItem(),
+      store: store,
+      live: () => const Text('Live conversation'),
+    );
+
+    expect(find.text('Live conversation'), findsOneWidget);
+    expect(find.byType(StateMessage), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('the same conversation stays when the daemon answers', (
+    tester,
+  ) async {
+    final answer = Completer<FactoryWorkerTranscript>();
+    final store = ParkedTranscriptStore(() => answer.future);
+    final probe = GlobalKey<_LiveProbeState>();
+    await pumpWorker(
+      tester,
+      item: _workerItem(),
+      store: store,
+      live: () => _LiveProbe(key: probe),
+    );
+    final before = probe.currentState;
+    expect(before, isNotNull);
+
+    answer.complete(FactoryWorkerTranscript(agentID: 'ag-a', state: 'live'));
+    await settle(tester);
+
+    expect(probe.currentState, same(before));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a worker that turns out to be parked shows its saved '
+      'transcript', (tester) async {
+    final answer = Completer<FactoryWorkerTranscript>();
+    final store = ParkedTranscriptStore(() => answer.future);
+    await pumpWorker(
+      tester,
+      item: _workerItem(),
+      store: store,
+      live: () => const Text('Live conversation'),
+    );
+
+    answer.complete(
+      FactoryWorkerTranscript(
+        agentID: 'ag-a',
+        state: 'parked',
+        stack: snapshotOf(session: 'sess-a', line: 'Saved worker line'),
+        readAt: '2026-11-17T11:56:00Z',
+      ),
+    );
+    await settle(tester);
+
+    expect(find.textContaining('not live'), findsOneWidget);
+    expect(find.textContaining('Saved worker line'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a parked worker waits with a task’s shape', (tester) async {
+    final answer = Completer<FactoryWorkerTranscript>();
+    final store = ParkedTranscriptStore(() => answer.future);
+    await pumpWorker(
+      tester,
+      item: _workerItem(parked: true),
+      store: store,
+      live: () => const Text('Live conversation'),
+    );
+
+    expect(find.text('Live conversation'), findsNothing);
+    expect(find.textContaining('Follow the worker'), findsOneWidget);
+    final shapes = tester
+        .widgetList<StateMessage>(find.byType(StateMessage))
+        .where((m) => m.kind == StateKind.loading)
+        .map((m) => m.shape);
+    expect(shapes, contains(LoadingShape.task));
+
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }
 

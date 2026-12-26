@@ -146,6 +146,9 @@ type PictureReview struct {
 	TokenRef string `json:"tokenRef"`
 	// Model is the provider/model that looks at the pictures.
 	Model string `json:"model"`
+	// FirstLook is how quick decisions take part: "" is off, "record" keeps
+	// their answers, "decide" lets them take the first look (spec Q2).
+	FirstLook string `json:"firstLook,omitempty"`
 }
 
 // AgentAccountApprover makes a work item run on its approver's account.

@@ -1811,6 +1811,25 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 			return fmt.Errorf("host settings backlog check daily %d, want 1 to 2000", bc.Daily)
 		}
 	}
+	if qd := v.QuickDecisions; qd != nil {
+		if qd.Model != strings.TrimSpace(qd.Model) {
+			return fmt.Errorf("host settings quick decisions model %q has surrounding whitespace", qd.Model)
+		}
+		if _, _, ok := parseBridgeModelRef(qd.Model); !ok {
+			return fmt.Errorf("host settings quick decisions model %q is not <provider>/<model>", qd.Model)
+		}
+		if qd.Fallback != "" {
+			if qd.Fallback != strings.TrimSpace(qd.Fallback) {
+				return fmt.Errorf("host settings quick decisions fallback %q has surrounding whitespace", qd.Fallback)
+			}
+			if _, _, ok := parseBridgeModelRef(qd.Fallback); !ok {
+				return fmt.Errorf("host settings quick decisions fallback %q is not <provider>/<model>", qd.Fallback)
+			}
+			if qd.Fallback == qd.Model {
+				return fmt.Errorf("host settings quick decisions fallback %q is the same as the model", qd.Fallback)
+			}
+		}
+	}
 	// Absent (0) keeps every slot available for backfill. A negative reserve
 	// is not a count of slots any host could keep free.
 	if v.ReserveSlotsForPriority < 0 {

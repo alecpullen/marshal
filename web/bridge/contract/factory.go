@@ -2605,6 +2605,17 @@ type FactoryHostSettings struct {
 
 	// BacklogCheck is the background check of review notes. Absent is off.
 	BacklogCheck *FactoryBacklogCheck `json:"backlogCheck,omitempty"`
+
+	// QuickDecisions names the model that answers small yes/no questions for
+	// the factory. Nil means none is chosen.
+	QuickDecisions *FactoryQuickDecisions `json:"quickDecisions,omitempty"`
+}
+
+// FactoryQuickDecisions is a decision model and the one to try when it does
+// not answer, each "<provider>/<model>" (quick decisions spec Q1).
+type FactoryQuickDecisions struct {
+	Model    string `json:"model"`
+	Fallback string `json:"fallback,omitempty"`
 }
 
 // FactoryBacklogCheck turns the background check of review notes on. Model is a

@@ -293,7 +293,10 @@ void main() {
               host: 'local',
             ),
           ),
-          initialPlace: const Place(PlaceKind.thread, host: 'local', id: 'a-1'),
+          initialPlace: Place.conversation(
+            host: 'local',
+            id: '/home/u/marshal',
+          ),
         ),
       ),
     );
@@ -304,7 +307,7 @@ void main() {
     // the dialog anyway, and only `⌘N` is guarded.
     await tester.tap(
       find.descendant(
-        of: find.byType(ThreadComposer),
+        of: find.byType(Composer),
         matching: find.byType(EditableText),
       ),
     );
@@ -313,7 +316,7 @@ void main() {
       find.descendant(of: find.byType(TopBar), matching: find.byTooltip('New')),
     );
     await tester.pump();
-    await tester.tap(find.text('New agent'));
+    await tester.tap(find.text('New agent').last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 

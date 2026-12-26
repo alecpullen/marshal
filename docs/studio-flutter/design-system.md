@@ -192,6 +192,7 @@ Rules:
 | Worker rack slot | 240 wide maximum |
 | Inspector | 400 wide docked |
 | Floor inspector | 360 wide docked |
+| Peek bubble | 360 wide, or the window less one spacing step each side |
 | Reading column | 760 maximum |
 | Chat bubble | 600 maximum |
 | Page | 1180 maximum; 860 for a single list |
@@ -261,6 +262,8 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `CheckStrip` | One block per CI check | Order is the forge's order; tooltip names each check |
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
+| `Tip` | The one tooltip | `Tip` names a control or states its consequence in one short bubble. It appears after 500 ms over its target and lets pointer events pass through; a `Peek` opens the same way with several facts about a row and never on a control |
+| `Peek` | A bubble with more than a line to say about the row beneath the pointer | Opens beside a narrow row or below a wide one after the same 500 ms as a `Tip`, stays inside the window and takes no pointer events. A `Tip` inside its target shows alone. It is for several facts about a row, never for a control's name or consequence, which is a `Tip` |
 | `PropertyList` | A two-column list of facts | The label in `small` `muted` at `labelWidth` (120), the value in `small` `fg` or `mono`. Rows are `Space.s8` apart. A value with `onTap` is `accent` and underlined and starts at the value column; on the narrow layout its label is centred on the 44 target. A `tone` colours the value and a `note` says why under it in `muted`. `spread` drops the label column and sets each value at the right edge, for a narrow column of short values |
 | `PlanChecklist` | A work item's plan, step by step | A `label` "Plan" with "N of M done", then one row per step between `Hairline`s: a circled glyph in the state's colour, the title (two lines at most, `muted` when not started) and, at the right, its time in mono. Five states a plan reports - done (`ok`), being done (`active`), left for later and not confirmed (both `warn`, and both say so in words), not started (`faint`) - and `stopped` (`err`) for a page drawn without the daemon's overview. With `fold`, a plan whose steps are all done is one row, "All N steps done" with its `total`, that opens and closes them |
 | `PhaseBar` | One round's time, split by phase | `Space.s6` tall, clipped at `Radii.bar`; a segment per phase, as wide as its share and at least `Sizes.span`, `Space.s2` apart. Finished phases are `phaseBuild`, `phaseChecks` and `phaseReview`; the running one is `active`; `open` keeps two fifths in `border` for what is to come. Its `tooltip` says the phases in words, and the screen writes the same words under it |
@@ -297,7 +300,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, the agent's thinking, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | A running dot, headline, and latest line. Inline transcript calls use a quiet dot and elapsed time when the start is known. The factory run view can show a progress bar |
-| `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7) |
+| `StateMessage` | Empty, loading, stale, error, planned | The only way these states are shown (§7). `loading` takes a `shape`: ragged lines by default, or `rows` for a list, `changes` for a diff, `fields` for settings, `conversation` for a talk and `task` for a worker's transcript; `lines` then counts what the shape repeats |
 | `Field` | A text input | Border only; the label is above it. `Field.multiline` is the same input for prose, taller and growing with what it holds; its `mono` flag sets the text in `mono` for a document a person edits line by line. `Field.search` is the one without a label above it, led by a magnifying glass. A field may be handed a `focusNode`, used instead of its own, so the shell can put the keyboard in the sidebar's search from anywhere (`⌘K`) and a card can put it in the field it has just opened. `autofocus` puts the keyboard in the field when it opens. `Field.secret` draws what is typed as dots, for a key or a token; it is never for text a person reads, and the keyboard's suggestions never learn its value |
 | `Menu` | A popover of choices | Each item is a name and one line of explanation. A choice with no `onSelect` is disabled: its name is `muted` and its line says why. The value in use carries a check, and an optional `footer` line sits under the choices ("Applies from your next message"). A `wide` menu takes `Layout.menuWide`, so a longer line stays on one, and `alignEnd` puts its right edge on its anchor's: both *New* controls' menus do both. A choice that opens another page is `MenuChoice.place`, last, under a line and in `accent`; a menu keeps `Space.s8` from the window's edges |
 | `GaugeButton`, `GaugeScope` | The bar's one way into *Inference* | A bordered gauge button that says nothing until there is something to say: a provider past 75% of a window (`warn`) or at its limit (`err`, with when it is back), and today's spend in mono. `iconOnly` keeps the colour where there is no room for words; the tooltip always says them. `GaugeScope` carries it to a phone page's large title row and compact `TopBar`, as `NewScope` carries *New* |
@@ -312,7 +315,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `AlertCard` | Trouble above a list | What happened (`strong`) and what it means (`small`, `muted`), in full: it wraps and never cuts a word. `failing` when work has stopped, `attention` when it is slower, plain for something on its way. A command is `mono`. A button only for something that can be done there. One line with one link is an `AttentionLine` |
 | `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
 | `Sheet` | A dialog or bottom sheet; it dims what is behind it with `scrim` | One per screen at most. Below `Layout.narrow` it sits along the bottom edge and takes its own height; with `fullHeightNarrow` it takes the height under the safe area less `Space.s32`, draws a 40 × 5 handle in `faint` above its title, and a swipe down on that handle past a quarter of its height closes it. A swipe anywhere else scrolls the body and never closes it, and its Close button is always drawn (§9) |
-| `Composer` | The field a thread is driven from | The draft, the mode, model and effort chips, Stop while running, Send or Steer. Enter does what that button does, and nothing where it is off or the field is empty; Shift+Enter is a new line; Ctrl+Enter and ⌘↵ send too; while an input method is composing, or a `SuggestionMenu` is open, Enter is theirs; on a phone's on-screen keyboard Return is a new line and the button sends. On a wide window the button's tooltip says "Enter to send, Shift+Enter for a new line"; the mode chip is left out while the mode is not known. A model or effort chip the agent offers is always drawn; when the value in use is not known it names the option alone ("Model", "Effort") and its menu marks nothing. A model or effort chip with choices opens a `Menu`; on a conversation on an external agent they are the agent's own model and effort, named in their tooltips ("Claude Agent's model"). A read-only session is one line saying why. A thread with Marshal, and the box of one not started (`talk`), is a card: who runs it, where, and with what model and effort are `picks`, pill-shaped chips each with a tooltip and a menu (the model and effort of a started thread are drawn the same way; a phone's blank box joins them into one, "Opus · High", the effort never cut), and Send is an icon button named Send or Steer (`sendBlocked` says why it cannot). The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. Below `Layout.narrow` a talk's paperclip and picks sit in one `Row` beside Send: each label is measured at the window's text scale, the longest shortens first to a shared cap and is cut with an ellipsis, and no label goes below `Sizes.pickLabel` — a few letters — before the row gives up and falls back to the same `Wrap` a wide window draws (a doubled text size, say). A shortened pick's tooltip and menu carry its full name. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it. `quotes` are the comments the next message carries, drawn over the field as the words each is on and what was written, each removable; many of them scroll (`Sizes.quotes`) rather than push the field away |
+| `Composer` | The field a thread is driven from | The draft, the mode, model and effort chips, Stop while running, Send or Steer. Enter does what that button does, and nothing where it is off or the field is empty; Shift+Enter is a new line; Ctrl+Enter and ⌘↵ send too; while an input method is composing, or a `SuggestionMenu` is open, Enter is theirs; on a phone's on-screen keyboard Return is a new line and the button sends. On a wide window the button's tooltip says "Enter to send, Shift+Enter for a new line"; the mode chip is left out while the mode is not known. A model or effort chip the agent offers is always drawn; when the value in use is not known it names the option alone ("Model", "Effort") and its menu marks nothing. A model or effort chip with choices opens a `Menu`; on a conversation on an external agent they are the agent's own model and effort, named in their tooltips ("Claude Agent's model"). A read-only session is one line saying why. A thread with Marshal, and the box of one not started (`talk`), is a card: who runs it, where, and with what model and effort are `picks`, pill-shaped chips each with a tooltip and a menu (the model and effort of a started thread are drawn the same way; a phone's blank box joins them into one, "Opus · High", the effort never cut), and Send is an icon button named Send or Steer (`sendBlocked` is the words for a Send that is off, in every composer and not only a talk's; it is the button's tooltip as well as its semantic label). The paperclip attaches a text file and opens the host's own dialog; there is no dictation control, because the system's own dictation works in the field and a button that does nothing is worse than none. Below `Layout.narrow` a talk's paperclip and picks sit in one `Row` beside Send: each label is measured at the window's text scale, the longest shortens first to a shared cap and is cut with an ellipsis, and no label goes below `Sizes.pickLabel` — a few letters — before the row gives up and falls back to the same `Wrap` a wide window draws (a doubled text size, say). A shortened pick's tooltip and menu carry its full name. What a send will carry besides its text — a mentioned file, an attached one — is a `ComposerChip` above the field, removable. An open `SuggestionMenu` is drawn above the field, and the field keeps the keyboard and forwards arrows, Enter and Escape to it. `quotes` are the comments the next message carries, drawn over the field as the words each is on and what was written, each removable; many of them scroll (`Sizes.quotes`) rather than push the field away |
 | `Surface` | An elevated surface container (`SurfaceLevel.bg`, `surface`, `card`) | Only container permitted to carry surface fill; optional border and tone (`plain`, `selected`, `active`, `ok`, `attention`, `failing`) |
 | `NavPanel` | The one navigation panel, slim (52) or expanded (252) | The same `NavPanelItem`s in both states: a labelled `NavRow` expanded, an icon with a required tooltip and a count badge slim. It has no head of its own: the mark that folds it, the workspace name and the search are the `StudioBar`'s, above it. With `onToggle` it draws the toggle first (the phone and the gallery). Expanded adds a `header` and a `body` below the items and a pinned `footer`; slim draws the items alone. The app's places and Settings' sections are both drawn by it, so they share width, padding, row height, type and selection. Never draws a second column beside itself |
 | `SplitFrame` | A list column beside the page of its open row | The list is `Layout.workList` wide with a `Hairline` to the page. The page is told the room it has, and never less than `Layout.narrow`, so it does not draw itself as a phone. `SplitFrame.fits` says when there is room |
@@ -617,7 +620,10 @@ A new status or kind is a change to this document first.
 Each screen that shows data handles all of these with `StateMessage`, and a
 test covers each:
 
-- **Loading** — the layout with quiet placeholders; no spinner page.
+- **Loading** — the layout with quiet placeholders; no spinner page. A page
+  keeps its own title, tabs and controls while it loads; the placeholder takes
+  the shape of what is coming (rows, changes, fields, a conversation, a task),
+  and it never replaces content already shown.
 - **Empty** — one sentence saying what would appear here, and one action
   when the screen has one.
 - **Stale** — the last data, plainly marked with its age. Never present old
@@ -691,7 +697,10 @@ rebuilds never reaches it:
   tap-mode tooltip — the press reaches the button and the bubble never draws —
   and a tip inside a pressable row would take the row's tap. A caller whose
   target does not act opts into the tap with `onTapOwned: false`. A tap
-  anywhere else closes it and the tip never draws a second bubble.
+  anywhere else closes it and the tip never draws a second bubble. A control's
+  name or a consequence is a `Tip`; several facts about a row are a `Peek`,
+  which opens after the same 500 ms, stays inside the window and takes no
+  pointer events, and never wraps a control.
 - **A full-height sheet keeps its Close button.** A `Sheet` with
   `fullHeightNarrow` below `Layout.narrow` is a whole screen's worth of
   content — an item opened from a list on a phone — so it is the height of the
@@ -1153,7 +1162,10 @@ landmark, the title is the page's heading, and focus goes through it left to
 right before the sidebar and the page.
 
 Below `Layout.narrow` nothing changes: each page draws its own `TopBar` or
-large title, with the shell's `GaugeButton` beside its *New*.
+large title, with the shell's `GaugeButton` beside its *New*. On a
+conversation's page — a thread, or a talk with Marshal — the first row has
+Back, its title and the gauge's icon alone, with no search and no *New*, and a
+page has one way back.
 
 The bar's *New* is one `SplitBtn` with two choices: **New thread** ("Talk a
 feature through with Marshal") and **New agent** ("A coding agent working in a
@@ -1280,6 +1292,24 @@ What it must not be used for:
 selection shows). It fades in only, so there are never two of anything. It is
 not for loading giving way to content, which is a first load, nor for text that
 changes while it is being read, such as streaming output.
+
+### `Peek` (added for a quick outline of a work item)
+
+What it is: a bubble with more than a line to say about the row beneath the
+pointer, built on `RawTooltip` beside `Tip`. It opens after the same 500 ms
+hover, takes no pointer events, stays inside the window and gives way to a
+`Tip` inside its target. The bubble is `Layout.peek` wide, or the window less
+`Space.s8` each side, and is clipped to the window.
+
+When to use it: several facts about a row, not a control — today the work
+item's outline on Work and Now. It opens beside a row in Work's narrow column
+and under a wide row, or above it when only that side has room.
+
+What it must not be used for:
+
+- A control's name or consequence. That is a `Tip`.
+- Anything a click inside the bubble should reach: it lets pointer events pass
+  through, and what it shows is a fact the row's page already holds.
 
 ### Accounts (added for team accounts)
 

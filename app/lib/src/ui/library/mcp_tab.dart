@@ -331,7 +331,9 @@ class _ClientDetailState extends State<_ClientDetail> {
   /// One project's grant, edited against the version it was read with.
   List<Widget> _grantEditor(BuildContext context) {
     final e = Ember.of(context);
-    if (_loading) return const [StateMessage.loading(lines: 3)];
+    if (_loading) {
+      return const [StateMessage.loading(shape: LoadingShape.rows, lines: 3)];
+    }
     final grant = _grant;
     if (grant == null) return const [];
     RowItem toggle(String name, String description, bool value, String key) =>

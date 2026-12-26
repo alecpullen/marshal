@@ -21,7 +21,19 @@ class PhoneRow extends StatelessWidget {
     this.statusTip,
     this.tail = const RowTail(),
     this.warning,
+    this.outline,
+    this.outlineListenable,
+    this.onHold,
   });
+
+  /// What the held sheet draws above the actions, when the row has one.
+  final WidgetBuilder? outline;
+
+  /// Redraws the open sheet's [outline] when it changes.
+  final Listenable? outlineListenable;
+
+  /// Runs as the sheet opens: asks for what [outline] shows when it arrives.
+  final VoidCallback? onHold;
 
   /// The priority and the *Moved* dot, at the end of the sentence's line.
   final RowTail tail;
@@ -56,50 +68,67 @@ class PhoneRow extends StatelessWidget {
     onTap: action.onTap!,
   );
 
+  Widget? _outlined(BuildContext context) {
+    final build = outline;
+    if (build == null) return null;
+    final live = outlineListenable;
+    return live == null
+        ? build(context)
+        : ListenableBuilder(
+            listenable: live,
+            builder: (context, _) => build(context),
+          );
+  }
+
   Future<void> _hold(BuildContext context) async {
+    onHold?.call();
     final every = allActions?.call(context) ?? actions;
     final chosen = await Sheet.show<VoidCallback>(
       context,
       Sheet(
         title: title,
         child: Builder(
-          builder: (sheet) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Btn(
-                'Open',
-                expand: true,
-                onTap: () => Navigator.pop(sheet, onOpen),
-              ),
-              for (final action in every) ...[
-                const SizedBox(height: Space.s8),
-                if (action.primary)
-                  Btn.primary(
-                    action.label,
-                    expand: true,
-                    onTap: action.onTap == null
-                        ? null
-                        : () => Navigator.pop(sheet, action.onTap),
-                  )
-                else
-                  Btn(
-                    action.label,
-                    expand: true,
-                    onTap: action.onTap == null
-                        ? null
-                        : () => Navigator.pop(sheet, action.onTap),
-                  ),
-                if (action.onTap == null && action.note != null) ...[
-                  const SizedBox(height: Space.s4),
-                  Text(
-                    action.note!,
-                    style: Ember.of(sheet).small.tint(Ember.of(sheet).muted),
-                  ),
+          builder: (sheet) {
+            final view = _outlined(sheet);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (view != null) ...[view, const SizedBox(height: Space.s16)],
+                Btn(
+                  'Open',
+                  expand: true,
+                  onTap: () => Navigator.pop(sheet, onOpen),
+                ),
+                for (final action in every) ...[
+                  const SizedBox(height: Space.s8),
+                  if (action.primary)
+                    Btn.primary(
+                      action.label,
+                      expand: true,
+                      onTap: action.onTap == null
+                          ? null
+                          : () => Navigator.pop(sheet, action.onTap),
+                    )
+                  else
+                    Btn(
+                      action.label,
+                      expand: true,
+                      onTap: action.onTap == null
+                          ? null
+                          : () => Navigator.pop(sheet, action.onTap),
+                    ),
+                  if (action.onTap == null && action.note != null) ...[
+                    const SizedBox(height: Space.s4),
+                    Text(
+                      action.note!,
+                      style: Ember.of(sheet).small.tint(Ember.of(sheet).muted),
+                    ),
+                  ],
                 ],
               ],
-            ],
-          ),
+            );
+          },
         ),
       ),
     );

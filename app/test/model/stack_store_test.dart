@@ -137,6 +137,40 @@ void main() {
     store.dispose();
   });
 
+  test('a store is connecting until its first read ends', () async {
+    final sequence = _Sequence.load('turn-arrives.json');
+    final held = Completer<StackSnapshot>();
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (sessionId, subagentId) => held.future,
+      events: () => _RecordedStream(<String>[]),
+    );
+    store.start();
+    expect(store.status, StackStatus.loading);
+    expect(store.connecting, isTrue);
+    held.complete(sequence.snapshot);
+    await _settleAll();
+    expect(store.status, StackStatus.ready);
+    expect(store.connecting, isFalse);
+    store.dispose();
+
+    final failed = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (sessionId, subagentId) async =>
+          throw BridgeFailure(500, '{"error":"boom"}'),
+    );
+    await failed.refresh();
+    expect(failed.status, StackStatus.error);
+    expect(failed.connecting, isFalse);
+    failed.dispose();
+
+    final seeded = StackStore.seeded(sequence.snapshot);
+    expect(seeded.connecting, isFalse);
+    seeded.dispose();
+  });
+
   test('in-order patch applies', () async {
     final sequence = _Sequence.load('turn-arrives.json');
     final fetcher = _Fetcher(sequence.snapshot);

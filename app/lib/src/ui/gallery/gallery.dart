@@ -204,6 +204,7 @@ class _GalleryState extends State<Gallery> {
           _fullHeightSheet(context),
         ]),
         ..._section('Tip', [_tip(e)]),
+        ..._section('Peek', [_peek()]),
         ..._section('Factory Floor', _factoryFloor(e)),
         ..._section('SectionPage', [_sectionPage()]),
       ],
@@ -2523,6 +2524,10 @@ class _GalleryState extends State<Gallery> {
 
   List<Widget> _states() => [
     const StateMessage.loading(),
+    // Each loading shape, drawn through LoadingPlaceholder by StateMessage.
+    for (final shape in LoadingShape.values)
+      if (shape != LoadingShape.lines)
+        StateMessage.loading(shape: shape, lines: 4),
     StateMessage.empty(
       message: 'Agents you start in this project appear here.',
       action: StateAction('Start an agent', onTap: () {}),
@@ -3299,6 +3304,26 @@ class _GalleryState extends State<Gallery> {
         child: Text('12m ago', style: e.monoSmall.tint(e.muted)),
       ),
     ],
+  );
+
+  /// The bubble a row opens to say several facts about itself.
+  Widget _peek() => Peek(
+    builder: (context) {
+      final e = Ember.of(context);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('Restack after the rebase', style: e.bodyStrong),
+          const SizedBox(height: Space.s4),
+          Text(
+            'Builder, reviewer, plan and checks.',
+            style: e.small.tint(e.muted),
+          ),
+        ],
+      );
+    },
+    child: Text('Rest on this row', style: Ember.of(context).small),
   );
 
   /// The gallery DAG's three nodes: each carries its status in words and its

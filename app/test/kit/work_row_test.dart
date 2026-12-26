@@ -163,6 +163,7 @@ void main() {
     RowWarning? warning,
     bool selected = false,
     bool flush = false,
+    bool peeked = false,
     List<AskAction> actions = const [],
     VoidCallback? onTap,
     double width = 360,
@@ -180,6 +181,7 @@ void main() {
         selected: selected,
         form: form,
         flush: flush,
+        peeked: peeked,
         actions: actions,
         onTap: onTap,
         tail: tail,
@@ -393,6 +395,8 @@ void main() {
         tester.widgetList<Tip>(find.byType(Tip)).map((tip) => tip.message);
     await pumpKit(tester, tailed(sentence: long, width: 300));
     expect(tips(), contains(long));
+    await pumpKit(tester, tailed(sentence: long, width: 300, peeked: true));
+    expect(tips(), isNot(contains(long)));
     await pumpKit(tester, tailed(sentence: 'Reading', width: 300));
     expect(tips(), isNot(contains('Reading')));
   });

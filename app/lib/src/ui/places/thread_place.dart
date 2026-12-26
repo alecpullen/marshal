@@ -1026,6 +1026,7 @@ class ThreadPlaceState extends State<ThreadPlace> {
           : ThreadComposer(
               model: composer,
               view: _view,
+              connection: _store,
               agentOptions: _options,
               agentTitle: (widget.thread.agent ?? '').trim().isEmpty
                   ? null

@@ -17,8 +17,10 @@ import (
 
 	"marshal/internal/app/config"
 	"marshal/internal/credentials"
+	"marshal/internal/credentials/signins"
 	"marshal/internal/daemon"
 	"marshal/internal/llm/provider"
+	"marshal/internal/oauth"
 	"marshal/web/bridge"
 	"marshal/web/bridge/contract/checks"
 )
@@ -356,7 +358,7 @@ func providerFacts(ctx context.Context, cfg config.Config) []checks.ProviderFact
 		switch {
 		case strings.EqualFold(strings.TrimSpace(pc.Auth), "oauth"):
 			fact.Kind = "subscription"
-			fact.HasToken, fact.KeyringErr = storedSubscriptionToken(ctx, name)
+			fact.HasToken, fact.TokenPlace, fact.KeyringErr = storedSubscriptionToken(ctx, name)
 		case isLocalProvider(pc):
 			fact.Kind = "local"
 			fact.ProbeErr = probeErrText(daemonCheckProbeEndpoint(ctx, fact.Endpoint))
@@ -372,43 +374,69 @@ func providerFacts(ctx context.Context, cfg config.Config) []checks.ProviderFact
 }
 
 // storedSubscriptionToken reports whether a subscription token is stored for
-// name, and why the credential store could not be opened when it could not.
+// name, where it is kept, and why the credential store could not be opened when
+// it could not.
 //
 // It reads the stored token set without refreshing it: a check must not perform
 // a token rotation as a side effect, and a token that is present but stale is
 // the refresh worker's business, not this report's.
-func storedSubscriptionToken(ctx context.Context, name string) (bool, string) {
-	auth, err := provider.NewAuthResolver(func(service string) (credentials.Store, error) {
-		resolver := daemonCheckAuth()
-		if resolver == nil {
-			return nil, credentials.ErrKeyringUnavailable
-		}
-		return resolver.OpenStore(service)
-	})
-	if err != nil {
-		return false, keyringReason(err)
+func storedSubscriptionToken(ctx context.Context, name string) (bool, string, string) {
+	auth := daemonCheckAuth()
+	if auth == nil {
+		return false, "", keyringReason(credentials.ErrKeyringUnavailable)
 	}
 	engine, err := auth.CodexOAuthEngine(name)
 	if err != nil {
-		return false, keyringReason(err)
+		return false, "", keyringReason(err)
 	}
 	token, err := engine.LoadToken(ctx)
 	if err != nil {
-		return false, keyringReason(err)
+		return false, "", keyringReason(err)
 	}
-	return token != nil, ""
+	if token == nil {
+		return false, "", ""
+	}
+	return true, subscriptionTokenPlace(engine), ""
+}
+
+// subscriptionTokenPlace asks the engine's store which place answers for its
+// key. A store that cannot say leaves the place unstated.
+func subscriptionTokenPlace(engine *oauth.Engine) string {
+	if engine == nil || engine.Store == nil {
+		return ""
+	}
+	store, ok := engine.Store.(interface {
+		Where(string) (signins.Place, error)
+	})
+	if !ok {
+		return ""
+	}
+	place, err := store.Where(engine.StorageKey)
+	if err != nil {
+		return ""
+	}
+	switch place {
+	case signins.File:
+		return "file"
+	case signins.Keychain:
+		return "keyring"
+	default:
+		return ""
+	}
 }
 
 // keyringReason is a store failure in the operator's terms: a store this
 // account cannot reach is the fact worth reporting, and the underlying error
 // text is kept because it names the backend that failed. It never holds a
-// credential.
+// credential. Where nothing would take a sign-in, it names the setting that
+// lets a private file take it.
 func keyringReason(err error) string {
 	if err == nil {
 		return ""
 	}
 	if errors.Is(err, credentials.ErrKeyringUnavailable) {
-		return "no OS keyring is reachable from the daemon's account, so a subscription token cannot be stored or refreshed there"
+		return "no OS keyring is reachable from the daemon's account, so a subscription token cannot be stored or refreshed there. " +
+			`Set sign_ins = "file" under [credentials] to keep it in a private file.`
 	}
 	return strings.TrimSpace(err.Error())
 }

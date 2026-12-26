@@ -840,7 +840,10 @@ class _DaemonUpdate extends StatelessWidget {
       // flight and a host never asked both are. Neither is an empty answer.
       if (error.isEmpty) {
         if (!drain.reachable || drain.reading) {
-          return const StateMessage.loading(lines: 3);
+          return const StateMessage.loading(
+            shape: LoadingShape.fields,
+            lines: 3,
+          );
         }
         if (drain.control != HostDrainControl.unavailable) {
           return StateMessage.empty(

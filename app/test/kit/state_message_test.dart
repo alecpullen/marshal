@@ -18,6 +18,49 @@ void main() {
     expect(tester.hasRunningAnimations, isFalse);
   });
 
+  testWidgets('each shape says Loading and nothing else', (tester) async {
+    final handle = tester.ensureSemantics();
+    for (final shape in LoadingShape.values) {
+      await pump(tester, StateMessage.loading(shape: shape, lines: 4));
+      expect(
+        find.bySemanticsLabel('Loading'),
+        findsOneWidget,
+        reason: '$shape says Loading once',
+      );
+      expect(find.byType(Text), findsNothing, reason: '$shape draws no text');
+      expect(tester.hasRunningAnimations, isFalse, reason: '$shape is still');
+    }
+    handle.dispose();
+  });
+
+  testWidgets('each shape fits a short space', (tester) async {
+    for (final shape in LoadingShape.values) {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 320,
+          height: 60,
+          child: StateMessage.loading(shape: shape, lines: 8),
+        ),
+        width: 400,
+        height: 200,
+      );
+      expect(tester.takeException(), isNull, reason: '$shape in a short box');
+    }
+  });
+
+  testWidgets('each shape fits a list', (tester) async {
+    for (final shape in LoadingShape.values) {
+      await pumpKit(
+        tester,
+        ListView(children: [StateMessage.loading(shape: shape, lines: 4)]),
+        width: 480,
+        height: 400,
+      );
+      expect(tester.takeException(), isNull, reason: '$shape in a ListView');
+    }
+  });
+
   testWidgets('empty: one sentence and one action', (tester) async {
     var started = 0;
     await pump(

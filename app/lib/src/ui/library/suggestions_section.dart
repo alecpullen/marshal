@@ -153,7 +153,7 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
     final Widget body;
     switch (widget.state) {
       case StateKind.loading:
-        body = const StateMessage.loading(lines: 3);
+        body = const StateMessage.loading(shape: LoadingShape.rows, lines: 3);
       case StateKind.empty:
         body = StateMessage.empty(
           message:
@@ -184,7 +184,10 @@ class _SuggestionsSectionState extends State<SuggestionsSection> {
       case null:
         if (pending.isEmpty && resolved.isEmpty) {
           if (model.loading && !model.loaded) {
-            body = const StateMessage.loading(lines: 3);
+            body = const StateMessage.loading(
+              shape: LoadingShape.rows,
+              lines: 3,
+            );
           } else if (model.error != null) {
             body = StateMessage.error(message: model.error!, retry: retry);
           } else {

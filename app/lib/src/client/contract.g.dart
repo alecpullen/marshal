@@ -28068,6 +28068,77 @@ class ProviderKey {
   }
 }
 
+/// ProviderSignIn is where a subscription's sign-in stands: the answer of
+/// GET, POST and DELETE /api/models/providers/{name}/sign-in.
+class ProviderSignIn {
+  const ProviderSignIn({
+    required this.state,
+    this.url,
+    this.code,
+    this.expiresAt,
+    this.reason,
+    this.message,
+    this.kept,
+    this.plan,
+  });
+
+  /// State is "out", "waiting", "in" or "failed". "failed" is only the last
+  /// attempt's; it is "in" when an older sign-in still stands.
+  final String state;
+  /// URL, Code and ExpiresAt are set while State is "waiting".
+  final String? url;
+  final String? code;
+  final String? expiresAt;
+  /// Reason is why the last attempt failed: "expired", "refused",
+  /// "unavailable", "storage" or "network". Message is its sentence.
+  final String? reason;
+  final String? message;
+  /// Kept is "keychain" or "file": where the sign-in is, or would go.
+  final String? kept;
+  /// Plan is the subscription's plan, when known.
+  final String? plan;
+
+  factory ProviderSignIn.fromJson(Map<String, dynamic> json) {
+    return ProviderSignIn(
+      state: json['state'] as String,
+      url: json['url'] as String?,
+      code: json['code'] as String?,
+      expiresAt: json['expiresAt'] as String?,
+      reason: json['reason'] as String?,
+      message: json['message'] as String?,
+      kept: json['kept'] as String?,
+      plan: json['plan'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['state'] = state;
+    if (url != null) {
+      json['url'] = url;
+    }
+    if (code != null) {
+      json['code'] = code;
+    }
+    if (expiresAt != null) {
+      json['expiresAt'] = expiresAt;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (message != null) {
+      json['message'] = message;
+    }
+    if (kept != null) {
+      json['kept'] = kept;
+    }
+    if (plan != null) {
+      json['plan'] = plan;
+    }
+    return json;
+  }
+}
+
 /// ProviderTemplate is one entry of the provider catalog a client offers when
 /// someone adds a provider: GET /api/models/templates' answer, one per entry.
 /// The fields and their JSON are the agent's own (acpwire.ProviderTemplate), so

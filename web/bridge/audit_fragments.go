@@ -246,6 +246,8 @@ var auditFragments = map[string]auditFragment{
 	"PUT /api/models/providers/{name}/key":       {Fragment: "set a model provider's key"},
 	"PUT /api/models/routing":                    {Fragment: "changed the model routing"},
 	"POST /api/models/probe":                     {Fragment: "probed a model"},
+	"POST /api/models/providers/{name}/sign-in":   {Fragment: "started a provider sign-in"},
+	"DELETE /api/models/providers/{name}/sign-in": {Fragment: "signed a provider out"},
 	"POST /api/push/key/rotate":                  {Fragment: "rotated the push key"},
 	"POST /api/push/subscriptions":               {Fragment: "added a push subscription"},
 	"PUT /api/push/subscriptions/{id}":           {Fragment: "changed a push subscription"},

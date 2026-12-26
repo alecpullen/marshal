@@ -149,6 +149,26 @@ type ProviderKey struct {
 	Key string `json:"key"`
 }
 
+// ProviderSignIn is where a subscription's sign-in stands: the answer of
+// GET, POST and DELETE /api/models/providers/{name}/sign-in.
+type ProviderSignIn struct {
+	// State is "out", "waiting", "in" or "failed". "failed" is only the last
+	// attempt's; it is "in" when an older sign-in still stands.
+	State string `json:"state"`
+	// URL, Code and ExpiresAt are set while State is "waiting".
+	URL       string `json:"url,omitempty"`
+	Code      string `json:"code,omitempty"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+	// Reason is why the last attempt failed: "expired", "refused",
+	// "unavailable", "storage" or "network". Message is its sentence.
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+	// Kept is "keychain" or "file": where the sign-in is, or would go.
+	Kept string `json:"kept,omitempty"`
+	// Plan is the subscription's plan, when known.
+	Plan string `json:"plan,omitempty"`
+}
+
 // ProviderTemplate is one entry of the provider catalog a client offers when
 // someone adds a provider: GET /api/models/templates' answer, one per entry.
 // The fields and their JSON are the agent's own (acpwire.ProviderTemplate), so

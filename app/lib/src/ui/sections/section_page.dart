@@ -431,10 +431,11 @@ class _DetailActions<T> extends StatelessWidget {
           runSpacing: Space.s8,
           children: [
             Btn.primary(
-              saving ? 'Saving' : 'Save',
+              saving ? 'Saving…' : 'Save',
               onTap: saving || !model.hasUnsavedEdits
                   ? null
                   : () => _save(context),
+              reason: model.hasUnsavedEdits ? null : 'Nothing has changed',
             ),
             Btn('Cancel', onTap: saving ? null : () => _close(context)),
             if (state == SaveState.stale)

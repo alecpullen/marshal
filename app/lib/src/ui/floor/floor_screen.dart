@@ -2623,12 +2623,11 @@ class _FloorScreenState extends State<FloorScreen> {
       HoldAsk ask,
       ({bool enabled, String? reason}) offer,
     ) {
-      final button = Btn(
+      return Btn(
         label,
         onTap: offer.enabled ? () => unawaited(_runBulk(rows, ask)) : null,
+        reason: offer.enabled ? null : (offer.reason ?? 'Not offered'),
       );
-      if (offer.enabled) return button;
-      return Tip(message: offer.reason ?? 'Not offered', child: button);
     }
 
     return Padding(

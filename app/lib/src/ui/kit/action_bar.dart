@@ -41,8 +41,21 @@ class ActionBar extends StatelessWidget {
   }
 
   Widget _button(AskAction action, {required bool expand}) => action.primary
-      ? Btn.primary(action.label, expand: expand, onTap: action.onTap)
-      : Btn(action.label, expand: expand, tall: true, onTap: action.onTap);
+      ? Btn.primary(
+          action.label,
+          expand: expand,
+          onTap: action.onTap,
+          reason: action.onTap == null ? action.note : null,
+          reasonShown: true,
+        )
+      : Btn(
+          action.label,
+          expand: expand,
+          tall: true,
+          onTap: action.onTap,
+          reason: action.onTap == null ? action.note : null,
+          reasonShown: true,
+        );
 
   @override
   Widget build(BuildContext context) {

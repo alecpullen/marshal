@@ -185,20 +185,39 @@ class ReviewHead extends StatelessWidget {
       runSpacing: Space.s8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Btn.primary('Review changes', onTap: onReviewChanges),
+        Btn.primary(
+          'Review changes',
+          onTap: onReviewChanges,
+          reason: onReviewChanges == null
+              ? 'There is no change to review here'
+              : null,
+        ),
         // The same rule the card follows: a factory item's merge needs the
         // reviewed identity F6's work items carry, so it is not offered.
         if (pull.fromFactoryItem)
-          Tip(message: workItemMergeNote, child: const Btn('Merge'))
+          Btn('Merge', reason: workItemMergeNote)
         else
-          Btn('Merge', onTap: onMerge),
-        Btn('Open on forge', icon: Glyphs.arrow_up_right, onTap: onOpenOnForge),
+          Btn(
+            'Merge',
+            onTap: onMerge,
+            reason: onMerge == null
+                ? 'This pull request cannot be merged here'
+                : null,
+          ),
+        Btn(
+          'Open on forge',
+          icon: Glyphs.arrow_up_right,
+          onTap: onOpenOnForge,
+          reason: onOpenOnForge == null
+              ? 'This pull request has no forge link'
+              : null,
+        ),
         if (sendBack == null)
-          Tip(
-            message:
+          const Btn(
+            'Send back',
+            reason:
                 'The agent that shipped this has ended, so there is nothing '
                 'to send it back to',
-            child: const Btn('Send back'),
           )
         else
           Btn('Send back', onTap: sendBack),

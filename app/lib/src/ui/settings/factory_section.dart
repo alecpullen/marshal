@@ -235,12 +235,15 @@ class FactorySection extends StatelessWidget {
       Align(
         alignment: Alignment.centerLeft,
         child: Btn.primary(
-          model.saving ? 'Saving' : 'Save the lanes',
+          model.saving ? 'Saving…' : 'Save the lanes',
           onTap:
               (model.hasUnsavedEdits || model.hasUnsavedHostEdits) &&
                   !model.saving
               ? model.save
               : null,
+          reason: model.hasUnsavedEdits || model.hasUnsavedHostEdits
+              ? null
+              : 'Nothing has changed',
         ),
       ),
       if (note != null) ...[
@@ -492,7 +495,17 @@ class _AddHostLanesState extends State<_AddHostLanes> {
         const SizedBox(height: Space.s8),
         Align(
           alignment: Alignment.centerLeft,
-          child: Btn('Add the host\'s lanes', onTap: ready ? _add : null),
+          child: Btn(
+            'Add the host\'s lanes',
+            onTap: ready ? _add : null,
+            reason: ready
+                ? null
+                : model.saving
+                ? 'The lanes are being saved'
+                : name.isEmpty
+                ? 'Type a host name first'
+                : 'That host already has lanes here',
+          ),
         ),
       ],
     );

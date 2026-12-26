@@ -87,12 +87,20 @@ class MarshalDecisionCard extends StatelessWidget {
 
   List<AskAction> _actions() => [
     for (final (index, option) in decision.options.indexed)
-      AskAction(
-        decision.sending == option.id ? 'Sending…' : option.label,
-        primary: index == 0 && option.recommended,
-        note: decision.blocked,
-        onTap: !decision.canAnswer ? null : _press(option),
-      ),
+      () {
+        final tap = !decision.canAnswer ? null : _press(option);
+        return AskAction(
+          decision.sending == option.id ? 'Sending…' : option.label,
+          primary: index == 0 && option.recommended,
+          note: tap != null
+              ? decision.blocked
+              : decision.blocked ??
+                    (option.opensItem != null && onOpenItem == null
+                        ? 'This item cannot be opened here'
+                        : 'This decision cannot be answered here'),
+          onTap: tap,
+        );
+      }(),
   ];
 
   VoidCallback? _press(MarshalOptionView option) {
@@ -106,10 +114,16 @@ class MarshalDecisionCard extends StatelessWidget {
   }
 
   static Widget _stacked(AskAction action) {
+    final reason = action.onTap == null ? action.note : null;
     final button = action.primary
-        ? Btn.primary(action.label, expand: true, onTap: action.onTap)
-        : Btn(action.label, expand: true, onTap: action.onTap);
-    final note = action.note;
+        ? Btn.primary(
+            action.label,
+            expand: true,
+            onTap: action.onTap,
+            reason: reason,
+          )
+        : Btn(action.label, expand: true, onTap: action.onTap, reason: reason);
+    final note = action.onTap == null ? null : action.note;
     return note == null ? button : Tip(message: note, child: button);
   }
 }

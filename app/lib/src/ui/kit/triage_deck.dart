@@ -206,15 +206,23 @@ class TriageCard extends StatelessWidget {
   }
 
   Widget _deckAction(AskAction action, {required double height}) {
+    final reason = action.onTap == null ? action.note : null;
     final button = action.primary
         ? Btn.primary(
             action.label,
             expand: true,
             height: height,
             onTap: action.onTap,
+            reason: reason,
           )
-        : Btn(action.label, expand: true, height: height, onTap: action.onTap);
-    final note = action.note;
+        : Btn(
+            action.label,
+            expand: true,
+            height: height,
+            onTap: action.onTap,
+            reason: reason,
+          );
+    final note = action.onTap == null ? null : action.note;
     return note == null ? button : Tip(message: note, child: button);
   }
 }

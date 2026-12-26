@@ -96,6 +96,11 @@ class ConnectionsSection extends StatelessWidget {
           onTap: _canAddProvider
               ? () => unawaited(_addProvider(context))
               : null,
+          reason: _canAddProvider
+              ? null
+              : model.canWrite
+              ? 'Connect to this host before adding a provider'
+              : 'This host is read-only',
         ),
       ],
       emptyMessage:

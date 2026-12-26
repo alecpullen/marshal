@@ -203,6 +203,43 @@ egress = ["proxy.golang.org"]
     );
   });
 
+  testWidgets('the disabled Publish says what would enable it', (tester) async {
+    String tip() => tester
+        .widget<Tip>(
+          find.ancestor(of: find.text('Publish'), matching: find.byType(Tip)),
+        )
+        .message;
+
+    final failed = _Scripted({
+      'GET /api/workspaces/go-service/builds': Response(
+        status: 200,
+        body: buildsJson('failed'),
+      ),
+    });
+    final model = EnvironmentModel(
+      name: 'go-service',
+      source: source,
+      client: BridgeClient(failed),
+    );
+    addTearDown(model.dispose);
+    await model.refreshBuilds();
+    await pump(tester, EnvironmentDesigner(model: model));
+    expect(tip(), 'The newest build has not passed');
+
+    failed.replies['GET /api/workspaces/go-service/builds'] = Response(
+      status: 200,
+      body: buildsJson('ok'),
+    );
+    await model.refreshBuilds();
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(EditableText),
+      '$source\n[setup]\nrun = "make test"\n',
+    );
+    await tester.pumpAndSettle();
+    expect(tip(), 'Save your edits first');
+  });
+
   testWidgets('a table written twice says both of its line ranges', (
     tester,
   ) async {

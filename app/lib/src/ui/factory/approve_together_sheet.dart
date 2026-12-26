@@ -302,6 +302,18 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
   bool get _blocked =>
       _running || _discarding || _checking || _lost || _missing.isNotEmpty;
 
+  /// Why nothing may be sent now, in words the button's tooltip shows.
+  String? get _blockedReason {
+    if (_missing.isNotEmpty) {
+      return 'The reviewed set has changed; check it again first';
+    }
+    if (_lost) return 'Check the set again first';
+    if (_checking) return 'The set is being checked';
+    if (_running) return 'An approval is under way';
+    if (_discarding) return 'The drafts are being discarded';
+    return null;
+  }
+
   bool _isApproved(String id) =>
       _steps[id]?.state == ProgrammeStepState.approved;
 
@@ -703,6 +715,11 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                               ? 'Approve the selected'
                               : 'Approve the ${selected.length} selected')),
               onTap: _blocked || selected.isEmpty ? null : () => _run(selected),
+              reason: selected.isEmpty && !_blocked
+                  ? 'Choose at least one draft'
+                  : _checking || _running || _discarding
+                  ? null
+                  : _blockedReason,
             ),
             // The Floor's whole-list action is a host-wide set; a reviewed
             // set names its own count and host instead, so the button never
@@ -714,6 +731,11 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
               onTap: _blocked || unapproved.isEmpty
                   ? null
                   : () => _run(unapproved),
+              reason: unapproved.isEmpty && !_blocked
+                  ? 'Nothing is left to approve'
+                  : _checking || _running || _discarding
+                  ? null
+                  : _blockedReason,
             ),
             if (widget.onDiscard != null)
               // The same drafts the approve buttons act on, thrown away
@@ -724,12 +746,23 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                 onTap: _blocked || _discardTargets.isEmpty
                     ? null
                     : () => _discard(_discardTargets),
+                reason: _discarding
+                    ? null
+                    : _blockedReason ??
+                          (_discardTargets.isEmpty
+                              ? 'There is nothing to discard'
+                              : null),
               ),
             Btn(
               'Close',
               onTap: _running || _discarding
                   ? null
                   : () => Navigator.of(context).maybePop(),
+              reason: _running
+                  ? 'An approval is under way'
+                  : _discarding
+                  ? 'The drafts are being discarded'
+                  : null,
             ),
           ],
         ),
@@ -795,6 +828,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
             Btn(
               'Approve the rest',
               onTap: _blocked ? null : () => _run(retryIds),
+              reason: _blockedReason,
             ),
           ],
         ],
@@ -999,6 +1033,7 @@ class _ApproveTogetherSheetState extends State<ApproveTogetherSheet> {
                   Btn(
                     'Edges',
                     onTap: _blocked ? null : () => _editEdges(draft),
+                    reason: _blockedReason,
                   ),
                 ],
               ],

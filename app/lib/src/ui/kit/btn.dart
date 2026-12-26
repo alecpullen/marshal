@@ -29,6 +29,8 @@ class Btn extends StatelessWidget {
     this.tall = false,
     this.height,
     this.semanticLabel,
+    this.reason,
+    this.reasonShown = false,
   }) : primary = false;
 
   /// The one primary action in its group: filled with `accent`.
@@ -42,6 +44,8 @@ class Btn extends StatelessWidget {
     this.tall = false,
     this.height,
     this.semanticLabel,
+    this.reason,
+    this.reasonShown = false,
   }) : primary = true,
        selected = false,
        opens = false;
@@ -87,14 +91,27 @@ class Btn extends StatelessWidget {
   /// The least height, when a deck card asks for more than the usual one.
   final double? height;
 
+  /// Why the button cannot be pressed, said in a [Tip] while [onTap] is null
+  /// (spec T4). Ignored while it can be.
+  final String? reason;
+
+  /// Whether the reason is already in words beside the button, so it needs no
+  /// tooltip.
+  final bool reasonShown;
+
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
     final field = expand && opens;
+    final disabledReason =
+        onTap == null && !reasonShown && (reason?.trim().isNotEmpty ?? false)
+        ? reason!.trim()
+        : null;
     final control = Press(
       onTap: onTap,
       semanticLabel: semanticLabel,
+      semanticHint: disabledReason,
       builder: (context, state) {
         final filled = primary && state.enabled;
         final chosen = selected && !primary;
@@ -175,6 +192,9 @@ class Btn extends StatelessWidget {
       },
     );
     // Over the control, not inside it, so the tooltip is the control's own.
+    if (disabledReason != null) {
+      return Tip(message: disabledReason, child: control);
+    }
     if (semanticLabel case final name? when label.isEmpty) {
       return Tip(message: name, child: control);
     }

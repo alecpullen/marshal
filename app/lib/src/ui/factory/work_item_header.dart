@@ -277,10 +277,11 @@ class WorkItemHeader extends StatelessWidget {
     // A disabled acceptance is never primary: only an answer the bridge would
     // take is (design C5).
     final filled = primary && action.primary;
+    final reason = action.onTap == null ? action.note : null;
     final button = filled
-        ? Btn.primary(action.label, onTap: action.onTap)
-        : Btn(action.label, onTap: action.onTap);
-    final note = action.note;
+        ? Btn.primary(action.label, onTap: action.onTap, reason: reason)
+        : Btn(action.label, onTap: action.onTap, reason: reason);
+    final note = action.onTap == null ? null : action.note;
     return note == null ? button : Tip(message: note, child: button);
   }
 }

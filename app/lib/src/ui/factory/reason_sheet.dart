@@ -126,17 +126,13 @@ class _ReasonSheetState extends State<ReasonSheet> {
   Widget _primary(bool ready) {
     final blocked = widget.blocked;
     if (blocked != null) {
-      return Tip(
-        message: blocked,
-        child: Btn.primary(widget.primary, onTap: null),
-      );
+      return Btn.primary(widget.primary, reason: blocked);
     }
     final why = widget.required;
-    final button = Btn.primary(
+    return Btn.primary(
       widget.primary,
       onTap: why == null || ready ? _send : null,
+      reason: why != null && !ready ? why : null,
     );
-    if (why == null || ready) return button;
-    return Tip(message: why, child: button);
   }
 }

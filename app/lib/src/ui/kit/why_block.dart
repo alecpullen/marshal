@@ -120,10 +120,11 @@ class WhyBlock extends StatelessWidget {
   }
 
   Widget _action(AskAction action) {
+    final reason = action.onTap == null ? action.note : null;
     final button = action.primary
-        ? Btn.primary(action.label, onTap: action.onTap)
-        : Btn(action.label, onTap: action.onTap);
-    final note = action.note;
+        ? Btn.primary(action.label, onTap: action.onTap, reason: reason)
+        : Btn(action.label, onTap: action.onTap, reason: reason);
+    final note = action.onTap == null ? null : action.note;
     return note == null ? button : Tip(message: note, child: button);
   }
 }

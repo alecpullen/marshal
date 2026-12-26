@@ -29,6 +29,7 @@ class Press extends StatefulWidget {
     required this.builder,
     this.radius = Radii.control,
     this.semanticLabel,
+    this.semanticHint,
     this.selected = false,
     this.ringInside = false,
   });
@@ -44,6 +45,10 @@ class Press extends StatefulWidget {
   /// The control's name for assistive technology, when its visible label
   /// is not enough (an icon-only control).
   final String? semanticLabel;
+
+  /// A hint for assistive technology, such as why a disabled control cannot be
+  /// pressed.
+  final String? semanticHint;
 
   /// Reported to assistive technology for a selected tab or row.
   final bool selected;
@@ -97,6 +102,7 @@ class _PressState extends State<Press> {
       enabled: enabled,
       selected: widget.selected,
       label: widget.semanticLabel,
+      hint: widget.semanticHint,
       child: FocusableActionDetector(
         enabled: enabled,
         mouseCursor: enabled

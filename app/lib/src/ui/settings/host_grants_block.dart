@@ -217,8 +217,15 @@ class _HostGrantsBlockState extends State<HostGrantsBlock> {
             Align(
               alignment: Alignment.centerLeft,
               child: Btn.primary(
-                model.busy ? 'Granting' : 'Grant factory work',
+                model.busy ? 'Granting…' : 'Grant factory work',
                 onTap: ready ? _grant : null,
+                reason: ready
+                    ? null
+                    : model.busy
+                    ? 'The grant is being sent'
+                    : _origin.text.trim().isEmpty
+                    ? 'Type an origin first'
+                    : 'Type a project first',
               ),
             ),
           ],

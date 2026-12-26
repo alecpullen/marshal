@@ -93,6 +93,28 @@ void main() {
     expect(asked, hasLength(1));
   });
 
+  testWidgets('the disabled Approve says what would enable it', (tester) async {
+    await pumpKit(
+      tester,
+      ApproveTogetherSheet(
+        drafts: [draft('wo-1')],
+        approve: (ids) => allApproved(ids, []),
+      ),
+      height: 900,
+    );
+    String tip(String label) => tester
+        .widget<Tip>(
+          find.ancestor(of: find.text(label).first, matching: find.byType(Tip)),
+        )
+        .message;
+
+    expect(tip('Approve the selected'), 'Choose at least one draft');
+
+    await tester.tap(find.text('Approve all'));
+    await tester.pumpAndSettle();
+    expect(tip('Approve all'), 'Nothing is left to approve');
+  });
+
   testWidgets('a partial approval offers the rest', (tester) async {
     final asked = <List<String>>[];
     await pumpKit(

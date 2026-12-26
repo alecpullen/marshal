@@ -141,9 +141,9 @@ class _NewWorkFormState extends State<NewWorkForm> {
               children: [
                 for (final kind in NewWorkKind.values)
                   kind.planned
-                      ? Tip(
-                          message: 'Not available yet',
-                          child: Btn(kind.word, onTap: null),
+                      ? Btn(
+                          kind.word,
+                          reason: 'This kind of work cannot be started yet',
                         )
                       : model.kind == kind
                       ? Btn.primary(

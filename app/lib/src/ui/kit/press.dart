@@ -169,9 +169,15 @@ class _PressState extends State<Press> {
               if (event.buttons != kPrimaryButton) return;
               _tellIntent();
             },
-            // A touch has no hover-exit: let the next tap tell it again.
-            onPointerUp: (_) => _told = false,
-            onPointerCancel: (_) => _told = false,
+            // A touch has no hover-exit: let the next tap tell it again. A
+            // mouse that is still resting on the control keeps it told, as
+            // the doc promises.
+            onPointerUp: (_) {
+              if (!_hovered) _told = false;
+            },
+            onPointerCancel: (_) {
+              if (!_hovered) _told = false;
+            },
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTap,

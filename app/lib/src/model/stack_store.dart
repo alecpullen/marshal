@@ -370,6 +370,10 @@ class StackStore extends ChangeNotifier {
       return;
     }
     if (_disposed || _nodes.isNotEmpty) return;
+    // A live answer that arrived first is the transcript, even when it is
+    // empty: a late saved answer must not replace it, or the store would look
+    // kept and wait for a live read that has already happened.
+    if (_status == StackStatus.ready && _keptSince == null) return;
     if (answer.state != 'saved') return;
     final stack = answer.stack;
     if (stack == null) return;

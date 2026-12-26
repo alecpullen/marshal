@@ -974,6 +974,40 @@ void main() {
     store.dispose();
   });
 
+  test(
+    'an empty live transcript is not replaced by a late saved answer',
+    () async {
+      final saved = Completer<SavedTranscript>();
+      final store = StackStore(
+        BridgeClient(_UnusedTransport()),
+        's-1',
+        fetcher: (sessionId, subagentId) async => _tree('s-1', 3, <String>[]),
+        saved: () => saved.future,
+        events: () => _RecordedStream(<String>[]),
+        opener: () async {},
+      );
+
+      store.start();
+      await _settleAll();
+      expect(store.status, StackStatus.ready);
+      expect(store.connecting, isFalse, reason: 'the live answer arrived');
+
+      saved.complete(
+        SavedTranscript(
+          sessionID: 's-1',
+          state: 'saved',
+          stack: _tree('s-1', 1, ['saved:1']),
+        ),
+      );
+      await _settleAll();
+
+      expect(_held(store), isEmpty);
+      expect(store.keptSince, isNull);
+      expect(store.connecting, isFalse, reason: 'nothing is being waited for');
+      store.dispose();
+    },
+  );
+
   test('a saved tree the bridge no longer holds says it is gone', () async {
     final store = StackStore(
       BridgeClient(_UnusedTransport()),

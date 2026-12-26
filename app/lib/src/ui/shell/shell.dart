@@ -2252,6 +2252,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       draft.dispose();
     }
     _paletteDesk.dispose();
+    // The outline reader was built beside the factory store in main and has
+    // no other owner, so it ends with the shell that reads it.
+    widget.services.factory.outline?.dispose();
     super.dispose();
   }
 

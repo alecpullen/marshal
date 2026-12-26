@@ -99,7 +99,8 @@ class OutlineFact {
   final String value;
   final String note;
 
-  /// Whether the checks this fact counts have a failure, or have all passed.
+  /// Whether the checks this fact counts have a failure, or have evidence and
+  /// none has failed (the tone the item page gives them).
   final bool failed;
   final bool passed;
 }
@@ -185,12 +186,13 @@ WorkItemOutline workItemOutlineOf(
   final progress = ChecksProgress.of(item);
   if (item.pRs.isNotEmpty) {
     final pr = item.pRs.last;
+    final label =
+        '#${pr.number}${pr.draft ? ' draft' : ''}'
+        '${pr.state == 'merged' ? ' merged' : ''}';
     facts.add(
       OutlineFact(
         'Pull request',
-        '#${pr.number}${pr.draft ? ' draft' : ''}'
-            '${pr.state == 'merged' ? ' merged' : ''}',
-        note: progress.hasEvidence ? progress.words : '',
+        progress.hasEvidence ? '$label \u00B7 ${progress.words}' : label,
         failed: progress.hasEvidence && progress.hasFailure,
         passed: progress.hasEvidence && !progress.hasFailure,
       ),

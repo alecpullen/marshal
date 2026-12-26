@@ -247,8 +247,8 @@ void main() {
     final pr = outline.facts.singleWhere(
       (fact) => fact.label == 'Pull request',
     );
-    expect(pr.value, '#857 draft');
-    expect(pr.note, '1 of 2 checks passed · 1 failed');
+    expect(pr.value, '#857 draft · 1 of 2 checks passed · 1 failed');
+    expect(pr.note, isEmpty);
     expect(pr.failed, isTrue);
     expect(pr.passed, isFalse);
   });

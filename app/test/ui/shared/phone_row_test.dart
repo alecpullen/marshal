@@ -108,34 +108,35 @@ void main() {
 
   testWidgets('every action can be reached at 390 with a long outline and a '
       'text scale of two', (tester) async {
+    // The sheet is pushed on the root navigator, so the scale is set on the
+    // platform so both the row and the sheet laid out by that route see it.
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final actions = <String>['Retry', 'Pause', 'Hold', 'Close'];
     final tapped = <String>[];
     await pumpKit(
       tester,
-      MediaQuery(
-        data: const MediaQueryData(textScaler: TextScaler.linear(2)),
-        child: PhoneRow(
-          status: Status.ready,
-          title: 'Checks station on the assembly line',
-          sentence: 'Implementing',
-          age: '12m',
-          onOpen: () {},
-          actions: [AskAction('Retry', primary: true, onTap: () {})],
-          outline: (context) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (var i = 0; i < 20; i++)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: Space.s12),
-                  child: Text('A fact of the outline $i'),
-                ),
-            ],
-          ),
-          allActions: (context) => [
-            for (final action in actions)
-              AskAction(action, onTap: () => tapped.add(action)),
+      PhoneRow(
+        status: Status.ready,
+        title: 'Checks station on the assembly line',
+        sentence: 'Implementing',
+        age: '12m',
+        onOpen: () {},
+        actions: [AskAction('Retry', primary: true, onTap: () {})],
+        outline: (context) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < 20; i++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Space.s12),
+                child: Text('A fact of the outline $i'),
+              ),
           ],
         ),
+        allActions: (context) => [
+          for (final action in actions)
+            AskAction(action, onTap: () => tapped.add(action)),
+        ],
       ),
       width: 390,
       height: 900,
@@ -144,11 +145,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     for (final action in actions) {
+      // Choosing an action closes the sheet, so each is reached from a fresh
+      // hold.
       final button = find.widgetWithText(Btn, action);
       await tester.ensureVisible(button);
       await tester.pump();
       expect(tester.takeException(), isNull);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(tapped, contains(action));
+      if (action != actions.last) {
+        await tester.longPress(
+          find.text('Checks station on the assembly line'),
+        );
+        await tester.pumpAndSettle();
+      }
     }
+    await tester.longPress(find.text('Checks station on the assembly line'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.widgetWithText(Btn, 'Open'));
     await tester.pump();
     await tester.tap(find.widgetWithText(Btn, 'Open'));

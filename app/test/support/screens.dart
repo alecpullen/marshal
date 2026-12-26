@@ -1132,8 +1132,7 @@ Widget _workOutlineOpen({StateKind? state}) {
       OutlineFact('Rounds', '4 of 10', note: 'Round 3 was sent back: 1 fault'),
       OutlineFact(
         'Pull request',
-        '#857 draft',
-        note: '6 of 6 checks passed',
+        '#857 draft · 6 of 6 checks passed',
         passed: true,
       ),
       OutlineFact('Holds up', '1 queued item'),

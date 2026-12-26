@@ -137,6 +137,7 @@ FactoryItemStatus factoryStatusOf(
   String? priority,
   String? effectivePriority,
   String? inheritedFrom,
+  int? blockedQueuedCount,
 }) => FactoryItemStatus(
   itemID: id,
   cause: cause,
@@ -151,4 +152,5 @@ FactoryItemStatus factoryStatusOf(
   priority: priority,
   effectivePriority: effectivePriority,
   inheritedFrom: inheritedFrom,
+  blockedQueuedCount: blockedQueuedCount,
 );

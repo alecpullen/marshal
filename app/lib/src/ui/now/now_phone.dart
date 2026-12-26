@@ -44,10 +44,15 @@ class NowPhoneList extends StatefulWidget {
     this.triage,
     this.moved,
     this.outlines,
+    this.statuses = const {},
   });
 
   /// Reads the overviews a work-item row's held outline adds.
   final OutlineReader? outlines;
+
+  /// The bridge's derived status for each host and item, which says what an
+  /// item holds up.
+  final Map<(String, String), FactoryItemStatus> statuses;
 
   /// The *Moved* mark of a row's item.
   final MovedMark? Function(NowEntry entry)? moved;
@@ -396,14 +401,7 @@ class _NowPhoneListState extends State<NowPhoneList> {
     final age = since == null ? '' : relativeAge(since, widget.now);
     final outlineNow = order == null
         ? ''
-        : [
-            if (!parts.sentence.toLowerCase().startsWith(
-              status.word.toLowerCase(),
-            ))
-              status.word,
-            if (parts.sentence.trim().isNotEmpty) parts.sentence.trim(),
-            if (age.isNotEmpty) age,
-          ].join(' \u00B7 ');
+        : nowOutlineNow(status: status, sentence: parts.sentence, age: age);
     return MotionRow(
       (entry.host, entry.id),
       move: rowMoveOf(entry.merge),
@@ -437,6 +435,12 @@ class _NowPhoneListState extends State<NowPhoneList> {
                   order,
                   now: outlineNow,
                   overview: widget.outlines?.of(order.host, order.item.id),
+                  holdsUp:
+                      widget
+                          .statuses[(order.host, order.item.id)]
+                          ?.blockedQueuedCount ??
+                      0,
+                  host: hosts ? order.host : '',
                 );
                 return WorkItemOutlineView(
                   outline,

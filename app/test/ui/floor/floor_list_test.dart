@@ -1172,7 +1172,7 @@ void main() {
       expect(find.text('2 of 4 steps done'), findsOneWidget);
       expect(find.text('Now: Each page uses its shape'), findsOneWidget);
       expect(find.text('Pull request'), findsOneWidget);
-      expect(find.text('#857 draft'), findsOneWidget);
+      expect(find.text('#857 draft · 1 of 1 check passed'), findsOneWidget);
       expect(find.text('Round 1: Sent back: 4 faults.'), findsOneWidget);
     });
 

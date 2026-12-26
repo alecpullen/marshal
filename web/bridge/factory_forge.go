@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"sort"
 	"time"
 )
 
@@ -20,6 +21,13 @@ type BranchPRForge interface {
 	// BranchPRs answers the pull requests from head in repo itself, in every
 	// state, newest first, at most 10.
 	BranchPRs(ctx context.Context, repo Repo, head string, cred Credential) ([]FactoryPR, error)
+}
+
+// factoryNewestPRsFirst orders one branch's pull requests by number, highest
+// first. A forge lists them by when they last changed, and answers two that
+// changed in the same second in either order.
+func factoryNewestPRsFirst(prs []FactoryPR) {
+	sort.SliceStable(prs, func(i, j int) bool { return prs[i].Number > prs[j].Number })
 }
 
 // FactoryForgeOperation names one operation the factory asks a forge to
@@ -469,7 +477,8 @@ func factoryOptionalPendingSpent(c FactoryCheck, required map[FactoryCheckKey]bo
 // plan's expected checks that has been pending for over an hour stops holding it: a job
 // that runs only when a pull request closes can report pending for as long as the pull
 // request is open. A pending check that waits for a person always holds, and an optional
-// check that failed still counts as a failure.
+// check that failed still counts as a failure. A pending check the plan does not expect
+// and that is stamped NotWaited stops holding it at once (spec N1, N3).
 func EvaluateFactoryCI(ci FactoryCI, expected []FactoryCheckKey, acknowledged bool) (string, []FactoryCheck) {
 	if !ci.Complete || ci.HeadSHA == "" {
 		return "unavailable", nil
@@ -499,6 +508,9 @@ func EvaluateFactoryCI(ci FactoryCI, expected []FactoryCheckKey, acknowledged bo
 		}
 		seen[c.Key] = true
 		if c.Status != "completed" {
+			if c.NotWaited != "" && !required[c.Key] && c.Status == "pending" && c.Awaits == "" {
+				continue
+			}
 			if factoryOptionalPendingSpent(c, required, ci.ObservedAt) {
 				continue
 			}

@@ -89,7 +89,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('Move or remove Openscale in High'));
+    await tester.tap(
+      find.byTooltip('Change, move or remove Openscale in High'),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Move up'));
     expect(moved, (1, 0));
@@ -121,5 +123,102 @@ void main() {
     expect(find.byTooltip('Today: 1m'), findsOneWidget);
     await tester.tap(find.text('See'));
     expect(seen, 1);
+  });
+
+  testWidgets('a row says its state and next', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 360,
+        child: OrderList(
+          name: 'High',
+          items: [
+            OrderItem(
+              id: 'a',
+              title: 'Openscale',
+              detail: 'DeepSeek V4.1 Flash',
+              state: 'Both full-speed lanes busy, runs slower',
+              next: true,
+            ),
+            OrderItem(
+              id: 'b',
+              title: 'Ollama Cloud',
+              detail: 'DeepSeek V4.1 Flash',
+              state: '82% used, kept for high priority',
+              tight: true,
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(find.text('Next'), findsOneWidget);
+    expect(
+      find.text('Both full-speed lanes busy, runs slower'),
+      findsOneWidget,
+    );
+    expect(find.text('82% used, kept for high priority'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp(r'^Openscale, Next')), findsOneWidget);
+  });
+
+  testWidgets('a long state wraps and nothing overflows at 320', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 320,
+        child: OrderList(
+          name: 'Normal',
+          items: const [
+            OrderItem(
+              id: 'a',
+              title: 'Ollama Cloud with a very long provider name',
+              detail: 'DeepSeek V4.1 Flash, low effort, and more words',
+              state:
+                  'Both full-speed lanes busy, runs slower, and the rest of '
+                  'the words that a narrow phone has to wrap',
+            ),
+          ],
+          onAdd: () {},
+        ),
+      ),
+      width: 320,
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text('Add to this list'), findsOneWidget);
+  });
+
+  testWidgets('the menu changes, moves and removes', (tester) async {
+    var changed = -1;
+    var added = false;
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 360,
+        child: OrderList(
+          name: 'High',
+          items: const [
+            OrderItem(id: 'a', title: 'Ollama'),
+            OrderItem(id: 'b', title: 'Openscale'),
+          ],
+          onMove: (_, _) {},
+          onRemove: (_) {},
+          onChange: (i) => changed = i,
+          onAdd: () => added = true,
+        ),
+      ),
+    );
+    await tester.tap(
+      find.byTooltip('Change, move or remove Openscale in High'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Change model or effort'), findsOneWidget);
+    expect(find.text('Move up'), findsOneWidget);
+    expect(find.text('Remove'), findsOneWidget);
+    await tester.tap(find.text('Change model or effort'));
+    await tester.pumpAndSettle();
+    expect(changed, 1);
+    await tester.tap(find.text('Add to this list'));
+    expect(added, isTrue);
   });
 }

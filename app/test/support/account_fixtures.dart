@@ -148,3 +148,79 @@ NewWorkModel accountWorkModel() {
   );
   return model;
 }
+
+/// Presses the first button called [label] that offers a press, as a person
+/// opens the menu or sheet it leads to.
+bool pressButton(BuildContext context, String label) {
+  VoidCallback? press;
+  void visit(Element element) {
+    if (press != null) return;
+    final widget = element.widget;
+    if (widget is Btn && widget.label == label && widget.onTap != null) {
+      press = widget.onTap;
+      return;
+    }
+    element.visitChildren(visit);
+  }
+
+  if (!context.mounted) return false;
+  (context as Element).visitChildren(visit);
+  press?.call();
+  return press != null;
+}
+
+/// Presses the first widget in the tree, from the root, that [pressOf] gives a
+/// press for: a sheet is drawn above the page, so its rows are found from the
+/// root rather than from the page. Returns whether one was pressed.
+bool pressFromRoot(VoidCallback? Function(Widget widget) pressOf) {
+  VoidCallback? found;
+  void visit(Element element) {
+    if (found != null) return;
+    found = pressOf(element.widget);
+    if (found == null) element.visitChildren(visit);
+  }
+
+  final root = WidgetsBinding.instance.rootElement;
+  if (root == null) return false;
+  root.visitChildren(visit);
+  found?.call();
+  return found != null;
+}
+
+/// Presses the outermost kit [Press] from the root whose subtree has a [Text]
+/// that [matches] (a [RowItem] drawn by `Rows`, in a sheet or on the page).
+/// Returns whether one was pressed.
+bool pressRowWhere(bool Function(String text) matches) {
+  VoidCallback? press;
+  bool hasText(Element element) {
+    var found = false;
+    void visit(Element child) {
+      if (found) return;
+      final widget = child.widget;
+      if (widget is Text && matches(widget.data ?? '')) {
+        found = true;
+        return;
+      }
+      child.visitChildren(visit);
+    }
+
+    visit(element);
+    return found;
+  }
+
+  void visit(Element element) {
+    if (press != null) return;
+    final widget = element.widget;
+    if (widget is Press && widget.onTap != null && hasText(element)) {
+      press = widget.onTap;
+      return;
+    }
+    element.visitChildren(visit);
+  }
+
+  final root = WidgetsBinding.instance.rootElement;
+  if (root == null) return false;
+  root.visitChildren(visit);
+  press?.call();
+  return press != null;
+}

@@ -6,6 +6,7 @@ import '../../model/usage_model.dart';
 import '../inference/inference_button.dart';
 import '../kit/kit.dart';
 import 'ask_text.dart';
+import 'order_add_sheet.dart';
 
 /// Settings' *Inference* page (priority routing, "One Inference panel and
 /// page"): *Usage*, what the plans and the tokens came to, and *Order*, which
@@ -34,6 +35,8 @@ class InferenceSection extends StatelessWidget {
     onOpen: () {
       unawaited(usage.load());
       unawaited(order.load());
+      // The states on the Order tab are only as new as the health report.
+      unawaited(model.refresh());
     },
     child: _page(context),
   );
@@ -354,10 +357,25 @@ class InferenceSection extends StatelessWidget {
       ];
     }
     return [
-      Text(
-        'Work goes to the first provider in its list that has room. Drag to '
-        'change the order.',
-        style: e.body.tint(e.muted),
+      Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: Space.s16,
+        runSpacing: Space.s8,
+        children: [
+          Text(
+            'Work goes to the first in its list that has room.',
+            style: e.body.tint(e.muted),
+          ),
+          if (order.hasSides)
+            Segmented(
+              labels: const ['Builds', 'Reviews'],
+              index: order.side == OrderSide.reviews ? 1 : 0,
+              onChanged: (i) => order.chooseSide(
+                i == 1 ? OrderSide.reviews : OrderSide.builds,
+              ),
+            ),
+        ],
       ),
       const SizedBox(height: Space.s16),
       if (order.stale) ...[
@@ -415,7 +433,14 @@ class InferenceSection extends StatelessWidget {
         },
       ),
       const SizedBox(height: Space.s8),
-      Text(order.poolWords, style: e.small.tint(e.muted)),
+      Text(
+        [
+          if (order.side == OrderSide.reviews && order.hasLocalModel)
+            'The model on this machine never reviews.',
+          order.poolWords,
+        ].join(' '),
+        style: e.small.tint(e.muted),
+      ),
       const SizedBox(height: Space.s32),
       const Label('When a provider is busy'),
       const SizedBox(height: Space.s8),
@@ -433,7 +458,7 @@ class InferenceSection extends StatelessWidget {
       'normal' => ('Normal', 'Most work'),
       _ => ('Low', 'No hurry'),
     };
-    final models = order.order(tier);
+    final rows = order.rows(tier, model);
     final busy = order.saving;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -444,29 +469,58 @@ class InferenceSection extends StatelessWidget {
         OrderList(
           name: name,
           items: [
-            for (final model in models)
+            for (final row in rows)
               OrderItem(
-                id: model,
-                title: order.providerName(model),
-                detail: modelName(model),
+                id: row.model,
+                title: row.provider,
+                detail: row.detail,
+                state: row.state,
+                tight: row.tight,
+                next: row.next,
               ),
           ],
           onMove: busy
               ? null
               : (from, to) => unawaited(order.move(tier, from, to)),
           onRemove: busy ? null : (i) => unawaited(order.remove(tier, i)),
-          additions: [
-            if (!busy)
-              for (final model in order.addable(tier))
-                MenuChoice(
-                  order.providerName(model),
-                  modelName(model),
-                  onSelect: () => unawaited(order.add(tier, model)),
-                ),
-          ],
+          onChange: busy
+              ? null
+              : (i) => unawaited(_change(context, name, tier, rows[i].model)),
+          onAdd: busy ? null : () => unawaited(_add(context, name, tier)),
         ),
       ],
     );
+  }
+
+  /// Asks what to add to [tier]'s list and puts it at the end.
+  Future<void> _add(BuildContext context, String name, String tier) async {
+    final picked = await showOrderSheet(
+      context,
+      list: name,
+      side: order.side,
+      additions: order.additions(tier, model),
+    );
+    if (picked == null) return;
+    await order.addRoute(tier, picked.model, picked.thinking);
+  }
+
+  /// Asks which model and effort [reference]'s provider runs, in every list of
+  /// the side.
+  Future<void> _change(
+    BuildContext context,
+    String name,
+    String tier,
+    String reference,
+  ) async {
+    final picked = await showOrderSheet(
+      context,
+      list: name,
+      side: order.side,
+      additions: const [],
+      editing: order.changing(reference),
+    );
+    if (picked == null) return;
+    await order.changeRoute(reference, picked.model, picked.thinking);
   }
 
   Widget _rules(BuildContext context) {
@@ -474,10 +528,8 @@ class InferenceSection extends StatelessWidget {
     final rows = <Widget>[
       if (order.metered.isNotEmpty)
         _Rule(
-          title:
-              'Keep some of ${order.metered.map(order.profileName).join(' and ')} '
-              'for high priority',
-          detail: 'Normal and low work stops using it at this much of the week',
+          title: 'Keep some for high priority',
+          detail: 'Normal and low work stops using a provider at this much of its week',
           control: _pick(
             tooltip: 'Change the share kept for high priority',
             value: '${order.spillPercent}%',
@@ -523,7 +575,7 @@ class InferenceSection extends StatelessWidget {
           ),
       ],
       for (final profile in order.providers) _worksFor(context, profile),
-      if (order.hasLocalModel)
+      if (order.hasLocalModel && !order.hasSides)
         _Rule(
           title: 'Never review on this machine',
           detail:

@@ -24,12 +24,13 @@ void main() {
     PullOrigin origin = PullOrigin.pullOriginAgent,
     String? agentID = 'a-1',
     String? factoryItem,
+    String? url,
   }) => PullRecord(
     id: 'acme/widgets#$number',
     repoID: 'acme/widgets',
     projectRoot: '/home/u/alpha',
     number: number,
-    url: 'https://forge.example/acme/widgets/pull/$number',
+    url: url ?? 'https://forge.example/acme/widgets/pull/$number',
     title: 'Quiet capture mode',
     headRef: 'agent/quiet-capture',
     baseRef: 'main',
@@ -471,6 +472,21 @@ void main() {
       PullsModel.verifiedCheckSource('http://forge.example/check/2'),
       'http://forge.example/check/2',
     );
+  });
+
+  test('a pull request with no full address has none', () async {
+    final (_, _, model) = await modelFor([
+      record(number: 1, url: ''),
+      record(number: 2, url: ' /jobs/2 '),
+      record(number: 3),
+    ]);
+    for (final view in model.views) {
+      expect(
+        view.address,
+        view.number == 3 ? 'https://forge.example/acme/widgets/pull/3' : isNull,
+        reason: 'only a full http or https address with a host opens',
+      );
+    }
   });
 
   test('a fix stays a fix dispatch, never a CI rerun', () async {

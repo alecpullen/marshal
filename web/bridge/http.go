@@ -98,6 +98,9 @@ type Server struct {
 	// (SetStudioDir, one-daemon D12).
 	studioDir    string
 	studioLooked []string
+	// studioTags remembers the content tag of each unhashed Studio file the
+	// server has read, keyed by file and version. Its zero value is ready.
+	studioTags studioTags
 	// trustOwner enables the browser owner action that settles a project's
 	// trust on the network listener (SetTrustOwnerAction, plan 6 task 1). It
 	// is off by default: the action writes the host's trust store, so only a

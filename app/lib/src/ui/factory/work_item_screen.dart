@@ -911,7 +911,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         const SizedBox(height: Space.s4),
         Rows([
           for (final step in item.leftForPerson)
-            RowItem(name: step, description: ''),
+            RowItem(name: withoutCodeMarks(step), description: ''),
         ]),
       ],
       if (overview != null && data == null) ...[

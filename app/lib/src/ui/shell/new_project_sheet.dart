@@ -157,6 +157,7 @@ class _NewProjectFormState extends State<NewProjectForm> {
                   "Host's own git",
                   'Clone with ${model.host}’s own SSH keys and credential '
                       'helpers',
+                  selected: model.credential == null,
                   onSelect: () => model.selectCredential(null),
                 ),
                 for (final choice in model.credentials)
@@ -164,6 +165,7 @@ class _NewProjectFormState extends State<NewProjectForm> {
                     choice.id,
                     '${choice.kind}'
                     '${choice.set ? '' : ' · its secret is missing'}',
+                    selected: model.credential == choice.id,
                     onSelect: () => model.selectCredential(choice.id),
                   ),
               ],

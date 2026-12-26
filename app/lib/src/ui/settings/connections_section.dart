@@ -429,6 +429,7 @@ class _ForgeDetailState extends State<_ForgeDetail> {
             MenuChoice(
               choice.id,
               '${choice.kind}${choice.isSet ? '' : ' · its secret is missing'}',
+              selected: choice.id == current,
               onSelect: () => unawaited(
                 _run(
                   () => widget.model.useCredential(connection.id, choice.id),

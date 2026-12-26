@@ -163,14 +163,24 @@ class _BodyState extends State<_Body> {
         ),
         if (words.isNotEmpty) ...[
           const Hairline(),
-          Semantics(
-            liveRegion: true,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: Space.s16,
-                vertical: Space.s8,
-              ),
-              child: Text(words.join(' '), style: e.small),
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s16,
+              vertical: Space.s8,
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(words.join(' '), style: e.small),
+                  ),
+                ),
+                if (_model.canUndoDrop) ...[
+                  const SizedBox(width: Space.s8),
+                  Btn('Undo', onTap: () => unawaited(_model.undoDrop())),
+                ],
+              ],
             ),
           ),
         ],

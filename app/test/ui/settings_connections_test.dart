@@ -979,6 +979,34 @@ void main() {
       expect(find.textContaining('needs you'), findsNothing);
     });
 
+    testWidgets('the credential in use is ticked', (tester) async {
+      final bridge = _Bridge()
+        ..repos.add({
+          'id': 'acme-widgets',
+          'url': 'github.com/acme/widgets',
+          'ownerId': 'o',
+          'forge': 'github',
+          'credRef': 'tok',
+        })
+        ..credentials.addAll([
+          {'id': 'tok', 'kind': 'pat', 'set': true},
+          {'id': 'other', 'kind': 'pat', 'set': true},
+        ]);
+      await open(tester, bridge: bridge);
+
+      await tester.tap(find.text('acme-widgets'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Change credential'));
+      await tester.pumpAndSettle();
+
+      final menu = tester.widget<Menu>(find.byType(Menu));
+      final selected = [
+        for (final choice in menu.choices)
+          if (choice.selected) choice.name,
+      ];
+      expect(selected, ['tok']);
+    });
+
     testWidgets('a new credential can be made while a repository is being '
         'connected', (tester) async {
       // A credential was once made only in a repository's detail, so a token

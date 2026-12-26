@@ -180,7 +180,9 @@ void main() {
     expect(
       find.descendant(
         of: queued,
-        matching: find.textContaining('Waits for checks station'),
+        matching: find.textContaining(
+          'Waits for “Checks station on the assembly line”',
+        ),
       ),
       findsOneWidget,
     );

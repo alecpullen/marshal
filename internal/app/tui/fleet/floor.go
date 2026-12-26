@@ -536,7 +536,7 @@ func floorNowLine(order floorOrder, status *contract.FactoryItemStatus, group fl
 		if !known {
 			return "Ready to merge after " + short
 		}
-		return "Ready to merge after " + floorLower(title) + " (" + short + ")"
+		return "Ready to merge after " + floorQuoted(title) + " (" + short + ")"
 	case floorWaitYou:
 		if step, ok := floorStoppedStep(item); ok && floorMergeFailed(item) {
 			return floorStoppedWords(step)
@@ -627,25 +627,48 @@ func floorQueuedNowLine(order floorOrder, status *contract.FactoryItemStatus, ti
 	case "provider":
 		return "Waits for its model provider"
 	case "need":
-		if len(needs) == 0 {
-			return "Waits for a need"
-		}
-		title, known := titles[needs[0]]
+		title, known := floorNeededTitle(status, needs, titles)
 		if !known {
 			return "Waits for a need"
 		}
-		return "Waits for " + floorLower(title)
+		return "Waits for " + floorQuoted(title)
 	}
 	// No status, or a party a newer bridge named: the item's own needs are the
 	// only evidence there is, and an absent one is not a free lane.
-	if len(needs) > 0 {
-		title, known := titles[needs[0]]
-		if !known {
-			return "Waits for a need"
-		}
-		return "Waits for " + floorLower(title)
+	id, named := floorNeededID(nil, needs)
+	if !named {
+		return "Waits for its turn"
 	}
-	return "Waits for its turn"
+	if title, known := titles[id]; known {
+		return "Waits for " + floorQuoted(title)
+	}
+	return "Waits for a need"
+}
+
+// floorNeededID is the id of the item a need wait names: the first of the
+// status's WaitingItems, else the first of needs. ok is false when neither
+// names one.
+func floorNeededID(status *contract.FactoryItemStatus, needs []string) (string, bool) {
+	switch {
+	case status != nil && len(status.WaitingItems) > 0:
+		return status.WaitingItems[0], true
+	case len(needs) > 0:
+		return needs[0], true
+	default:
+		return "", false
+	}
+}
+
+// floorNeededTitle is the title of the item a need wait names: the first of the
+// status's WaitingItems, else the first of needs. ok is false when neither names
+// one, or when titles does not hold it.
+func floorNeededTitle(status *contract.FactoryItemStatus, needs []string, titles map[string]string) (string, bool) {
+	id, named := floorNeededID(status, needs)
+	if !named {
+		return "", false
+	}
+	title, known := titles[id]
+	return title, known
 }
 
 // floorForgeCannotRead reports whether the factory cannot read the forge, so its
@@ -675,13 +698,10 @@ func floorFirstLine(text string) string {
 	return ""
 }
 
-// floorLower makes a title read inside a sentence: "Waits for the queue view".
-func floorLower(title string) string {
-	if title == "" {
-		return title
-	}
-	runes := []rune(title)
-	return strings.ToLower(string(runes[0])) + string(runes[1:])
+// floorQuoted writes a title inside a sentence, as written and in quotes:
+// "Waits for “Claude's plan usage”".
+func floorQuoted(title string) string {
+	return "\u201C" + title + "\u201D"
 }
 
 // floorProgrammeLine is "<programme> · <n of m> · #<pr>", parts left out when

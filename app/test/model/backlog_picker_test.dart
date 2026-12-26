@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/model/backlog_picker_model.dart';
@@ -162,6 +164,155 @@ void main() {
       expect(model.written.map((e) => e.id), ['w-2', 'w-3']);
     },
   );
+
+  test('a drop can be undone', () async {
+    final model = await picker();
+    final written = BacklogPick.written(fixtureWritten.first);
+    final note = BacklogPick.note(
+      fixtureNotes.firstWhere((n) => n.entry.id == 'n-3'),
+    );
+
+    await model.drop([written, note]);
+    expect(model.canUndoDrop, isTrue);
+    final putsBefore = bridge.requests.where((r) => r.method == 'PUT').length;
+    await model.undoDrop();
+
+    final puts = bridge.requests
+        .where((r) => r.method == 'PUT')
+        .skip(putsBefore)
+        .toList();
+    expect(puts, hasLength(3));
+    for (final put in puts) {
+      final body = jsonDecode(jsonEncode(put.body)) as Map<String, dynamic>;
+      expect(body['state'], 'open');
+      expect(body.containsKey('note'), isFalse);
+    }
+    expect(model.outcome, 'Reopened 2.');
+    expect(model.canUndoDrop, isFalse);
+    // Reopened, not chosen again.
+    expect(model.chosen, isEmpty);
+  });
+
+  test('undo names a companion note it could not reopen', () async {
+    final model = await picker();
+    final note = BacklogPick.note(
+      fixtureNotes.firstWhere((n) => n.entry.id == 'n-3'),
+    );
+
+    await model.drop([note]);
+    bridge.putFailures['n-3b'] = 409;
+    await model.undoDrop();
+
+    expect(model.outcome, startsWith('Reopened 1.'));
+    expect(
+      model.outcome,
+      contains('Not reopened: “n-3b”, because it changed since it was read.'),
+    );
+    expect(
+      bridge.requests.where(
+        (r) => r.method == 'PUT' && r.path.endsWith('/n-3'),
+      ),
+      isNotEmpty,
+    );
+  });
+
+  test('a companion the drop did not close is left alone', () async {
+    final model = await picker();
+    final note = BacklogPick.note(
+      fixtureNotes.firstWhere((n) => n.entry.id == 'n-3'),
+    );
+
+    bridge.skip['n-3b'] = 'started';
+    await model.drop([note]);
+    final putsBefore = bridge.requests.where((r) => r.method == 'PUT').length;
+    await model.undoDrop();
+
+    final puts = bridge.requests
+        .where((r) => r.method == 'PUT')
+        .skip(putsBefore)
+        .toList();
+    expect(puts, hasLength(1));
+    expect(puts.single.path, endsWith('/n-3'));
+    expect(model.outcome, 'Reopened 1.');
+    expect(model.outcome, isNot(contains('n-3b')));
+  });
+
+  test('a companion whose read fails is named by its id', () async {
+    final model = await picker();
+    final note = BacklogPick.note(
+      fixtureNotes.firstWhere((n) => n.entry.id == 'n-3'),
+    );
+
+    await model.drop([note]);
+    bridge.readFailures['n-3b'] = 404;
+    await model.undoDrop();
+
+    expect(model.outcome, startsWith('Reopened 1.'));
+    expect(
+      model.outcome,
+      contains('Not reopened: “n-3b”, because it no longer exists.'),
+    );
+  });
+
+  test('undo names a started entry and does not write it', () async {
+    final model = await picker();
+    final first = BacklogPick.written(fixtureWritten.first);
+    final second = BacklogPick.written(fixtureWritten[1]);
+
+    await model.drop([first, second]);
+    final at = bridge.written.indexWhere((e) => e.id == first.id);
+    bridge.written[at] = writtenEntry(
+      first.id,
+      first.title,
+      state: 'started',
+      version: bridge.written[at].version,
+    );
+    final putsBefore = bridge.requests.where((r) => r.method == 'PUT').length;
+    await model.undoDrop();
+
+    final puts = bridge.requests
+        .where((r) => r.method == 'PUT')
+        .skip(putsBefore)
+        .toList();
+    expect(puts, hasLength(1));
+    expect(model.outcome, startsWith('Reopened 1.'));
+    expect(
+      model.outcome,
+      contains(
+        'Not reopened: “${first.title}”, because work has started on it.',
+      ),
+    );
+    expect(model.outcome, isNot(contains('factory conflict')));
+  });
+
+  test('undo names what it could not reopen', () async {
+    final model = await picker();
+    final first = BacklogPick.written(fixtureWritten.first);
+    final second = BacklogPick.written(fixtureWritten[1]);
+
+    await model.drop([first, second]);
+    bridge.putFailures[first.id] = 409;
+    await model.undoDrop();
+
+    expect(model.outcome, startsWith('Reopened 1.'));
+    expect(
+      model.outcome,
+      contains(
+        'Not reopened: “${first.title}”, because it changed since it was read.',
+      ),
+    );
+    expect(model.written.map((e) => e.id), contains(second.id));
+    expect(model.written.map((e) => e.id), isNot(contains(first.id)));
+  });
+
+  test('choosing something ends the undo', () async {
+    final model = await picker();
+    await model.drop([BacklogPick.written(fixtureWritten.first)]);
+    expect(model.canUndoDrop, isTrue);
+
+    model.toggle(BacklogPick.written(fixtureWritten[1]));
+    expect(model.canUndoDrop, isFalse);
+  });
 
   test('a daemon with no notes route still offers what was written', () async {
     final model = await picker(backlog: FakeBacklog()..notesStatus = 404);

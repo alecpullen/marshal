@@ -508,11 +508,7 @@ void main() {
         );
       if (signIn != null) {
         for (final name in ['codex-sub', 'openai-codex']) {
-          bridge.reply(
-            'GET',
-            '/api/models/providers/$name/sign-in',
-            signIn(),
-          );
+          bridge.reply('GET', '/api/models/providers/$name/sign-in', signIn());
         }
         bridge.reply(
           'DELETE',

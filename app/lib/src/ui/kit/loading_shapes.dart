@@ -90,9 +90,7 @@ class LoadingPlaceholder extends StatelessWidget {
         if (i > 0) const SizedBox(height: Space.s12),
         _bar(
           e,
-          fraction: i == count - 1 && count > 1
-              ? 0.4
-              : (i.isEven ? 1 : 0.8),
+          fraction: i == count - 1 && count > 1 ? 0.4 : (i.isEven ? 1 : 0.8),
         ),
       ],
     ],
@@ -260,7 +258,10 @@ class LoadingPlaceholder extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: Space.s12),
-              SizedBox(width: Space.s24, child: _bar(e, height: Space.s6)),
+              SizedBox(
+                width: Space.s24,
+                child: _bar(e, height: Space.s6),
+              ),
             ],
           ),
         ],

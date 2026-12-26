@@ -408,7 +408,7 @@ class _BodyState extends State<_Body> {
         });
         return const Padding(
           padding: EdgeInsets.all(Space.s8),
-          child: StateMessage.loading(lines: 2),
+          child: StateMessage.loading(shape: LoadingShape.rows, lines: 2),
         );
       },
     ];

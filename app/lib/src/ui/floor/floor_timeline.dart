@@ -69,7 +69,10 @@ class FloorTimeline extends StatelessWidget {
     if (state == null || state == StateKind.stale) return _timeline(context);
     return switch (state) {
       StateKind.empty => _empty(),
-      StateKind.loading => const StateMessage.loading(lines: 4),
+      StateKind.loading => const StateMessage.loading(
+        shape: LoadingShape.rows,
+        lines: 4,
+      ),
       StateKind.error => StateMessage.error(
         message: stateDetail ?? 'The timelines could not be read.',
         retry: StateAction('Try again', onTap: onRetry ?? () {}),

@@ -168,7 +168,10 @@ class PullsPlace extends StatelessWidget {
   Widget _stateMessage(StateKind state) {
     final retry = StateAction('Read the fleet again', onTap: onRetry ?? () {});
     return switch (state) {
-      StateKind.loading => const StateMessage.loading(lines: 4),
+      StateKind.loading => const StateMessage.loading(
+        shape: LoadingShape.rows,
+        lines: 4,
+      ),
       StateKind.empty => StateMessage.empty(
         message:
             'No open pull request yet: one appears here once an agent, a work '

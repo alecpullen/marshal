@@ -1870,7 +1870,24 @@ class _GalleryState extends State<Gallery> {
         onSelect: _noop,
       ),
     ];
-    return [NewButton(choices), NewButton(choices, large: true)];
+    Widget direct({required bool words}) => NewScope(
+      choices: choices,
+      direct: NewDirect('New thread', words: words, onTap: _noop),
+      child: SizedBox(
+        width: Layout.phone,
+        child: TopBar(
+          title: 'Factory watch',
+          compact: true,
+          actions: [NewButton(choices)],
+        ),
+      ),
+    );
+    return [
+      NewButton(choices),
+      NewButton(choices, large: true),
+      direct(words: true),
+      direct(words: false),
+    ];
   }
 
   List<Widget> _talkRows() => [
@@ -2689,6 +2706,19 @@ class _GalleryState extends State<Gallery> {
         tooltip: 'Inference. Claude Agent back at 03:20',
         warning: 'Claude Agent back at 03:20',
         fault: true,
+        onTap: _nothing,
+      ),
+      GaugeButton(
+        tooltip: 'Inference. Ollama 82%',
+        warning: 'Ollama 82%',
+        iconOnly: true,
+        onTap: _nothing,
+      ),
+      GaugeButton(
+        tooltip: 'Inference. Claude Agent back at 03:20',
+        warning: 'Claude Agent back at 03:20',
+        fault: true,
+        iconOnly: true,
         onTap: _nothing,
       ),
     ]),

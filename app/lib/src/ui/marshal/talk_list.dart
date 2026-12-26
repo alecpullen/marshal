@@ -18,6 +18,11 @@ Status talkStatus(Thread thread) => switch (thread.state) {
   ThreadState.threadClosed || ThreadState.unknown => Status.idle,
 };
 
+/// How many open threads wait for the person, over every host.
+int talksWaiting(ThreadsModel threads) => threads.entries
+    .where((entry) => talkStatus(entry.thread) == Status.needsYou)
+    .length;
+
 Status _itemsStatus(Thread thread) {
   final items = thread.items ?? const [];
   if (items.isEmpty) return Status.idle;
@@ -269,7 +274,7 @@ class _TalkListState extends State<TalkList> {
         place.kind == PlaceKind.marshal &&
         place.talk == null &&
         place.id == null &&
-        (place.host != null || place.draft != null);
+        !place.threadList;
 
     MotionRow row(TalkEntry entry) {
       final thread = entry.thread;

@@ -22,6 +22,7 @@ void main() {
     // (factory-manager D10).
     Place.marshalDraft('marshal-about-1'),
     Place.marshalDraft('marshal-about-2', host: 'strix'),
+    Place.threads(),
   ];
 
   test('place round trips', () {
@@ -143,6 +144,24 @@ void main() {
     expect(
       parsePlace('/marshal/box/a-1'),
       const Place.marshal(host: 'box', id: 'a-1'),
+    );
+  });
+
+  test('the threads address is read back as it was written', () {
+    expect(parsePlace('/marshal/threads'), const Place.threads());
+    expect(formatPlace(const Place.threads()), '/marshal/threads');
+    expect(const Place.threads().threadList, isTrue);
+    expect(const Place.marshal().threadList, isFalse);
+  });
+
+  test('a link to a thread opens the thread', () {
+    expect(
+      parsePlace('/marshal/thread/local/t-1'),
+      const Place.talk(host: 'local', id: 't-1'),
+    );
+    expect(
+      formatPlace(const Place.talk(host: 'local', id: 't-1')),
+      '/marshal/thread/local/t-1',
     );
   });
 

@@ -235,7 +235,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `LinkActions`, `LinkOpener` | An outside address and what a person does with it (`kit/link_actions.dart`) | The address in `mono` on its own line, then *Open link* and *Copy link* (`LinkActions`). Only a full `http` or `https` address with a host is opened (open-link D5). A build with no opener, or a `LinkOpener` with a null `open`, draws only *Copy link* (open-link D7). `LinkOpener` sits above the navigator so sheets have it too |
 | `IconBtn` | An icon-only button | Tooltip is required by its constructor |
 | `SplitBtn` | A button and its menu in one outline | The main part does what its label says, or what was asked last; the chevron opens a `Menu` of the other choices, with the current one marked. The two parts are one control high inside one border, split by a line; on a phone each still takes the 44 target. An empty `label` draws the icon alone, named by `semanticLabel`. It is a wide window's *New* control (see "The top bar above every page" in §10) |
-| `NewButton`, `NewScope` | A phone's *New* | One button with a plus, tooltip "New", that opens a `wide` `Menu` at its right edge: the page's own default first. It is a `TitleButton` (never primary) in a large title's row and an `IconBtn` in a compact `TopBar`, at the far end of the title's row. A `LargeTitleScaffold` under a `NewScope` ends its row with it |
+| `NewButton`, `NewScope`, `NewDirect` | A phone's *New* | One button with a plus, tooltip "New", that opens a `wide` `Menu` at its right edge: the page's own default first. It is a `TitleButton` (never primary) in a large title's row and an `IconBtn` in a compact `TopBar`, at the far end of the title's row. A `LargeTitleScaffold` under a `NewScope` ends its row with it. Where one thing is by far the likeliest, a `NewScope` carries a `NewDirect` in its place: `words` draws its label beside a plus (`Btn`), and a `TopBar` draws the plus alone when the title would have less than `Space.s32 * 4` left |
 | `TalkRow` | A thread with Marshal in the Marshal page's list | A status dot, the title, the age in `monoSm` and one line saying where it stands. The selected row is filled. Its menu (rename, close, delete) offers only what the daemon allows. A thread not started reads "New thread" and "Not started", with no age; the same row stands for an agent not started in the Agents list. `onIntent` is told once when the pointer has rested on it for `Motion.fast` or when it is pressed, whichever is first, and again only after the pointer leaves; it changes nothing on screen |
 | `Pill` | A small outlined chip | A fact or a setting, never an action that leaves the screen |
 | `ChoiceRow` | A setting that inherits, is on or is off | Its name, what it does, the value in force and where that value comes from, then Inherit / On / Off as plain buttons. The current choice is the one the value names; choosing it again changes nothing. Never a two-state toggle for a value that can inherit |
@@ -416,8 +416,11 @@ Below `Layout.narrow` there is no panel: the Studio is a phone app (D15–D18).
   Fleet in TUI*; **Agents** holds the projects and their agents.
 - A tab's own page has a large title (`LargeTitleScaffold`). Filters sit in a
   sheet behind one button.
-- **Marshal** opens on its list of threads; a thread, Factory watch or an
-  agent's transcript is pushed.
+- **Marshal** opens on Factory watch, with the list of threads beside it where
+  there is room and at `/marshal/threads` on a phone. A thread, an earlier talk
+  and a thread's documents are pushed, usually with the tab bar; its bar has
+  *New thread* and, on Factory watch, *Threads* (with a count while threads
+  wait).
 - A work item, an agent, Settings, Library and Automations are pushed
   over the tabs, with a way back and no tab bar. A project's composer keeps the
   bar. Settings' sections are one menu beside the host switcher.
@@ -1192,13 +1195,19 @@ Below `Layout.narrow` every page's *New* is a `NewButton`: one plus, drawn as
 the buttons beside it are, that opens *New thread*, *New agent* and **New work
 item** ("Hand a plan to the factory"), the page's own default first. It is the
 last control on the title's row, never on a row of its own, so a page draws no
-second New and no separate work item button. Neither form sends anything until
-the first message. *New work item*, wherever it is asked for, opens the work
-item form in a sheet until the form is retired. A `Menu` whose anchor is an
-icon button says so (`icon: true`), and `TopBar` keeps it on the title's row as
-it does an `IconBtn`. A phone's bar holds no other kind of button beside its
-title: a project page's *Search past work* and *Review harness friction* are
-there one `⋯` menu, *Project actions*.
+second New and no separate work item button. On Marshal's pages New starts a
+thread at once through a `NewDirect`: *New thread* with its words on Factory
+watch and the list of threads, and a plus on a thread, an earlier talk and a
+thread's documents; a thread not started yet has none. Its words give way to
+the plus before the title loses `Space.s32 * 4` of room. Neither form sends
+anything until the first message. *New work item*, wherever it is asked for,
+opens the work item form in a sheet until the form is retired. A `Menu` whose
+anchor is an icon button says so (`icon: true`), and `TopBar` keeps it on the
+title's row as it does an `IconBtn`. A phone's bar holds no other kind of
+button beside its title: a project page's *Search past work* and *Review
+harness friction* are there one `⋯` menu, *Project actions*. On Marshal's
+phone pages the shell's gauge button is `iconOnly`: its warning is a dot in
+its colour and the tooltip, not a pill of words beside the title.
 
 What it must not be used for:
 

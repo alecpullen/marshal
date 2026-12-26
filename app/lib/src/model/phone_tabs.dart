@@ -45,6 +45,7 @@ class PhoneTabs {
       place.id,
       place.talk,
       place.draft != null,
+      place.threadList,
     ),
     _ => place.kind,
   };
@@ -58,7 +59,8 @@ class PhoneTabs {
       place.host == null &&
           place.id == null &&
           place.talk == null &&
-          place.draft == null,
+          place.draft == null &&
+          !place.threadList,
     PlaceKind.overview ||
     PlaceKind.inbox ||
     PlaceKind.chats ||

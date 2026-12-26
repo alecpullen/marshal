@@ -1,6 +1,10 @@
+import 'package:flutter/foundation.dart';
+
 import '../daemon/status.dart';
+import '../model/place.dart';
 
 /// TrayItem is one clickable row. id is what the app switches on.
+@immutable
 class TrayItem {
   const TrayItem({
     required this.id,
@@ -8,6 +12,8 @@ class TrayItem {
     this.enabled = true,
     this.checkbox = false,
     this.checked = false,
+    this.children = const [],
+    this.place,
   });
 
   final String id;
@@ -20,33 +26,95 @@ class TrayItem {
   final bool checkbox;
   final bool checked;
 
+  /// [TrayItem]s and [TraySeparator]s.
+  final List<Object> children;
+
+  /// Where in the Studio a click opens, or null for a row that is a command
+  /// or a fact.
+  final Place? place;
+
+  @override
+  bool operator ==(Object other) =>
+      other is TrayItem &&
+      other.id == id &&
+      other.label == label &&
+      other.enabled == enabled &&
+      other.checkbox == checkbox &&
+      other.checked == checked &&
+      listEquals(other.children, children) &&
+      other.place == place;
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    label,
+    enabled,
+    checkbox,
+    checked,
+    Object.hashAll(children),
+    place,
+  );
+
   @override
   String toString() => 'TrayItem($id, "$label", enabled: $enabled)';
 }
 
 /// TraySeparator draws a dividing line.
+@immutable
 class TraySeparator {
   const TraySeparator();
+
+  @override
+  bool operator ==(Object other) => other is TraySeparator;
+
+  @override
+  int get hashCode => 0;
 
   @override
   String toString() => 'TraySeparator()';
 }
 
 /// TrayMenu is the menu as data, so it can be tested without a tray.
+@immutable
 class TrayMenu {
-  const TrayMenu({required this.title, required this.entries});
+  const TrayMenu({
+    required this.title,
+    required this.entries,
+    this.iconText = '',
+  });
 
   final String title;
   final List<Object> entries;
 
-  /// item returns the entry with this id, or null when the menu does not
-  /// offer it. Exactly one of install/start/stop is ever present.
+  /// The words beside the icon; empty for none (spec M10).
+  final String iconText;
+
+  /// item returns the entry with this id, at any depth, or null when the menu
+  /// does not offer it.
   TrayItem? item(String id) {
-    for (final entry in entries) {
-      if (entry is TrayItem && entry.id == id) return entry;
+    TrayItem? search(List<Object> entries) {
+      for (final entry in entries) {
+        if (entry is TrayItem) {
+          if (entry.id == id) return entry;
+          final nested = search(entry.children);
+          if (nested != null) return nested;
+        }
+      }
+      return null;
     }
-    return null;
+
+    return search(entries);
   }
+
+  @override
+  bool operator ==(Object other) =>
+      other is TrayMenu &&
+      other.title == title &&
+      other.iconText == iconText &&
+      listEquals(other.entries, entries);
+
+  @override
+  int get hashCode => Object.hash(title, iconText, Object.hashAll(entries));
 }
 
 /// What a *connect* app can reach of one host, in the tray's words (native apps

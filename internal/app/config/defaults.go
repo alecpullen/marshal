@@ -146,7 +146,7 @@ func Default() Config {
 		},
 		Worktree:    WorktreeConfig{},
 		Budgets:     BudgetsConfig{OnDailyCap: "warn", OnAgentCap: "warn"},
-		Credentials: CredentialsConfig{AgentKeys: AgentKeysKeychain},
+		Credentials: CredentialsConfig{AgentKeys: AgentKeysKeychain, SignIns: SignInsAuto},
 		Web: WebConfig{
 			Enabled:      true,
 			FetchTimeout: 30 * time.Second,

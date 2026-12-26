@@ -137,6 +137,7 @@ func merge(cfg *Config, file configFile) error {
 	}
 	if file.Credentials != nil {
 		set(&cfg.Credentials.AgentKeys, file.Credentials.AgentKeys)
+		set(&cfg.Credentials.SignIns, file.Credentials.SignIns)
 	}
 	if file.Providers != nil {
 		if cfg.Providers == nil {

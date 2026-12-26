@@ -182,12 +182,28 @@ const (
 )
 
 // CredentialsConfig chooses where Marshal keeps the keys it holds for
-// external agents. It is user-global only (project configs never set it); the
-// key's own section is written by SaveUserConfigSection.
+// external agents and where a subscription's sign-in is kept. It is
+// user-global only (project configs never set it); the key's own section is
+// written by SaveUserConfigSection.
 type CredentialsConfig struct {
 	// AgentKeys is AgentKeysKeychain (the default) or AgentKeysFile.
 	AgentKeys string `toml:"agent_keys" json:"agent_keys,omitempty"`
+	// SignIns is where a subscription's sign-in is kept: SignInsAuto (the
+	// default), SignInsKeychain or SignInsFile.
+	SignIns string `toml:"sign_ins" json:"sign_ins,omitempty"`
 }
+
+// Where a subscription's sign-in is kept. SignIns names one of these; "" and
+// SignInsAuto both mean the automatic choice.
+const (
+	// SignInsAuto keeps the sign-in in the OS keyring when it can really keep
+	// it, and otherwise in a private file on Linux.
+	SignInsAuto = "auto"
+	// SignInsKeychain keeps it in the OS keyring only, never a file.
+	SignInsKeychain = "keychain"
+	// SignInsFile keeps it in a private file only the user can read.
+	SignInsFile = "file"
+)
 
 // ScratchpadConfig limits the agent's working-memory scratchpad so it
 // cannot crowd out the context pack.

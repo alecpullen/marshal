@@ -557,6 +557,35 @@ func (e *Engine) persistLocked(s StoredTokens) error {
 	return nil
 }
 
+// StoreTokens replaces the stored tokens with ones a flow outside this
+// package obtained, under the renewal lock when there is one.
+func (e *Engine) StoreTokens(ctx context.Context, t StoredTokens) error {
+	if e.Store == nil {
+		return errors.New("oauth: Engine.Store is nil")
+	}
+	registerSecretsWithRedact(t.AccessToken, t.RefreshToken)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	release := e.holdRenewal(ctx)
+	defer release()
+	return e.persistLocked(t)
+}
+
+// SignOut removes the stored tokens from this machine. It is idempotent.
+func (e *Engine) SignOut(ctx context.Context) error {
+	if e.Store == nil {
+		return errors.New("oauth: Engine.Store is nil")
+	}
+	_ = ctx
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	err := e.Store.Delete(e.storageKey())
+	if err != nil && !errors.Is(err, credentials.ErrNotFound) {
+		return fmt.Errorf("oauth: remove stored tokens: %w", err)
+	}
+	return nil
+}
+
 // Authorize drives the full browser flow: metadata discovery → optional
 // dynamic client registration → loopback listener → browser open via
 // Display → callback verification → token exchange → storage.

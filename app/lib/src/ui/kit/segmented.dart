@@ -21,6 +21,7 @@ class Segmented extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
     return DecoratedBox(
       position: DecorationPosition.foreground,
       decoration: BoxDecoration(
@@ -41,7 +42,10 @@ class Segmented extends StatelessWidget {
                     color: i == index
                         ? e.selected
                         : (state.hovered ? e.hover : null),
-                    height: Sizes.control,
+                    constraints: narrow
+                        ? const BoxConstraints(minWidth: Sizes.touch)
+                        : null,
+                    height: narrow ? Sizes.touch : Sizes.control,
                     padding: const EdgeInsets.symmetric(horizontal: Space.s12),
                     child: Center(
                       widthFactor: 1,

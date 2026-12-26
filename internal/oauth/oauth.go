@@ -572,13 +572,16 @@ func (e *Engine) StoreTokens(ctx context.Context, t StoredTokens) error {
 }
 
 // SignOut removes the stored tokens from this machine. It is idempotent.
+// It takes the renewal lock so a refresh in another process cannot finish
+// after the delete and write the tokens back.
 func (e *Engine) SignOut(ctx context.Context) error {
 	if e.Store == nil {
 		return errors.New("oauth: Engine.Store is nil")
 	}
-	_ = ctx
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	release := e.holdRenewal(ctx)
+	defer release()
 	err := e.Store.Delete(e.storageKey())
 	if err != nil && !errors.Is(err, credentials.ErrNotFound) {
 		return fmt.Errorf("oauth: remove stored tokens: %w", err)

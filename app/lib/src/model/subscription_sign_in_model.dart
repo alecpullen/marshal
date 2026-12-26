@@ -46,6 +46,8 @@ class SubscriptionSignInModel extends ChangeNotifier {
   String? _failure;
   Timer? _timer;
   var _polling = false;
+  var _starting = false;
+  var _cancelRequested = false;
   var _disposed = false;
 
   /// Where the sign-in stands, or null before anything was asked.
@@ -71,15 +73,48 @@ class SubscriptionSignInModel extends ChangeNotifier {
   Future<void> start() async {
     final client = _client;
     if (client == null) return;
+    _starting = true;
+    _cancelRequested = false;
     try {
       final answer = await client.startProviderSignIn(name);
-      if (_disposed) return;
+      _starting = false;
+      if (_disposed || _cancelRequested) {
+        // The sheet closed or the person cancelled while the host was
+        // waiting for a code: end that sign-in on the host instead of
+        // leaving it running where nobody can see the code.
+        if (answer.state == 'waiting') {
+          try {
+            final ended = await client.endProviderSignIn(name);
+            if (!_disposed) {
+              _cancelRequested = false;
+              _signIn = ended;
+              _failure = null;
+              notifyListeners();
+            }
+          } catch (error) {
+            if (!_disposed) {
+              _cancelRequested = false;
+              _failure = describeFailure(error);
+              notifyListeners();
+            }
+          }
+        } else if (!_disposed) {
+          _cancelRequested = false;
+          _signIn = answer;
+          _failure = null;
+          _syncPoll();
+          notifyListeners();
+        }
+        return;
+      }
       _signIn = answer;
       _failure = null;
       _syncPoll();
       notifyListeners();
     } catch (error) {
+      _starting = false;
       if (_disposed) return;
+      _cancelRequested = false;
       _failure = describeFailure(error);
       notifyListeners();
     }
@@ -89,8 +124,19 @@ class SubscriptionSignInModel extends ChangeNotifier {
   /// leaves a signed-in provider alone.
   Future<void> cancel() async {
     final client = _client;
+    if (client == null) {
+      _stopPoll();
+      return;
+    }
+    if (_starting && _signIn?.state != 'waiting') {
+      // A start is still in flight; end what it leaves waiting when it
+      // answers.
+      _cancelRequested = true;
+      _stopPoll();
+      return;
+    }
     final current = _signIn;
-    if (client == null || current == null || current.state != 'waiting') {
+    if (current == null || current.state != 'waiting') {
       _stopPoll();
       return;
     }
@@ -142,11 +188,13 @@ class SubscriptionSignInModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    if (_starting) _cancelRequested = true;
     _stopPoll();
     final client = _client;
-    if (client != null && _signIn?.state == 'waiting') {
+    if (!_starting && client != null && _signIn?.state == 'waiting') {
       // Closing the sheet ends a waiting sign-in on the host; one that was
-      // already approved is left signed in.
+      // already approved is left signed in. A start still in flight ends
+      // its own sign-in when it answers.
       unawaited(client.endProviderSignIn(name).catchError((_) => _signIn!));
     }
     super.dispose();

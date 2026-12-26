@@ -32,6 +32,43 @@ class _SignInTransport implements Transport {
   Stream<String> lines(Request request) => const Stream.empty();
 }
 
+/// A transport whose POST waits for [pending] before answering, then answers
+/// DELETE as signed out and GET as waiting.
+class _PendingStartTransport implements Transport {
+  _PendingStartTransport(this.pending);
+
+  final Future<Object?> pending;
+  final requests = <Request>[];
+
+  @override
+  Future<Response> send(Request request) async {
+    requests.add(request);
+    if (request.method == 'POST') {
+      final value = await pending;
+      return Response(status: 200, body: jsonEncode(value));
+    }
+    if (request.method == 'DELETE') {
+      return Response(
+        status: 200,
+        body: jsonEncode({'state': 'out', 'kept': 'file'}),
+      );
+    }
+    return Response(
+      status: 200,
+      body: jsonEncode({
+        'state': 'waiting',
+        'url': 'https://auth.openai.com/codex/device',
+        'code': 'ABCD-EFGH',
+        'expiresAt': DateTime.utc(2026, 12, 26, 10, 15).toIso8601String(),
+        'kept': 'file',
+      }),
+    );
+  }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
+}
+
 Map<String, dynamic> _waiting({
   String code = 'ABCD-EFGH',
   required String expiresAt,
@@ -183,6 +220,67 @@ void main() {
       async.flushMicrotasks();
 
       expect(transport.requests.where((r) => r.method == 'DELETE'), isEmpty);
+    });
+  });
+
+  test('closing while a start is in flight ends a waiting sign-in', () {
+    fakeAsync((async) {
+      final pending = Completer<Object?>();
+      final transport = _PendingStartTransport(pending.future);
+      final model = SubscriptionSignInModel(
+        BridgeClient(transport),
+        name: 'codex-sub',
+        now: () => at,
+      );
+      model.addListener(() {});
+      unawaited(model.start());
+      async.flushMicrotasks();
+      expect(model.signIn, isNull);
+      expect(transport.requests.single.method, 'POST');
+
+      // The sheet closes before the host has a code.
+      model.dispose();
+      pending.complete(_waiting(expiresAt: expires));
+      async.flushMicrotasks();
+      async.flushMicrotasks();
+
+      final deletes = transport.requests.where((r) => r.method == 'DELETE');
+      expect(deletes, hasLength(1));
+      expect(deletes.single.path, '/api/models/providers/codex-sub/sign-in');
+    });
+  });
+
+  test('cancelling while a start is in flight ends the waiting sign-in', () {
+    fakeAsync((async) {
+      final pending = Completer<Object?>();
+      final transport = _PendingStartTransport(pending.future);
+      final model = SubscriptionSignInModel(
+        BridgeClient(transport),
+        name: 'codex-sub',
+        now: () => at,
+      );
+      addTearDown(model.dispose);
+      model.addListener(() {});
+      unawaited(model.start());
+      async.flushMicrotasks();
+
+      unawaited(model.cancel());
+      async.flushMicrotasks();
+      expect(
+        transport.requests.where((r) => r.method == 'DELETE'),
+        isEmpty,
+        reason: 'nothing is waiting on the host yet',
+      );
+
+      pending.complete(_waiting(expiresAt: expires));
+      async.flushMicrotasks();
+      async.flushMicrotasks();
+
+      expect(
+        transport.requests.where((r) => r.method == 'DELETE'),
+        hasLength(1),
+      );
+      expect(model.signIn!.state, 'out');
     });
   });
 

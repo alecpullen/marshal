@@ -212,7 +212,43 @@ Future<void> confirmSubscriptionSignOut(
       ),
     ),
   );
-  if (confirmed == true) await model.signOutProvider(connection.id);
+  if (confirmed == true) {
+    try {
+      await model.signOutProvider(connection.id);
+    } catch (error) {
+      // The word that sign-out failed, shown in a sheet of its own: the row
+      // stays as it says it is, signed in.
+      if (!context.mounted) return;
+      final retryContext = context;
+      await Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'The sign-out did not finish',
+          actions: [Btn('Close', onTap: () => Navigator.of(context).pop())],
+          child: Builder(
+            builder: (sheetContext) => StateMessage.error(
+              message: describeFailure(error),
+              retry: StateAction(
+                'Try again',
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  if (retryContext.mounted) {
+                    unawaited(
+                      confirmSubscriptionSignOut(
+                        retryContext,
+                        model,
+                        connection,
+                      ),
+                    );
+                  }
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+  }
 }
 
 /// One model provider's plan usage, in its detail (usage UI design §2.6): a

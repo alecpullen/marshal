@@ -1318,6 +1318,7 @@ void main() {
     Future<(ConnectionsModel, _Scripted)> open(
       WidgetTester tester, {
       required String state,
+      Response? signOutAnswer,
     }) async {
       final transport = _Scripted({
         'GET /api/repos': const Response(status: 200, body: '[]'),
@@ -1343,10 +1344,12 @@ void main() {
           status: 200,
           body: jsonEncode({'state': state, 'kept': 'file', 'plan': 'plus'}),
         ),
-        'DELETE /api/models/providers/codex-sub/sign-in': Response(
-          status: 200,
-          body: jsonEncode({'state': 'out', 'kept': 'file'}),
-        ),
+        'DELETE /api/models/providers/codex-sub/sign-in':
+            signOutAnswer ??
+            Response(
+              status: 200,
+              body: jsonEncode({'state': 'out', 'kept': 'file'}),
+            ),
         'PUT /api/models/providers': const Response(status: 204, body: ''),
       });
       final model = ConnectionsModel(BridgeClient(transport), host: 'local');
@@ -1393,6 +1396,30 @@ void main() {
         ),
         hasLength(1),
       );
+    });
+
+    testWidgets('a failed sign out from the row is shown', (tester) async {
+      await open(
+        tester,
+        state: 'in',
+        signOutAnswer: Response(
+          status: 500,
+          body: jsonEncode({'error': 'the host did not answer'}),
+        ),
+      );
+
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign out').last);
+      await tester.pumpAndSettle();
+
+      expect(find.text('The sign-out did not finish'), findsOneWidget);
+      expect(find.textContaining('the host did not answer'), findsOneWidget);
+
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('Signed in'), findsNothing);
+      expect(find.text('Sign out'), findsWidgets);
     });
 
     testWidgets('a subscription has no set key', (tester) async {

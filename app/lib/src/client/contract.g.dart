@@ -33352,6 +33352,53 @@ class RunListEntry {
   }
 }
 
+/// SavedTranscript is a session's transcript as its project's database holds it,
+/// read without starting, resuming or attaching anything.
+class SavedTranscript {
+  const SavedTranscript({
+    required this.sessionID,
+    required this.state,
+    this.stack,
+    this.reason,
+  });
+
+  /// SessionID is the session the answer is for.
+  final String sessionID;
+  /// State is "live" (the session is open: read its stack instead), "saved"
+  /// (Stack is the stored transcript) or "unavailable" (Reason says why).
+  final String state;
+  /// Stack is the stored transcript, as session/stack would answer it, for
+  /// State "saved". Its revision means nothing to the live transcript's.
+  final StackSnapshot? stack;
+  /// Reason is the bridge's words for State "unavailable".
+  final String? reason;
+
+  factory SavedTranscript.fromJson(Map<String, dynamic> json) {
+    return SavedTranscript(
+      sessionID: json['sessionId'] as String,
+      state: json['state'] as String,
+      stack: _objectOrNull(
+        json['stack'],
+        StackSnapshot.fromJson,
+      ),
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['state'] = state;
+    if (stack != null) {
+      json['stack'] = stack!.toJson();
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
 /// Schedule is one cron entry that runs a recipe: GET /api/schedules' answer,
 /// and the body POST /api/schedules and PUT /api/schedules/{id} take
 /// (web/bridge/schedules.go). `lastRun` is omitted until the schedule has

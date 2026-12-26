@@ -1793,10 +1793,19 @@ void main() {
     );
     await failed.refresh();
     final view = ThreadViewState();
-    await pumpThread(tester, store: failed, view: view);
+    final controller = TextEditingController();
+    await pumpThread(
+      tester,
+      store: failed,
+      view: view,
+      composer: Composer(controller: controller, hint: 'Reply to the agent…'),
+    );
 
     expect(find.text(threadRef().title), findsOneWidget);
     expect(find.text('Try again'), findsOneWidget);
+    // The refusal stands where the transcript would be: the bar and the
+    // message box are the page's and stay.
+    expect(find.byType(Composer), findsOneWidget);
     failed.dispose();
     view.dispose();
 

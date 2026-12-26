@@ -721,9 +721,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
         if (_deleteFailure != null) _failureLine(_deleteFailure!),
         const Hairline(),
         if (widget.child != null) _childBand(widget.child!),
-        Expanded(
-          child: _refusal(store) ?? _body(context, store, loading: loading),
-        ),
+        Expanded(child: _body(context, store, loading: loading)),
       ],
     );
   }
@@ -1019,6 +1017,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
   }) => LayoutBuilder(
     builder: (context, constraints) {
       final connecting = loading || store.status == StackStatus.loading;
+      // A refusal stands in for the transcript only: the bar above, the pull
+      // request head and the message box below are the page's, not the
+      // transcript's (L6).
+      final refusal = _refusal(store);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1041,70 +1043,71 @@ class _ThreadScreenState extends State<ThreadScreen> {
             // person is not empty: the transcript still draws, so its
             // pinned-ask path shows what the Inbox holds. Only a thread with
             // neither says so.
-            child: connecting && !_hasVisibleAsks
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      Layout.pageSide,
-                      Space.s8,
-                      Layout.pageSide,
-                      Space.s16,
-                    ),
-                    child: Align(
-                      alignment: Alignment.topCenter,
-                      heightFactor: 1,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxWidth: Layout.reading,
+            child:
+                refusal ??
+                (connecting && !_hasVisibleAsks
+                    ? Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          Layout.pageSide,
+                          Space.s8,
+                          Layout.pageSide,
+                          Space.s16,
                         ),
-                        child: StateMessage.loading(
-                          lines: 4,
-                          shape: widget.emptyMessage != null
-                              ? LoadingShape.task
-                              : LoadingShape.conversation,
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          heightFactor: 1,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              maxWidth: Layout.reading,
+                            ),
+                            child: StateMessage.loading(
+                              lines: 4,
+                              shape: widget.emptyMessage != null
+                                  ? LoadingShape.task
+                                  : LoadingShape.conversation,
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                  )
-                : _rowsOf(store).isEmpty && !_hasVisibleAsks
-                ? widget.emptyMessage != null
-                      ? Padding(
-                          padding: const EdgeInsets.all(Space.s16),
-                          child: StateMessage.empty(
-                            message: widget.emptyMessage!,
-                          ),
-                        )
-                      : StateMessage.empty(
-                          message:
-                              'Nothing has happened in this transcript yet.',
-                          action: StateAction(
-                            'Start an agent',
-                            onTap: widget.onNewWork ?? () {},
-                          ),
-                        )
-                : Transcript(
-                    kind: widget.child == null && widget.thread.planning
-                        ? TranscriptKind.chat
-                        : TranscriptKind.coding,
-                    store: store,
-                    view: widget.view,
-                    selection: _selection,
-                    // A child's screen draws the child's transcript: the parent's
-                    // asks belong to the parent's conversation (decision 1).
-                    asks: widget.child == null ? widget.asks : const [],
-                    running: _turnRunning,
-                    home: (
-                      host: widget.thread.host,
-                      project: widget.thread.project,
-                    ),
-                    onOpenChanges: widget.onOpenWorkItem,
-                    onAnswer: widget.onAnswer,
-                    now: widget.now,
-                    onOpenNode: _openNode,
-                    onOpenHandoff: widget.onOpenHandoff,
-                    onOpenAssignment: widget.onOpenAssignment,
-                    onRetryAssignment: widget.onRetryAssignment,
-                    onOpenSubagent: widget.onOpenSubagent,
-                  ),
+                      )
+                    : _rowsOf(store).isEmpty && !_hasVisibleAsks
+                    ? widget.emptyMessage != null
+                          ? Padding(
+                              padding: const EdgeInsets.all(Space.s16),
+                              child: StateMessage.empty(
+                                message: widget.emptyMessage!,
+                              ),
+                            )
+                          : StateMessage.empty(
+                              message: 'Nothing has happened in this transcript yet.',
+                              action: StateAction(
+                                'Start an agent',
+                                onTap: widget.onNewWork ?? () {},
+                              ),
+                            )
+                    : Transcript(
+                        kind: widget.child == null && widget.thread.planning
+                            ? TranscriptKind.chat
+                            : TranscriptKind.coding,
+                        store: store,
+                        view: widget.view,
+                        selection: _selection,
+                        // A child's screen draws the child's transcript: the parent's
+                        // asks belong to the parent's conversation (decision 1).
+                        asks: widget.child == null ? widget.asks : const [],
+                        running: _turnRunning,
+                        home: (
+                          host: widget.thread.host,
+                          project: widget.thread.project,
+                        ),
+                        onOpenChanges: widget.onOpenWorkItem,
+                        onAnswer: widget.onAnswer,
+                        now: widget.now,
+                        onOpenNode: _openNode,
+                        onOpenHandoff: widget.onOpenHandoff,
+                        onOpenAssignment: widget.onOpenAssignment,
+                        onRetryAssignment: widget.onRetryAssignment,
+                        onOpenSubagent: widget.onOpenSubagent,
+                      )),
           ),
           // The compact step and activity strip stays above the composer,
           // whatever the inspector's width (design.md D4): the active step,
@@ -1112,7 +1115,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
           // A conversation with too little height for the four-row plan window
           // — a phone held sideways — keeps the strip to one line, so the
           // strip never pushes the conversation out of the window (D2).
-          if (!connecting)
+          if (!connecting && refusal == null)
             _progressStrip(
               context,
               store,

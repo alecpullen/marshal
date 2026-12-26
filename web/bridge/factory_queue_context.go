@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"sort"
+	"strconv"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -1237,6 +1238,11 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 			return contract.FactoryWaitingPerson, since
 		}
 		if q.checksAnswered(i, since, now) {
+			if len(q.readyNeeds(i)) > 0 {
+				// Its own work is done: the needs it builds on are what keep
+				// it from ready, so the need is what holds it (W1).
+				return contract.FactoryWaitingNeed, since
+			}
 			return contract.FactoryWaitingWorker, since
 		}
 		return contract.FactoryWaitingChecks, since
@@ -1320,6 +1326,40 @@ func (q *factoryQueueContext) awaitedCheck(i FactoryItem) (FactoryCheck, bool) {
 		ci = obs.CI
 	}
 	return factoryAwaitedCheck(i, ci)
+}
+
+// readyNeeds is the needs that keep a finished item from ready: the ones
+// factoryNeedsMet reports as still waiting, then the failed ones, when i is in
+// checking and factoryReadyNeedsMet refuses it. It answers nil for an item in
+// any other state, one with no needs, and one whose needs are all met. It does
+// not look at the item's own checks: the caller asks checksAnswered first.
+func (q *factoryQueueContext) readyNeeds(i FactoryItem) []string {
+	if q == nil || i.State != "checking" || len(i.Needs) == 0 {
+		return nil
+	}
+	view := q.needView()
+	if factoryReadyNeedsMet(view, i) {
+		return nil
+	}
+	_, failed, waiting := factoryNeedsMet(view, i)
+	ids := make([]string, 0, len(waiting)+len(failed))
+	ids = append(ids, waiting...)
+	ids = append(ids, failed...)
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids
+}
+
+// readyNeedsReason says, in words, that an item has finished its own work and
+// which need it waits for: the first of ids by its factoryNeedLabel, and how
+// many more there are. ids must not be empty.
+func readyNeedsReason(view factoryItemView, ids []string) string {
+	label := factoryNeedLabel(view, ids[0])
+	if len(ids) == 1 {
+		return "its own work is done; it can be marked ready once " + label + " is ready"
+	}
+	return "its own work is done; it can be marked ready once " + label + " and " + strconv.Itoa(len(ids)-1) + " more are ready"
 }
 
 // optionalCheck is factoryOptionalCheck over the controller's last observation of i, or

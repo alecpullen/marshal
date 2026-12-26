@@ -78,6 +78,7 @@ export 'notice.dart';
 export 'option_list.dart';
 export 'order_list.dart';
 export 'output_block.dart';
+export 'peek.dart';
 export 'page_bar.dart';
 export 'page_body.dart';
 export 'picture_pair.dart';

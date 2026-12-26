@@ -192,6 +192,7 @@ Rules:
 | Worker rack slot | 240 wide maximum |
 | Inspector | 400 wide docked |
 | Floor inspector | 360 wide docked |
+| Peek bubble | 360 wide, or the window less one spacing step each side |
 | Reading column | 760 maximum |
 | Chat bubble | 600 maximum |
 | Page | 1180 maximum; 860 for a single list |
@@ -260,6 +261,8 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `CheckStrip` | One block per CI check | Order is the forge's order; tooltip names each check |
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
+| `Tip` | The one tooltip | `Tip` names a control or states its consequence in one short bubble. It appears after 500 ms over its target and lets pointer events pass through; a `Peek` opens the same way with several facts about a row and never on a control |
+| `Peek` | A bubble with more than a line to say about the row beneath the pointer | Opens beside a narrow row or below a wide one after the same 500 ms as a `Tip`, stays inside the window and takes no pointer events. A `Tip` inside its target shows alone. It is for several facts about a row, never for a control's name or consequence, which is a `Tip` |
 | `PropertyList` | A two-column list of facts | The label in `small` `muted` at `labelWidth` (120), the value in `small` `fg` or `mono`. Rows are `Space.s8` apart. A value with `onTap` is `accent` and underlined and starts at the value column; on the narrow layout its label is centred on the 44 target. A `tone` colours the value and a `note` says why under it in `muted`. `spread` drops the label column and sets each value at the right edge, for a narrow column of short values |
 | `PlanChecklist` | A work item's plan, step by step | A `label` "Plan" with "N of M done", then one row per step between `Hairline`s: a circled glyph in the state's colour, the title (two lines at most, `muted` when not started) and, at the right, its time in mono. Five states a plan reports - done (`ok`), being done (`active`), left for later and not confirmed (both `warn`, and both say so in words), not started (`faint`) - and `stopped` (`err`) for a page drawn without the daemon's overview. With `fold`, a plan whose steps are all done is one row, "All N steps done" with its `total`, that opens and closes them |
 | `PhaseBar` | One round's time, split by phase | `Space.s6` tall, clipped at `Radii.bar`; a segment per phase, as wide as its share and at least `Sizes.span`, `Space.s2` apart. Finished phases are `phaseBuild`, `phaseChecks` and `phaseReview`; the running one is `active`; `open` keeps two fifths in `border` for what is to come. Its `tooltip` says the phases in words, and the screen writes the same words under it |
@@ -690,7 +693,10 @@ rebuilds never reaches it:
   tap-mode tooltip — the press reaches the button and the bubble never draws —
   and a tip inside a pressable row would take the row's tap. A caller whose
   target does not act opts into the tap with `onTapOwned: false`. A tap
-  anywhere else closes it and the tip never draws a second bubble.
+  anywhere else closes it and the tip never draws a second bubble. A control's
+  name or a consequence is a `Tip`; several facts about a row are a `Peek`,
+  which opens after the same 500 ms, stays inside the window and takes no
+  pointer events, and never wraps a control.
 - **A full-height sheet keeps its Close button.** A `Sheet` with
   `fullHeightNarrow` below `Layout.narrow` is a whole screen's worth of
   content — an item opened from a list on a phone — so it is the height of the
@@ -1279,6 +1285,24 @@ What it must not be used for:
 selection shows). It fades in only, so there are never two of anything. It is
 not for loading giving way to content, which is a first load, nor for text that
 changes while it is being read, such as streaming output.
+
+### `Peek` (added for a quick outline of a work item)
+
+What it is: a bubble with more than a line to say about the row beneath the
+pointer, built on `RawTooltip` beside `Tip`. It opens after the same 500 ms
+hover, takes no pointer events, stays inside the window and gives way to a
+`Tip` inside its target. The bubble is `Layout.peek` wide, or the window less
+`Space.s8` each side, and is clipped to the window.
+
+When to use it: several facts about a row, not a control — today the work
+item's outline on Work and Now. It opens beside a row in Work's narrow column
+and under a wide row, or above it when only that side has room.
+
+What it must not be used for:
+
+- A control's name or consequence. That is a `Tip`.
+- Anything a click inside the bubble should reach: it lets pointer events pass
+  through, and what it shows is a fact the row's page already holds.
 
 ### Accounts (added for team accounts)
 

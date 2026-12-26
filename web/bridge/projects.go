@@ -325,6 +325,16 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 		}
 		ps.PictureReview = &pr
 	}
+	if ps.QuickChecks != nil {
+		qc := *ps.QuickChecks
+		qc.Nits = strings.TrimSpace(qc.Nits)
+		switch qc.Nits {
+		case "", "record", "on":
+		default:
+			return ProjectSettings{}, Repo{}, fmt.Errorf(`%w: quickChecks.nits must be "", "record" or "on"`, errInvalidProjectSettings)
+		}
+		ps.QuickChecks = &qc
+	}
 	return ps, repo, nil
 }
 

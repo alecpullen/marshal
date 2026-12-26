@@ -1023,6 +1023,13 @@
     ]
   },
   {
+    "method": "factorySecondLook",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/second-look",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "factorySetPriority",
     "http": "POST",
     "path": "/api/factory/priority",

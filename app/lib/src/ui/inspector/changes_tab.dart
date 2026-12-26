@@ -41,7 +41,10 @@ class ChangesTab extends StatelessWidget {
   /// The five states every screen that shows data has (§7), inset as the
   /// ready content is.
   Widget _stateOnly(StateKind state) => TabMessage(switch (state) {
-    StateKind.loading => const StateMessage.loading(lines: 6),
+    StateKind.loading => const StateMessage.loading(
+      shape: LoadingShape.changes,
+      lines: 2,
+    ),
     StateKind.empty => StateMessage.empty(
       message: 'The agent has not changed a file yet.',
       action: StateAction('Run the gate', onTap: model.runGate),
@@ -69,7 +72,9 @@ class ChangesTab extends StatelessWidget {
   Widget _body(BuildContext context) {
     switch (model.status) {
       case ChangesStatus.loading:
-        return const TabMessage(StateMessage.loading(lines: 6));
+        return const TabMessage(
+          StateMessage.loading(shape: LoadingShape.changes, lines: 2),
+        );
       case ChangesStatus.failed:
         return TabMessage(
           StateMessage.error(

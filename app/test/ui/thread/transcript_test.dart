@@ -7,6 +7,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/attention.dart' as asks_model;
 import 'package:marshal_app/src/model/inbox_model.dart' as asks_model;
+import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
@@ -1666,6 +1667,241 @@ void main() {
 
     store.dispose();
     view.dispose();
+  });
+
+  testWidgets('an agent opening keeps its bar and its message box', (
+    tester,
+  ) async {
+    final held = Completer<StackSnapshot>();
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) => held.future,
+    );
+    final view = ThreadViewState();
+    final controller = TextEditingController();
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: Composer(controller: controller, hint: 'Reply to the agent…'),
+      onHold: (on) async {},
+    );
+
+    expect(find.text(threadRef().title), findsOneWidget);
+    expect(find.byTooltip('More actions'), findsOneWidget);
+    expect(find.byType(Composer), findsOneWidget);
+    final shapes = tester
+        .widgetList<StateMessage>(find.byType(StateMessage))
+        .where((m) => m.kind == StateKind.loading)
+        .map((m) => m.shape);
+    expect(shapes, contains(LoadingShape.conversation));
+
+    store.dispose();
+    view.dispose();
+    controller.dispose();
+  });
+
+  testWidgets('nothing moves when the transcript arrives', (tester) async {
+    for (final size in const [Size(1280, 900), Size(390, 844)]) {
+      final held = Completer<StackSnapshot>();
+      final store = StackStore(
+        BridgeClient(_UnusedTransport()),
+        's-1',
+        fetcher: (_, _) => held.future,
+      );
+      final view = ThreadViewState();
+      final controller = TextEditingController();
+      await pumpThread(
+        tester,
+        store: store,
+        view: view,
+        composer: Composer(controller: controller, hint: 'Reply to the agent…'),
+      );
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      await tester.pumpAndSettle();
+
+      final titleBefore = tester.getTopLeft(find.text(threadRef().title).first);
+      final composerBefore = tester.getTopLeft(find.byType(Composer));
+
+      held.complete(transcriptFixture());
+      await store.refresh();
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.getTopLeft(find.text(threadRef().title).first),
+        titleBefore,
+        reason: 'the title stays at $size',
+      );
+      expect(
+        tester.getTopLeft(find.byType(Composer)),
+        composerBefore,
+        reason: 'the message box stays at $size',
+      );
+
+      store.dispose();
+      view.dispose();
+      controller.dispose();
+    }
+  });
+
+  testWidgets('an ask shows while the transcript is read', (tester) async {
+    final held = Completer<StackSnapshot>();
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) => held.future,
+    );
+    final view = ThreadViewState();
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      asks: [
+        asks_model.Ask(
+          host: 'local',
+          id: 'call-1',
+          kind: asks_model.AskKind.approval,
+          thread: threadRef(),
+          title: 'Approve shell.run?',
+          body: 'go test ./...',
+          actions: [asks_model.AskAction('Approve once', primary: true)],
+          since: DateTime.utc(2026, 11, 17, 4, 10),
+          source: asks_model.AskSource.fleet,
+          scope: asks_model.AskScope.everyone,
+        ),
+      ],
+      now: DateTime.utc(2026, 11, 17, 4, 22),
+    );
+
+    expect(find.text('Approve shell.run?'), findsOneWidget);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a transcript that cannot be read keeps the title', (
+    tester,
+  ) async {
+    final failed = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) async => throw BridgeFailure(
+        403,
+        '{"error":"This session belongs to someone else."}',
+      ),
+    );
+    await failed.refresh();
+    final view = ThreadViewState();
+    final controller = TextEditingController();
+    await pumpThread(
+      tester,
+      store: failed,
+      view: view,
+      composer: Composer(controller: controller, hint: 'Reply to the agent…'),
+    );
+
+    expect(find.text(threadRef().title), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    // The refusal stands where the transcript would be: the bar and the
+    // message box are the page's and stay.
+    expect(find.byType(Composer), findsOneWidget);
+    failed.dispose();
+    view.dispose();
+
+    final gone = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) async =>
+          throw BridgeFailure(404, '{"error":"no such session"}'),
+      opener: () async {},
+    );
+    await gone.refresh();
+    expect(gone.status, StackStatus.gone);
+    final goneView = ThreadViewState();
+    await pumpThread(tester, store: gone, view: goneView);
+
+    expect(find.text(threadRef().title), findsOneWidget);
+    expect(find.text('Reopen'), findsOneWidget);
+    gone.dispose();
+    goneView.dispose();
+  });
+
+  testWidgets('an expanded inspector keeps the refusal in reach', (
+    tester,
+  ) async {
+    final failed = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) async => throw BridgeFailure(
+        403,
+        '{"error":"This session belongs to someone else."}',
+      ),
+    );
+    await failed.refresh();
+    final view = ThreadViewState();
+    final controller = TextEditingController();
+    final inspector = InspectorState(
+      width: InspectorWidth.expanded,
+      tab: InspectorTab.overview,
+    );
+    addTearDown(inspector.dispose);
+    await pumpThread(
+      tester,
+      store: failed,
+      view: view,
+      composer: Composer(controller: controller, hint: 'Reply to the agent…'),
+      inspector: inspector,
+      width: 1400,
+      height: 900,
+    );
+
+    expect(find.text(threadRef().title), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    expect(find.text('No steps to outline yet.'), findsNothing);
+    expect(find.byType(Composer), findsOneWidget);
+    failed.dispose();
+    view.dispose();
+  });
+
+  testWidgets('an expanded inspector waits for the outline with rows', (
+    tester,
+  ) async {
+    final held = Completer<StackSnapshot>();
+    final store = StackStore(
+      BridgeClient(_UnusedTransport()),
+      's-1',
+      fetcher: (_, _) => held.future,
+    );
+    final view = ThreadViewState();
+    final controller = TextEditingController();
+    final inspector = InspectorState(
+      width: InspectorWidth.expanded,
+      tab: InspectorTab.overview,
+    );
+    addTearDown(inspector.dispose);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: Composer(controller: controller, hint: 'Reply to the agent…'),
+      inspector: inspector,
+      width: 1400,
+      height: 900,
+    );
+
+    expect(find.text('No steps to outline yet.'), findsNothing);
+    final shapes = tester
+        .widgetList<StateMessage>(find.byType(StateMessage))
+        .where((m) => m.kind == StateKind.loading)
+        .map((m) => m.shape);
+    expect(shapes, contains(LoadingShape.rows));
+    expect(find.byType(Composer), findsOneWidget);
+
+    store.dispose();
+    view.dispose();
+    controller.dispose();
   });
 }
 

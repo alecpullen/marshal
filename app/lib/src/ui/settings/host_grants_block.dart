@@ -83,7 +83,7 @@ class _HostGrantsBlockState extends State<HostGrantsBlock> {
     final switchState = widget.state;
     final Widget body;
     if (switchState == StateKind.loading && !loaded) {
-      body = const StateMessage.loading(lines: 3);
+      body = const StateMessage.loading(shape: LoadingShape.fields, lines: 3);
     } else if (switchState == StateKind.unauthorized) {
       body = const StateMessage.unauthorized();
     } else if (unavailable || switchState == StateKind.unavailable) {
@@ -95,7 +95,7 @@ class _HostGrantsBlockState extends State<HostGrantsBlock> {
     } else if (model.error != null && !loaded) {
       body = StateMessage.error(message: model.error!, retry: retry);
     } else if (!loaded) {
-      body = const StateMessage.loading(lines: 3);
+      body = const StateMessage.loading(shape: LoadingShape.fields, lines: 3);
     } else if (model.rows.isEmpty) {
       body = StateMessage.empty(
         message:

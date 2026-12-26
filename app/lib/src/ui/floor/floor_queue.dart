@@ -85,7 +85,10 @@ class FloorQueue extends StatelessWidget {
     }
     return switch (state) {
       StateKind.empty => _empty(context),
-      StateKind.loading => const StateMessage.loading(lines: 4),
+      StateKind.loading => const StateMessage.loading(
+        shape: LoadingShape.rows,
+        lines: 4,
+      ),
       StateKind.error => StateMessage.error(
         message: stateDetail ?? 'The queue could not be read.',
         retry: StateAction('Try again', onTap: onRetry ?? () {}),

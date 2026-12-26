@@ -5,6 +5,7 @@ import '../../model/child_thread_model.dart';
 import '../../model/marshal_reference.dart';
 import '../../model/composer_model.dart';
 import '../../model/place.dart';
+import '../../model/stack_store.dart';
 import '../../model/thread_view_state.dart';
 import '../kit/kit.dart';
 import 'command_result.dart';
@@ -80,7 +81,12 @@ class ThreadComposer extends StatefulWidget {
     this.quoted,
     this.focusRequests,
     this.onSend,
+    this.connection,
   });
+
+  /// The transcript this composer writes under. While it is connecting, the
+  /// field takes text, Send is off and Stop is not drawn. Null never blocks.
+  final StackStore? connection;
 
   /// Comments the next message carries, drawn over the field.
   final List<ComposerQuote> quotes;
@@ -254,6 +260,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
   /// attached and nothing else. A second send while one is in flight returns
   /// without sending or clearing anything.
   Future<void> _send() async {
+    if (widget.connection?.connecting ?? false) return;
     final model = widget.model;
     if (model.readOnly || _sending) return;
     final text = _text.text;
@@ -307,6 +314,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
           widget.model,
           widget.view,
           if (widget.agentOptions != null) widget.agentOptions!,
+          if (widget.connection != null) widget.connection!,
         ]),
         builder: (context, _) {
           final e = Ember.of(context);
@@ -331,6 +339,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
           final conflict = widget.view.sharing == DraftSharing.conflict
               ? widget.view.draftConflict
               : null;
+          final connecting = widget.connection?.connecting ?? false;
           if (model.limitedTo case final name? when !model.readOnly) {
             return _LimitedComposer(name: name, model: model);
           }
@@ -393,8 +402,11 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 menuFooter: model.running
                     ? 'Applies from your next message'
                     : null,
-                onSend: model.readOnly ? null : () => unawaited(_send()),
-                onStop: model.running ? model.stop : null,
+                onSend: model.readOnly || connecting
+                    ? null
+                    : () => unawaited(_send()),
+                onStop: model.running && !connecting ? model.stop : null,
+                sendBlocked: connecting ? 'Connecting to the agent…' : null,
                 onMode: widget.onMode,
                 onModel: widget.onModel,
                 suggestions: _suggestions(model),

@@ -136,7 +136,7 @@ func TestFactoryClearingReviewDoesNotStampReviewCause(t *testing.T) {
 			}
 			causes.Findings = i.Rounds[1].Review
 			causes.FindingsRepeat = true
-			section := factoryRepairFindingsSection(causes)
+			section := factoryRepairFindingsSection(causes, nil)
 			if tc.name == "should-fix outside the repair" && strings.Contains(section, "narrow the API") {
 				t.Fatalf("an outside-repair should-fix was rendered as a required repair:\n%s", section)
 			}

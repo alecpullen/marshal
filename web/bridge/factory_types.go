@@ -110,6 +110,11 @@ type (
 	FactoryShot = contract.FactoryShot
 	// FactoryPictures is contract.FactoryPictures: the pictures an item shows.
 	FactoryPictures = contract.FactoryPictures
+	// FactorySecondLook is contract.FactorySecondLook: what quick decisions
+	// said about an item's latest review.
+	FactorySecondLook = contract.FactorySecondLook
+	// FactoryNitSecondLook is contract.FactoryNitSecondLook: one nit's answer.
+	FactoryNitSecondLook = contract.FactoryNitSecondLook
 	// FactoryGrant is contract.FactoryGrant.
 	FactoryGrant = contract.FactoryGrant
 	// FactoryWorker is contract.FactoryWorker.

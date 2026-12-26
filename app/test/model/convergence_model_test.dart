@@ -325,4 +325,80 @@ void main() {
           'the refusal is the caller\u2019s error, not the store\u2019s record',
     );
   });
+
+  test('a raised nit is first and says how sure', () {
+    final item = stoppedItem(
+      findings: [
+        factoryFinding(severity: 'nit', title: 'first nit'),
+        factoryFinding(severity: 'should-fix', title: 'a fault'),
+        factoryFinding(severity: 'nit', title: 'second nit'),
+      ],
+    );
+    final secondLook = FactorySecondLook.fromJson({
+      'mode': 'on',
+      'round': 1,
+      'nits': [
+        {'index': 2, 'title': 'second nit', 'serious': 0.89, 'raised': true},
+        {'index': 0, 'title': 'first nit', 'serious': 0.2, 'raised': false},
+      ],
+    });
+
+    final convergence = convergenceOf(item, secondLook: secondLook)!;
+
+    expect(
+      [for (final finding in convergence.findings) finding.title],
+      ['a fault', 'second nit', 'first nit'],
+    );
+    expect(convergence.findings[1].concern, 0.89);
+    expect(convergence.findings[2].concern, isNull);
+    expect(convergence.secondLookMode, 'on');
+  });
+
+  test('record only names them in one line', () {
+    final item = stoppedItem(
+      findings: [
+        factoryFinding(severity: 'nit', title: 'first nit'),
+        factoryFinding(severity: 'nit', title: 'second nit'),
+      ],
+    );
+    final secondLook = FactorySecondLook.fromJson({
+      'mode': 'record',
+      'round': 1,
+      'nits': [
+        {'index': 1, 'title': 'second nit', 'serious': 0.91, 'raised': true},
+      ],
+    });
+
+    final convergence = convergenceOf(item, secondLook: secondLook)!;
+
+    expect(convergence.secondLookMode, 'record');
+    expect(convergence.raisedTitles, ['second nit']);
+    expect(
+      convergence.findings.every((finding) => finding.concern == null),
+      isTrue,
+    );
+  });
+
+  test('no answer shows nothing', () {
+    final item = stoppedItem(
+      findings: [factoryFinding(severity: 'nit', title: 'a nit')],
+    );
+
+    final absent = convergenceOf(item)!;
+    expect(absent.secondLookMode, isEmpty);
+    expect(absent.raisedTitles, isEmpty);
+    expect(absent.findings.single.concern, isNull);
+
+    final stale = convergenceOf(
+      item,
+      secondLook: FactorySecondLook.fromJson({
+        'mode': 'on',
+        'round': 9,
+        'nits': [
+          {'index': 0, 'title': 'a nit', 'serious': 0.95, 'raised': true},
+        ],
+      }),
+    )!;
+    expect(stale.findings.single.concern, isNull);
+  });
 }

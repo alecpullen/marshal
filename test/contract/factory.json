@@ -1548,5 +1548,23 @@
   "FactoryQuickDecisions": {
     "model": "ollama-cloud/clef:27b",
     "fallback": "ollama-cloud/clef-2:35b-a3b"
+  },
+  "FactorySecondLook": {
+    "mode": "on",
+    "round": 2,
+    "nits": [
+      {
+        "index": 1,
+        "title": "The request never ends",
+        "serious": 0.89,
+        "raised": true
+      }
+    ]
+  },
+  "FactoryNitSecondLook": {
+    "index": 1,
+    "title": "The request never ends",
+    "serious": 0.89,
+    "raised": true
   }
 }

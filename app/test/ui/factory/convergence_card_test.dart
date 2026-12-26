@@ -56,13 +56,15 @@ void main() {
   Future<void> pump(
     WidgetTester tester,
     FactoryItem subject, {
+    FactorySecondLook? secondLook,
+    double width = 1000,
     Future<void> Function(String reason)? onAccept,
     Future<void> Function(RecoveryChoice choice)? onRetryWork,
     Future<void> Function()? onStop,
   }) => pumpKit(
     tester,
     WorkItemScreen(
-      item: WorkItemView.of('local', subject),
+      item: WorkItemView.of('local', subject, secondLook: secondLook),
       now: now,
       models: [
         ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
@@ -71,8 +73,51 @@ void main() {
       onRetryWork: onRetryWork,
       onStop: onStop,
     ),
-    width: 1000,
+    width: width,
     height: 2200,
+  );
+
+  /// What quick decisions said about the six nits below: two raised, in
+  /// [mode].
+  FactorySecondLook secondLook({String mode = 'on'}) =>
+      FactorySecondLook.fromJson({
+        'mode': mode,
+        'round': 1,
+        'nits': [
+          {
+            'index': 1,
+            'title': 'Drop the unused helper',
+            'serious': 0.82,
+            'raised': true,
+          },
+          {
+            'index': 4,
+            'title': 'Tidy the comment',
+            'serious': 0.91,
+            'raised': true,
+          },
+          {
+            'index': 0,
+            'title': 'Spell the flag clearly',
+            'serious': 0.2,
+            'raised': false,
+          },
+        ],
+      });
+
+  /// Six nits of one review, two of which [secondLook] raises.
+  FactoryItem sixNits() => stoppedItem(
+    findings: [
+      for (final title in const [
+        'Spell the flag clearly',
+        'Drop the unused helper',
+        'Name the timeout constant',
+        'Close the dropped response',
+        'Tidy the comment',
+        'Keep the empty list',
+      ])
+        factoryFinding(severity: 'nit', title: title),
+    ],
   );
 
   /// The acceptance the header offers, not the one its sheet draws (D11: the
@@ -410,5 +455,45 @@ void main() {
     expect(cardAccept(), findsNothing);
     expect(find.text(retryLabel), findsOneWidget);
     expect(find.text(stopLabel), findsOneWidget);
+  });
+
+  testWidgets('a raised nit is never folded', (tester) async {
+    await pump(tester, sixNits(), secondLook: secondLook());
+
+    expect(find.text('Drop the unused helper'), findsOneWidget);
+    expect(find.text('Tidy the comment'), findsOneWidget);
+    expect(find.text('May be more serious: 82%'), findsOneWidget);
+    expect(find.text('May be more serious: 91%'), findsOneWidget);
+    // Four ordinary nits: the first three stay, the fourth folds behind the
+    // one disclosure; the two raised ones are not folded with it.
+    expect(find.text('Keep the empty list'), findsNothing);
+    expect(find.text('Show 1 more nit'), findsOneWidget);
+  });
+
+  testWidgets('record only names them in one line', (tester) async {
+    await pump(tester, sixNits(), secondLook: secondLook(mode: 'record'));
+
+    expect(
+      find.text(
+        'Quick decisions would raise 2 of these nits: Drop the unused helper, '
+        'Tidy the comment',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('May be more serious'), findsNothing);
+  });
+
+  testWidgets('no answer shows nothing', (tester) async {
+    await pump(tester, sixNits());
+
+    expect(find.textContaining('May be more serious'), findsNothing);
+    expect(find.textContaining('Quick decisions would raise'), findsNothing);
+  });
+
+  testWidgets('it fits a 390 px phone', (tester) async {
+    await pump(tester, sixNits(), secondLook: secondLook(), width: 390);
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('May be more serious: 91%'), findsOneWidget);
   });
 }

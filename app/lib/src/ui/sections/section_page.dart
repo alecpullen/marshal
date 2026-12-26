@@ -182,7 +182,7 @@ class SectionPage<T> extends StatelessWidget {
     final empty = _emptyAction(context);
     switch (state) {
       case StateKind.loading:
-        return const [StateMessage.loading(lines: 5)];
+        return const [StateMessage.loading(shape: LoadingShape.rows, lines: 5)];
       case StateKind.empty:
         return [StateMessage.empty(message: emptyMessage, action: empty)];
       case StateKind.error:
@@ -214,7 +214,9 @@ class SectionPage<T> extends StatelessWidget {
     }
 
     if (model.items.isEmpty) {
-      if (model.loading) return const [StateMessage.loading(lines: 5)];
+      if (model.loading) {
+        return const [StateMessage.loading(shape: LoadingShape.rows, lines: 5)];
+      }
       final error = model.error;
       if (error != null) {
         return [StateMessage.error(message: error, retry: retry)];

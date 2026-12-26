@@ -234,6 +234,9 @@ const Map<String, String> clientCalls = {
   'factoryItemPictures':
       'requests only: the fixture holds no picture for an item to serve',
   'factoryItems': 'live/factory_test.dart',
+  'factorySecondLook':
+      'requests only: the fixture holds no second-look answer for an item to '
+      'serve',
   'factoryItemStatus':
       'requests only: one item\'s status needs a worker or a retained '
       'checkout the fixture never starts',

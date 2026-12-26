@@ -221,6 +221,9 @@ type ProjectIntake = contract.ProjectIntake
 // PictureReview is contract.PictureReview: a project's picture review settings.
 type PictureReview = contract.PictureReview
 
+// QuickChecks is contract.QuickChecks: a project's quick decisions modes.
+type QuickChecks = contract.QuickChecks
+
 // GateOverride is contract.GateOverride; see that declaration.
 type GateOverride = contract.GateOverride
 

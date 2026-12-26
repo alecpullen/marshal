@@ -3805,6 +3805,7 @@ class ConvergenceFinding {
     required this.path,
     required this.severity,
     this.detail = '',
+    this.concern,
   });
 
   final String title;
@@ -3821,6 +3822,112 @@ class ConvergenceFinding {
   /// stated, else "". Empty for the ordinary finding, whose severity is the
   /// reviewer's own.
   final String detail;
+
+  /// How sure quick decisions are that this nit must be fixed before the
+  /// change merges, when the project's mode is "on" and the answer raised it;
+  /// null otherwise (spec O4, O6). It never changes the finding's severity,
+  /// its count or what a review says.
+  final double? concern;
+}
+
+/// The key the latest review's findings make: the round it belongs to and each
+/// finding's severity, title, path, line and body. It changes when the latest
+/// review changes, so the second look is read again then and not on every poll.
+String latestReviewKey(FactoryItem item) {
+  final round = item.rounds.lastOrNull;
+  final review = round?.review;
+  if (round == null || review == null) return '';
+  final b = StringBuffer('${round.number}\u0000${review.outcome}\u0000');
+  for (final finding in review.findings) {
+    b
+      ..write(finding.severity)
+      ..write('\u0000')
+      ..write(finding.title)
+      ..write('\u0000')
+      ..write(finding.path ?? '')
+      ..write('\u0000')
+      ..write(finding.line ?? 0)
+      ..write('\u0000')
+      ..write(finding.body ?? '')
+      ..write('\u0001');
+  }
+  return b.toString();
+}
+
+/// What quick decisions said about one item's latest review: read once with
+/// the item's findings and again when the latest review changes (spec O5).
+/// An error, or a daemon without the route, is no opinion and never touches
+/// the page.
+class ItemSecondLookModel extends ChangeNotifier {
+  ItemSecondLookModel.withClient(BridgeClient client, {required this.itemId})
+    : _client = client,
+      _read = null;
+
+  ItemSecondLookModel.fromReads({
+    required Future<FactorySecondLook?> Function() read,
+    this.itemId = '',
+  }) : _client = null,
+       // ignore: prefer_initializing_formals
+       _read = read;
+
+  ItemSecondLookModel.seeded({this.itemId = '', FactorySecondLook? value})
+    : _client = null,
+      _read = null,
+      // ignore: prefer_initializing_formals
+      _value = value;
+
+  final String itemId;
+  final BridgeClient? _client;
+  final Future<FactorySecondLook?> Function()? _read;
+
+  FactorySecondLook? _value;
+  bool _disposed = false;
+  bool _reading = false;
+  bool _reread = false;
+
+  /// The last answer read, or null when there is none or it failed.
+  FactorySecondLook? get value => _value;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  /// Reads the item's second look again, keeping what it had when the read
+  /// fails. An error is never shown: no answer is no opinion (spec O7).
+  Future<void> read() async {
+    if (_disposed) return;
+    if (_read == null && _client == null) return;
+    if (_reading) {
+      _reread = true;
+      return;
+    }
+    _reading = true;
+    try {
+      final body = _read != null
+          ? await _read()
+          : await _client!.factorySecondLook(itemId);
+      if (_disposed) return;
+      _value = body;
+    } catch (_) {
+      // No answer is no opinion: the page stands as it is.
+    } finally {
+      _reading = false;
+    }
+    if (_disposed) return;
+    notifyListeners();
+    if (_reread) {
+      _reread = false;
+      await read();
+    }
+  }
 }
 
 /// What a stopped item's card shows when it stopped on known findings (design
@@ -3835,12 +3942,22 @@ class ConvergenceView {
     required this.findings,
     required this.trend,
     this.acceptBlocker,
+    this.secondLookMode = '',
+    this.raisedTitles = const [],
   });
 
   /// The latest round's review findings, blocking first, then should-fix, then
   /// nit: every finding the review recorded, including the nits a person is
   /// being asked to live with.
   final List<ConvergenceFinding> findings;
+
+  /// The project's second-look mode now: "" is off, "record" keeps the
+  /// answers, "on" uses them (spec O3).
+  final String secondLookMode;
+
+  /// In record only, the titles of the nits quick decisions would raise: what
+  /// the item's page names under the findings (spec O5).
+  final List<String> raisedTitles;
 
   /// The findings a repair has to answer in each complete review under the
   /// current approval, oldest first: the trend the rounds are not converging
@@ -3880,37 +3997,82 @@ String? stopHeadline(String? kind) => switch (kind) {
 /// This is the model's explanation of the bridge's decision, never the decision
 /// itself: the findings it would accept, the trend its rounds have taken, and
 /// why the bridge would refuse one now (design C5).
-ConvergenceView? convergenceOf(FactoryItem item) {
+ConvergenceView? convergenceOf(
+  FactoryItem item, {
+  FactorySecondLook? secondLook,
+}) {
   if (!isConvergenceStop(item)) return null;
+  final round = item.rounds.lastOrNull;
+  final findings = round?.review?.findings ?? const <ReviewFinding>[];
+  final matching = secondLook != null && secondLook.round == round?.number
+      ? secondLook
+      : null;
+  final mode = matching?.mode ?? '';
+  final answers = <int, FactoryNitSecondLook>{
+    for (final nit in matching?.nits ?? const <FactoryNitSecondLook>[])
+      nit.index: nit,
+  };
+  final concerns = <int, double>{};
+  final raisedTitles = <String>[];
+  if (mode == 'on') {
+    for (final index in answers.keys) {
+      final answer = answers[index]!;
+      if (!answer.raised) continue;
+      if (index < 0 || index >= findings.length) continue;
+      if (findings[index].severity != 'nit') continue;
+      concerns[index] = answer.serious;
+    }
+  } else if (mode == 'record') {
+    for (final (index, finding) in findings.indexed) {
+      if (finding.severity != 'nit') continue;
+      final answer = answers[index];
+      if (answer != null && answer.raised) raisedTitles.add(finding.title);
+    }
+  }
   return ConvergenceView(
-    findings: _openFindings(item),
+    findings: _openFindings(item, concerns),
     trend: _reviewTrend(item),
     acceptBlocker: _acceptBlocker(item),
+    secondLookMode: mode,
+    raisedTitles: List.unmodifiable(raisedTitles),
   );
 }
 
 /// The latest round's review findings, blocking first, then should-fix, then
-/// nit, with a capped finding's stated severity beside it.
+/// nit, with a capped finding's stated severity beside it. A nit quick
+/// decisions raised comes before the other nits (spec O6), because the person
+/// is deciding whether the known findings may ship.
 ///
 /// The order is stable: findings of one severity keep the review's own order,
 /// because a review's list is the reviewer's and a re-sort of equals would be
 /// this build's opinion rather than the reviewer's.
-List<ConvergenceFinding> _openFindings(FactoryItem item) {
+List<ConvergenceFinding> _openFindings(
+  FactoryItem item,
+  Map<int, double> concerns,
+) {
   final findings = item.rounds.lastOrNull?.review?.findings;
   if (findings == null || findings.isEmpty) return const [];
-  final ranked = findings.indexed.toList()
-    ..sort((a, b) {
-      final bySeverity = _severityRank(a.$2.severity)
-          .compareTo(_severityRank(b.$2.severity));
-      return bySeverity != 0 ? bySeverity : a.$1.compareTo(b.$1);
-    });
+  final ranked =
+      [
+        for (final (index, finding) in findings.indexed)
+          (index: index, finding: finding, concern: concerns[index]),
+      ]..sort((a, b) {
+        final bySeverity = _severityRank(a.finding.severity)
+            .compareTo(_severityRank(b.finding.severity));
+        if (bySeverity != 0) return bySeverity;
+        final aRaised = a.concern != null;
+        final bRaised = b.concern != null;
+        if (aRaised != bRaised) return aRaised ? -1 : 1;
+        return a.index.compareTo(b.index);
+      });
   return List.unmodifiable([
-    for (final (_, finding) in ranked)
+    for (final entry in ranked)
       ConvergenceFinding(
-        title: finding.title,
-        path: finding.path ?? '',
-        severity: _severityName(finding.severity),
-        detail: _reportedDetail(finding),
+        title: entry.finding.title,
+        path: entry.finding.path ?? '',
+        severity: _severityName(entry.finding.severity),
+        detail: _reportedDetail(entry.finding),
+        concern: entry.concern,
       ),
   ]);
 }
@@ -4533,6 +4695,7 @@ class WorkItemView {
     Actor? caller,
     CallerState callerState = CallerState.loading,
     MergePhase? merge,
+    FactorySecondLook? secondLook,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -4700,7 +4863,7 @@ class WorkItemView {
       ],
       awaitedCheck: status?.awaitedCheck,
       optionalCheck: status?.optionalCheck,
-      convergence: convergenceOf(item),
+      convergence: convergenceOf(item, secondLook: secondLook),
       merge: mergeTargetOf(item),
       mergeOrder: mergeOrderOf(item, items: items),
       runActive: runActiveOfItem(item),

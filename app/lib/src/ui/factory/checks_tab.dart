@@ -350,7 +350,10 @@ class _ChecksTabState extends State<ChecksTab> {
   /// One §7 state, shown where the checks and the verdict would be: a fixture
   /// pumps a tab in a state a host can refuse to read its checks in.
   Widget _stateOnly(StateKind state) => switch (state) {
-    StateKind.loading => const StateMessage.loading(lines: 6),
+    StateKind.loading => const StateMessage.loading(
+      shape: LoadingShape.rows,
+      lines: 6,
+    ),
     StateKind.empty => StateMessage.empty(
       message: 'No check yet: they are observed once the first round runs.',
     ),

@@ -61,7 +61,9 @@ class DefaultsTab extends StatelessWidget {
       if (state == StateKind.stale) {
         return StateMessage.stale(age: relativeAge(model.lastRead, _now));
       }
-      if (model.loading) return const StateMessage.loading(lines: 5);
+      if (model.loading) {
+        return const StateMessage.loading(shape: LoadingShape.fields, lines: 5);
+      }
       final error = model.error;
       if (error != null) {
         return StateMessage.error(
@@ -338,6 +340,14 @@ class DefaultsTab extends StatelessWidget {
             onTap: () => _ocr(context),
           ),
           RowItem(
+            name: 'Second look at nits',
+            description:
+                'A quick decisions model points out small notes that may '
+                'matter. It never sends work back.',
+            value: _quickChecksWords(draft),
+            onTap: () => _quickChecks(context),
+          ),
+          RowItem(
             name: 'Picture review',
             description: _pictureReviewDescription(draft),
             value: _pictureReviewWords(draft),
@@ -428,7 +438,10 @@ class DefaultsTab extends StatelessWidget {
           ),
         ];
       }
-      return [...heading, const StateMessage.loading(lines: 3)];
+      return [
+        ...heading,
+        const StateMessage.loading(shape: LoadingShape.fields, lines: 3),
+      ];
     }
 
     final rows = <RowItem>[
@@ -1016,6 +1029,69 @@ class DefaultsTab extends StatelessWidget {
     return 'Reads $project on $site';
   }
 
+  /// What the Second look at nits row says the draft holds: Off, Record only
+  /// or On.
+  String _quickChecksWords(ProjectDraft draft) =>
+      switch (draft.quickChecksNits.trim()) {
+        'record' => 'Record only',
+        'on' => 'On',
+        _ => 'Off',
+      };
+
+  /// The Second look at nits sheet: Off, Record only or On (spec O3). It only
+  /// ever points out small notes and never sends work back (spec O2).
+  Future<void> _quickChecks(BuildContext context) async {
+    final e = Ember.of(context);
+    final draft = model.draft;
+    if (draft == null) return;
+    final current = draft.quickChecksNits.trim();
+    final answer = await Sheet.show<String>(
+      context,
+      Sheet(
+        title: 'Second look at nits',
+        actions: [Btn('Cancel', onTap: () => Navigator.maybePop(context))],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Rows([
+              RowItem(
+                name: 'Off',
+                description: 'Quick decisions do not read review nits',
+                value: current != 'record' && current != 'on'
+                    ? 'Current'
+                    : null,
+                onTap: () => Navigator.maybePop(context, ''),
+              ),
+              RowItem(
+                name: 'Record only',
+                description:
+                    'Keeps the answers; the item names the nits they would '
+                    'raise',
+                value: current == 'record' ? 'Current' : null,
+                onTap: () => Navigator.maybePop(context, 'record'),
+              ),
+              RowItem(
+                name: 'On',
+                description:
+                    'Marks raised nits and tells an implementer repairing '
+                    'anyway',
+                value: current == 'on' ? 'Current' : null,
+                onTap: () => Navigator.maybePop(context, 'on'),
+              ),
+            ]),
+            const SizedBox(height: Space.s8),
+            Text(
+              'A quick decisions model points out small notes that may '
+              'matter. It never sends work back.',
+              style: e.small.tint(e.muted),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (answer is String) model.setQuickChecksNits(answer);
+  }
+
   /// The Open Code Review sheet: Off, or shadow with one of the profiles the
   /// host offers, each showing the destination it would send the change to.
   /// A profile the host offers nothing for is stated rather than offered, and
@@ -1154,7 +1230,10 @@ class DefaultsTab extends StatelessWidget {
   Widget _stateMessage(StateKind state) {
     final retry = StateAction('Read the settings again', onTap: _load);
     return switch (state) {
-      StateKind.loading => const StateMessage.loading(lines: 5),
+      StateKind.loading => const StateMessage.loading(
+        shape: LoadingShape.fields,
+        lines: 5,
+      ),
       StateKind.empty => StateMessage.empty(
         message:
             'This project has no defaults yet: every field follows the '

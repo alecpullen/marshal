@@ -222,6 +222,10 @@ type factoryLocalHost struct {
 	// runs a worker on this daemon: its agents carry it (multi-host factory
 	// design H4, decision 4). Empty for this daemon's own factory.
 	origin string
+	// secondLook asks one review nit whether it must be fixed before its
+	// change merges. Nil runs `<marshalBin> decide nit`; a test states the
+	// answer through this seam.
+	secondLook func(ctx context.Context, req factoryNitRequest) (factoryNitAnswer, error)
 }
 
 func newFactoryLocalHost(fleet *Fleet, workers *factoryWorkers, git *factoryGit) *factoryLocalHost {
@@ -282,17 +286,29 @@ func (h *factoryLocalHost) ObserveWorkers(ctx context.Context, item FactoryItem)
 
 func (h *factoryLocalHost) ExecuteTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
 	out, err := h.workers.Execute(ctx, item, effect)
+	h.afterReviewTurn(ctx, item, effect, out, err)
 	return h.keepShots(item, effect, out, err)
 }
 
 func (h *factoryLocalHost) ContinueTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
 	out, err := h.workers.Continue(ctx, item, effect)
+	h.afterReviewTurn(ctx, item, effect, out, err)
 	return h.keepShots(item, effect, out, err)
 }
 
 func (h *factoryLocalHost) CollectTurn(ctx context.Context, item FactoryItem, effect FactoryEffect) (FactoryOutcome, error) {
 	out, err := h.workers.Collect(ctx, item, effect)
+	h.afterReviewTurn(ctx, item, effect, out, err)
 	return h.keepShots(item, effect, out, err)
+}
+
+// afterReviewTurn asks quick decisions about a completed review's nits (spec
+// O3), and passes the result through unchanged.
+func (h *factoryLocalHost) afterReviewTurn(ctx context.Context, item FactoryItem, effect FactoryEffect, out FactoryOutcome, err error) {
+	if err != nil || effect.Kind != "review" || out.Report == nil || out.Report.Outcome != "complete" {
+		return
+	}
+	h.secondLookNits(ctx, item, effect, out.Report)
 }
 
 // keepShots runs after an implementer's turn came back from any of the three

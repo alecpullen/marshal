@@ -38,6 +38,7 @@ type Request struct {
 type Answer struct {
 	Fault   bool   `json:"fault"`
 	Problem string `json:"problem,omitempty"` // one sentence, at most 300 characters
+	Why     string `json:"why,omitempty"`     // filled only by a confirmed second look
 }
 
 // firstLookPrompt is the text sent for a first look.
@@ -169,7 +170,7 @@ func readAnswer(text, report string) (Answer, error) {
 	if !*v.Confirmed {
 		return Answer{}, nil
 	}
-	return Answer{Fault: true, Problem: clampProblem(report)}, nil
+	return Answer{Fault: true, Problem: clampProblem(report), Why: clampProblem(v.Why)}, nil
 }
 
 // clampProblem trims and clamps a problem sentence to its bound.

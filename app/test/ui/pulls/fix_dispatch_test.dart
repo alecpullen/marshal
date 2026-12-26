@@ -112,31 +112,37 @@ void main() {
   /// It follows the record as it moves between groups, so a card that is
   /// accepted is drawn from `beingFixed` and one that was stopped from
   /// `failing` — the same way a place re-draws it.
-  Future<void> pumpCard(WidgetTester tester, PullsModel model) async {
+  Future<void> pumpCard(
+    WidgetTester tester,
+    PullsModel model, {
+    bool scoped = false,
+    void Function(Uri)? open,
+  }) async {
     tester.view.physicalSize = const Size(900, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      EmberApp(
-        home: Align(
-          alignment: Alignment.topLeft,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: SizedBox(
-              width: 820,
-              child: AnimatedBuilder(
-                animation: model,
-                builder: (context, _) {
-                  final pull = model.views.single;
-                  return PrCard(
-                    pull: pullFactsOf(pull, now: now),
-                    actions: pullCardActions(context, pull: pull, model: model),
-                  );
-                },
-              ),
-            ),
+    final card = Align(
+      alignment: Alignment.topLeft,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: SizedBox(
+          width: 820,
+          child: AnimatedBuilder(
+            animation: model,
+            builder: (context, _) {
+              final pull = model.views.single;
+              return PrCard(
+                pull: pullFactsOf(pull, now: now),
+                actions: pullCardActions(context, pull: pull, model: model),
+              );
+            },
           ),
         ),
+      ),
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        home: scoped ? LinkOpener(open: open, child: card) : card,
       ),
     );
     await tester.pump();
@@ -290,6 +296,26 @@ void main() {
     await pumpCard(tester, model);
     expect(find.text('A worker is on it'), findsNothing);
     expect(find.text('Fix with a worker'), findsOneWidget);
+  });
+
+  testWidgets('Open on forge opens the pull request', (tester) async {
+    final (_, model) = await modelFor(tester, [record()]);
+    final opened = <Uri>[];
+    await pumpCard(tester, model, scoped: true, open: opened.add);
+
+    await tester.tap(find.text('Open on forge'));
+    await tester.pump();
+
+    expect(opened, [Uri.parse('https://forge.example/acme/widgets/pull/131')]);
+  });
+
+  testWidgets('Open on forge is off without an opener', (tester) async {
+    final (_, model) = await modelFor(tester, [record()]);
+    await pumpCard(tester, model);
+
+    expect(actionsOf(tester).openOnForge, isNull);
+    final forge = tester.widget<Btn>(find.widgetWithText(Btn, 'Open on forge'));
+    expect(forge.onTap, isNull);
   });
 
   testWidgets('the caret has exactly three items', (tester) async {

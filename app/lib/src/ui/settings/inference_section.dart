@@ -347,13 +347,23 @@ class InferenceSection extends StatelessWidget {
     }
     final pools = order.pools;
     if (pools.shown == null) {
-      return const [
-        StateMessage.empty(
+      return [
+        if (order.note case final note?) ...[
+          _Message(note),
+          const SizedBox(height: Space.s12),
+        ],
+        if (order.refusal case final refusal?) ...[
+          _Message('Not saved: $refusal', failed: true),
+          const SizedBox(height: Space.s12),
+        ],
+        const StateMessage.empty(
           message:
               'No provider pool is set up on this host. Add one to the host\u2019s '
               'factory settings and name it in a project\u2019s factory '
               'defaults, then put it in order here.',
         ),
+        const SizedBox(height: Space.s32),
+        ..._quickDecisions(context),
       ];
     }
     return [
@@ -448,8 +458,103 @@ class InferenceSection extends StatelessWidget {
           order.unlimited.isNotEmpty ||
           order.hasLocalModel)
         Box.flush(child: _rules(context)),
+      const SizedBox(height: Space.s32),
+      ..._quickDecisions(context),
     ];
   }
+
+  List<Widget> _quickDecisions(BuildContext context) {
+    final e = Ember.of(context);
+    final saving = order.saving;
+    final models = order.decisionModels;
+    final chosen = order.quickDecisions;
+    final model = chosen?.model.trim() ?? '';
+    final fallback = (chosen?.fallback ?? '').trim();
+    return [
+      const Label('Quick decisions'),
+      const SizedBox(height: Space.s8),
+      if (models.isEmpty)
+        Box.flush(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s16,
+              vertical: Space.s12,
+            ),
+            child: Text(
+              'None of your providers lists a decision model yet.',
+              style: e.small.tint(e.muted),
+            ),
+          ),
+        )
+      else
+        Box.flush(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _Rule(
+                title: 'Model',
+                detail:
+                    'Answers small yes/no questions for the factory, such as '
+                    'whether a picture has a fault',
+                control: _pickModel(
+                  tooltip: 'Change the quick decisions model',
+                  display: model.isEmpty ? 'None' : modelName(model),
+                  choices: ['', ...models],
+                  words: (ref) => ref.isEmpty ? 'None' : ref,
+                  selected: model,
+                  onSelect: saving
+                      ? null
+                      : (value) =>
+                            unawaited(order.setQuickDecisions(value, fallback)),
+                ),
+              ),
+              if (model.isNotEmpty) ...[
+                const Hairline(),
+                _Rule(
+                  title: 'If it does not answer',
+                  detail:
+                      'Tried next. With none, the project\u2019s own model '
+                      'looks instead',
+                  control: _pickModel(
+                    tooltip: 'Change the quick decisions fallback',
+                    display: fallback.isEmpty ? 'None' : modelName(fallback),
+                    choices: ['', ...models],
+                    words: (ref) => ref.isEmpty ? 'None' : ref,
+                    selected: fallback,
+                    onSelect: saving
+                        ? null
+                        : (value) =>
+                              unawaited(order.setQuickDecisions(model, value)),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+    ];
+  }
+
+  Widget _pickModel({
+    required String tooltip,
+    required String display,
+    required List<String> choices,
+    required String Function(String) words,
+    required String selected,
+    required ValueChanged<String>? onSelect,
+  }) => Menu(
+    alignEnd: true,
+    choices: [
+      for (final choice in choices)
+        MenuChoice(
+          words(choice),
+          '',
+          selected: choice == selected,
+          onSelect: onSelect == null ? null : () => onSelect(choice),
+        ),
+    ],
+    anchor: (context, toggle) =>
+        Btn(display, semanticLabel: '$tooltip: $display', onTap: toggle),
+  );
 
   Widget _tier(BuildContext context, String tier) {
     final e = Ember.of(context);

@@ -234,17 +234,7 @@ class ShipOutcomeView extends StatelessWidget {
         Text(next, style: e.small.tint(e.muted)),
         if (url != null && url.isNotEmpty) ...[
           const SizedBox(height: Space.s12),
-          Row(
-            children: [
-              Expanded(child: Text(url, style: e.mono)),
-              const SizedBox(width: Space.s8),
-              Btn(
-                'Copy link',
-                icon: Glyphs.doc_on_doc,
-                onTap: () => Clipboard.setData(ClipboardData(text: url)),
-              ),
-            ],
-          ),
+          LinkActions(address: url),
         ],
         if (result.message.isNotEmpty) ...[
           const SizedBox(height: Space.s12),

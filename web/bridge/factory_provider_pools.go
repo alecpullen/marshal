@@ -260,6 +260,10 @@ func factoryClonePools(pools []FactoryProviderPool) []FactoryProviderPool {
 // with the settings given.
 func factoryCloneHostSettings(s FactoryHostSettings) FactoryHostSettings {
 	s.ProviderPools = factoryClonePools(s.ProviderPools)
+	if s.QuickDecisions != nil {
+		qd := *s.QuickDecisions
+		s.QuickDecisions = &qd
+	}
 	return s
 }
 

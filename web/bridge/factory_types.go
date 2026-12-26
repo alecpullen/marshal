@@ -236,6 +236,9 @@ type (
 	// FactoryBacklogCheck is contract.FactoryBacklogCheck: the background
 	// check of review notes.
 	FactoryBacklogCheck = contract.FactoryBacklogCheck
+	// FactoryQuickDecisions is contract.FactoryQuickDecisions: the decision
+	// model the factory's picture review asks yes/no questions.
+	FactoryQuickDecisions = contract.FactoryQuickDecisions
 	// FactoryHostCapacity is contract.FactoryHostCapacity: one host's answer
 	// to the home's read-only capacity call.
 	FactoryHostCapacity = contract.FactoryHostCapacity

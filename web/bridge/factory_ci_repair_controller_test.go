@@ -198,6 +198,7 @@ func TestFactoryDirectCIRepairRoute(t *testing.T) {
 		pr := *obs.PR
 		pr.HeadSHA = "moved-head"
 		obs.PR = &pr
+		i = pastForgePatience(i, now)
 		got, _, err := AdvanceFactory(i, obs, now)
 		if err != nil {
 			t.Fatal(err)

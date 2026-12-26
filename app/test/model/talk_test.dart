@@ -145,6 +145,63 @@ void main() {
     );
   });
 
+  // A thread is made before its agent's session exists. The delta that says the
+  // session is there can be read before the reply that made the thread arrives.
+  test('a late reply does not take a new thread\'s session away', () async {
+    final started = _asking();
+    final made = Thread(
+      id: started.id,
+      title: started.title,
+      projectIDs: const [],
+      state: ThreadState.threadWorking,
+      line: 'Working',
+      revision: 0,
+      createdAt: started.createdAt,
+      activeAt: started.activeAt,
+    );
+    final (fixture, bridge) = await start([started]);
+    bridge.reply(
+      'POST',
+      '/api/threads',
+      FakeReply(201, body: jsonEncode(made.toJson())),
+    );
+    final model = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+    addTearDown(model.dispose);
+    await settle();
+    final sessions = <String?>[];
+    model.addListener(
+      () => sessions.add(model.entry('local', 't-1')?.thread.sessionID),
+    );
+
+    await model.create(
+      'local',
+      const ThreadCreateRequest(message: PromptRequest(text: 'Export to CSV')),
+    );
+    expect(model.entry('local', 't-1')?.thread.sessionID, 's-1');
+    await settle();
+    expect(sessions, everyElement('s-1'));
+  });
+
+  test('a new thread is read again once it is made', () async {
+    final (fixture, bridge) = await start([]);
+    bridge.reply(
+      'POST',
+      '/api/threads',
+      FakeReply(201, body: jsonEncode(_asking().toJson())),
+    );
+    final model = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+    addTearDown(model.dispose);
+    await settle();
+    final before = reads(bridge);
+
+    await model.create(
+      'local',
+      const ThreadCreateRequest(message: PromptRequest(text: 'Export to CSV')),
+    );
+    await settle();
+    expect(reads(bridge), before + 1);
+  });
+
   test('typing in a thread not started reaches no daemon', () async {
     final (fixture, bridge) = await start([]);
     final kept = <String, String>{};

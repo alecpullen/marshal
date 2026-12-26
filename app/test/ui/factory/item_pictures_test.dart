@@ -256,7 +256,7 @@ void main() {
         'e1': _onePixel,
         'e2': _onePixel,
       },
-      screens: const ItemScreensLookView(
+      screens: ItemScreensLookView(
         round: 1,
         changed: 28,
         looked: 28,
@@ -291,7 +291,7 @@ void main() {
   testWidgets('no pictures to check still says so', (tester) async {
     final model = ItemPicturesModel.seeded(
       kind: ItemPicturesKind.none,
-      screens: const ItemScreensLookView(round: 1, changed: 0, looked: 0),
+      screens: ItemScreensLookView(round: 1, changed: 0, looked: 0),
     );
     await openChanges(tester, model);
     expect(find.text('No pictures to check'), findsOneWidget);
@@ -311,7 +311,7 @@ void main() {
         ),
       ],
       bytes: {'b1': _onePixel, 'b2': _onePixel},
-      screens: const ItemScreensLookView(
+      screens: ItemScreensLookView(
         round: 1,
         changed: 28,
         looked: 12,

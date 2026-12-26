@@ -5987,7 +5987,7 @@ final screens = <ScreenCase>[
     name: 'work item · pictures · one fault',
     ready: () => _workItemScreen(
       pictures: _workItemPictures(
-        screens: const ItemScreensLookView(
+        screens: ItemScreensLookView(
           round: 1,
           changed: 28,
           looked: 28,
@@ -6012,7 +6012,7 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(
           state: kind,
           pictures: _workItemPictures(
-            screens: const ItemScreensLookView(
+            screens: ItemScreensLookView(
               round: 1,
               changed: 28,
               looked: 28,
@@ -6038,7 +6038,7 @@ final screens = <ScreenCase>[
     name: 'work item · pictures · nothing to check',
     ready: () => _workItemScreen(
       pictures: _workItemPictures(
-        screens: const ItemScreensLookView(round: 1, changed: 28, looked: 28),
+        screens: ItemScreensLookView(round: 1, changed: 28, looked: 28),
       ),
       tab: 2,
     ),
@@ -6047,11 +6047,7 @@ final screens = <ScreenCase>[
         kind: () => _workItemScreen(
           state: kind,
           pictures: _workItemPictures(
-            screens: const ItemScreensLookView(
-              round: 1,
-              changed: 28,
-              looked: 28,
-            ),
+            screens: ItemScreensLookView(round: 1, changed: 28, looked: 28),
           ),
           tab: 2,
         ),
@@ -6062,7 +6058,7 @@ final screens = <ScreenCase>[
     ready: () => _workItemScreen(
       pictures: ItemPicturesModel.seeded(
         kind: ItemPicturesKind.none,
-        screens: const ItemScreensLookView(round: 1, changed: 0, looked: 0),
+        screens: ItemScreensLookView(round: 1, changed: 0, looked: 0),
       ),
       tab: 2,
     ),
@@ -6072,7 +6068,7 @@ final screens = <ScreenCase>[
           state: kind,
           pictures: ItemPicturesModel.seeded(
             kind: ItemPicturesKind.none,
-            screens: const ItemScreensLookView(round: 1, changed: 0, looked: 0),
+            screens: ItemScreensLookView(round: 1, changed: 0, looked: 0),
           ),
           tab: 2,
         ),

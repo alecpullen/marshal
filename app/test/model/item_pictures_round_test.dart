@@ -162,6 +162,37 @@ void main() {
     expect(model.faultOf(model.shots.single), isNull);
   });
 
+  test('a look from a newer review round stays over older pictures', () async {
+    var failLook = false;
+    final model = ItemPicturesModel.fromReads(
+      read: () async => picturesFor('a1', round: 1),
+      readPicture: (_) async => png,
+      readSecondLook: () async {
+        if (failLook) throw StateError('no second look');
+        // The reviewed round made no pictures, so the pictures record is
+        // still round 1 while the look is round 2's.
+        return const FactorySecondLook(
+          mode: 'on',
+          nits: [],
+          screens: FactoryScreensLook(
+            mode: 'on',
+            round: 2,
+            changed: 0,
+            looked: 0,
+            faults: [],
+          ),
+        );
+      },
+    );
+    await model.read();
+    expect(model.screensLine, 'No pictures to check');
+
+    failLook = true;
+    await model.read();
+    expect(model.round, 1);
+    expect(model.screens?.round, 2);
+  });
+
   test('each line says what was looked at', () {
     ItemScreensLookView look(int changed, int looked, int faults) =>
         ItemScreensLookView(

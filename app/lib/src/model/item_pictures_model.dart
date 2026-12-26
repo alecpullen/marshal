@@ -74,20 +74,19 @@ class ItemScreensFaultView {
 /// What the quick look at a round's changed pictures said (own screens V6).
 @immutable
 class ItemScreensLookView {
-  const ItemScreensLookView({
+  ItemScreensLookView({
     required this.round,
     required this.changed,
     required this.looked,
     List<ItemScreensFaultView> faults = const [],
-    // ignore: prefer_initializing_formals
-  }) : _faults = faults;
+  }) : _faults = List.unmodifiable(faults);
 
   final int round;
   final int changed;
   final int looked;
   final List<ItemScreensFaultView> _faults;
 
-  List<ItemScreensFaultView> get faults => List.unmodifiable(_faults);
+  List<ItemScreensFaultView> get faults => _faults;
 }
 
 /// What an item's picture read is doing (pictures P5).
@@ -293,8 +292,11 @@ class ItemPicturesModel extends ChangeNotifier {
             ? ItemPicturesKind.none
             : ItemPicturesKind.ready;
         // A look kept from an earlier round is not this round's: drop it even
-        // if the second-look read then fails.
-        if (_screens != null && _screens!.round != round) _screens = null;
+        // if the second-look read then fails. The comparison is monotonic:
+        // the pictures' round is the shots record's round, so a look whose
+        // review round is newer than the last round that left pictures (a
+        // round that changed no screens) is still this item's look and stays.
+        if (_screens != null && _screens!.round < round) _screens = null;
         await _readScreens();
       }
       _prune();

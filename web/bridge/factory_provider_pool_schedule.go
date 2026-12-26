@@ -57,11 +57,13 @@ func factoryPooledTurn(kind string) bool {
 
 // factoryItemPoolRoute is the route the item's newest implement or review turn
 // drew from its pool, or nil when that turn drew from none: a turn from before
-// the item was pinned to a model does not name the route it runs on now.
+// the item was pinned to a model does not name the route it runs on now. An
+// implementer spawn decides only when it drew a pool route of its own: a spawn
+// on the Marshal models has none and leaves the newest turn's route standing.
 func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if !factoryPoolChoosesAt(e) {
+		if !factoryPooledTurn(e.Kind) && !(e.Kind == "spawn" && e.WorkerRole == "implementer" && e.PoolRoute != nil) {
 			continue
 		}
 		if e.PoolRoute == nil {
@@ -78,7 +80,7 @@ func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 func factoryItemPoolReason(item FactoryItem) string {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if !factoryPoolChoosesAt(e) {
+		if !factoryPooledTurn(e.Kind) && !(e.Kind == "spawn" && e.WorkerRole == "implementer" && e.PoolRoute != nil) {
 			continue
 		}
 		if e.PoolRoute == nil {

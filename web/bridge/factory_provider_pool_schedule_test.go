@@ -1826,3 +1826,21 @@ func TestItemPoolRouteSkipsOtherSteps(t *testing.T) {
 		t.Fatalf("reason = %q, want %q", got, "the only route")
 	}
 }
+
+// TestItemPoolRouteKeepsTurnRoutePastRouteLessSpawn proves an implementer spawn
+// that drew no pool route — a spawn on the Marshal models — leaves the newest
+// turn's route standing: the item is still on its pool while the worker starts.
+func TestItemPoolRouteKeepsTurnRoutePastRouteLessSpawn(t *testing.T) {
+	route := &FactoryProviderPoolRoute{Model: "alpha/model", Thinking: "high"}
+	item := FactoryItem{ID: "i1", Effects: []FactoryEffect{
+		{ID: "implement", Kind: "implement", Status: "completed", WorkerRole: "implementer", PoolRoute: route, PoolReason: "the only route"},
+		{ID: "spawn", Kind: "spawn", Status: "completed", WorkerRole: "implementer"},
+	}}
+	got := factoryItemPoolRoute(item)
+	if got == nil || *got != *route {
+		t.Fatalf("route = %+v, want %+v", got, route)
+	}
+	if got := factoryItemPoolReason(item); got != "the only route" {
+		t.Fatalf("reason = %q, want %q", got, "the only route")
+	}
+}

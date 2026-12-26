@@ -442,6 +442,8 @@ var fixtureTypes = map[string]reflect.Type{
 	"FactoryQuickDecisions":    reflect.TypeOf(FactoryQuickDecisions{}),
 	"FactorySecondLook":        reflect.TypeOf(FactorySecondLook{}),
 	"FactoryNitSecondLook":     reflect.TypeOf(FactoryNitSecondLook{}),
+	"FactoryScreensLook":       reflect.TypeOf(FactoryScreensLook{}),
+	"FactoryScreensFault":      reflect.TypeOf(FactoryScreensFault{}),
 	"MirrorHealth":             reflect.TypeOf(MirrorHealth{}),
 	"WorkspaceHealth":          reflect.TypeOf(WorkspaceHealth{}),
 	"VerifyCommands":           reflect.TypeOf(VerifyCommands{}),

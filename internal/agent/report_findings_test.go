@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,12 +12,17 @@ import (
 // synthReviewAnswer builds a completed reviewer answer in the shape a strict
 // structured-output provider returns.
 func synthReviewAnswer(summary, counts, findings string) string {
+	return synthReviewAnswerWithReason(summary, counts, findings, "")
+}
+
+// synthReviewAnswerWithReason adds the reviewer's reason for an empty list.
+func synthReviewAnswerWithReason(summary, counts, findings, reason string) string {
 	if counts == "" {
 		counts = `"findingCounts": null,`
 	} else {
 		counts = `"findingCounts": ` + counts + `,`
 	}
-	return `{"outcome":"complete","summary":` + synthJSONString(summary) + `,"question":"","reason":"","inputsAccessible":true,` + counts + `"findings":[` + findings + `]}`
+	return `{"outcome":"complete","summary":` + synthJSONString(summary) + `,"question":"","reason":"","inputsAccessible":true,` + counts + `"findings":[` + findings + `],"noFindingsReason":` + synthJSONString(reason) + `}`
 }
 
 func synthJSONString(s string) string {
@@ -213,5 +219,146 @@ func TestTheCountsNeverLeaveTheHost(t *testing.T) {
 		if strings.Contains(encoded, forbidden) {
 			t.Fatalf("the host's report carries %q: %s", forbidden, encoded)
 		}
+	}
+}
+
+// TestAnEmptyListIsDoubtedWhenTheReviewNamesFindings pins C5: an empty list
+// with a zero count where the review's own words name standing findings is
+// asked about once, and the second answer with the list is accepted.
+func TestAnEmptyListIsDoubtedWhenTheReviewNamesFindings(t *testing.T) {
+	empty := synthReviewAnswer("Five should-fix findings remain.", `{"blocking":0,"shouldFix":0,"nit":0}`, "")
+	listed := synthReviewAnswer("One should-fix finding remains.", `{"blocking":0,"shouldFix":1,"nit":0}`,
+		synthReviewFinding("should-fix", "The error is ignored"))
+	p := newSynthProvider(synthCapsStructured, synthStep{text: empty}, synthStep{text: listed})
+
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "Five should-fix findings remain."})
+	if res.Attempts != 2 {
+		t.Fatalf("Attempts = %d, want 2", res.Attempts)
+	}
+	if len(res.Findings) != 1 {
+		t.Fatalf("findings = %+v, want the listed finding kept", res.Findings)
+	}
+	repair := p.reqs[1].Messages[3].Content
+	want := "The turn names findings, but findings is empty. List each one that still stands, or set noFindingsReason to why none does"
+	if !strings.Contains(repair, want) {
+		t.Fatalf("repair prompt = %q, want the doubt question", repair)
+	}
+	if !strings.Contains(repair, "Five should-fix findings remain.") {
+		t.Fatalf("repair prompt = %q, want it to quote the matching line", repair)
+	}
+}
+
+// TestAReasonForNoFindingsIsAccepted pins that a reviewer's reason why
+// nothing stands answers the doubt, on the first answer or after it.
+func TestAReasonForNoFindingsIsAccepted(t *testing.T) {
+	counts := `{"blocking":0,"shouldFix":0,"nit":0}`
+	reason := "Every finding from the earlier round is fixed in this repair."
+
+	t.Run("given at once", func(t *testing.T) {
+		answer := synthReviewAnswerWithReason("Five should-fix findings remain.", counts, "", reason)
+		p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "Five should-fix findings remain."})
+		if res.Attempts != 1 || len(res.Findings) != 0 {
+			t.Fatalf("result = %+v, want the empty list accepted with its reason", res)
+		}
+	})
+
+	t.Run("given after the doubt", func(t *testing.T) {
+		empty := synthReviewAnswer("Five should-fix findings remain.", counts, "")
+		withReason := synthReviewAnswerWithReason("No finding stands.", counts, "", reason)
+		p := newSynthProvider(synthCapsStructured, synthStep{text: empty}, synthStep{text: withReason})
+		res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "Five should-fix findings remain."})
+		if res.Attempts != 2 || len(res.Findings) != 0 {
+			t.Fatalf("result = %+v, want the reasoned empty list accepted after the doubt", res)
+		}
+	})
+}
+
+// TestNoBlockingFindingsIsNotDoubted pins that a sentence saying none stands
+// is not a match, even though it names blocking findings.
+func TestNoBlockingFindingsIsNotDoubted(t *testing.T) {
+	answer := synthReviewAnswer("No blocking findings.", `{"blocking":0,"shouldFix":0,"nit":0}`, "")
+	p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "No blocking findings."})
+	if res.Attempts != 1 || len(p.reqs) != 1 {
+		t.Fatalf("Attempts = %d, requests = %d, want the clean review accepted at once", res.Attempts, len(p.reqs))
+	}
+}
+
+// TestAllFixedIsNotDoubted pins that a sentence about findings that are fixed
+// is skipped, so a clean repair review costs no extra request.
+func TestAllFixedIsNotDoubted(t *testing.T) {
+	answer := synthReviewAnswer("All should-fix findings are fixed.", `{"blocking":0,"shouldFix":0,"nit":0}`, "")
+	p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "All should-fix findings are fixed."})
+	if res.Attempts != 1 || len(p.reqs) != 1 {
+		t.Fatalf("Attempts = %d, requests = %d, want the fixed findings accepted at once", res.Attempts, len(p.reqs))
+	}
+}
+
+// TestTheDoubtQuotesFewShortLines pins that the doubt quotes at most five
+// matching lines, each cut to 200 characters.
+func TestTheDoubtQuotesFewShortLines(t *testing.T) {
+	var lines []string
+	for i := 0; i < 8; i++ {
+		lines = append(lines, "blocking finding "+strconv.Itoa(i)+": "+strings.Repeat("x", 250))
+	}
+	err := synthesizeCheckFindings(synthesizeReviewCheck{FindingCounts: &synthesizeFindingCounts{}},
+		nil, "Reviewed.", strings.Join(lines, "\n"), false)
+	if err == nil {
+		t.Fatal("want the doubt error")
+	}
+	const prefix = "The turn names findings, but findings is empty. List each one that still stands, or set noFindingsReason to why none does: "
+	if !strings.HasPrefix(err.Error(), prefix) {
+		t.Fatalf("error = %q, want it to start with the doubt question", err)
+	}
+	quoted := strings.Split(strings.TrimPrefix(err.Error(), prefix), "; ")
+	if len(quoted) != 5 {
+		t.Fatalf("quoted %d lines, want at most 5", len(quoted))
+	}
+	for _, line := range quoted {
+		if n := len([]rune(line)); n > 200 {
+			t.Fatalf("quoted line is %d runes, want at most 200: %q", n, line)
+		}
+		if !strings.HasSuffix(line, "…") {
+			t.Fatalf("long line was cut without an ellipsis: %q", line)
+		}
+	}
+}
+
+// TestACleanReviewCostsOneRequest pins that a review that found nothing and
+// says nothing about findings is accepted at once, with no doubt request.
+func TestACleanReviewCostsOneRequest(t *testing.T) {
+	answer := synthReviewAnswer("Reviewed the change; nothing stands.", `{"blocking":0,"shouldFix":0,"nit":0}`, "")
+	p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "LGTM."})
+	if res.Attempts != 1 || len(p.reqs) != 1 {
+		t.Fatalf("Attempts = %d, requests = %d, want the clean review accepted at once", res.Attempts, len(p.reqs))
+	}
+}
+
+// TestNoFindingsReasonFollowsFindingsInSchema pins that noFindingsReason is
+// required and sits after findings.
+func TestNoFindingsReasonFollowsFindingsInSchema(t *testing.T) {
+	var schema struct {
+		Required   []string                   `json:"required"`
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(synthesizeReviewerSchema), &schema); err != nil {
+		t.Fatalf("the reviewer schema is not valid JSON: %v", err)
+	}
+	required := strings.Join(schema.Required, ",")
+	if !strings.Contains(required, "findings,noFindingsReason,findingAnswers") {
+		t.Fatalf("required = %v, want noFindingsReason directly after findings", schema.Required)
+	}
+	raw := synthesizeReviewerSchema
+	findingsAt := strings.Index(raw, `"findings":`)
+	reasonAt := strings.Index(raw, `"noFindingsReason":`)
+	answersAt := strings.Index(raw, `"findingAnswers":`)
+	if findingsAt < 0 || reasonAt < 0 || answersAt < 0 || !(findingsAt < reasonAt && reasonAt < answersAt) {
+		t.Fatalf("schema property order findings(%d) noFindingsReason(%d) findingAnswers(%d), want the reason after findings", findingsAt, reasonAt, answersAt)
+	}
+	if strings.TrimSpace(string(schema.Properties["noFindingsReason"])) != `{"type": "string"}` {
+		t.Fatalf("noFindingsReason = %s, want a string", schema.Properties["noFindingsReason"])
 	}
 }

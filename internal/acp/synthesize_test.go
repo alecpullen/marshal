@@ -581,6 +581,35 @@ func TestHostSynthesizeReportAppliesPricingOverride(t *testing.T) {
 	}
 }
 
+// TestSynthesizeReportRefusesALostList pins through the ACP handler that a
+// report whose list is still short of the reviewer's own count after the
+// repair attempt is an error, never a result with an empty findings list.
+func TestSynthesizeReportRefusesALostList(t *testing.T) {
+	cfg := synthTestConfig("ollama/default-model")
+	lost := `{"outcome":"complete","summary":"Five should-fix findings remain.","question":"","reason":"","inputsAccessible":true,"findingCounts":{"blocking":0,"shouldFix":5,"nit":0},"findings":[],"noFindingsReason":""}`
+	r := &SynthesizeReporter{
+		home: t.TempDir(),
+		load: func() (config.Config, error) { return cfg, nil },
+		buildProvider: func(name string, pc config.ProviderConfig, dataDir string, margin int, sessionID string) (provider.Provider, error) {
+			return &synthSeqProvider{answers: []string{lost, lost}}, nil
+		},
+	}
+	raw, err := json.Marshal(acpwire.SynthesizeReportParams{
+		Role:         acpwire.SynthesizeRoleReviewer,
+		FinalMessage: "Five should-fix findings remain.",
+	})
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	out, err := r.SynthesizeReport(context.Background(), raw)
+	if err == nil {
+		t.Fatalf("SynthesizeReport returned %+v, want an error refusing the lost list", out)
+	}
+	if !strings.Contains(err.Error(), "findingCounts says 5 should-fix, but findings lists 0") {
+		t.Fatalf("error = %v, want the missing findings named", err)
+	}
+}
+
 // TestHostSynthesizeReportCancelsOnCancelRequest pins that a $/cancel_request
 // ends an in-flight host/synthesize_report call: a superseded turn's
 // transcription does not keep a model answering.

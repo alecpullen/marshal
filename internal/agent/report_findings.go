@@ -2,6 +2,9 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
 
 	"marshal/internal/acpwire"
 )
@@ -22,6 +25,13 @@ type synthesizeReviewCheck struct {
 	// NoFindingsReason is why nothing stands, when the list is empty.
 	NoFindingsReason string `json:"noFindingsReason"`
 }
+
+// The words a review uses for standing findings, and the words that say a
+// match was about findings that no longer stand.
+var (
+	synthesizeFindingWords    = regexp.MustCompile(`(?i)\b(?:blocking|should-fix|should\s+fix|nits?)\b`)
+	synthesizeNoStandingWords = regexp.MustCompile(`(?i)\b(?:none|no|without|fixed|resolved|closed|dismissed)\b`)
+)
 
 // synthesizeCheckFindings says what a completed review's list left out, or
 // nil. last is true for the final attempt, when a list short only of nits is
@@ -52,7 +62,94 @@ func synthesizeCheckFindings(check synthesizeReviewCheck, findings []acpwire.Syn
 			return fmt.Errorf("findingCounts says %d nit, but findings lists %d: list every finding the review reports as standing", counts.Nit, nit)
 		}
 	}
-	_ = summary
-	_ = turn
-	return nil
+	if len(findings) > 0 || strings.TrimSpace(check.NoFindingsReason) != "" {
+		return nil
+	}
+	if counts := check.FindingCounts; counts != nil && (counts.Blocking != 0 || counts.ShouldFix != 0 || counts.Nit != 0) {
+		// A non-zero count was already compared above; the list is not a list
+		// that silently lost a standing finding of a zero count.
+		return nil
+	}
+	if last {
+		// The doubt is a question about an answer with no counts behind it,
+		// never a reason to refuse a clean review on its wording alone.
+		return nil
+	}
+	lines := synthesizeDoubtLines(summary, turn)
+	if len(lines) == 0 {
+		return nil
+	}
+	return fmt.Errorf("The turn names findings, but findings is empty. List each one that still stands, or set noFindingsReason to why none does: %s", strings.Join(lines, "; "))
+}
+
+// synthesizeDoubtLines returns at most five lines from the summary and the
+// review's own text that speak of standing findings, each cut to 200
+// characters.
+func synthesizeDoubtLines(summary, turn string) []string {
+	var lines []string
+	seen := make(map[string]bool)
+	for _, text := range []string{summary, turn} {
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		for _, raw := range strings.Split(text, "\n") {
+			line := strings.TrimSpace(raw)
+			if line == "" || !synthesizeDoubtLine(line) {
+				continue
+			}
+			quoted := synthesizeQuoteDoubtLine(line)
+			if seen[quoted] {
+				continue
+			}
+			seen[quoted] = true
+			lines = append(lines, quoted)
+			if len(lines) == 5 {
+				return lines
+			}
+		}
+	}
+	return lines
+}
+
+// synthesizeDoubtLine reports whether one line names standing findings without
+// saying they are gone. A table row is one sentence; prose is split into
+// sentences so a negated sentence beside a positive one does not hide it.
+func synthesizeDoubtLine(line string) bool {
+	if strings.Contains(line, "|") {
+		return synthesizeFindingWords.MatchString(line) && !synthesizeNoStandingWords.MatchString(line)
+	}
+	for _, sentence := range synthesizeSentences(line) {
+		if synthesizeFindingWords.MatchString(sentence) && !synthesizeNoStandingWords.MatchString(sentence) {
+			return true
+		}
+	}
+	return false
+}
+
+// synthesizeSentences splits one line at sentence-ending punctuation.
+func synthesizeSentences(line string) []string {
+	var sentences []string
+	var b strings.Builder
+	for _, r := range line {
+		b.WriteRune(r)
+		if r == '.' || r == '!' || r == '?' {
+			if sentence := strings.TrimSpace(b.String()); sentence != "" {
+				sentences = append(sentences, sentence)
+			}
+			b.Reset()
+		}
+	}
+	if sentence := strings.TrimSpace(b.String()); sentence != "" {
+		sentences = append(sentences, sentence)
+	}
+	return sentences
+}
+
+// synthesizeQuoteDoubtLine cuts one matching line to 200 characters, marking
+// a cut with an ellipsis inside the bound.
+func synthesizeQuoteDoubtLine(line string) string {
+	if utf8.RuneCountInString(line) <= 200 {
+		return line
+	}
+	return synthesizeTruncateRunes(line, 199) + "…"
 }

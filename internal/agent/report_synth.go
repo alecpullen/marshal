@@ -181,7 +181,7 @@ const synthesizeImplementerSchema = `{
 const synthesizeReviewerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "findingCounts", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings", "findingAnswers", "ocrDispositions"],
+  "required": ["outcome", "findingCounts", "summary", "question", "reason", "choices", "personOnly", "inputsAccessible", "findings", "noFindingsReason", "findingAnswers", "ocrDispositions"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete"]},
     "findingCounts": {
@@ -228,6 +228,7 @@ const synthesizeReviewerSchema = `{
         }
       }
     },
+    "noFindingsReason": {"type": "string"},
     "findingAnswers": {
       "type": "array",
       "items": {
@@ -1641,7 +1642,7 @@ Rules:
 - When the review context lists required finding answers — each with its id — transcribe the reviewer's answer for every one into findingAnswers: {"id": the id, "fixed": true if the reviewer says the repair fixed it, false if it did not, "verdict": "accepted" or "rejected" when the reviewer accepted or rejected the implementer's dispute or deferral, "reason": the reviewer's reason}. Every listed id must appear once. Leave findingAnswers empty when no ids are listed.
 - When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
 - OCR evidence is never something the review needed. When OCR evidence is the only thing that was missing, partial or unavailable, set inputsAccessible to true and keep the outcome "complete".
-- findings is an empty array only when the reviewer completed the review and found nothing.
+- findings is an empty array only when the reviewer completed the review and found nothing; when the list is empty, set noFindingsReason to why no finding stands, and leave it empty when there are findings.
 - Use "needs_input" with a non-empty question and reason when the turn ended by asking the person something; use "incomplete" with a non-empty reason saying why the review was cut off or never reached a verdict. The reason is required: an incomplete answer with an empty reason is refused and costs the one repair retry. Never report "incomplete" work as "complete".
 - When the question offered the person ways forward — a list of options, one of them the reviewer's own pick — copy each into choices: label (the words the person would tap, without any "(recommended)" marker the turn added), an optional one-sentence detail, and recommended true on the reviewer's own pick. Never invent a choice the turn did not offer; leave choices empty when it offered none.
 - Set personOnly true only when the turn said plainly that only a person can decide, and said why: the question turns on product intent, it would change the approved scope, the plan and the spec conflict, it needs access the reviewer does not have, or it would edit another feature's files. That is the turn's own sentence, not your judgement of the question: when it said nothing of the kind, leave personOnly false, because the factory then takes the recommended choice and the reviewer carries on. Never set personOnly true for an offer the turn expected a person to pick from.`

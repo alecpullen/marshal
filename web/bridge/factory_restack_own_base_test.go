@@ -72,6 +72,9 @@ func TestFactoryForeignChangeAfterConflictedRestackStillConflicts(t *testing.T) 
 			obs := waitingObservation(got, "conflicting", "new-main")
 			obs.PR.BaseSHA = "main-between"
 			mutate(&obs)
+			if name == "head moved" || name == "remote differs" {
+				got = pastForgePatience(got, now)
+			}
 			next, e, err := advanceFactory(emptyJournalView, got, obs, now)
 			if err != nil {
 				t.Fatal(err)

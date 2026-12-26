@@ -1501,6 +1501,112 @@ func factoryPRHeadAdvanced(i FactoryItem, o FactoryObservation) bool {
 	return ok && o.HeadAdvance.From == from && o.HeadAdvance.To == o.PR.HeadSHA
 }
 
+// factoryForgeLagPatience is how long the item waits for the forge's two reads
+// of its delivery branch to agree before the difference stops it (spec D3).
+const factoryForgeLagPatience = 10 * time.Minute
+
+// factoryOwnPushSettle is how long after the item's own publish or restack two
+// agreeing reads of another head may still be the forge catching up (spec D2).
+const factoryOwnPushSettle = 2 * time.Minute
+
+// factoryForgeBehind reports whether the heads the forge reports can be its own
+// record catching up with the factory's push: the pull request is otherwise the
+// item's own and open, and either exactly one of the two reads shows the
+// recorded head, or both show the same other head within factoryOwnPushSettle
+// of the item's own push (spec D1, D2, D4). An unread remote head answers false.
+func factoryForgeBehind(i FactoryItem, o FactoryObservation, now time.Time) bool {
+	if o.PR == nil || o.PR.State != "open" || !factoryPRMatches(i, *o.PR) {
+		return false
+	}
+	if o.RemoteHead == "" || len(i.PRs) == 0 {
+		return false
+	}
+	recorded := i.PRs[len(i.PRs)-1].HeadSHA
+	if recorded == "" {
+		return false
+	}
+	prRecorded := o.PR.HeadSHA == recorded
+	branchRecorded := o.RemoteHead == recorded
+	if prRecorded != branchRecorded {
+		other := o.RemoteHead
+		if branchRecorded {
+			other = o.PR.HeadSHA
+		}
+		return other != ""
+	}
+	if !prRecorded && o.PR.HeadSHA != "" && o.PR.HeadSHA == o.RemoteHead {
+		if at, ok := factoryForgeOwnPush(i); ok && now.Sub(at) <= factoryOwnPushSettle {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryForgeOwnPush answers when the item's own publish or restack completed,
+// and whether the journal carries one.
+func factoryForgeOwnPush(i FactoryItem) (time.Time, bool) {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		ev := i.History[n]
+		if ev.Kind == "effect_completed" && (ev.Message == "publish" || ev.Message == "restack") {
+			return ev.At, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// factoryForgeBehindSince answers when the present wait began, and whether the
+// item is waiting at all. A later completed publish or restack, a conflict or an
+// adopted head ends a wait, so an older one never counts against a newer.
+func factoryForgeBehindSince(i FactoryItem) (time.Time, bool) {
+	for n := len(i.History) - 1; n >= 0; n-- {
+		ev := i.History[n]
+		switch ev.Kind {
+		case "pr_head_unsettled":
+			return ev.At, true
+		case "conflict", "pr_head_adopted":
+			return time.Time{}, false
+		case "effect_completed":
+			if ev.Message == "publish" || ev.Message == "restack" {
+				return time.Time{}, false
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+// factoryOwnershipDifference says what differs between the pull request the
+// journal recorded and the one observed, for the conflict's reason (spec D6).
+func factoryOwnershipDifference(i FactoryItem, o FactoryObservation) string {
+	if len(i.PRs) == 0 || o.PR == nil {
+		return ""
+	}
+	saved := i.PRs[len(i.PRs)-1]
+	p := *o.PR
+	var parts []string
+	if p.Number != saved.Number || factoryForgeID(p) != factoryForgeID(saved) {
+		parts = append(parts, fmt.Sprintf("the pull request is #%d, not #%d", p.Number, saved.Number))
+	}
+	if p.HeadRef != saved.HeadRef {
+		parts = append(parts, fmt.Sprintf("its branch is %s, not %s", p.HeadRef, saved.HeadRef))
+	}
+	if p.BaseRef != saved.BaseRef {
+		parts = append(parts, fmt.Sprintf("it merges into %s, not %s", p.BaseRef, saved.BaseRef))
+	}
+	if p.State != "open" {
+		parts = append(parts, "it is closed")
+	}
+	if p.BaseSHA != "" && p.BaseSHA != saved.BaseSHA {
+		parts = append(parts, fmt.Sprintf("its base is %s, recorded %s", factorySeedShortSHA(p.BaseSHA), factorySeedShortSHA(saved.BaseSHA)))
+	}
+	if p.HeadSHA != saved.HeadSHA {
+		parts = append(parts, fmt.Sprintf("its head is %s, recorded %s", factorySeedShortSHA(p.HeadSHA), factorySeedShortSHA(saved.HeadSHA)))
+	}
+	if o.RemoteHead != "" && o.RemoteHead != p.HeadSHA {
+		parts = append(parts, fmt.Sprintf("the branch stands on %s", factorySeedShortSHA(o.RemoteHead)))
+	}
+	return strings.Join(parts, "; ")
+}
+
 // factoryRoundPRBase is the base the forge reports for the pull request that
 // stands behind round r. Normally it is the round's own base. A conflict repair
 // moves the round onto the target branch's head, but a forge reports a pull
@@ -2289,6 +2395,18 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, factoryDeriveAdoptedHeadDraft(&i, now), nil
 			}
 		}
+		// A read of one of the two heads that has not caught up with the factory's
+		// own push is waited out rather than read as somebody else's change (spec
+		// D1-D4): the wait is journalled once and bounded, and past its patience
+		// the difference falls to the ownership check below.
+		if factoryForgeBehind(i, observed, now) {
+			if since, waiting := factoryForgeBehindSince(i); !waiting {
+				i.History = append(i.History, FactoryEvent{At: now, Kind: "pr_head_unsettled", Message: fmt.Sprintf("delivery PR #%d reports head %s and its branch stands on %s, while the factory recorded %s; waiting for the forge to agree", p.Number, factorySeedShortSHA(observed.PR.HeadSHA), factorySeedShortSHA(observed.RemoteHead), factorySeedShortSHA(p.HeadSHA))})
+				return i, nil, nil
+			} else if now.Sub(since) <= factoryForgeLagPatience {
+				return i, nil, nil
+			}
+		}
 		// A stacked item's base is a branch its needs move, and the forge never
 		// moves the base it reported, so a difference the stack itself explains
 		// — a restack the journal made, or a head the stack records — is not a
@@ -2304,7 +2422,11 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				return i, factoryDeriveOwnershipDraft(&i, now, fmt.Sprintf("delivery PR #%d changed identity, branch, base or remote head outside factory ownership; returning it to draft before the person answers", observed.PR.Number)), nil
 			}
 			if !(moved && (restack || needPending)) {
-				factoryDecision(&i, "conflict", "PR identity, branch, base, or remote head changed outside factory ownership", now)
+				reason := "PR identity, branch, base, or remote head changed outside factory ownership"
+				if diff := factoryOwnershipDifference(i, observed); diff != "" {
+					reason += ": " + diff
+				}
+				factoryDecision(&i, "conflict", reason, now)
 				return i, nil, nil
 			}
 		}

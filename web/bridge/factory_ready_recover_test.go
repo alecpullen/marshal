@@ -58,6 +58,7 @@ func TestReadyEvidenceWhoseHeadIsNotTheJournalsStillConflicts(t *testing.T) {
 	moved := *obs.PR
 	moved.HeadSHA = "somebody-elses-head"
 	obs.PR = &moved
+	i = pastForgePatience(i, now)
 
 	got, e, err := AdvanceFactory(i, obs, now)
 	if err != nil || e != nil || got.Decision == nil || got.Decision.Kind != "conflict" {

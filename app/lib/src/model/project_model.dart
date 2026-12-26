@@ -191,6 +191,7 @@ class ProjectDraft {
     this.pictureReviewProjectUrl = '',
     this.pictureReviewTokenRef = '',
     this.pictureReviewModel = '',
+    this.pictureReviewFirstLook = '',
   });
 
   /// Reads [settings] as the tab draws it. An absent value stays empty, which
@@ -255,6 +256,7 @@ class ProjectDraft {
       pictureReviewProjectUrl: settings.pictureReview?.projectURL ?? '',
       pictureReviewTokenRef: settings.pictureReview?.tokenRef ?? '',
       pictureReviewModel: settings.pictureReview?.model ?? '',
+      pictureReviewFirstLook: settings.pictureReview?.firstLook ?? '',
     );
   }
 
@@ -375,6 +377,10 @@ class ProjectDraft {
   /// The provider/model that looks at the pictures.
   final String pictureReviewModel;
 
+  /// How quick decisions take part in the picture review: '', 'record' or
+  /// 'decide'.
+  final String pictureReviewFirstLook;
+
   /// This draft with the named fields replaced.
   ///
   /// The checks members take a sentinel rather than `??`, so an empty list,
@@ -408,6 +414,7 @@ class ProjectDraft {
     String? pictureReviewProjectUrl,
     String? pictureReviewTokenRef,
     String? pictureReviewModel,
+    String? pictureReviewFirstLook,
   }) => ProjectDraft(
     agentRoute: agentRoute ?? this.agentRoute,
     implementerRoute: implementerRoute ?? this.implementerRoute,
@@ -446,6 +453,8 @@ class ProjectDraft {
         pictureReviewProjectUrl ?? this.pictureReviewProjectUrl,
     pictureReviewTokenRef: pictureReviewTokenRef ?? this.pictureReviewTokenRef,
     pictureReviewModel: pictureReviewModel ?? this.pictureReviewModel,
+    pictureReviewFirstLook:
+        pictureReviewFirstLook ?? this.pictureReviewFirstLook,
   );
 
   /// What the implementer pass runs on right now: its own route, or the
@@ -567,10 +576,16 @@ class ProjectDraft {
     final pictureUrl = pictureReviewProjectUrl.trim();
     final pictureToken = pictureReviewTokenRef.trim();
     final pictureModel = pictureReviewModel.trim();
+    final firstLook = switch (pictureReviewFirstLook.trim().toLowerCase()) {
+      'record' => 'record',
+      'decide' => 'decide',
+      _ => '',
+    };
     if (!pictureReviewEnabled &&
         pictureUrl.isEmpty &&
         pictureToken.isEmpty &&
-        pictureModel.isEmpty) {
+        pictureModel.isEmpty &&
+        firstLook.isEmpty) {
       json.remove('pictureReview');
     } else {
       final review = <String, dynamic>{...?stored.pictureReview?.toJson()};
@@ -578,6 +593,11 @@ class ProjectDraft {
       review['projectUrl'] = pictureUrl;
       review['tokenRef'] = pictureToken;
       review['model'] = pictureModel;
+      if (firstLook.isEmpty) {
+        review.remove('firstLook');
+      } else {
+        review['firstLook'] = firstLook;
+      }
       json['pictureReview'] = review;
     }
 
@@ -976,6 +996,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     Future<ExternalAgents> Function()? readAgents,
     Future<String?> Function()? person,
     Future<List<ModelChoice>> Function()? readModels,
+    Future<String?> Function()? readQuickDecisions,
     Future<List<Repo>> Function()? readRepos,
     Future<CommitStatusContexts> Function(String repoID, String? branch)?
     readStatusContexts,
@@ -992,6 +1013,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
        _readAgents = readAgents,
        _readPerson = person,
        _readModels = readModels,
+       _readQuickDecisions = readQuickDecisions,
        _readRepos = readRepos,
        _readStatusContexts = readStatusContexts,
        _putSecret = putSecret,
@@ -1040,6 +1062,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// Null leaves each picker offering the ref it already holds, which is what
   /// the sheet's own text field is for.
   final Future<List<ModelChoice>> Function()? _readModels;
+
+  /// The quick decisions model the host names, read for the picture review
+  /// sheet's hint. Null or empty means the host names none.
+  final Future<String?> Function()? _readQuickDecisions;
 
   /// The host's registered repositories, read for the Defaults tab's
   /// expected-checks editor: the project's repository says which forge the
@@ -1337,7 +1363,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
         draft.pictureReviewEnabled != base.pictureReviewEnabled ||
             draft.pictureReviewProjectUrl != base.pictureReviewProjectUrl ||
             draft.pictureReviewTokenRef != base.pictureReviewTokenRef ||
-            draft.pictureReviewModel != base.pictureReviewModel,
+            draft.pictureReviewModel != base.pictureReviewModel ||
+            draft.pictureReviewFirstLook != base.pictureReviewFirstLook,
     };
     return overridden ? FieldSource.overridden : FieldSource.inherited;
   }
@@ -1388,7 +1415,26 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     await _readAutomations();
     await _readConfiguredAgents();
     await _readModelChoices();
+    await _readQuickDecisionsValue();
   }
+
+  /// Reads the quick decisions model the host names. A read that fails leaves
+  /// it empty, so the sheet shows its hint rather than blocking.
+  Future<void> _readQuickDecisionsValue() async {
+    final read = _readQuickDecisions;
+    if (read == null) return;
+    try {
+      _quickDecisionsModel = (await read())?.trim() ?? '';
+    } catch (_) {
+      _quickDecisionsModel = '';
+    }
+    notifyListeners();
+  }
+
+  String _quickDecisionsModel = '';
+
+  /// Whether the host names a quick decisions model the picture review can use.
+  bool get hasQuickDecisionsModel => _quickDecisionsModel.isNotEmpty;
 
   /// Reads the models the host serves, for the Defaults tab's pickers. A list
   /// the bridge will not answer is empty: the picker's own text field still
@@ -1673,6 +1719,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _edit((draft) => draft.copyWith(pictureReviewProjectUrl: url.trim()));
   void setPictureReviewModel(String model) =>
       _edit((draft) => draft.copyWith(pictureReviewModel: model.trim()));
+  void setPictureReviewFirstLook(String mode) =>
+      _edit((draft) => draft.copyWith(pictureReviewFirstLook: mode.trim()));
   void setPictureReviewTokenRef(String ref) =>
       _edit((draft) => draft.copyWith(pictureReviewTokenRef: ref.trim()));
 
@@ -1860,6 +1908,7 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
           pictureReviewProjectUrl: base.pictureReviewProjectUrl,
           pictureReviewTokenRef: base.pictureReviewTokenRef,
           pictureReviewModel: base.pictureReviewModel,
+          pictureReviewFirstLook: base.pictureReviewFirstLook,
         ),
       },
     );

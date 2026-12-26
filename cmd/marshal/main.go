@@ -48,6 +48,7 @@ var acpViewersRunner = acp.RunWithViewersOptions
 var historyRunner = runHistory
 var transcriptRunner = runTranscript
 var lookRunner = runLook
+var decideRunner = runDecide
 var calibrateRunner = runCalibrateTokens
 var pluginRunner = runPlugin
 var snapshotsRunner = runSnapshots
@@ -125,6 +126,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if len(args) > 0 && args[0] == "look" {
 		return lookRunner(ctx, args[1:], stdin, stdout)
+	}
+	if len(args) > 0 && args[0] == "decide" {
+		return decideRunner(ctx, args[1:], stdin, stdout)
 	}
 	if len(args) > 0 && args[0] == "calibrate-tokens" {
 		return calibrateRunner(args[1:], stdout)

@@ -186,6 +186,8 @@ final _codecs = <String, _Codec>{
       FactorySubagentSettings.fromJson(_object(json)).toJson(),
   'FactorySubagentOverrides': (json) =>
       FactorySubagentOverrides.fromJson(_object(json)).toJson(),
+  'FactoryQuickDecisions': (json) =>
+      FactoryQuickDecisions.fromJson(_object(json)).toJson(),
   'EditSnapshot': (json) => EditSnapshot.fromJson(_object(json)).toJson(),
   'SelectedFile': (json) => SelectedFile.fromJson(_object(json)).toJson(),
   'ReviewFinding': (json) => ReviewFinding.fromJson(_object(json)).toJson(),

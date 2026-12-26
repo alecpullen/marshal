@@ -27,6 +27,9 @@ class _Bridge implements Transport {
   };
   var defaultsFail = false;
 
+  /// The models the host reports, which tests change to offer decision models.
+  ModelsConfig models = inferenceModels;
+
   /// The status and words the next write is refused with.
   (int, String)? refuse;
   final writes = <Request>[];
@@ -59,7 +62,7 @@ class _Bridge implements Transport {
       case '/api/factory/host-settings':
         body = _state;
       case '/api/models':
-        body = inferenceModels.toJson();
+        body = models.toJson();
       case '/api/factory/defaults':
         if (defaultsFail) return const Response(status: 500);
         body = {
@@ -512,4 +515,65 @@ void main() {
       expect(addition.models, isEmpty);
     },
   );
+
+  test('decision models are the discovered ones and the stored ones', () async {
+    bridge.models = ModelsConfig(
+      budgets: inferenceModels.budgets,
+      customAgents: inferenceModels.customAgents,
+      providers: inferenceModels.providers,
+      models: inferenceModels.models,
+      overrides: inferenceModels.overrides,
+      discovered: const {
+        'ollama-cloud': [
+          DiscoveredModel(id: 'clef-2:35b-a3b'),
+          DiscoveredModel(id: 'deepseek-v4.1-flash'),
+          DiscoveredModel(id: 'my-decision-model'),
+        ],
+        'opencode-go': [
+          DiscoveredModel(id: 'jev-1.14'),
+          DiscoveredModel(id: 'clef:27b'),
+        ],
+      },
+    );
+    await model.load();
+    expect(model.decisionModels, [
+      'ollama-cloud/clef-2:35b-a3b',
+      'ollama-cloud/my-decision-model',
+      'opencode-go/clef:27b',
+      'opencode-go/jev-1.14',
+    ]);
+    // A stored model that discovery no longer lists is still offered.
+    bridge.settings = {
+      ...bridge.settings,
+      'quickDecisions': {'model': 'ollama-cloud/old-decision'},
+    };
+    await model.load();
+    expect(model.decisionModels, contains('ollama-cloud/old-decision'));
+  });
+
+  test('a quick decisions model and fallback are set and cleared', () async {
+    await model.setQuickDecisions(
+      'ollama-cloud/clef:27b',
+      'opencode-go/jev-1.14',
+    );
+    expect(model.quickDecisions!.model, 'ollama-cloud/clef:27b');
+    expect(model.quickDecisions!.fallback, 'opencode-go/jev-1.14');
+    expect(bridge.stored.quickDecisions!.model, 'ollama-cloud/clef:27b');
+    expect(bridge.stored.lanes, 2);
+    expect(bridge.stored.providerSpillPercent, 80);
+    expect(bridge.stored.providerPools!.length, 2);
+
+    // Choosing the fallback as the model clears the fallback.
+    await model.setQuickDecisions(
+      'opencode-go/jev-1.14',
+      'opencode-go/jev-1.14',
+    );
+    expect(model.quickDecisions!.model, 'opencode-go/jev-1.14');
+    expect(model.quickDecisions!.fallback, isNull);
+
+    // Clearing the model removes quickDecisions from the stored bytes.
+    await model.setQuickDecisions('', '');
+    expect(bridge.settings.containsKey('quickDecisions'), isFalse);
+    expect(model.quickDecisions, isNull);
+  });
 }

@@ -316,6 +316,53 @@ class OrderModel extends ChangeNotifier {
   Map<String, FactoryProviderBudget> get budgets =>
       settings?.providerBudgets ?? const {};
 
+  /// The decision model the host names for quick decisions, or null.
+  FactoryQuickDecisions? get quickDecisions => settings?.quickDecisions;
+
+  /// The models a person may choose for quick decisions: every discovered
+  /// model named like a decision model, plus the stored ones, sorted.
+  List<String> get decisionModels {
+    final out = <String>{};
+    final discovered = models?.discovered ?? const {};
+    for (final entry in discovered.entries) {
+      for (final model in entry.value) {
+        final name = model.id.toLowerCase();
+        if (name.startsWith('clef') ||
+            name.startsWith('jev') ||
+            name.contains('decision')) {
+          out.add('${entry.key}/${model.id}');
+        }
+      }
+    }
+    final stored = quickDecisions;
+    if (stored != null) {
+      final chosen = stored.model.trim();
+      if (chosen.isNotEmpty) out.add(chosen);
+      final fallback = (stored.fallback ?? '').trim();
+      if (fallback.isNotEmpty) out.add(fallback);
+    }
+    return out.toList()..sort();
+  }
+
+  /// Names the quick decisions model, and the one to try when it does not
+  /// answer. An empty model clears both.
+  Future<void> setQuickDecisions(String model, String fallback) {
+    final chosen = model.trim();
+    var next = fallback.trim();
+    if (chosen.isEmpty) {
+      return _save((_) => {'quickDecisions': null});
+    }
+    if (next == chosen) next = '';
+    return _save(
+      (_) => {
+        'quickDecisions': {
+          'model': chosen,
+          if (next.isNotEmpty) 'fallback': next,
+        },
+      },
+    );
+  }
+
   OrderPools get _both =>
       _routing == null ? const OrderPools() : OrderPools.of(_routing!, _chosen);
 

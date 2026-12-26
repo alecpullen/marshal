@@ -7160,6 +7160,31 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'project · defaults · picture review · first look record',
+    ready: () => _pictureReviewSheet(
+      pictureReview: {
+        'enabled': true,
+        'projectUrl': 'https://app.argos-ci.com/team/site',
+        'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+        'model': 'ollama-cloud/glm-5.4',
+        'firstLook': 'record',
+      },
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _pictureReviewSheet(
+          state: kind,
+          pictureReview: {
+            'enabled': true,
+            'projectUrl': 'https://app.argos-ci.com/team/site',
+            'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+            'model': 'ollama-cloud/glm-5.4',
+            'firstLook': 'record',
+          },
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'project · defaults · picture review token not stored',
     ready: () => _pictureReviewSheet(error: 'The token could not be stored.'),
     states: {
@@ -7882,6 +7907,30 @@ final screens = <ScreenCase>[
           ),
       },
     ),
+  ScreenCase(
+    name: 'Inference order · quick decisions',
+    ready: () => _inferenceOrder(quick: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _inferenceOrder(quick: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'Inference order · quick decisions · none chosen',
+    ready: () => _inferenceOrder(quickNone: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _inferenceOrder(quickNone: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'Inference order · quick decisions · no models',
+    ready: () => _inferenceOrder(quickNoModels: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _inferenceOrder(quickNoModels: true, state: kind),
+    },
+  ),
   ScreenCase(
     name: 'settings · inference · order',
     ready: () => _settings(section: 4, inferenceTab: 1),
@@ -12643,6 +12692,9 @@ Widget _inferenceOrder({
   bool allClosed = false,
   bool shared = false,
   bool older = false,
+  bool quick = false,
+  bool quickNone = false,
+  bool quickNoModels = false,
 }) {
   // The reviews side has no model on this machine (picture 2); its pool is
   // named 'reviews' in the fixture, and 'factory' when the two share a pool.
@@ -12684,13 +12736,61 @@ Widget _inferenceOrder({
     side: side,
     choices: choices,
     externalAgents: agent ? {'claude': claudeAgent} : const {},
-    routing: shared
+    routing: quick || quickNone || quickNoModels
+        ? _quickRouting(chosen: quick, withModels: !quickNoModels)
+        : shared
         ? inferenceRouting(reviewerPool: 'factory')
         : agent
         ? inferenceRouting(settings: _agentSettings())
         : reviews
         ? inferenceRouting(settings: _reviewsSettings())
         : null,
+  );
+}
+
+/// The inference routing with decision models discovered, and optionally one
+/// already chosen with a fallback.
+InferenceRouting _quickRouting({
+  required bool chosen,
+  required bool withModels,
+}) {
+  final base = inferenceRouting();
+  final baseState = base.settings!;
+  final settings = contract.FactoryHostSettings.fromJson({
+    ...inferenceSettings.toJson(),
+    if (chosen)
+      'quickDecisions': {
+        'model': 'ollama-cloud/clef-2:35b-a3b',
+        'fallback': 'opencode-go/jev-1.14',
+      },
+  });
+  final models = base.models!;
+  return InferenceRouting(
+    settings: contract.FactoryHostSettingsState(
+      settings: settings,
+      slotLimit: baseState.slotLimit,
+      effective: baseState.effective,
+      laneCeiling: baseState.laneCeiling,
+      effectiveReason: baseState.effectiveReason,
+      eTag: baseState.eTag,
+    ),
+    models: ModelsConfig(
+      budgets: models.budgets,
+      customAgents: models.customAgents,
+      providers: models.providers,
+      models: models.models,
+      overrides: models.overrides,
+      discovered: withModels
+          ? const {
+              'ollama-cloud': [
+                DiscoveredModel(id: 'clef-2:35b-a3b'),
+                DiscoveredModel(id: 'deepseek-v4.1-flash'),
+              ],
+              'opencode-go': [DiscoveredModel(id: 'jev-1.14')],
+            }
+          : const {},
+    ),
+    defaults: base.defaults,
   );
 }
 
@@ -13105,6 +13205,7 @@ Widget _pictureReviewSheet({
   String? error,
   StateKind? state,
   Map<String, Object?>? pictureReview,
+  bool quickModel = true,
 }) {
   final review =
       pictureReview ??
@@ -13139,6 +13240,7 @@ Widget _pictureReviewSheet({
         model: 'glm-5.4',
       ),
     ],
+    readQuickDecisions: () async => quickModel ? 'ollama-cloud/clef:27b' : null,
   );
   return _PictureReviewSheetOpener(model: model, error: error, state: state);
 }

@@ -89,6 +89,7 @@ class Scripted {
     Future<ExternalAgents> Function()? readAgents,
     Future<String?> Function()? person,
     Future<List<ModelChoice>> Function()? readModels,
+    Future<String?> Function()? readQuickDecisions,
     Future<void> Function(String ref, String value)? putSecret,
   }) => ProjectModel(
     root: '/home/u/alpha',
@@ -107,6 +108,7 @@ class Scripted {
     readAgents: readAgents,
     person: person,
     readModels: readModels,
+    readQuickDecisions: readQuickDecisions,
     putSecret: putSecret,
   );
 }
@@ -1326,6 +1328,52 @@ void main() {
       expect(written['pictureReview'], withExtra);
       expect((written['routing'] as Map<String, dynamic>)['model'], 'kept');
     });
+
+    test('first look goes out only when it is not off', () async {
+      final withFirstLook = {...full, 'firstLook': 'record'};
+      final fixture = Scripted(settings: stored(pictureReview: withFirstLook));
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+      expect(model.draft!.pictureReviewFirstLook, 'record');
+      expect(model.sourceOf(ProjectField.pictureReview), FieldSource.inherited);
+
+      model.setPictureReviewFirstLook('decide');
+      expect(
+        model.sourceOf(ProjectField.pictureReview),
+        FieldSource.overridden,
+      );
+      await model.save();
+      var written = fixture.writes.last.settings.toJson();
+      expect((written['pictureReview'] as Map)['firstLook'], 'decide');
+
+      model.setPictureReviewFirstLook('');
+      await model.save();
+      written = fixture.writes.last.settings.toJson();
+      expect(
+        (written['pictureReview'] as Map).containsKey('firstLook'),
+        isFalse,
+      );
+    });
+
+    test(
+      'the quick decisions read reports a model, and fails closed',
+      () async {
+        final named = Scripted().model(
+          readQuickDecisions: () async => ' ollama-cloud/clef:27b ',
+        );
+        addTearDown(named.dispose);
+        await named.load();
+        expect(named.hasQuickDecisionsModel, isTrue);
+
+        final failed = Scripted().model(
+          readQuickDecisions: () async => throw StateError('no settings'),
+        );
+        addTearDown(failed.dispose);
+        await failed.load();
+        expect(failed.hasQuickDecisionsModel, isFalse);
+      },
+    );
 
     test('off with nothing set writes no member', () async {
       final fixture = Scripted();

@@ -54,7 +54,10 @@ the local daemon), `fleet` (the fleet screen on the local daemon), `history`,
 from the project database read-only; the bridge runs it for a parked factory
 worker's transcript), `look` (reads one `picturelook.Request` as JSON on
 standard input and prints one `picturelook.Answer` as JSON; the bridge runs it
-to look at a picture), `calibrate-tokens`. Top-level flags are `--trust`,
+to look at a picture), `decide` (reads one `picturelook.FirstRequest` as JSON on
+standard input and prints one `picturelook.FirstAnswer` as JSON; the bridge runs
+it asking a decision model the picture review's four questions),
+`calibrate-tokens`. Top-level flags are `--trust`,
 `--embedded` (run in this process, without the daemon) and `--version`.
 
 ### Web control plane

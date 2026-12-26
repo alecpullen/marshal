@@ -6663,6 +6663,39 @@ final screens = <ScreenCase>[
         kind: () => _stoppedScreen(state: kind),
     },
   ),
+  // A second look quick decisions took at a review's nits (spec O5, O6):
+  // two raised nits among six, marked and listed first in the On mode, and
+  // the same answers named in one line in Record only.
+  ScreenCase(
+    name: 'work item · second look at nits',
+    ready: () => _stoppedScreen(
+      item: _secondLookItem(),
+      secondLook: _secondLookAnswer('on'),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _secondLookItem(),
+          secondLook: _secondLookAnswer('on'),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · second look at nits · record only',
+    ready: () => _stoppedScreen(
+      item: _secondLookItem(),
+      secondLook: _secondLookAnswer('record'),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stoppedScreen(
+          state: kind,
+          item: _secondLookItem(),
+          secondLook: _secondLookAnswer('record'),
+        ),
+    },
+  ),
   // The retry's reason pre-filled from the bridge's brief (retry guidance):
   // the form opens with the findings that keep the item from converging,
   // and opens with `Continue` when the bridge serves none.
@@ -11771,6 +11804,87 @@ contract.FactoryItem _notConvergingItem() => _stoppedItem(
   ],
 );
 
+/// A stop whose latest review left six nits, the shape a second look marks
+/// (spec O6): two raised nits among six.
+contract.FactoryItem _secondLookItem() => _stoppedItem(
+  kind: 'not_converging',
+  reason: 'the rounds are not converging',
+  rounds: [
+    _stopRound(1, [
+      _stopFinding(
+        'nit',
+        'Spell the flag clearly',
+        'app/lib/src/model/work_item_model.dart',
+        10,
+      ),
+      _stopFinding(
+        'nit',
+        'Drop the unused helper',
+        'app/lib/src/model/work_item_model.dart',
+        20,
+      ),
+      _stopFinding(
+        'nit',
+        'Name the timeout constant',
+        'app/lib/src/model/work_item_model.dart',
+        30,
+      ),
+      _stopFinding(
+        'nit',
+        'Close the dropped response',
+        'app/lib/src/model/work_item_model.dart',
+        40,
+      ),
+      _stopFinding(
+        'nit',
+        'Tidy the comment',
+        'app/lib/src/ui/factory/convergence_card.dart',
+        50,
+      ),
+      _stopFinding(
+        'nit',
+        'Keep the empty list',
+        'app/lib/src/ui/factory/convergence_card.dart',
+        60,
+      ),
+    ]),
+  ],
+);
+
+/// What quick decisions said about [_secondLookItem]'s review: every nit in
+/// review order, two of them raised, in [mode].
+contract.FactorySecondLook _secondLookAnswer(String mode) {
+  assert(
+    mode == '' || mode == 'record' || mode == 'on',
+    'mode must be off, record or on',
+  );
+  const titles = [
+    'Spell the flag clearly',
+    'Drop the unused helper',
+    'Name the timeout constant',
+    'Close the dropped response',
+    'Tidy the comment',
+    'Keep the empty list',
+  ];
+  return contract.FactorySecondLook(
+    mode: mode,
+    round: 1,
+    nits: [
+      for (var index = 0; index < titles.length; index++)
+        contract.FactoryNitSecondLook(
+          index: index,
+          title: titles[index],
+          serious: index == 1
+              ? 0.82
+              : index == 4
+              ? 0.91
+              : 0.2,
+          raised: index == 1 || index == 4,
+        ),
+    ],
+  );
+}
+
 /// A stop whose round allowance ran out with a blocking finding open: the
 /// bridge would refuse an acceptance, so the card draws it disabled with the
 /// reason in its tooltip (design C5). Its checks passed on the latest head, so
@@ -11964,6 +12078,7 @@ Widget _stoppedScreen({
   StateKind? state,
   contract.FactoryItem? item,
   contract.FactoryItemStatus? status,
+  contract.FactorySecondLook? secondLook,
   Future<void> Function(String reason)? onAccept,
   Future<void> Function(RecoveryChoice choice)? onRetryWork,
 }) => WorkItemScreen(
@@ -11971,6 +12086,7 @@ Widget _stoppedScreen({
     'local',
     item ?? _notConvergingItem(),
     status: status,
+    secondLook: secondLook,
   ),
   state: state,
   now: shellNow,

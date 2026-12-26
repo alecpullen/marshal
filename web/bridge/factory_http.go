@@ -1713,6 +1713,33 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, 200, answer)
 	})
+	// What quick decisions said about the item's latest review (spec O5). Like
+	// the pictures, it is derived on read from the record beside the store and
+	// never journalled itself.
+	s.mux.HandleFunc("GET /api/factory/items/{id}/second-look", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		item, err := api.Get(id)
+		if err != nil {
+			if errors.Is(err, ErrFactoryNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown factory item"})
+				return
+			}
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.store == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		mode := ""
+		if concrete.fleet != nil && concrete.fleet.ws != nil {
+			if qc := concrete.fleet.ws.ProjectSettingsFor(item.ProjectRoot).QuickChecks; qc != nil {
+				mode = strings.TrimSpace(qc.Nits)
+			}
+		}
+		writeJSON(w, 200, factorySecondLookAnswer(concrete.store.dir, item, mode))
+	})
 	// One picture's bytes, served only for a digest this item names (its draft,
 	// any approval, or its round record), with the sniffed type and private
 	// caching: a picture is content-addressed and never changes.

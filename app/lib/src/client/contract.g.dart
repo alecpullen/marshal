@@ -11612,6 +11612,80 @@ class FactoryPictures {
   }
 }
 
+/// FactorySecondLook is GET /api/factory/items/{id}/second-look: what quick
+/// decisions said about the item's latest review.
+class FactorySecondLook {
+  const FactorySecondLook({
+    required this.mode,
+    this.round,
+    required this.nits,
+  });
+
+  /// Mode is the project's mode now.
+  final String mode;
+  /// Round is the review the answers are about, 0 when there are none.
+  final int? round;
+  /// every nit asked about
+  final List<FactoryNitSecondLook> nits;
+
+  factory FactorySecondLook.fromJson(Map<String, dynamic> json) {
+    return FactorySecondLook(
+      mode: json['mode'] as String,
+      round: (json['round'] as num?)?.toInt(),
+      nits: _list(
+        json['nits'],
+        (value) => _object(value, FactoryNitSecondLook.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['mode'] = mode;
+    if (round != null) {
+      json['round'] = round;
+    }
+    json['nits'] = [
+      for (final value in nits) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryNitSecondLook is one answer. Index is the finding's place in the
+/// review's findings.
+class FactoryNitSecondLook {
+  const FactoryNitSecondLook({
+    required this.index,
+    required this.title,
+    required this.serious,
+    required this.raised,
+  });
+
+  final int index;
+  final String title;
+  final double serious;
+  final bool raised;
+
+  factory FactoryNitSecondLook.fromJson(Map<String, dynamic> json) {
+    return FactoryNitSecondLook(
+      index: (json['index'] as num).toInt(),
+      title: json['title'] as String,
+      serious: (json['serious'] as num).toDouble(),
+      raised: json['raised'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['index'] = index;
+    json['title'] = title;
+    json['serious'] = serious;
+    json['raised'] = raised;
+    return json;
+  }
+}
+
 class FactoryCreate {
   const FactoryCreate({
     required this.requestID,
@@ -30565,6 +30639,7 @@ class ProjectSettings {
     this.autoAssessPlanChanges,
     this.ocrProfiles,
     this.pictureReview,
+    this.quickChecks,
   });
 
   final String? workspace;
@@ -30604,6 +30679,9 @@ class ProjectSettings {
   /// PictureReview has the factory look at the screens a visual test build
   /// changed. Nil means off.
   final PictureReview? pictureReview;
+  /// QuickChecks is where this project uses quick decisions beside its
+  /// reviews. Nil is off.
+  final QuickChecks? quickChecks;
 
   factory ProjectSettings.fromJson(Map<String, dynamic> json) {
     return ProjectSettings(
@@ -30637,6 +30715,10 @@ class ProjectSettings {
       pictureReview: _objectOrNull(
         json['pictureReview'],
         PictureReview.fromJson,
+      ),
+      quickChecks: _objectOrNull(
+        json['quickChecks'],
+        QuickChecks.fromJson,
       ),
     );
   }
@@ -30690,6 +30772,44 @@ class ProjectSettings {
     }
     if (pictureReview != null) {
       json['pictureReview'] = pictureReview!.toJson();
+    }
+    if (quickChecks != null) {
+      json['quickChecks'] = quickChecks!.toJson();
+    }
+    return json;
+  }
+}
+
+/// QuickChecks holds a mode for each use: "" is off, "record" keeps the
+/// answers, "on" uses them.
+class QuickChecks {
+  const QuickChecks({
+    this.nits,
+    this.unknown = const {},
+  });
+
+  final String? nits;
+
+  /// JSON members this build does not name, kept so a round trip
+  /// writes back what the bridge said.
+  final Map<String, dynamic> unknown;
+
+  factory QuickChecks.fromJson(Map<String, dynamic> json) {
+    final unknown = <String, dynamic>{};
+    const known = <String>{'nits'};
+    for (final entry in json.entries) {
+      if (!known.contains(entry.key)) unknown[entry.key] = entry.value;
+    }
+    return QuickChecks(
+      nits: json['nits'] as String?,
+      unknown: unknown,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{...unknown};
+    if (nits != null) {
+      json['nits'] = nits;
     }
     return json;
   }

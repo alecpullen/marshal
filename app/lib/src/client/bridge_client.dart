@@ -2806,6 +2806,33 @@ class BridgeClient {
     return FactoryPictures.fromJson(_object(response));
   }
 
+  /// GET /api/factory/items/{id}/second-look: what quick decisions said about
+  /// the item's latest review (spec O5). A bridge that does not serve the
+  /// route answers its mux's plain 404, which reads as null; the route's own
+  /// `unknown factory item` stays a failure, as [factoryItemPictures] does.
+  Future<FactorySecondLook?> factorySecondLook(String id) async {
+    late final Response response;
+    try {
+      response = await _transport.send(
+        Request(
+          path: '/api/factory/items/${Uri.encodeComponent(id)}/second-look',
+        ),
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404 || failure.message == _unknownFactoryItem) {
+        rethrow;
+      }
+      return null;
+    }
+    if (response.status == 404) {
+      final failure = bridgeFailure(404, response.body);
+      if (failure.message == _unknownFactoryItem) throw failure;
+      return null;
+    }
+    if (!response.ok) throw bridgeFailure(response.status, response.body);
+    return FactorySecondLook.fromJson(_object(response));
+  }
+
   /// GET /api/factory/items/{id}/pictures/{sha}: one picture's bytes, only for
   /// a digest the item names. The transport carries binary bodies latin1-decoded
   /// so they survive the String the contract uses.

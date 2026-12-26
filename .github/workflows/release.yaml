@@ -82,6 +82,10 @@ jobs:
         with:
           flutter-version: '3.50.0'
           channel: stable
+      - name: Install brotli for the Studio's sidecars
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends brotli
       - name: Build the Studio for /
         working-directory: app
         run: |

@@ -172,7 +172,7 @@ class OrderList extends StatelessWidget {
                       ),
                       if (item.next) ...[
                         const SizedBox(width: Space.s8),
-                        const Pill('Next'),
+                        const Pill('Next', status: Status.ready),
                       ],
                     ],
                   ),

@@ -39,7 +39,7 @@ var (
 func synthesizeCheckFindings(check synthesizeReviewCheck, findings []acpwire.SynthesizeFinding, summary, turn string, last bool) error {
 	var blocking, shouldFix, nit int
 	for _, finding := range findings {
-		switch finding.Severity {
+		switch strings.TrimSpace(finding.Severity) {
 		case acpwire.FindingBlocking:
 			blocking++
 		case acpwire.FindingShouldFix:

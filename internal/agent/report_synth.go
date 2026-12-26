@@ -299,9 +299,15 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 
 	var lastErr error
 	var meter synthesizeMeter
+	downgraded := false
 	for attempt := 1; attempt <= synthesizeMaxAttempts; attempt++ {
-		out, err := synthesizeCallWithRetries(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier, options.ThinkingOptions), &meter, options)
-		if err != nil {
+		var out synthesizeAnswer
+		var err error
+		for {
+			out, err = synthesizeCallWithRetries(ctx, p, synthesizeRequest(model, conv, roleSchema, caps, tier, options.ThinkingOptions), &meter, options)
+			if err == nil {
+				break
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				// The caller's own cancellation, or the ceiling this whole
 				// call runs under, ended the answer and is never retried:
@@ -315,9 +321,12 @@ func SynthesizeFactoryReport(ctx context.Context, p provider.Provider, model str
 			}
 			// A provider that rejects json_schema outright is downgraded once,
 			// on the same conversation: nothing the model said is being
-			// repaired, only the mechanism it answered through.
-			if attempt == 1 && tier == synthesizeTierSchema && synthesizeSchemaRejected(err) {
+			// repaired, only the mechanism it answered through. The downgrade
+			// spends no answer attempt, so the first parsed answer still gets
+			// the checks and the one repair turn a first answer is owed.
+			if attempt == 1 && !downgraded && tier == synthesizeTierSchema && synthesizeSchemaRejected(err) {
 				tier = synthesizeDowngrade(caps)
+				downgraded = true
 				lastErr = err
 				continue
 			}

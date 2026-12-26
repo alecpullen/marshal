@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -219,6 +220,51 @@ func TestTheCountsNeverLeaveTheHost(t *testing.T) {
 		if strings.Contains(encoded, forbidden) {
 			t.Fatalf("the host's report carries %q: %s", forbidden, encoded)
 		}
+	}
+}
+
+// TestCountsCompareTrimmedSeverity pins that a finding whose severity carries
+// padding counts under its severity, as normalization trims it rather than
+// counting it as none and refusing an answer the normalizer accepts.
+func TestCountsCompareTrimmedSeverity(t *testing.T) {
+	answer := synthReviewAnswer("One should-fix finding.", `{"blocking":0,"shouldFix":1,"nit":0}`,
+		synthReviewFinding("should-fix ", "The error is ignored"))
+	p := newSynthProvider(synthCapsStructured, synthStep{text: answer})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "One should-fix finding."})
+	if res.Attempts != 1 {
+		t.Fatalf("Attempts = %d, want 1: the padded severity counts as should-fix", res.Attempts)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].Severity != "should-fix" {
+		t.Fatalf("findings = %+v, want the trimmed should-fix finding kept", res.Findings)
+	}
+}
+
+// TestADowngradedProviderStillGetsItsDoubtAndRepair pins that a provider which
+// rejects json_schema spends a mechanism retry, not an answer attempt: its
+// first parsed answer is still asked about when the review names findings and
+// still gets the one repair turn.
+func TestADowngradedProviderStillGetsItsDoubtAndRepair(t *testing.T) {
+	empty := synthReviewAnswer("Five should-fix findings remain.", `{"blocking":0,"shouldFix":0,"nit":0}`, "")
+	listed := synthReviewAnswer("One should-fix finding remains.", `{"blocking":0,"shouldFix":1,"nit":0}`,
+		synthReviewFinding("should-fix", "The error is ignored"))
+	p := newSynthProvider(synthCapsStructured,
+		synthStep{err: errors.New("400 Bad Request: response_format json_schema is not supported by this model"), errAtOpen: true},
+		synthStep{text: empty},
+		synthStep{text: listed},
+	)
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "reviewer", FinalMessage: "Five should-fix findings remain."})
+	if res.Attempts != 2 {
+		t.Fatalf("Attempts = %d, want 2: the downgrade spends no answer attempt and the repair is the second", res.Attempts)
+	}
+	if len(p.reqs) != 3 {
+		t.Fatalf("requests = %d, want 3: downgrade, first answer, repair", len(p.reqs))
+	}
+	if len(res.Findings) != 1 || res.Findings[0].Title != "The error is ignored" {
+		t.Fatalf("findings = %+v, want the repaired list kept", res.Findings)
+	}
+	repair := p.reqs[2].Messages[len(p.reqs[2].Messages)-1].Content
+	if !strings.Contains(repair, "The turn names findings, but findings is empty.") {
+		t.Fatalf("repair prompt = %q, want the doubt question on the downgraded provider's first answer", repair)
 	}
 }
 

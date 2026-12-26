@@ -522,8 +522,8 @@ func TestSynthesizeFactoryReportDowngradesOnSchemaRejection(t *testing.T) {
 	)
 	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Done: guard added."})
 
-	if res.Attempts != 2 {
-		t.Fatalf("Attempts = %d, want 2 (the downgrade spends the single retry)", res.Attempts)
+	if res.Attempts != 1 {
+		t.Fatalf("Attempts = %d, want 1 (the downgrade is a mechanism retry, not a model answer)", res.Attempts)
 	}
 	if len(p.reqs) != 2 {
 		t.Fatalf("requests = %d, want 2", len(p.reqs))

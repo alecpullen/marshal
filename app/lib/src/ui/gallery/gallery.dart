@@ -1031,6 +1031,15 @@ class _GalleryState extends State<Gallery> {
         ], label: 'Today’s readings of the gate'),
         value: 'Fired 2m ago',
       ),
+      RowItem(
+        name: 'Picture review',
+        description: 'Check changed screens for clear faults',
+        control: Toggle(
+          value: true,
+          tooltip: 'Look at the screens Argos took',
+          onChanged: (_) {},
+        ),
+      ),
       const RowItem.planned(
         name: 'Signal and Element',
         description: 'Notifications there are planned.',

@@ -212,6 +212,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/model/marshal_access_model.dart';
 import 'package:marshal_app/src/model/merge_phase.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
+import 'package:marshal_app/src/ui/project/picture_review_sheet.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/project/project_friction_view.dart';
 import 'package:marshal_app/src/ui/project/project_recall_view.dart';
@@ -7143,6 +7144,33 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'project · defaults · picture review off',
+    ready: () => _pictureReviewSheet(opened: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _pictureReviewSheet(opened: false, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · picture review',
+    ready: () => _pictureReviewSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _pictureReviewSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · defaults · picture review token not stored',
+    ready: () => _pictureReviewSheet(error: 'The token could not be stored.'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _pictureReviewSheet(
+          error: 'The token could not be stored.',
+          state: kind,
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'project · defaults · marshal access without id',
     ready: () => _projectScreen(
       tab: 3,
@@ -13069,6 +13097,119 @@ BacklogModel _backlogModel() => BacklogModel(
   projectRoot: '/home/u/alpha',
   now: () => shellNow,
 );
+
+/// The picture review sheet opened over a page, with a state message behind
+/// it for the §7 states the registry requires.
+Widget _pictureReviewSheet({
+  bool opened = true,
+  String? error,
+  StateKind? state,
+  Map<String, Object?>? pictureReview,
+}) {
+  final review =
+      pictureReview ??
+      (opened
+          ? {
+              'enabled': true,
+              'projectUrl': 'https://app.argos-ci.com/team/site',
+              'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+              'model': 'ollama-cloud/glm-5.4',
+            }
+          : null);
+  final model = ProjectModel(
+    root: '/home/u/alpha',
+    name: 'alpha',
+    now: () => shellNow,
+    read: () async => ProjectSettingsVersion(
+      settings: contract.ProjectSettings.fromJson({
+        'routing': {'profile': 'balanced'},
+        'mode': 'act',
+        'intake': {'repoId': 'repo-1'},
+        'factoryDefaults': {'targetBranch': 'main', 'maxRounds': 3},
+        'pictureReview': ?review,
+      }),
+      etag: 'v1',
+    ),
+    write: (next, etag) async =>
+        ProjectSettingsVersion(settings: next, etag: 'v2'),
+    readModels: () async => const [
+      ModelChoice(
+        ref: 'ollama-cloud/glm-5.4',
+        provider: 'ollama-cloud',
+        model: 'glm-5.4',
+      ),
+    ],
+  );
+  return _PictureReviewSheetOpener(model: model, error: error, state: state);
+}
+
+class _PictureReviewSheetOpener extends StatefulWidget {
+  const _PictureReviewSheetOpener({
+    required this.model,
+    this.error,
+    this.state,
+  });
+
+  final ProjectModel model;
+  final String? error;
+  final StateKind? state;
+
+  @override
+  State<_PictureReviewSheetOpener> createState() =>
+      _PictureReviewSheetOpenerState();
+}
+
+class _PictureReviewSheetOpenerState extends State<_PictureReviewSheetOpener> {
+  bool _opened = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_open());
+  }
+
+  Future<void> _open() async {
+    await widget.model.load();
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _opened) return;
+      _opened = true;
+      unawaited(
+        showPictureReviewSheet(
+          context,
+          widget.model,
+          initialError: widget.error,
+        ),
+      );
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  @override
+  void dispose() {
+    widget.model.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    if (state == null) return const SizedBox.expand();
+    final message = switch (state) {
+      StateKind.loading => const StateMessage.loading(lines: 3),
+      StateKind.empty => StateMessage.empty(message: 'Nothing yet.'),
+      StateKind.error => StateMessage.error(
+        message: 'Could not read.',
+        retry: StateAction('Try again', onTap: () {}),
+      ),
+      StateKind.unauthorized => const StateMessage.unauthorized(),
+      StateKind.unavailable => StateMessage.unavailable(host: 'local'),
+      StateKind.stale => StateMessage.stale(age: '0m'),
+      StateKind.planned => StateMessage.planned(name: 'x', note: 'y'),
+    };
+    return Center(child: message);
+  }
+}
 
 /// The project's page, or one of its §7 states, on one tab.
 Widget _projectScreen({

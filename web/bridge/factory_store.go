@@ -979,6 +979,9 @@ func (s *FactoryStore) compact() error {
 	} else if removed > 0 {
 		slog.Default().Info("webbridge: collected factory pictures", "dir", s.pictures.dir, "removed", removed)
 	}
+	// The picture review records of items the store no longer lists go with the
+	// pictures they describe.
+	factoryPictureReviewSweep(filepath.Join(dir, "picture-reviews"), itemIDs)
 	return nil
 }
 

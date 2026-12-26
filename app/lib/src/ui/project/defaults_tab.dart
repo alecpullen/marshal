@@ -7,6 +7,7 @@ import '../../model/project_model.dart';
 import '../../model/section_model.dart' show SaveState;
 import '../../model/marshal_access_model.dart';
 import '../kit/kit.dart';
+import 'picture_review_sheet.dart';
 
 /// A project's defaults (F6 decision 12): what new agents of the project run
 /// as, and the factory settings a handoff inherits, with the inheritance shown
@@ -335,6 +336,12 @@ class DefaultsTab extends StatelessWidget {
             description: _ocrDescription(draft),
             value: _ocrWords(draft),
             onTap: () => _ocr(context),
+          ),
+          RowItem(
+            name: 'Picture review',
+            description: _pictureReviewDescription(draft),
+            value: _pictureReviewWords(draft),
+            onTap: () => unawaited(showPictureReviewSheet(context, model)),
           ),
         ]),
         const SizedBox(height: Space.s20),
@@ -985,6 +992,28 @@ class DefaultsTab extends StatelessWidget {
           '$destination';
     }
     return 'Sends the change to $destination';
+  }
+
+  /// What the Picture review row says the draft holds: off, or the model's
+  /// name.
+  String _pictureReviewWords(ProjectDraft draft) {
+    if (!draft.pictureReviewEnabled) return 'Off';
+    final name = pictureReviewModelNameOf(draft.pictureReviewModel);
+    return name.isEmpty ? 'Off' : name;
+  }
+
+  /// What the Picture review row says beneath it: what it looks for, or the
+  /// Argos project it reads.
+  String _pictureReviewDescription(ProjectDraft draft) {
+    if (!draft.pictureReviewEnabled) {
+      return 'Look for clear faults in the screens Argos took';
+    }
+    final project = pictureReviewProjectName(draft.pictureReviewProjectUrl);
+    final site = pictureReviewSite(draft.pictureReviewProjectUrl);
+    if (project == null || site == null) {
+      return 'Reads the Argos project it names';
+    }
+    return 'Reads $project on $site';
   }
 
   /// The Open Code Review sheet: Off, or shadow with one of the profiles the

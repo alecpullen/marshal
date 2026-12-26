@@ -218,6 +218,9 @@ type ProjectSettings = contract.ProjectSettings
 // ProjectIntake is contract.ProjectIntake: the project's default intake.
 type ProjectIntake = contract.ProjectIntake
 
+// PictureReview is contract.PictureReview: a project's picture review settings.
+type PictureReview = contract.PictureReview
+
 // GateOverride is contract.GateOverride; see that declaration.
 type GateOverride = contract.GateOverride
 

@@ -327,6 +327,7 @@ final _codecs = <String, _Codec>{
   'ProjectIntake': (json) => ProjectIntake.fromJson(_object(json)).toJson(),
   'FactoryDefaults': (json) => FactoryDefaults.fromJson(_object(json)).toJson(),
   'ProjectSettings': (json) => ProjectSettings.fromJson(_object(json)).toJson(),
+  'PictureReview': (json) => PictureReview.fromJson(_object(json)).toJson(),
   'MirrorHealth': (json) => MirrorHealth.fromJson(_object(json)).toJson(),
   'WorkspaceHealth': (json) => WorkspaceHealth.fromJson(_object(json)).toJson(),
   'VerifyCommands': (json) => VerifyCommands.fromJson(_object(json)).toJson(),

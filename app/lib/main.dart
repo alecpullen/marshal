@@ -967,6 +967,7 @@ Future<void> main([List<String> args = const []]) async {
           readRepos: client.repos,
           readStatusContexts: (repoID, branch) =>
               client.statusContexts(repoID, branch: branch),
+          putSecret: client.putSecret,
           projectOfAgent: (agentID) {
             for (final agent in store.agents()) {
               if (agent.id == agentID) return agent.project;

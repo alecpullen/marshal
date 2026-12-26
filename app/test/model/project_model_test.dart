@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show ProjectSettingsVersion;
@@ -20,6 +23,7 @@ ProjectSettings stored({
   List<Map<String, Object>> expectedChecks = const [],
   Map<String, Object?>? ocr,
   List<Map<String, Object?>> ocrProfiles = const [],
+  Map<String, Object?>? pictureReview,
 }) => ProjectSettings.fromJson({
   'routing': {'profile': agentProfile, 'model': 'kept'},
   'mode': 'act',
@@ -39,6 +43,7 @@ ProjectSettings stored({
     'ocr': ?ocr,
   },
   if (ocrProfiles.isNotEmpty) 'ocrProfiles': ocrProfiles,
+  'pictureReview': ?pictureReview,
 });
 
 /// One safe Open Code Review profile descriptor, as the host offers it on a
@@ -84,6 +89,7 @@ class Scripted {
     Future<ExternalAgents> Function()? readAgents,
     Future<String?> Function()? person,
     Future<List<ModelChoice>> Function()? readModels,
+    Future<void> Function(String ref, String value)? putSecret,
   }) => ProjectModel(
     root: '/home/u/alpha',
     name: 'alpha',
@@ -101,6 +107,7 @@ class Scripted {
     readAgents: readAgents,
     person: person,
     readModels: readModels,
+    putSecret: putSecret,
   );
 }
 
@@ -1257,6 +1264,176 @@ void main() {
               as Map<String, dynamic>;
       expect(factory['ocr'], {'mode': 'shadow', 'profile': 'local'});
       expect(factory['maxRounds'], 5);
+    });
+  });
+
+  group('Picture review', () {
+    final full = {
+      'enabled': true,
+      'projectUrl': 'https://app.argos-ci.com/team/site',
+      'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+      'model': 'ollama-cloud/glm-5.4',
+    };
+
+    test('the settings go out and come back', () async {
+      final fixture = Scripted(settings: stored(pictureReview: full));
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      final draft = model.draft!;
+      expect(draft.pictureReviewEnabled, isTrue);
+      expect(
+        draft.pictureReviewProjectUrl,
+        'https://app.argos-ci.com/team/site',
+      );
+      expect(
+        draft.pictureReviewTokenRef,
+        'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+      );
+      expect(draft.pictureReviewModel, 'ollama-cloud/glm-5.4');
+      expect(model.pictureReviewModelName, 'glm-5.4');
+      expect(model.sourceOf(ProjectField.pictureReview), FieldSource.inherited);
+
+      model.setPictureReviewEnabled(false);
+      model.setPictureReviewModel('test/vision');
+      expect(
+        model.sourceOf(ProjectField.pictureReview),
+        FieldSource.overridden,
+      );
+      await model.save();
+
+      final written = fixture.writes.single.settings.toJson();
+      expect(written['pictureReview'], {
+        'enabled': false,
+        'projectUrl': 'https://app.argos-ci.com/team/site',
+        'tokenRef': 'vault:argos/app-2e-argos-2d-ci-2e-com/team/site',
+        'model': 'test/vision',
+      });
+    });
+
+    test('members this build does not know are kept', () async {
+      final withExtra = {...full, 'futureMember': 'kept'};
+      final fixture = Scripted(settings: stored(pictureReview: withExtra));
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      model.setRounds('5');
+      await model.save();
+
+      final written = fixture.writes.single.settings.toJson();
+      expect(written['pictureReview'], withExtra);
+      expect((written['routing'] as Map<String, dynamic>)['model'], 'kept');
+    });
+
+    test('off with nothing set writes no member', () async {
+      final fixture = Scripted();
+      final model = fixture.model();
+      addTearDown(model.dispose);
+      await model.load();
+
+      model.setRounds('5');
+      await model.save();
+
+      final written = fixture.writes.single.settings.toJson();
+      expect(written.containsKey('pictureReview'), isFalse);
+    });
+
+    test('the token reference names the project in lower case', () {
+      expect(
+        pictureReviewTokenRef('https://argos.example.com/Team One/My_Site'),
+        'vault:argos/argos-2e-example-2e-com/-54-eam-20--4f-ne/-4d-y-5f--53-ite',
+      );
+      // The site is matched without case, the project path with it.
+      expect(
+        pictureReviewTokenRef('https://ARGOS.Example.com/Team/Site'),
+        pictureReviewTokenRef('https://argos.example.com/Team/Site'),
+      );
+      expect(
+        pictureReviewTokenRef('https://argos.example.com/Team/Site'),
+        isNot(pictureReviewTokenRef('https://argos.example.com/team/site')),
+      );
+      // Two sites with the same project path, and two projects that would
+      // collapse under a lossy slug, still name distinct secrets.
+      expect(
+        pictureReviewTokenRef('https://app.argos-ci.com/team/site'),
+        isNot(
+          pictureReviewTokenRef('https://argos.internal.example/team/site'),
+        ),
+      );
+      expect(
+        pictureReviewTokenRef('https://argos.example.com/a-b/c'),
+        isNot(pictureReviewTokenRef('https://argos.example.com/a/b-c')),
+      );
+      expect(
+        pictureReviewProjectName('https://app.argos-ci.com/team/site'),
+        'team/site',
+      );
+      expect(
+        pictureReviewSite('https://app.argos-ci.com/team/site'),
+        'app.argos-ci.com',
+      );
+      expect(pictureReviewTokenRef('http://app.argos-ci.com/team/site'), '');
+    });
+
+    test('a token is stored before the settings name it', () async {
+      final stored_ = <(String, String)>[];
+      final fixture = Scripted();
+      final model = fixture.model(
+        putSecret: (ref, value) async => stored_.add((ref, value)),
+      );
+      addTearDown(model.dispose);
+      await model.load();
+      model.setPictureReviewProjectUrl('https://app.argos-ci.com/Team/Site');
+
+      await model.storePictureReviewToken('the-secret');
+
+      expect(stored_, [
+        ('vault:argos/app-2e-argos-2d-ci-2e-com/-54-eam/-53-ite', 'the-secret'),
+      ]);
+      expect(
+        model.draft!.pictureReviewTokenRef,
+        'vault:argos/app-2e-argos-2d-ci-2e-com/-54-eam/-53-ite',
+      );
+      final draftJson = model.draft!.toJson(fixture.current);
+      expect(jsonEncode(draftJson), isNot(contains('the-secret')));
+    });
+
+    test(
+      'a token that cannot be stored leaves the draft without a ref',
+      () async {
+        final fixture = Scripted();
+        final model = fixture.model(
+          putSecret: (ref, value) async => throw StateError('no vault'),
+        );
+        addTearDown(model.dispose);
+        await model.load();
+        model.setPictureReviewProjectUrl('https://app.argos-ci.com/team/site');
+
+        await expectLater(
+          model.storePictureReviewToken('the-secret'),
+          throwsA(isA<StateError>()),
+        );
+        expect(model.draft!.pictureReviewTokenRef, '');
+      },
+    );
+
+    test('a token stored while the draft changes is not applied', () async {
+      final gate = Completer<void>();
+      final fixture = Scripted();
+      final model = fixture.model(putSecret: (ref, value) => gate.future);
+      addTearDown(model.dispose);
+      await model.load();
+      model.setPictureReviewProjectUrl('https://app.argos-ci.com/team/site');
+
+      final pending = model.storePictureReviewToken('the-secret');
+      // Another edit replaces the draft while the secret store awaits.
+      model.setRounds('5');
+      gate.complete();
+
+      expect(await pending, isFalse);
+      expect(model.draft!.pictureReviewTokenRef, '');
     });
   });
 }

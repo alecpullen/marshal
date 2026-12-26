@@ -142,6 +142,68 @@ func TestProjectSettingsRoundTripAndValidation(t *testing.T) {
 	}
 }
 
+func TestPictureReviewSettings(t *testing.T) {
+	e, s, root := projectEnv(t)
+
+	// Enabled with a part missing is refused, naming the part.
+	complete := PictureReview{
+		Enabled:    true,
+		ProjectURL: "https://app.argos-ci.com/team/site",
+		TokenRef:   "vault:argos/team-site",
+		Model:      "ollama-cloud/glm-5.4",
+	}
+	for name, pr := range map[string]PictureReview{
+		"projectUrl": {Enabled: true, TokenRef: complete.TokenRef, Model: complete.Model},
+		"tokenRef":   {Enabled: true, ProjectURL: complete.ProjectURL, Model: complete.Model},
+		"model":      {Enabled: true, ProjectURL: complete.ProjectURL, TokenRef: complete.TokenRef},
+		"badToken":   {Enabled: true, ProjectURL: complete.ProjectURL, TokenRef: "argos/team-site", Model: complete.Model},
+		"reserved":   {Enabled: true, ProjectURL: complete.ProjectURL, TokenRef: "vault:ca/team", Model: complete.Model},
+		"badModel":   {Enabled: true, ProjectURL: complete.ProjectURL, TokenRef: complete.TokenRef, Model: "glm-5.4"},
+		"badURL":     {Enabled: true, ProjectURL: "http://app.argos-ci.com/team/site", TokenRef: complete.TokenRef, Model: complete.Model},
+	} {
+		rec := doReq(t, s, http.MethodPut, "/api/projects/settings?root="+root, ProjectSettings{PictureReview: &pr}, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: put = %d %s, want 400", name, rec.Code, rec.Body.String())
+			continue
+		}
+		if !strings.Contains(rec.Body.String(), name) && name != "badModel" && name != "badURL" && name != "badToken" && name != "reserved" {
+			t.Errorf("%s: refusal does not name it: %s", name, rec.Body.String())
+		}
+	}
+
+	// A complete enabled setting is stored.
+	if code := putSettings(t, s, root, ProjectSettings{PictureReview: &complete}); code != http.StatusOK {
+		t.Fatalf("complete put = %d", code)
+	}
+	if got := e.f.ws.ProjectSettingsFor(root).PictureReview; got == nil || *got != complete {
+		t.Fatalf("stored = %+v, want %+v", got, complete)
+	}
+
+	// Off with empty strings is stored.
+	off := PictureReview{Enabled: false}
+	if code := putSettings(t, s, root, ProjectSettings{PictureReview: &off}); code != http.StatusOK {
+		t.Fatalf("off put = %d", code)
+	}
+	if got := e.f.ws.ProjectSettingsFor(root).PictureReview; got == nil || *got != off {
+		t.Fatalf("off stored = %+v, want %+v", got, off)
+	}
+
+	// Off with an unreadable address is refused.
+	badOff := PictureReview{Enabled: false, ProjectURL: "http://app.argos-ci.com/team/site"}
+	if code := putSettings(t, s, root, ProjectSettings{PictureReview: &badOff}); code != http.StatusBadRequest {
+		t.Fatalf("off with a bad address = %d, want 400", code)
+	}
+
+	// Settings without the member are stored without it.
+	if code := putSettings(t, s, root, ProjectSettings{Workspace: "svc@1"}); code != http.StatusOK {
+		t.Fatalf("without member put = %d", code)
+	}
+	rec := doReq(t, s, http.MethodGet, "/api/projects/settings?root="+root, nil, nil)
+	if strings.Contains(rec.Body.String(), "pictureReview") {
+		t.Fatalf("settings without the member carry it: %s", rec.Body.String())
+	}
+}
+
 // TestProjectInteractionDefaultsRejectInvalidTuple checks that project defaults
 // accept only a coherent starting tuple: an unknown mode is reported rather
 // than promoted, Ask cannot carry Auto, a retired spelling is stored canonical,

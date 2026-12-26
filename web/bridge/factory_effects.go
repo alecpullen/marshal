@@ -94,6 +94,10 @@ type factoryEffects struct {
 	// candidate. Nil uses session/verification_run on the worker's own session;
 	// a test states the typed evidence through this seam.
 	acceptance factoryAcceptanceExecutor
+	// pictures runs a project's picture review and answers with its check. Nil
+	// means no picture review, so adapters built as literals in tests are
+	// unchanged.
+	pictures *factoryPictureReviews
 	// markChecks stamps what is known about pending checks on evidence just
 	// read from the forge. Nil stamps nothing.
 	markChecks func(item FactoryItem, ci *FactoryCI)
@@ -647,6 +651,11 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 		if f.markChecks != nil {
 			f.markChecks(item, &ci)
 		}
+		if f.pictures != nil {
+			if check, ok := f.pictures.check(ctx, item, ci); ok {
+				ci.Checks = append(ci.Checks, check)
+			}
+		}
 		o.CI = &ci
 	}
 	// A round whose checks failed may be failing on the head of the branch its
@@ -665,6 +674,9 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 					o.TargetCheckHead = head
 					if reader, rerr := FactoryCheckReaderFor(baseForge); rerr == nil {
 						for _, c := range factoryRoundFailedChecks(FactoryRound{HeadSHA: r.HeadSHA, CI: o.CI}) {
+							if factoryPictureCheck(c.Key) {
+								continue
+							}
 							conclusion, found, rerr := reader.ReadFactoryCheck(ctx, repo, head, c.Key, cred)
 							if rerr != nil || !found {
 								continue
@@ -1079,7 +1091,13 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return out, fmt.Errorf("%w: re-run without a round", ErrFactoryRefused)
 		}
 		r := item.Rounds[len(item.Rounds)-1]
-		failed := factoryRoundFailedChecks(r)
+		var failed []FactoryCheck
+		for _, c := range factoryRoundFailedChecks(r) {
+			if factoryPictureCheck(c.Key) {
+				continue
+			}
+			failed = append(failed, c)
+		}
 		if len(failed) == 0 {
 			return out, fmt.Errorf("%w: re-run without a failed check", ErrFactoryRefused)
 		}
@@ -1379,7 +1397,13 @@ func (f *factoryEffects) freshRun(ctx context.Context, item FactoryItem, e Facto
 		return out, fmt.Errorf("%w: fresh run without a round", ErrFactoryRefused)
 	}
 	r := item.Rounds[len(item.Rounds)-1]
-	failed := factoryRoundFailedChecks(r)
+	var failed []FactoryCheck
+	for _, c := range factoryRoundFailedChecks(r) {
+		if factoryPictureCheck(c.Key) {
+			continue
+		}
+		failed = append(failed, c)
+	}
 	if len(failed) == 0 {
 		return out, fmt.Errorf("%w: fresh run without a failed check", ErrFactoryRefused)
 	}

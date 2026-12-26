@@ -129,6 +129,23 @@ type ProjectSettings struct {
 	// on a settings read and never stored (factory OCR D2). It is omitted when
 	// the host reports none or cannot be reached.
 	OCRProfiles []FactoryOCRProfile `json:"ocrProfiles,omitempty"`
+	// PictureReview has the factory look at the screens a visual test build
+	// changed. Nil means off.
+	PictureReview *PictureReview `json:"pictureReview,omitempty"`
+}
+
+// PictureReview is a project's picture review settings (spec P1).
+//
+// dartgen:keep-unknown
+type PictureReview struct {
+	Enabled bool `json:"enabled"`
+	// ProjectURL is the Argos project's page, such as
+	// "https://argos.example.com/team/site".
+	ProjectURL string `json:"projectUrl"`
+	// TokenRef names the stored read-only project token, as "vault:<path>".
+	TokenRef string `json:"tokenRef"`
+	// Model is the provider/model that looks at the pictures.
+	Model string `json:"model"`
 }
 
 // AgentAccountApprover makes a work item run on its approver's account.

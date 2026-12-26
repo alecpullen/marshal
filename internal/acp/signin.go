@@ -420,7 +420,9 @@ func keptPlace(engine *oauth.Engine) string {
 	if err != nil {
 		return ""
 	}
-	if wherer, ok := engine.Store.(interface{ Where(string) (signins.Place, error) }); ok {
+	if wherer, ok := engine.Store.(interface {
+		Where(string) (signins.Place, error)
+	}); ok {
 		key := engine.StorageKey
 		if key == "" {
 			key = "marshal:mcp:" + engine.ServerURL

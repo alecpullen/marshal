@@ -7701,7 +7701,7 @@ final screens = <ScreenCase>[
     'offline': _signInOffline,
   }.entries)
     ScreenCase(
-      name: 'settings · sign in · ${caseEntry.key}',
+      name: 'settings · subscription · ${caseEntry.key}',
       ready: caseEntry.value,
       states: {
         for (final kind in requiredStates)

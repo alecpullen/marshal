@@ -206,6 +206,74 @@ func TestMergeRefusesALinkedDraft(t *testing.T) {
 	}
 }
 
+// TestRefusedMergeRestoresTheDraft covers spec D4: after the forge refuses the
+// merge, the draft the journal holds is put back so a later set_ready can run.
+func TestRefusedMergeRestoresTheDraft(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	s, item, forge, c := mergeDeliveryForge(t, now, true)
+	forge.mergeErr = fmt.Errorf("%w: checks are not green", ErrFactoryMergeRejected)
+	mergeReadyItem(t, c, item, "merge-refused-draft", 12, "head")
+	advanceBatches(t, c)
+	if len(forge.drafts) != 2 || forge.drafts[0] || !forge.drafts[1] {
+		t.Fatalf("drafts set: %v, want [false true]", forge.drafts)
+	}
+	if got := currentItem(t, s, item.ID); got.Completion.Batch.State != "stopped" {
+		t.Fatalf("batch: %+v", got.Completion.Batch)
+	}
+}
+
+// TestRefusedMergeOfAReadyItemStaysReady proves a pull request the journal
+// holds as ready is not put in draft by a refused merge.
+func TestRefusedMergeOfAReadyItemStaysReady(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	s, item, forge, c := mergeDeliveryForge(t, now, false)
+	forge.mergeErr = fmt.Errorf("%w: checks are not green", ErrFactoryMergeRejected)
+	mergeReadyItem(t, c, item, "merge-refused-ready", 12, "head")
+	advanceBatches(t, c)
+	if len(forge.drafts) != 0 {
+		t.Fatalf("drafts set: %v, want none", forge.drafts)
+	}
+	if got := currentItem(t, s, item.ID); got.Completion.Batch.State != "stopped" {
+		t.Fatalf("batch: %+v", got.Completion.Batch)
+	}
+}
+
+// TestRefusedMergeRestoresADraftClearedBeforeARestart covers the restart
+// between clearing the draft and the refused merge: the journal still holds it
+// as a draft, so the forge's pull request goes back in draft.
+func TestRefusedMergeRestoresADraftClearedBeforeARestart(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	s, item, forge, c := mergeDeliveryForge(t, now, false)
+	item = seedDeliveryDraft(t, s, item, now)
+	forge.mergeErr = fmt.Errorf("%w: checks are not green", ErrFactoryMergeRejected)
+	mergeReadyItem(t, c, item, "merge-refused-restart", 12, "head")
+	advanceBatches(t, c)
+	if len(forge.drafts) != 1 || !forge.drafts[0] {
+		t.Fatalf("drafts set: %v, want [true]", forge.drafts)
+	}
+	if got := currentItem(t, s, item.ID); got.Completion.Batch.State != "stopped" {
+		t.Fatalf("batch: %+v", got.Completion.Batch)
+	}
+}
+
+// TestUncertainMergeLeavesTheDraftCleared proves an uncertain merge may have
+// landed, so the draft is not restored.
+func TestUncertainMergeLeavesTheDraftCleared(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	s, item, forge, c := mergeDeliveryForge(t, now, true)
+	forge.mergeErr = fmt.Errorf("%w: connection reset", ErrFactoryMergeUncertain)
+	mergeReadyItem(t, c, item, "merge-uncertain-draft", 12, "head")
+	advanceBatches(t, c)
+	if len(forge.drafts) != 1 || forge.drafts[0] {
+		t.Fatalf("drafts set: %v, want [false]", forge.drafts)
+	}
+	got := currentItem(t, s, item.ID)
+	batch := got.Completion.Batch
+	if batch.State != "stopped" || batch.Steps[0].State != "uncertain" {
+		t.Fatalf("batch: %+v", batch)
+	}
+}
+
 // A journal written by an older daemon can already owe a branch update.
 func TestLegacyTargetUpdateCompletesAndCarriesMerge(t *testing.T) {
 	now := time.Now().UTC()

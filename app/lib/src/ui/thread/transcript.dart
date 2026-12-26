@@ -1665,17 +1665,18 @@ class _TranscriptState extends State<Transcript> {
                 ),
               ),
             ),
-          if (widget.store.keptSince case final since?)
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: Layout.pageSide,
-                vertical: Space.s4,
+          if (widget.store.opener == null)
+            if (widget.store.keptSince case final since?)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Layout.pageSide,
+                  vertical: Space.s4,
+                ),
+                child: StateMessage.stale(
+                  age: relativeAge(since, widget.now ?? DateTime.now()),
+                  detail: 'Reading it again',
+                ),
               ),
-              child: StateMessage.stale(
-                age: relativeAge(since, widget.now ?? DateTime.now()),
-                detail: 'Reading it again',
-              ),
-            ),
           if (widget.view.findOpen)
             _FindBar(
               view: widget.view,

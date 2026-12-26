@@ -624,7 +624,11 @@ test covers each:
 - **Empty** — one sentence saying what would appear here, and one action
   when the screen has one.
 - **Stale** — the last data, plainly marked with its age. Never present old
-  data as current, and never infer failure from a lost connection.
+  data as current, and never infer failure from a lost connection. A
+  conversation that is being reopened says so in a line above its message box
+  (*Reconnecting… You can start typing.*, with how old the messages are), and
+  not over its messages; when it cannot be reopened the same line says why,
+  with *Try again* or *Reopen*, and the saved messages stay.
 - **Error** — what failed, in plain words, and one action to retry.
 - **Unavailable** — the host is unreachable; say when it was last seen. When
   the host answered and a thing on it has nothing to show — a parked worker's

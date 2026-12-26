@@ -4639,6 +4639,22 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · reconnecting',
+    ready: () => talkReconnectingScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkPageScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · reconnecting · failed',
+    ready: () => talkReconnectingScreen(failed: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkPageScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'threads · no transcript',
     ready: () => talkNoTranscriptScreen(),
     states: {
@@ -8171,6 +8187,20 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · reconnecting',
+    ready: () => _reconnectingScreen(),
+    states: {
+      for (final kind in requiredStates) kind: () => _threadScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · reconnecting · failed',
+    ready: () => _reconnectingScreen(failed: true),
+    states: {
+      for (final kind in requiredStates) kind: () => _threadScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'thread · external agent options',
     ready: () => _externalThreadScreen(withOptions: true),
     states: {
@@ -8994,6 +9024,65 @@ Widget _marshalThreadScreen({StateKind? state}) {
       model: composer,
       view: view,
       agentOptions: _marshalOptions(),
+    ),
+  );
+}
+
+/// A transport that never answers: a fixture store that reads through its own
+/// seams sends nothing.
+class _NoRequests implements Transport {
+  @override
+  Future<Response> send(Request request) async =>
+      throw StateError('the reconnecting fixture sends no request');
+
+  @override
+  Stream<String> lines(Request request) =>
+      throw StateError('the reconnecting fixture opens no stream');
+}
+
+/// A store that shows its saved messages while its session opens, so the page
+/// draws the reconnecting line above the message box (spec F2). With [failed]
+/// the open fails and the line says why, with Try again (spec F3).
+StackStore _reconnectingStore({bool failed = false}) {
+  final client = BridgeClient(_NoRequests());
+  final opened = Completer<void>();
+  final store = StackStore(
+    client,
+    's-1',
+    events: () => client.sessionEvents('s-1'),
+    saved: () async => contract.SavedTranscript(
+      sessionID: 's-1',
+      state: 'saved',
+      stack: _threadSnapshot(),
+    ),
+    opener: () async {
+      if (failed) {
+        throw BridgeFailure(
+          403,
+          '{"error":"This session belongs to someone else."}',
+        );
+      }
+      await opened.future;
+    },
+    fetcher: (_, _) => Completer<StackSnapshot>().future,
+  );
+  store.start();
+  return store;
+}
+
+/// A conversation showing its saved messages while its session opens, with
+/// the message box the line stands above (spec F1–F3). With [failed] the
+/// opening refused.
+Widget _reconnectingScreen({bool failed = false}) {
+  final view = ThreadViewState();
+  final store = _reconnectingStore(failed: failed);
+  return _threadScreen(
+    store: store,
+    view: view,
+    composer: ThreadComposer(
+      model: ComposerModel.fixture(view: view),
+      view: view,
+      connection: store,
     ),
   );
 }

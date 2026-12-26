@@ -2533,7 +2533,7 @@ func (s *Server) sessionStack(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeRaw(w, result)
+	writeJSONConditional(w, r, result)
 }
 
 // sessionRecall proxies the session's literal phrase search over the active

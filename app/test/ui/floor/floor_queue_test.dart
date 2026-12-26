@@ -5,7 +5,6 @@ import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
-import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_queue.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -168,16 +167,16 @@ void main() {
       height: 900,
     );
 
-    final slots = tester.widget<WorkerRack>(find.byType(WorkerRack)).slots;
+    final slots = tester.widget<WorkerRack>(find.byType(WorkerRack)).groups.expand((g) => g.slots).toList();
     expect(slots.first.slotCode, 'L1');
     expect(slots.first.role, 'Held order');
     expect(slots.first.status, Status.running);
     // The lanes after the one an order holds are drawn empty, not left out.
     expect(slots[1].slotCode, 'L2');
-    expect(slots[1].role, 'Empty');
+    expect(slots[1].role, 'Free');
     expect(slots[1].status, Status.idle);
     expect(slots[2].slotCode, 'L3');
-    expect(slots[2].role, 'Empty');
+    expect(slots[2].role, 'Free');
 
     // The lane count is in the host's capacity line.
     expect(
@@ -392,11 +391,8 @@ void main() {
     await pumpKit(tester, screen(model), width: 1440, height: 900);
     expect(find.byType(RankedList), findsOneWidget);
 
-    await tester.tap(find.text('List'));
-    await tester.pump();
-
-    expect(find.byType(FloorList), findsOneWidget);
-    expect(find.byType(RankedList), findsNothing);
+    expect(find.text('List'), findsNothing);
+    expect(find.byType(Tabs), findsOneWidget);
   });
 
   testWidgets('an unprioritized queue draws no tier headers', (tester) async {

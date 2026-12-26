@@ -225,18 +225,14 @@ void main() {
       height: 900,
     );
 
-    expect(find.text('Work'), findsWidgets);
-    // The Floor opens on the attention list (floor-attention D1): the three
-    // views, the grouping control and a row per item.
-    expect(find.text('List'), findsOneWidget);
-    expect(find.text('Timeline'), findsOneWidget);
-    expect(find.text('Queue'), findsOneWidget);
+    // Work is one list: no view switch and no grouping tabs.
+    expect(find.text('List'), findsNothing);
+    expect(find.text('Timeline'), findsNothing);
+    expect(find.text('Queue'), findsNothing);
     expect(find.byType(FloorList), findsOneWidget);
-    // The grouping is three tabs in the list's header, all in sight.
-    expect(find.text('Group by'), findsNothing);
-    for (final grouping in const ['Waiting on', 'Programme', 'Stage']) {
-      expect(find.text(grouping), findsOneWidget);
-    }
+    expect(find.text('Waiting on'), findsNothing);
+    expect(find.text('Programme'), findsNothing);
+    expect(find.text('Stage'), findsNothing);
     for (final title in const [
       'Draft intake workflow',
       'Stacked PR DAG & conduits',
@@ -535,13 +531,7 @@ void main() {
 
     expect(find.byType(FloorItemView), findsOneWidget);
 
-    // D6 states it plainly: switching to the Timeline keeps the panel, and D8
-    // has a timeline row swap it. This Floor was given no rows, which is also
-    // the empty case that used to draw a bare axis with no words.
-    await tester.tap(find.text('Timeline'));
-    await tester.pump();
-
-    expect(find.text('Nothing to trace yet.'), findsOneWidget);
+    // D6 states it plainly: the pinned panel stays beside the page.
     expect(find.byType(FloorItemView), findsOneWidget);
     expect(find.byType(Sheet), findsNothing);
   });
@@ -1089,7 +1079,9 @@ void main() {
       rack.hint,
       'Select a worker to inspect its transcript or copy the TUI command',
     );
-    final implSlot = rack.slots.firstWhere((s) => s.role == 'Implementer');
+    final implSlot = rack.groups
+        .expand((g) => g.slots)
+        .firstWhere((s) => s.role == 'Implementer');
     expect(
       implSlot.tooltip,
       'Implementer on studio-box · Stacked PR DAG & conduits',
@@ -1156,8 +1148,9 @@ void main() {
       );
 
       final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
-      expect(rack.slots.map((s) => s.role), ['Implementer', 'Reviewer']);
-      final parked = rack.slots.last;
+      final allSlots = rack.groups.expand((g) => g.slots).toList();
+      expect(allSlots.map((s) => s.role), ['Implementer', 'Reviewer']);
+      final parked = allSlots.last;
       expect(parked.parked, isTrue);
       expect(parked.status, Status.idle);
       expect(parked.tooltip, contains('parked'));

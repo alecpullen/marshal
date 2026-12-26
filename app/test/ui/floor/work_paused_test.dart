@@ -200,12 +200,10 @@ void main() {
         FloorGrouping.waitingOn,
         now,
       ),
-      grouping: FloorGrouping.waitingOn,
       foldOverrides: const {floorPausedGroupKey: false},
       linkedItem: selectedId == null ? null : (host: 'strix', id: selectedId),
       rowActions: tools.rowActions,
       onSelectOrder: (_, _) {},
-      onGrouping: (_) {},
       onAttachTui: (_) {},
     ),
   );

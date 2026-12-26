@@ -162,7 +162,6 @@ class WorkPlace extends StatelessWidget {
     required this.floorRange,
     required this.floorView,
     required this.floorQueueView,
-    required this.floorGrouping,
     required this.floorFoldOverrides,
     required this.read,
     required this.failure,
@@ -176,7 +175,6 @@ class WorkPlace extends StatelessWidget {
     required this.copyTui,
     required this.openApproveTogether,
     required this.onNewWorkOrder,
-    required this.onGrouping,
     required this.onFolded,
     required this.onTimelineRange,
     required this.onViewChanged,
@@ -216,7 +214,6 @@ class WorkPlace extends StatelessWidget {
   final FloorRange floorRange;
   final FloorView floorView;
   final FloorQueueView floorQueueView;
-  final FloorGrouping floorGrouping;
   final Map<String, bool> floorFoldOverrides;
   final bool read;
   final String? failure;
@@ -230,7 +227,6 @@ class WorkPlace extends StatelessWidget {
   final void Function(String command) copyTui;
   final void Function(String host, String? submissionID) openApproveTogether;
   final void Function(FloorModel floorModel) onNewWorkOrder;
-  final ValueChanged<FloorGrouping> onGrouping;
   final ValueChanged<Map<String, bool>> onFolded;
   final ValueChanged<FloorRange> onTimelineRange;
   final ValueChanged<FloorView> onViewChanged;
@@ -520,11 +516,10 @@ class WorkPlace extends StatelessWidget {
           groups: floorListGroups(
             listed,
             statuses,
-            floorGrouping,
+            FloorGrouping.waitingOn,
             store.now,
             unreadable: floorModel.unreadable,
           ),
-          grouping: floorGrouping,
           foldOverrides: floorFoldOverrides,
           health: floorHealthLine(
             scheduler: queueHost == null
@@ -545,7 +540,6 @@ class WorkPlace extends StatelessWidget {
                   healthHosts.length > 1 ? '$wait on $name' : wait,
             ],
           ),
-          onGrouping: onGrouping,
           onFolded: onFolded,
           // The Timeline view (D8): its rows, its window and its read, which
           // starts when the view opens and stops when the person leaves it.

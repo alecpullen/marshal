@@ -141,13 +141,11 @@ void main() {
       model: model,
       now: now,
       groups: floorListGroups(model.allOrders, statuses(), grouping, now),
-      grouping: grouping,
       foldOverrides: foldOverrides,
       linkedItem: selectedId == null ? null : (host: 'strix', id: selectedId),
       rowActions: tools.rowActions,
       onSelectOrder: (host, id) => selected?.add((host, id)),
       onCloseOrder: () => closed?.add('closed'),
-      onGrouping: (_) {},
       onAttachTui: (_) {},
     ),
   );
@@ -207,45 +205,6 @@ void main() {
     expect(find.text('Needs you'), findsOneWidget);
   });
 
-  testWidgets('the grouping is three tabs, and one press regroups', (
-    tester,
-  ) async {
-    final chosen = <FloorGrouping>[];
-    final model = floor();
-    await pumpKit(
-      tester,
-      WorkDesk(
-        orders: model.allOrders,
-        statuses: statuses(),
-        asks: const [],
-        now: now,
-        builder: (context, tools) => FloorScreen(
-          model: model,
-          now: now,
-          groups: floorListGroups(
-            model.allOrders,
-            statuses(),
-            FloorGrouping.waitingOn,
-            now,
-          ),
-          onGrouping: chosen.add,
-          rowActions: tools.rowActions,
-          onAttachTui: (_) {},
-        ),
-      ),
-      width: 1440,
-      height: 900,
-    );
-    expect(find.text('Group by'), findsNothing);
-    expect(find.textContaining('\u25BE'), findsNothing);
-    expect(find.text('Waiting on'), findsOneWidget);
-    expect(find.text('Programme'), findsOneWidget);
-    expect(find.text('Stage'), findsOneWidget);
-    await tester.tap(find.text('Programme'));
-    await settle(tester);
-    expect(chosen, [FloorGrouping.programme]);
-  });
-
   /// Work with the item's page built, as the shell builds it.
   Widget paged(
     FloorModel model, {
@@ -264,7 +223,6 @@ void main() {
     linkedItem: selectedId == null ? null : (host: 'strix', id: selectedId),
     itemPageFor: (host, id) => Text('page of $id'),
     onSelectOrder: (host, id) => selected?.add((host, id)),
-    onGrouping: (_) {},
     onAttachTui: (_) {},
   );
 
@@ -316,9 +274,9 @@ void main() {
     expect(tester.widget<WorkerRack>(find.byType(WorkerRack)).open, isTrue);
   });
 
-  testWidgets('the title reads Work', (tester) async {
+  testWidgets('the head says how many items are open', (tester) async {
     await pumpKit(tester, work(floor()), width: 1440, height: 900);
-    expect(find.text('Work'), findsWidgets);
+    expect(find.text('3 open'), findsOneWidget);
     expect(find.text('Factory floor'), findsNothing);
   });
 
@@ -354,7 +312,7 @@ void main() {
         ),
       ),
     );
-    expect(find.text('Running'), findsOneWidget);
+    expect(find.text('Running'), findsNothing);
     expect(find.text('Lost now 2'), findsOneWidget);
   });
 }

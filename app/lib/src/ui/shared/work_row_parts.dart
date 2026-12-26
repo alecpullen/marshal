@@ -29,6 +29,7 @@ RowTail rowTailOf({
   required PriorityInfo priority,
   required bool finished,
   MovedMark? moved,
+  RowSet? set,
 }) {
   final level = switch (priority.effective) {
     FactoryPriority.urgent => RowPriorityLevel.urgent,
@@ -37,6 +38,7 @@ RowTail rowTailOf({
     FactoryPriority.normal => null,
   };
   return RowTail(
+    set: set,
     priority: level == null || finished
         ? null
         : RowPriority(level, tooltip: priority.tooltip()),

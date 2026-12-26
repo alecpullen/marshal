@@ -4,7 +4,6 @@ import '../tokens.dart';
 import 'cut_text.dart';
 import 'dot.dart';
 import 'hairline.dart';
-import 'label.dart';
 import 'press.dart';
 import 'segments.dart';
 import 'surface.dart';

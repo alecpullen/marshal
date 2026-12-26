@@ -14,12 +14,15 @@ import '../../model/floor_timeline_model.dart';
 import '../../model/model_choices.dart' show ModelChoice, RouteRole, RouteSpec;
 import '../../model/overview_model.dart' show HostCapacity;
 import '../../model/inference_model.dart';
+import '../../model/provider_words.dart';
 import '../../model/rack_model.dart'
     show RackChildTint, RackSlot, parkedGroupKey, rackFolded, workerRackKey;
 import '../../model/thread_ref.dart';
 import '../../model/tui_command.dart';
 import '../../model/work_item_outline.dart';
+import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../factory/hold_sheets.dart';
+import '../factory/priority_control.dart';
 import '../factory/route_change_sheet.dart';
 import '../kit/kit.dart';
 import '../shared/new_menu.dart';
@@ -80,7 +83,6 @@ class FloorScreen extends StatefulWidget {
     this.initialPickResult,
     this.showTimeline = false,
     this.groups,
-    this.grouping = FloorGrouping.waitingOn,
     this.outlines,
     this.foldOverrides,
     this.queueChainItem,
@@ -91,7 +93,6 @@ class FloorScreen extends StatefulWidget {
       lanes: 0,
       lostRecent: Duration.zero,
     ),
-    this.onGrouping,
     this.onFolded,
     this.queueState,
     this.queueDetail,
@@ -260,9 +261,6 @@ class FloorScreen extends StatefulWidget {
   /// Reads the overviews a row's outline adds; null draws no outline.
   final OutlineReader? outlines;
 
-  /// How the groups are grouped.
-  final FloorGrouping grouping;
-
   /// The groups a person has folded or unfolded, by group key. It holds only
   /// what they chose, so a group they have not touched keeps the default its
   /// width and grouping give it (D10).
@@ -270,10 +268,6 @@ class FloorScreen extends StatefulWidget {
 
   /// The Floor's one health line (D9).
   final FloorHealthLine health;
-
-  /// Chooses a grouping. Null leaves the choice inert, as a caller that keeps
-  /// no preference does.
-  final void Function(FloorGrouping grouping)? onGrouping;
 
   /// Keeps a person's folding choice, once they have folded or unfolded a
   /// group. Only the groups they touched are kept.
@@ -393,6 +387,10 @@ class _FloorScreenState extends State<FloorScreen> {
   };
   late String? _pickResult = widget.initialPickResult;
 
+  /// The set the list is filtered to, or null for every item. It stays while
+  /// an item is opened and is dropped when the set has no open item left.
+  FloorSet? _set;
+
   /// Which of the three views (D1) the person is on.
   late FloorView _shownView = widget.showQueue
       ? FloorView.queue
@@ -467,7 +465,6 @@ class _FloorScreenState extends State<FloorScreen> {
   void _keepVisibleRow(FloorScreen previous) {
     if (_restoreAnchorQueued ||
         _shownView != FloorView.list ||
-        widget.grouping != previous.grouping ||
         widget.hostFilter != previous.hostFilter ||
         widget.model.projectFilter != previous.model.projectFilter ||
         !_bodyScroll.hasClients) {
@@ -689,16 +686,23 @@ class _FloorScreenState extends State<FloorScreen> {
         !identical(oldWidget.model, widget.model)) {
       _keepVisibleRow(oldWidget);
     }
-    if (oldWidget.grouping != widget.grouping &&
-        _columnOn &&
-        _bodyScroll.hasClients) {
-      _bodyScroll.jumpTo(0);
-    }
     if (!identical(oldWidget.model, widget.model) ||
         oldWidget.now != widget.now) {
       _publishView();
     }
-    if (!identical(oldWidget.model, widget.model)) _scheduleLook();
+    if (!identical(oldWidget.model, widget.model)) {
+      _scheduleLook();
+      final keep = _set;
+      if (keep != null) {
+        final sets = floorSetsOf([
+          ...widget.model.allOrders,
+          ...widget.model.pausedOrders,
+        ]);
+        _set = sets
+            .where((each) => each.host == keep.host && each.id == keep.id)
+            .firstOrNull;
+      }
+    }
     if (!identical(oldWidget.inference, widget.inference)) {
       oldWidget.inference?.removeListener(_inferenceChanged);
       widget.inference?.addListener(_inferenceChanged);
@@ -889,7 +893,7 @@ class _FloorScreenState extends State<FloorScreen> {
               floorListGroups(
                 [...model.allOrders, ...model.pausedOrders],
                 const {},
-                widget.grouping,
+                FloorGrouping.waitingOn,
                 widget.now,
                 unreadable: model.unreadable,
               );
@@ -897,12 +901,36 @@ class _FloorScreenState extends State<FloorScreen> {
             if (widget.onApproveTogether != null)
               for (final order in _draftsOf(model)) (order.host, order.item.id),
           };
-          final groups = approvalRows.isEmpty
+          final withoutApprovals = approvalRows.isEmpty
               ? allGroups
               : [
                   for (final group in allGroups)
                     ?group.withoutApprovalRows(approvalRows),
                 ];
+          final sets = floorSetsOf([
+            ...model.allOrders,
+            ...model.pausedOrders,
+          ]);
+          final chosenSet = _set == null
+              ? null
+              : sets
+                    .where(
+                      (each) =>
+                          each.host == _set!.host && each.id == _set!.id,
+                    )
+                    .firstOrNull;
+          // When the queue's read failed the run order is unknown: the rows
+          // stay, with no numbers and no handles, and the notice says so.
+          final queueUnread =
+              widget.queueState == StateKind.error ||
+              widget.queueState == StateKind.unavailable;
+          var ordered = withoutApprovals;
+          if (!queueUnread) {
+            ordered = floorGroupsInRunOrder(withoutApprovals, model);
+          }
+          final groups = chosenSet == null
+              ? ordered
+              : floorGroupsOfSet(ordered, chosenSet);
           final rowIDs = {
             for (final group in groups)
               for (final row in group.rows) (row.order.host, row.order.item.id),
@@ -919,14 +947,14 @@ class _FloorScreenState extends State<FloorScreen> {
           // The phone's list speaks the same groups as the wide column (W1):
           // Needs you, Stopped, Running, Ready to merge, Queued, then the
           // folded ones. The keys are the same, so folding choices hold.
-          final drawnGroups = widget.grouping == FloorGrouping.waitingOn
-              ? floorColumnGroups(groups)
-              : groups;
+          final drawnGroups = floorColumnGroups(groups);
           final list = _floorList(
             model,
             isWide: isWide,
             isNarrow: isNarrow,
             groups: phone ? drawnGroups : groups,
+            sets: sets,
+            chosenSet: chosenSet,
             folded: folded,
             phone: phone,
           );
@@ -1047,15 +1075,14 @@ class _FloorScreenState extends State<FloorScreen> {
                 );
 
           if (column) {
-            final drawn = floorColumnGroups(groups);
-            final listed = widget.grouping == FloorGrouping.waitingOn
-                ? drawn
-                : groups;
+            final listed = floorColumnGroups(groups);
             return _column(
               context,
               model,
               width: width,
               groups: listed,
+              sets: sets,
+              chosenSet: chosenSet,
               banner: banner,
               empty: isEmpty ? emptyMessage : null,
               children: header,
@@ -1095,30 +1122,19 @@ class _FloorScreenState extends State<FloorScreen> {
             children: [
               top,
               _healthLine(),
-              if (_underBar(context) && !_barSaysFilter)
-                if (_filterChips(model) case final chips when chips.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Space.s16),
-                    child: Wrap(spacing: Space.s12, children: chips),
-                  ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: Space.s16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (!_underBar(context)) _viewTabs(listCount),
-                    if (_shownView == FloorView.queue) ...[
+              if (_shownView == FloorView.queue)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.s16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
                       const SizedBox(height: Space.s8),
                       _queueTabs(model),
-                    ],
-                    if (!_underBar(context) ||
-                        _shownView == FloorView.queue) ...[
                       const SizedBox(height: Space.s8),
                       const Hairline(),
                     ],
-                  ],
+                  ),
                 ),
-              ),
               if (state == StateKind.stale)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -1192,6 +1208,8 @@ class _FloorScreenState extends State<FloorScreen> {
     required double width,
     required List<Widget> children,
     List<FloorListGroup> groups = const [],
+    List<FloorSet> sets = const [],
+    FloorSet? chosenSet,
     Widget? banner,
     Widget? empty,
     Widget? state,
@@ -1237,7 +1255,6 @@ class _FloorScreenState extends State<FloorScreen> {
               setState(() => _detailTarget = null);
               widget.onCloseOrder?.call();
             },
-      views: _pageViews(),
       actions: _barActions(model),
       // A place's facts say something of the place: with an item open the
       // path names the item, and the count would read as the item's.
@@ -1270,8 +1287,14 @@ class _FloorScreenState extends State<FloorScreen> {
       builder: (context, column) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _columnHeader(context, model, count: state == null ? open : null),
-          ?_columnFacts(model),
+          _columnHeader(
+            context,
+            model,
+            count: state == null ? open : null,
+            sets: sets,
+            chosenSet: chosenSet,
+          ),
+          ?_columnFacts(model, chosenSet),
           if (widget.state == StateKind.stale)
             Padding(
               padding: const EdgeInsets.fromLTRB(
@@ -1321,6 +1344,8 @@ class _FloorScreenState extends State<FloorScreen> {
                         isWide: split,
                         isNarrow: false,
                         groups: groups,
+                        sets: sets,
+                        chosenSet: chosenSet,
                         folded: folded,
                         phone: false,
                         column: true,
@@ -1364,41 +1389,19 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  /// The list's head (W2, W7). Under the shell's bar it is the grouping alone:
-  /// the bar has the page's views, its filter and the factory's controls.
-  /// Without one it is also the name and count, *New work item*, and those
-  /// behind `⋯`.
-  Widget _columnHeader(BuildContext context, FloorModel model, {int? count}) {
-    if (_underBar(context)) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(Space.s16, 0, Space.s16, Space.s8),
-        child: _groupingTabs(spread: true),
-      );
-    }
+  /// The list's head: how many items are open and the one filter, with *New*
+  /// and the floor's more actions when no shell bar stands above.
+  Widget _columnHeader(
+    BuildContext context,
+    FloorModel model, {
+    int? count,
+    List<FloorSet> sets = const [],
+    FloorSet? chosenSet,
+  }) {
+    final underBar = _underBar(context);
+    final filter = _filterMenu(model, sets, chosenSet);
     final newWork = widget.onNewWorkOrder;
-    final filterProject = widget.onSelectProject;
-    final choices = <MenuChoice>[
-      MenuChoice(
-        'Timeline',
-        'Where each item\u2019s time went',
-        onSelect: () => _showView(1),
-      ),
-      MenuChoice(
-        'Queue',
-        'What waits for a lane, and why',
-        onSelect: () => _showView(2),
-      ),
-      ..._floorChoices(model),
-      ..._hostChoices(model),
-      if (filterProject != null && model.projects.length > 1)
-        for (final project in model.projects)
-          if (project != model.projectFilter)
-            MenuChoice(
-              'Only $project',
-              'Show only work items in $project',
-              onSelect: () => filterProject(project),
-            ),
-    ];
+    final choices = _floorChoices(model);
     final more = Menu(
       choices: choices,
       anchor: (context, toggle) => IconBtn(
@@ -1407,23 +1410,13 @@ class _FloorScreenState extends State<FloorScreen> {
         onTap: toggle,
       ),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        ListHeader(
-          title: 'Work',
-          count: count,
-          actions: [
-            if (newWork != null)
-              IconBtn(Glyphs.plus, tooltip: 'New work item', onTap: newWork),
-            more,
-          ],
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: Space.s16),
-          child: _groupingTabs(),
-        ),
+    return ListHeader(
+      title: count == null ? 'Work' : '$count open',
+      actions: [
+        ?filter,
+        if (!underBar && newWork != null)
+          IconBtn(Glyphs.plus, tooltip: 'New work item', onTap: newWork),
+        if (!underBar && choices.isNotEmpty) more,
       ],
     );
   }
@@ -1432,29 +1425,10 @@ class _FloorScreenState extends State<FloorScreen> {
       TopBarScope.maybeOf(context) != null &&
       MediaQuery.sizeOf(context).width >= Layout.narrow;
 
-  /// *Only host* for each host the floor is not narrowed to.
-  List<MenuChoice> _hostChoices(FloorModel model) {
-    final filterHost = widget.onSelectHost;
-    if (filterHost == null || model.hosts.length <= 1) return const [];
-    return [
-      for (final host in model.hosts)
-        if (host.host != widget.hostFilter)
-          MenuChoice(
-            'Only host ${host.host}',
-            _hostTooltip(
-              host,
-              lanes: host.host == model.queueHost ? model.lanes.length : null,
-              held: host.host == model.queueHost ? model.held : null,
-            ),
-            onSelect: () => filterHost(host.host),
-          ),
-    ];
-  }
-
   /// The factory's state under the list's head (W7): whether it runs, its
   /// lanes, today's spend, and the filters in force, each with the way out of
   /// it. Null when there is nothing to say.
-  Widget? _columnFacts(FloorModel model) {
+  Widget? _columnFacts(FloorModel model, FloorSet? chosenSet) {
     final e = Ember.of(context);
     final spend = model.spend;
     final underBar = _underBar(context);
@@ -1466,7 +1440,7 @@ class _FloorScreenState extends State<FloorScreen> {
           '\$${spend.spentUSD.toStringAsFixed(2)} today',
           style: e.monoSmall.tint(e.muted),
         ),
-      if (!underBar || !_barSaysFilter) ..._filterChips(model),
+      ..._filterChips(model, set: chosenSet),
     ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(Space.s16, 0, Space.s16, Space.s4),
@@ -1485,20 +1459,13 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget _workersGroup(FloorModel model) {
     final unread = _isUnread(widget.state);
     final folded = _foldOverrides[floorWorkersGroupKey] ?? true;
-    final running =
-        model.lanes.where((lane) => lane.filled).length +
-        model.rack
-            .where(
-              (slot) => !slot.parked && _status(slot.status) == Status.running,
-            )
-            .length;
     return _workerRack(
       model,
       openSheet: false,
       pinHeader: true,
       unread: unread,
       open: !folded,
-      summary: unread ? '' : '$running running',
+      summary: unread ? '' : model.rackSummary.line,
       onToggle: () => _toggleGroup(floorWorkersGroupKey, {
         if (folded) floorWorkersGroupKey,
       }),
@@ -1626,7 +1593,6 @@ class _FloorScreenState extends State<FloorScreen> {
           spacing: Space.s8,
           runSpacing: Space.s8,
           children: [
-            if (_shownView == FloorView.list) _groupingMenu(),
             PhoneFilters(
               hosts: [for (final host in model.hosts) host.host],
               projects: [for (final name in model.projects) (name, name)],
@@ -1643,7 +1609,6 @@ class _FloorScreenState extends State<FloorScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _viewTabs(count),
             if (_shownView == FloorView.queue) _queueTabs(model),
             const Hairline(),
           ],
@@ -1681,28 +1646,6 @@ class _FloorScreenState extends State<FloorScreen> {
       child: page,
     );
   }
-
-  Widget _groupingTabs({bool spread = false}) => FloorGroupingTabs(
-    spread: spread,
-    grouping: widget.grouping,
-    onChanged: (value) => widget.onGrouping?.call(value),
-  );
-
-  /// A phone's grouping: one button, which leaves the line to the filters.
-  Widget _groupingMenu() => Menu(
-    choices: [
-      for (final value in FloorGrouping.values)
-        MenuChoice(
-          FloorList.groupingWords(value),
-          '',
-          onSelect: () => widget.onGrouping?.call(value),
-        ),
-    ],
-    anchor: (context, toggle) => Btn(
-      '${FloorList.groupingWords(widget.grouping)} \u25BE',
-      onTap: toggle,
-    ),
-  );
 
   /// The worker rack as one line: a phone has no room for it, so a tap opens
   /// it in a sheet.
@@ -1950,7 +1893,7 @@ class _FloorScreenState extends State<FloorScreen> {
               : null,
         ),
     ];
-    final facts = <Widget>[?_filterMenu(model)];
+    final facts = const <Widget>[];
     final actions = <Widget>[if (showPrimaryAction) ?_workOrderAction(model)];
     final scope = TopBarScope.maybeOf(context);
     // Under the shell's one bar, *New* is the bar's, as are the spend and the
@@ -1961,7 +1904,6 @@ class _FloorScreenState extends State<FloorScreen> {
         title: 'Work',
         subtitle: subtitle,
         extras: extras,
-        views: _pageViews(),
         actions: _barActions(model),
       );
     }
@@ -2014,17 +1956,6 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
-  /// The page's views in the bar.
-  PageViews _pageViews() => PageViews(
-    labels: const ['Items', 'Timeline', 'Queue'],
-    index: switch (_shownView) {
-      FloorView.list => 0,
-      FloorView.timeline => 1,
-      FloorView.queue => 2,
-    },
-    onChanged: _showView,
-  );
-
   /// The page's actions in the bar: what it is narrowed to, and the factory's
   /// controls. Approving drafts is left to the list's own ask while one ask
   /// covers them all; the queue draws none.
@@ -2035,7 +1966,6 @@ class _FloorScreenState extends State<FloorScreen> {
           _shownView == FloorView.queue || _submissionAsks(model).length >= 2,
     );
     return [
-      ?_filterMenu(model),
       if (choices.isNotEmpty)
         Menu(
           icon: true,
@@ -2320,9 +2250,13 @@ class _FloorScreenState extends State<FloorScreen> {
     return relativeAge(parsed, widget.now);
   }
 
-  /// The one filter: by project and by host, saying what is in force and the
-  /// way out of it.
-  Widget? _filterMenu(FloorModel model) {
+  /// The one filter: the sets first, then projects and hosts, as a menu on an
+  /// icon button. Null when there is nothing to filter by.
+  Widget? _filterMenu(
+    FloorModel model,
+    List<FloorSet> sets,
+    FloorSet? chosenSet,
+  ) {
     final project = model.projectFilter;
     final host = widget.hostFilter;
     final byProject = widget.onSelectProject;
@@ -2331,6 +2265,18 @@ class _FloorScreenState extends State<FloorScreen> {
         byProject != null && (model.projects.length > 1 || project != null);
     final hosts = byHost != null && (model.hosts.length > 1 || host != null);
     final choices = <MenuChoice>[
+      for (final set in sets)
+        MenuChoice(
+          set.title,
+          set.words,
+          selected:
+              chosenSet?.host == set.host && chosenSet?.id == set.id,
+          onSelect: () => setState(
+            () => _set = chosenSet?.host == set.host && chosenSet?.id == set.id
+                ? null
+                : set,
+          ),
+        ),
       if (projects) ...[
         MenuChoice(
           'All projects',
@@ -2367,40 +2313,20 @@ class _FloorScreenState extends State<FloorScreen> {
       ],
     ];
     if (choices.isEmpty) return null;
-    final said = [
-      if (project != null) 'Project: $project',
-      if (host != null) 'Host: $host',
-    ];
-    return BarFilter(
-      label: said.isEmpty
-          ? (hosts ? 'All work' : 'All projects')
-          : said.join(' \u00b7 '),
-      clearLabel: switch ((project, host)) {
-        (null, null) => null,
-        (_, null) => 'Show every project',
-        (null, _) => 'Show every host',
-        _ => 'Show everything',
-      },
-      onClear: () {
-        if (project != null) byProject?.call(null);
-        if (host != null) byHost?.call(null);
-      },
+    return Menu(
+      icon: true,
       choices: choices,
-      onShown: (shown) {
-        if (mounted && shown != _barSaysFilter) {
-          setState(() => _barSaysFilter = shown);
-        }
-      },
+      anchor: (context, toggle) => IconBtn(
+        Glyphs.line_horizontal_3_decrease,
+        tooltip: 'Filter',
+        onTap: toggle,
+      ),
     );
   }
 
-  /// Whether the bar is drawing the filter. Where it has no room for it, the
-  /// page says what it is narrowed to.
-  bool _barSaysFilter = false;
-
   /// The filters in force, each with the way out of it, for a page that has to
   /// say them itself.
-  List<Widget> _filterChips(FloorModel model) {
+  List<Widget> _filterChips(FloorModel model, {FloorSet? set}) {
     final host = widget.hostFilter;
     final project = model.projectFilter;
     Widget chip(String words, String tooltip, VoidCallback? clear) => Row(
@@ -2412,6 +2338,12 @@ class _FloorScreenState extends State<FloorScreen> {
       ],
     );
     return [
+      if (set != null)
+        chip(
+          '${set.title} \u00B7 ${set.words}',
+          'Show every item',
+          () => setState(() => _set = null),
+        ),
       if (host != null)
         chip(
           'Host: $host',
@@ -2427,33 +2359,6 @@ class _FloorScreenState extends State<FloorScreen> {
               : () => widget.onSelectProject!(null),
         ),
     ];
-  }
-
-  /// The Floor's three views (floor-attention D1): the attention list, the
-  /// Timeline and the queue, with how much is in the list and the queue.
-  ///
-  /// Leaving the Timeline tells the host, so it stops reading timelines that
-  /// nothing shows; opening it tells it too, so the rows can be read (D8).
-  Widget _viewTabs(int visibleRows) {
-    return Row(
-      children: [
-        Expanded(
-          child: Tabs(
-            tabs: [
-              TabItem('List', count: visibleRows),
-              const TabItem('Timeline'),
-              const TabItem('Queue'),
-            ],
-            index: switch (_shownView) {
-              FloorView.list => 0,
-              FloorView.timeline => 1,
-              FloorView.queue => 2,
-            },
-            onChanged: _showView,
-          ),
-        ),
-      ],
-    );
   }
 
   /// Moves to one of the three views, telling the host so it can start or stop
@@ -2659,10 +2564,23 @@ class _FloorScreenState extends State<FloorScreen> {
     required bool isNarrow,
     required Set<String> folded,
     required List<FloorListGroup> groups,
+    List<FloorSet> sets = const [],
+    FloorSet? chosenSet,
     required bool phone,
     bool column = false,
     (String, String)? shown,
   }) {
+    final numbered = [
+      for (final group in groups)
+        for (final row in group.rows)
+          if (row.queue?.number != null) row,
+    ]..sort((a, b) => a.queue!.number!.compareTo(b.queue!.number!));
+    final hasQueueMenu =
+        widget.onSetQueuePriority != null ||
+        widget.onMoveQueueRowTop != null ||
+        widget.onMoveQueueRowBottom != null ||
+        widget.onMoveQueueRow != null ||
+        widget.onSelectOrder != null;
     // The item opens as a modal unless it is pinned and the window is wide
     // enough to have a side to pin to (D5, D6). Below `Layout.medium` a pinned
     // preference opens as a modal too, because there is no side.
@@ -2676,16 +2594,23 @@ class _FloorScreenState extends State<FloorScreen> {
           : null,
       actionsFor: widget.rowActions,
       phone: phone,
-      allActionsFor: widget.allActions == null && widget.holdFor == null
+      allActionsFor:
+          widget.allActions == null &&
+              widget.holdFor == null &&
+              !hasQueueMenu
           ? null
           : (context, row) => [
               ...?widget.allActions?.call(context, row),
+              for (final choice in _queueChoices(model, row, numbered))
+                if (choice.onSelect != null)
+                  AskAction(choice.name, onTap: choice.onSelect),
               if (widget.holdFor != null && !_selecting)
                 AskAction('Select', onTap: () => _startSelecting(row)),
             ],
-      menuFor: widget.rowMenu == null && widget.holdFor == null
+      menuFor: widget.rowMenu == null && widget.holdFor == null && !hasQueueMenu
           ? null
           : (context, row) => [
+              ..._queueChoices(model, row, numbered),
               ...?widget.rowMenu?.call(context, row),
               if (widget.holdFor != null && !_selecting)
                 MenuChoice(
@@ -2702,8 +2627,16 @@ class _FloorScreenState extends State<FloorScreen> {
       motionScope: (model.projectFilter, model.hosts.join(','), widget.state),
       still: widget.state == StateKind.stale,
       groups: groups,
+      sets: sets,
+      onSet: (set) => setState(() => _set = set),
+      onMoveQueueRow: widget.onMoveQueueRow,
+      queueNotice: _queueNotice(model),
+      headAction: _filterMenu(
+        model,
+        sets,
+        chosenSet,
+      ),
       rowKey: _rowKey,
-      grouping: widget.grouping,
       folded: folded,
       onOpen: (row) =>
           _selectOrder(row.order, openSheet: openSheet, scrollToAsk: true),
@@ -2711,7 +2644,6 @@ class _FloorScreenState extends State<FloorScreen> {
       // the row (D3: the AskCard stays the only way an ask is shown).
       onAct: (row) =>
           _selectOrder(row.order, openSheet: openSheet, scrollToAsk: true),
-      onGrouping: widget.onGrouping ?? (_) {},
       onToggleGroup: (key) => _toggleGroup(key, folded),
       // A floor showing more than one host names each row's, so two daemons
       // whose project roots read the same are never confused (F06).
@@ -2800,6 +2732,130 @@ class _FloorScreenState extends State<FloorScreen> {
     child: SingleChildScrollView(child: rack),
   );
 
+  /// The queue's choices for a row that has a place in the queue: its
+  /// priorities, its moves, and an open control for each item it waits for.
+  List<MenuChoice> _queueChoices(
+    FloorModel model,
+    FloorListRow row,
+    List<FloorListRow> numbered,
+  ) {
+    final place = row.queue;
+    if (place == null) return const [];
+    final id = row.order.item.id;
+    final host = row.order.host;
+    final tier = place.tier.label.toLowerCase();
+    final out = <MenuChoice>[];
+    final setPriority = widget.onSetQueuePriority;
+    if (setPriority != null) {
+      out.addAll(priorityChoices(row.priority, (picked) => setPriority(id, picked)));
+    }
+    final move = widget.onMoveQueueRow;
+    if (move != null && place.number != null) {
+      final sameTier = [
+        for (final each in numbered)
+          if (each.order.host == host && each.queue!.tier == place.tier) each,
+      ];
+      final index = sameTier.indexWhere((each) => each.order.item.id == id);
+      if (index > 0) {
+        final prev = sameTier[index - 1];
+        out.add(
+          MenuChoice(
+            'Move up',
+            'Moves up one place in its $tier tier',
+            onSelect: () => move(id, before: prev.order.item.id),
+          ),
+        );
+      }
+      if (index >= 0 && index < sameTier.length - 1) {
+        final next = sameTier[index + 1];
+        out.add(
+          MenuChoice(
+            'Move down',
+            'Moves down one place in its $tier tier',
+            onSelect: () => move(id, after: next.order.item.id),
+          ),
+        );
+      }
+    }
+    final top = widget.onMoveQueueRowTop;
+    if (top != null) {
+      out.add(
+        MenuChoice(
+          'Move to top',
+          'Moves to the top of its $tier tier',
+          onSelect: () => top(id),
+        ),
+      );
+    }
+    final bottom = widget.onMoveQueueRowBottom;
+    if (bottom != null) {
+      out.add(
+        MenuChoice(
+          'Move to bottom',
+          'Moves to the bottom of its $tier tier',
+          onSelect: () => bottom(id),
+        ),
+      );
+    }
+    if (widget.onSelectOrder != null) {
+      for (final on in place.waitsOn) {
+        out.add(
+          MenuChoice(
+            'Open ${on.title}',
+            'Opens the work item it waits for',
+            onSelect: () => _openWaiting(model, host, on.itemID),
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  void _openWaiting(FloorModel model, String host, String id) {
+    final order = _orderIn(model, host, id);
+    if (order == null) {
+      widget.onSelectProject?.call(null);
+      widget.onSelectOrder?.call(host, id);
+    } else {
+      _selectOrder(order, openSheet: !_panelShows && !_detailOn);
+    }
+  }
+
+  /// What the list says under its Queued heading: a refused move in the
+  /// bridge's words, or that the run order could not be read.
+  Widget? _queueNotice(FloorModel model) {
+    final failure = widget.queueMoveFailure;
+    if (failure != null) {
+      return Box(
+        tone: BoxTone.failing,
+        child: Text(
+          'The work item was not moved: $failure',
+          style: Ember.of(context).body,
+        ),
+      );
+    }
+    final unread =
+        widget.queueState == StateKind.error ||
+        widget.queueState == StateKind.unavailable;
+    if (!unread) return null;
+    return Wrap(
+      spacing: Space.s8,
+      runSpacing: Space.s8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          'The run order could not be read',
+          style: Ember.of(context).small.tint(Ember.of(context).warn),
+        ),
+        if (widget.onRetryQueue != null || widget.onRetry != null)
+          Btn(
+            'Try again',
+            onTap: widget.onRetryQueue ?? widget.onRetry,
+          ),
+      ],
+    );
+  }
+
   /// [inSheet] draws the rack open, with a filled lane closing the sheet as it
   /// selects its item.
   Widget _workerRack(
@@ -2828,77 +2884,215 @@ class _FloorScreenState extends State<FloorScreen> {
       parkedOpen: !_rackFolded.contains(parkedGroupKey),
       onToggleParked: () => _toggleGroup(parkedGroupKey, _rackFolded),
       hint: 'Select a worker to inspect its transcript or copy the TUI command',
-      slots: [
-        // One slot per lane, filled by the order holding it or left empty, so
-        // the rack says how much of the host's capacity is in use.
-        if (!unread)
-          for (final lane in model.lanes)
-            RackSlotData(
-              slotCode: 'L${lane.number}',
-              lane: true,
-              host: lane.host,
-              role: lane.filled ? (lane.title ?? lane.itemID!) : 'Empty',
-              detail: 'Lane ${lane.number}',
-              status: lane.filled ? Status.running : Status.idle,
-              stateWord: lane.filled ? '' : 'Free',
-              tooltip: lane.filled
-                  ? 'Lane ${lane.number} · ${lane.title ?? lane.itemID}'
-                  : 'Lane ${lane.number} · empty',
-              onTap: lane.filled && widget.onSelectOrder != null
-                  ? () {
-                      if (inSheet) Navigator.of(context).pop();
-                      _selectLane(model, lane, openSheet: openSheet);
-                    }
-                  : null,
+      groups: unread
+          ? const []
+          : _rackGroups(model, openSheet: openSheet, inSheet: inSheet),
+    );
+  }
+
+  /// The rack's groups: one per host when the factory runs several (multi-host
+  /// factory design H9), else one unnamed group of the host's lanes and
+  /// workers.
+  List<RackGroupData> _rackGroups(
+    FloorModel model, {
+    required bool openSheet,
+    required bool inSheet,
+  }) {
+    final workers = model.rack;
+    final used = <RackSlot>{};
+    RackSlot? workerIn(FloorLaneSlot lane) {
+      for (final slot in workers) {
+        if (slot.parked) continue;
+        if (slot.host == lane.host && slot.itemId == lane.itemID) return slot;
+      }
+      return null;
+    }
+
+    List<RackSlotData> slotsFor(List<FloorLaneSlot> lanes, String? host) {
+      final out = <RackSlotData>[];
+      for (final lane in lanes) {
+        final worker = workerIn(lane);
+        if (worker != null) {
+          used.add(worker);
+          out.add(
+            _workerSlot(
+              worker,
+              openSheet: openSheet,
+              inSheet: inSheet,
+              laneNumber: lane.number,
+              laneTitle: lane.title,
             ),
-        if (!unread)
-          for (final slot in model.rack)
-            RackSlotData(
-              slotCode: slot.slotCode,
-              host: slot.host,
-              role: slot.role,
-              detail: slot.detail,
-              parked: slot.parked,
-              // A parked worker's item may wait on the person, which its dot says.
-              status: slot.parked && slot.itemNeedsYou
-                  ? Status.needsYou
-                  : _status(slot.status),
-              tooltip: _slotTooltip(slot),
-              summary: slot.summary,
-              route: slot.route,
-              childrenLine: slot.childrenLine,
-              children: _childrenOf(slot),
-              childrenOpen: _openChildren.contains(
-                _openKey(slot.host, slot.agentId),
-              ),
-              onToggleChildren: () {
-                final key = _openKey(slot.host, slot.agentId);
-                setState(() {
-                  if (!_openChildren.remove(key)) _openChildren.add(key);
-                });
-                if (_rackSheetOpen) _publishView();
-              },
-              // A parked worker is not changing, so it carries no age.
-              age: slot.parked || slot.activityAt == null
-                  ? ''
-                  : relativeAge(slot.activityAt!, widget.now),
-              progress: [
-                for (final row in slot.progress)
-                  RackProgressData(
-                    label: row.label,
-                    total: row.total,
-                    done: row.done,
-                  ),
+          );
+        } else {
+          out.add(
+            _laneSlot(
+              model,
+              lane,
+              openSheet: openSheet,
+              inSheet: inSheet,
+            ),
+          );
+        }
+      }
+      for (final worker in workers) {
+        if (used.contains(worker)) continue;
+        if (host != null && worker.host != host) continue;
+        used.add(worker);
+        out.add(
+          _workerSlot(worker, openSheet: openSheet, inSheet: inSheet),
+        );
+      }
+      return out;
+    }
+
+    if (model.hostRacks.isNotEmpty) {
+      return [
+        for (final rack in model.hostRacks)
+          () {
+            final name = rack.host.trim().isEmpty ? 'This host' : rack.host;
+            final count = rack.lanes.length;
+            final lanes = count == 1 ? '1 lane' : '$count lanes';
+            final facts = !rack.hasLanes
+                ? 'no lanes set'
+                : rack.held == 0
+                ? '$lanes · none held'
+                : '$lanes · ${rack.held} held';
+            final since = rack.unreachableSince;
+            return RackGroupData(
+              name: name,
+              facts: facts,
+              notes: [
+                since != null
+                    ? 'Unreachable since ${exactTimeLabel(since)}: its items wait, and no effect is sent to it'
+                    : 'Reachable',
+                rack.capacityWords,
               ],
-              onTap: widget.onOpenTranscript != null
-                  ? () => widget.onOpenTranscript!(slot.host, slot.agentId)
-                  : widget.onAttachTui != null
-                  ? () => widget.onAttachTui!(
-                      tuiAttachCommand(agentId: slot.agentId, host: slot.host),
-                    )
-                  : null,
-            ),
+              lost: since != null,
+              slots: slotsFor(rack.lanes, rack.host),
+            );
+          }(),
+      ];
+    }
+    return [
+      RackGroupData(slots: slotsFor(model.lanes, null)),
+    ];
+  }
+
+  RackSlotData _laneSlot(
+    FloorModel model,
+    FloorLaneSlot lane, {
+    required bool openSheet,
+    required bool inSheet,
+  }) {
+    final order = model.allOrders
+        .followedBy(model.pausedOrders)
+        .where((o) => o.host == lane.host && o.item.id == lane.itemID)
+        .firstOrNull;
+    final needsPerson =
+        lane.filled &&
+        order != null &&
+        (order.status == ThreadStatus.needsYou ||
+            order.item.decision != null ||
+            order.workerAsk != null ||
+            order.planChange != null);
+    final title = lane.filled
+        ? (lane.title ?? lane.itemID ?? 'Lane ${lane.number}')
+        : 'Free';
+    final words = !lane.filled
+        ? ''
+        : needsPerson
+        ? 'Holds its lane, waiting for you'
+        : lane.step.trim();
+    final since = lane.heldSince;
+    final tooltip = lane.filled
+        ? 'Lane ${lane.number} · ${lane.title ?? lane.itemID}'
+              '${since == null ? '' : ' · held since ${exactTimeLabel(since)}'}'
+        : 'Lane ${lane.number} · empty';
+    return RackSlotData(
+      slotCode: 'L${lane.number}',
+      laneNumber: lane.number,
+      lane: true,
+      host: lane.host,
+      role: title,
+      detail: words,
+      status: !lane.filled
+          ? Status.idle
+          : needsPerson
+          ? Status.needsYou
+          : Status.running,
+      stateWord: lane.filled ? '' : 'Free',
+      tooltip: tooltip,
+      age: lane.filled ? lane.heldFor : '',
+      onTap: lane.filled && widget.onSelectOrder != null
+          ? () {
+              if (inSheet) Navigator.of(context).pop();
+              _selectLane(model, lane, openSheet: openSheet);
+            }
+          : null,
+    );
+  }
+
+  RackSlotData _workerSlot(
+    RackSlot slot, {
+    required bool openSheet,
+    required bool inSheet,
+    int? laneNumber,
+    String? laneTitle,
+  }) {
+    final isLane = laneNumber != null;
+    final route = slot.route.trim();
+    final provider = route.isEmpty ? '' : providerOfModel(route);
+    final providerName = provider.isEmpty ? '' : providerDisplayName(provider);
+    final title = isLane
+        ? (laneTitle?.trim().isNotEmpty == true
+              ? laneTitle!.trim()
+              : slot.detail.trim().isNotEmpty
+              ? slot.detail.trim()
+              : slot.role)
+        : slot.role;
+    final words = isLane
+        ? [
+            slot.role,
+            if (providerName.isNotEmpty) providerName,
+          ].where((part) => part.trim().isNotEmpty).join(' · ')
+        : slot.detail;
+    return RackSlotData(
+      slotCode: isLane ? 'L$laneNumber' : slot.slotCode,
+      laneNumber: laneNumber,
+      host: slot.host,
+      role: title,
+      detail: words,
+      parked: slot.parked,
+      status: slot.parked && slot.itemNeedsYou
+          ? Status.needsYou
+          : _status(slot.status),
+      tooltip: _slotTooltip(slot),
+      summary: slot.summary,
+      route: slot.route,
+      childrenLine: slot.childrenLine,
+      children: _childrenOf(slot),
+      childrenOpen: _openChildren.contains(_openKey(slot.host, slot.agentId)),
+      onToggleChildren: () {
+        final key = _openKey(slot.host, slot.agentId);
+        setState(() {
+          if (!_openChildren.remove(key)) _openChildren.add(key);
+        });
+        if (_rackSheetOpen) _publishView();
+      },
+      age: slot.parked || slot.activityAt == null
+          ? ''
+          : relativeAge(slot.activityAt!, widget.now),
+      progress: [
+        for (final row in slot.progress)
+          RackProgressData(label: row.label, total: row.total, done: row.done),
       ],
+      onTap: widget.onOpenTranscript != null
+          ? () => widget.onOpenTranscript!(slot.host, slot.agentId)
+          : widget.onAttachTui != null
+          ? () => widget.onAttachTui!(
+              tuiAttachCommand(agentId: slot.agentId, host: slot.host),
+            )
+          : null,
     );
   }
 

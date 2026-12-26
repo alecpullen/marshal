@@ -165,11 +165,6 @@ void main() {
     expect(find.byType(TimeTrack), findsNWidgets(3));
     expect(find.text('Intake labels'), findsOneWidget);
     expect(find.text('Other work items'), findsOneWidget);
-
-    // The list is a tab away, and it draws no tracks.
-    await tester.tap(find.text('List'));
-    await tester.pump();
-    expect(find.byType(TimeTrack), findsNothing);
   });
 
   testWidgets('the range is remembered', (tester) async {

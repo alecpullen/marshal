@@ -1715,11 +1715,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _floorProjectFilter;
   String? _floorHostFilter;
 
-  /// How the Floor's attention list groups its rows (floor-attention D4) and
-  /// which groups a person has folded (D10). Both are this device's, read from
-  /// and kept in the preference store, so a reload opens on the same list.
-  FloorGrouping _floorGrouping = FloorGrouping.waitingOn;
-
+  /// Which groups of the Floor's attention list a person has folded (D10). It
+  /// is this device's, read from and kept in the preference store, so a reload
+  /// opens on the same list.
   /// The device's choice of Now's view on a phone: 'list' or 'triage' (R6 T3),
   /// kept in the preference store like the Floor's grouping.
   late String _nowMode =
@@ -3316,7 +3314,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         floorRange: _floorRange,
         floorView: _floorView,
         floorQueueView: _floorQueueView,
-        floorGrouping: _floorGrouping,
         floorFoldOverrides: _floorFoldOverrides,
         read: _read,
         failure: _failure,
@@ -3344,9 +3341,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onNewWorkOrder: (floorModel) => unawaited(
           _openNewWorkItemSheet(navigation, selected: floorModel.selectedOrder),
         ),
-        onGrouping: (grouping) {
-          setState(() => _floorGrouping = grouping);
-        },
         onFolded: (overrides) {
           setState(() => _floorFoldOverrides = overrides);
           widget.services.preferences.writePreference?.call(

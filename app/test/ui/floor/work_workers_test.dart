@@ -48,7 +48,6 @@ void main() {
     now: now,
     state: state,
     groups: floorListGroups(model.allOrders, const {}, grouping, now),
-    grouping: grouping,
     linkedItem: open == null ? null : (host: 'local', id: open),
     itemPageFor: (host, id) => Text('page of $id'),
     onFolded: folds?.add,

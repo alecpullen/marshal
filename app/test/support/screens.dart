@@ -1269,7 +1269,6 @@ Widget _work({
       state: state,
       staleAge: state == StateKind.stale ? '4m' : null,
       groups: floorListGroups(listed, statuses, grouping, shellNow),
-      grouping: grouping,
       // The paused group is shown open, so a render reads its rows.
       foldOverrides: const {'paused': false},
       itemPageFor: pages ? (_, id) => _workPage(listed, statuses, id) : null,
@@ -1288,7 +1287,6 @@ Widget _work({
       onSelectOrder: (_, _) {},
       onSelectProject: (_) {},
       onSelectHost: (_) {},
-      onGrouping: (_) {},
       onCloseOrder: () {},
     ),
   );
@@ -1358,7 +1356,6 @@ Widget _workSelecting(String which, {StateKind? state}) {
         FloorGrouping.waitingOn,
         shellNow,
       ),
-      grouping: FloorGrouping.waitingOn,
       foldOverrides: const {'paused': false},
       rowMenu: tools.menu,
       rowActions: tools.rowActions,
@@ -1372,7 +1369,6 @@ Widget _workSelecting(String which, {StateKind? state}) {
       onSelectOrder: (_, _) {},
       onSelectProject: (_) {},
       onSelectHost: (_) {},
-      onGrouping: (_) {},
       onCloseOrder: () {},
     ),
   );
@@ -1700,7 +1696,6 @@ Widget _rowsWork({StateKind? state}) {
         FloorGrouping.waitingOn,
         shellNow,
       ),
-      grouping: FloorGrouping.waitingOn,
       seen: moved,
       itemPageFor: (_, id) => _workPage(floor.allOrders, statuses, id),
       linkedItem: (host: 'local', id: 'wo-review'),
@@ -1709,7 +1704,6 @@ Widget _rowsWork({StateKind? state}) {
       onSelectOrder: (_, _) {},
       onSelectProject: (_) {},
       onSelectHost: (_) {},
-      onGrouping: (_) {},
       onCloseOrder: () {},
     ),
   );
@@ -5279,18 +5273,14 @@ final screens = <ScreenCase>[
         ),
     },
   ),
-  for (final (name, grouping) in const [
-    ('waiting on', FloorGrouping.waitingOn),
-    ('programme', FloorGrouping.programme),
-  ])
-    ScreenCase(
-      name: 'work · list · $name',
-      ready: () => _work(grouping: grouping, paused: true),
-      states: {
-        for (final kind in requiredStates)
-          kind: () => _work(state: kind, grouping: grouping, paused: true),
-      },
-    ),
+  ScreenCase(
+    name: 'work · list',
+    ready: () => _work(paused: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _work(state: kind, paused: true),
+    },
+  ),
   // Merging: two at once, one just merged and one that failed, on Work's list
   // and on the item's own page.
   ScreenCase(

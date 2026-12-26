@@ -87,7 +87,7 @@ void main() {
           1,
         );
         expect(
-          find.descendant(of: rack, matching: find.text('Lanes')),
+          find.descendant(of: rack, matching: find.text('L1')),
           findsNothing,
         );
         expect(
@@ -112,7 +112,7 @@ void main() {
 
         expect(reported.last['rack'], isFalse);
         expect(
-          find.descendant(of: rack, matching: find.text('Lanes')),
+          find.descendant(of: rack, matching: find.text('L1')),
           findsOneWidget,
         );
         // The parked sessions are one line, closed.
@@ -134,7 +134,7 @@ void main() {
         // Work is where the workers are: the rack is open until a person folds
         // it, and its parked group stays closed.
         expect(
-          find.descendant(of: rack, matching: find.text('Lanes')),
+          find.descendant(of: rack, matching: find.text('L1')),
           findsOneWidget,
         );
         expect(
@@ -146,7 +146,7 @@ void main() {
         await tester.pump();
         expect(reported.last['rack'], isTrue);
         expect(
-          find.descendant(of: rack, matching: find.text('Lanes')),
+          find.descendant(of: rack, matching: find.text('L1')),
           findsNothing,
         );
       });
@@ -161,14 +161,14 @@ void main() {
         );
 
         expect(
-          find.descendant(of: rack, matching: find.text('Lanes')),
+          find.descendant(of: rack, matching: find.text('L1')),
           findsOneWidget,
         );
         await tester.ensureVisible(find.text(summary));
         await tester.tap(find.text(summary));
         await tester.pump();
         expect(
-          find.descendant(of: rack, matching: find.text('Lanes')),
+          find.descendant(of: rack, matching: find.text('L1')),
           findsNothing,
         );
       });

@@ -7,6 +7,7 @@ import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
 import 'connection_forms.dart';
+import 'subscription_sheet.dart';
 import 'webhook_setup.dart';
 
 /// Settings' Connections section (F7 decision 7): the repositories Marshal
@@ -111,12 +112,17 @@ class ConnectionsSection extends StatelessWidget {
       group: (connection) =>
           connection.isProvider ? 'Model providers' : 'Repositories',
       header: [if (attention > 0) _AttentionNote(attention)],
-      row: (connection, onTap) => RowItem(
-        name: connection.name,
-        description: connection.description,
-        value: connection.value,
-        onTap: onTap,
-      ),
+      row: (connection, onTap) {
+        final control = _rowControl(context, connection);
+        final subscription = connection.isProvider && connection.signIn != null;
+        return RowItem(
+          name: connection.name,
+          description: subscription ? connection.value : connection.description,
+          value: subscription || control != null ? null : connection.value,
+          control: control,
+          onTap: onTap,
+        );
+      },
       footer: [
         Rows([
           if (model.canWrite)
@@ -141,6 +147,108 @@ class ConnectionsSection extends StatelessWidget {
 
   static const _repositoryHint =
       'A repository Marshal can read issues from and push branches to';
+
+  /// A subscription row's action: Sign out when it is signed in, Sign in again
+  /// when it is not. Waiting and unknown states leave the row without one.
+  Widget? _rowControl(BuildContext context, Connection connection) {
+    if (!connection.isProvider) return null;
+    final signIn = connection.signIn;
+    if (signIn == null) return null;
+    return switch (signIn.state) {
+      'in' => Btn(
+        'Sign out',
+        onTap: () =>
+            unawaited(confirmSubscriptionSignOut(context, model, connection)),
+      ),
+      'out' || 'failed' => Btn.primary(
+        'Sign in again',
+        onTap: () =>
+            unawaited(openSubscriptionSignIn(context, model, connection)),
+      ),
+      _ => null,
+    };
+  }
+}
+
+/// Opens the subscription sign-in for [connection] on this model's host, and
+/// reads the section again once it is signed in.
+Future<void> openSubscriptionSignIn(
+  BuildContext context,
+  ConnectionsModel model,
+  Connection connection,
+) async {
+  final signedIn = await showSubscriptionSheet(
+    context,
+    model,
+    name: connection.id,
+    host: model.host,
+  );
+  if (!signedIn) return;
+  await model.load();
+}
+
+/// Asks before signing [connection] out on this host, with the words that say
+/// what is lost and that the sign-out is this host's alone.
+Future<void> confirmSubscriptionSignOut(
+  BuildContext context,
+  ConnectionsModel model,
+  Connection connection,
+) async {
+  final host = model.host.isEmpty ? 'this host' : model.host;
+  final confirmed = await Sheet.show<bool>(
+    context,
+    Sheet(
+      title: 'Sign out of ${connection.name}?',
+      child: Builder(
+        builder: (sheetContext) => ConfirmAction(
+          question: 'Sign out of ${connection.name}?',
+          loss:
+              'Work that uses it waits until someone signs in again. This '
+              'signs out on $host only.',
+          confirmLabel: 'Sign out',
+          onConfirm: () => Navigator.of(sheetContext).pop(true),
+          onCancel: () => Navigator.of(sheetContext).pop(false),
+        ),
+      ),
+    ),
+  );
+  if (confirmed == true) {
+    try {
+      await model.signOutProvider(connection.id);
+    } catch (error) {
+      // The word that sign-out failed, shown in a sheet of its own: the row
+      // stays as it says it is, signed in.
+      if (!context.mounted) return;
+      final retryContext = context;
+      await Sheet.show<void>(
+        context,
+        Sheet(
+          title: 'The sign-out did not finish',
+          actions: [Btn('Close', onTap: () => Navigator.of(context).pop())],
+          child: Builder(
+            builder: (sheetContext) => StateMessage.error(
+              message: describeFailure(error),
+              retry: StateAction(
+                'Try again',
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  if (retryContext.mounted) {
+                    unawaited(
+                      confirmSubscriptionSignOut(
+                        retryContext,
+                        model,
+                        connection,
+                      ),
+                    );
+                  }
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+  }
 }
 
 /// One model provider's plan usage, in its detail (usage UI design §2.6): a
@@ -479,7 +587,17 @@ class _ProviderDetailState extends State<_ProviderDetail> {
   var _probing = false;
   var _settingKey = false;
   var _confirmingRemoval = false;
+  var _confirmingSignOut = false;
   String? _error;
+
+  Future<void> _signOut(Connection connection) async {
+    setState(() => _error = null);
+    try {
+      await widget.model.signOutProvider(connection.id);
+    } catch (error) {
+      if (mounted) setState(() => _error = describeFailure(error));
+    }
+  }
 
   Future<void> _probe() async {
     setState(() {
@@ -516,6 +634,9 @@ class _ProviderDetailState extends State<_ProviderDetail> {
         final e = Ember.of(context);
         final probe = widget.model.probeOf(connection.id);
         final error = _error;
+        final subscription =
+            connection.signIn != null ||
+            connection.facts.any((fact) => fact.$1 == 'Kept in');
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -549,14 +670,45 @@ class _ProviderDetailState extends State<_ProviderDetail> {
                   _probing ? 'Probing' : 'Probe',
                   onTap: _probing ? null : _probe,
                 ),
-                Btn(
-                  'Set key',
-                  onTap: _settingKey
-                      ? null
-                      : () => setState(() => _settingKey = true),
-                ),
+                if (subscription) ...[
+                  Btn(
+                    'Sign out',
+                    onTap: _confirmingSignOut
+                        ? null
+                        : () => setState(() => _confirmingSignOut = true),
+                  ),
+                  Btn(
+                    'Sign in again',
+                    onTap: () => unawaited(
+                      openSubscriptionSignIn(context, widget.model, connection),
+                    ),
+                  ),
+                ] else
+                  Btn(
+                    'Set key',
+                    onTap: _settingKey
+                        ? null
+                        : () => setState(() => _settingKey = true),
+                  ),
               ],
             ),
+            if (_confirmingSignOut) ...[
+              const SizedBox(height: Space.s12),
+              ConfirmAction(
+                question: 'Sign out of ${connection.name}?',
+                loss:
+                    'Work that uses it waits until someone signs in again. '
+                    'This signs out on '
+                    '${widget.model.host.isEmpty ? 'this host' : widget.model.host} '
+                    'only.',
+                confirmLabel: 'Sign out',
+                onConfirm: () {
+                  setState(() => _confirmingSignOut = false);
+                  unawaited(_signOut(connection));
+                },
+                onCancel: () => setState(() => _confirmingSignOut = false),
+              ),
+            ],
             if (_settingKey) ...[
               const SizedBox(height: Space.s16),
               ProviderKeyForm(

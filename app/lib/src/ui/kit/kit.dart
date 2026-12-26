@@ -41,6 +41,7 @@ export 'announcer.dart';
 export 'ask_card.dart';
 export 'box.dart';
 export 'brand_mark.dart';
+export 'code_display.dart';
 export 'btn.dart';
 export 'chart.dart';
 export 'check_strip.dart';

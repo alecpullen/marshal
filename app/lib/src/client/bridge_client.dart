@@ -1564,6 +1564,31 @@ class BridgeClient {
   Future<List<ProviderTemplate>> providerTemplates() =>
       _listOf('/api/models/templates', ProviderTemplate.fromJson);
 
+  /// GET /api/models/providers/{name}/sign-in: where one subscription
+  /// provider's sign-in stands. An agent too old to hold the route answers
+  /// 501.
+  Future<ProviderSignIn> providerSignIn(String name) => _objectOf(
+    '/api/models/providers/${Uri.encodeComponent(name)}/sign-in',
+    ProviderSignIn.fromJson,
+  );
+
+  /// POST /api/models/providers/{name}/sign-in: starts a sign-in and answers
+  /// with its code once there is one. Starting one that is waiting answers the
+  /// one that is waiting.
+  Future<ProviderSignIn> startProviderSignIn(String name) => _objectOf(
+    '/api/models/providers/${Uri.encodeComponent(name)}/sign-in',
+    ProviderSignIn.fromJson,
+    method: 'POST',
+  );
+
+  /// DELETE /api/models/providers/{name}/sign-in: cancels a waiting sign-in
+  /// and otherwise signs the provider out on this host.
+  Future<ProviderSignIn> endProviderSignIn(String name) => _objectOf(
+    '/api/models/providers/${Uri.encodeComponent(name)}/sign-in',
+    ProviderSignIn.fromJson,
+    method: 'DELETE',
+  );
+
   /// POST /api/models/probe: lists the models a provider answers with. A probe
   /// that fails is its answer, not a refusal.
   Future<ProbeResult> probeProvider(String name) => _objectOf(

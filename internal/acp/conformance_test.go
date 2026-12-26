@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"marshal/internal/acp/service"
+	"marshal/internal/acpclient"
 	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
@@ -35,7 +36,7 @@ type hostSeam interface {
 	ForgetModels(ctx context.Context, name string) error
 	RenameModels(ctx context.Context, from, to string) error
 	PrepareProviderLogin(ctx context.Context, name string) error
-	LoginProvider(ctx context.Context, name string, show func(url string)) error
+	LoginProvider(ctx context.Context, name string, opts acpclient.LoginOptions, show func(acpclient.LoginPrompt)) error
 	SaveUserValue(ctx context.Context, tomlPath string, value any) error
 	SaveUserProviders(ctx context.Context, providers, baseline map[string]config.ProviderConfig, renamed map[string]string) error
 	SaveUserModelOverrides(ctx context.Context, overrides, baseline map[string]routing.ModelOverride) error

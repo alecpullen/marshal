@@ -16,6 +16,7 @@ const (
 	MethodSetValue           = "config/set_value"
 	MethodSaveProviders      = "config/save_providers"
 	MethodCreateProvider     = "config/create_provider"
+	MethodSignIn             = "config/sign_in"
 	MethodSetProviderKey     = "config/set_provider_key"
 	MethodSaveModelOverrides = "config/save_model_overrides"
 	MethodSaveModels         = "config/save_models"
@@ -242,16 +243,48 @@ type RenameModelsParams struct {
 
 // LoginParams is config/login_provider's and session/mcp_login's params.
 // Name is the provider or the MCP server; Prepare asks whether the sign-in
-// can start instead of running it.
+// can start instead of running it. Code asks a subscription sign-in to use a
+// device code instead of the browser.
 type LoginParams struct {
 	SessionID string `json:"sessionId"`
 	Name      string `json:"name"`
 	Prepare   bool   `json:"prepare,omitempty"`
+	Code      bool   `json:"code,omitempty"`
 }
 
-// LoginProgress is a sign-in's $/progress value: the URL to open.
+// LoginProgress is a sign-in's $/progress value: the URL to open, and for a
+// code sign-in the code to type there and when it stops working.
 type LoginProgress struct {
-	URL string `json:"url"`
+	URL       string `json:"url"`
+	Code      string `json:"code,omitempty"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+}
+
+// SignInParams is config/sign_in's params. Action is "status", "start",
+// "cancel" or "sign_out".
+type SignInParams struct {
+	Name   string `json:"name"`
+	Action string `json:"action"`
+}
+
+// ProviderSignIn is where a subscription's sign-in stands: the answer of
+// GET, POST and DELETE /api/models/providers/{name}/sign-in.
+type ProviderSignIn struct {
+	// State is "out", "waiting", "in" or "failed". "failed" is only the last
+	// attempt's; it is "in" when an older sign-in still stands.
+	State string `json:"state"`
+	// URL, Code and ExpiresAt are set while State is "waiting".
+	URL       string `json:"url,omitempty"`
+	Code      string `json:"code,omitempty"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+	// Reason is why the last attempt failed: "expired", "refused",
+	// "unavailable", "storage" or "network". Message is its sentence.
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+	// Kept is "keychain" or "file": where the sign-in is, or would go.
+	Kept string `json:"kept,omitempty"`
+	// Plan is the subscription's plan, when known.
+	Plan string `json:"plan,omitempty"`
 }
 
 // SetValueParams is config/set_value's params. Value is the JSON of the value

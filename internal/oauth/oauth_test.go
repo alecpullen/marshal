@@ -1192,3 +1192,122 @@ func TestARenewalGoesAheadWhenTheLockFails(t *testing.T) {
 		t.Fatalf("token endpoint called %d times, want 1", tokenN)
 	}
 }
+
+// SignOut removes the stored tokens and is safe to call again, and when there
+// is nothing stored.
+func TestSignOutIsIdempotent(t *testing.T) {
+	store := newMemStore()
+	e := &Engine{ServerURL: "https://example.test", StorageKey: "marshal:provider:codex", Store: store}
+	mustSetJSON(t, store, e.storageKey(), StoredTokens{AccessToken: "access-A", RefreshToken: "refresh-A"})
+
+	if err := e.SignOut(context.Background()); err != nil {
+		t.Fatalf("first SignOut: %v", err)
+	}
+	if _, err := store.Get(e.storageKey()); !errors.Is(err, credentials.ErrNotFound) {
+		t.Fatalf("tokens remain after SignOut: %v", err)
+	}
+	if err := e.SignOut(context.Background()); err != nil {
+		t.Fatalf("second SignOut: %v", err)
+	}
+}
+
+// SignOut waits for the renewal lock so a refresh in another process cannot
+// write the tokens back after the delete.
+func TestSignOutWaitsForARenewal(t *testing.T) {
+	store := newMemStore()
+	e := &Engine{ServerURL: "https://example.test", StorageKey: "marshal:provider:codex", Store: store}
+	mustSetJSON(t, store, e.storageKey(), StoredTokens{AccessToken: "access-old"})
+
+	lock := newTestLock()
+	release, err := lock.hold(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan struct{})
+	e.Renewing = func(ctx context.Context) (func(), error) {
+		close(held)
+		return lock.hold(ctx)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- e.SignOut(context.Background())
+	}()
+	select {
+	case <-held:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SignOut did not take the renewal lock")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("SignOut finished while the renewal lock was held: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("SignOut: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SignOut did not finish after the renewal lock was released")
+	}
+	if _, err := store.Get(e.storageKey()); !errors.Is(err, credentials.ErrNotFound) {
+		t.Fatalf("tokens remain after SignOut: %v", err)
+	}
+}
+
+// StoreTokens waits for the renewal lock before replacing the stored tokens.
+func TestStoreTokensWaitsForARenewal(t *testing.T) {
+	store := newMemStore()
+	e := &Engine{ServerURL: "https://example.test", StorageKey: "marshal:provider:codex", Store: store}
+	mustSetJSON(t, store, e.storageKey(), StoredTokens{AccessToken: "access-old"})
+
+	lock := newTestLock()
+	release, err := lock.hold(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan struct{})
+	e.Renewing = func(ctx context.Context) (func(), error) {
+		close(held)
+		return lock.hold(ctx)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- e.StoreTokens(context.Background(), StoredTokens{AccessToken: "access-new"})
+	}()
+	select {
+	case <-held:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StoreTokens did not take the renewal lock")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("StoreTokens finished while the renewal lock was held: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("StoreTokens: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StoreTokens did not finish after the renewal lock was released")
+	}
+	raw, err := store.Get(e.storageKey())
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	var got StoredTokens
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.AccessToken != "access-new" {
+		t.Fatalf("stored access token = %q, want access-new", got.AccessToken)
+	}
+}

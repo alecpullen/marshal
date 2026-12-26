@@ -6,6 +6,7 @@ import '../client/transport.dart' show BridgeFailure;
 import 'fleet_store.dart' show describeFailure;
 import 'provider_usage_model.dart';
 import 'section_model.dart';
+import 'subscription_sign_in_model.dart';
 
 // The create-only profile the setup sheet builds is the contract's own type,
 // and a screen reads it from here rather than reaching into client/ (which ui/
@@ -177,6 +178,7 @@ class ProviderTemplateChoice {
     this.local = false,
     this.toolCalling = false,
     this.auth = '',
+    this.subscription = false,
     this.keyEnv = '',
     this.keyHint = '',
     this.models = const [],
@@ -196,6 +198,7 @@ class ProviderTemplateChoice {
         // exactly as the TUI's connect flow reads them.
         toolCalling: template.toolCalling ?? false,
         auth: template.auth ?? '',
+        subscription: (template.auth ?? '') == 'oauth',
         keyEnv: (template.keyEnv ?? '').trim(),
         keyHint: (template.keyHint ?? '').trim(),
         models: template.models ?? const [],
@@ -217,8 +220,26 @@ class ProviderTemplateChoice {
   final String keyHint;
   final List<String> models;
 
-  /// Whether the sign-in for this one is built only in the terminal.
-  bool get terminalSignIn => auth == 'oauth';
+  /// Whether this one signs in with a subscription's code instead of a key.
+  /// False on a host whose build cannot run a subscription sign-in yet.
+  final bool subscription;
+
+  /// The same template with the subscription made available or not, for a
+  /// host that has no sign-in route.
+  ProviderTemplateChoice offeringSubscription(bool offered) =>
+      ProviderTemplateChoice(
+        id: id,
+        label: label,
+        type: type,
+        baseURL: baseURL,
+        local: local,
+        toolCalling: toolCalling,
+        auth: auth,
+        subscription: offered && auth == 'oauth',
+        keyEnv: keyEnv,
+        keyHint: keyHint,
+        models: models,
+      );
 }
 
 /// One row of Connections: a forge, or a model provider.
@@ -242,6 +263,7 @@ class Connection {
     this.balances = const [],
     this.usageAge,
     this.usageError,
+    this.signIn,
   });
 
   /// The plan windows this provider reported, when it is a model provider with
@@ -257,6 +279,10 @@ class Connection {
 
   /// The sentence this provider's last poll failed with, when it did.
   final String? usageError;
+
+  /// Where a subscription provider's sign-in stands, or null when it is not a
+  /// subscription or the host could not say.
+  final ProviderSignIn? signIn;
 
   final ConnectionKind kind;
 
@@ -418,6 +444,9 @@ class ConnectionsModel extends SectionModel<Connection> {
     ModelsConfig? models,
     Map<String, ProbeResult> probes = const {},
     Map<String, ForgeCapabilityReport> capabilities = const {},
+    Map<String, ProviderSignIn> signIns = const {},
+    List<ProviderTemplateChoice> templates = const [],
+    bool subscriptionsSupported = true,
     ProviderUsageModel? usage,
   }) : _client = null,
        // ignore: prefer_initializing_formals
@@ -427,6 +456,12 @@ class ConnectionsModel extends SectionModel<Connection> {
     _config = models;
     _probes.addAll(probes);
     _capabilities.addAll(capabilities);
+    _signIns.addAll(signIns);
+    _templates = [
+      for (final template in templates)
+        template.offeringSubscription(subscriptionsSupported),
+    ];
+    _subscriptionsSupported = subscriptionsSupported;
     replaceItems(_connections());
   }
 
@@ -455,6 +490,21 @@ class ConnectionsModel extends SectionModel<Connection> {
   final _capabilities = <String, ForgeCapabilityReport>{};
   final _capabilityLoading = <String>{};
   final _capabilityErrors = <String, String>{};
+  final _signIns = <String, ProviderSignIn>{};
+  var _subscriptionsSupported = true;
+
+  /// Where the subscription provider [name]'s sign-in stands, or null when
+  /// the host did not say.
+  ProviderSignIn? signInOf(String name) => _signIns[name];
+
+  /// Whether this host's build runs a subscription sign-in at all. False on a
+  /// daemon too old to hold the sign-in route, which leaves it out of the
+  /// provider list.
+  bool get subscriptionsSupported => _subscriptionsSupported;
+
+  /// A sign-in model for [name] on this host, bound to this model's client.
+  SubscriptionSignInModel signInFor(String name, {DateTime Function()? now}) =>
+      SubscriptionSignInModel(_client, name: name, now: now);
 
   /// What [id]'s forge answered about the factory, or null before it was
   /// asked. A report that could not be obtained is not here: [capabilityError]
@@ -522,15 +572,52 @@ class ConnectionsModel extends SectionModel<Connection> {
     // offers what that build ships. A failed read leaves the list empty, which
     // the form reads as "offer the blank fields", exactly as an older bridge
     // did.
+    var templates = const <ProviderTemplateChoice>[];
     try {
-      final templates = await client.providerTemplates();
-      _templates = [
-        for (final template in templates) ProviderTemplateChoice.of(template),
+      final wire = await client.providerTemplates();
+      templates = [
+        for (final template in wire) ProviderTemplateChoice.of(template),
       ];
     } catch (_) {
-      _templates = const [];
+      templates = const [];
     }
+    // Each oauth provider's sign-in is read with the rest of the section; one
+    // failure leaves that provider without a sign-in answer and the others
+    // untouched. An agent too old for the route answers 501, and the
+    // subscription is then left out of the provider list.
+    _signIns.clear();
+    _subscriptionsSupported = true;
+    var probed = false;
+    for (final entry in (_config?.providers ?? const {}).entries) {
+      if (entry.value.auth != 'oauth') continue;
+      probed = true;
+      try {
+        _signIns[entry.key] = await client.providerSignIn(entry.key);
+      } catch (error) {
+        if (_isUnsupportedSignIn(error)) _subscriptionsSupported = false;
+      }
+    }
+    final oauthTemplate = templates
+        .where((template) => template.auth == 'oauth')
+        .firstOrNull;
+    if (!probed && oauthTemplate != null) {
+      try {
+        await client.providerSignIn(oauthTemplate.id);
+      } catch (error) {
+        if (_isUnsupportedSignIn(error)) _subscriptionsSupported = false;
+      }
+    }
+    _templates = [
+      for (final template in templates)
+        template.offeringSubscription(_subscriptionsSupported),
+    ];
     return _connections();
+  }
+
+  /// Whether [error] is an older host's answer to the sign-in route.
+  static bool _isUnsupportedSignIn(Object error) {
+    if (error is! BridgeFailure) return false;
+    return error.status == 501 || error.code == 'unsupported';
   }
 
   @override
@@ -781,11 +868,27 @@ class ConnectionsModel extends SectionModel<Connection> {
     await _refresh();
   }
 
-  /// Removes the provider [name] from the user's config.
+  /// Removes the provider [name] from the user's config. A subscription is
+  /// signed out on this host first; a failure there stops the removal and is
+  /// shown.
   Future<void> removeProvider(String name) async {
+    final provider = _config?.providers[name];
+    if (provider?.auth == 'oauth' &&
+        (_subscriptionsSupported || _signIns.containsKey(name))) {
+      await _bridge().endProviderSignIn(name);
+      _signIns.remove(name);
+    }
     await _bridge().setProviders(ProvidersUpdate(providers: {name: null}));
     _probes.remove(name);
     await _refresh();
+  }
+
+  /// Signs [name] out on this host, leaving the provider configured. The row
+  /// then says it is signed out and needs attention.
+  Future<void> signOutProvider(String name) async {
+    final answer = await _bridge().endProviderSignIn(name);
+    _signIns[name] = answer;
+    replaceItems(_connections());
   }
 
   /// Makes [model] of [provider] the default slot, leaving the other three
@@ -997,14 +1100,27 @@ class ConnectionsModel extends SectionModel<Connection> {
         final provider = config.providers[name]!;
         final probe = _probes[name];
         final reading = _readingOf(name);
+        final signIn = _signIns[name];
+        final subscription = provider.auth == 'oauth';
+        final needsSignIn =
+            subscription &&
+            (signIn?.state == 'out' || signIn?.state == 'failed');
+        final keptIn = switch (signIn?.kept) {
+          'file' => 'a private file',
+          'keychain' => 'the keychain',
+          _ => '',
+        };
         rows.add(
           Connection(
             kind: ConnectionKind.provider,
             id: name,
             name: name,
             description: '${provider.type} · ${provider.baseURL}',
-            value: _health(name, provider),
-            needsAttention: probe?.error?.isNotEmpty ?? false,
+            value: subscription
+                ? _subscriptionValue(signIn)
+                : _health(name, provider),
+            needsAttention: (probe?.error?.isNotEmpty ?? false) || needsSignIn,
+            signIn: signIn,
             windows: reading?.windows ?? const [],
             balances: reading?.balances ?? const [],
             usageAge: _usage?.ageOf(host),
@@ -1012,15 +1128,20 @@ class ConnectionsModel extends SectionModel<Connection> {
             facts: [
               ('Type', provider.type),
               ('Base URL', provider.baseURL),
-              (
-                'Key',
-                switch (provider.keySource) {
-                  'config' => 'Stored in the user config',
-                  'env' =>
-                    'Read from ${provider.apiKeyEnv ?? 'the environment'}',
-                  _ => 'None set',
-                },
-              ),
+              if (subscription)
+                ('Kept in', keptIn.isEmpty ? 'Unknown' : keptIn)
+              else
+                (
+                  'Key',
+                  switch (provider.keySource) {
+                    'config' => 'Stored in the user config',
+                    'env' =>
+                      'Read from ${provider.apiKeyEnv ?? 'the environment'}',
+                    _ => 'None set',
+                  },
+                ),
+              if (subscription && (signIn?.plan ?? '').isNotEmpty)
+                ('Plan', signIn!.plan!),
               ('Tool calling', provider.toolCalling ? 'Yes' : 'No'),
             ],
           ),
@@ -1028,6 +1149,33 @@ class ConnectionsModel extends SectionModel<Connection> {
       }
     }
     return rows;
+  }
+
+  /// What a subscription provider's row says about its sign-in.
+  String _subscriptionValue(ProviderSignIn? signIn) {
+    if (signIn == null) {
+      return _subscriptionsSupported
+          ? 'Sign-in status unavailable'
+          : 'Subscription sign-in is not available on this host';
+    }
+    switch (signIn.state) {
+      case 'waiting':
+        return 'Waiting for you to approve it';
+      case 'in':
+        final kept = switch (signIn.kept) {
+          'file' => 'a private file',
+          'keychain' => 'the keychain',
+          _ => '',
+        };
+        return kept.isEmpty ? 'Signed in' : 'Signed in, kept in $kept';
+      case 'failed':
+        final message = (signIn.message ?? '').trim();
+        return message.isEmpty ? 'Sign-in failed' : message;
+      case 'out':
+        return 'Signed out';
+      default:
+        return 'Sign-in status unavailable';
+    }
   }
 
   /// The plan reading [name] reported on this host, or null when it has none.

@@ -236,7 +236,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `IconBtn` | An icon-only button | Tooltip is required by its constructor |
 | `SplitBtn` | A button and its menu in one outline | The main part does what its label says, or what was asked last; the chevron opens a `Menu` of the other choices, with the current one marked. The two parts are one control high inside one border, split by a line; on a phone each still takes the 44 target. An empty `label` draws the icon alone, named by `semanticLabel`. It is a wide window's *New* control (see "The top bar above every page" in §10) |
 | `NewButton`, `NewScope` | A phone's *New* | One button with a plus, tooltip "New", that opens a `wide` `Menu` at its right edge: the page's own default first. It is a `TitleButton` (never primary) in a large title's row and an `IconBtn` in a compact `TopBar`, at the far end of the title's row. A `LargeTitleScaffold` under a `NewScope` ends its row with it |
-| `TalkRow` | A thread with Marshal in the Marshal page's list | A status dot, the title, the age in `monoSm` and one line saying where it stands. The selected row is filled. Its menu (rename, close, delete) offers only what the daemon allows. A thread not started reads "New thread" and "Not started", with no age; the same row stands for an agent not started in the Agents list |
+| `TalkRow` | A thread with Marshal in the Marshal page's list | A status dot, the title, the age in `monoSm` and one line saying where it stands. The selected row is filled. Its menu (rename, close, delete) offers only what the daemon allows. A thread not started reads "New thread" and "Not started", with no age; the same row stands for an agent not started in the Agents list. `onIntent` is told once when the pointer has rested on it for `Motion.fast` or when it is pressed, whichever is first, and again only after the pointer leaves; it changes nothing on screen |
 | `Pill` | A small outlined chip | A fact or a setting, never an action that leaves the screen |
 | `ChoiceRow` | A setting that inherits, is on or is off | Its name, what it does, the value in force and where that value comes from, then Inherit / On / Off as plain buttons. The current choice is the one the value names; choosing it again changes nothing. Never a two-state toggle for a value that can inherit |
 | `Dot` | A status dot | The five statuses only; tooltip names the status |
@@ -284,7 +284,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `TriageDeck` | One ask at a time with its progress | D19, D20. A header row with "Needs you · $position of $total" in `label` `warn` and one dot per card up to five on the right, the current one a 16 × 4 bar. Then the card, then an optional `next` as a 12-high lip peeking below in `card` with a border. Advancing slides and fades at `Motion.emphasized`, collapsed under Reduce Motion. A horizontal fling slower than `TriageDeck.flingVelocity` (300 logical pixels a second) does nothing; a faster one left calls `onNext` and right `onPrevious` |
 | `CommandPalette` | The searchable list of places, items and actions | R7. A `card`-filled `Surface` (`Layout.palette` = 560 wide) at most 60% of the window tall, with the scrim behind it. A `Field.search` takes the keyboard; results are grouped under their `label`, each row showing the title (`body`), subtitle (`small` `muted`) and shortcut (`mono`). Every word of the query is a case-insensitive substring of the title and subtitle; ↑/↓ move the selection, Enter runs the entry and closes, Escape closes, and no match says "Nothing matches". Below `Layout.narrow` it fills the screen and names no shortcuts; More's Search opens it, and its "Search agents for …" entry opens the search sheet |
 | `PrCard` | A pull request with its CI | The only way a pull request is shown in a list |
-| `ThreadRow` | A thread in a list | Dot, title, kind icon |
+| `ThreadRow` | A thread in a list | Dot, title, kind icon. `onIntent` is told once when the pointer has rested on it for `Motion.fast` or when it is pressed, whichever is first, and again only after the pointer leaves; it changes nothing on screen |
 | `TurnPrompt` | What the person typed | In a chat (Bubbles), their bubble on the right: `selected` fill, `Radii.sheet` corners with a `Radii.bar` one at its bottom right, at most `Layout.bubble` wide; `note` puts a few words over it ("You steered"). With a `speaker` (Flat) a left-aligned row under a hairline, with the speaker and time; the agent's `TranscriptSpeaker` heads its part of the turn once. Both use the reading role |
 | `AgentBubble` | What the agent said, in a chat | The bubble on the left: `card` fill, one-pixel `border`, the person's corners mirrored, at most `Layout.bubble` wide. It holds the agent's messages and the step it is working on. Never in Flat, and never for anything but the agent |
 | `StepHeader` | A step as one row: its title and what came of it | No number. The title is the agent's headline, else the wire's label. The result is mono at the right, `err` when something failed. Transcript steps keep their type size and indentation as they finish. The running dot marks the current step; its disclosure folds the step's calls |
@@ -638,7 +638,11 @@ test covers each:
 - **Empty** — one sentence saying what would appear here, and one action
   when the screen has one.
 - **Stale** — the last data, plainly marked with its age. Never present old
-  data as current, and never infer failure from a lost connection.
+  data as current, and never infer failure from a lost connection. A
+  conversation that is being reopened says so in a line above its message box
+  (*Reconnecting… You can start typing.*, with how old the messages are), and
+  not over its messages; when it cannot be reopened the same line says why,
+  with *Try again* or *Reopen*, and the saved messages stay.
 - **Error** — what failed, in plain words, and one action to retry.
 - **Unavailable** — the host is unreachable; say when it was last seen. When
   the host answered and a thing on it has nothing to show — a parked worker's

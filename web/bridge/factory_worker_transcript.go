@@ -156,6 +156,13 @@ func (f *Fleet) FactoryWorkerTranscript(ctx context.Context, id string) (contrac
 	if !ok {
 		return contract.FactoryWorkerTranscript{}, ErrUnknownSession
 	}
+	return f.factoryWorkerTranscriptFor(ctx, a), nil
+}
+
+// factoryWorkerTranscriptFor answers FactoryWorkerTranscript for a worker whose
+// record is already found: the saved read builds the same answer from the
+// agent it resolved, so the factory journal is scanned once.
+func (f *Fleet) factoryWorkerTranscriptFor(ctx context.Context, a Agent) contract.FactoryWorkerTranscript {
 	out := contract.FactoryWorkerTranscript{AgentID: a.ID}
 	unavailable := func(reason string) contract.FactoryWorkerTranscript {
 		out.State = transcriptUnavailable
@@ -164,17 +171,17 @@ func (f *Fleet) FactoryWorkerTranscript(ctx context.Context, id string) (contrac
 	}
 	if _, err := f.runtimeForAgent(a.ID); err == nil {
 		out.State = transcriptLive
-		return out, nil
+		return out
 	}
 	if strings.TrimSpace(a.SessionID) == "" {
-		return unavailable("the worker has no saved session"), nil
+		return unavailable("the worker has no saved session")
 	}
 	if a.Workspace != nil {
-		return unavailable("the worker ran in a container, and its history stays inside it while it is not running"), nil
+		return unavailable("the worker ran in a container, and its history stays inside it while it is not running")
 	}
 	dir := strings.TrimSpace(a.Project)
 	if dir == "" {
-		return unavailable("the worker records no project to read its history from"), nil
+		return unavailable("the worker records no project to read its history from")
 	}
 	read := f.readTranscript
 	if read == nil {
@@ -182,16 +189,16 @@ func (f *Fleet) FactoryWorkerTranscript(ctx context.Context, id string) (contrac
 	}
 	raw, err := read(ctx, dir, a.SessionID)
 	if err != nil {
-		return unavailable(firstLine(err.Error())), nil
+		return unavailable(firstLine(err.Error()))
 	}
 	var stack contract.StackSnapshot
 	if err := json.Unmarshal(raw, &stack); err != nil || stack.SessionID != a.SessionID {
-		return unavailable("the stored transcript could not be understood"), nil
+		return unavailable("the stored transcript could not be understood")
 	}
 	out.State = transcriptParked
 	out.Stack = &stack
 	out.ReadAt = f.now().Format(time.RFC3339)
-	return out, nil
+	return out
 }
 
 // factoryWorkerTranscriptRoute serves GET /api/factory/workers/{id}/transcript.

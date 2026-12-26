@@ -26,6 +26,7 @@ class TalkRow extends StatelessWidget {
     this.selected = false,
     this.card = false,
     this.onTap,
+    this.onIntent,
     this.choices,
   });
 
@@ -44,6 +45,10 @@ class TalkRow extends StatelessWidget {
   final bool card;
   final VoidCallback? onTap;
 
+  /// Told once when the pointer has rested on the row long enough (or it is
+  /// pressed) that a person is about to open it (spec F5).
+  final VoidCallback? onIntent;
+
   /// The row's menu, on hover, a secondary click or a long press.
   final List<MenuChoice>? choices;
 
@@ -55,6 +60,7 @@ class TalkRow extends StatelessWidget {
       tooltip: 'Thread menu',
       builder: (context, trailing) => Press(
         onTap: onTap,
+        onIntent: onIntent,
         selected: selected,
         radius: card ? Radii.panel : Radii.control,
         builder: (context, state) => Container(

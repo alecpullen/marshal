@@ -1,0 +1,26 @@
+{
+  "SavedTranscriptSaved": {
+    "sessionId": "s-1",
+    "state": "saved",
+    "stack": {
+      "sessionId": "s-1",
+      "rev": 1,
+      "roots": ["turn:1"],
+      "nodes": [
+        {
+          "id": "turn:1",
+          "kind": "turn"
+        }
+      ]
+    }
+  },
+  "SavedTranscriptLive": {
+    "sessionId": "s-2",
+    "state": "live"
+  },
+  "SavedTranscriptUnavailable": {
+    "sessionId": "s-3",
+    "state": "unavailable",
+    "reason": "the agent has no saved session"
+  }
+}

@@ -42,7 +42,12 @@ class Sidebar extends StatefulWidget {
     this.column = false,
     this.closed,
     this.openEarlier,
+    this.onWarm,
   });
+
+  /// Reads a conversation's transcript ahead of its page (spec F5). Null reads
+  /// none.
+  final Future<void> Function(String host, String sessionId)? onWarm;
 
   /// The project Now and Work show alone, by name, or null for every one.
   final String? projectFilter;
@@ -515,6 +520,9 @@ class _SidebarState extends State<Sidebar> {
     title: thread.title,
     kind: _kind(thread.kind),
     selected: _isOpen(thread),
+    onIntent: widget.onWarm == null
+        ? null
+        : () => widget.onWarm!(thread.host, thread.id),
     onTap: () =>
         _open(Place(PlaceKind.thread, host: thread.host, id: thread.id)),
   );

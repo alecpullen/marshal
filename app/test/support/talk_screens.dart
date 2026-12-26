@@ -614,6 +614,31 @@ StackStore talkOpeningStore() => StackStore(
   fetcher: (_, _) => Completer<StackSnapshot>().future,
 );
 
+/// A store that shows a thread's saved messages while its session opens
+/// (spec F2). With [failed] the open fails and the line says why, with Try
+/// again (spec F3).
+StackStore talkSavedStore({bool failed = false}) {
+  final client = BridgeClient(TalkTransport());
+  final opened = Completer<void>();
+  return StackStore(
+    client,
+    's-1',
+    events: () => client.sessionEvents('s-1'),
+    saved: () async =>
+        SavedTranscript(sessionID: 's-1', state: 'saved', stack: _transcript),
+    opener: () async {
+      if (failed) {
+        throw BridgeFailure(
+          403,
+          '{"error":"This session belongs to someone else."}',
+        );
+      }
+      await opened.future;
+    },
+    fetcher: (_, _) => Completer<StackSnapshot>().future,
+  );
+}
+
 /// A store whose session cannot be opened, with the bridge's words. With
 /// [recover], the next Try again opens it and reads [snapshot].
 StackStore talkFailedStore({bool recover = false, StackSnapshot? snapshot}) {
@@ -844,6 +869,20 @@ Widget talkOpeningScreen({StateKind? state}) => TalkPage(
   storeFor: (_) => talkOpeningStore(),
   onOpen: (_) {},
 );
+
+/// A thread showing its saved messages while its session opens. With [failed]
+/// the open failed and the line above the box says why (spec F2, F3).
+Widget talkReconnectingScreen({StateKind? state, bool failed = false}) =>
+    TalkPage(
+      desk: talkDesk(state: state),
+      host: 'local',
+      id: 't-1',
+      state: state,
+      now: talkNow,
+      asks: const <inbox.Ask>[],
+      storeFor: (_) => talkSavedStore(failed: failed),
+      onOpen: (_) {},
+    );
 
 String _saved(String id, int version) =>
     '{"document":{"id":"$id","version":$version}}';

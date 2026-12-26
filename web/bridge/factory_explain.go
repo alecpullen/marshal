@@ -37,6 +37,9 @@ func factoryExplain(i FactoryItem, actions []string, view factoryItemView) *cont
 	if factoryRepositoryUnreadable(i.Decision) {
 		what = "The item's repository couldn't be read."
 	}
+	if kind == "recovery" && factoryReportUnwritable(i) {
+		what = "The step finished; its report could not be written"
+	}
 	e := &contract.FactoryExplain{
 		What:   what,
 		Cause:  factoryCauseOf(kind, reason),
@@ -101,6 +104,25 @@ func factoryExplain(i FactoryItem, actions []string, view factoryItemView) *cont
 		recommend = factoryExplainDefaultRecommendation(i, admitted)
 	}
 	e.Recommend = recommend
+	if kind == "recovery" && factoryReportUnwritable(i) {
+		// Check again is the recommendation; Change the model comes second, so
+		// moving the route is the next thing a person reaches for when no
+		// approved model could write the report.
+		if recommend == nil && admitted["reconcile"] {
+			e.Recommend = factoryExplainAction("reconcile")
+			recommend = e.Recommend
+		}
+		if admitted["set_route"] {
+			e.Alternatives = append(e.Alternatives, *factoryExplainAction("set_route"))
+		}
+		for _, action := range actions {
+			if (recommend != nil && action == recommend.Kind) || action == "set_route" {
+				continue
+			}
+			e.Alternatives = append(e.Alternatives, *factoryExplainAction(action))
+		}
+		return e
+	}
 	for _, action := range actions {
 		if recommend != nil && action == recommend.Kind {
 			continue
@@ -108,6 +130,15 @@ func factoryExplain(i FactoryItem, actions []string, view factoryItemView) *cont
 		e.Alternatives = append(e.Alternatives, *factoryExplainAction(action))
 	}
 	return e
+}
+
+// factoryReportUnwritable reports whether the stop is a finished step whose
+// report no approved model could write. It reads the effect's journalled
+// failure code, never the decision's prose, so an older journal without the
+// code keeps its own words.
+func factoryReportUnwritable(i FactoryItem) bool {
+	last := factoryLastNonParkEffect(i)
+	return last != nil && last.FailureCode == factoryFailureReportUnwritable
 }
 
 // factoryExplainDefaultRecommendation is the one command a stop kind the plan
@@ -293,7 +324,7 @@ var factoryCausePhrases = []struct {
 		"read stream: context deadline exceeded", "stream stalled",
 		"provider's response was interrupted", "the provider's response was interrupted",
 		"synthesizer reported an incomplete turn", "rate limit", "quota",
-		"malformed report", "invalid worker report", "worker result invalid",
+		"no usage left", "malformed report", "invalid worker report", "worker result invalid",
 	}},
 	{cause: "code", phrases: []string{
 		"review finding", "per review", "should-fix and blocking",

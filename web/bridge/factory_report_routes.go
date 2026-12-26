@@ -98,6 +98,24 @@ func factoryReportRouteName(route json.RawMessage) string {
 	return factoryRouteLabel(route)
 }
 
+// factoryReportModelEvent is the history event a report written by a later
+// approved model adds, or "" when the first choice wrote it. It names the model
+// that wrote the report and why the first choice gave none.
+func factoryReportModelEvent(wrote string, tried []factoryReportTry) string {
+	if len(tried) == 0 || strings.TrimSpace(wrote) == "" || wrote == "-" {
+		return ""
+	}
+	first := tried[0]
+	if first.Model == "" {
+		return ""
+	}
+	why := "did not answer"
+	if first.Limited {
+		why = "has no usage left"
+	}
+	return fmt.Sprintf("%s wrote this report: %s %s", wrote, first.Model, why)
+}
+
 // The provider error renderings a failed report carries. The agent reports its
 // provider's refusal as "provider \"NAME\" returned HTTP <status>: <body>" or a
 // stream error, wrapped in "report synthesis:" and the JSON-RPC error; unlike a

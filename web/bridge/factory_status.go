@@ -50,6 +50,11 @@ const (
 	// is definite, and the implementer catches its checkout up in the round it
 	// is already in (publish never rewinds a branch).
 	factoryFailurePublishRewind = "publish_rewind"
+	// factoryFailureReportUnwritable is a finished worker turn whose report no
+	// approved model could write. The step finished and its work stands; the
+	// outcome stays uncertain only because the report could not be read, and
+	// Check again asks the models again without running the step again.
+	factoryFailureReportUnwritable = "report_unwritable"
 )
 
 // The newest worker's state, as the fleet holds it (legibility spec D1).

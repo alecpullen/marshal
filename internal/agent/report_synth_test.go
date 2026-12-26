@@ -522,8 +522,8 @@ func TestSynthesizeFactoryReportDowngradesOnSchemaRejection(t *testing.T) {
 	)
 	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Done: guard added."})
 
-	if res.Attempts != 2 {
-		t.Fatalf("Attempts = %d, want 2 (the downgrade spends the single retry)", res.Attempts)
+	if res.Attempts != 1 {
+		t.Fatalf("Attempts = %d, want 1 (the downgrade is a mechanism retry, not a model answer)", res.Attempts)
 	}
 	if len(p.reqs) != 2 {
 		t.Fatalf("requests = %d, want 2", len(p.reqs))
@@ -1041,7 +1041,7 @@ func TestOCRAttribution(t *testing.T) {
 				ocrAttributionDisposition("run-1", "f3", "confirmed", "no finding reference", 0),
 				ocrAttributionDisposition("run-1", "zz", "confirmed", "invented id", 1),
 			})
-		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1074,7 +1074,7 @@ func TestOCRAttribution(t *testing.T) {
 				ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 3),
 				ocrAttributionDisposition("run-1", "f2", "duplicate", "same as the other", 2),
 			})
-		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1100,7 +1100,7 @@ func TestOCRAttribution(t *testing.T) {
 		raw := ocrAttributionPayload(t,
 			[]map[string]any{ocrAttributionFinding("should-fix", "bug", "a.go")},
 			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 1)})
-		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1112,7 +1112,7 @@ func TestOCRAttribution(t *testing.T) {
 		bad := ocrAttributionPayload(t,
 			[]map[string]any{ocrAttributionFinding("critical", "bug", "a.go")},
 			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 1)})
-		if _, err := synthesizeParse(bad, acpwire.SynthesizeRoleReviewer, ocrCtx, nil); err == nil {
+		if _, err := synthesizeParse(bad, acpwire.SynthesizeRoleReviewer, ocrCtx, nil, false, ""); err == nil {
 			t.Fatal("an invalid finding severity was accepted because a disposition confirmed it")
 		}
 		for _, d := range res.OCRDispositions {
@@ -1125,7 +1125,7 @@ func TestOCRAttribution(t *testing.T) {
 	t.Run("old replies without dispositions and unrelated fields drop", func(t *testing.T) {
 		old := ocrAttributionPayload(t,
 			[]map[string]any{ocrAttributionFinding("blocking", "bug", "a.go")}, nil)
-		res, err := synthesizeParse(old, acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
+		res, err := synthesizeParse(old, acpwire.SynthesizeRoleReviewer, ocrCtx, nil, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1148,7 +1148,7 @@ func TestOCRAttribution(t *testing.T) {
 		withDisps := ocrAttributionPayload(t,
 			[]map[string]any{ocrAttributionFinding("blocking", "bug", "a.go")},
 			[]map[string]any{ocrAttributionDisposition("run-1", "f1", "confirmed", "verified", 1)})
-		plain, err := synthesizeParse(withDisps, acpwire.SynthesizeRoleReviewer, nil, nil)
+		plain, err := synthesizeParse(withDisps, acpwire.SynthesizeRoleReviewer, nil, nil, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1157,7 +1157,7 @@ func TestOCRAttribution(t *testing.T) {
 		}
 		// An implementer never carries dispositions either.
 		impl := `{"outcome":"complete","summary":"done","question":"","reason":"","choices":[],"personOnly":false,"remaining":[],"leftForPerson":[],"narration":{"issue":"i","approach":"a","existingBehaviour":"","alternatives":"","tradeoffs":"","choice":"","verification":"","limitations":"","excerpts":[]},"ocrDispositions":[]}`
-		implRes, err := synthesizeParse([]byte(impl), acpwire.SynthesizeRoleImplementer, ocrCtx, nil)
+		implRes, err := synthesizeParse([]byte(impl), acpwire.SynthesizeRoleImplementer, ocrCtx, nil, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1184,7 +1184,7 @@ func TestOCRAttribution(t *testing.T) {
 				EarlierFindings: []string{"round 1 [should-fix] earlier (a.go) [id 1/0]"},
 			},
 		}
-		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, params.OCRContext, params.ReviewContext)
+		res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, params.OCRContext, params.ReviewContext, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1221,7 +1221,7 @@ func TestOCRAttributionAcrossHostAndBridge(t *testing.T) {
 			ocrAttributionDisposition("run-1", "f2", "duplicate", "same as the other", 2),
 			ocrAttributionDisposition("run-1", "f3", "confirmed", "points at a dropped nit", 1),
 		})
-	res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
+	res, err := synthesizeParse(raw, acpwire.SynthesizeRoleReviewer, ocrCtx, nil, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1388,7 +1388,7 @@ func TestSynthesizeRepeatReviewRequiresFindingAnswers(t *testing.T) {
 func TestSynthesizeInaccessibleReviewClearsOCRDispositions(t *testing.T) {
 	ocrCtx := &acpwire.SynthesizeOCRContext{RunID: "run-1", EvidenceIDs: []string{"f1"}}
 	raw := `{"outcome":"complete","summary":"Could not read.","reason":"the diff was truncated","inputsAccessible":false,"findings":[],"ocrDispositions":[{"runId":"run-1","evidenceId":"f1","status":"confirmed","reason":"x","finding":0}]}`
-	res, err := synthesizeParse([]byte(raw), acpwire.SynthesizeRoleReviewer, ocrCtx, nil)
+	res, err := synthesizeParse([]byte(raw), acpwire.SynthesizeRoleReviewer, ocrCtx, nil, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1714,7 +1714,7 @@ func TestReviewSynthOCRIsNotAnInput(t *testing.T) {
 func TestSynthesizeImplementerKeepsStepsAndPlainSummary(t *testing.T) {
 	steps := []acpwire.SynthesizePlanStep{{Number: 1, Title: "One"}, {Number: 2, Title: "Two"}}
 	complete := `{"outcome":"complete","summary":"did it","narration":{"issue":"i","approach":"a"},"plainSummary":"Changed X. Left Y.","steps":[{"number":1,"state":"done"}]}`
-	res, err := synthesizeParse([]byte(complete), acpwire.SynthesizeRoleImplementer, nil, nil, steps...)
+	res, err := synthesizeParse([]byte(complete), acpwire.SynthesizeRoleImplementer, nil, nil, false, "", steps...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1722,7 +1722,7 @@ func TestSynthesizeImplementerKeepsStepsAndPlainSummary(t *testing.T) {
 		t.Fatalf("complete result = %+v", res)
 	}
 	partial := `{"outcome":"partial","summary":"did part","remaining":["rest"],"plainSummary":"Did part. Rest left.","steps":[{"number":2,"state":"left"}]}`
-	res, err = synthesizeParse([]byte(partial), acpwire.SynthesizeRoleImplementer, nil, nil, steps...)
+	res, err = synthesizeParse([]byte(partial), acpwire.SynthesizeRoleImplementer, nil, nil, false, "", steps...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1734,7 +1734,7 @@ func TestSynthesizeImplementerKeepsStepsAndPlainSummary(t *testing.T) {
 func TestSynthesizeDropsStepsThatAreNotInTheList(t *testing.T) {
 	steps := []acpwire.SynthesizePlanStep{{Number: 1, Title: "One"}, {Number: 2, Title: "Two"}}
 	raw := `{"outcome":"complete","summary":"did it","narration":{"issue":"i","approach":"a"},"steps":[{"number":9,"state":"done"},{"number":1,"state":"done"},{"number":1,"state":"left"},{"number":2,"state":"maybe"},{"number":2,"state":"left"}]}`
-	res, err := synthesizeParse([]byte(raw), acpwire.SynthesizeRoleImplementer, nil, nil, steps...)
+	res, err := synthesizeParse([]byte(raw), acpwire.SynthesizeRoleImplementer, nil, nil, false, "", steps...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1747,7 +1747,7 @@ func TestSynthesizeDropsStepsThatAreNotInTheList(t *testing.T) {
 func TestSynthesizeReviewerCarriesNoSteps(t *testing.T) {
 	steps := []acpwire.SynthesizePlanStep{{Number: 1, Title: "One"}}
 	raw := `{"outcome":"complete","summary":"looked","inputsAccessible":true,"findings":[],"plainSummary":"x","steps":[{"number":1,"state":"done"}]}`
-	res, err := synthesizeParse([]byte(raw), acpwire.SynthesizeRoleReviewer, nil, nil, steps...)
+	res, err := synthesizeParse([]byte(raw), acpwire.SynthesizeRoleReviewer, nil, nil, false, "", steps...)
 	if err != nil {
 		t.Fatal(err)
 	}

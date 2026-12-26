@@ -46,6 +46,19 @@ func secondLookReport() *FactoryReport {
 	}
 }
 
+// secondLookReviewItem builds the item and the review effect as production
+// does: the review effect carries no round, and the bridge derives it from the
+// round that had started when the review was made.
+func secondLookReviewItem(root string, round int) (FactoryItem, FactoryEffect) {
+	item := FactoryItem{
+		ID:          "item-1",
+		ProjectRoot: root,
+		Rounds:      []FactoryRound{{Number: round, StartedAt: time.Unix(100, 0)}},
+	}
+	effect := FactoryEffect{ID: "effect-1", Kind: "review", CreatedAt: time.Unix(200, 0)}
+	return item, effect
+}
+
 func TestSecondLookOffAsksNothing(t *testing.T) {
 	h, store, root := secondLookFixture(t, "", &FactoryQuickDecisions{Model: "d/clef-2"})
 	var calls atomic.Int32
@@ -53,8 +66,7 @@ func TestSecondLookOffAsksNothing(t *testing.T) {
 		calls.Add(1)
 		return factoryNitAnswer{Model: "d/clef-2", Serious: 0.9}, nil
 	}
-	item := FactoryItem{ID: "item-1", ProjectRoot: root}
-	effect := FactoryEffect{ID: "effect-1", Kind: "review", Round: 1}
+	item, effect := secondLookReviewItem(root, 1)
 	h.afterReviewTurn(context.Background(), item, effect, FactoryOutcome{Report: secondLookReport()}, nil)
 	if calls.Load() != 0 {
 		t.Fatalf("asked %d times, want none", calls.Load())
@@ -77,8 +89,7 @@ func TestSecondLookAsksOnlyNits(t *testing.T) {
 		}
 		return factoryNitAnswer{Model: "d/clef-2", Serious: 0.2}, nil
 	}
-	item := FactoryItem{ID: "item-1", ProjectRoot: root}
-	effect := FactoryEffect{ID: "effect-1", Kind: "review", Round: 2}
+	item, effect := secondLookReviewItem(root, 2)
 	h.afterReviewTurn(context.Background(), item, effect, FactoryOutcome{Report: secondLookReport()}, nil)
 	if len(asked) != 2 {
 		t.Fatalf("asked %d times, want 2 nits", len(asked))
@@ -118,8 +129,7 @@ func TestSecondLookKeepsWhatItHasAtItsTime(t *testing.T) {
 	for _, title := range []string{"one", "two", "three", "four", "slow"} {
 		report.Findings = append(report.Findings, ReviewFinding{Severity: "nit", Title: title, Body: title})
 	}
-	item := FactoryItem{ID: "item-1", ProjectRoot: root}
-	effect := FactoryEffect{ID: "effect-1", Kind: "review", Round: 1}
+	item, effect := secondLookReviewItem(root, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	h.afterReviewTurn(ctx, item, effect, FactoryOutcome{Report: report}, nil)
@@ -137,8 +147,7 @@ func TestSecondLookErrorChangesNothing(t *testing.T) {
 	h.secondLook = func(context.Context, factoryNitRequest) (factoryNitAnswer, error) {
 		return factoryNitAnswer{}, context.DeadlineExceeded
 	}
-	item := FactoryItem{ID: "item-1", ProjectRoot: root}
-	effect := FactoryEffect{ID: "effect-1", Kind: "review", Round: 1}
+	item, effect := secondLookReviewItem(root, 1)
 	out := FactoryOutcome{Report: secondLookReport()}
 	before := out.Report.Outcome
 	h.afterReviewTurn(context.Background(), item, effect, out, nil)

@@ -208,7 +208,11 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
 
   ItemSecondLookModel? _secondLookFor(String host, String itemId) {
     final client = widget.factory.clientFor(host);
-    if (client == null) return _secondLook;
+    // Without a client, another item's cached answers must not be applied to
+    // this one's findings by index (spec O7).
+    if (client == null) {
+      return _secondLook?.itemId == itemId ? _secondLook : null;
+    }
     if (_secondLook == null || _secondLook!.itemId != itemId) {
       _secondLook?.removeListener(_changed);
       _secondLook?.dispose();

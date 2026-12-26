@@ -135,6 +135,14 @@ func (h *factoryLocalHost) secondLookNits(ctx context.Context, item FactoryItem,
 	if mode != "record" && mode != "on" {
 		return
 	}
+	// A review's effect carries no round; the round it belongs to is the one
+	// the bridge resolves for it, as everywhere else.
+	round, ok := factoryRoundForEffect(item, effect)
+	if !ok {
+		slog.Default().Warn("webbridge: no round for a review's second look", "item", item.ID, "effect", effect.ID)
+		return
+	}
+	roundNumber := round.Number
 	store := h.fleet.factory.store
 	settings, _, err := store.HostSettings()
 	if err != nil || settings.QuickDecisions == nil {
@@ -177,7 +185,7 @@ func (h *factoryLocalHost) secondLookNits(ctx context.Context, item FactoryItem,
 				if err != nil {
 					if ctx.Err() == nil {
 						slog.Default().Warn("webbridge: asking about a review nit",
-							"item", item.ID, "round", effect.Round, "index", job.index, "err", err)
+							"item", item.ID, "round", roundNumber, "index", job.index, "err", err)
 					}
 					continue
 				}
@@ -209,7 +217,7 @@ done:
 		indexes = append(indexes, index)
 	}
 	sort.Ints(indexes)
-	rec := factorySecondLookRecord{Round: effect.Round, EffectID: effect.ID}
+	rec := factorySecondLookRecord{Round: roundNumber, EffectID: effect.ID}
 	nits := make([]FactoryNitSecondLook, 0, len(indexes))
 	for _, index := range indexes {
 		ans := answers[index]
@@ -225,7 +233,7 @@ done:
 	}
 	rec.Nits = nits
 	if err := factoryWriteSecondLook(store.dir, item.ID, rec); err != nil {
-		slog.Default().Warn("webbridge: keeping a review's second look", "item", item.ID, "round", effect.Round, "err", err)
+		slog.Default().Warn("webbridge: keeping a review's second look", "item", item.ID, "round", roundNumber, "err", err)
 	}
 }
 

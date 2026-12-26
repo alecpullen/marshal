@@ -781,6 +781,17 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 			// The queue names the items a need or a not-alongside wait waits
 			// for, so the status carries them (design D3).
 			_, st.WaitingItems = queue.waiting(item)
+			if len(st.WaitingItems) == 0 && st.WaitingOn == contract.FactoryWaitingNeed {
+				// A finished item the queue names no need for still waits for
+				// the needs that keep it from ready (W1).
+				st.WaitingItems = queue.readyNeeds(item)
+			}
+		}
+		if next == "" && st.WaitingOn == contract.FactoryWaitingNeed && st.WaitingReason == "" {
+			if ids := queue.readyNeeds(item); len(ids) > 0 {
+				// A held or paused need has said more above and wins.
+				st.WaitingReason = readyNeedsReason(queue.needView(), ids)
+			}
 		}
 		// The plan change the person has to answer travels with the status so
 		// a client opens the one thing being asked without reading the item's

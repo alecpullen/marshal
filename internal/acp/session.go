@@ -211,8 +211,10 @@ type sessionParams struct {
 	// project. Honored by session/new only, and only when ExternalAgent names
 	// one: the session keeps it.
 	ExternalAgentProject string `json:"externalAgentProject,omitempty"`
-	// Policy, when present, sets the new session's approval mode and
-	// pre-approved commands. Honored by session/new only.
+	// Policy, when present, sets the session's approval mode and pre-approved
+	// commands. Honored by session/new, session/load and session/resume. A
+	// live session that a load adopts keeps its own mode: the policy applies
+	// only to a runtime the call starts.
 	Policy *PolicyParams `json:"policy,omitempty"`
 	// SubagentSettings, when present, is a resolved child-settings snapshot
 	// bound to this session only: whether agent.run is offered, the model
@@ -672,6 +674,31 @@ func (m *SessionManager) replace(ctx context.Context, replaces, name string) (an
 	return SessionResponse{SessionID: newID, InteractionState: sessionInteractionState(rt)}, nil
 }
 
+// validatePolicyParam checks a lifecycle call's policy before any runtime is
+// started or any session is replaced. A nil policy has nothing to check.
+func validatePolicyParam(pp *PolicyParams) (interaction.Patch, error) {
+	if pp == nil {
+		return interaction.Patch{}, nil
+	}
+	return pp.validate()
+}
+
+// applyStartPolicy applies a validated policy to a runtime that a load or a
+// resume has just started. When it fails the new runtime is closed and nothing
+// is published, as session/new does. A nil policy changes nothing.
+func (m *SessionManager) applyStartPolicy(rt *app.Runtime, pp *PolicyParams, patch interaction.Patch) error {
+	if pp == nil {
+		return nil
+	}
+	if err := applyPolicy(rt, pp, patch); err != nil {
+		sCtx, sCancel := shutdownCtx()
+		defer sCancel()
+		_ = m.closeRuntimeOnce(sCtx, rt)
+		return err
+	}
+	return nil
+}
+
 // Load handles session/load. It validates the params, cancels and closes
 // any pre-existing runtime for the same id, starts a new runtime with
 // WithExistingSession, publishes it, and synchronously replays the active
@@ -686,6 +713,10 @@ func (m *SessionManager) Load(ctx context.Context, params json.RawMessage) (any,
 		return nil, err
 	}
 	p, err := m.decodeLifecycleParams(params, "session/load", true)
+	if err != nil {
+		return nil, err
+	}
+	policyPatch, err := validatePolicyParam(p.Policy)
 	if err != nil {
 		return nil, err
 	}
@@ -711,6 +742,9 @@ func (m *SessionManager) Load(ctx context.Context, params json.RawMessage) (any,
 	if err != nil {
 		return nil, routingStartError(err)
 	}
+	if err := m.applyStartPolicy(rt, p.Policy, policyPatch); err != nil {
+		return nil, err
+	}
 	m.publishReplacement(ctx, rt.SessionID, rt)
 	if err := m.replay(ctx, rt); err != nil {
 		return nil, err
@@ -732,6 +766,10 @@ func (m *SessionManager) Resume(ctx context.Context, params json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
+	policyPatch, err := validatePolicyParam(p.Policy)
+	if err != nil {
+		return nil, err
+	}
 	// Adopted for Load's reason, and without its replay: session/resume must
 	// not send the transcript, but the session it names is equally the host's
 	// to keep serving (fast restart, R2).
@@ -748,6 +786,9 @@ func (m *SessionManager) Resume(ctx context.Context, params json.RawMessage) (an
 	rt, err := m.startRuntime(ctx, p, append(routingOptions(p.Routing), app.WithExistingSession(p.SessionID))...)
 	if err != nil {
 		return nil, routingStartError(err)
+	}
+	if err := m.applyStartPolicy(rt, p.Policy, policyPatch); err != nil {
+		return nil, err
 	}
 	m.publishReplacement(ctx, rt.SessionID, rt)
 	return map[string]any{}, nil

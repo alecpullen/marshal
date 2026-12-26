@@ -22,7 +22,15 @@ class MenuChoice {
     this.explanation, {
     required this.onSelect,
     this.selected = false,
-  });
+  }) : place = false;
+
+  /// A choice that opens another page rather than picking a value: drawn in
+  /// `accent`, under a line that parts it from the choices before it. It never
+  /// carries the check.
+  const MenuChoice.place(this.name, {required this.onSelect})
+    : explanation = '',
+      selected = false,
+      place = true;
 
   final String name;
   final String explanation;
@@ -30,6 +38,9 @@ class MenuChoice {
 
   /// Whether this is the value in use now.
   final bool selected;
+
+  /// Whether this choice opens another page ([MenuChoice.place]).
+  final bool place;
 }
 
 /// A popover of choices (design-system.md §5). Each item is a name and one
@@ -82,6 +93,14 @@ class Menu extends StatefulWidget {
 
 class _MenuState extends State<Menu> {
   final _controller = MenuController();
+
+  /// The gap a popover of [width] keeps to the left and right edges of a window
+  /// [window] wide: `Space.s8`, or half of what is left when there is less.
+  static double _edge(double window, double width) {
+    final room = (window - width) / 2;
+    if (room <= 0) return 0;
+    return room < Space.s8 ? room : Space.s8;
+  }
 
   /// The open popover's focus, so the keyboard reaches its choices and
   /// Escape reaches the popover rather than whatever opened it.
@@ -151,10 +170,15 @@ class _MenuState extends State<Menu> {
         final e = Ember.of(context);
         final below = info.anchorRect.bottomLeft + const Offset(0, Space.s4);
         final width = widget.wide ? Layout.menuWide : Menu.width;
+        final edge = _edge(info.overlaySize.width, width);
+        final upper = (info.overlaySize.width - width - edge).clamp(
+          0.0,
+          double.infinity,
+        );
         final left =
             (widget.alignEnd ? info.anchorRect.right - width : below.dx).clamp(
-              0.0,
-              (info.overlaySize.width - width).clamp(0.0, double.infinity),
+              edge,
+              upper,
             );
         // A menu whose anchor sits in the lower half of the window grows
         // upward: a popover drawn below a composer at the foot of the screen
@@ -220,7 +244,13 @@ class _MenuState extends State<Menu> {
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: [
-                                        for (final choice in widget.choices)
+                                        for (final (i, choice)
+                                            in widget.choices.indexed) ...[
+                                          if (i > 0 && choice.place) ...[
+                                            const SizedBox(height: Space.s4),
+                                            const Hairline(),
+                                            const SizedBox(height: Space.s4),
+                                          ],
                                           _Item(
                                             choice,
                                             onSelect: choice.onSelect == null
@@ -230,6 +260,7 @@ class _MenuState extends State<Menu> {
                                                     choice.onSelect!();
                                                   },
                                           ),
+                                        ],
                                       ],
                                     ),
                                   ),
@@ -295,7 +326,11 @@ class _Item extends StatelessWidget {
                 children: [
                   Text(
                     choice.name,
-                    style: onSelect == null ? e.body.tint(e.muted) : e.body,
+                    style: onSelect == null
+                        ? e.body.tint(e.muted)
+                        : choice.place
+                        ? e.body.tint(e.accent)
+                        : e.body,
                   ),
                   if (choice.explanation.isNotEmpty)
                     Text(choice.explanation, style: e.small.tint(e.muted)),

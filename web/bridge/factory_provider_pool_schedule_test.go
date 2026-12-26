@@ -1778,3 +1778,69 @@ func TestTheReasonNamesTheProviderWithNoRoom(t *testing.T) {
 		t.Fatalf("reason = %q, want %q", e.PoolReason, want)
 	}
 }
+
+// TestItemPoolRouteIsTheNewestTurns proves the status names only the route the
+// item's newest implement or review turn drew: a turn after a pool turn that
+// drew from no pool, as a pinned item's does, reports no route and no reason,
+// and the reverse order reports the route.
+func TestItemPoolRouteIsTheNewestTurns(t *testing.T) {
+	route := &FactoryProviderPoolRoute{Model: "alpha/model", Thinking: "high"}
+	pinnedAfterPool := FactoryItem{ID: "i1", Effects: []FactoryEffect{
+		{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", PoolRoute: route, PoolReason: "the only route"},
+		{ID: "implement-2", Kind: "implement", Status: "completed", WorkerRole: "implementer", PoolReason: "pinned"},
+	}}
+	if got := factoryItemPoolRoute(pinnedAfterPool); got != nil {
+		t.Fatalf("route = %+v, want nil: the newest turn drew from no pool", got)
+	}
+	if got := factoryItemPoolReason(pinnedAfterPool); got != "" {
+		t.Fatalf("reason = %q, want none: the newest turn drew from no pool", got)
+	}
+
+	poolAfterPinned := FactoryItem{ID: "i2", Effects: []FactoryEffect{
+		{ID: "implement-1", Kind: "implement", Status: "completed", WorkerRole: "implementer", PoolReason: "pinned"},
+		{ID: "implement-2", Kind: "implement", Status: "completed", WorkerRole: "implementer", PoolRoute: route, PoolReason: "the only route"},
+	}}
+	got := factoryItemPoolRoute(poolAfterPinned)
+	if got == nil || *got != *route {
+		t.Fatalf("route = %+v, want %+v", got, route)
+	}
+	if got := factoryItemPoolReason(poolAfterPinned); got != "the only route" {
+		t.Fatalf("reason = %q, want %q", got, "the only route")
+	}
+}
+
+// TestItemPoolRouteSkipsOtherSteps proves steps that are not implement or
+// review steps — publish, park — do not hide the newest pooled turn's route.
+func TestItemPoolRouteSkipsOtherSteps(t *testing.T) {
+	route := &FactoryProviderPoolRoute{Model: "alpha/model", Thinking: "high"}
+	item := FactoryItem{ID: "i1", Effects: []FactoryEffect{
+		{ID: "implement", Kind: "implement", Status: "completed", WorkerRole: "implementer", PoolRoute: route, PoolReason: "the only route"},
+		{ID: "publish", Kind: "publish", Status: "completed", WorkerRole: "implementer"},
+		{ID: "park", Kind: "park", Status: "completed", WorkerRole: "reviewer"},
+	}}
+	got := factoryItemPoolRoute(item)
+	if got == nil || *got != *route {
+		t.Fatalf("route = %+v, want %+v", got, route)
+	}
+	if got := factoryItemPoolReason(item); got != "the only route" {
+		t.Fatalf("reason = %q, want %q", got, "the only route")
+	}
+}
+
+// TestItemPoolRouteKeepsTurnRoutePastRouteLessSpawn proves an implementer spawn
+// that drew no pool route — a spawn on the Marshal models — leaves the newest
+// turn's route standing: the item is still on its pool while the worker starts.
+func TestItemPoolRouteKeepsTurnRoutePastRouteLessSpawn(t *testing.T) {
+	route := &FactoryProviderPoolRoute{Model: "alpha/model", Thinking: "high"}
+	item := FactoryItem{ID: "i1", Effects: []FactoryEffect{
+		{ID: "implement", Kind: "implement", Status: "completed", WorkerRole: "implementer", PoolRoute: route, PoolReason: "the only route"},
+		{ID: "spawn", Kind: "spawn", Status: "completed", WorkerRole: "implementer"},
+	}}
+	got := factoryItemPoolRoute(item)
+	if got == nil || *got != *route {
+		t.Fatalf("route = %+v, want %+v", got, route)
+	}
+	if got := factoryItemPoolReason(item); got != "the only route" {
+		t.Fatalf("reason = %q, want %q", got, "the only route")
+	}
+}

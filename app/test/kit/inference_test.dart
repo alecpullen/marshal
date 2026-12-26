@@ -160,6 +160,21 @@ void main() {
     expect(find.bySemanticsLabel(RegExp(r'^Openscale, Next')), findsOneWidget);
   });
 
+  testWidgets('Next is drawn in the ready colour', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 360,
+        child: OrderList(
+          name: 'High',
+          items: [OrderItem(id: 'a', title: 'Openscale', next: true)],
+        ),
+      ),
+    );
+    final pill = tester.widget<Pill>(find.byType(Pill));
+    expect(pill.status, Status.ready);
+  });
+
   testWidgets('a long state wraps and nothing overflows at 320', (
     tester,
   ) async {

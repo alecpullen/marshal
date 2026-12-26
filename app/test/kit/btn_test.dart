@@ -107,4 +107,38 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'a field shows its value at the left and its chevron at the right',
+    (tester) async {
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 300,
+          child: Btn('Haiku', opens: true, expand: true, onTap: () {}),
+        ),
+      );
+      final button = tester.getRect(find.byType(Btn));
+      final label = tester.getRect(find.text('Haiku'));
+      final chevron = tester.getRect(find.byIcon(Glyphs.chevron_down));
+      expect(button.width, 300);
+      expect(button.height, Sizes.control);
+      expect(label.left - button.left, lessThanOrEqualTo(Space.s16));
+      expect(button.right - chevron.right, lessThanOrEqualTo(Space.s16));
+    },
+  );
+
+  testWidgets('a field takes the touch height on a phone', (tester) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 300,
+        child: Btn('Haiku', opens: true, expand: true, onTap: () {}),
+      ),
+      width: 390,
+    );
+    final button = tester.getRect(find.byType(Btn));
+    expect(button.height, Sizes.touch);
+    expect(button.width, 300);
+  });
 }

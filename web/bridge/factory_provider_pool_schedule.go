@@ -55,15 +55,19 @@ func factoryPooledTurn(kind string) bool {
 	return kind == "implement" || kind == "review"
 }
 
-// factoryItemPoolRoute is the route the item's newest pooled turn runs on: the
-// newest implement or review effect's selected route, or nil when the item has
-// none (factory provider pools design). It is what the item's status reports so
-// a Studio screen says which model the turn runs on instead of inferring it.
+// factoryItemPoolRoute is the route the item's newest implement or review turn
+// drew from its pool, or nil when that turn drew from none: a turn from before
+// the item was pinned to a model does not name the route it runs on now. An
+// implementer spawn decides only when it drew a pool route of its own: a spawn
+// on the Marshal models has none and leaves the newest turn's route standing.
 func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if !factoryPoolChoosesAt(e) || e.PoolRoute == nil {
+		if !factoryPooledTurn(e.Kind) && !(e.Kind == "spawn" && e.WorkerRole == "implementer" && e.PoolRoute != nil) {
 			continue
+		}
+		if e.PoolRoute == nil {
+			return nil
 		}
 		route := *e.PoolRoute
 		return &route
@@ -72,12 +76,15 @@ func factoryItemPoolRoute(item FactoryItem) *FactoryProviderPoolRoute {
 }
 
 // factoryItemPoolReason is the PoolReason of the turn factoryItemPoolRoute
-// names, or "" when the item has no pooled route (background lanes D4).
+// names, or "" when that turn drew from no pool (background lanes D4).
 func factoryItemPoolReason(item FactoryItem) string {
 	for n := len(item.Effects) - 1; n >= 0; n-- {
 		e := item.Effects[n]
-		if !factoryPoolChoosesAt(e) || e.PoolRoute == nil {
+		if !factoryPooledTurn(e.Kind) && !(e.Kind == "spawn" && e.WorkerRole == "implementer" && e.PoolRoute != nil) {
 			continue
+		}
+		if e.PoolRoute == nil {
+			return ""
 		}
 		return e.PoolReason
 	}

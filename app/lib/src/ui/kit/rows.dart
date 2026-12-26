@@ -30,10 +30,12 @@ class RowItem {
     this.value,
     this.spark,
     this.trailing,
+    this.control,
     this.onTap,
     this.mono = false,
     this.selected = false,
-  }) : planned = false;
+  }) : assert(value == null || control == null),
+       planned = false;
 
   /// A capability that does not exist yet, drawn as a disabled row with
   /// [description] saying so (design-system.md §7).
@@ -41,6 +43,7 @@ class RowItem {
     : value = null,
       spark = null,
       trailing = null,
+      control = null,
       onTap = null,
       mono = false,
       selected = false,
@@ -57,6 +60,10 @@ class RowItem {
   /// entry's priority pill. Null draws nothing, so a row without one is
   /// unchanged.
   final Widget? trailing;
+
+  /// A control at the row's right end, in the place of [value]: a `Toggle` that
+  /// sets what the row names. A row gives a [value] or a control, never both.
+  final Widget? control;
 
   final VoidCallback? onTap;
 
@@ -187,6 +194,10 @@ class _Row extends StatelessWidget {
                       style: e.small.tint(e.muted),
                     ),
                   ),
+                ],
+                if (row.control case final control?) ...[
+                  const SizedBox(width: Space.s12),
+                  control,
                 ],
                 if (state.enabled) ...[
                   const SizedBox(width: Space.s8),

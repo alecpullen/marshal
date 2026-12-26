@@ -241,8 +241,7 @@ class _PictureReviewBody extends StatelessWidget {
           RowItem(
             name: 'Look at the screens Argos took',
             description: 'Check changed screens for clear faults',
-            value: state.enabled ? 'On' : 'Off',
-            trailing: Toggle(
+            control: Toggle(
               value: state.enabled,
               tooltip: 'Look at the screens Argos took',
               onChanged: (value) {

@@ -953,7 +953,7 @@ func factoryReason(err error) string {
 // factoryTurnCollectingReason is what a status says while the factory is
 // collecting a live worker's turn that kept running through a restart: the step
 // is in flight again, and nothing about it is the person's to decide.
-const factoryTurnCollectingReason = "the turn kept running through a restart; collecting it"
+const factoryTurnCollectingReason = "Marshal restarted while this step was running; it is finishing"
 
 // factoryCollectingTurn reports what the journal says while the recovery pass is
 // collecting the item's newest effect, or "" when it is not.

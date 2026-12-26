@@ -58,6 +58,7 @@ Future<void> _open(
   OrderSide side = OrderSide.builds,
   OrderAddition? editing,
   ValueNotifier<Object?>? answer,
+  double width = 800,
 }) async {
   await pumpKit(
     tester,
@@ -76,6 +77,7 @@ Future<void> _open(
         },
       ),
     ),
+    width: width,
   );
   await tester.tap(find.text('Open'));
   await tester.pumpAndSettle();
@@ -203,6 +205,17 @@ void main() {
     await tester.tap(find.text('Ollama Cloud'));
     await tester.pumpAndSettle();
     expect(find.text('Model'), findsNothing);
+  });
+
+  testWidgets('Model and Effort are as wide as the sheet', (tester) async {
+    await _open(tester, additions: const [_claude], width: 390);
+    await tester.tap(find.text('Claude agent'));
+    await tester.pumpAndSettle();
+    final rows = tester.getRect(find.byType(Rows).first);
+    final model = tester.getRect(find.widgetWithText(Btn, 'Choose a model'));
+    final effort = tester.getRect(find.widgetWithText(Btn, "The model's own"));
+    expect(model.width, moreOrLessEquals(rows.width, epsilon: 0.5));
+    expect(effort.width, moreOrLessEquals(rows.width, epsilon: 0.5));
   });
 
   testWidgets('the sheet closed answers nothing', (tester) async {

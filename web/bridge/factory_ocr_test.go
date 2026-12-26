@@ -639,7 +639,7 @@ func TestFactoryOCRWorkerRebind(t *testing.T) {
 		ctx, cancel := testContext(t)
 		defer cancel()
 		if err := reg.LoadFleetRoutedOCR(ctx, AgentPath("/w"), "s1", nil,
-			&factoryOCRWorkerBinding{Project: "/p", Worker: "reviewer:spawn-s1"}); err != nil {
+			&factoryOCRWorkerBinding{Project: "/p", Worker: "reviewer:spawn-s1"}, nil); err != nil {
 			t.Fatalf("load: %v", err)
 		}
 		reg.resumeAll()

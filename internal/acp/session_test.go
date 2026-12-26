@@ -2200,3 +2200,121 @@ func TestServiceRefusesUnknownAndStatelessRuntimes(t *testing.T) {
 		t.Fatalf("Service built %p over a runtime with no state", sess)
 	}
 }
+
+// lifecycleTestParams is a session/load or session/resume blob for the
+// policy tests: the session id, a working directory, and an optional policy.
+func lifecycleTestParams(t *testing.T, policyJSON string) json.RawMessage {
+	t.Helper()
+	cwd, _ := filepath.Abs(t.TempDir())
+	body := `{"cwd":"` + cwd + `","sessionId":"sess_policy","mcpServers":[]`
+	if policyJSON != "" {
+		body += `,"policy":` + policyJSON
+	}
+	return json.RawMessage(body + `}`)
+}
+
+// TestSessionLoadAppliesPolicy pins that a load starts its runtime in the mode
+// the policy names, Auto included.
+func TestSessionLoadAppliesPolicy(t *testing.T) {
+	rt := policyTestRuntime()
+	m := policyTestManager(t, rt)
+
+	if _, err := m.Load(context.Background(), lifecycleTestParams(t, `{"mode":"act","auto":true}`)); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if st := rt.State.InteractionState(); st.Mode != "act" || !st.Auto {
+		t.Fatalf("interaction = %+v, want act with auto", st)
+	}
+}
+
+// TestSessionResumeAppliesPolicy pins that a resume starts its runtime in Ask
+// with the verify grant, and no Auto.
+func TestSessionResumeAppliesPolicy(t *testing.T) {
+	rt := policyTestRuntime()
+	m := policyTestManager(t, rt)
+
+	if _, err := m.Resume(context.Background(), lifecycleTestParams(t, `{"mode":"ask","auto":false,"verify":true}`)); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if st := rt.State.InteractionState(); st.Mode != "ask" || st.Auto || !st.Verify {
+		t.Fatalf("interaction = %+v, want ask with verify and no auto", st)
+	}
+}
+
+// TestSessionLoadRejectsInvalidPolicyBeforeReplacing pins that a refused policy
+// leaves the session the host already holds untouched: it is not closed, and
+// no new runtime is started for it.
+func TestSessionLoadRejectsInvalidPolicyBeforeReplacing(t *testing.T) {
+	var closed atomic.Int64
+	var started atomic.Int64
+	rt := policyTestRuntime()
+	m := NewSessionManager(SessionManagerConfig{
+		StartRuntime: func(ctx context.Context, opts ...app.Option) (*app.Runtime, error) {
+			started.Add(1)
+			return rt, nil
+		},
+		CloseRuntime: func(ctx context.Context, r *app.Runtime) error { closed.Add(1); return nil },
+		Notify:       func(method string, params any) error { return nil },
+	})
+	m.SetTurnCanceller(noopCancel())
+	if _, err := m.Create(context.Background(), policyNewParams(t, "")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	startedBefore := started.Load()
+
+	_, err := m.Load(context.Background(), lifecycleTestParams(t, `{"mode":"ask","auto":true}`))
+	if err == nil {
+		t.Fatal("Load with ask and auto was accepted, want a refusal")
+	}
+	if closed.Load() != 0 {
+		t.Fatalf("the held runtime was closed %d times, want 0", closed.Load())
+	}
+	if started.Load() != startedBefore {
+		t.Fatal("a refused policy must not start a runtime")
+	}
+	if got, ok := m.Get(rt.SessionID); !ok || got != rt {
+		t.Fatal("the session the host held should still be published")
+	}
+}
+
+// TestSessionLoadWithoutPolicyChangesNothing pins that a load that sends no
+// policy leaves the mode the runtime was configured with.
+func TestSessionLoadWithoutPolicyChangesNothing(t *testing.T) {
+	rt := policyTestRuntime()
+	before := rt.State.InteractionState()
+	m := policyTestManager(t, rt)
+
+	if _, err := m.Load(context.Background(), lifecycleTestParams(t, "")); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if after := rt.State.InteractionState(); after.Mode != before.Mode || after.Auto != before.Auto {
+		t.Fatalf("interaction = %+v, want the configured %+v", after, before)
+	}
+}
+
+// TestAnAdoptedSessionKeepsItsMode pins that a listening host adopting a live
+// session does not apply a policy the load carries: the session keeps the mode
+// it is running in.
+func TestAnAdoptedSessionKeepsItsMode(t *testing.T) {
+	rt := policyTestRuntime()
+	m := NewSessionManager(SessionManagerConfig{
+		StartRuntime: fakeStartFixed(rt),
+		CloseRuntime: noopClose(),
+		Notify:       func(method string, params any) error { return nil },
+		Listening:    true,
+	})
+	m.SetTurnCanceller(noopCancel())
+	if _, err := m.Create(context.Background(), policyNewParams(t, `{"mode":"act"}`)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got := rt.State.InteractionState().Mode; got != "act" {
+		t.Fatalf("mode after create = %q, want act", got)
+	}
+
+	if _, err := m.Load(context.Background(), lifecycleTestParams(t, `{"mode":"ask"}`)); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := rt.State.InteractionState().Mode; got != "act" {
+		t.Fatalf("mode after adopting load = %q, want act", got)
+	}
+}

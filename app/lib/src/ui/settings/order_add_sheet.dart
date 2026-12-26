@@ -178,6 +178,7 @@ class _OrderSheetState extends State<_OrderSheet> {
                   ? 'Choose a model'
                   : modelDisplayName(choice.model),
               opens: true,
+              expand: true,
               onTap: _models.length > 12
                   ? () => unawaited(_pickModel())
                   : toggle,
@@ -205,6 +206,7 @@ class _OrderSheetState extends State<_OrderSheet> {
             anchor: (context, toggle) => Btn(
               _thinking.isEmpty ? "The model's own" : _thinking,
               opens: true,
+              expand: true,
               onTap: toggle,
             ),
           ),

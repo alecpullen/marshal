@@ -8,6 +8,7 @@ import 'age.dart';
 import 'attention.dart';
 import 'factory_priority.dart';
 import 'inbox_model.dart';
+import 'local_time.dart';
 import 'inference_model.dart' show modelName, providerOfModel;
 import 'merge_order.dart';
 import 'merge_phase.dart';
@@ -533,16 +534,18 @@ List<ActivityEntry> activityOf(FactoryItem item) {
       () {
         final message = event.message.trim();
         final sentence = activitySentence(item, event);
+        final text = sentence ?? (message.isEmpty ? event.kind : message);
+        final detail =
+            _policyAnswerAlternatives(item, event) ??
+            (sentence != null && message.isNotEmpty ? message : event.kind);
         return ActivityEntry(
           who: whoActed(item, event),
-          text: sentence ?? (message.isEmpty ? event.kind : message),
+          text: localTimesIn(text),
           // The bridge's own words stay beside a sentence as its evidence;
           // with no sentence they are the entry, so the kind is the detail.
           // A policy answer is the exception: its evidence is the options it
           // passed over, which the card that offered them took with it.
-          detail:
-              _policyAnswerAlternatives(item, event) ??
-              (sentence != null && message.isNotEmpty ? message : event.kind),
+          detail: localTimesIn(detail),
           auto: event.auto ?? false,
           at: DateTime.tryParse(event.at),
         );
@@ -1120,7 +1123,10 @@ ConflictView? conflictOfItem(FactoryItem item) {
   }
   final decision = item.decision;
   if (decision != null) {
-    return ConflictView(ConflictState.needsYou, decision.reason.trim());
+    return ConflictView(
+      ConflictState.needsYou,
+      localTimesIn(decision.reason.trim()),
+    );
   }
   return ConflictView(ConflictState.repairing, history[found].message.trim());
 }
@@ -2035,7 +2041,7 @@ List<Ask> asksOf(
     // can no longer wait for, or by stopping the item. The body is the
     // bridge's own sentence, which names the need and says what the two
     // choices are, so nothing is re-worded here.
-    final reason = decision.reason.trim();
+    final reason = localTimesIn(decision.reason.trim());
     asks.add(
       Ask(
         host: host,
@@ -2060,7 +2066,7 @@ List<Ask> asksOf(
     );
   } else if (decision != null && item.state != 'stopping') {
     final stopped = workerIDOf(item);
-    final reason = decision.reason.trim();
+    final reason = localTimesIn(decision.reason.trim());
     // The bridge's cause refines the kind where one kind covers more than one
     // situation, and the last effect names the step a failure was in
     // (factory-legibility D2, D3). Without a status the kind alone is read, so
@@ -2439,7 +2445,7 @@ Ask _questionAsk(
   DateTime since,
 ) {
   final choices = decision.choices ?? const <FactoryChoice>[];
-  final reason = decision.reason.trim();
+  final reason = localTimesIn(decision.reason.trim());
   return Ask(
     host: host,
     id: '${item.id}:decision',
@@ -2485,8 +2491,10 @@ Ask _findingDisputeAsk(
 ) {
   final reason = decision.reason.trim();
   final cut = reason.indexOf(':');
-  final title = (cut < 0 ? reason : reason.substring(0, cut)).trim();
-  final body = cut < 0 ? '' : reason.substring(cut + 1).trim();
+  final title = localTimesIn(
+    (cut < 0 ? reason : reason.substring(0, cut)).trim(),
+  );
+  final body = cut < 0 ? '' : localTimesIn(reason.substring(cut + 1).trim());
   var labels = [
     for (final choice in decision.choices ?? const <FactoryChoice>[])
       choice.label.trim(),
@@ -4755,7 +4763,7 @@ class WorkItemView {
       version: item.version,
       decisionID: item.decision?.id ?? '',
       decisionKind: item.decision?.kind ?? '',
-      decisionReason: item.decision?.reason ?? '',
+      decisionReason: localTimesIn(item.decision?.reason ?? ''),
       stoppedByCause: isStoppedByCause(item, status),
       stopCause: (status?.cause ?? '').trim(),
       listedReady: mergePhase == null && isListedReady(item, status),

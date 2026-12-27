@@ -13,7 +13,7 @@ import '../client/contract.g.dart';
 import 'factory_priority.dart';
 import 'factory_hold.dart';
 import 'inference_model.dart' show providerOfModel;
-import 'local_time.dart' show deviceTime;
+import 'local_time.dart' show deviceTime, localTimesIn;
 import 'floor_model.dart'
     show
         FloorModel,
@@ -1004,7 +1004,7 @@ String _nowLine(
       final decision = item.decision;
       final question = _firstLine(decision?.question ?? '');
       if (question.isNotEmpty) return question;
-      final reason = _firstLine(decision?.reason ?? '');
+      final reason = localTimesIn(_firstLine(decision?.reason ?? ''));
       if (reason.isNotEmpty) return reason;
       // An item with no decision waits on its worker agent's own request when
       // the bridge's queue says so: the row says what is asked, in the words

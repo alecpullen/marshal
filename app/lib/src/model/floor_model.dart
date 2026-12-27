@@ -7,6 +7,7 @@ import 'dag_model.dart';
 import 'factory_hold.dart';
 import 'factory_priority.dart';
 import 'hosts_model.dart' show HostDrain, HostDrainControl;
+import 'local_time.dart';
 import 'merge_phase.dart';
 import 'nav_model.dart' show projectName;
 import 'overview_model.dart' show HostCapacity, SpendSummary;
@@ -2381,7 +2382,7 @@ String _summaryLabel(
   if (decision != null) {
     final question = decision.question.trim();
     if (question.isNotEmpty) return question;
-    final reason = decision.reason.trim();
+    final reason = localTimesIn(decision.reason.trim());
     if (reason.isNotEmpty) return reason;
     return 'Decision needed';
   }

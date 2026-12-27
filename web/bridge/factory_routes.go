@@ -165,7 +165,7 @@ func factoryUnsettledEffectText(e *FactoryEffect, verb string) string {
 // Validation runs before any write, which is what makes "an invalid route
 // changes nothing" a structural fact rather than a hope: a request naming a
 // model the host cannot run is refused before the first item is read.
-func (a *factoryAPI) changeFactoryRoutes(ctx context.Context, req contract.FactoryRouteChangeRequest) (contract.FactoryRouteChangeResult, error) {
+func (a *factoryAPI) changeFactoryRoutes(ctx context.Context, req contract.FactoryRouteChangeRequest, auto factoryRouteAuto) (contract.FactoryRouteChangeResult, error) {
 	sel, err := factoryRouteSetSelectionOf(req.Routes)
 	if err != nil {
 		return contract.FactoryRouteChangeResult{}, err
@@ -182,6 +182,7 @@ func (a *factoryAPI) changeFactoryRoutes(ctx context.Context, req contract.Facto
 	if a.controller == nil {
 		return contract.FactoryRouteChangeResult{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}
+	sel.auto = auto
 	result := a.controller.ChangeRoutes(sel, factoryRouteFilter{ProjectRoot: req.ProjectRoot, ItemIDs: req.ItemIDs}, req.RequestID, req.Reason)
 	// The plan keeps request identity out of an item's FactoryEvent: that
 	// event's kind and message are the journal's fixed vocabulary. The bridge

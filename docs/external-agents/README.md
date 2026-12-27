@@ -493,8 +493,11 @@ lets the agent run there, so nobody is asked to allow the checkout.
 Marshal's subagent settings do not apply to an external agent's worker: none are
 sent to it, and its prompt has no delegation section. An agent that asks before
 commands waits for a person to answer its requests unless the item has Auto on.
-A change to the agent or its options starts a new worker, as a route change
-already does.
+A person who changes an approved item's implementer to an agent turns Auto on
+with it, and the item's history says so; changing it back to a Marshal model
+restores the Auto the item had. The factory's own route changes and an MCP
+client's never turn it on. A change to the agent or its options starts a new
+worker, as a route change already does.
 
 A host's pool, the priority lists on the Order page, may also hold an agent
 route such as `agent:claude/haiku`, with `thinking` as the agent's effort. This

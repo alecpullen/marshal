@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
@@ -7,6 +9,7 @@ import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 import 'package:marshal_app/src/ui/factory/agents_tab.dart';
+import 'package:marshal_app/src/ui/factory/overview_sections.dart';
 import 'package:marshal_app/src/ui/factory/plan_change_card.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
@@ -16,6 +19,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import '../../model/support.dart';
 import '../../support/floor_list.dart';
 import '../../support/kit.dart';
+import '../../support/overview_fixtures.dart';
 import '../../support/pulls.dart';
 
 /// The work item page (D11–D13): the priority row, the tabs, the Overview
@@ -610,5 +614,217 @@ void main() {
         reason: 'the Now fact "$label" is not a card on the page',
       );
     }
+  });
+
+  testWidgets('the switch is off by default', (tester) async {
+    await pumpKit(
+      tester,
+      overviewScreen(
+        OverviewStage.building,
+        review: overviewReviewFixture(canChange: true),
+        onSetReview: (_) async {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+    expect(find.text('Skip the review if everything passes'), findsOneWidget);
+    expect(tester.widget<Toggle>(find.byType(Toggle)).value, isFalse);
+  });
+
+  testWidgets('the switch sends the choice', (tester) async {
+    bool? sent;
+    await pumpKit(
+      tester,
+      overviewScreen(
+        OverviewStage.building,
+        review: overviewReviewFixture(canChange: true),
+        onSetReview: (value) async => sent = value,
+      ),
+      width: 1000,
+      height: 2400,
+    );
+    await tester.tap(find.byType(Toggle));
+    await tester.pump();
+    await tester.pump();
+    expect(sent, isTrue);
+  });
+
+  testWidgets('a ready item cannot change it', (tester) async {
+    await pumpKit(
+      tester,
+      overviewScreen(
+        OverviewStage.ready,
+        review: overviewReviewFixture(skipIfClean: true, canChange: false),
+        onSetReview: (_) async {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+    expect(
+      find.text('This cannot change once the item is ready.'),
+      findsOneWidget,
+    );
+    expect(tester.widget<Toggle>(find.byType(Toggle)).onChanged, isNull);
+  });
+
+  testWidgets('a skipped round says it was not reviewed', (tester) async {
+    await pumpKit(
+      tester,
+      overviewScreen(
+        OverviewStage.review,
+        review: overviewReviewFixture(
+          skipIfClean: true,
+          canChange: true,
+          line: 'Not reviewed, by your choice.',
+        ),
+        onSetReview: (_) async {},
+      ),
+      width: 1000,
+      height: 2400,
+    );
+    expect(find.text('Not reviewed, by your choice.'), findsOneWidget);
+  });
+
+  testWidgets('an older daemon shows no Review part', (tester) async {
+    await pumpKit(
+      tester,
+      overviewScreen(OverviewStage.building),
+      width: 1000,
+      height: 2400,
+    );
+    expect(find.text('Skip the review if everything passes'), findsNothing);
+  });
+
+  testWidgets('approve waits for the switch', (tester) async {
+    final gate = Completer<void>();
+    var approved = false;
+    await pumpKit(
+      tester,
+      overviewScreen(
+        OverviewStage.review,
+        item: factoryItem(
+          id: 'wo-overview',
+          title: 'A draft',
+          state: 'draft',
+          plan: '## Task 1: one\nDo it.\n',
+        ),
+        review: overviewReviewFixture(canChange: true),
+        onSetReview: (_) => gate.future,
+        onApprove: () async => approved = true,
+      ),
+      width: 1000,
+      height: 2400,
+    );
+    final cardToggle = find.descendant(
+      of: find.byType(AskCard),
+      matching: find.byType(Toggle),
+    );
+    await tester.tap(cardToggle);
+    await tester.pump();
+    await tester.tap(find.text('Approve and start'));
+    await tester.pump();
+    expect(approved, isFalse);
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Approve and start'));
+    await tester.pump();
+    await tester.pump();
+    expect(approved, isTrue);
+  });
+
+  testWidgets('approve waits for the page switch too', (tester) async {
+    final gate = Completer<void>();
+    var approved = false;
+    await pumpKit(
+      tester,
+      overviewScreen(
+        OverviewStage.review,
+        item: factoryItem(
+          id: 'wo-overview',
+          title: 'A draft',
+          state: 'draft',
+          plan: '## Task 1: one\nDo it.\n',
+        ),
+        review: overviewReviewFixture(canChange: true),
+        onSetReview: (_) => gate.future,
+        onApprove: () async => approved = true,
+      ),
+      width: 1000,
+      height: 2400,
+    );
+    // On a draft the page draws the switch twice: in the approval card and in
+    // the page's Review part. The page's own switch gates the approval too,
+    // and while it sends neither switch can send a second change.
+    expect(find.byType(OverviewReview), findsNWidgets(2));
+    final pageToggle = find.descendant(
+      of: find.byType(OverviewReview).last,
+      matching: find.byType(Toggle),
+    );
+    await tester.tap(pageToggle);
+    await tester.pump();
+    final cardToggle = find.descendant(
+      of: find.byType(AskCard),
+      matching: find.byType(Toggle),
+    );
+    expect(tester.widget<Toggle>(cardToggle).onChanged, isNull);
+    await tester.tap(find.text('Approve and start'));
+    await tester.pump();
+    expect(approved, isFalse);
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Approve and start'));
+    await tester.pump();
+    await tester.pump();
+    expect(approved, isTrue);
+  });
+
+  testWidgets('a refused switch goes back and says why', (tester) async {
+    await pumpKit(
+      tester,
+      overviewScreen(
+        OverviewStage.building,
+        review: overviewReviewFixture(canChange: true),
+        onSetReview: (_) async => throw Exception('The daemon refused it.'),
+      ),
+      width: 1000,
+      height: 2400,
+    );
+    await tester.tap(find.byType(Toggle));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<Toggle>(find.byType(Toggle)).value, isFalse);
+    expect(find.textContaining('The daemon refused it.'), findsOneWidget);
+  });
+
+  testWidgets('the switch keeps its choice until the daemon answers', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    var review = overviewReviewFixture(canChange: true);
+    late StateSetter rebuild;
+    await pumpKit(
+      tester,
+      StatefulBuilder(
+        builder: (context, setState) {
+          rebuild = setState;
+          return OverviewReview(review: review, onChanged: (_) => gate.future);
+        },
+      ),
+      width: 1000,
+      height: 2400,
+    );
+    await tester.tap(find.byType(Toggle));
+    await tester.pump();
+    expect(tester.widget<Toggle>(find.byType(Toggle)).value, isTrue);
+    gate.complete();
+    await tester.pump();
+    // The send answered, but the overview has not carried the new choice yet:
+    // the switch keeps showing what the person chose.
+    expect(tester.widget<Toggle>(find.byType(Toggle)).value, isTrue);
+    rebuild(() => review = overviewReviewFixture(skipIfClean: true));
+    await tester.pump();
+    expect(tester.widget<Toggle>(find.byType(Toggle)).value, isTrue);
   });
 }

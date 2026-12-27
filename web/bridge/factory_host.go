@@ -59,6 +59,9 @@ type factoryPrePushRun struct {
 	Error      string
 	Output     string
 	Confirmed  bool
+	// PlanEvidence is what the factory saw of the pushed head against its
+	// plan, when the item's review choice is on.
+	PlanEvidence *FactoryPlanEvidence
 }
 
 // factoryHost names every operation the factory performs on a worker or its
@@ -537,6 +540,8 @@ func (h *factoryLocalHost) PrePush(ctx context.Context, item FactoryItem, effect
 	run := factoryPrePushRun{Check: out.PrePush}
 	if stopped {
 		run.StopReason, run.Error, run.Output, run.Confirmed = out.StopReason, out.Error, out.Output, out.Confirmed
+	} else if item.ReviewChoice != nil && item.ReviewChoice.SkipIfClean {
+		run.PlanEvidence = h.factoryPrePushPlanEvidence(ctx, item, a.Project, base, head, &out)
 	}
 	return run, nil
 }

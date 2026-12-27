@@ -152,7 +152,7 @@ func TestAPinnedRouteForOthersIsRefused(t *testing.T) {
 		Routes: contract.FactoryRouteSet{
 			Implementer: json.RawMessage(`{"model":"alpha/model"}`),
 		},
-	})
+	}, factoryRouteAutoMoved)
 	if err == nil || !strings.Contains(err.Error(), "alpha is for other people") {
 		t.Fatalf("bulk change as bob = %v, want the pinned route refusal", err)
 	}
@@ -201,7 +201,7 @@ func TestARouteChangeChecksOnlyWhatItNames(t *testing.T) {
 		Routes: contract.FactoryRouteSet{
 			Reviewer: json.RawMessage(`{"model":"test/model"}`),
 		},
-	}); err != nil {
+	}, factoryRouteAutoMoved); err != nil {
 		t.Fatalf("bulk change naming only an open route = %v, want success", err)
 	}
 }

@@ -2826,6 +2826,23 @@ class FactoryStore extends ChangeNotifier {
     }),
   );
 
+  /// Sets whether the review is skipped when the plan was followed and the
+  /// checks pass, with the `set_review` command. Only a person may choose it;
+  /// a refusal is thrown so the switch can say it and go back.
+  Future<FactoryItem> setReview(
+    String host,
+    String id, {
+    required bool skipIfClean,
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'set_review',
+      'review': {'skipIfClean': skipIfClean},
+    }),
+    rethrowConflict: true,
+  );
+
   /// Sets several items' priorities in one all-or-nothing request (D5): how a
   /// submission or a selection is moved to a tier together, keeping the items
   /// in their current queue order.

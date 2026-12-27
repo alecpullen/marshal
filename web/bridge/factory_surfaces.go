@@ -91,6 +91,11 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	"move": {
 		StudioOnly: "moving an item between hosts is an operator's placement decision made from the Studio's Floor; no client capability covers moving it",
 	},
+	// set_review is whether a review is skipped when everything passes: the
+	// person's decision, which an agent may only suggest in the plan.
+	"set_review": {
+		StudioOnly: "whether a review is skipped is the person's decision; an agent may only suggest it in the plan",
+	},
 
 	// The queue's order, its edges and its tiers. Three commands a person
 	// makes about how work is ordered, each with the tool named for it.

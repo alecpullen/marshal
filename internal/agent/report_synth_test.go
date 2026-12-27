@@ -1779,3 +1779,26 @@ func TestSynthesizeUserPromptListsStepsBeyondThePlanCut(t *testing.T) {
 		t.Fatalf("prompt does not list the plan steps:\n%s", prompt)
 	}
 }
+
+func TestSynthesizePlanDifferencesEmptyIsNotNull(t *testing.T) {
+	payload := `{
+  "outcome": "complete",
+  "summary": "Added the retry guard.",
+  "question": "",
+  "reason": "",
+  "narration": {"issue": "i", "approach": "a", "existingBehaviour": "", "alternatives": "", "tradeoffs": "", "choice": "", "verification": "", "limitations": "", "excerpts": []},
+  "planDifferences": []
+}`
+	p := newSynthProvider(synthCapsStructured, synthStep{text: payload})
+	res := mustSynth(t, p, acpwire.SynthesizeReportParams{Role: "implementer", FinalMessage: "Done."})
+	if res.PlanDifferences == nil || len(res.PlanDifferences) != 0 {
+		t.Fatalf("PlanDifferences = %#v, want an empty non-nil list", res.PlanDifferences)
+	}
+	wire, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wire), `"planDifferences":[]`) {
+		t.Fatalf("wire bytes = %s, want \"planDifferences\":[]", wire)
+	}
+}

@@ -12759,6 +12759,7 @@ class FactoryReport {
     this.findingResponses,
     this.plainSummary,
     this.steps,
+    this.planMatch,
   });
 
   final String operationID;
@@ -12830,6 +12831,8 @@ class FactoryReport {
   final String? plainSummary;
   /// Steps is what the report says of each plan step, by number, each once.
   final List<FactoryStepReport>? steps;
+  /// PlanMatch is what a builder's report says about following the plan.
+  final FactoryPlanMatch? planMatch;
 
   factory FactoryReport.fromJson(Map<String, dynamic> json) {
     return FactoryReport(
@@ -12879,6 +12882,10 @@ class FactoryReport {
       steps: _listOrNull(
         json['steps'],
         (value) => _object(value, FactoryStepReport.fromJson),
+      ),
+      planMatch: _objectOrNull(
+        json['planMatch'],
+        FactoryPlanMatch.fromJson,
       ),
     );
   }
@@ -12939,6 +12946,154 @@ class FactoryReport {
         for (final value in steps!) value.toJson(),
       ];
     }
+    if (planMatch != null) {
+      json['planMatch'] = planMatch!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryReviewChoice is a person's choice to skip the review if everything passes.
+class FactoryReviewChoice {
+  const FactoryReviewChoice({
+    required this.skipIfClean,
+    this.by,
+    required this.at,
+  });
+
+  final bool skipIfClean;
+  final Actor? by;
+  final String at;
+
+  factory FactoryReviewChoice.fromJson(Map<String, dynamic> json) {
+    return FactoryReviewChoice(
+      skipIfClean: json['skipIfClean'] as bool,
+      by: _objectOrNull(
+        json['by'],
+        Actor.fromJson,
+      ),
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['skipIfClean'] = skipIfClean;
+    if (by != null) {
+      json['by'] = by!.toJson();
+    }
+    json['at'] = at;
+    return json;
+  }
+}
+
+/// FactoryPlanEvidence is what the factory saw of a pushed head against its plan.
+class FactoryPlanEvidence {
+  const FactoryPlanEvidence({
+    required this.baseSHA,
+    required this.headSHA,
+    this.unplanned,
+    this.unplannedCount,
+    this.commands,
+    this.checked,
+  });
+
+  final String baseSHA;
+  final String headSHA;
+  /// Unplanned is the changed files no step names, at most 20, and
+  /// UnplannedCount is all of them.
+  final List<String>? unplanned;
+  final int? unplannedCount;
+  /// Commands is each of the plan's own test commands that ran.
+  final List<FactoryPrePush>? commands;
+  /// Checked says a check the factory ran itself passed on this head.
+  final bool? checked;
+
+  factory FactoryPlanEvidence.fromJson(Map<String, dynamic> json) {
+    return FactoryPlanEvidence(
+      baseSHA: json['baseSha'] as String,
+      headSHA: json['headSha'] as String,
+      unplanned: _listOrNull(
+        json['unplanned'],
+        (value) => value as String,
+      ),
+      unplannedCount: (json['unplannedCount'] as num?)?.toInt(),
+      commands: _listOrNull(
+        json['commands'],
+        (value) => _object(value, FactoryPrePush.fromJson),
+      ),
+      checked: json['checked'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['baseSha'] = baseSHA;
+    json['headSha'] = headSHA;
+    if (unplanned != null) {
+      json['unplanned'] = unplanned!;
+    }
+    if (unplannedCount != null) {
+      json['unplannedCount'] = unplannedCount;
+    }
+    if (commands != null) {
+      json['commands'] = [
+        for (final value in commands!) value.toJson(),
+      ];
+    }
+    if (checked != null) {
+      json['checked'] = checked;
+    }
+    return json;
+  }
+}
+
+/// FactoryReviewSkip records that a round's review was skipped at one head.
+class FactoryReviewSkip {
+  const FactoryReviewSkip({
+    required this.headSHA,
+    required this.at,
+  });
+
+  final String headSHA;
+  final String at;
+
+  factory FactoryReviewSkip.fromJson(Map<String, dynamic> json) {
+    return FactoryReviewSkip(
+      headSHA: json['headSha'] as String,
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['headSha'] = headSHA;
+    json['at'] = at;
+    return json;
+  }
+}
+
+/// FactoryPlanMatch is what a builder's report says about following the plan.
+/// Nil on a report that predates it, which counts as "not said".
+class FactoryPlanMatch {
+  const FactoryPlanMatch({
+    required this.differences,
+  });
+
+  final List<String> differences;
+
+  factory FactoryPlanMatch.fromJson(Map<String, dynamic> json) {
+    return FactoryPlanMatch(
+      differences: _list(
+        json['differences'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['differences'] = differences;
     return json;
   }
 }
@@ -13326,6 +13481,8 @@ class FactoryRound {
     this.stepCommits,
     this.freshRuns,
     this.freshRunFrom,
+    this.planEvidence,
+    this.reviewSkip,
   });
 
   final int number;
@@ -13396,6 +13553,10 @@ class FactoryRound {
   /// FreshRunFrom is the head a fresh run was asked for while the head it
   /// makes has not appeared. The head adopted in its place keeps FreshRuns.
   final String? freshRunFrom;
+  /// PlanEvidence is what the factory saw of this round's head against its plan.
+  final FactoryPlanEvidence? planEvidence;
+  /// ReviewSkip records that this round's review was skipped at one head.
+  final FactoryReviewSkip? reviewSkip;
 
   factory FactoryRound.fromJson(Map<String, dynamic> json) {
     return FactoryRound(
@@ -13458,6 +13619,14 @@ class FactoryRound {
         (value) => _object(value, FactoryCheckKey.fromJson),
       ),
       freshRunFrom: json['freshRunFrom'] as String?,
+      planEvidence: _objectOrNull(
+        json['planEvidence'],
+        FactoryPlanEvidence.fromJson,
+      ),
+      reviewSkip: _objectOrNull(
+        json['reviewSkip'],
+        FactoryReviewSkip.fromJson,
+      ),
     );
   }
 
@@ -13517,6 +13686,12 @@ class FactoryRound {
     }
     if (freshRunFrom != null) {
       json['freshRunFrom'] = freshRunFrom;
+    }
+    if (planEvidence != null) {
+      json['planEvidence'] = planEvidence!.toJson();
+    }
+    if (reviewSkip != null) {
+      json['reviewSkip'] = reviewSkip!.toJson();
     }
     return json;
   }
@@ -14569,6 +14744,7 @@ class FactoryOutcome {
     this.changedPaths,
     this.verification,
     this.stepCommits,
+    this.planEvidence,
   });
 
   final String effectID;
@@ -14617,6 +14793,9 @@ class FactoryOutcome {
   final List<FactoryCriterionEvidence>? verification;
   /// StepCommits is the plan steps the branch's commits name at the end of the turn.
   final List<FactoryStepCommit>? stepCommits;
+  /// PlanEvidence is the plan evidence taken before a publish or an update,
+  /// copied onto the round where it names the round's head.
+  final FactoryPlanEvidence? planEvidence;
 
   factory FactoryOutcome.fromJson(Map<String, dynamic> json) {
     return FactoryOutcome(
@@ -14664,6 +14843,10 @@ class FactoryOutcome {
         json['stepCommits'],
         (value) => _object(value, FactoryStepCommit.fromJson),
       ),
+      planEvidence: _objectOrNull(
+        json['planEvidence'],
+        FactoryPlanEvidence.fromJson,
+      ),
     );
   }
 
@@ -14703,6 +14886,9 @@ class FactoryOutcome {
       json['stepCommits'] = [
         for (final value in stepCommits!) value.toJson(),
       ];
+    }
+    if (planEvidence != null) {
+      json['planEvidence'] = planEvidence!.toJson();
     }
     return json;
   }
@@ -15368,6 +15554,7 @@ class FactoryItem {
     this.leftForPerson,
     this.roundCauses,
     this.verification,
+    this.reviewChoice,
     this.checksWaived,
   });
 
@@ -15475,6 +15662,8 @@ class FactoryItem {
   /// counting as the current candidate's pass. It is appended last and omitted
   /// when empty, so an item journalled before criteria ran keeps its bytes.
   final List<FactoryCriterionEvidence>? verification;
+  /// ReviewChoice is a person's choice to skip the review if everything passes.
+  final FactoryReviewChoice? reviewChoice;
   /// ChecksWaived is the required checks a person let this item go on without,
   /// because its forge can never report them. (FactoryItem)
   final List<FactoryCheckKey>? checksWaived;
@@ -15581,6 +15770,10 @@ class FactoryItem {
         json['verification'],
         (value) => _object(value, FactoryCriterionEvidence.fromJson),
       ),
+      reviewChoice: _objectOrNull(
+        json['reviewChoice'],
+        FactoryReviewChoice.fromJson,
+      ),
       checksWaived: _listOrNull(
         json['checksWaived'],
         (value) => _object(value, FactoryCheckKey.fromJson),
@@ -15674,6 +15867,9 @@ class FactoryItem {
       json['verification'] = [
         for (final value in verification!) value.toJson(),
       ];
+    }
+    if (reviewChoice != null) {
+      json['reviewChoice'] = reviewChoice!.toJson();
     }
     if (checksWaived != null) {
       json['checksWaived'] = [
@@ -16045,6 +16241,7 @@ class FactoryItemSummary {
     this.blockedQueuedCount,
     this.blockedQueuedIDs,
     this.signals,
+    this.reviewChoice,
   });
 
   final String id;
@@ -16127,6 +16324,9 @@ class FactoryItemSummary {
   /// or one repair round left before the cap. Computed read-only from the
   /// journal.
   final List<FactorySignal>? signals;
+  /// ReviewChoice is the person's choice to skip the review when everything
+  /// passes, as the item carries it, so a list surface shows it too.
+  final FactoryReviewChoice? reviewChoice;
 
   factory FactoryItemSummary.fromJson(Map<String, dynamic> json) {
     return FactoryItemSummary(
@@ -16233,6 +16433,10 @@ class FactoryItemSummary {
         json['signals'],
         (value) => _object(value, FactorySignal.fromJson),
       ),
+      reviewChoice: _objectOrNull(
+        json['reviewChoice'],
+        FactoryReviewChoice.fromJson,
+      ),
     );
   }
 
@@ -16323,6 +16527,9 @@ class FactoryItemSummary {
       json['signals'] = [
         for (final value in signals!) value.toJson(),
       ];
+    }
+    if (reviewChoice != null) {
+      json['reviewChoice'] = reviewChoice!.toJson();
     }
     return json;
   }
@@ -16428,6 +16635,7 @@ class FactoryCommand {
     this.head,
     this.followUpReviewerRouting,
     this.move,
+    this.review,
   });
 
   final String requestID;
@@ -16499,6 +16707,9 @@ class FactoryCommand {
   /// H5, decision 5). Every other kind leaves it nil, so a command those
   /// kinds do not carry marshals as it always did.
   final FactoryMoveCommand? move;
+  /// Review is the structured payload of the `set_review` command: whether a
+  /// review is skipped when everything passes.
+  final FactoryReviewCommand? review;
 
   factory FactoryCommand.fromJson(Map<String, dynamic> json) {
     return FactoryCommand(
@@ -16547,6 +16758,10 @@ class FactoryCommand {
       move: _objectOrNull(
         json['move'],
         FactoryMoveCommand.fromJson,
+      ),
+      review: _objectOrNull(
+        json['review'],
+        FactoryReviewCommand.fromJson,
       ),
     );
   }
@@ -16597,6 +16812,30 @@ class FactoryCommand {
     if (move != null) {
       json['move'] = move!.toJson();
     }
+    if (review != null) {
+      json['review'] = review!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryReviewCommand is the payload of a person's `set_review` command.
+class FactoryReviewCommand {
+  const FactoryReviewCommand({
+    required this.skipIfClean,
+  });
+
+  final bool skipIfClean;
+
+  factory FactoryReviewCommand.fromJson(Map<String, dynamic> json) {
+    return FactoryReviewCommand(
+      skipIfClean: json['skipIfClean'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['skipIfClean'] = skipIfClean;
     return json;
   }
 }
@@ -20439,6 +20678,7 @@ class FactoryItemOverview {
     required this.steps,
     required this.rounds,
     required this.workers,
+    this.review,
   });
 
   final String itemID;
@@ -20450,6 +20690,8 @@ class FactoryItemOverview {
   final List<FactoryOverviewStep> steps;
   final List<FactoryOverviewRound> rounds;
   final List<FactoryOverviewWorker> workers;
+  /// Review is the item's Review part. It is absent once the item is over.
+  final FactoryOverviewReview? review;
 
   factory FactoryItemOverview.fromJson(Map<String, dynamic> json) {
     return FactoryItemOverview(
@@ -20475,6 +20717,10 @@ class FactoryItemOverview {
         json['workers'],
         (value) => _object(value, FactoryOverviewWorker.fromJson),
       ),
+      review: _objectOrNull(
+        json['review'],
+        FactoryOverviewReview.fromJson,
+      ),
     );
   }
 
@@ -20497,6 +20743,69 @@ class FactoryItemOverview {
     json['workers'] = [
       for (final value in workers) value.toJson(),
     ];
+    if (review != null) {
+      json['review'] = review!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryOverviewReview is the item's Review part. It is absent once the item is over.
+class FactoryOverviewReview {
+  const FactoryOverviewReview({
+    required this.skipIfClean,
+    this.suggested,
+    required this.canChange,
+    this.commands,
+    this.unrunnable,
+    this.line,
+  });
+
+  final bool skipIfClean;
+  /// Suggested says the plan asks for it.
+  final bool? suggested;
+  /// CanChange is false once the item is ready. It has no omitempty, so a
+  /// ready item's false reaches the Studio instead of being read as absent.
+  final bool canChange;
+  /// Commands is what the factory will run itself; Unrunnable is what it cannot.
+  final List<String>? commands;
+  final List<String>? unrunnable;
+  /// Line is what happened: skipped, or why a review runs anyway.
+  final String? line;
+
+  factory FactoryOverviewReview.fromJson(Map<String, dynamic> json) {
+    return FactoryOverviewReview(
+      skipIfClean: json['skipIfClean'] as bool,
+      suggested: json['suggested'] as bool?,
+      canChange: json['canChange'] as bool,
+      commands: _listOrNull(
+        json['commands'],
+        (value) => value as String,
+      ),
+      unrunnable: _listOrNull(
+        json['unrunnable'],
+        (value) => value as String,
+      ),
+      line: json['line'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['skipIfClean'] = skipIfClean;
+    if (suggested != null) {
+      json['suggested'] = suggested;
+    }
+    json['canChange'] = canChange;
+    if (commands != null) {
+      json['commands'] = commands!;
+    }
+    if (unrunnable != null) {
+      json['unrunnable'] = unrunnable!;
+    }
+    if (line != null) {
+      json['line'] = line;
+    }
     return json;
   }
 }

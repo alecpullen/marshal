@@ -1903,6 +1903,122 @@ void main() {
     view.dispose();
     controller.dispose();
   });
+
+  testWidgets('a message another page sent is drawn as waiting', (
+    tester,
+  ) async {
+    final store = await _pumpWaiting(tester, waiting: ['Also check the phone']);
+    expect(find.text('Also check the phone'), findsOneWidget);
+    expect(find.text('Waiting for the current step'), findsOneWidget);
+    expect(find.byType(PendingMessage), findsOneWidget);
+    store.dispose();
+  });
+
+  testWidgets('a message this page sent is drawn once', (tester) async {
+    final store = await _pumpWaiting(
+      tester,
+      waiting: ['Also check the phone'],
+      outgoing: [_outgoing('Also check the phone', steer: true)],
+    );
+    expect(find.text('Also check the phone'), findsOneWidget);
+    expect(find.byType(PendingMessage), findsOneWidget);
+    store.dispose();
+  });
+
+  testWidgets('two equal messages are drawn twice', (tester) async {
+    final store = await _pumpWaiting(
+      tester,
+      waiting: ['Also check the phone', 'Also check the phone'],
+      outgoing: [_outgoing('Also check the phone', steer: true)],
+    );
+    expect(find.text('Also check the phone'), findsNWidgets(2));
+    expect(find.byType(PendingMessage), findsNWidgets(2));
+    store.dispose();
+  });
+
+  testWidgets('a kept message in an idle session says when it is read', (
+    tester,
+  ) async {
+    final store = await _pumpWaiting(
+      tester,
+      waiting: ['Also check the phone'],
+      running: false,
+    );
+    expect(find.text('Also check the phone'), findsOneWidget);
+    expect(find.text('Read with your next message'), findsOneWidget);
+    store.dispose();
+  });
+
+  testWidgets('a waiting message leaves when the band stops carrying it', (
+    tester,
+  ) async {
+    final store = await _pumpWaiting(tester, waiting: ['Also check the phone']);
+    expect(find.text('Also check the phone'), findsOneWidget);
+
+    store.onUpdate({
+      'kind': 'stack_patch',
+      'rev': 2,
+      'baseRev': 1,
+      'roots': const <String>[],
+      'upsert': [
+        {
+          'id': 'band',
+          'kind': 'band',
+          'band': {'done': 0, 'total': 0},
+        },
+      ],
+    });
+    await tester.pump();
+
+    expect(find.text('Also check the phone'), findsNothing);
+    expect(find.byType(PendingMessage), findsNothing);
+    store.dispose();
+  });
+}
+
+Outgoing _outgoing(String text, {bool steer = false}) =>
+    Outgoing(text: text, steer: steer, at: DateTime.utc(2026, 12, 10, 9, 29));
+
+/// A transcript with no rows, drawing the messages [waiting] as the band
+/// carries them.
+Future<StackStore> _pumpWaiting(
+  WidgetTester tester, {
+  List<String> waiting = const [],
+  List<Outgoing> outgoing = const [],
+  bool running = true,
+}) async {
+  final store = StackStore.seeded(
+    StackSnapshot(
+      sessionID: 's-1',
+      rev: 1,
+      roots: const [],
+      nodes: [
+        WireNode(
+          id: 'band',
+          kind: 'band',
+          band: WireBand(done: 0, total: 0, waiting: waiting),
+        ),
+      ],
+    ),
+  );
+  final view = ThreadViewState();
+  for (final out in outgoing) {
+    view.addOutgoing(out);
+  }
+  await tester.pumpWidget(
+    EmberApp(
+      brightness: Brightness.light,
+      home: Transcript(
+        kind: TranscriptKind.chat,
+        store: store,
+        view: view,
+        running: running,
+        now: DateTime.utc(2026, 12, 10, 9, 30),
+      ),
+    ),
+  );
+  await tester.pump();
+  return store;
 }
 
 /// Several turns, taller than a phone-sized window, so a list at its live end

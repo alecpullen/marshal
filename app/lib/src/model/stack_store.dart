@@ -277,6 +277,14 @@ class StackStore extends ChangeNotifier {
   /// the reason — a session's owner, say — is not replaced by a generic one.
   String? get failure => _failure;
 
+  /// The band node's id: pinned outside the roots, so a transcript walk skips
+  /// it while the store still holds what it carries.
+  static const String bandId = 'band';
+
+  /// The messages the agent has not read yet, oldest first, as the bridge
+  /// holds them. Empty for a daemon that does not say.
+  List<String> get waiting => _nodes[bandId]?.band?.waiting ?? const [];
+
   /// The node with [id], or null when the tree does not hold it.
   WireNode? node(String id) => _nodes[id];
 

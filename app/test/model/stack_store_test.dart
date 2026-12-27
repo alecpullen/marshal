@@ -786,6 +786,40 @@ void main() {
     store.dispose();
   });
 
+  test('the waiting messages are read from the band, oldest first', () {
+    final store = StackStore.seeded(
+      const StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: ['turn:1'],
+        nodes: [
+          WireNode(id: 'turn:1', kind: 'turn'),
+          WireNode(
+            id: 'band',
+            kind: 'band',
+            band: WireBand(
+              done: 0,
+              total: 0,
+              waiting: ['Also check the phone', 'Then the docs'],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    expect(store.waiting, ['Also check the phone', 'Then the docs']);
+    store.dispose();
+  });
+
+  test('a store whose bridge does not say has no waiting messages', () {
+    final store = StackStore.seeded(
+      const StackSnapshot(sessionID: 's-1', rev: 1, roots: [], nodes: []),
+    );
+
+    expect(store.waiting, isEmpty);
+    store.dispose();
+  });
+
   test('a patch that names the band removes it', () async {
     final store = StackStore.seeded(
       const StackSnapshot(

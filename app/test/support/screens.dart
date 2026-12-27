@@ -5934,6 +5934,11 @@ final screens = <ScreenCase>[
       ready: () => _sent(layout, [_outgoing('Now write the test for it.')]),
     ),
     ScreenCase(
+      name: 'waiting message transcript · ${layout.name}',
+      states: _transcriptFixtureStates,
+      ready: () => _waiting(layout, _waitingSnapshot(['Also check the phone'])),
+    ),
+    ScreenCase(
       name: 'failed message transcript · ${layout.name}',
       states: _transcriptFixtureStates,
       ready: () => _sent(layout, [
@@ -16335,6 +16340,44 @@ Widget _sent(TranscriptLayout layout, List<Outgoing> messages) {
       view: view,
       kind: TranscriptKind.chat,
       running: true,
+      now: DateTime.utc(2026, 12, 10, 9, 30),
+    ),
+  );
+}
+
+/// [snapshot] with a band carrying the messages [waiting] the agent has not
+/// read yet.
+StackSnapshot _waitingSnapshot(List<String> waiting) {
+  final base = inlineTranscriptSnapshot();
+  return StackSnapshot(
+    sessionID: base.sessionID,
+    rev: base.rev,
+    roots: base.roots,
+    nodes: [
+      ...base.nodes,
+      WireNode(
+        id: 'band',
+        kind: 'band',
+        band: WireBand(done: 0, total: 0, waiting: waiting),
+      ),
+    ],
+  );
+}
+
+/// A transcript drawing the messages the band says are waiting.
+Widget _waiting(
+  TranscriptLayout layout,
+  StackSnapshot snapshot, {
+  bool running = true,
+}) {
+  final view = ThreadViewState()..transcriptLayout = layout;
+  return SizedBox(
+    height: 700,
+    child: Transcript(
+      store: readingStore(snapshot),
+      view: view,
+      kind: TranscriptKind.chat,
+      running: running,
       now: DateTime.utc(2026, 12, 10, 9, 30),
     ),
   );

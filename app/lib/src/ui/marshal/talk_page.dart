@@ -1013,7 +1013,8 @@ class _TalkPageState extends State<TalkPage> {
         store != null &&
         store.status == StackStatus.loading &&
         !held &&
-        (view?.outgoing.isEmpty ?? true);
+        (view?.outgoing.isEmpty ?? true) &&
+        store.waiting.isEmpty;
     // What stands in place of the rows when the transcript has none to draw:
     // the reason a failed open gives, or the first read still running. The
     // thread's card and asks are still drawn under it, so a plans approval

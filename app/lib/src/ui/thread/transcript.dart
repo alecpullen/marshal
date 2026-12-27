@@ -1171,6 +1171,11 @@ class _TranscriptState extends State<Transcript> {
 
   /// The messages sent from here that the transcript does not hold yet, drawn
   /// as they will be once it does.
+  ///
+  /// Then the messages the band says the agent has not read yet that this
+  /// page is not already drawing: one sent from another page, or one kept
+  /// through a restart. One outgoing message hides one waiting text, so two
+  /// equal messages are drawn twice.
   List<Widget> _pending() => [
     for (final out in widget.view.outgoing)
       if (!(out.failed && out.text == widget.unsentText))
@@ -1191,7 +1196,43 @@ class _TranscriptState extends State<Transcript> {
           slow: out.state == OutgoingState.sending ? 'Sending' : null,
           actions: [if (out.failed) _failedActions(out)],
         ),
+    for (final (index, text) in _waitingAlone.indexed)
+      PendingMessage(
+        key: ValueKey('waiting/$index/$text'),
+        bubble: _bubbles,
+        message: TurnPrompt(
+          text: text,
+          speaker: _bubbles ? null : 'You',
+          note: _bubbles ? 'You steered' : null,
+        ),
+        status: widget.running == false
+            ? 'Read with your next message'
+            : 'Waiting for the current step',
+      ),
   ];
+
+  /// The waiting messages no message sent from this page already shows.
+  List<String> get _waitingAlone {
+    final waiting = widget.store.waiting;
+    if (waiting.isEmpty) return const [];
+    final shown = <String, int>{};
+    for (final out in widget.view.outgoing) {
+      if (out.failed && out.text == widget.unsentText) continue;
+      final key = out.text.trim();
+      shown[key] = (shown[key] ?? 0) + 1;
+    }
+    final alone = <String>[];
+    for (final text in waiting) {
+      final key = text.trim();
+      final left = shown[key] ?? 0;
+      if (left > 0) {
+        shown[key] = left - 1;
+        continue;
+      }
+      alone.add(text);
+    }
+    return alone;
+  }
 
   /// What can be done about a failed message. It is sent again from here
   /// only once the field no longer holds it: until then Send does that.
@@ -1252,8 +1293,9 @@ class _TranscriptState extends State<Transcript> {
     // Typing changes the draft and nothing a transcript draws.
     if (widget.view.readingRevision == _lastReading) return;
     _lastReading = widget.view.readingRevision;
-    // A message just sent is what the person is looking for.
-    final sent = widget.view.outgoing.length;
+    // A message just sent — from here, or by another page and waiting — is
+    // what the person is looking for.
+    final sent = widget.view.outgoing.length + widget.store.waiting.length;
     final added = sent > _lastOutgoing;
     _lastOutgoing = sent;
     if (added) {

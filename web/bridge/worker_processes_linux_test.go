@@ -105,6 +105,42 @@ func TestReaderReadsAnAdoptedLeftover(t *testing.T) {
 	}
 }
 
+// The user's own systemd adopts a leftover, and its working folder cannot be
+// read: the chain of parents still passes through it.
+func TestReaderFollowsAParentWithNoReadableFolder(t *testing.T) {
+	proc := fakeProc(t)
+	fakeSelf(t, proc, 100, testServiceGroup)
+	fakeProcess(t, proc, 50, "systemd", "S", 1, 10, "", testServiceGroup)
+	fakeProcess(t, proc, 200, "flutter_tester", "S", 50, 5000, "/state/work/a1/app", testServiceGroup)
+
+	list, read, ok := workerProcessReader(proc, 100)
+	if !ok {
+		t.Fatal("the reader refused a daemon in a service group")
+	}
+	if p, found := findProc(list(), 200); !found || p.Under {
+		t.Fatalf("list doubted a leftover the user's systemd adopted: %+v, %v", p, found)
+	}
+	if p, found := read(200); !found || p.Under {
+		t.Fatalf("read doubted a leftover the user's systemd adopted: %+v, %v", p, found)
+	}
+}
+
+func TestReaderNeverOffersTheDaemonItself(t *testing.T) {
+	proc := fakeProc(t)
+	fakeProcess(t, proc, 100, "webbridge", "S", 1, 0, "/state/work/a1", testServiceGroup)
+
+	list, read, ok := workerProcessReader(proc, 100)
+	if !ok {
+		t.Fatal("the reader refused a daemon in a service group")
+	}
+	if p, found := findProc(list(), 100); !found || !p.Under {
+		t.Fatalf("list offered the daemon itself: %+v, %v", p, found)
+	}
+	if p, found := read(100); !found || !p.Under {
+		t.Fatalf("read offered the daemon itself: %+v, %v", p, found)
+	}
+}
+
 func TestReaderMarksTheDaemonsOwn(t *testing.T) {
 	proc := fakeProc(t)
 	fakeSelf(t, proc, 100, testServiceGroup)

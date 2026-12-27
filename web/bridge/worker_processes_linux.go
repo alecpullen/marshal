@@ -176,10 +176,14 @@ func (r procFS) readEntry(pid int, up float64) (procEntry, bool) {
 	}, true
 }
 
-// underFrom follows the parents from pid using parent. Reaching self is true,
-// reaching 1 or 0 is false, and a parent that cannot be read or a chain longer
-// than 256 is true, so a doubt leaves the program alone.
+// underFrom follows the parents from pid using parent. self itself and any
+// program under it are true, reaching 1 or 0 is false, and a parent that cannot
+// be read or a chain longer than 256 is true, so a doubt leaves the program
+// alone.
 func (r procFS) underFrom(pid int, parent func(int) (int, bool)) bool {
+	if pid == r.self {
+		return true
+	}
 	cur := pid
 	for i := 0; i < 256; i++ {
 		ppid, ok := parent(cur)
@@ -232,11 +236,20 @@ func (r procFS) list() []workerProcess {
 	if !ok {
 		return nil
 	}
+	// The parents come from stat alone, which every user may read. The working
+	// folder of the user's own systemd, which adopts a leftover, is not readable,
+	// so parents taken from readEntry would end every chain in a doubt.
+	parents := map[int]int{}
 	byPID := map[int]procEntry{}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 0 {
 			continue
+		}
+		if raw, err := os.ReadFile(filepath.Join(r.proc, entry.Name(), "stat")); err == nil {
+			if _, _, ppid, _, ok := parseProcStat(string(raw)); ok {
+				parents[pid] = ppid
+			}
 		}
 		pe, ok := r.readEntry(pid, up)
 		if !ok {
@@ -245,11 +258,8 @@ func (r procFS) list() []workerProcess {
 		byPID[pid] = pe
 	}
 	parent := func(p int) (int, bool) {
-		pe, ok := byPID[p]
-		if !ok {
-			return 0, false
-		}
-		return pe.ppid, true
+		ppid, ok := parents[p]
+		return ppid, ok
 	}
 	var out []workerProcess
 	for pid, pe := range byPID {

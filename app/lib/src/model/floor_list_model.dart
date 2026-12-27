@@ -13,6 +13,7 @@ import '../client/contract.g.dart';
 import 'factory_priority.dart';
 import 'factory_hold.dart';
 import 'inference_model.dart' show providerOfModel;
+import 'local_time.dart' show deviceTime, localTimesIn;
 import 'floor_model.dart'
     show
         FloorModel,
@@ -932,7 +933,7 @@ bool _isToday(DateTime at, DateTime now) {
 /// "8h 23m", and "2d" once it is past two days.
 String _forLabel(FloorWaitGroup group, DateTime? since, DateTime now) {
   if (group == FloorWaitGroup.merged) {
-    return since == null ? '' : _clockLabel(since);
+    return since == null ? '' : mergedClockLabel(since);
   }
   if (since == null) return '';
   final waited = now.difference(since);
@@ -947,10 +948,18 @@ String _forLabel(FloorWaitGroup group, DateTime? since, DateTime now) {
   return '${waited.inDays}d';
 }
 
-/// The wall clock of [at], "HH:mm", as the item's own record states it.
-String _clockLabel(DateTime at) {
+/// The wall clock of [at] in the reader's own zone, "HH:mm".
+///
+/// [zone] converts the instant; only a test passes one, since a test host in
+/// UTC cannot tell a local time from a UTC one.
+@visibleForTesting
+String mergedClockLabel(
+  DateTime at, {
+  DateTime Function(DateTime at) zone = deviceTime,
+}) {
+  final local = zone(at);
   String two(int value) => value.toString().padLeft(2, '0');
-  return '${two(at.hour)}:${two(at.minute)}';
+  return '${two(local.hour)}:${two(local.minute)}';
 }
 
 /// One line about what the item is doing now (D3).
@@ -997,7 +1006,7 @@ String _nowLine(
       final decision = item.decision;
       final question = _firstLine(decision?.question ?? '');
       if (question.isNotEmpty) return question;
-      final reason = _firstLine(decision?.reason ?? '');
+      final reason = localTimesIn(_firstLine(decision?.reason ?? ''));
       if (reason.isNotEmpty) return reason;
       // An item with no decision waits on its worker agent's own request when
       // the bridge's queue says so: the row says what is asked, in the words

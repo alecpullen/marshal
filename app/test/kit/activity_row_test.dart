@@ -11,12 +11,12 @@ void main() {
         who: 'The implementer',
         text: 'started round 1',
         age: '8m',
-        ageTip: '2026-11-17 11:52 UTC',
+        ageTip: '2026-11-17 11:52',
       ),
     );
     expect(find.text('8m'), findsOneWidget);
     expect(
-      hasTip(tester, find.text('8m'), '2026-11-17 11:52 UTC'),
+      hasTip(tester, find.text('8m'), '2026-11-17 11:52'),
       isTrue,
       reason: 'the exact time belongs behind the relative one',
     );

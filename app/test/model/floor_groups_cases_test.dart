@@ -77,7 +77,11 @@ void main() {
           final row = got.rows[r];
           final wantRow = rows[r];
           final where = '${expected['key']}/${wantRow['item']}';
-          expect(row.forLabel, wantRow['for'], reason: '$where for');
+          expect(
+            row.forLabel,
+            _expectedFor(wantRow['for'] as String, row.order.item),
+            reason: '$where for',
+          );
           if (wantRow.containsKey('now')) {
             expect(row.nowLine, wantRow['now'], reason: '$where now');
           }
@@ -95,6 +99,19 @@ void main() {
       }
     });
   }
+}
+
+/// A merged row shows its clock in the reader's zone; the shared case names it
+/// in UTC, which is the TUI's own clock, so an "HH:mm" is converted here.
+String _expectedFor(String want, FactoryItem item) {
+  if (!RegExp(r'^\d\d:\d\d$').hasMatch(want)) return want;
+  DateTime? latest;
+  for (final record in item.completion?.records ?? const []) {
+    final at = DateTime.tryParse(record.at);
+    if (at == null) continue;
+    if (latest == null || at.isAfter(latest)) latest = at;
+  }
+  return latest == null ? want : mergedClockLabel(latest);
 }
 
 /// One case file, read into the types `floorListGroups` takes.

@@ -923,11 +923,42 @@ void main() {
     expect(activity('not-a-time').single.at, isNull);
   });
 
-  test('an exact time names itself in UTC', () {
-    expect(
-      exactTimeLabel(DateTime.utc(2026, 11, 17, 9, 30)),
-      '2026-11-17 09:30 UTC',
-    );
+  test('an exact time names itself in the reader\'s zone', () {
+    final label = exactTimeLabel(DateTime.utc(2026, 11, 17, 9, 30));
+    expect(label, isNot(contains('UTC')));
+    expect(RegExp(r'^\d{4}-\d\d-\d\d \d\d:\d\d$').hasMatch(label), isTrue);
+  });
+
+  test("a decision's reason says its times as local exact times", () {
+    final decision = FactoryDecision.fromJson({
+      'id': 'decision-1',
+      'kind': 'question',
+      'question': 'Which inspection?',
+      'reason': 'The gate reopens at 2026-12-28T00:00:00Z.',
+      'effectId': 'effect-1',
+      'createdAt': '2026-11-17T09:40:00Z',
+    });
+    final label = exactTimeLabel(DateTime.utc(2026, 12, 28));
+    final item = factoryItem(state: 'implementing', decision: decision);
+    final view = WorkItemView.of('local', item);
+    expect(view.decisionReason, contains(label));
+    expect(view.decisionReason, isNot(contains('T00:00:00Z')));
+    final ask = asksOf('local', item).single;
+    expect(ask.body, contains(label));
+    expect(ask.body, isNot(contains('T00:00:00Z')));
+  });
+
+  test('an activity entry says its times as local exact times, in its text and its detail', () {
+    final entry = activityOf(
+      factoryItem(
+        history: [factoryEvent(1, 'held', 'Held since 2026-12-28T00:00:00Z')],
+      ),
+    ).single;
+    final label = exactTimeLabel(DateTime.utc(2026, 12, 28));
+    expect(entry.text, contains(label));
+    expect(entry.detail, contains(label));
+    expect(entry.text, isNot(contains('T00:00:00Z')));
+    expect(entry.detail, isNot(contains('T00:00:00Z')));
   });
 
   test('one ask per pending draft, decision, recovery, completion', () {

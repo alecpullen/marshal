@@ -727,7 +727,10 @@ rebuilds never reaches it:
   project, host, environment, pull request, check, ask. Do not introduce a
   synonym.
 - Times are relative and short: "8m", "1h 12m", "2d". Exact times are in the
-  tooltip. An age — a row's "since when" — carries its exact time in a `Tip`;
+  tooltip. Every date and time is in the device's own zone and names no zone;
+  `exactTimeLabel` (model/local_time.dart) makes them, and a schedule's cron
+  line is the one place that names a zone. An age — a row's "since when" —
+  carries its exact time in a `Tip`;
   a duration ("41s" on a finished step) is not an age and has none, and when no
   time is known there is none.
 - A tooltip names the control or states the consequence. It does not repeat

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
+import 'local_time.dart';
 import 'thread_ref.dart';
 import 'work_item_model.dart';
 
@@ -478,5 +479,5 @@ String _prChecksMetric(FactoryPR pr, (FactoryCI?, List<FactoryCheck>) checks) {
 String _decisionDetail(FactoryDecision decision) {
   final question = decision.question.trim();
   if (question.isNotEmpty) return question;
-  return decision.reason.trim();
+  return localTimesIn(decision.reason.trim());
 }

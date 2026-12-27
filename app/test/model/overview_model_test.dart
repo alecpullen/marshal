@@ -90,6 +90,47 @@ void main() {
     );
   });
 
+  test('spend by day is asked for with the reader\'s offset', () async {
+    final fixture = await ModelFixture.start([
+      const FixtureHost(name: 'local'),
+    ]);
+    fixture.serve('local', '/api/daemon', daemonInfo('instance-1'));
+    fixture.serve('local', '/api/usage', {
+      'range': '7d',
+      'totals': {
+        'costUsd': 0,
+        'promptTokens': 0,
+        'completionTokens': 0,
+        'agentHours': 0,
+        'prsShipped': 0,
+      },
+      'series': <Object>[],
+    });
+    final at = DateTime(2026, 12, 14, 12);
+    const selected = {'local'};
+    await readFleetUsage(fixture.registry, selected, by: 'day', now: () => at);
+    await readFleetUsage(
+      fixture.registry,
+      selected,
+      by: 'project',
+      now: () => at,
+    );
+
+    final requests = [
+      for (final request in fixture.requests('local'))
+        if (Uri.parse(request.uri).path == '/api/usage')
+          Uri.parse(request.uri).queryParameters,
+    ];
+    final day = requests.singleWhere((query) => query['by'] == 'day');
+    final project = requests.singleWhere((query) => query['by'] == 'project');
+    expect(day['offset'], '${at.timeZoneOffset.inMinutes}');
+    expect(
+      project.containsKey('offset'),
+      isFalse,
+      reason: 'a split is not grouped by day',
+    );
+  });
+
   test('an identity read in flight across a reconnect is read again', () async {
     final fixture = await ModelFixture.start([
       const FixtureHost(name: 'local'),

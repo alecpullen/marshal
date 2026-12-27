@@ -212,7 +212,11 @@ void main() {
     await openActivity(tester);
     expect(find.text('2h 30m'), findsOneWidget);
     expect(
-      hasTip(tester, find.text('2h 30m'), '2026-11-17 09:30 UTC'),
+      hasTip(
+        tester,
+        find.text('2h 30m'),
+        exactTimeLabel(DateTime.utc(2026, 11, 17, 9, 30)),
+      ),
       isTrue,
       reason: 'the exact time belongs in the tip behind the relative one',
     );

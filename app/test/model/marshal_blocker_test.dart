@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart' show Unauthorized;
 import 'package:marshal_app/src/model/factory_store.dart';
+import 'package:marshal_app/src/model/local_time.dart' show exactTimeLabel;
 import 'package:marshal_app/src/model/marshal_blocker.dart';
 import 'package:marshal_app/src/model/marshal_supervisor.dart';
 import 'package:marshal_app/src/model/marshal_work.dart';
@@ -295,6 +296,28 @@ void main() {
       expect(blocker.reconcile, isNull);
     },
   );
+
+  test("a blocker's reason says its times as local exact times", () async {
+    final (_, factory) = await factoryWith(
+      item: blockedItem(
+        decision: decisionOf(
+          reason: 'The repair rounds are used up at 2026-12-28T00:00:00Z',
+        ),
+      ),
+    );
+    final blocked = itemOf();
+    final blocker = buildMarshalBlocker(
+      work: workOf([blocked]),
+      item: blocked,
+      pulls: [failingView()],
+      factory: factory,
+      host: 'local',
+      now: now,
+    );
+    final label = exactTimeLabel(DateTime.utc(2026, 12, 28));
+    expect(blocker.retry!.decisionReason, contains(label));
+    expect(blocker.retry!.decisionReason, isNot(contains('T00:00:00Z')));
+  });
 
   test('the pull request tail wins over the check tail', () async {
     final (_, factory) = await factoryWith();

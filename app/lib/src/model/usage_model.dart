@@ -141,7 +141,11 @@ class UsageModel extends ChangeNotifier {
     notifyListeners();
     try {
       final read = await Future.wait([
-        client.usage(range: '${_window}d', by: 'day'),
+        client.usage(
+          range: '${_window}d',
+          by: 'day',
+          offsetMinutes: _now().timeZoneOffset.inMinutes,
+        ),
         client.usage(range: '${_window}d', by: _by),
       ]);
       if (_disposed || generation != _generation) return;
@@ -182,9 +186,10 @@ class UsageModel extends ChangeNotifier {
 
   List<UsageDay> get days {
     final series = _dayReport?.series ?? const <UsagePoint>[];
-    // The bridge's days are UTC days, and it sends both ends of the range, so
-    // one more than the window holds.
-    final now = _now().toUtc();
+    // The days are the reader's days: the bridge groups them by the offset the
+    // client sends, and it sends both ends of the range, so one more than the
+    // window holds.
+    final now = _now();
     final today =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-'
         '${now.day.toString().padLeft(2, '0')}';

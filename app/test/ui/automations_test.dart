@@ -5,6 +5,7 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/bots_model.dart';
+import 'package:marshal_app/src/model/local_time.dart' show exactTimeLabel;
 import 'package:marshal_app/src/model/recipes_model.dart';
 import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/section_model.dart';
@@ -439,9 +440,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('The recipe "gate" is not stored.'), findsOneWidget);
-    expect(find.text('Next run: 2026-11-18 03:00 UTC'), findsOneWidget);
     expect(
-      find.text('Last run: 2026-11-17 03:00 UTC · passed'),
+      find.text('Next run: ${exactTimeLabel(DateTime.utc(2026, 11, 18, 3))}'),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Last run: ${exactTimeLabel(DateTime.utc(2026, 11, 17, 3))} · passed',
+      ),
       findsOneWidget,
     );
     await tester.ensureVisible(find.text('Open last run'));
@@ -449,6 +455,26 @@ void main() {
     await tester.tap(find.text('Open last run'));
     await tester.pumpAndSettle();
     expect(opened, 'a-9');
+  });
+
+  testWidgets('a schedule with no zone of its own says its cron is in UTC', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/schedules': Response(
+        status: 200,
+        body: jsonEncode([
+          {...scheduleJson(), 'project': '/home/u/marshal'},
+        ]),
+      ),
+    });
+    final model = SchedulesModel(BridgeClient(transport));
+    addTearDown(model.dispose);
+    await model.load();
+
+    await pump(tester, SchedulesTab(model: model));
+
+    expect(find.textContaining('0 3 * * * UTC'), findsOneWidget);
   });
 
   testWidgets('an unedited open schedule follows a live refresh', (

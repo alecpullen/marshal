@@ -256,6 +256,29 @@ void main() {
     );
   });
 
+  test('no time is shown in UTC', () {
+    // §8: every date and time is in the device's own zone and names no zone,
+    // made by exactTimeLabel. A literal that ends in a space and UTC is a time
+    // formatted in UTC; 'UTC' alone or 'UTC or Australia/Sydney' names a zone
+    // for something else and is allowed.
+    final utcTime = RegExp(r'\sUTC$');
+    for (final shape in [r'${two(utc.minute)} UTC', '2026-11-17 11:52 UTC']) {
+      expect(utcTime.hasMatch(shape), isTrue, reason: shape);
+    }
+    for (final shape in ['UTC', 'UTC or Australia/Sydney']) {
+      expect(utcTime.hasMatch(shape), isFalse, reason: shape);
+    }
+    const trees = ['lib/src/model', 'lib/src/ui'];
+    final found = <String>[
+      for (final tree in trees)
+        for (final f in dartFilesUnder(tree))
+          for (final s in f.strings)
+            if (utcTime.hasMatch(s.text))
+              '${f.path}:${f.lineOf(s.offset)}: ${s.text}',
+    ];
+    expectNone(found, 'a time is shown in UTC; use exactTimeLabel');
+  });
+
   test('the rules read real code', () {
     // A guard against the rules going quiet: the kit is where the tokens
     // are used, so the scan must see it, and must see tokens.dart's own

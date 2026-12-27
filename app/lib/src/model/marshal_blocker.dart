@@ -18,6 +18,7 @@ import 'package:flutter/foundation.dart';
 import '../client/contract.g.dart' show FactoryItem, FactoryItemStatus;
 import '../client/transport.dart' show BridgeFailure, Unauthorized;
 import 'age.dart';
+import 'local_time.dart';
 import 'factory_store.dart' show FactoryStore;
 import 'fleet_store.dart' show describeFailure;
 import 'marshal_work.dart'
@@ -465,7 +466,7 @@ MarshalBlocker buildMarshalBlocker({
           itemTitle: _titleOf(item),
           decisionId: decision.id,
           decisionKind: decision.kind,
-          decisionReason: decision.reason,
+          decisionReason: localTimesIn(decision.reason),
           effectId: decision.effectID,
           effectWords: effectWords,
           expectedVersion: detail.version,
@@ -482,7 +483,7 @@ MarshalBlocker buildMarshalBlocker({
         itemTitle: _titleOf(item),
         decisionId: decision.id,
         decisionKind: decision.kind,
-        decisionReason: decision.reason,
+        decisionReason: localTimesIn(decision.reason),
         effectId: decision.effectID,
         effectWords: effectWords,
         expectedVersion: detail.version,

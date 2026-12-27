@@ -339,14 +339,23 @@ class BridgeClient {
   Future<BudgetReport> budgets() =>
       _objectOf('/api/budgets', BudgetReport.fromJson);
 
-  /// GET /api/usage?range=&by=: what the fleet spent over a window, grouped by
-  /// day, project, role or model.
-  Future<UsageReport> usage({String range = '7d', String by = 'project'}) =>
-      _objectOf(
-        '/api/usage',
-        UsageReport.fromJson,
-        query: {'range': range, 'by': by},
-      );
+  /// GET /api/usage?range=&by=&offset=: what the fleet spent over a window,
+  /// grouped by day, project, role or model. [offsetMinutes] is the reader's
+  /// offset from UTC, which decides where a day starts; without it the days are
+  /// UTC days. A daemon from before the offset ignores it.
+  Future<UsageReport> usage({
+    String range = '7d',
+    String by = 'project',
+    int? offsetMinutes,
+  }) => _objectOf(
+    '/api/usage',
+    UsageReport.fromJson,
+    query: {
+      'range': range,
+      'by': by,
+      if (offsetMinutes != null) 'offset': '$offsetMinutes',
+    },
+  );
 
   /// GET /api/audit/events?limit=: the daemon's security events, oldest first.
   ///

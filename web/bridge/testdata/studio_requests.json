@@ -2764,6 +2764,7 @@
     "path": "/api/usage",
     "query": [
       "by",
+      "offset",
       "range"
     ],
     "body": []

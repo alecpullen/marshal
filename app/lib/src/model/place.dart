@@ -312,7 +312,8 @@ class Place {
   }
 
   /// Work (Studio redesign D14), with [host]'s [id] selected when both are
-  /// given and [view] (`timeline` or `queue`) shown instead of the list.
+  /// given and [view] shown instead of the list (`factory`; the old `timeline`
+  /// also opens Factory view, and `queue` or anything else opens the list).
   ///
   /// `/work`, `/work/<host>/<id>` and `/work?view=factory`. It is the
   /// place the Floor was: the kind is still [PlaceKind.floor], the same as
@@ -354,7 +355,8 @@ class Place {
     return (host: raw.substring(0, cut), id: raw.substring(cut + 1));
   }
 
-  /// The view a Work link names: `timeline`, `queue`, or null for the list.
+  /// The view a Work link names: `factory` (or the old `timeline`), `queue`
+  /// for the old queue link, or null for the list.
   String? get workView => kind == PlaceKind.floor ? query[linkViewKey] : null;
 
   final PlaceKind kind;

@@ -37,7 +37,7 @@ void main() {
   for (final file in cases) {
     final raw = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
     final name = raw['name'] as String? ?? file.uri.pathSegments.last;
-    if (raw['grouping'] == 'stage') return;
+    if (raw['grouping'] == 'stage') continue;
     test(name, () {
       final case_ = _Case(raw);
       final groups = floorListGroups(

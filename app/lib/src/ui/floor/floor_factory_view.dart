@@ -4,6 +4,10 @@ import 'floor_graph.dart';
 
 /// The factory as a whole (work-one-list N7): the timeline, then what waits
 /// for what. Each part has its own states.
+///
+/// The page does not scroll itself: the wide page's scroll view carries it at
+/// the page's own insets, and the phone's pushed page wraps it in a padded
+/// scroll.
 class FloorFactoryView extends StatelessWidget {
   const FloorFactoryView({
     super.key,
@@ -21,34 +25,30 @@ class FloorFactoryView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(Space.s16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(child: Text('Timeline', style: e.title)),
-              Wrap(
-                spacing: Space.s8,
-                runSpacing: Space.s8,
-                children: [
-                  for (final value in FloorRange.values)
-                    _segment(context, value),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: Space.s12),
-          timeline,
-          const SizedBox(height: Space.s24),
-          Text('What waits for what', style: e.title),
-          const SizedBox(height: Space.s12),
-          graph,
-        ],
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(child: Text('Timeline', style: e.title)),
+            Wrap(
+              spacing: Space.s8,
+              runSpacing: Space.s8,
+              children: [
+                for (final value in FloorRange.values) _segment(context, value),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: Space.s12),
+        timeline,
+        const SizedBox(height: Space.s24),
+        Text('What waits for what', style: e.title),
+        const SizedBox(height: Space.s12),
+        graph,
+      ],
     );
   }
 

@@ -16,7 +16,7 @@ void main() {
       check('vet', WorkItemCheckState.passed),
     ]);
     expect(fact.words, '2 of 4 passed, 2 running');
-    expect(fact.tone, isNot(Status.ready));
+    expect(fact.tone, isNull);
   });
 
   test('one failed check makes the fact red', () {

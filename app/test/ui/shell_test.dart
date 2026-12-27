@@ -3145,6 +3145,26 @@ void main() {
     );
   });
 
+  testWidgets('an old timeline link opens Factory view', (tester) async {
+    await _pumpQuietStudio(
+      tester,
+      startPage: StartPlace(Place.work(view: 'timeline')),
+    );
+    await tester.pump();
+    expect(find.byType(FloorFactoryView), findsOneWidget);
+    expect(find.text('What waits for what'), findsOneWidget);
+  });
+
+  testWidgets('an old queue link opens the list', (tester) async {
+    await _pumpQuietStudio(
+      tester,
+      startPage: StartPlace(Place.work(view: 'queue')),
+    );
+    await tester.pump();
+    expect(find.byType(FloorList), findsOneWidget);
+    expect(find.byType(FloorFactoryView), findsNothing);
+  });
+
   testWidgets('an item selected on Work is kept through the Queue', (
     tester,
   ) async {

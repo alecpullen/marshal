@@ -5536,6 +5536,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'work · an old daemon numbers nothing',
+    ready: () => _workOldDaemon(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workOldDaemon(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'work · phone',
     ready: () => _workPhone(),
     states: {
@@ -5566,6 +5574,14 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _floorQueueLarge(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · factory view · the graph unread',
+    ready: () => _floorFactoryView(queueState: StateKind.error),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorFactoryView(state: kind),
     },
   ),
   ScreenCase(
@@ -15635,9 +15651,17 @@ Widget _workLanesHeld({StateKind? state}) {
   final held = factoryItem(
     id: 'wo-lane-1',
     title: 'Factory floor DAG & conduits',
-    state: 'implementing',
+    state: 'needs_input',
     project: '/home/u/marshal',
     repo: 'acme/marshal',
+    decision: contract.FactoryDecision.fromJson({
+      'id': 'dec-lane',
+      'kind': 'question',
+      'question': 'Keep the old shim?',
+      'reason': '',
+      'effectId': 'effect-lane',
+      'createdAt': '2026-12-12T09:20:00Z',
+    }),
   );
   final nextA = factoryItem(
     id: 'wo-free-1',
@@ -15881,6 +15905,27 @@ Widget _workRefusedMove({StateKind? state}) {
   );
 }
 
+/// A Work list over an older daemon that reports no claim order: the queued
+/// rows stay unnumbered in rank order, with no notice (work-one-list states).
+Widget _workOldDaemon({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-old',
+    title: 'Prioritize intake queue labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final model = _queuePageModel(
+    items: [(host: 'studio-box', item: item)],
+    rows: [_queueRow(item, rank: 'a0', waiting: 'lane')],
+    lanes: 2,
+    held: 0,
+    free: 2,
+    next: null,
+  );
+  return _workList(model, state: state);
+}
+
 /// A Work list over a daemon whose queue read failed: the rows stay, with no
 /// numbers and no handles, and a line under Queued says so with *Try again*.
 Widget _workRunOrderUnread({StateKind? state}) {
@@ -16010,7 +16055,7 @@ Widget _workPhoneMenu({StateKind? state}) => Opened(
 
 /// Factory view (work-one-list N7): the timeline, then what waits for what,
 /// each part with its own states.
-Widget _floorFactoryView({StateKind? state}) {
+Widget _floorFactoryView({StateKind? state, StateKind? queueState}) {
   final base = factoryItem(
     id: 'wo-base',
     title: 'Base order',
@@ -16068,6 +16113,7 @@ Widget _floorFactoryView({StateKind? state}) {
     state: state,
     factoryView: true,
     timelineGroups: timelineGroups,
+    queueState: queueState,
   );
 }
 

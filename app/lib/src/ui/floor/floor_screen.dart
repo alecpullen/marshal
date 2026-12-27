@@ -387,10 +387,8 @@ class _FloorScreenState extends State<FloorScreen> {
   /// an item is opened and is dropped when the set has no open item left.
   late FloorSet? _set = widget.initialSet;
 
-  /// Whether the phone's Factory view page is open over the list.
-  bool _phoneFactoryOpen = false;
-
-  /// Which of Work's two pages (work-one-list N7) the person is on.
+  /// Which of Work's two pages (work-one-list N7) the person is on. On a phone
+  /// Factory view is pushed over the list, and the same value says it is open.
   late FloorView _shownView = widget.factoryView
       ? FloorView.factory
       : FloorView.list;
@@ -719,7 +717,14 @@ class _FloorScreenState extends State<FloorScreen> {
     // move the screen to it.
     if (oldWidget.factoryView != widget.factoryView) {
       final next = widget.factoryView ? FloorView.factory : FloorView.list;
-      if (next != _shownView) _shownView = next;
+      if (next != _shownView) {
+        _rememberViewOffset();
+        _shownView = next;
+        _restoreViewOffset();
+        // The host reads the timeline only while Factory view is open, so an
+        // address-driven move must tell it too, not only a tap.
+        widget.onViewChanged?.call(next);
+      }
     }
     // Pop out returns the item to a modal (D6). The selection is kept, so the
     // item must not vanish when its panel closes: the screen opens the sheet for
@@ -934,6 +939,14 @@ class _FloorScreenState extends State<FloorScreen> {
           final groups = chosenSet == null
               ? ordered
               : floorGroupsOfSet(ordered, chosenSet);
+          // The queue's real order, before a set filter cuts rows out: a row's
+          // *Move up* and *Move down* step to its tier's neighbour in the queue
+          // itself, not in whatever subset is on screen (N5).
+          final queueRows = [
+            for (final group in ordered)
+              for (final row in group.rows)
+                if (row.queue?.number != null) row,
+          ]..sort((a, b) => a.queue!.number!.compareTo(b.queue!.number!));
           final rowIDs = {
             for (final group in groups)
               for (final row in group.rows) (row.order.host, row.order.item.id),
@@ -960,6 +973,7 @@ class _FloorScreenState extends State<FloorScreen> {
             chosenSet: chosenSet,
             folded: folded,
             phone: phone,
+            queueRows: queueRows,
           );
           // What the floor says above its two views: the factory's own
           // troubles, then any submission of drafts waiting for one person's
@@ -1087,6 +1101,7 @@ class _FloorScreenState extends State<FloorScreen> {
               banner: banner,
               empty: isEmpty ? emptyMessage : null,
               children: header,
+              queueRows: queueRows,
             );
           }
 
@@ -1129,6 +1144,7 @@ class _FloorScreenState extends State<FloorScreen> {
             children: [
               top,
               _healthLine(),
+              if (_shownView == FloorView.list) _chipsLine(model, chosenSet),
               if (state == StateKind.stale)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -1207,6 +1223,7 @@ class _FloorScreenState extends State<FloorScreen> {
     Widget? banner,
     Widget? empty,
     Widget? state,
+    List<FloorListRow>? queueRows,
   }) {
     final split = SplitFrame.fits(width);
     final folded = floorColumnFolded(groups, _foldOverrides);
@@ -1237,21 +1254,15 @@ class _FloorScreenState extends State<FloorScreen> {
               .followedBy(model.pausedOrders)
               .where((o) => (o.host, o.item.id) == target)
               .firstOrNull;
-    final factory = _shownView == FloorView.factory;
     final place = scope?.bar(
-      title: shown != null
-          ? shown.item.title
-          : (factory ? 'Factory view' : 'Work'),
-      parentLabel: shown == null && !factory ? null : 'Work',
-      // The path back closes the page the person opened, or leaves Factory
-      // view for the list.
+      title: shown != null ? shown.item.title : 'Work',
+      parentLabel: shown == null ? null : 'Work',
+      // The path back closes the page the person opened.
       onParent: shown != null && _detailTarget != null
           ? () {
               setState(() => _detailTarget = null);
               widget.onCloseOrder?.call();
             }
-          : factory
-          ? () => _showView(FloorView.list)
           : null,
       actions: _barActions(model),
       // A place's facts say something of the place: with an item open the
@@ -1348,6 +1359,7 @@ class _FloorScreenState extends State<FloorScreen> {
                         phone: false,
                         column: true,
                         shown: target,
+                        queueRows: queueRows,
                       ),
                   ],
                 ),
@@ -1399,7 +1411,15 @@ class _FloorScreenState extends State<FloorScreen> {
     final underBar = _underBar(context);
     final filter = _filterMenu(model, sets, chosenSet);
     final newWork = widget.onNewWorkOrder;
-    final choices = _floorChoices(model);
+    final choices = <MenuChoice>[
+      if (!underBar)
+        MenuChoice(
+          'Factory view',
+          'The timeline and what waits for what',
+          onSelect: () => _showView(FloorView.factory),
+        ),
+      ..._floorChoices(model),
+    ];
     final more = Menu(
       choices: choices,
       anchor: (context, toggle) => IconBtn(
@@ -1508,7 +1528,7 @@ class _FloorScreenState extends State<FloorScreen> {
       MenuChoice(
         'Factory view',
         'The timeline and what waits for what',
-        onSelect: () => setState(() => _phoneFactoryOpen = true),
+        onSelect: () => _showView(FloorView.factory),
       ),
       if (controls.isNotEmpty)
         MenuChoice(
@@ -1672,7 +1692,7 @@ class _FloorScreenState extends State<FloorScreen> {
     final e = Ember.of(context);
     final state = widget.state;
     final spend = model.spend;
-    final needs = model.needsYouCount;
+    final needs = needsYouOf(model.allOrders);
     var said = '$count open';
     if (needs > 0) {
       said += ' \u00B7 $needs ${needs == 1 ? 'needs' : 'need'} you';
@@ -1753,11 +1773,14 @@ class _FloorScreenState extends State<FloorScreen> {
       ],
     );
 
-    final factory = _phoneFactoryOpen
+    final factory = _shownView == FloorView.factory
         ? PhoneBack(
             label: 'Work',
-            onBack: () => setState(() => _phoneFactoryOpen = false),
-            child: _factoryView(model),
+            onBack: () => _showView(FloorView.list),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(Space.s16),
+              child: _factoryView(model),
+            ),
           )
         : null;
     final page = _phoneItemPage(context);
@@ -2044,9 +2067,14 @@ class _FloorScreenState extends State<FloorScreen> {
     // plan usage. The views, the filter and the factory's controls are the
     // page's, and are the same ones the list puts there.
     if (scope != null && !compact) {
+      final factory = _shownView == FloorView.factory;
       return scope.bar(
-        title: 'Work',
-        subtitle: subtitle,
+        title: factory ? 'Factory view' : 'Work',
+        parentLabel: factory ? 'Work' : null,
+        onParent: factory ? () => _showView(FloorView.list) : null,
+        // N9: the attention line ("N running") is not repeated over Factory
+        // view.
+        subtitle: factory ? null : subtitle,
         extras: extras,
         actions: _barActions(model),
       );
@@ -2467,6 +2495,17 @@ class _FloorScreenState extends State<FloorScreen> {
     );
   }
 
+  /// The line of filter chips for a page that has to say its filters itself:
+  /// empty when none is on.
+  Widget _chipsLine(FloorModel model, FloorSet? chosenSet) {
+    final chips = _filterChips(model, set: chosenSet);
+    if (chips.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(Space.s16, 0, Space.s16, Space.s4),
+      child: Wrap(spacing: Space.s12, runSpacing: Space.s4, children: chips),
+    );
+  }
+
   /// The filters in force, each with the way out of it, for a page that has to
   /// say them itself.
   List<Widget> _filterChips(FloorModel model, {FloorSet? set}) {
@@ -2802,12 +2841,15 @@ class _FloorScreenState extends State<FloorScreen> {
     required bool phone,
     bool column = false,
     (String, String)? shown,
+    List<FloorListRow>? queueRows,
   }) {
-    final numbered = [
-      for (final group in groups)
-        for (final row in group.rows)
-          if (row.queue?.number != null) row,
-    ]..sort((a, b) => a.queue!.number!.compareTo(b.queue!.number!));
+    final numbered =
+        queueRows ??
+        ([
+          for (final group in groups)
+            for (final row in group.rows)
+              if (row.queue?.number != null) row,
+        ]..sort((a, b) => a.queue!.number!.compareTo(b.queue!.number!)));
     final hasQueueMenu =
         widget.onSetQueuePriority != null ||
         widget.onMoveQueueRowTop != null ||
@@ -3000,7 +3042,7 @@ class _FloorScreenState extends State<FloorScreen> {
       return Box(
         tone: BoxTone.failing,
         child: Text(
-          'The work item was not moved: $failure',
+          'The work item was not moved: ${describeFailure(failure)}',
           style: Ember.of(context).body,
         ),
       );
@@ -3312,11 +3354,11 @@ class _FloorScreenState extends State<FloorScreen> {
     bool scrollToAsk = false,
   }) {
     widget.seen?.markSeen(order.host, order.item.id);
-    // An item opened from Factory view is shown in the list (W6).
-    if (_detailOn && _shownView != FloorView.list) {
+    // An item opened from Factory view is shown in the list (W6), whether the
+    // list sits beside the page or the item opens as a sheet.
+    if (_shownView != FloorView.list) {
       _showView(FloorView.list);
     }
-    if (_phoneFactoryOpen) setState(() => _phoneFactoryOpen = false);
     if (_detailOn) _detailTarget = (order.host, order.item.id);
     widget.onSelectOrder?.call(order.host, order.item.id);
     if (_detailOn && mounted) setState(() {});

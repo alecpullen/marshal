@@ -21,7 +21,7 @@ import '../../support/kit.dart';
 import '../../support/outline.dart';
 
 /// The Floor's attention list (floor-attention D1, D3, D4, D9, D10): the rows,
-/// the three groupings, the folds and the one health line.
+/// the groups, the folds and the one health line.
 /// The dot of a row that moved: the tip that says so.
 final movedDot = find.descendant(
   of: find.byType(FloorList),
@@ -736,7 +736,9 @@ void main() {
     expect(find.textContaining('Lost in 12h'), findsNothing);
   });
 
-  testWidgets('the health line says when every lane is busy', (tester) async {
+  testWidgets('a running factory says nothing on the health line', (
+    tester,
+  ) async {
     final model = floor([answeredQuestion()]);
 
     await pumpKit(

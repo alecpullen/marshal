@@ -1714,17 +1714,18 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _floorProjectFilter;
   String? _floorHostFilter;
 
-  /// Which groups of the Floor's attention list a person has folded (D10). It
-  /// is this device's, read from and kept in the preference store, so a reload
-  /// opens on the same list.
   /// The device's choice of Now's view on a phone: 'list' or 'triage' (R6 T3),
-  /// kept in the preference store like the Floor's grouping.
+  /// kept in the preference store.
   late String _nowMode =
       widget.services.preferences.readPreference?.call(nowModePreference) ==
           'triage'
       ? 'triage'
       : 'list';
 
+  /// Which groups of the Floor's attention list a person has folded (D10). It
+  /// is this device's, read from and kept in the preference store, so a reload
+  /// opens on the same list.
+  ///
   /// The folding choices this device kept, by group key. Empty when it kept
   /// none, which leaves every group to the default its width and grouping give
   /// it — only the screen knows the width, so it resolves them.
@@ -2810,7 +2811,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   /// The view a Work place names, as the screen's own enum: null when the place
   /// is not Work, so the view the person is on is kept. A Work place that names
-  /// none is the list: `/work` is what Back returns to from `?view=timeline`.
+  /// none is the list: `/work` is what Back returns to from `?view=factory`.
   /// Selecting an item keeps the view because the place it writes carries it
   /// (`_showFloorItem`), not because a missing one is ignored.
   FloorView? _workViewOf(Place place) {
@@ -2822,7 +2823,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   /// Writes the view the person moved Work to into the address, so a reload
-  /// or a shared link opens on it (`/work?view=timeline`).
+  /// or a shared link opens on it (`/work?view=factory`).
   void _writeWorkView(FloorView view) {
     _floorView = view;
     if (_place.kind != PlaceKind.floor) return;

@@ -873,7 +873,6 @@ class _FloorScreenState extends State<FloorScreen> {
               return _phonePage(
                 context,
                 model,
-                count: 0,
                 sets: const [],
                 chosenSet: null,
                 children: [
@@ -1058,13 +1057,12 @@ class _FloorScreenState extends State<FloorScreen> {
             ],
           ];
           // The view's own content. The list draws its empty state in place,
-          // while the Timeline and the queue draw their own states (D8, §7).
+          // while Factory view draws its own states (D8, §7).
           final body = switch (_shownView) {
             FloorView.list => isEmpty ? _emptyBody(emptyMessage) : list,
             FloorView.factory => _factoryView(model),
           };
-          // The list sits closer to its header than a view with its own
-          // controls does, which is how it was before there were three views.
+          // The list sits closer to its header than Factory view does.
           final gap = _shownView == FloorView.list ? Space.s12 : Space.s16;
           final floorBody = isWide
               ? Column(
@@ -1130,19 +1128,11 @@ class _FloorScreenState extends State<FloorScreen> {
             );
           }
 
-          final openCount = groups.fold(
-            0,
-            (total, group) =>
-                total +
-                group.rows
-                    .where((row) => row.group != FloorWaitGroup.merged)
-                    .length,
-          );
           if (phone) {
             return _phone(
               context,
               model,
-              count: openCount,
+              groups: groups,
               sets: sets,
               chosenSet: chosenSet,
               header: header,
@@ -1217,7 +1207,7 @@ class _FloorScreenState extends State<FloorScreen> {
 
   /// Whether the list is the column beside an item's page (W1), or — between
   /// [Layout.narrow] and [Layout.medium] — alone until a row is opened (W10).
-  /// The Timeline and the queue keep the whole page (W7).
+  /// Factory view keeps the whole page (W7).
   bool get _columnOn => _detailOn && _shownView == FloorView.list;
 
   /// The item the page beside the list draws when the address names none: the
@@ -1535,7 +1525,6 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget _phonePage(
     BuildContext context,
     FloorModel model, {
-    required int count,
     required List<FloorSet> sets,
     required FloorSet? chosenSet,
     required List<Widget> children,
@@ -1707,7 +1696,7 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget _phone(
     BuildContext context,
     FloorModel model, {
-    required int count,
+    required List<FloorListGroup> groups,
     required List<FloorSet> sets,
     required FloorSet? chosenSet,
     required List<Widget> header,
@@ -1718,7 +1707,13 @@ class _FloorScreenState extends State<FloorScreen> {
     final state = widget.state;
     final spend = model.spend;
     final needs = needsYouOf(model.allOrders);
-    var said = '$count open';
+    final open = groups.fold(
+      0,
+      (total, group) =>
+          total +
+          group.rows.where((row) => row.group != FloorWaitGroup.merged).length,
+    );
+    var said = '$open open';
     if (needs > 0) {
       said += ' \u00B7 $needs ${needs == 1 ? 'needs' : 'need'} you';
     }
@@ -1727,7 +1722,6 @@ class _FloorScreenState extends State<FloorScreen> {
     final list = _phonePage(
       context,
       model,
-      count: count,
       sets: sets,
       chosenSet: chosenSet,
       children: [
@@ -2071,7 +2065,7 @@ class _FloorScreenState extends State<FloorScreen> {
     bool showAttention = true,
   }) {
     // The list's own header says Work, with its count and grouping; the bar
-    // repeats it only where it has no header beside it (Timeline and Queue) or
+    // repeats it only where it has no header beside it (Factory view) or
     // is the compact bar, which has no room for a header of its own.
     final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
     final title = _shownView == FloorView.factory

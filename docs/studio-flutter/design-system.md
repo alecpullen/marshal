@@ -859,8 +859,8 @@ What it is: the same layered DAG, drawn to be read when the queue is large
   pick an item when nothing is selected. The whole queue is not stacked into a
   column.
 
-When to use it: the queue's order graph, and any graph whose columns are
-worth reading one line at a time.
+When to use it: Factory view's *What waits for what*, and any graph whose
+columns are worth reading one line at a time.
 
 What it must not be used for:
 
@@ -883,8 +883,8 @@ still move a row across a group boundary, and the move is reported in the one
 index space `0..items.length-1`. A list with no groups draws exactly as it did
 before.
 
-A row may carry a `trailing` control — the queue's priority picker, for
-instance. On a row at least `Layout.narrow` wide it sits between the title and
+A row may carry a `trailing` control. On a row at least `Layout.narrow` wide it
+sits between the title and
 the arrows; below `Layout.narrow` it wraps beneath the title and reason inside
 the same column, so a 390-pixel phone at twice the text size never overflows
 and the control never takes the row's tap area.

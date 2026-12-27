@@ -1028,9 +1028,9 @@ class _FloorListView extends StatelessWidget {
   }
 }
 
-/// The Floor's one health line (D9): whether the factory is running, when
-/// every lane is busy, how many items' current span is lost and — once a
-/// timeline has been read — how much recent time was lost.
+/// The Floor's one health line (D9): whether the factory is running, how many
+/// items' current span is lost and — once a timeline has been read — how much
+/// recent time was lost.
 ///
 /// The screen draws it, not the list, so it is present in every state the Floor
 /// can be in: an empty floor and a floor whose read failed both still say what

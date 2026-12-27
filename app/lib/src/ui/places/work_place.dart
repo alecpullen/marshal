@@ -503,7 +503,7 @@ class WorkPlace extends StatelessWidget {
           state: state,
           stateDetail: detail,
           staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
-          // The attention list's three groupings, its folded groups and its one
+          // The attention list's groups, its folded groups and its one
           // health line (D3, D4, D9).
           groups: floorListGroups(
             listed,

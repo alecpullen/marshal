@@ -2064,10 +2064,10 @@ type FactoryItemPage struct {
 	NextBefore string               `json:"nextBefore,omitempty"`
 	Total      int                  `json:"total"`
 	// ClosedWorkerIDs is the agent id of every worker of the closed items the
-	// default list leaves out. A worker is the factory's own agent for ever, and
-	// a client that lists agents separately needs to know which ones these are
-	// without reading the closed items to find out. It is set on the default
-	// list only.
+	// default list leaves out: those closed more than a day ago. A worker is
+	// the factory's own agent for ever, and a client that lists agents
+	// separately needs to know which ones these are without reading the closed
+	// items to find out. It is set on the default list only.
 	ClosedWorkerIDs []string `json:"closedWorkerIds,omitempty"`
 }
 

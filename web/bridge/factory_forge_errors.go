@@ -189,7 +189,8 @@ func clampRateLimitPause(d time.Duration) time.Duration {
 // failure: a 5xx or 408 from the forge, a timeout, a dropped or refused
 // connection, an unresolvable host. A forge answer in the 4xx range, and any
 // error this does not recognise, is permanent: those keep raising a decision
-// at once.
+// at once, except on an item that has not started and a ready item, whose
+// unclear failure the controller waits out (factoryWaitsOutUnclear).
 func factoryTransientFailure(err error) bool {
 	var fae *forgeAPIError
 	if errors.As(err, &fae) {

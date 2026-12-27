@@ -651,6 +651,115 @@ func TestFactoryReadyMonitorKeepsAReadyItemThroughATransientFailure(t *testing.T
 	}
 }
 
+// readyResilienceItem is an item whose pull request is ready: the state a
+// ready read failure must leave in place.
+func readyResilienceItem(t *testing.T, s *FactoryStore, request string) FactoryItem {
+	t.Helper()
+	return resilienceItem(t, s, request, func(dst *FactoryItem) {
+		dst.State = "ready"
+		dst.PRs[0].Draft = false
+		dst.Effects = []FactoryEffect{{ID: "ready", Kind: "set_ready", Status: "completed", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "ready", Confirmed: true}}}
+	})
+}
+
+func itemHasEffectKind(i FactoryItem, kind string) bool {
+	for _, e := range i.Effects {
+		if e.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// A ready item waits out a read failure the factory cannot sort, through the
+// tick and through the ready monitor alike: neither drafts the pull request.
+func TestFactoryReadyItemWaitsOutAnUnclearReadFailure(t *testing.T) {
+	unclear := errors.New("git ls-remote: exit status 128")
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: unclear.Error(), ErrorCause: unclear}, nil
+	})
+	i := readyResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	got := x.item(t, i.ID)
+	if got.State != "ready" || got.Decision != nil || got.Version != i.Version || itemHasEffectKind(got, "set_draft") {
+		t.Fatalf("a tick's unclear failure moved a ready item: state=%s decision=%+v version %d -> %d effects=%+v", got.State, got.Decision, i.Version, got.Version, got.Effects)
+	}
+	x.clock.advance(2 * time.Minute)
+	x.c.monitorReadyOnce(context.Background())
+	got = x.item(t, i.ID)
+	if got.State != "ready" || got.Decision != nil || got.Version != i.Version || itemHasEffectKind(got, "set_draft") {
+		t.Fatalf("the ready monitor's unclear failure moved a ready item: state=%s decision=%+v version %d -> %d effects=%+v", got.State, got.Decision, i.Version, got.Version, got.Effects)
+	}
+}
+
+func TestFactoryReadyItemAsksOnceAnUnclearFailurePersists(t *testing.T) {
+	unclear := errors.New("git ls-remote: exit status 128")
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: unclear.Error(), ErrorCause: unclear}, nil
+	})
+	i := readyResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	if got := x.item(t, i.ID); got.Decision != nil {
+		t.Fatalf("the first unclear failure raised %+v", got.Decision)
+	}
+	x.clock.advance(factoryTransientWindow - time.Minute)
+	x.tick(t)
+	if got := x.item(t, i.ID); got.Decision != nil {
+		t.Fatalf("an unclear failure inside the window raised %+v", got.Decision)
+	}
+	x.clock.advance(2 * time.Minute)
+	x.tick(t)
+	raised := x.item(t, i.ID)
+	if raised.Decision == nil || raised.Decision.Kind != "ci_unavailable" || !factoryTransientDecision(raised.Decision) {
+		t.Fatalf("a sustained unclear failure raised %+v", raised.Decision)
+	}
+	if itemHasEffectKind(raised, "set_draft") {
+		t.Fatalf("a sustained unclear failure drafted the ready pull request: %+v", raised.Effects)
+	}
+	// A read that succeeds clears the question and leaves the pull request
+	// ready.
+	x.f.setScript(func(_ int, it FactoryItem) (FactoryObservation, error) { return resilienceGoodObservation(it), nil })
+	x.clock.advance(factoryTransientBackoffMax)
+	x.tick(t)
+	got := x.item(t, i.ID)
+	if got.Decision != nil {
+		t.Fatalf("the transient decision did not clear: %+v", got.Decision)
+	}
+	if itemHasEffectKind(got, "set_draft") {
+		t.Fatalf("clearing drafted the ready pull request: %+v", got.Effects)
+	}
+	if got.State != "ready" {
+		t.Fatalf("the item is %q after the read succeeded, want ready", got.State)
+	}
+}
+
+func TestFactoryReadyItemStillActsOnARefusal(t *testing.T) {
+	fae := &forgeAPIError{statusCode: 404, message: "Not Found"}
+	x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {
+		return FactoryObservation{Error: fae.Error(), ErrorCause: fae}, nil
+	})
+	i := readyResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	got := x.item(t, i.ID)
+	if got.State == "ready" || !itemHasEffectKind(got, "set_draft") {
+		t.Fatalf("a refused read did not return a ready item to draft: state=%s effects=%+v", got.State, got.Effects)
+	}
+}
+
+func TestFactoryReadyItemStillActsOnChangedChecks(t *testing.T) {
+	x := newResilienceFixture(t, func(_ int, it FactoryItem) (FactoryObservation, error) {
+		o := resilienceGoodObservation(it)
+		o.CI = &FactoryCI{HeadSHA: o.PR.HeadSHA, Complete: true, Checks: []FactoryCheck{{Key: FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 1}, SHA: o.PR.HeadSHA, Status: "completed", Conclusion: "failure"}}}
+		return o, nil
+	})
+	i := readyResilienceItem(t, x.s, "plan")
+	x.tick(t)
+	got := x.item(t, i.ID)
+	if got.State == "ready" || !itemHasEffectKind(got, "set_draft") {
+		t.Fatalf("failed checks did not return a ready item to draft: state=%s effects=%+v", got.State, got.Effects)
+	}
+}
+
 // loopFailEffects makes a scheduler pass fail for one item and works for the
 // others.
 func TestFactoryRunSurvivesATickErrorAndKeepsScheduling(t *testing.T) {

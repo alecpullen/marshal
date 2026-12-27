@@ -42,6 +42,7 @@ void main() {
     WidgetTester tester, {
     required Place place,
     required List<Thread> threads,
+    WatchAsk? watch,
     Size size = const Size(1200, 900),
   }) async {
     tester.view.physicalSize = size;
@@ -66,6 +67,7 @@ void main() {
           200,
           body: jsonEncode({
             'threads': [for (final each in threads) each.toJson()],
+            if (watch != null) 'watch': watch.toJson(),
           }),
         ),
       )
@@ -94,6 +96,10 @@ void main() {
     return page.evaluate().isEmpty ? null : tester.widget<TalkPage>(page).id;
   }
 
+  /// The place the Studio is showing.
+  Place placeOf(WidgetTester tester) =>
+      tester.widget<Shell>(find.byType(Shell)).place;
+
   testWidgets('the first message opens the thread it made', (tester) async {
     await open(tester, place: const Place.talk(), threads: const []);
     await tester.enterText(find.byType(EditableText).first, 'Export to CSV');
@@ -114,6 +120,28 @@ void main() {
     );
 
     expect(shown(tester), 't-1');
+  });
+
+  testWidgets('opening Factory watch\'s ask opens Marshal', (tester) async {
+    await open(
+      tester,
+      place: const Place(PlaceKind.thread, host: 'local', id: 'watch-session'),
+      threads: const [],
+      watch: const WatchAsk(
+        sessionID: 'watch-session',
+        pending: PendingRequest(
+          kind: PendingKind.pendingApproval,
+          id: 'tc-watch',
+          sessionID: 'watch-session',
+          params: {
+            'toolName': 'mcp.marshal-studio.factory_act',
+            'reason': 'Retry *Example* with 2 more rounds',
+          },
+        ),
+      ),
+    );
+
+    expect(placeOf(tester), const Place.marshal(host: 'local'));
   });
 
   testWidgets('a phone opens the Marshal page on Factory watch', (

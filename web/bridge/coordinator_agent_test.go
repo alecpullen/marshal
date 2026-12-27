@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -524,5 +525,180 @@ func TestWatcherDetailReadDoesNotRaceItsWrite(t *testing.T) {
 	wg.Wait()
 	if state, detail := fx.srv.coordinatorAgentState(task.ID); state != contract.CoordinatorAgentRunning || detail != "Watching, but over budget" {
 		t.Fatalf("agent state after the exchanges = %q %q, want running with the watch's sentence", state, detail)
+	}
+}
+
+// watchFixture prepares the coordinator fixture with the host's primary
+// conversation started, and returns its task, session and child.
+func (fx *coordinatorAgentFixture) watchFixture(t *testing.T) (contract.CoordinatorTask, string, *fakeProjectChild, *projectChild) {
+	t.Helper()
+	task := fx.primary()
+	if err := fx.srv.coordinatorAgentEnsure(context.Background(), task); err != nil {
+		t.Fatalf("coordinatorAgentEnsure: %v", err)
+	}
+	svc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		t.Fatalf("coordinator unavailable: %v", err)
+	}
+	current, err := svc.store.Get(task.ID)
+	if err != nil {
+		t.Fatalf("read the task: %v", err)
+	}
+	if current.SessionID == "" {
+		t.Fatal("the primary task has no session after the agent opened")
+	}
+	workDir := fx.workDir(task.ID)
+	pc := fx.f.projectChild(workDir)
+	if pc == nil {
+		t.Fatal("no project child was built for the primary task")
+	}
+	return current, current.SessionID, fx.child(workDir), pc
+}
+
+// readThreadList reads GET /api/threads, failing the test when it does not
+// answer 200.
+func (fx *coordinatorAgentFixture) readThreadList(t *testing.T) contract.ThreadList {
+	t.Helper()
+	rec := doReq(t, fx.srv, http.MethodGet, "/api/threads", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/threads = %d %s", rec.Code, rec.Body.String())
+	}
+	var list contract.ThreadList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode thread list: %v (%s)", err, rec.Body.String())
+	}
+	return list
+}
+
+// TestThreadListCarriesWhatFactoryWatchWaitsFor proves GET /api/threads names
+// the request parked on Factory watch's session, and drops it once answered.
+func TestThreadListCarriesWhatFactoryWatchWaitsFor(t *testing.T) {
+	fx := newCoordinatorAgentFixture(t)
+	_, sessionID, child, pc := fx.watchFixture(t)
+	acceptAsks(pc.reg, sessionID)
+
+	child.request("ask-watch", "session/request_permission", map[string]any{
+		"sessionId":  sessionID,
+		"toolCallId": "call-watch",
+		"toolName":   "mcp.marshal-studio.factory_act",
+		"reason":     "Retry *Example* with 2 more rounds",
+	})
+	var list contract.ThreadList
+	waitFor(t, 5*time.Second, "the thread list to carry the parked request", func() bool {
+		list = fx.readThreadList(t)
+		return list.Watch != nil
+	})
+	if list.Watch.SessionID != sessionID {
+		t.Fatalf("watch session = %q, want %q", list.Watch.SessionID, sessionID)
+	}
+	if list.Watch.Pending.Kind != contract.PendingApproval || list.Watch.Pending.ID != "call-watch" {
+		t.Fatalf("watch pending = %+v, want the parked approval call-watch", list.Watch.Pending)
+	}
+
+	rec := doReq(t, fx.srv, http.MethodPost, "/api/permissions/call-watch?sessionId="+sessionID,
+		contract.Decision{Approved: true}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST the answer = %d %s", rec.Code, rec.Body.String())
+	}
+	waitFor(t, 5*time.Second, "the thread list to drop the answered request", func() bool {
+		return fx.readThreadList(t).Watch == nil
+	})
+}
+
+// TestThreadListWithoutFactoryWatchHasNoWatch proves a daemon with no running
+// primary child answers no watch, and starts no child to find out.
+func TestThreadListWithoutFactoryWatchHasNoWatch(t *testing.T) {
+	fx := newCoordinatorAgentFixture(t)
+	task := fx.primary()
+	svc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		t.Fatalf("coordinator unavailable: %v", err)
+	}
+	if _, err := svc.store.SetTaskSession(task.ID, "session-watch-unstarted"); err != nil {
+		t.Fatalf("set the task session: %v", err)
+	}
+
+	list := fx.readThreadList(t)
+	if list.Watch != nil {
+		t.Fatalf("a watch was reported with no running child: %+v", list.Watch)
+	}
+	fx.mu.Lock()
+	built := len(fx.children)
+	fx.mu.Unlock()
+	if built != 0 {
+		t.Fatalf("reading the thread list started %d project child(ren)", built)
+	}
+}
+
+// threadsDeltas counts the "threads" deltas on the fleet stream.
+func threadsDeltas(f *Fleet) int {
+	n := 0
+	for _, e := range f.fleetLog.Tail(fleetStreamKey) {
+		var d struct {
+			Kind contract.DeltaKind `json:"kind"`
+		}
+		if json.Unmarshal(e.Data, &d) == nil && d.Kind == contract.DeltaThreads {
+			n++
+		}
+	}
+	return n
+}
+
+// TestFactoryWatchWaitIsAnnounced proves parking and clearing the request each
+// announce one threads delta, and a started turn announces none.
+func TestFactoryWatchWaitIsAnnounced(t *testing.T) {
+	fx := newCoordinatorAgentFixture(t)
+	_, sessionID, child, pc := fx.watchFixture(t)
+	acceptAsks(pc.reg, sessionID)
+
+	before := threadsDeltas(fx.f)
+	child.request("ask-watch", "session/request_permission", map[string]any{
+		"sessionId":  sessionID,
+		"toolCallId": "call-watch",
+	})
+	waitFor(t, 5*time.Second, "the parked request", func() bool {
+		return fx.readThreadList(t).Watch != nil
+	})
+	if got := threadsDeltas(fx.f); got != before+1 {
+		t.Fatalf("threads deltas after parking = %d, want %d", got-before, 1)
+	}
+
+	afterPark := threadsDeltas(fx.f)
+	rec := doReq(t, fx.srv, http.MethodPost, "/api/permissions/call-watch?sessionId="+sessionID,
+		contract.Decision{Approved: true}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST the answer = %d %s", rec.Code, rec.Body.String())
+	}
+	waitFor(t, 5*time.Second, "the cleared request", func() bool {
+		return fx.readThreadList(t).Watch == nil
+	})
+	waitFor(t, 5*time.Second, "the clear announcement", func() bool {
+		return threadsDeltas(fx.f) == afterPark+1
+	})
+
+	// A turn that starts and is still running announces no threads delta.
+	release := make(chan struct{})
+	child.mu.Lock()
+	child.hold = func(method string, _ json.RawMessage) <-chan struct{} {
+		if method == "session/prompt" {
+			return release
+		}
+		return nil
+	}
+	child.mu.Unlock()
+	afterClear := threadsDeltas(fx.f)
+	prompted := make(chan error, 1)
+	go func() { prompted <- pc.reg.Prompt(context.Background(), sessionID, "hello") }()
+	waitFor(t, 5*time.Second, "the turn to start", func() bool {
+		return len(child.calls("session/prompt")) > 0
+	})
+	if got := threadsDeltas(fx.f); got != afterClear {
+		t.Fatalf("a started turn emitted %d threads delta(s), want none", got-afterClear)
+	}
+	close(release)
+	select {
+	case <-prompted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the prompt did not finish after its hold was released")
 	}
 }

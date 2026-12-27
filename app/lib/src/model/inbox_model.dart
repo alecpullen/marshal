@@ -348,7 +348,7 @@ class Ask {
   String get provenance {
     final thread = this.thread;
     if (thread == null) return provenanceOf(source, project, scope);
-    final where = thread.talkId != null
+    final where = thread.talkId != null || thread.watch
         ? 'Marshal'
         : projectName(thread.project);
     return '$where › ${thread.title} · '
@@ -1270,6 +1270,19 @@ class InboxModel extends ChangeNotifier {
         );
         if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
       }
+      // Factory watch's own conversation is not a talk in the list, but a
+      // request it is parked on is an ask like any other.
+      final watch = threads?.watchAsk(host.name);
+      if (watch != null) {
+        final thread = watchRef(host.name, watch.sessionID, _store.now);
+        final ask = _askForPendingOn(
+          host.name,
+          thread,
+          watch.pending,
+          thread.lastActive,
+        );
+        if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
+      }
       for (final draft in _drafts[host.name] ?? const <ReviewDraft>[]) {
         final ask = _askForDraft(host.name, draft);
         if (seen.add(_key(ask))) asks.add(_withOverlay(ask));
@@ -1811,6 +1824,9 @@ class InboxModel extends ChangeNotifier {
 
   /// The context an approval needs: why the agent asks, when it said.
   static String _approvalBody(PendingRequest pending) {
+    // A factory confirmation already says its sentence as the ask's title, so
+    // it is not said twice in the body.
+    if (confirmationWords(pending) != null) return '';
     final params = pending.params;
     if (params is! Map) return '';
     final reason = params['reason'];

@@ -8,6 +8,7 @@ import (
 
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/tools/mcp"
 	"marshal/internal/tools/registry"
 )
 
@@ -184,5 +185,91 @@ func TestUserDirectionAskCancelledSettlesThePrompt(t *testing.T) {
 	}
 	if state.PendingApproval() != nil {
 		t.Fatal("the ask is still pending after it was cancelled")
+	}
+}
+
+// A receipt with time left is presented as it stands: nothing is refreshed.
+func TestCurrentUserDirectionKeepsALiveReceipt(t *testing.T) {
+	now := time.Unix(1000, 0).UTC()
+	called := false
+	challenge := mcp.UserDirectionChallenge{
+		Receipt:   "receipt-live",
+		ExpiresAt: now.Add(time.Hour),
+		Tool:      "factory_act",
+		Summary:   "Retry *Example*",
+		Refresh: func(context.Context) (mcp.UserDirectionChallenge, error) {
+			called = true
+			return mcp.UserDirectionChallenge{}, nil
+		},
+	}
+	got, err := currentUserDirection(context.Background(), challenge, now)
+	if err != nil {
+		t.Fatalf("live receipt: %v", err)
+	}
+	if called {
+		t.Fatal("a live receipt was refreshed")
+	}
+	if got.Receipt != "receipt-live" {
+		t.Fatalf("receipt = %q, want the channel's own", got.Receipt)
+	}
+}
+
+// A lapsed receipt is replaced with the fresh one the same request answered.
+func TestCurrentUserDirectionRefreshesALapsedReceipt(t *testing.T) {
+	now := time.Unix(1000, 0).UTC()
+	challenge := mcp.UserDirectionChallenge{
+		Receipt:   "receipt-old",
+		ExpiresAt: now.Add(-time.Minute),
+		Tool:      "factory_act",
+		Summary:   "Retry *Example*",
+		Refresh: func(context.Context) (mcp.UserDirectionChallenge, error) {
+			return mcp.UserDirectionChallenge{
+				Receipt:   "receipt-fresh",
+				ExpiresAt: now.Add(5 * time.Minute),
+				Tool:      "factory_act",
+				Summary:   "Retry *Example*",
+			}, nil
+		},
+	}
+	got, err := currentUserDirection(context.Background(), challenge, now)
+	if err != nil {
+		t.Fatalf("lapsed receipt: %v", err)
+	}
+	if got.Receipt != "receipt-fresh" {
+		t.Fatalf("receipt = %q, want the refreshed one", got.Receipt)
+	}
+}
+
+// A refresh that describes another operation is refused: the person agreed to
+// the words they read and to nothing else.
+func TestCurrentUserDirectionRefusesAnotherOperation(t *testing.T) {
+	now := time.Unix(1000, 0).UTC()
+	cases := map[string]mcp.UserDirectionChallenge{
+		"another summary": {
+			Receipt:   "receipt-fresh",
+			ExpiresAt: now.Add(5 * time.Minute),
+			Tool:      "factory_act",
+			Summary:   "Delete *Example*",
+		},
+		"another tool": {
+			Receipt:   "receipt-fresh",
+			ExpiresAt: now.Add(5 * time.Minute),
+			Tool:      "factory_approve_and_queue",
+			Summary:   "Retry *Example*",
+		},
+	}
+	for name, fresh := range cases {
+		challenge := mcp.UserDirectionChallenge{
+			Receipt:   "receipt-old",
+			ExpiresAt: now.Add(-time.Minute),
+			Tool:      "factory_act",
+			Summary:   "Retry *Example*",
+			Refresh: func(context.Context) (mcp.UserDirectionChallenge, error) {
+				return fresh, nil
+			},
+		}
+		if _, err := currentUserDirection(context.Background(), challenge, now); err == nil {
+			t.Fatalf("%s: a refreshed challenge for another operation was accepted", name)
+		}
 	}
 }

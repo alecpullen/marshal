@@ -144,7 +144,18 @@ type UserDirectionChallenge struct {
 	Tool      string
 	Arguments map[string]any
 	Summary   string
+
+	// Refresh sends the same request again without a receipt and returns the
+	// challenge it is answered with, for a confirmation that outlived its
+	// receipt. It answers ErrUserDirectionSettled when the request was not
+	// challenged again: the caller already holds that answer and must present
+	// nothing. Nil when the challenge came from no request.
+	Refresh func(ctx context.Context) (UserDirectionChallenge, error)
 }
+
+// ErrUserDirectionSettled says a refreshed request was answered without a
+// challenge, so there is nothing left to confirm.
+var ErrUserDirectionSettled = errors.New("mcp: the operation was answered without a confirmation")
 
 // userDirectionConfirm is WithUserDirectionConfirm's configured hook.
 type userDirectionConfirm struct {
@@ -345,6 +356,24 @@ func (c *HTTPClient) Call(ctx context.Context, method string, params, result any
 	if !ok {
 		return nil
 	}
+	challenge.Refresh = func(ctx context.Context) (UserDirectionChallenge, error) {
+		res, err := c.roundTrip(ctx, req, map[string]string{})
+		if err != nil {
+			return UserDirectionChallenge{}, err
+		}
+		if res.Error != nil {
+			return UserDirectionChallenge{}, &MCPError{Code: res.Error.Code, Message: res.Error.Message}
+		}
+		if err := decodeResult(res, result); err != nil {
+			return UserDirectionChallenge{}, err
+		}
+		fresh, ok := userDirectionChallengeOf(params, result)
+		if !ok {
+			return UserDirectionChallenge{}, ErrUserDirectionSettled
+		}
+		fresh.Refresh = nil
+		return fresh, nil
+	}
 	receipt, cerr := c.userDirection.confirm(ctx, challenge)
 	if cerr != nil || receipt == "" {
 		// The person did not direct the operation: the caller keeps the
@@ -369,10 +398,15 @@ const toolsCallMethod = "tools/call"
 // when an operation needs a person's direction before it may run.
 const userDirectionRequiredCode = "user_direction_required"
 
-// decodeResult unmarshals a response's result into the caller's value.
+// decodeResult unmarshals a response's result into the caller's value. A tool
+// result is cleared first, so a field the answer omits — IsError, which a
+// success may leave out — never keeps what an earlier answer put there.
 func decodeResult(res Response, result any) error {
 	if result == nil {
 		return nil
+	}
+	if tool, ok := result.(*CallToolResult); ok && tool != nil {
+		*tool = CallToolResult{}
 	}
 	return json.Unmarshal(res.Result, result)
 }
@@ -429,7 +463,7 @@ func userDirectionChallengeOf(params, result any) (UserDirectionChallenge, bool)
 		var payload struct {
 			Code      string `json:"code"`
 			Receipt   string `json:"receipt"`
-			ExpiresAt string `json:"expiresAt"`
+			ExpiresAt string `json:"receiptExpiresAt"`
 			Summary   string `json:"summary"`
 		}
 		if err := json.Unmarshal([]byte(content.Text), &payload); err != nil {

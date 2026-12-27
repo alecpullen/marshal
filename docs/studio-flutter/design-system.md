@@ -443,7 +443,9 @@ an old draft link (`/marshal/new/<draft>`) opens the one conversation. It is the
 thread's own transcript and composer, dressed as a briefing: a turn Marshal
 started itself opens with its time where a prompt would be, a decision is an
 `AskCard` on a `card` surface after the turn that raised it, and a settled one is
-one quiet line. Beside it, on `surface`, are the things it watches — never the
+one quiet line. A request the conversation is parked on — a factory confirmation,
+or a question — is an `AnswerableAsk` in the transcript, as in a thread. Beside
+it, on `surface`, are the things it watches — never the
 factory totals, lanes or hosts, which are Work's and Now's. From `Layout.medium`
 the panel is docked; below it, one bar under the title opens it as a sheet. A
 decision's buttons are disabled whenever what it rests on could not be read

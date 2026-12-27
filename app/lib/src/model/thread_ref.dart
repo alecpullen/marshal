@@ -41,11 +41,15 @@ class ThreadRef {
     this.messageCount,
     this.subagents,
     this.talkId,
+    this.watch = false,
   });
 
   /// The Marshal thread this session is, or null for any other session. An ask
   /// on it opens that thread rather than a session's transcript.
   final String? talkId;
+
+  /// Factory watch's own conversation, which is not a talk in the list.
+  final bool watch;
 
   /// The host whose fleet reported it.
   final String host;
@@ -158,6 +162,7 @@ class ThreadRef {
       other.effort == effort &&
       other.contextPct == contextPct &&
       other.agent == agent &&
+      other.watch == watch &&
       listEquals(other.subagents, subagents) &&
       other.lastActive == lastActive;
 
@@ -186,6 +191,7 @@ class ThreadRef {
     agent,
     Object.hashAll(subagents ?? const <WorkerSubagent>[]),
     lastActive,
+    watch,
   ]);
 
   @override
@@ -343,6 +349,8 @@ String headlineFor(AgentStatus agent) {
 /// by tool, so every field is read defensively and a plain label is the
 /// floor: this must never throw, or one odd payload would blank the list.
 String describePending(PendingRequest pending) {
+  final confirmation = confirmationWords(pending);
+  if (confirmation != null) return confirmation;
   final approval = pending.kind != PendingKind.pendingQuestion;
   final fallback = approval ? 'Approval required' : 'Answer required';
   final params = pending.params;
@@ -367,3 +375,34 @@ String describePending(PendingRequest pending) {
   }
   return fallback;
 }
+
+/// The words a factory confirmation is asked in: the bridge's sentence for the
+/// action without its emphasis marks, or null when [pending] is any other
+/// request or carries no sentence.
+String? confirmationWords(PendingRequest pending) {
+  if (pending.kind == PendingKind.pendingQuestion) return null;
+  final params = pending.params;
+  if (params is! Map) return null;
+  final tool = params['toolName'];
+  if (tool is! String || !tool.startsWith('mcp.marshal-studio.')) return null;
+  final reason = params['reason'];
+  if (reason is! String || reason.trim().isEmpty) return null;
+  return reason.trim().replaceAllMapped(
+    RegExp(r'\*([^*]+)\*'),
+    (match) => match.group(1)!,
+  );
+}
+
+/// Factory watch's conversation on [host], as an ask names it: its id is the
+/// session the request is answered under and its title is "Factory watch".
+ThreadRef watchRef(String host, String sessionId, DateTime at) => ThreadRef(
+  host: host,
+  id: sessionId,
+  project: '',
+  title: 'Factory watch',
+  kind: ThreadKind.session,
+  status: ThreadStatus.needsYou,
+  headline: '',
+  lastActive: at,
+  watch: true,
+);

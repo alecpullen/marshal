@@ -80,6 +80,7 @@ type studioTestAccess int
 const (
 	studioAccessReadOnly studioTestAccess = iota
 	studioAccessUserDirected
+	studioAccessStanding
 )
 
 // studioTestCall is one recorded JSON-RPC call.
@@ -345,6 +346,9 @@ func (f *studioTestFixture) callTool(w http.ResponseWriter, id json.RawMessage, 
 		f.mu.Lock()
 		access := f.access
 		admitted := direction != "" && f.pending[direction]
+		if access == studioAccessStanding {
+			admitted = true
+		}
 		if admitted {
 			delete(f.pending, direction)
 			f.mutations++
@@ -363,9 +367,9 @@ func (f *studioTestFixture) callTool(w http.ResponseWriter, id json.RawMessage, 
 			f.writeToolResult(w, id, `{"queued":"i1"}`, false)
 		default:
 			payload, _ := json.Marshal(map[string]any{
-				"code":      "user_direction_required",
-				"receipt":   receipt,
-				"expiresAt": time.Now().Add(5 * time.Minute).UTC().Format(time.RFC3339),
+				"code":             "user_direction_required",
+				"receipt":          receipt,
+				"receiptExpiresAt": time.Now().Add(5 * time.Minute).UTC().Format(time.RFC3339),
 			})
 			f.writeToolResult(w, id, string(payload), true)
 		}
@@ -411,6 +415,7 @@ type studioTestCredential struct {
 	revalidations int
 	challenges    []UserDirectionChallenge
 	declined      bool
+	onConfirm     func(context.Context, UserDirectionChallenge) (string, error)
 }
 
 func newStudioTestCredential(t *testing.T, fixture *studioTestFixture, sessionID string) *studioTestCredential {
@@ -458,11 +463,16 @@ func (c *studioTestCredential) revalidate(ctx context.Context) error {
 
 // confirm is the caller's confirmer: it records the challenge it was shown and
 // returns the receipt to present.
-func (c *studioTestCredential) confirm(_ context.Context, challenge UserDirectionChallenge) (string, error) {
+func (c *studioTestCredential) confirm(ctx context.Context, challenge UserDirectionChallenge) (string, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.challenges = append(c.challenges, challenge)
-	if c.declined {
+	fn := c.onConfirm
+	declined := c.declined
+	c.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, challenge)
+	}
+	if declined {
 		return "", errors.New("studio test: the person declined")
 	}
 	return challenge.Receipt, nil
@@ -965,5 +975,148 @@ func TestStudioNotFoundIsNotAnUnknownTool(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "unknown tool") {
 		t.Fatalf("not_found = %q, must not say unknown tool", err.Error())
+	}
+}
+
+// TestUserDirectionChallengeReadsTheBridgesRefusal pins the MCP client against
+// the bridge's own example refusal: the expiry is the field the bridge sends,
+// receiptExpiresAt, and the summary is the sentence the person is shown.
+func TestUserDirectionChallengeReadsTheBridgesRefusal(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "web", "bridge", "testdata", "user_direction_refusal.json"))
+	if err != nil {
+		t.Fatalf("read the shared refusal: %v", err)
+	}
+	res := CallToolResult{Content: []MCPContent{{Type: "text", Text: string(raw)}}, IsError: true}
+	params := CallToolParams{Name: "approve_and_queue", Arguments: json.RawMessage(`{"requestId":"r1"}`)}
+	challenge, ok := userDirectionChallengeOf(params, &res)
+	if !ok {
+		t.Fatal("the bridge's refusal was not read as a user-direction challenge")
+	}
+	if challenge.Receipt != "receipt-example" {
+		t.Fatalf("receipt = %q, want receipt-example", challenge.Receipt)
+	}
+	if challenge.Summary != "Retry *Example* with 2 more rounds" {
+		t.Fatalf("summary = %q", challenge.Summary)
+	}
+	want := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	if !challenge.ExpiresAt.Equal(want) {
+		t.Fatalf("expiry = %v, want %v", challenge.ExpiresAt, want)
+	}
+}
+
+// TestDecodeResultClearsAnEarlierRefusal proves a success that omits isError
+// is not reported as the refusal decoded into the same result before it.
+func TestDecodeResultClearsAnEarlierRefusal(t *testing.T) {
+	var result CallToolResult
+	result.IsError = true
+	result.Content = []MCPContent{{Type: "text", Text: `{"code":"user_direction_required"}`}}
+	res := Response{Result: json.RawMessage(`{"content":[{"type":"text","text":"{\"queued\":\"i1\"}"}]}`)}
+	if err := decodeResult(res, &result); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if result.IsError {
+		t.Fatal("a success without isError kept the earlier refusal's error")
+	}
+	if len(result.Content) != 1 || result.Content[0].Text != `{"queued":"i1"}` {
+		t.Fatalf("content = %+v", result.Content)
+	}
+}
+
+// TestUserDirectionRefreshSendsTheSameRequest proves a confirmation that
+// outlived its receipt asks for a fresh one by re-sending the same request:
+// same JSON-RPC id, same request id and arguments, no receipt on either of the
+// first two attempts, and the mutation runs once.
+func TestUserDirectionRefreshSendsTheSameRequest(t *testing.T) {
+	fixture := newStudioTestFixture(t)
+	fixture.setAccess(studioAccessUserDirected)
+	credential := newStudioTestCredential(t, fixture, studioTestSessionID)
+	var refreshErr error
+	credential.onConfirm = func(ctx context.Context, challenge UserDirectionChallenge) (string, error) {
+		fresh, err := challenge.Refresh(ctx)
+		if err != nil {
+			refreshErr = err
+			return "", err
+		}
+		return fresh.Receipt, nil
+	}
+	_, reg := studioTestRegistry(t, credential)
+
+	if _, err := dispatch(t, reg, "mcp."+MarshalStudioServerName+".approve_and_queue", map[string]any{
+		"projectId": studioTestProjectID, "itemId": "i1", "requestId": "req-refresh", "expectedVersion": 1,
+	}); err != nil {
+		t.Fatalf("the refreshed operation: %v", err)
+	}
+	if refreshErr != nil {
+		t.Fatalf("refresh: %v", refreshErr)
+	}
+
+	var attempts []studioTestCall
+	for _, call := range fixture.recorded() {
+		if call.Tool == "approve_and_queue" && call.RequestID == "req-refresh" {
+			attempts = append(attempts, call)
+		}
+	}
+	if len(attempts) != 3 {
+		t.Fatalf("attempts = %d, want 3 (challenge, refresh, presented receipt)", len(attempts))
+	}
+	for i, attempt := range attempts[1:] {
+		if attempt.RPCID != attempts[0].RPCID {
+			t.Fatalf("attempt %d used RPC id %s, want the same id as the first (%s)",
+				i+1, attempt.RPCID, attempts[0].RPCID)
+		}
+		if attempt.RequestID != attempts[0].RequestID {
+			t.Fatalf("attempt %d was a new request: %q, want %q", i+1, attempt.RequestID, attempts[0].RequestID)
+		}
+	}
+	if attempts[0].Direction != "" || attempts[1].Direction != "" {
+		t.Fatalf("the first two attempts presented receipts: %q, %q", attempts[0].Direction, attempts[1].Direction)
+	}
+	if attempts[2].Direction == "" {
+		t.Fatal("the third attempt presented no receipt")
+	}
+	if got := fixture.mutationCount(); got != 1 {
+		t.Fatalf("mutations = %d, want 1", got)
+	}
+}
+
+// TestUserDirectionRefreshAnsweredWithoutAChallenge proves a request that
+// succeeds when refreshed settles the operation: the caller gets that answer,
+// nothing more is sent, and the mutation ran once.
+func TestUserDirectionRefreshAnsweredWithoutAChallenge(t *testing.T) {
+	fixture := newStudioTestFixture(t)
+	fixture.setAccess(studioAccessUserDirected)
+	credential := newStudioTestCredential(t, fixture, studioTestSessionID)
+	credential.onConfirm = func(ctx context.Context, challenge UserDirectionChallenge) (string, error) {
+		// Standing authority arrives while the person was reading: the refreshed
+		// request is answered without a challenge.
+		fixture.setAccess(studioAccessStanding)
+		fresh, err := challenge.Refresh(ctx)
+		if errors.Is(err, ErrUserDirectionSettled) {
+			return "", err
+		}
+		return fresh.Receipt, err
+	}
+	_, reg := studioTestRegistry(t, credential)
+
+	res, err := dispatch(t, reg, "mcp."+MarshalStudioServerName+".approve_and_queue", map[string]any{
+		"projectId": studioTestProjectID, "itemId": "i1", "requestId": "req-settled", "expectedVersion": 1,
+	})
+	if err != nil {
+		t.Fatalf("the settled operation: %v", err)
+	}
+	if !strings.Contains(res.Content, "queued") {
+		t.Fatalf("result = %q, want the refreshed success", res.Content)
+	}
+	var attempts []studioTestCall
+	for _, call := range fixture.recorded() {
+		if call.Tool == "approve_and_queue" && call.RequestID == "req-settled" {
+			attempts = append(attempts, call)
+		}
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("attempts = %d, want 2 (challenge and refreshed success, nothing more)", len(attempts))
+	}
+	if got := fixture.mutationCount(); got != 1 {
+		t.Fatalf("mutations = %d, want 1", got)
 	}
 }

@@ -1467,8 +1467,9 @@ func (s *State) MarshalSession() MarshalSession {
 // Only the trusted approval path calls it — after the person was shown exactly
 // this operation and agreed to it. Nothing here mints a receipt: the id is the
 // bridge's, so a session can record a confirmation but never invent evidence of
-// one. The receipt binds to the recorded association's generation, and a
-// confirmation for another project is refused rather than rebound.
+// one. The receipt binds to the recorded association's generation. The project
+// is the operation's own: one session may act on several, and the bridge that
+// minted the receipt checks it again.
 func (s *State) ConfirmUserDirection(req UserDirectionRequest) (UserDirectionReceipt, error) {
 	if s == nil {
 		return UserDirectionReceipt{}, errUserDirectionInvalid
@@ -1483,7 +1484,7 @@ func (s *State) ConfirmUserDirection(req UserDirectionRequest) (UserDirectionRec
 	s.steeringMu.Lock()
 	defer s.steeringMu.Unlock()
 	assoc := s.steering.marshalSession
-	if !assoc.Verified() || assoc.ProjectID != req.ProjectID {
+	if !assoc.Verified() {
 		return UserDirectionReceipt{}, errUserDirectionUnverified
 	}
 	if !s.clockNow().Before(req.ExpiresAt) {

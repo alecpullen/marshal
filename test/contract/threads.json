@@ -1,0 +1,56 @@
+{
+  "ThreadState": "idle",
+  "Thread": {
+    "id": "thread-1",
+    "title": "Plan the change",
+    "projectIds": [],
+    "state": "idle",
+    "line": "Ready for your next message",
+    "host": "host-1",
+    "revision": 1,
+    "createdAt": "2026-01-01T00:00:00Z",
+    "activeAt": "2026-01-02T00:00:00Z"
+  },
+  "WatchAsk": {
+    "sessionId": "watch-session",
+    "pending": {
+      "kind": "approval",
+      "id": "tool-call-1",
+      "sessionId": "watch-session",
+      "params": {
+        "toolName": "mcp.marshal-studio.factory_act",
+        "reason": "Retry *Example* with 2 more rounds"
+      },
+      "at": 1767225600000
+    }
+  },
+  "ThreadList": {
+    "threads": [
+      {
+        "id": "thread-1",
+        "title": "Plan the change",
+        "projectIds": [],
+        "state": "idle",
+        "line": "Ready for your next message",
+        "host": "host-1",
+        "revision": 1,
+        "createdAt": "2026-01-01T00:00:00Z",
+        "activeAt": "2026-01-02T00:00:00Z"
+      }
+    ],
+    "host": "host-1",
+    "watch": {
+      "sessionId": "watch-session",
+      "pending": {
+        "kind": "approval",
+        "id": "tool-call-1",
+        "sessionId": "watch-session",
+        "params": {
+          "toolName": "mcp.marshal-studio.factory_act",
+          "reason": "Retry *Example* with 2 more rounds"
+        },
+        "at": 1767225600000
+      }
+    }
+  }
+}

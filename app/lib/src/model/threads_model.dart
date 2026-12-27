@@ -14,7 +14,7 @@ import 'request_id.dart';
 import 'thread_ref.dart';
 
 export '../client/contract.g.dart'
-    show MarshalDecisionStatus, Thread, ThreadState, ThreadUnsent;
+    show MarshalDecisionStatus, Thread, ThreadState, ThreadUnsent, WatchAsk;
 
 /// One talk with Marshal, on the host that holds it.
 typedef TalkEntry = ({String host, Thread thread});
@@ -84,6 +84,7 @@ class ThreadsModel extends ChangeNotifier {
   final BridgeClient Function(String host) _clientFor;
 
   final _lists = <String, List<Thread>>{};
+  final _watches = <String, WatchAsk>{};
   final _failures = <String, String>{};
 
   /// The version each host's list was asked for at.
@@ -116,6 +117,18 @@ class ThreadsModel extends ChangeNotifier {
   /// Why the hosts that did not answer did not, one host to a line.
   Map<String, String> get failures => Map.unmodifiable(_failures);
 
+  /// What Factory watch waits for on [host], or null.
+  WatchAsk? watchAsk(String host) => _watches[host];
+
+  /// The host whose Factory watch conversation is [sessionId], or null. It
+  /// knows only a conversation that is waiting.
+  String? watchHostOf(String sessionId) {
+    for (final MapEntry(key: host, value: watch) in _watches.entries) {
+      if (watch.sessionID == sessionId) return host;
+    }
+    return null;
+  }
+
   void _follow() {
     if (_disposed) return;
     final hosts = _hosts();
@@ -123,6 +136,7 @@ class ThreadsModel extends ChangeNotifier {
     for (final host in [..._lists.keys, ..._failures.keys]) {
       if (hosts.contains(host)) continue;
       _lists.remove(host);
+      _watches.remove(host);
       _failures.remove(host);
       _asked.remove(host);
       dropped = true;
@@ -144,6 +158,12 @@ class ThreadsModel extends ChangeNotifier {
       final list = await _clientFor(host).threads();
       if (_disposed || _reads[host] != read) return;
       _lists[host] = List.unmodifiable(list.threads);
+      final watch = list.watch;
+      if (watch == null) {
+        _watches.remove(host);
+      } else {
+        _watches[host] = watch;
+      }
       _failures.remove(host);
     } catch (error) {
       if (_disposed || _reads[host] != read) return;
@@ -151,6 +171,7 @@ class ThreadsModel extends ChangeNotifier {
       // is not a failure to report.
       if (error is BridgeFailure && error.status == 404) {
         _lists[host] = const [];
+        _watches.remove(host);
         _failures.remove(host);
       } else {
         _failures[host] = error is BridgeFailure && error.status >= 500

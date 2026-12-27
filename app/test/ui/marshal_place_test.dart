@@ -1,10 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
+import 'package:marshal_app/src/model/inbox_model.dart' as model;
 import 'package:marshal_app/src/model/marshal_watch_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/ui/inbox/answerable_ask.dart'
+    show AnswerAsk, AnswerableAsk;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/first_use.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
@@ -38,6 +43,8 @@ void main() {
     MarshalWatch? watch,
     Object? homeFailure,
     List<MarshalTurnFixture>? turns,
+    List<model.Ask> asks = const [],
+    AnswerAsk? onAnswer,
     bool empty = false,
     int others = 3,
   }) async {
@@ -123,6 +130,8 @@ void main() {
             consume: consume,
           ),
           onOpen: opened.add,
+          asks: asks,
+          onAnswer: onAnswer,
         ),
       ),
     );
@@ -373,6 +382,112 @@ void main() {
       expect(merge.height, greaterThanOrEqualTo(Sizes.touch));
       expect(read.top, greaterThan(merge.bottom));
       expect(read.width, merge.width);
+    });
+  });
+
+  group('a request waiting in the conversation', () {
+    for (final (label, size) in [('wide', wide), ('phone', phone)]) {
+      testWidgets('a confirmation is a card in the conversation ($label)', (
+        tester,
+      ) async {
+        await pump(tester, size: size, asks: [marshalConfirmationAsk()]);
+        expect(find.text('Retry Example with 2 more rounds'), findsOneWidget);
+        expect(find.widgetWithText(Btn, 'Approve once'), findsOneWidget);
+        expect(find.widgetWithText(Btn, 'Deny'), findsOneWidget);
+      });
+    }
+
+    testWidgets('approving answers the ask', (tester) async {
+      final ask = marshalConfirmationAsk();
+      model.Ask? gotAsk;
+      model.AskAction? gotAction;
+      await pump(
+        tester,
+        asks: [ask],
+        onAnswer: (a, action, {reply, answers}) {
+          gotAsk = a;
+          gotAction = action;
+        },
+      );
+      await tester.tap(find.widgetWithText(Btn, 'Approve once'));
+      await tester.pump();
+      expect(gotAsk, same(ask));
+      expect(gotAction?.label, 'Approve once');
+      expect(gotAction?.primary, isTrue);
+    });
+
+    testWidgets('denying answers the ask', (tester) async {
+      final ask = marshalConfirmationAsk();
+      model.Ask? gotAsk;
+      model.AskAction? gotAction;
+      await pump(
+        tester,
+        asks: [ask],
+        onAnswer: (a, action, {reply, answers}) {
+          gotAsk = a;
+          gotAction = action;
+        },
+      );
+      await tester.tap(find.widgetWithText(Btn, 'Deny'));
+      await tester.pump();
+      expect(gotAsk, same(ask));
+      expect(gotAction?.label, 'Deny');
+      expect(gotAction?.primary, isFalse);
+    });
+
+    testWidgets('no ask draws no card', (tester) async {
+      await pump(tester);
+      expect(find.text('Approve once'), findsNothing);
+      expect(find.text('Deny'), findsNothing);
+      expect(find.byType(AnswerableAsk), findsNothing);
+    });
+
+    testWidgets('a question is answered in the conversation', (tester) async {
+      final question = model.Ask(
+        host: 'local',
+        id: 'q-watch',
+        sessionId: 'coord-primary',
+        kind: model.AskKind.question,
+        thread: watchRef(
+          'local',
+          'coord-primary',
+          marshalNow.subtract(const Duration(minutes: 1)),
+        ),
+        title: 'Which branch?',
+        body: '',
+        actions: const [
+          model.AskAction('main', kind: model.AskActionKind.option),
+          model.AskAction('release', kind: model.AskActionKind.option),
+          model.AskAction('Reply', kind: model.AskActionKind.reply),
+        ],
+        questions: const [
+          model.AskQuestion(
+            text: 'Which branch?',
+            options: [model.AskOption('main'), model.AskOption('release')],
+          ),
+        ],
+        since: marshalNow.subtract(const Duration(minutes: 1)),
+        source: AskSource.fleet,
+        scope: AskScope.everyone,
+      );
+      model.Ask? gotAsk;
+      model.AskAction? gotAction;
+      await pump(
+        tester,
+        asks: [question],
+        onAnswer: (a, action, {reply, answers}) {
+          gotAsk = a;
+          gotAction = action;
+        },
+      );
+      expect(find.text('Which branch?'), findsOneWidget);
+      expect(find.text('main'), findsOneWidget);
+      expect(find.text('release'), findsOneWidget);
+      await tester.tap(find.text('main'));
+      await tester.pump();
+      expect(gotAsk, same(question));
+      expect(gotAction?.label, 'main');
+      expect(gotAction?.kind, model.AskActionKind.option);
     });
   });
 

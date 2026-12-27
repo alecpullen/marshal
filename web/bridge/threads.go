@@ -1344,7 +1344,7 @@ func (s *Server) threadList(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	recs := svc.store.List()
-	out := contract.ThreadList{Threads: make([]contract.Thread, 0, len(recs)), Host: s.coordinatorHost()}
+	out := contract.ThreadList{Threads: make([]contract.Thread, 0, len(recs)), Host: s.coordinatorHost(), Watch: s.watchAsk()}
 	for _, rec := range recs {
 		out.Threads = append(out.Threads, s.threadView(rec))
 	}
@@ -1355,6 +1355,45 @@ func (s *Server) threadList(w http.ResponseWriter, _ *http.Request) {
 		return out.Threads[i].ID < out.Threads[j].ID
 	})
 	writeJSON(w, http.StatusOK, out)
+}
+
+// watchAsk returns the request the host's primary conversation is parked on,
+// or nil when there is no such conversation, its child is not running, or it
+// waits for nothing. It starts nothing.
+func (s *Server) watchAsk() *contract.WatchAsk {
+	svc, err := s.coordinatorAvailable()
+	if err != nil {
+		return nil
+	}
+	tasks, err := svc.store.List()
+	if err != nil {
+		return nil
+	}
+	for _, task := range tasks {
+		if !task.Primary || task.SessionID == "" {
+			continue
+		}
+		workDir, err := svc.store.WorkDir(task.ID)
+		if err != nil || workDir == "" {
+			return nil
+		}
+		pc := s.fleet.projectChild(workDir)
+		if pc == nil {
+			return nil
+		}
+		pc.mu.Lock()
+		reg := pc.reg
+		pc.mu.Unlock()
+		if reg == nil {
+			return nil
+		}
+		pending, ok := reg.PendingRequest(task.SessionID)
+		if !ok {
+			return nil
+		}
+		return &contract.WatchAsk{SessionID: task.SessionID, Pending: pending}
+	}
+	return nil
 }
 
 func (s *Server) threadCreate(w http.ResponseWriter, r *http.Request) {

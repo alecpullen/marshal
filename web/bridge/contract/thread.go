@@ -122,6 +122,15 @@ type ThreadDocumentText struct {
 type ThreadList struct {
 	Threads []Thread `json:"threads"`
 	Host    string   `json:"host,omitempty"`
+	// Watch is what Factory watch's own conversation is waiting on a person
+	// for. Absent when it waits for nothing.
+	Watch *WatchAsk `json:"watch,omitempty"`
+}
+
+// WatchAsk is a request parked on Factory watch's session.
+type WatchAsk struct {
+	SessionID string         `json:"sessionId"`
+	Pending   PendingRequest `json:"pending"`
 }
 
 // ThreadCreateRequest is POST /api/threads: the thread's first message. Message.RequestID

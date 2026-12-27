@@ -13,8 +13,9 @@ import '../support/fake_bridge.dart';
 import '../support/talk_screens.dart';
 import 'support.dart';
 
-String _list(List<Thread> threads) => jsonEncode({
+String _list(List<Thread> threads, {WatchAsk? watch}) => jsonEncode({
   'threads': [for (final t in threads) t.toJson()],
+  if (watch != null) 'watch': watch.toJson(),
 });
 
 Thread _asking() => Thread(
@@ -61,12 +62,19 @@ void main() {
     expect(talkFailureWords(refusal), 'Codex cannot plan yet.');
   });
 
-  Future<(ModelFixture, FakeBridge)> start(List<Thread> threads) async {
+  Future<(ModelFixture, FakeBridge)> start(
+    List<Thread> threads, {
+    WatchAsk? watch,
+  }) async {
     final fixture = await ModelFixture.start([
       FixtureHost(name: 'local', projects: [project('/home/u/marshal')]),
     ]);
     final bridge = fixture.bridges['local']!
-      ..reply('GET', '/api/threads', FakeReply(200, body: _list(threads)));
+      ..reply(
+        'GET',
+        '/api/threads',
+        FakeReply(200, body: _list(threads, watch: watch)),
+      );
     await fixture.refresh();
     return (fixture, bridge);
   }
@@ -144,6 +152,125 @@ void main() {
       [('Review', AskActionKind.open)],
     );
   });
+
+  WatchAsk makeWatch({
+    String session = 'watch-session',
+    String id = 'tc-watch',
+    Map<String, Object?> params = const {
+      'toolName': 'mcp.marshal-studio.factory_act',
+      'reason': 'Retry *Example* with 2 more rounds',
+    },
+  }) => WatchAsk(
+    sessionID: session,
+    pending: PendingRequest(
+      kind: PendingKind.pendingApproval,
+      id: id,
+      sessionID: session,
+      params: params,
+    ),
+  );
+
+  test('a request on Factory watch is one ask under its session', () async {
+    final (fixture, _) = await start([], watch: makeWatch());
+    final threads = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+    addTearDown(threads.dispose);
+    final model = InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+      threads: threads,
+    );
+    addTearDown(model.dispose);
+    await settle();
+
+    final ask = model.asks.single;
+    expect(ask.title, 'Retry Example with 2 more rounds');
+    expect(ask.body, isEmpty);
+    expect(
+      [for (final action in ask.actions) action.label],
+      ['Approve once', 'Deny'],
+    );
+    expect(ask.thread?.title, 'Factory watch');
+    expect(ask.thread?.id, 'watch-session');
+    expect(ask.thread?.watch, isTrue);
+    expect(ask.sessionId, 'watch-session');
+    expect(ask.provenance, startsWith('Marshal › Factory watch'));
+  });
+
+  test('Factory watch\'s ask leaves when the list stops carrying it', () async {
+    final (fixture, bridge) = await start([], watch: makeWatch());
+    final threads = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+    addTearDown(threads.dispose);
+    final model = InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+      threads: threads,
+    );
+    addTearDown(model.dispose);
+    await settle();
+    expect(model.asks, hasLength(1));
+
+    bridge.reply('GET', '/api/threads', FakeReply(200, body: _list([])));
+    fixture.delta('local', {'kind': 'threads'});
+    await settle();
+    expect(model.asks, isEmpty);
+  });
+
+  test('a daemon that sends no watch gives no ask', () async {
+    final (fixture, _) = await start([]);
+    final threads = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+    addTearDown(threads.dispose);
+    final model = InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+      threads: threads,
+    );
+    addTearDown(model.dispose);
+    await settle();
+    expect(model.asks, isEmpty);
+    expect(threads.watchAsk('local'), isNull);
+  });
+
+  test(
+    'a tool approval that is not a factory confirmation keeps its words',
+    () async {
+      final shell = _asking();
+      final thread = Thread(
+        id: shell.id,
+        title: shell.title,
+        projectIDs: shell.projectIDs,
+        sessionID: shell.sessionID,
+        state: shell.state,
+        line: shell.line,
+        pending: const PendingRequest(
+          kind: PendingKind.pendingApproval,
+          id: 'tc-shell',
+          sessionID: 's-1',
+          params: {
+            'toolName': 'shell.run',
+            'command': 'go test ./...',
+            'reason': 'Run the tests',
+          },
+        ),
+        revision: shell.revision,
+        createdAt: shell.createdAt,
+        activeAt: shell.activeAt,
+      );
+      final (fixture, _) = await start([thread]);
+      final threads = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+      addTearDown(threads.dispose);
+      final model = InboxModel(
+        fixture.store,
+        client: fixture.clientFor,
+        threads: threads,
+      );
+      addTearDown(model.dispose);
+      await settle();
+
+      final ask = model.asks.single;
+      expect(ask.title, 'go test ./...');
+      expect(ask.body, 'Run the tests');
+    },
+  );
 
   // A thread is made before its agent's session exists. The delta that says the
   // session is there can be read before the reply that made the thread arrives.

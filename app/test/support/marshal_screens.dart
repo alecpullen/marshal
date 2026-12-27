@@ -1,11 +1,15 @@
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/composer_model.dart';
+import 'package:marshal_app/src/model/inbox_model.dart' as model;
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/marshal_watch_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/ui/inbox/answerable_ask.dart' show AnswerAsk;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/earlier_conversation.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
@@ -360,6 +364,27 @@ final _afternoon = marshalTurn(
   ],
 );
 
+/// A factory confirmation Factory watch is parked on.
+model.Ask marshalConfirmationAsk({
+  String session = 'coord-primary',
+  String title = 'Retry Example with 2 more rounds',
+}) => model.Ask(
+  host: 'local',
+  id: 'tc-watch',
+  sessionId: session,
+  kind: model.AskKind.approval,
+  thread: watchRef('local', session, marshalNow.subtract(_minute)),
+  title: title,
+  body: '',
+  actions: const [
+    model.AskAction('Approve once', primary: true),
+    model.AskAction('Deny'),
+  ],
+  since: marshalNow.subtract(_minute),
+  source: AskSource.fleet,
+  scope: AskScope.everyone,
+);
+
 /// The page over fixtures, inside the Studio's own frame.
 Widget marshalPage({
   MarshalHome? home,
@@ -372,6 +397,8 @@ Widget marshalPage({
   bool running = false,
   bool empty = false,
   List<MarshalTurnFixture>? turns,
+  List<model.Ask> asks = const [],
+  AnswerAsk? onAnswer,
   Map<String, String> sending = const {},
   Map<String, String> refusals = const {},
   MarshalCounts counts = (items: 12, running: 5, stopped: 0, queued: 10),
@@ -423,6 +450,8 @@ Widget marshalPage({
       earlier: marshalEarlier,
       onOpen: (_) {},
       permissions: (_) => const SizedBox.shrink(),
+      asks: asks,
+      onAnswer: onAnswer,
     ),
   );
 }
@@ -499,6 +528,15 @@ final List<ScreenCase> marshalScreens = [
   _case(
     'marshal',
     () => marshalPage(home: marshalHome(), watch: marshalWatch()),
+  ),
+  _case(
+    'marshal · asking for a confirmation',
+    () => marshalPage(
+      home: marshalHome(),
+      watch: marshalWatch(),
+      asks: [marshalConfirmationAsk()],
+      onAnswer: (ask, action, {reply, answers}) {},
+    ),
   ),
   _case(
     'marshal · first use',

@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/threads_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' show asksOf;
 import 'package:marshal_app/src/model/thread_ref.dart' show ThreadKind;
 import 'package:marshal_app/src/model/work_item_model.dart'
@@ -99,6 +102,55 @@ void main() {
     addTearDown(model.dispose);
     return model;
   }
+
+  test('answering a Factory watch request posts to its session', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+    ], now: now);
+    await fixture.refresh();
+    final watch = WatchAsk(
+      sessionID: 'watch-session',
+      pending: PendingRequest(
+        kind: PendingKind.pendingApproval,
+        id: 'tc-watch',
+        sessionID: 'watch-session',
+        params: const {
+          'toolName': 'mcp.marshal-studio.factory_act',
+          'reason': 'Retry *Example* with 2 more rounds',
+        },
+      ),
+    );
+    fixture.bridges['local']!.reply(
+      'GET',
+      '/api/threads',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({'threads': <Object?>[], 'watch': watch.toJson()}),
+      ),
+    );
+    fixture.servePost('local', '/api/permissions/tc-watch', {
+      'status': 'resolved',
+    });
+    final threads = ThreadsModel.forFleet(fixture.store, fixture.clientFor);
+    addTearDown(threads.dispose);
+    await threads.reload();
+    final inbox = InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+      threads: threads,
+    );
+    addTearDown(inbox.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    final ask = inbox.asks.single;
+    expect(ask.title, 'Retry Example with 2 more rounds');
+    await inbox.answer(ask, ask.actions.first);
+    expect(
+      fixture.requests('local').last.uri,
+      '/api/permissions/tc-watch?sessionId=watch-session',
+    );
+  });
 
   test('asks are oldest first', () async {
     final fixture = await ModelFixture.start([

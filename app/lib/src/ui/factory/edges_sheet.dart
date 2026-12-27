@@ -278,10 +278,9 @@ class _EdgesSheetState extends State<EdgesSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
+          CutText(
             candidate.title.trim().isEmpty ? candidate.id : candidate.title,
             maxLines: 2,
-            overflow: TextOverflow.ellipsis,
             style: e.bodyStrong,
           ),
           const SizedBox(height: Space.s8),

@@ -223,14 +223,15 @@ class _OrderSheetState extends State<_OrderSheet> {
           children: [
             Btn('Cancel', onTap: () => Navigator.of(context).maybePop()),
             // A disabled primary says what it waits for, as the other sheets do.
-            ready
-                ? Btn.primary(primaryLabel, onTap: _confirm)
-                : Tip(
-                    message: _provider == null
-                        ? 'Choose a provider first'
-                        : 'Choose a model first',
-                    child: Btn.primary(primaryLabel),
-                  ),
+            Btn.primary(
+              primaryLabel,
+              onTap: ready ? _confirm : null,
+              reason: ready
+                  ? null
+                  : _provider == null
+                  ? 'Choose a provider first'
+                  : 'Choose a model first',
+            ),
           ],
         ),
       ],

@@ -1198,10 +1198,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                           ),
                           const SizedBox(width: Space.s8),
                           Flexible(
-                            child: Text(
+                            child: CutText(
                               where,
                               maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                               style: e.small.tint(e.muted),
                             ),
                           ),

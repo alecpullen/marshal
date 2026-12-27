@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'segments.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -62,11 +63,10 @@ class StageStrip extends StatelessWidget {
                   // The strip is a fact, not a control: a tap opens the tip
                   // on a touch screen instead of being taken by nothing.
                   onTapOwned: false,
-                  child: Text(
+                  child: CutText(
                     label,
                     maxLines: 1,
                     softWrap: false,
-                    overflow: TextOverflow.ellipsis,
                     style: index == current
                         ? e.bodyStrong
                         : e.small.tint(e.faint),

@@ -125,12 +125,7 @@ class ThreadHeader extends StatelessWidget {
     final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
     final title = Tip(
       message: thread.title,
-      child: Text(
-        thread.title,
-        style: e.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
+      child: CutText(thread.title, style: e.title, maxLines: 1),
     );
     final headline = narrow ? null : thread.headline;
     // Under the shell the bar carries the title, the kind line and the
@@ -174,11 +169,10 @@ class ThreadHeader extends StatelessWidget {
                 Layout.pageSide,
                 Space.s8,
               ),
-              child: Text(
+              child: CutText(
                 headline,
                 style: e.small.tint(e.muted),
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
               ),
             ),
         ],
@@ -200,11 +194,10 @@ class ThreadHeader extends StatelessWidget {
               children: [
                 Tip(
                   message: identityTip,
-                  child: Text(
+                  child: CutText(
                     identity,
                     style: e.monoSmall.tint(e.muted),
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 const SizedBox(height: Space.s6),
@@ -223,11 +216,10 @@ class ThreadHeader extends StatelessWidget {
                         thread.status != model.ThreadStatus.needsYou) ...[
                       const SizedBox(width: Space.s12),
                       Expanded(
-                        child: Text(
+                        child: CutText(
                           headline,
                           style: e.small.tint(e.muted),
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ],

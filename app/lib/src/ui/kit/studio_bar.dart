@@ -1,8 +1,10 @@
 import 'package:flutter/rendering.dart' show SemanticsRole;
+
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'fit_row.dart';
 import 'hairline.dart';
 import 'icon_btn.dart';
@@ -247,10 +249,9 @@ class StudioBar extends StatelessWidget {
         if (expanded) ...[
           const SizedBox(width: Space.s4),
           Expanded(
-            child: Text(
+            child: CutText(
               brand,
               maxLines: 1,
-              overflow: TextOverflow.ellipsis,
               style: Ember.of(context).bodyStrong,
             ),
           ),
@@ -326,12 +327,7 @@ class StudioBar extends StatelessWidget {
       headingLevel: 1,
       child: Tip(
         message: data.title,
-        child: Text(
-          data.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: e.strong,
-        ),
+        child: CutText(data.title, maxLines: 1, style: e.strong),
       ),
     );
     return FitRow(

@@ -298,6 +298,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
                 action.label,
                 primary: action.primary,
                 onTap: _openTap(action),
+                note: _openNote(action),
               ),
         ],
         AskPlacement.thread => _offered(ask),
@@ -323,13 +324,24 @@ class _AnswerableAskState extends State<AnswerableAsk> {
 
   /// The ask's own actions, each posting through the one answer path.
   List<AskAction> _offered(model.Ask ask) => [
-    for (final action in ask.actions)
-      AskAction(
-        action.label,
-        primary: action.primary,
-        onTap: _tap(ask, action),
-      ),
+    for (final action in ask.actions) _offeredAction(ask, action),
   ];
+
+  AskAction _offeredAction(model.Ask ask, model.AskAction action) {
+    final tap = _tap(ask, action);
+    return AskAction(
+      action.label,
+      primary: action.primary,
+      onTap: tap,
+      note: tap != null
+          ? null
+          : widget.onAnswer == null
+          ? 'This ask cannot be answered here'
+          : _sending(ask)
+          ? 'The answer is being sent'
+          : 'Answer every question first',
+    );
+  }
 
   /// The questions of a multi-question ask, one answer each, and the actions
   /// that post them all.
@@ -356,9 +368,19 @@ class _AnswerableAskState extends State<AnswerableAsk> {
             runSpacing: Space.s8,
             children: [
               for (final action in ask.actions)
-                action.primary
-                    ? Btn.primary(action.label, onTap: _tap(ask, action))
-                    : Btn(action.label, onTap: _tap(ask, action)),
+                () {
+                  final tap = _tap(ask, action);
+                  final reason = tap != null
+                      ? null
+                      : widget.onAnswer == null
+                      ? 'This ask cannot be answered here'
+                      : _sending(ask)
+                      ? 'The answer is being sent'
+                      : 'Answer every question first';
+                  return action.primary
+                      ? Btn.primary(action.label, onTap: tap, reason: reason)
+                      : Btn(action.label, onTap: tap, reason: reason);
+                }(),
             ],
           ),
         ],
@@ -445,6 +467,13 @@ class _AnswerableAskState extends State<AnswerableAsk> {
               onTap: disabled || !_questionAnswered(question, index)
                   ? null
                   : () => _sendSomethingElse(ask, question, index),
+              reason: disabled
+                  ? (widget.onAnswer == null
+                        ? 'This ask cannot be answered here'
+                        : 'The answer is being sent')
+                  : !_questionAnswered(question, index)
+                  ? 'Write an answer first'
+                  : null,
             ),
           ),
         );
@@ -460,6 +489,13 @@ class _AnswerableAskState extends State<AnswerableAsk> {
             onTap: disabled || !_questionAnswered(question, index)
                 ? null
                 : () => _sendLoneMulti(ask, question, index),
+            reason: disabled
+                ? (widget.onAnswer == null
+                      ? 'This ask cannot be answered here'
+                      : 'The answer is being sent')
+                : !_questionAnswered(question, index)
+                ? 'Choose an answer first'
+                : null,
           ),
         ),
       );
@@ -598,6 +634,17 @@ class _AnswerableAskState extends State<AnswerableAsk> {
       return open == null ? null : () => open(opens);
     }
     return widget.onOpenSource;
+  }
+
+  /// Why an open action cannot be pressed, from the condition that disabled it:
+  /// an item named with no opener, or a source this screen cannot open (T5).
+  String? _openNote(model.AskAction action) {
+    if (_openTap(action) != null) return null;
+    final opens = action.opens;
+    if (opens != null && opens.isNotEmpty) {
+      return 'This item cannot be opened here';
+    }
+    return 'This screen cannot open it';
   }
 
   /// What [action] does when it is tapped, or null when it cannot be: an ask

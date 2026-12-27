@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'motion.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -65,10 +66,9 @@ class Pill extends StatelessWidget {
             const SizedBox(width: Space.s4),
           ],
           Flexible(
-            child: Text(
+            child: CutText(
               label,
               maxLines: 1,
-              overflow: TextOverflow.ellipsis,
               style: (mono ? e.monoSmall : e.caption).tint(ink),
             ),
           ),

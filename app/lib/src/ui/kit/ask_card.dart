@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'box.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'pill.dart';
 import 'press.dart';
 import 'tip.dart';
@@ -205,10 +206,9 @@ class AskCard extends StatelessWidget {
                     Flexible(
                       child: Press(
                         onTap: onOpenSource,
-                        builder: (context, state) => Text(
+                        builder: (context, state) => CutText(
                           source,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: e.small.tint(state.hovered ? e.fg : e.muted),
                         ),
                       ),
@@ -303,20 +303,27 @@ class AskCard extends StatelessWidget {
   }
 
   Widget _deckAction(AskAction action, {required bool primary}) {
+    final reason = action.onTap == null ? action.note : null;
     final button = primary
-        ? Btn.primary(action.label, expand: true, onTap: action.onTap)
-        : Btn(action.label, expand: true, onTap: action.onTap);
-    final note = action.note;
+        ? Btn.primary(
+            action.label,
+            expand: true,
+            onTap: action.onTap,
+            reason: reason,
+          )
+        : Btn(action.label, expand: true, onTap: action.onTap, reason: reason);
+    final note = action.onTap == null ? null : action.note;
     return note == null ? button : Tip(message: note, child: button);
   }
 
   /// One action: primary when the caller marks it, and disabled with its
   /// reason when it has no callback but says why (§7, §9).
   Widget _action(AskAction action) {
+    final reason = action.onTap == null ? action.note : null;
     final button = action.primary
-        ? Btn.primary(action.label, onTap: action.onTap)
-        : Btn(action.label, onTap: action.onTap);
-    final note = action.note;
+        ? Btn.primary(action.label, onTap: action.onTap, reason: reason)
+        : Btn(action.label, onTap: action.onTap, reason: reason);
+    final note = action.onTap == null ? null : action.note;
     return note == null ? button : Tip(message: note, child: button);
   }
 

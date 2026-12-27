@@ -161,24 +161,13 @@ class _HostGrantsBlockState extends State<HostGrantsBlock> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    origin,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.bodyStrong,
-                  ),
+                  CutText(origin, maxLines: 1, style: e.bodyStrong),
                   const SizedBox(height: Space.s2),
-                  Text(
-                    project,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.small.tint(e.muted),
-                  ),
+                  CutText(project, maxLines: 1, style: e.small.tint(e.muted)),
                   const SizedBox(height: Space.s4),
-                  Text(
+                  CutText(
                     row.words,
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: e.small.tint(row.granted ? e.ok : e.muted),
                   ),
                 ],
@@ -228,8 +217,15 @@ class _HostGrantsBlockState extends State<HostGrantsBlock> {
             Align(
               alignment: Alignment.centerLeft,
               child: Btn.primary(
-                model.busy ? 'Granting' : 'Grant factory work',
+                model.busy ? 'Granting…' : 'Grant factory work',
                 onTap: ready ? _grant : null,
+                reason: ready
+                    ? null
+                    : model.busy
+                    ? 'The grant is being sent'
+                    : _origin.text.trim().isEmpty
+                    ? 'Type an origin first'
+                    : 'Type a project first',
               ),
             ),
           ],

@@ -211,32 +211,25 @@ class FloorQueue extends StatelessWidget {
                   textBaseline: TextBaseline.alphabetic,
                   children: [
                     Expanded(
-                      child: Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: e.bodyStrong,
-                      ),
+                      child: CutText(name, maxLines: 1, style: e.bodyStrong),
                     ),
                     const SizedBox(width: Space.s8),
                     Text(laneFacts, maxLines: 1, style: e.small.tint(e.muted)),
                   ],
                 ),
                 const SizedBox(height: Space.s2),
-                Text(
+                CutText(
                   since != null
                       ? 'Unreachable since ${exactTimeLabel(since)}: its items '
                             'wait, and no effect is sent to it'
                       : 'Reachable',
                   maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                   style: e.small.tint(since != null ? e.err : e.muted),
                 ),
                 const SizedBox(height: Space.s2),
-                Text(
+                CutText(
                   rack.capacityWords,
                   maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                   style: e.small.tint(e.muted),
                 ),
               ],
@@ -303,11 +296,17 @@ class FloorQueue extends StatelessWidget {
       if (lane.step.trim().isNotEmpty) lane.step.trim(),
       if (lane.heldFor.trim().isNotEmpty) lane.heldFor.trim(),
     ].join(' · ');
-    final factsText = Text(
+    final since = lane.heldSince;
+    // The held-since exact time rides in the same tip as the facts, so a cut
+    // facts line does not hide the time it was added to show (T6).
+    final heldTip = since == null
+        ? null
+        : 'Held since ${exactTimeLabel(since)}';
+    final factsText = CutText(
       facts,
       maxLines: 2,
-      overflow: TextOverflow.ellipsis,
       style: e.small.tint(e.muted),
+      tipMessage: heldTip == null ? null : '$heldTip\n$facts',
     );
     return _row(
       context,
@@ -329,21 +328,14 @@ class FloorQueue extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
+                CutText(
                   lane.title ?? lane.itemID ?? '',
                   maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                   style: e.bodyStrong,
                 ),
                 if (facts.isNotEmpty) ...[
                   const SizedBox(height: Space.s2),
-                  if (lane.heldSince case final since?)
-                    Tip(
-                      message: 'Held since ${exactTimeLabel(since)}',
-                      child: factsText,
-                    )
-                  else
-                    factsText,
+                  factsText,
                 ],
               ],
             ),
@@ -384,19 +376,9 @@ class FloorQueue extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  row.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.bodyStrong,
-                ),
+                CutText(row.title, maxLines: 2, style: e.bodyStrong),
                 const SizedBox(height: Space.s2),
-                Text(
-                  row.step,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.small.tint(e.muted),
-                ),
+                CutText(row.step, maxLines: 2, style: e.small.tint(e.muted)),
                 const SizedBox(height: Space.s6),
                 Wrap(
                   spacing: Space.s6,
@@ -439,12 +421,7 @@ class FloorQueue extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            row.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: e.bodyStrong,
-          ),
+          CutText(row.title, maxLines: 2, style: e.bodyStrong),
           const SizedBox(height: Space.s2),
           Text(row.reason, style: e.small.tint(e.muted)),
           if (row.waitsOn.isNotEmpty && onOpenOrder != null) ...[

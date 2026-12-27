@@ -145,7 +145,7 @@ void main() {
     expect(
       hasTip(
         tester,
-        hold,
+        find.descendant(of: hold, matching: find.text(holdLabel)),
         'Second item: The factory does not offer a hold on this item',
       ),
       isTrue,

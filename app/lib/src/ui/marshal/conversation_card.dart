@@ -62,12 +62,7 @@ class ConversationCard extends StatelessWidget {
               ],
               const SizedBox(width: Space.s8),
               Expanded(
-                child: Text(
-                  card.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: e.strong,
-                ),
+                child: CutText(card.title, maxLines: 1, style: e.strong),
               ),
               if (age != null) ...[
                 const SizedBox(width: Space.s8),

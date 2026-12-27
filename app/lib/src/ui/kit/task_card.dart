@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'label.dart';
 import 'surface.dart';
 
@@ -63,12 +64,7 @@ class TaskCard extends StatelessWidget {
               Text(summary, style: e.small.tint(e.muted)),
             ],
             if (title == null && !open)
-              Text(
-                excerpt,
-                style: e.reading,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-              ),
+              CutText(excerpt, style: e.reading, maxLines: 3),
             if (open) ...[
               if (title != null) const SizedBox(height: Space.s8),
               Text(body, style: e.small),

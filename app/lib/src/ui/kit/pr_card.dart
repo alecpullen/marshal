@@ -4,6 +4,7 @@ import '../tokens.dart';
 import 'box.dart';
 import 'btn.dart';
 import 'check_strip.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'icon_btn.dart';
 import 'menu.dart';
@@ -241,14 +242,7 @@ class PrCard extends StatelessWidget {
         const SizedBox(width: Space.s8),
         Text('#${pull.number}', style: e.mono.tint(e.muted)),
         const SizedBox(width: Space.s8),
-        Expanded(
-          child: Text(
-            pull.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.strong,
-          ),
-        ),
+        Expanded(child: CutText(pull.title, maxLines: 1, style: e.strong)),
         if (pull.draft) ...[
           const SizedBox(width: Space.s8),
           const Pill('Draft', tooltip: 'Not yet marked ready on the forge'),
@@ -265,10 +259,9 @@ class PrCard extends StatelessWidget {
   Widget _branch(Ember e) => Row(
     children: [
       Flexible(
-        child: Text(
+        child: CutText(
           '${pull.repo} · ${pull.branch} → ${pull.base}',
           maxLines: 1,
-          overflow: TextOverflow.ellipsis,
           style: e.monoSmall.tint(e.muted),
         ),
       ),
@@ -322,8 +315,20 @@ class PrCard extends StatelessWidget {
               spacing: Space.s8,
               runSpacing: Space.s8,
               children: [
-                Btn('Watch', onTap: actions.watch),
-                Btn('Stop', onTap: actions.stop),
+                Btn(
+                  'Watch',
+                  onTap: actions.watch,
+                  reason: actions.watch == null
+                      ? 'No worker is working on this pull request'
+                      : null,
+                ),
+                Btn(
+                  'Stop',
+                  onTap: actions.stop,
+                  reason: actions.stop == null
+                      ? 'No worker is running to stop'
+                      : null,
+                ),
               ],
             ),
           ],
@@ -336,25 +341,38 @@ class PrCard extends StatelessWidget {
     final mergeFirst = actions.mergeFirst;
     final buttons = <Widget>[
       if (pull.state == PrState.ready) ...[
-        Btn.primary('Review', onTap: actions.review),
+        Btn.primary(
+          'Review',
+          onTap: actions.review,
+          reason: actions.review == null
+              ? 'There is nothing to review here'
+              : null,
+        ),
         // A pull request based on another item's branch cannot be merged
         // until that item merges, so Merge is replaced by the way to it —
         // not drawn beside it as a second, failing button (§7).
         if (mergeFirst != null)
-          Tip(
-            message:
-                'Its base is another item’s branch: that item merges first',
-            child: Btn(mergeFirst.label, onTap: mergeFirst.onOpen),
+          Btn(
+            mergeFirst.label,
+            onTap: mergeFirst.onOpen,
+            // The explanation the Tip carried, said only while the button is
+            // disabled: a pressable button with words gets no tooltip (T4, T7).
+            reason: mergeFirst.onOpen == null
+                ? 'Its base is another item’s branch: that item merges first'
+                : null,
           )
         // A merge this build cannot perform is drawn disabled with the reason,
         // never as a button that would fail (F5: a factory item's merge needs
         // the reviewed identity F6's work items carry).
         else if (actions.mergeNote case final note?)
-          Tip(message: note, child: const Btn('Merge'))
+          Btn('Merge', reason: note)
         else
           Btn(
             pull.sending ? 'Merging…' : 'Merge',
             onTap: pull.sending ? null : actions.merge,
+            reason: actions.merge == null && !pull.sending
+                ? 'This pull request cannot be merged here'
+                : null,
           ),
       ] else if (pull.state == PrState.failing) ...[
         Wrap(
@@ -371,6 +389,9 @@ class PrCard extends StatelessWidget {
                 pull.sending ? 'Sending…' : 'Fix with a worker',
                 icon: Glyphs.wrench,
                 onTap: pull.sending ? null : actions.fix,
+                reason: actions.fix == null && !pull.sending
+                    ? 'No worker can be sent from here'
+                    : null,
               ),
             ),
             if (actions.fixChoices.isNotEmpty)
@@ -384,12 +405,19 @@ class PrCard extends StatelessWidget {
               ),
           ],
         ),
-        Btn('Full log', onTap: actions.fullLog),
+        Btn(
+          'Full log',
+          onTap: actions.fullLog,
+          reason: actions.fullLog == null ? 'There is no log to show' : null,
+        ),
       ],
       Btn(
         'Open on forge',
         icon: Glyphs.arrow_up_right,
         onTap: actions.openOnForge,
+        reason: actions.openOnForge == null
+            ? 'This pull request has no forge link'
+            : null,
       ),
     ];
 
@@ -405,10 +433,9 @@ class PrCard extends StatelessWidget {
               Icon(pull.sourceKind.icon, size: Sizes.iconInline, color: ink),
               const SizedBox(width: Space.s6),
               Flexible(
-                child: Text(
+                child: CutText(
                   pull.sourceTitle,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: e.small.tint(ink),
                 ),
               ),
@@ -424,12 +451,7 @@ class PrCard extends StatelessWidget {
         // A dispatch the bridge refused keeps the card as it was and says why;
         // the button above is the retry (§7).
         if (pull.dispatchError != null) ...[
-          Text(
-            pull.dispatchError!,
-            style: e.small.tint(e.err),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
+          CutText(pull.dispatchError!, style: e.small.tint(e.err), maxLines: 2),
           const SizedBox(height: Space.s8),
         ],
         LayoutBuilder(

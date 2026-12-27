@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'brand_mark.dart';
+import 'cut_text.dart';
 import 'hover_menu.dart';
 import 'menu.dart';
 import 'motion.dart';
@@ -155,10 +156,9 @@ class NavRow extends StatelessWidget {
                 const SizedBox(width: Space.s4),
               ],
               Expanded(
-                child: Text(
+                child: CutText(
                   label,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: mono
                       ? e.mono.tint(selected ? e.fg : e.muted)
                       : (selected ? e.bodyStrong : e.body),

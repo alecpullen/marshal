@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'press.dart';
 import 'tip.dart';
 
@@ -66,14 +67,7 @@ class Meter extends StatelessWidget {
       children: [
         Row(
           children: [
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.body,
-              ),
-            ),
+            Expanded(child: CutText(label, maxLines: 1, style: e.body)),
             const SizedBox(width: Space.s8),
             Text(value, style: e.monoSmall.tint(fault ? e.err : e.muted)),
           ],

@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'brand_mark.dart';
+import 'cut_text.dart';
 import 'hairline.dart';
 import 'motion.dart';
 import 'press.dart';
@@ -108,10 +109,9 @@ class TabBarBottom extends StatelessWidget {
                               const SizedBox(height: Space.s2),
                               Flexible(
                                 child: inked(
-                                  (ink) => Text(
+                                  (ink) => CutText(
                                     tab.label,
                                     maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
                                     style: e.caption.tint(ink),
                                   ),
                                 ),

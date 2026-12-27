@@ -72,10 +72,9 @@ class FloorWaitLabel extends StatelessWidget {
         dot,
         const SizedBox(width: Space.s6),
         Expanded(
-          child: Text(
+          child: CutText(
             waitWord(group, stopped: stopped),
             maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: e.small.tint(waitColour(e, group)),
           ),
         ),

@@ -515,12 +515,7 @@ class _ProposalReviewState extends State<ProposalReview> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      step.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.bodyStrong,
-                    ),
+                    CutText(step.title, maxLines: 2, style: e.bodyStrong),
                     const SizedBox(height: Space.s2),
                     Text(
                       [

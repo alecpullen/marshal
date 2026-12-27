@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'box.dart';
+import 'cut_text.dart';
 import 'hairline.dart';
 import 'press.dart';
 import 'spark.dart';
@@ -28,6 +29,7 @@ class RowItem {
     required this.name,
     required this.description,
     this.value,
+    this.valueTip,
     this.spark,
     this.trailing,
     this.control,
@@ -41,6 +43,7 @@ class RowItem {
   /// [description] saying so (design-system.md §7).
   const RowItem.planned({required this.name, required this.description})
     : value = null,
+      valueTip = null,
       spark = null,
       trailing = null,
       control = null,
@@ -52,6 +55,10 @@ class RowItem {
   final String name;
   final String description;
   final String? value;
+
+  /// What the value means beyond its words, such as the exact time behind a
+  /// relative age (design-system.md §8, §9). Null gives none.
+  final String? valueTip;
 
   /// A day's readings, drawn beside the value: a watch's samples.
   final RowSpark? spark;
@@ -153,18 +160,16 @@ class _Row extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      CutText(
                         row.name,
                         maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: row.mono ? e.mono : e.bodyStrong,
                       ),
                       if (row.description.isNotEmpty) ...[
                         const SizedBox(height: Space.s2),
-                        Text(
+                        CutText(
                           row.description,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: e.small.tint(e.muted),
                         ),
                       ],
@@ -186,12 +191,12 @@ class _Row extends StatelessWidget {
                   const SizedBox(width: Space.s12),
                   ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: maxValue),
-                    child: Text(
+                    child: CutText(
                       value,
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.end,
                       style: e.small.tint(e.muted),
+                      tipMessage: row.valueTip,
                     ),
                   ),
                 ],

@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'hairline.dart';
 import 'press.dart';
 import 'provider_block.dart';
@@ -108,20 +109,18 @@ class InferencePanel extends StatelessWidget {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
+                    child: CutText(
                       name,
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: e.body.tint(e.muted),
                     ),
                   ),
                   const SizedBox(width: Space.s8),
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: Space.s32 * 6),
-                    child: Text(
+                    child: CutText(
                       fact,
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: e.monoSmall.tint(e.muted),
                     ),
                   ),

@@ -13,6 +13,7 @@ class PhoneRow extends StatelessWidget {
     required this.title,
     required this.sentence,
     required this.age,
+    this.ageTip,
     required this.onOpen,
     this.where,
     this.actions = const [],
@@ -44,6 +45,10 @@ class PhoneRow extends StatelessWidget {
   final String title;
   final String sentence;
   final String age;
+
+  /// The exact time behind [age], for its tooltip; holding the row opens its
+  /// sheet, so the flush row draws none itself.
+  final String? ageTip;
 
   /// The project, when the list shows more than one.
   final String? where;
@@ -109,6 +114,8 @@ class PhoneRow extends StatelessWidget {
                       onTap: action.onTap == null
                           ? null
                           : () => Navigator.pop(sheet, action.onTap),
+                      reason: action.onTap == null ? action.note : null,
+                      reasonShown: true,
                     )
                   else
                     Btn(
@@ -117,6 +124,8 @@ class PhoneRow extends StatelessWidget {
                       onTap: action.onTap == null
                           ? null
                           : () => Navigator.pop(sheet, action.onTap),
+                      reason: action.onTap == null ? action.note : null,
+                      reasonShown: true,
                     ),
                   if (action.onTap == null && action.note != null) ...[
                     const SizedBox(height: Space.s4),
@@ -159,6 +168,7 @@ class PhoneRow extends StatelessWidget {
           sentence: sentence,
           where: where,
           age: age,
+          ageTip: ageTip,
           actions: pills ? actions : const [],
           onTap: onOpen,
           form: WorkRowForm.narrow,

@@ -796,11 +796,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
                     const SizedBox(width: Space.s8),
                   ],
                   Expanded(
-                    child: Text(
+                    child: CutText(
                       '$parent  ›  ${child.label}',
                       style: e.small.tint(e.muted),
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   const SizedBox(width: Space.s8),

@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'hairline.dart';
 import 'label.dart';
@@ -342,10 +343,9 @@ class WorkerRack extends StatelessWidget {
           if (summary.isNotEmpty) ...[
             const SizedBox(width: Space.s8),
             Flexible(
-              child: Text(
+              child: CutText(
                 summary,
                 maxLines: compact ? 2 : 1,
-                overflow: TextOverflow.ellipsis,
                 style: e.small.tint(e.muted),
               ),
             ),
@@ -353,10 +353,9 @@ class WorkerRack extends StatelessWidget {
           if (shown && !compact && hint != null) ...[
             const SizedBox(width: Space.s12),
             Expanded(
-              child: Text(
+              child: CutText(
                 hint!,
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.end,
                 style: e.monoSmall.tint(e.faint),
               ),
@@ -547,10 +546,9 @@ class _LaneChip extends StatelessWidget {
         Text(lane.slotCode, style: e.monoSmall.tint(e.muted)),
         const SizedBox(width: Space.s8),
         Flexible(
-          child: Text(
+          child: CutText(
             free ? lane.stateWord : lane.role,
             maxLines: compact ? 2 : 1,
-            overflow: TextOverflow.ellipsis,
             style: e.small.tint(free ? e.muted : e.fg),
           ),
         ),
@@ -610,19 +608,13 @@ class _ParkedRow extends StatelessWidget {
         const SizedBox(width: Space.s8),
         Flexible(
           flex: 0,
-          child: Text(
-            slot.role,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.small.tint(e.fg),
-          ),
+          child: CutText(slot.role, maxLines: 1, style: e.small.tint(e.fg)),
         ),
         const SizedBox(width: Space.s8),
         Expanded(
-          child: Text(
+          child: CutText(
             slot.detail,
             maxLines: compact ? 2 : 1,
-            overflow: TextOverflow.ellipsis,
             style: e.small.tint(e.muted),
           ),
         ),
@@ -716,10 +708,9 @@ class _WorkerCard extends StatelessWidget {
             Dot(slot.status, tooltip: slot.tooltip),
             const SizedBox(width: Space.s8),
             Expanded(
-              child: Text(
+              child: CutText(
                 slot.role,
                 maxLines: compact ? 2 : 1,
-                overflow: TextOverflow.ellipsis,
                 style: e.bodyStrong,
               ),
             ),
@@ -734,30 +725,23 @@ class _WorkerCard extends StatelessWidget {
           ],
         ),
         if (slot.detail.isNotEmpty)
-          Text(
+          CutText(
             slot.detail,
             maxLines: compact ? 3 : 1,
-            overflow: TextOverflow.ellipsis,
             style: e.small.tint(e.muted),
           ),
         if (slot.summary.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: Space.s2),
-            child: Text(
+            child: CutText(
               slot.summary,
               maxLines: compact ? 3 : 1,
-              overflow: TextOverflow.ellipsis,
               style: e.small.tint(e.fg),
             ),
           ),
         for (final row in slot.progress) ...[
           const SizedBox(height: Space.s6),
-          Text(
-            row.words,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: e.monoSmall.tint(e.muted),
-          ),
+          CutText(row.words, maxLines: 1, style: e.monoSmall.tint(e.muted)),
           if (row.done != null) ...[
             const SizedBox(height: Space.s2),
             Segments(done: row.done!, total: row.total, status: slot.status),
@@ -773,10 +757,9 @@ class _WorkerCard extends StatelessWidget {
         ],
         if (where.isNotEmpty) ...[
           const SizedBox(height: Space.s6),
-          Text(
+          CutText(
             where,
             maxLines: compact ? 2 : 1,
-            overflow: TextOverflow.ellipsis,
             style: e.monoSmall.tint(e.faint),
           ),
         ],
@@ -821,10 +804,9 @@ Widget _childrenLine(BuildContext context, RackSlotData slot) {
         ),
       if (toggle != null) const SizedBox(width: Space.s4),
       Flexible(
-        child: Text(
+        child: CutText(
           slot.childrenLine!,
           maxLines: 1,
-          overflow: TextOverflow.ellipsis,
           style: Ember.of(context).monoSmall.tint(Ember.of(context).muted),
         ),
       ),
@@ -879,10 +861,9 @@ Widget _childRow(BuildContext context, RackChildData child) {
           children: [
             if (child.route.isNotEmpty)
               Flexible(
-                child: Text(
+                child: CutText(
                   child.route,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: e.monoSmall.tint(e.faint),
                 ),
               ),
@@ -890,10 +871,9 @@ Widget _childRow(BuildContext context, RackChildData child) {
               const SizedBox(width: Space.s6),
             if (child.headline.isNotEmpty)
               Expanded(
-                child: Text(
+                child: CutText(
                   child.headline,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.end,
                   style: e.monoSmall.tint(e.muted),
                 ),

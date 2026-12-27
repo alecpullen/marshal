@@ -234,7 +234,7 @@ class _FreezeAction extends StatelessWidget {
 
   Widget _build(BuildContext context) {
     final blocker = enabled ? model.problem : null;
-    final freeze = Btn.primary(
+    return Btn.primary(
       'Freeze and review',
       onTap: blocker != null || !enabled
           ? null
@@ -244,9 +244,8 @@ class _FreezeAction extends StatelessWidget {
                 Navigator.of(context).maybePop(frozen);
               }
             },
+      reason: blocker ?? (enabled ? null : 'The hand-off is not ready'),
     );
-    if (blocker == null) return freeze;
-    return Tip(message: blocker, child: freeze);
   }
 }
 

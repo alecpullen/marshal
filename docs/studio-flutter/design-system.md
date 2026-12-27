@@ -231,7 +231,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 |---|---|---|
 | `Box` | A bordered group | The only container with a border. Border colour is `border`, `attention` or `failing`. No fill, no shadow |
 | `Hairline` | A one-pixel divider | Between rows in a `Box`, between regions of the shell |
-| `Btn` | A text button | Primary or plain. **At most one primary in any group of actions**; it is first. Destructive actions are plain and confirm. `opens` draws a chevron after the label, for a button that shows a value and opens a `Menu` of the others. `expand` together with `opens` is a field that shows a value: the label at the left, the chevron at the right end, as wide as the space it is given, `Sizes.control` high on a wide window and `Sizes.touch` below `Layout.narrow` |
+| `Btn` | A text button | Primary or plain. **At most one primary in any group of actions**; it is first. Destructive actions are plain and confirm. `opens` draws a chevron after the label, for a button that shows a value and opens a `Menu` of the others. `expand` together with `opens` is a field that shows a value: the label at the left, the chevron at the right end, as wide as the space it is given, `Sizes.control` high on a wide window and `Sizes.touch` below `Layout.narrow`. A button with no `onTap` is disabled, and says why in `reason` (a tooltip and its semantics hint) unless `reasonShown` says the words are already beside it; a button that names what is under way ("Sending…") needs no reason |
 | `LinkActions`, `LinkOpener` | An outside address and what a person does with it (`kit/link_actions.dart`) | The address in `mono` on its own line, then *Open link* and *Copy link* (`LinkActions`). Only a full `http` or `https` address with a host is opened (open-link D5). A build with no opener, or a `LinkOpener` with a null `open`, draws only *Copy link* (open-link D7). `LinkOpener` sits above the navigator so sheets have it too |
 | `IconBtn` | An icon-only button | Tooltip is required by its constructor |
 | `SplitBtn` | A button and its menu in one outline | The main part does what its label says, or what was asked last; the chevron opens a `Menu` of the other choices, with the current one marked. The two parts are one control high inside one border, split by a line; on a phone each still takes the 44 target. An empty `label` draws the icon alone, named by `semanticLabel`. It is a wide window's *New* control (see "The top bar above every page" in §10) |
@@ -263,6 +263,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `DiffView` | A unified diff | One row per line, in `mono`; a removed line is filled `diffRemoved` and an added one `diffAdded`; the gutter shows the line's number and, on a removed or added line, takes a comment. Unified only: there is no split view |
 | `GateList` | The gate's checks | One row per check: the state's icon in the state's colour, the check's name, its detail in mono at the right. The order is the gate's own |
 | `Tip` | The one tooltip | `Tip` names a control or states its consequence in one short bubble. It appears after 500 ms over its target and lets pointer events pass through; a `Peek` opens the same way with several facts about a row and never on a control |
+| `CutText` | Text that may be shortened with "…" | The only way the app cuts text (`overflow: TextOverflow.ellipsis` appears nowhere else). While it is cut it carries a `Tip` with all of it; while it fits it carries none, so a tooltip around it still shows. A `tipMessage` says more than the text does (the exact time behind an age, the route behind a title) and is shown whether or not it is cut. `tip: false` only where the whole text is one press away in the same place or a `Peek` already says it |
 | `Peek` | A bubble with more than a line to say about the row beneath the pointer | Opens beside a narrow row or below a wide one after the same 500 ms as a `Tip`, stays inside the window and takes no pointer events. A `Tip` inside its target shows alone. It is for several facts about a row, never for a control's name or consequence, which is a `Tip` |
 | `PropertyList` | A two-column list of facts | The label in `small` `muted` at `labelWidth` (120), the value in `small` `fg` or `mono`. Rows are `Space.s8` apart. A value with `onTap` is `accent` and underlined and starts at the value column; on the narrow layout its label is centred on the 44 target. A `tone` colours the value and a `note` says why under it in `muted`. `spread` drops the label column and sets each value at the right edge, for a narrow column of short values |
 | `PlanChecklist` | A work item's plan, step by step | A `label` "Plan" with "N of M done", then one row per step between `Hairline`s: a circled glyph in the state's colour, the title (two lines at most, `muted` when not started) and, at the right, its time in mono. Five states a plan reports - done (`ok`), being done (`active`), left for later and not confirmed (both `warn`, and both say so in words), not started (`faint`) - and `stopped` (`err`) for a page drawn without the daemon's overview. With `fold`, a plan whose steps are all done is one row, "All N steps done" with its `total`, that opens and closes them |
@@ -697,14 +698,21 @@ rebuilds never reaches it:
   project, host, environment, pull request, check, ask. Do not introduce a
   synonym.
 - Times are relative and short: "8m", "1h 12m", "2d". Exact times are in the
-  tooltip.
+  tooltip. An age — a row's "since when" — carries its exact time in a `Tip`;
+  a duration ("41s" on a finished step) is not an age and has none, and when no
+  time is known there is none.
 - A tooltip names the control or states the consequence. It does not repeat
   visible text.
 
 ## 9. Behaviour
 
 - **Tooltips.** Every icon-only control, status dot, chip with an icon, bar
-  and strip has one. With a mouse, a tip opens after 500 ms over its target
+  and strip has one. Text cut with "…" has one while it is cut, saying all of
+  it, and none while it fits; a tooltip that says more than the text itself
+  does (an exact time, a route) is shown whether or not it is cut
+  (`CutText.tipMessage`). A disabled button says why in a
+  `Tip` and its semantics hint, unless the words are already drawn beside it;
+  a button that names what is under way needs none. With a mouse, a tip opens after 500 ms over its target
   and closes as soon as the pointer leaves. The bubble sits below the target
   with an 8 px gap and flips above when only that side has room. It stays
   within the viewport and lets clicks and scrolling go
@@ -1366,7 +1374,8 @@ widget tree; none needs a daemon.
 | · `screens use the kit` | A file under `ui/` outside `kit/` and `tokens.dart` imports Material or Cupertino |
 | · `kit components do not fetch` | A file under `ui/kit/` imports `model/` or `client/` |
 | · `terminal colours stay in the terminal widget` | `termBlue`, `termMagenta` or `termCyan` is used under `ui/` outside `tokens.dart` and `terminal_view.dart` |
-| `tooltips_test.dart` | Any screen, pumped with fixture data at each width, contains an icon-only control, dot, chip icon or strip without a tooltip |
+| · `text is cut only by CutText` | `TextOverflow.ellipsis` or `TextOverflow.fade` appears under `ui/` outside `kit/cut_text.dart` |
+| `tooltips_test.dart` | Any screen, pumped with fixture data at each width, contains an icon-only control, dot, chip icon or strip without a tooltip, cut text with no tooltip above it, a disabled button with no reason, or an age without its exact time |
 | `states_test.dart` | A registered screen lacks a case for loading, empty, stale, error, unavailable or unauthorized |
 | `contrast_test.dart` | A token pair in §2 falls below its ratio in either theme |
 | `gallery_test.dart` | A kit component is missing from the gallery, or a gallery golden differs in light or dark |

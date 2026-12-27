@@ -189,8 +189,17 @@ class _PlansCardState extends State<PlansCard> {
                             ? Btn.primary(
                                 action.label,
                                 onTap: _guarded(action.onTap),
+                                reason: _guarded(action.onTap) == null
+                                    ? action.note
+                                    : null,
                               )
-                            : Btn(action.label, onTap: _guarded(action.onTap)),
+                            : Btn(
+                                action.label,
+                                onTap: _guarded(action.onTap),
+                                reason: _guarded(action.onTap) == null
+                                    ? action.note
+                                    : null,
+                              ),
                       if (widget.quiet case final quiet?)
                         _quiet(e, quiet.label, _guarded(quiet.onTap)),
                     ],

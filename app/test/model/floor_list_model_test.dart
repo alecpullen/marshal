@@ -360,6 +360,11 @@ void main() {
       ]);
       expect(you.rows.first.forLabel, '8h 23m');
       expect(you.rows.last.forLabel, '45m');
+      expect(
+        you.rows.first.since,
+        now.subtract(const Duration(hours: 8, minutes: 23)),
+      );
+      expect(you.rows.last.since, now.subtract(const Duration(minutes: 45)));
     });
 
     test(

@@ -230,10 +230,9 @@ class _TranscriptModalContent extends StatelessWidget {
                     Dot(status, tooltip: status.word, pulse: false),
                     const SizedBox(width: Space.s8),
                     Expanded(
-                      child: Text(
+                      child: CutText(
                         subtitle,
                         maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: e.monoSmall.tint(e.muted),
                       ),
                     ),
@@ -241,12 +240,7 @@ class _TranscriptModalContent extends StatelessWidget {
                 ),
                 if (note case final note?) ...[
                   const SizedBox(height: Space.s6),
-                  Text(
-                    note,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.small.tint(e.muted),
-                  ),
+                  CutText(note, maxLines: 2, style: e.small.tint(e.muted)),
                 ],
               ],
             ),

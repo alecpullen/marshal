@@ -175,6 +175,14 @@ void main() {
     ], 'a kit component reaches for model/ or client/; pass it data');
   });
 
+  test('text is cut only by CutText', () {
+    final cut = RegExp(r'\bTextOverflow\.(ellipsis|fade)\b');
+    expectNone([
+      for (final f in files)
+        if (f.path != '$ui/kit/cut_text.dart') ...matches(f, cut),
+    ], 'text cut outside CutText; use CutText so it says itself in full');
+  });
+
   test('terminal colours stay in the terminal widget', () {
     // §2 "Terminal colours": termBlue, termMagenta and termCyan exist for
     // the terminal's ANSI palette and for nothing else. The terminal widget

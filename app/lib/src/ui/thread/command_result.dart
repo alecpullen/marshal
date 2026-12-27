@@ -44,11 +44,10 @@ class CommandResultView extends StatelessWidget {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
+                    child: CutText(
                       '/$name',
                       style: e.monoSmall.tint(e.muted),
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   if (onDismiss != null)
@@ -122,12 +121,7 @@ class _Row extends StatelessWidget {
               const SizedBox(width: Space.s12),
             Expanded(
               flex: 3,
-              child: Text(
-                detail,
-                style: e.small.tint(e.muted),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
+              child: CutText(detail, style: e.small.tint(e.muted), maxLines: 2),
             ),
           ],
         ],

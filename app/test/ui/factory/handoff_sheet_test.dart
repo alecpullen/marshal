@@ -277,6 +277,33 @@ void main() {
   // The implementer picker (factory provider pools design): a host that
   // defines a pool offers it, and a chosen pool is what the draft sends in
   // place of the implementer's model, with the ordered routes it will try.
+  testWidgets('the disabled Create the factory draft says what would enable '
+      'it', (tester) async {
+    String tip() => tester
+        .widget<Tip>(
+          find.ancestor(
+            of: find.text('Create the factory draft'),
+            matching: find.byType(Tip),
+          ),
+        )
+        .message;
+
+    final noRepo = _handoff();
+    addTearDown(noRepo.dispose);
+    await tester.pumpWidget(_sheet(noRepo));
+    await tester.pump();
+    expect(tip(), 'Choose the repository the work is on.');
+
+    final noPlan = _handoff(
+      defaults: const ProjectDefaults(repoID: 'repo-1'),
+      plan: '',
+    );
+    addTearDown(noPlan.dispose);
+    await tester.pumpWidget(_sheet(noPlan));
+    await tester.pump();
+    expect(tip(), 'There is no plan text to hand over.');
+  });
+
   testWidgets('a pool chosen is the implementer the draft sends', (
     tester,
   ) async {
@@ -423,7 +450,10 @@ void main() {
     expect(find.textContaining('repository'), findsWidgets);
     // The tooltip is the same blocker, so the reason is on the control too.
     final tip = tester.widget<Tip>(
-      find.ancestor(of: _action, matching: find.byType(Tip)),
+      find.ancestor(
+        of: find.text('Create the factory draft'),
+        matching: find.byType(Tip),
+      ),
     );
     expect(tip.message, 'Choose the repository the work is on.');
   });

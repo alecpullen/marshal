@@ -459,4 +459,39 @@ void main() {
       ),
     );
   });
+
+  testWidgets('the age says the exact time', (tester) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 720,
+        child: WorkRow(
+          status: Status.running,
+          title: 'Restack after the rebase',
+          sentence: 'main moved',
+          age: '5h',
+          ageTip: '2026-11-17 06:12 UTC',
+        ),
+      ),
+    );
+    expect(hasTip(tester, find.text('5h'), '2026-11-17 06:12 UTC'), isTrue);
+  });
+
+  testWidgets("a phone's row does not", (tester) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 390,
+        child: WorkRow(
+          status: Status.running,
+          title: 'Restack after the rebase',
+          sentence: 'main moved',
+          age: '5h',
+          ageTip: '2026-11-17 06:12 UTC',
+          flush: true,
+        ),
+      ),
+    );
+    expect(hasTip(tester, find.text('5h'), '2026-11-17 06:12 UTC'), isFalse);
+  });
 }

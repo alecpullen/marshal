@@ -133,10 +133,9 @@ class PriorityPickerMenu extends StatelessWidget {
             : PriorityPill(info);
       }
       final e = Ember.of(context);
-      return Text(
+      return CutText(
         info.effective.label,
         maxLines: 1,
-        overflow: TextOverflow.ellipsis,
         style: e.body.tint(e.muted),
       );
     }

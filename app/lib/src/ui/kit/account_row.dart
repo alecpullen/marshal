@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'meter.dart';
 import 'press.dart';
 
@@ -112,17 +113,11 @@ class AccountRow extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: e.bodyStrong,
-                        ),
+                        CutText(name, maxLines: 1, style: e.bodyStrong),
                         if (under.isNotEmpty)
-                          Text(
+                          CutText(
                             under,
                             maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
                             style: e.small.tint(e.muted),
                           ),
                         if (narrow && status.isNotEmpty)

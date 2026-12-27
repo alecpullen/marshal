@@ -222,11 +222,10 @@ class _WorkerDetailState extends State<WorkerDetail> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
+              CutText(
                 '${worker.roleWord} · ${worker.owner}',
                 style: e.heading,
                 maxLines: 2,
-                overflow: TextOverflow.ellipsis,
               ),
               const SizedBox(height: Space.s4),
               Wrap(

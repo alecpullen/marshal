@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'press.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
@@ -79,10 +80,9 @@ class GaugeButton extends StatelessWidget {
                   const SizedBox(width: Space.s8),
                   ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: most),
-                    child: Text(
+                    child: CutText(
                       warning,
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: e.small.tint(tone!),
                     ),
                   ),

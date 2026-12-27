@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'gauge_button.dart';
 import 'hairline.dart';
 import 'new_button.dart';
@@ -142,12 +143,7 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
           Expanded(
             child: Semantics(
               header: true,
-              child: Text(
-                widget.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: e.largeTitle,
-              ),
+              child: CutText(widget.title, maxLines: 1, style: e.largeTitle),
             ),
           ),
           const SizedBox(width: Space.s12),
@@ -169,10 +165,9 @@ class _LargeTitleScaffoldState extends State<LargeTitleScaffold> {
               child: Row(
                 children: [
                   Expanded(
-                    child: Text(
+                    child: CutText(
                       widget.title,
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: e.barTitle,
                     ),
                   ),

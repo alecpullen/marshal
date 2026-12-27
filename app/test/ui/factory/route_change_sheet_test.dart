@@ -94,7 +94,14 @@ void main() {
     expect(tester.widget<Btn>(confirm()).onTap, isNull);
     // §9: a disabled control says why, in its tip.
     expect(
-      hasTip(tester, confirm(), 'Name a model for at least one role first'),
+      hasTip(
+        tester,
+        find.descendant(
+          of: confirm(),
+          matching: find.text('Change 3 work items'),
+        ),
+        'Name a model for at least one role first',
+      ),
       isTrue,
     );
     expect(sent, isEmpty);
@@ -168,7 +175,14 @@ void main() {
     await enter(tester, 'Reviewer model', 'qwen3-large');
     expect(tester.widget<Btn>(confirm()).onTap, isNull);
     expect(
-      hasTip(tester, confirm(), 'Reviewer needs a model, as provider/model'),
+      hasTip(
+        tester,
+        find.descendant(
+          of: confirm(),
+          matching: find.text('Change 3 work items'),
+        ),
+        'Reviewer needs a model, as provider/model',
+      ),
       isTrue,
     );
     expect(sent, isEmpty);

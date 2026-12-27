@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'press.dart';
 import 'tip.dart';
@@ -144,10 +145,9 @@ class TaskGraph extends StatelessWidget {
               Dot(node.status, tooltip: node.status.word),
               const SizedBox(width: Space.s6),
               Expanded(
-                child: Text(
+                child: CutText(
                   node.label,
                   maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                   style: node.selected ? e.bodyStrong : e.small,
                 ),
               ),

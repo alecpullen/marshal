@@ -190,7 +190,13 @@ void main() {
     expect(
       tester
           .widgetList<Tip>(
-            find.ancestor(of: review, matching: find.byType(Tip)),
+            find.ancestor(
+              of: find.descendant(
+                of: review,
+                matching: find.text('Review the draft'),
+              ),
+              matching: find.byType(Tip),
+            ),
           )
           .any((tip) => tip.message == pauseActionNote),
       isTrue,

@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'box.dart';
+import 'cut_text.dart';
 import 'hairline.dart';
 
 /// One part of a whole in a [ShareList].
@@ -47,10 +48,9 @@ class ShareList extends StatelessWidget {
 
   Widget _row(BuildContext context, Share share, bool stacked) {
     final e = Ember.of(context);
-    final name = Text(
+    final name = CutText(
       share.name,
       maxLines: stacked ? 2 : 1,
-      overflow: TextOverflow.ellipsis,
       style: e.bodyStrong,
     );
     final value = Text(share.value, style: e.mono.tint(e.muted));

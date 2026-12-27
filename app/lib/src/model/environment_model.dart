@@ -207,8 +207,14 @@ class EnvironmentModel extends ChangeNotifier implements UnsavedEditsSource {
     final latest = builds.versions.reduce((a, b) => a.n >= b.n ? a : b);
     if (latest.state != 'ok') return false;
     if (hasUnsavedEdits) return false;
+    return !builtDraftStale;
+  }
+
+  /// Whether the last build read a draft that differs from the one saved: a
+  /// save since that build has to be built again before it may be published.
+  bool get builtDraftStale {
     final built = _builtDraft;
-    return built == null || built == _saved;
+    return built != null && built != _saved;
   }
 
   /// The line of the source [kind] starts on, and the one it ends on.

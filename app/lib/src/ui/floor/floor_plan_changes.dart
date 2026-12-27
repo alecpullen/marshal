@@ -75,10 +75,9 @@ class PlanChangesCard extends StatelessWidget {
             if (index > 0) const SizedBox(height: Space.s4),
             Press(
               onTap: () => onOpen(order),
-              builder: (context, state) => Text(
+              builder: (context, state) => CutText(
                 _titleOf(order),
                 maxLines: 2,
-                overflow: TextOverflow.ellipsis,
                 style: e.small
                     .tint(e.accent)
                     .copyWith(decoration: TextDecoration.underline),

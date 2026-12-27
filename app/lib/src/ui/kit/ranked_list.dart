@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'box.dart';
+import 'cut_text.dart';
 import 'hairline.dart';
 import 'icon_btn.dart';
 import 'label.dart';
@@ -165,18 +166,12 @@ class RankedList extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      item.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: e.bodyStrong,
-                    ),
+                    CutText(item.title, maxLines: 2, style: e.bodyStrong),
                     if (reason != null && reason.isNotEmpty) ...[
                       const SizedBox(height: Space.s2),
-                      Text(
+                      CutText(
                         reason,
                         maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: e.small.tint(e.muted),
                       ),
                     ],

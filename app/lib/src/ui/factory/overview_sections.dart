@@ -6,6 +6,7 @@ library;
 
 import '../../model/age.dart';
 import '../../model/item_overview_store.dart';
+import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../kit/kit.dart';
 
 /// [text] with its Markdown code marks taken out, for a line that draws plain
@@ -69,9 +70,13 @@ class NowBox extends StatelessWidget {
                 ),
               ),
               if (age != null)
-                Text(
-                  waits ? 'waiting $age' : age,
-                  style: e.monoSmall.tint(e.muted),
+                Tip(
+                  // The exact time the wait began (design-system.md §8, T6).
+                  message: exactTimeLabel(since!),
+                  child: Text(
+                    waits ? 'waiting $age' : age,
+                    style: e.monoSmall.tint(e.muted),
+                  ),
                 ),
             ],
           ),

@@ -166,11 +166,10 @@ class Inspector extends StatelessWidget {
           child: Row(
             children: [
               Expanded(
-                child: Text(
+                child: CutText(
                   'Following $label',
                   style: e.small.tint(e.muted),
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               Btn('Back to live', onTap: state.backToLive),

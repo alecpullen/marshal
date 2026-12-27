@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
@@ -31,6 +32,10 @@ void main() {
           await tester.pumpWidget(
             EmberApp(brightness: Brightness.light, home: build()),
           );
+          // A CutText learns it is cut after layout and adds its Tip on the
+          // next frame.
+          await tester.pump();
+          await tester.pump();
           final problems = untipped(tester);
           expect(problems, isEmpty, reason: problems.join('\n'));
         });
@@ -106,6 +111,73 @@ List<String> untipped(WidgetTester tester) {
     final tips = _countInside<Tip>(element);
     if (tips < checks) {
       problems.add('CheckStrip: $tips tooltips, $checks checks');
+    }
+  }
+
+  for (final element in find.byType(RichText).evaluate()) {
+    final render = element.renderObject;
+    if (render is! RenderParagraph || !render.didExceedMaxLines) continue;
+    final tip = _nearest<Tip>(element);
+    final tipped = tip != null && (tip.widget as Tip).message.trim().isNotEmpty;
+    final exempt = _nearestWhere(element, (e) {
+      final w = e.widget;
+      return w is CutText && !w.tip;
+    });
+    if (!tipped && exempt == null) {
+      problems.add('cut text "${render.text.toPlainText()}"');
+    }
+  }
+
+  for (final element in find.byType(Btn).evaluate()) {
+    final button = element.widget as Btn;
+    if (button.onTap != null || button.reasonShown) continue;
+    if (button.reason != null && button.reason!.trim().isNotEmpty) continue;
+    if (button.label.endsWith('…') || button.label.endsWith('...')) continue;
+    final tip = _nearest<Tip>(element);
+    if (tip != null && (tip.widget as Tip).message.trim().isNotEmpty) continue;
+    var inside = false;
+    void visit(Element e) {
+      if (inside) return;
+      if (e.widget is Tip && (e.widget as Tip).message.trim().isNotEmpty) {
+        inside = true;
+        return;
+      }
+      e.visitChildren(visit);
+    }
+
+    visit(element);
+    if (inside) continue;
+    problems.add('disabled button "${button.label}"');
+  }
+
+  bool hasAge(String? age) =>
+      age != null && age.trim().isNotEmpty && age.trim() != '\u2013';
+  for (final element in find.byType(WorkRow).evaluate()) {
+    final row = element.widget as WorkRow;
+    if (row.flush || !hasAge(row.age)) continue;
+    if (row.ageTip == null) {
+      problems.add('age "${row.age}" on WorkRow "${row.title}"');
+    }
+  }
+  for (final element in find.byType(TalkRow).evaluate()) {
+    final row = element.widget as TalkRow;
+    if (!hasAge(row.age)) continue;
+    if (row.ageTip == null) {
+      problems.add('age "${row.age}" on TalkRow "${row.title}"');
+    }
+  }
+  for (final element in find.byType(ActivityRow).evaluate()) {
+    final row = element.widget as ActivityRow;
+    if (!hasAge(row.age)) continue;
+    if (row.ageTip == null) {
+      problems.add('age "${row.age}" on ActivityRow');
+    }
+  }
+  for (final element in find.byType(TriageCard).evaluate()) {
+    final card = element.widget as TriageCard;
+    if (!hasAge(card.age)) continue;
+    if (card.ageTip == null) {
+      problems.add('age "${card.age}" on TriageCard');
     }
   }
 

@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 import 'box.dart';
+import 'cut_text.dart';
 import 'hairline.dart';
 import 'icon_btn.dart';
 import 'menu.dart';
@@ -163,10 +164,9 @@ class OrderList extends StatelessWidget {
                   Row(
                     children: [
                       Expanded(
-                        child: Text(
+                        child: CutText(
                           item.title,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: e.bodyStrong,
                         ),
                       ),
@@ -177,17 +177,15 @@ class OrderList extends StatelessWidget {
                     ],
                   ),
                   if (item.detail.isNotEmpty)
-                    Text(
+                    CutText(
                       item.detail,
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: e.small.tint(e.muted),
                     ),
                   if (item.state.isNotEmpty)
-                    Text(
+                    CutText(
                       item.state,
                       maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                       style: e.small.tint(item.tight ? e.warn : e.muted),
                     ),
                 ],

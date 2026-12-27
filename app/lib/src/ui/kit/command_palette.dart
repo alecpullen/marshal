@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'field.dart';
 import 'label.dart';
 import 'press.dart';
@@ -304,17 +305,11 @@ class _Row extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    entry.titleUnder(query),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.body,
-                  ),
+                  CutText(entry.titleUnder(query), maxLines: 1, style: e.body),
                   if (subtitle != null)
-                    Text(
+                    CutText(
                       subtitle,
                       maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: e.small.tint(e.muted),
                     ),
                 ],

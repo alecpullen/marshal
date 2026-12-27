@@ -2,7 +2,8 @@ import '../../model/age.dart';
 import '../../model/factory_priority.dart' show PriorityInfo;
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/now_model.dart';
-import '../../model/work_item_model.dart' show ActivityEntry, WorkItemView;
+import '../../model/work_item_model.dart'
+    show ActivityEntry, WorkItemView, exactTimeLabel;
 import '../kit/kit.dart';
 import '../kit/press.dart';
 
@@ -133,10 +134,9 @@ class _NowDetailState extends State<NowDetail> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: Text(
+              child: CutText(
                 widget.label ?? _toneLabel(entry),
                 maxLines: 2,
-                overflow: TextOverflow.ellipsis,
                 style: e.label.tint(tone.color(e)),
               ),
             ),
@@ -150,7 +150,14 @@ class _NowDetailState extends State<NowDetail> {
         Text(entry.title, style: e.title),
         if (meta.isNotEmpty) ...[
           const SizedBox(height: Space.s4),
-          Text(meta, style: e.small.tint(e.muted)),
+          // The exact time behind the age in the meta line (T6).
+          if (entry.since case final since?)
+            Tip(
+              message: exactTimeLabel(since),
+              child: Text(meta, style: e.small.tint(e.muted)),
+            )
+          else
+            Text(meta, style: e.small.tint(e.muted)),
         ],
       ],
     );
@@ -322,12 +329,22 @@ class _NowDetailState extends State<NowDetail> {
       children: [
         SizedBox(
           width: Space.s32,
-          child: Text(
-            age,
-            maxLines: 1,
-            softWrap: false,
-            style: e.monoSmall.tint(e.muted),
-          ),
+          child: at == null
+              ? Text(
+                  age,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: e.monoSmall.tint(e.muted),
+                )
+              : Tip(
+                  message: exactTimeLabel(at),
+                  child: Text(
+                    age,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: e.monoSmall.tint(e.muted),
+                  ),
+                ),
         ),
         const SizedBox(width: Space.s8),
         Expanded(child: Text(line, style: e.small)),
@@ -390,10 +407,9 @@ class _NowDetailState extends State<NowDetail> {
     final e = Ember.of(context);
     return Press(
       onTap: onTap,
-      builder: (context, state) => Text(
+      builder: (context, state) => CutText(
         label,
         maxLines: 1,
-        overflow: TextOverflow.ellipsis,
         style: e.small
             .tint(state.hovered ? e.fg : e.accent)
             .copyWith(decoration: TextDecoration.underline),

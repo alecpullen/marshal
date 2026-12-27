@@ -118,7 +118,14 @@ void main() {
     final merge = tester.widget<Btn>(find.widgetWithText(Btn, 'Merge'));
     expect(merge.onTap, isNull, reason: 'drawn disabled, not offered');
     expect(
-      hasTip(tester, find.widgetWithText(Btn, 'Merge'), workItemMergeNote),
+      hasTip(
+        tester,
+        find.descendant(
+          of: find.widgetWithText(Btn, 'Merge'),
+          matching: find.text('Merge'),
+        ),
+        workItemMergeNote,
+      ),
       isTrue,
       reason: 'a disabled merge says which phase brings it',
     );

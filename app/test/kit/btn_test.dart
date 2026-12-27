@@ -49,6 +49,27 @@ void main() {
     expect(styleOf(tester, 'Review').color, e.muted);
   });
 
+  testWidgets('a disabled button says its reason', (tester) async {
+    await pumpKit(tester, const Btn('Save', reason: 'Nothing has changed'));
+    expect(find.byType(Tip), findsOneWidget);
+    expect(tester.widget<Tip>(find.byType(Tip)).message, 'Nothing has changed');
+  });
+
+  testWidgets('a button that can be pressed does not', (tester) async {
+    await pumpKit(
+      tester,
+      Btn('Save', onTap: () {}, reason: 'Nothing has changed'),
+    );
+    expect(find.byType(Tip), findsNothing);
+  });
+
+  testWidgets('the reason is its semantics hint', (tester) async {
+    final handle = tester.ensureSemantics();
+    await pumpKit(tester, const Btn('Save', reason: 'Nothing has changed'));
+    expect(tester.getSemantics(find.text('Save')).hint, 'Nothing has changed');
+    handle.dispose();
+  });
+
   testWidgets('an icon leads the label', (tester) async {
     await pumpKit(
       tester,

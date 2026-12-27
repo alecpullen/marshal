@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'ask_card.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
@@ -119,10 +120,11 @@ class WhyBlock extends StatelessWidget {
   }
 
   Widget _action(AskAction action) {
+    final reason = action.onTap == null ? action.note : null;
     final button = action.primary
-        ? Btn.primary(action.label, onTap: action.onTap)
-        : Btn(action.label, onTap: action.onTap);
-    final note = action.note;
+        ? Btn.primary(action.label, onTap: action.onTap, reason: reason)
+        : Btn(action.label, onTap: action.onTap, reason: reason);
+    final note = action.onTap == null ? null : action.note;
     return note == null ? button : Tip(message: note, child: button);
   }
 }
@@ -166,12 +168,16 @@ class _ExcerptState extends State<_Excerpt> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                widget.text,
-                style: e.mono,
-                maxLines: cut && !_all ? _lines : null,
-                overflow: cut && !_all ? TextOverflow.ellipsis : null,
-              ),
+              if (cut && !_all)
+                // Show all sits directly under the excerpt (spec T3).
+                CutText(
+                  widget.text,
+                  style: e.mono,
+                  maxLines: _lines,
+                  tip: false,
+                )
+              else
+                Text(widget.text, style: e.mono),
               if (cut) ...[
                 const SizedBox(height: Space.s8),
                 Btn(

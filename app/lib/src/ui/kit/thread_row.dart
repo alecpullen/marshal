@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'cut_text.dart';
 import 'dot.dart';
 import 'press.dart';
 import 'tip.dart';
@@ -51,10 +52,9 @@ class ThreadRow extends StatelessWidget {
             Dot(status),
             const SizedBox(width: Space.s8),
             Expanded(
-              child: Text(
+              child: CutText(
                 title,
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: selected ? e.bodyStrong : e.body,
               ),
             ),

@@ -245,16 +245,15 @@ class _ProjectComposerState extends State<ProjectComposer> {
             children: [
               // A request in flight is not asked twice: the button goes
               // quiet until the bridge answers.
-              if (model.startBlocked)
-                Tip(
-                  message: model.startBlocker!,
-                  child: Btn.primary(submitLabel, onTap: null),
-                )
-              else
-                Btn.primary(
-                  submitLabel,
-                  onTap: model.starting ? null : () => unawaited(_send()),
-                ),
+              Btn.primary(
+                submitLabel,
+                onTap: model.startBlocked || model.starting
+                    ? null
+                    : () => unawaited(_send()),
+                // The blocker is drawn just above the button, so the reason is
+                // already in words beside it (T4).
+                reasonShown: model.startBlocked,
+              ),
               if (model.startBlocked && widget.onSetUpModel != null)
                 Btn('Set up a model', onTap: widget.onSetUpModel),
               Btn(
@@ -443,9 +442,9 @@ class _ProjectComposerState extends State<ProjectComposer> {
         children: [
           for (final kind in NewWorkKind.values)
             kind.planned
-                ? Tip(
-                    message: 'Not available yet',
-                    child: Btn(kind.word, onTap: null),
+                ? Btn(
+                    kind.word,
+                    reason: 'This kind of work cannot be started yet',
                   )
                 : model.kind == kind
                 ? Btn.primary(kind.word, onTap: () => model.selectKind(kind))

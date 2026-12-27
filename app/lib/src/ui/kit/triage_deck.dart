@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../tokens.dart';
 import 'ask_card.dart';
 import 'btn.dart';
+import 'cut_text.dart';
 import 'tip.dart';
 import 'vocabulary.dart';
 
@@ -19,6 +20,7 @@ class TriageCard extends StatelessWidget {
     super.key,
     required this.eyebrow,
     required this.age,
+    this.ageTip,
     required this.context,
     required this.title,
     this.body,
@@ -32,6 +34,10 @@ class TriageCard extends StatelessWidget {
   /// "Question · implementer" or "Stopped".
   final String eyebrow;
   final String age;
+
+  /// The exact time behind the age, when it is a relative one (T6). Null gives
+  /// none.
+  final String? ageTip;
 
   /// "Restack the capture branch · marshal".
   final String context;
@@ -80,15 +86,20 @@ class TriageCard extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: Text(
+              child: CutText(
                 eyebrow,
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: e.caption.tint(eyebrowInk),
               ),
             ),
             const SizedBox(width: Space.s8),
-            Text(age, style: e.monoSmall.tint(e.muted)),
+            if (ageTip case final tip?)
+              Tip(
+                message: tip,
+                child: Text(age, style: e.monoSmall.tint(e.muted)),
+              )
+            else
+              Text(age, style: e.monoSmall.tint(e.muted)),
           ],
         ),
         const SizedBox(height: Space.s8),
@@ -206,15 +217,23 @@ class TriageCard extends StatelessWidget {
   }
 
   Widget _deckAction(AskAction action, {required double height}) {
+    final reason = action.onTap == null ? action.note : null;
     final button = action.primary
         ? Btn.primary(
             action.label,
             expand: true,
             height: height,
             onTap: action.onTap,
+            reason: reason,
           )
-        : Btn(action.label, expand: true, height: height, onTap: action.onTap);
-    final note = action.note;
+        : Btn(
+            action.label,
+            expand: true,
+            height: height,
+            onTap: action.onTap,
+            reason: reason,
+          );
+    final note = action.onTap == null ? null : action.note;
     return note == null ? button : Tip(message: note, child: button);
   }
 }

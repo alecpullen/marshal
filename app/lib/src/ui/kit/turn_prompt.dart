@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 
+import 'cut_text.dart';
 import 'hairline.dart';
 
 /// Marks words a transcript row draws that are not part of what it copies, so a
@@ -69,12 +70,9 @@ class TurnPrompt extends StatelessWidget {
   /// "You steered". A row with a [speaker] says it there instead.
   final String? note;
 
-  Widget _words(Ember e) => Text(
-    text,
-    style: e.reading,
-    maxLines: maxLines,
-    overflow: maxLines == null ? null : TextOverflow.ellipsis,
-  );
+  Widget _words(Ember e) => maxLines == null
+      ? Text(text, style: e.reading)
+      : CutText(text, style: e.reading, maxLines: maxLines!);
 
   @override
   Widget build(BuildContext context) {

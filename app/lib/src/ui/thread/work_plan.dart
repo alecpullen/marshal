@@ -207,12 +207,14 @@ class _WorkPlanState extends State<WorkPlan> {
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          task.content,
-          style: active ? e.bodyStrong : e.body,
-          maxLines: _expanded ? null : 1,
-          overflow: _expanded ? null : TextOverflow.ellipsis,
-        ),
+        if (_expanded)
+          Text(task.content, style: active ? e.bodyStrong : e.body)
+        else
+          CutText(
+            task.content,
+            style: active ? e.bodyStrong : e.body,
+            maxLines: 1,
+          ),
         if (words != null) ...[
           const SizedBox(height: Space.s2),
           Text(words, style: e.small.tint(active ? e.active : e.muted)),

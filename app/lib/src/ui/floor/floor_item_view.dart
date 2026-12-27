@@ -441,37 +441,21 @@ class _FloorItemViewState extends State<FloorItemView> {
                 ),
                 if (widget.showTitle && title.isNotEmpty) ...[
                   const SizedBox(height: Space.s4),
-                  Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.strong,
-                  ),
+                  CutText(title, maxLines: 2, style: e.strong),
                 ],
                 if (decisionLine.isNotEmpty) ...[
                   const SizedBox(height: Space.s4),
-                  Text(
-                    decisionLine,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.body,
-                  ),
+                  CutText(decisionLine, maxLines: 3, style: e.body),
                 ],
                 if (programme.isNotEmpty) ...[
                   const SizedBox(height: Space.s4),
-                  Text(
-                    programme,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: e.small.tint(e.faint),
-                  ),
+                  CutText(programme, maxLines: 2, style: e.small.tint(e.faint)),
                 ],
                 if (hostLine.isNotEmpty) ...[
                   const SizedBox(height: Space.s4),
-                  Text(
+                  CutText(
                     hostLine,
                     maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
                     style: e.small.tint(
                       widget.order.hostLoss != null ? e.err : e.muted,
                     ),
@@ -480,20 +464,18 @@ class _FloorItemViewState extends State<FloorItemView> {
                 if ((widget.itemView?.blockingQueuedLabel ?? '')
                     .isNotEmpty) ...[
                   const SizedBox(height: Space.s4),
-                  Text(
+                  CutText(
                     widget.itemView!.blockingQueuedLabel,
                     maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                     style: e.small.tint(e.warn),
                   ),
                 ],
                 if (widget.onSoftStart != null &&
                     (widget.itemView?.canSoftStart ?? false)) ...[
                   const SizedBox(height: Space.s4),
-                  Text(
+                  CutText(
                     softStartNote,
                     maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
                     style: e.small.tint(e.muted),
                   ),
                 ],
@@ -875,10 +857,9 @@ class _FloorItemViewState extends State<FloorItemView> {
   /// delivery the item has.
   Widget _pullRequestFact(BuildContext context, int number) {
     final e = Ember.of(context);
-    return Text(
+    return CutText(
       'Pull request #$number',
       maxLines: 1,
-      overflow: TextOverflow.ellipsis,
       style: e.small.tint(e.muted),
     );
   }

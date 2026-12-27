@@ -90,6 +90,54 @@ void main() {
   FloorListGroup queuedOf(List<FloorListGroup> groups) =>
       groups.firstWhere((group) => group.key == floorQueuedGroupKey);
 
+  test('a set that fills a group leaves out its unreadable items', () {
+    final item = factoryItem(
+      id: 'in-set',
+      state: 'implementing',
+      submission: FactorySubmissionRef.fromJson({
+        'id': 'sub-1',
+        'title': 'Intake labels',
+        'position': 1,
+        'size': 2,
+      }),
+    );
+    final statuses = {
+      ('strix', item.id): statusOf(item.id, waitingOn: 'person'),
+    };
+    final model = modelOf(
+      items: [(host: 'strix', item: item)],
+      statuses: statuses,
+    );
+    final groups = floorListGroups(
+      [...model.allOrders, ...model.pausedOrders],
+      statuses,
+      FloorGrouping.waitingOn,
+      now,
+      unreadable: const [
+        FloorUnreadableRow(
+          host: 'strix',
+          id: 'bad',
+          title: 'Legacy approval',
+          error: 'type error',
+        ),
+      ],
+    );
+    final you = groups.firstWhere((group) => group.key == floorYouGroupKey);
+    expect(you.rows.single.order.item.id, 'in-set');
+    expect(you.unreadable, isNotEmpty);
+    const set = FloorSet(
+      host: 'strix',
+      id: 'sub-1',
+      title: 'Intake labels',
+      size: 2,
+      open: 1,
+    );
+    final filtered = floorGroupsOfSet(groups, set).single;
+    expect(filtered.key, floorYouGroupKey);
+    expect(filtered.rows, hasLength(1));
+    expect(filtered.unreadable, isEmpty);
+  });
+
   test('the queued rows follow the claim order and are numbered from one', () {
     final items = [
       (host: 'strix', item: factoryItem(id: 'a', rank: 'a1', state: 'queued')),

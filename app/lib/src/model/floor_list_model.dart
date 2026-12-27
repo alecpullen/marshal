@@ -234,7 +234,9 @@ FloorListGroup? _setGroup(FloorListGroup group, FloorSet set) {
         row,
   ];
   if (kept.isEmpty) return null;
-  if (kept.length == group.rows.length) return group;
+  if (kept.length == group.rows.length && group.unreadable.isEmpty) {
+    return group;
+  }
   return FloorListGroup(
     key: group.key,
     title: group.title,

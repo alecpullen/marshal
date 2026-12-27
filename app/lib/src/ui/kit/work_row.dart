@@ -293,26 +293,31 @@ class WorkRow extends StatelessWidget {
   /// The set tag: an outlined `caption` in `muted`, cut to `Sizes.rowSet`, with
   /// its own press and focus so pressing it never opens the row.
   Widget _setTag(Ember e, RowSet set) {
-    final tag = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: Sizes.rowSet),
-      child: CutText(set.title, maxLines: 1, style: e.caption.tint(e.muted)),
-    );
     final framed = Press(
       onTap: set.onTap,
       radius: Radii.control,
-      builder: (context, state) => Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: Space.s4,
-          vertical: Space.s2,
+      builder: (context, state) => ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Sizes.rowSet),
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.s4,
+            vertical: Space.s2,
+          ),
+          decoration: BoxDecoration(
+            border: Border.all(color: e.border, width: Sizes.border),
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          // The tag's own tooltip says all of it, so the cut text says nothing.
+          child: CutText(
+            set.title,
+            maxLines: 1,
+            style: e.caption.tint(e.muted),
+            tip: false,
+          ),
         ),
-        decoration: BoxDecoration(
-          border: Border.all(color: e.border, width: Sizes.border),
-          borderRadius: BorderRadius.circular(Radii.control),
-        ),
-        child: tag,
       ),
     );
-    return Tip(message: set.tooltip, child: framed);
+    return Tip(message: '${set.title}\n${set.tooltip}', child: framed);
   }
 
   Widget _tail(Ember e) {
@@ -385,8 +390,7 @@ class WorkRow extends StatelessWidget {
     if (number == null) return Dot(status, tooltip: statusTip);
     return Tip(
       message: statusTip ?? status.word,
-      child: Semantics(
-        label: 'number $number in the queue',
+      child: ExcludeSemantics(
         child: Text('$number', style: e.monoSmall.tint(e.faint)),
       ),
     );
@@ -539,7 +543,6 @@ class WorkRow extends StatelessWidget {
 
     if (flush) {
       return Semantics(
-        label: said,
         container: true,
         child: Press(
           onTap: onTap,
@@ -586,7 +589,6 @@ class WorkRow extends StatelessWidget {
     }
 
     return Semantics(
-      label: said,
       container: true,
       child: Press(
         onTap: onTap,
@@ -613,7 +615,6 @@ class WorkRow extends StatelessWidget {
       choices: menu,
       tooltip: 'More actions for $title',
       builder: (context, trailing) => Semantics(
-        label: said,
         container: true,
         child: Press(
           onTap: onTap,

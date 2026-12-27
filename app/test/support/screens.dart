@@ -6332,6 +6332,70 @@ final screens = <ScreenCase>[
           overviewScreen(OverviewStage.review, state: StateKind.unauthorized),
     },
   ),
+  // The Review part (skip the review when everything passes): off, on with the
+  // plan's own commands, skipped, reviewed anyway, and a long command that
+  // wraps at 390.
+  for (final (name, review) in [
+    ('review option off', overviewReviewFixture(canChange: true)),
+    (
+      'review option on',
+      overviewReviewFixture(
+        skipIfClean: true,
+        suggested: true,
+        canChange: true,
+        commands: ['go test ./pkg/...', 'go build ./...'],
+      ),
+    ),
+    (
+      'review option skipped',
+      overviewReviewFixture(
+        skipIfClean: true,
+        canChange: true,
+        line: 'Not reviewed, by your choice.',
+      ),
+    ),
+    (
+      'review option reviewed anyway',
+      overviewReviewFixture(
+        skipIfClean: true,
+        canChange: true,
+        line: 'Reviewed anyway: `app/main.py` is not named in the plan.',
+      ),
+    ),
+    (
+      'review option long command',
+      overviewReviewFixture(
+        skipIfClean: true,
+        canChange: true,
+        commands: [
+          'go test ./web/bridge/contract/... ./web/bridge/... -run '
+              'TestSomethingVeryLongIndeed -count=1 -timeout 10m',
+          'go vet ./...',
+        ],
+        unrunnable: [
+          'go test ./... && go vet ./... && go build ./cmd/marshal ./cmd/webbridge',
+        ],
+        line: 'Reviewed anyway: a changed file is not named in the plan.',
+      ),
+    ),
+  ])
+    ScreenCase(
+      name: 'work item · $name',
+      ready: () => overviewScreen(
+        OverviewStage.building,
+        review: review,
+        onSetReview: (_) async {},
+      ),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => overviewScreen(
+            OverviewStage.building,
+            review: review,
+            onSetReview: (_) async {},
+            state: kind,
+          ),
+      },
+    ),
   // A held item's page (factory hold D18): who has it comes first, in each of
   // the ways it can be told.
   for (final (name, held) in const [

@@ -176,6 +176,7 @@ class WorkItemScreen extends StatefulWidget {
     this.conflict,
     this.outcome,
     this.onApprove,
+    this.onSetReview,
     this.onAnswer,
     this.onRetryWork,
     this.onReconcile,
@@ -317,6 +318,9 @@ class WorkItemScreen extends StatefulWidget {
 
   /// Approves a draft and starts it.
   final Future<void> Function()? onApprove;
+
+  /// Chooses whether the review is skipped when everything passes.
+  final Future<void> Function(bool skipIfClean)? onSetReview;
 
   /// Answers the decision with the person's words.
   final Future<void> Function(String answer)? onAnswer;
@@ -933,6 +937,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           const SizedBox(height: Space.s24),
           OverviewPlan(data.steps),
         ],
+        if (data.review case final review?) ...[
+          const SizedBox(height: Space.s24),
+          OverviewReview(review: review, onChanged: widget.onSetReview),
+        ],
         if (data.rounds.isNotEmpty) ...[
           const SizedBox(height: Space.s24),
           OverviewRounds(data.rounds),
@@ -1027,6 +1035,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       conflict: widget.conflict,
       outcome: widget.outcome,
       onApprove: widget.onApprove,
+      overviewReview: _overviewed ? widget.overview?.data?.review : null,
+      onSetReview: widget.onSetReview,
       onAnswer: widget.onAnswer,
       onRetryWork: widget.onRetryWork,
       onReconcile: widget.onReconcile,

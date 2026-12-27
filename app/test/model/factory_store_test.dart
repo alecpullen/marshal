@@ -4227,6 +4227,39 @@ void main() {
       expect(refreshNoticeWords(moved), 'Already current');
     });
   });
+  test('setReview sends the choice as a set_review command', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1', state: 'queued')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    fixture.bridges['local']!.reply(
+      'POST',
+      '/api/factory/items/item-1/commands',
+      FakeReply(
+        200,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'item': factoryItem(
+            id: 'item-1',
+            state: 'queued',
+            version: 2,
+          ).toJson(),
+        }),
+      ),
+    );
+    await factory.setReview('local', 'item-1', skipIfClean: true);
+    final body = jsonDecode(
+      fixture.requests('local').firstWhere((r) => r.method == 'POST').body,
+    ) as Map<String, dynamic>;
+    expect(body['kind'], 'set_review');
+    expect(body['review'], {'skipIfClean': true});
+  });
   test('pausedItems names only pause holds, in the bridge words', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

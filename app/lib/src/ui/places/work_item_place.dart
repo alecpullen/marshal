@@ -666,6 +666,13 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       onDropNeed: (needID) =>
           _command(() => store.dropNeed(host, item.id, needID)),
       onApprove: () => _command(() => store.approve(host, item.id)),
+      onSetReview: (skipIfClean) async {
+        try {
+          await store.setReview(host, item.id, skipIfClean: skipIfClean);
+        } finally {
+          unawaited(_overview.load());
+        }
+      },
       onAnswer: (answer) => _command(
         () => store.answerDecision(
           host,

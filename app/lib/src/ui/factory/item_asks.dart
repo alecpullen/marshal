@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/factory_store.dart';
+import '../../model/item_overview_store.dart' show FactoryOverviewReview;
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as model;
 import '../../model/merge_order.dart';
@@ -16,6 +17,7 @@ import 'convergence_card.dart';
 import 'plan_change_card.dart';
 import 'delivery_choice_sheet.dart';
 import 'merge_run_sheet.dart';
+import 'overview_sections.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
 import 'stop_confirm.dart';
@@ -187,6 +189,8 @@ class ItemAsks extends StatefulWidget {
     this.outcome,
     this.models = const [],
     this.onApprove,
+    this.overviewReview,
+    this.onSetReview,
     this.onAnswer,
     this.onRetryWork,
     this.onReconcile,
@@ -286,6 +290,12 @@ class ItemAsks extends StatefulWidget {
 
   /// Approves a draft and starts it.
   final Future<void> Function()? onApprove;
+
+  /// The item's Review part, shown on the draft's approval card.
+  final FactoryOverviewReview? overviewReview;
+
+  /// Chooses whether the review is skipped when everything passes.
+  final Future<void> Function(bool skipIfClean)? onSetReview;
 
   /// Answers the decision with the person's words.
   final Future<void> Function(String answer)? onAnswer;
@@ -558,6 +568,7 @@ class ItemAskController extends ChangeNotifier {
   /// The brief the person typed for a delivery choice, kept after the sheet
   /// closed so deciding again costs no retyping.
   String _deliveryBrief = '';
+  bool _reviewSending = false;
 
   /// What the retry's fields open with: the stop's recommended brief when
   /// the factory recommended a retry with one, else the bridge's suggested
@@ -624,7 +635,14 @@ class ItemAskController extends ChangeNotifier {
     final pending = _draft.isPending(ask.id);
     final merging =
         ask.kind == model.AskKind.completion && _w.item.mergePhase != null;
-    return _action(context, ask, action, !pending && !merging);
+    final reviewSending =
+        ask.kind == model.AskKind.approvalDraft && _reviewSending;
+    return _action(
+      context,
+      ask,
+      action,
+      !pending && !merging && !reviewSending,
+    );
   }
 
   /// The first two decisions of [ask], built as the card draws them, for a
@@ -875,7 +893,9 @@ class ItemAskController extends ChangeNotifier {
     final pending = _draft.isPending(ask.id);
     final merging =
         ask.kind == model.AskKind.completion && _w.item.mergePhase != null;
-    final enabled = !pending && !merging;
+    final reviewSending =
+        ask.kind == model.AskKind.approvalDraft && _reviewSending;
+    final enabled = !pending && !merging && !reviewSending;
     final waiting = relativeAgeWords(_w.now, ask.since);
     final body = ask.body.trim();
     final convergence = _convergenceOf(ask);
@@ -909,6 +929,14 @@ class ItemAskController extends ChangeNotifier {
     // read above the disclosure.
     final raw = explain == null ? '' : explain.detail.trim();
     final detailParts = <Widget>[
+      if (ask.kind == model.AskKind.approvalDraft &&
+          _w.overviewReview != null) ...[
+        OverviewReview(
+          review: _w.overviewReview!,
+          onChanged: _w.onSetReview,
+          onSendingChanged: (sending) => _set(() => _reviewSending = sending),
+        ),
+      ],
       if (convergence != null) ConvergenceFindings(view: convergence),
       if (explain != null) ...[
         if (raw.isNotEmpty) Notice(text: '$factorySaidLine\n$raw'),

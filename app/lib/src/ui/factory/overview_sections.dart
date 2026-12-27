@@ -5,6 +5,7 @@
 library;
 
 import '../../model/age.dart';
+import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/item_overview_store.dart';
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../kit/kit.dart';
@@ -293,5 +294,136 @@ class OverviewWorkers extends StatelessWidget {
         : '${role[0].toUpperCase()}${role.substring(1)}';
     final round = worker.round ?? 0;
     return role == 'implementer' || round <= 0 ? word : '$word, round $round';
+  }
+}
+
+/// The Review part (skip the review when everything passes): one switch, what
+/// it asks for, the plan's own commands when the factory will run them, and
+/// what happened at the newest round. A refusal is shown here in the daemon's
+/// words and the switch goes back.
+class OverviewReview extends StatefulWidget {
+  const OverviewReview({
+    super.key,
+    required this.review,
+    this.onChanged,
+    this.onSendingChanged,
+  });
+
+  final FactoryOverviewReview review;
+  final Future<void> Function(bool skipIfClean)? onChanged;
+  final ValueChanged<bool>? onSendingChanged;
+
+  @override
+  State<OverviewReview> createState() => _OverviewReviewState();
+}
+
+class _OverviewReviewState extends State<OverviewReview> {
+  bool _sending = false;
+  bool? _pending;
+  String? _error;
+
+  Future<void> _toggle(bool value) async {
+    final onChanged = widget.onChanged;
+    if (onChanged == null || _sending) return;
+    setState(() {
+      _sending = true;
+      _pending = value;
+      _error = null;
+    });
+    widget.onSendingChanged?.call(true);
+    try {
+      await onChanged(value);
+      if (mounted) setState(() => _pending = null);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _pending = null;
+          _error = describeFailure(error);
+        });
+      }
+    } finally {
+      widget.onSendingChanged?.call(false);
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final review = widget.review;
+    final canChange = review.canChange ?? true;
+    final enabled = canChange && widget.onChanged != null && !_sending;
+    final commands = review.commands ?? const <String>[];
+    final unrunnable = review.unrunnable ?? const <String>[];
+    final line = review.line?.trim() ?? '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Label('Review'),
+        const SizedBox(height: Space.s8),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Skip the review if everything passes',
+                style: e.body,
+              ),
+            ),
+            const SizedBox(width: Space.s8),
+            Toggle(
+              value: _pending ?? review.skipIfClean,
+              onChanged: enabled ? _toggle : null,
+              tooltip: 'Skip the review if everything passes',
+            ),
+          ],
+        ),
+        if (!canChange) ...[
+          const SizedBox(height: Space.s4),
+          Text(
+            'This cannot change once the item is ready.',
+            style: e.small.tint(e.muted),
+          ),
+        ],
+        const SizedBox(height: Space.s6),
+        Text(
+          'Every step done, only files named in the plan changed, nothing left '
+          'out, and the checks pass. Otherwise it is reviewed as usual.',
+          style: e.small.tint(e.muted),
+        ),
+        if (review.suggested ?? false) ...[
+          const SizedBox(height: Space.s6),
+          Text('The plan suggests this.', style: e.small.tint(e.muted)),
+        ],
+        if (commands.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text('The factory will run:', style: e.small.tint(e.muted)),
+          for (final command in commands)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s4),
+              child: Text(command, style: e.mono),
+            ),
+        ],
+        if (unrunnable.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            'These cannot run by themselves, so it would be reviewed:',
+            style: e.small.tint(e.muted),
+          ),
+          for (final command in unrunnable)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s4),
+              child: Text(command, style: e.mono),
+            ),
+        ],
+        if (line.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text(line, style: e.body),
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: Space.s8),
+          Text(_error!, style: e.small.tint(e.warn)),
+        ],
+      ],
+    );
   }
 }

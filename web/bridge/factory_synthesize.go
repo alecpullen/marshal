@@ -198,8 +198,8 @@ type factorySynthResponse struct {
 	// PlanDifferences is what the report says about following the plan: nil
 	// when the report does not say, empty when the plan was followed exactly.
 	PlanDifferences []string `json:"planDifferences"`
-	Model    string              `json:"model"`
-	Attempts int                 `json:"attempts"`
+	Model           string   `json:"model"`
+	Attempts        int      `json:"attempts"`
 	// Usage is what the synthesis call spent; absent from an older host, which
 	// is reported as a gap rather than a zero cost.
 	Usage *factorySynthUsage `json:"usage,omitempty"`

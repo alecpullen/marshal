@@ -79,7 +79,10 @@ Map<String, Object?> _worker(
   'seconds': seconds,
 };
 
-FactoryItemOverview overviewAnswer(OverviewStage stage) {
+FactoryItemOverview overviewAnswer(
+  OverviewStage stage, {
+  FactoryOverviewReview? review,
+}) {
   final building = stage == OverviewStage.building;
   final ready = stage == OverviewStage.ready;
   final states = building
@@ -97,6 +100,7 @@ FactoryItemOverview overviewAnswer(OverviewStage stage) {
   );
   return FactoryItemOverview.fromJson({
     'itemId': 'wo-overview',
+    if (review != null) 'review': review.toJson(),
     'goal': overviewGoal,
     'now': switch (stage) {
       OverviewStage.building => {
@@ -286,10 +290,11 @@ FactoryItem overviewItem(OverviewStage stage) => factoryItem(
 ItemOverviewView overviewView(
   OverviewStage stage, {
   ItemOverviewStatus status = ItemOverviewStatus.ready,
+  FactoryOverviewReview? review,
 }) => ItemOverviewView(
   status: status,
   data: status == ItemOverviewStatus.ready || status == ItemOverviewStatus.stale
-      ? overviewAnswer(stage)
+      ? overviewAnswer(stage, review: review)
       : null,
   staleAge: status == ItemOverviewStatus.stale ? '2m' : null,
   failure:
@@ -303,6 +308,9 @@ ItemOverviewView overviewView(
 Widget overviewScreen(
   OverviewStage stage, {
   ItemOverviewView? overview,
+  FactoryOverviewReview? review,
+  Future<void> Function(bool skipIfClean)? onSetReview,
+  Future<void> Function()? onApprove,
   FactoryItem? item,
   StateKind? state,
   void Function(WorkItemWorker worker)? onOpenWorker,
@@ -336,9 +344,28 @@ Widget overviewScreen(
     usage: usage,
     now: overviewNow,
     pulls: pulls,
-    overview: overview ?? overviewView(stage),
+    overview: overview ?? overviewView(stage, review: review),
+    onSetReview: onSetReview,
+    onApprove: onApprove,
     onOpenWorker: onOpenWorker ?? (_) {},
     onSetPriority: (_) {},
     onOpenItem: (_) {},
   );
 }
+
+/// The Review part as the daemon sends it, for the item page's states.
+FactoryOverviewReview overviewReviewFixture({
+  bool skipIfClean = false,
+  bool? suggested,
+  bool? canChange,
+  List<String>? commands,
+  List<String>? unrunnable,
+  String? line,
+}) => FactoryOverviewReview(
+  skipIfClean: skipIfClean,
+  suggested: suggested,
+  canChange: canChange,
+  commands: commands,
+  unrunnable: unrunnable,
+  line: line,
+);

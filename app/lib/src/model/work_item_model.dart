@@ -2035,6 +2035,8 @@ List<Ask> asksOf(
     asks.add(_questionAsk(host, item, thread, decision, since));
   } else if (decision != null && decision.kind == 'finding_dispute') {
     asks.add(_findingDisputeAsk(host, item, thread, decision, since));
+  } else if (decision != null && decision.kind == 'checks_cannot_report') {
+    asks.add(_checksCannotReportAsk(host, item, thread, decision, since));
   } else if (decision != null && isNeedDecision(decision.kind)) {
     // A need that failed, a base the needs no longer share, or a pull request
     // the forge cannot move: each is answered by dropping the need the item
@@ -2521,6 +2523,42 @@ Ask _findingDisputeAsk(
     body: body,
     actions: [
       for (final label in ordered) AskAction(label, primary: label == reviewer),
+    ],
+    since: DateTime.tryParse(decision.createdAt) ?? since,
+    source: AskSource.factory,
+    project: item.projectRoot,
+    scope: AskScope.projectWide,
+  );
+}
+
+/// The ask a checks_cannot_report decision builds: the plan requires checks its
+/// forge can never report, so the person chooses to go on without them (the
+/// recommended first choice) or stop. The body is the bridge's own reason and
+/// the two actions are its own labels; nothing is typed.
+Ask _checksCannotReportAsk(
+  String host,
+  FactoryItem item,
+  ThreadRef thread,
+  FactoryDecision decision,
+  DateTime since,
+) {
+  var labels = [
+    for (final choice in decision.choices ?? const <FactoryChoice>[])
+      choice.label.trim(),
+  ].where((label) => label.isNotEmpty).toList();
+  if (labels.isEmpty) {
+    labels = const ['Go on without these checks', 'Stop'];
+  }
+  return Ask(
+    host: host,
+    id: '${item.id}:decision',
+    kind: AskKind.decision,
+    thread: thread,
+    title: 'These checks can never arrive',
+    body: localTimesIn(decision.reason.trim()),
+    actions: [
+      for (var n = 0; n < labels.length; n++)
+        AskAction(labels[n], primary: n == 0),
     ],
     since: DateTime.tryParse(decision.createdAt) ?? since,
     source: AskSource.factory,

@@ -6730,6 +6730,17 @@ final screens = <ScreenCase>[
             _workItemScreen(state: state, decisionKind: 'finding_dispute'),
     },
   ),
+  // A plan that requires checks its forge can never report: the person goes on
+  // without them, or stops (checks the forge cannot report, F2).
+  ScreenCase(
+    name: 'work item · checks the forge cannot report',
+    ready: () => _workItemScreen(decisionKind: 'checks_cannot_report'),
+    states: {
+      for (final state in requiredStates)
+        state: () =>
+            _workItemScreen(state: state, decisionKind: 'checks_cannot_report'),
+    },
+  ),
   // An unknown outcome after a worker's turn: the stop names the worker.
   ScreenCase(
     name: 'work item · an unknown outcome',
@@ -10924,7 +10935,8 @@ contract.FactoryItem _workItem({
           // sentence naming the pull request that merged (factory_delivery.go).
           'question':
               decisionKind == 'delivery_decision' ||
-                  decisionKind == 'finding_dispute'
+                  decisionKind == 'finding_dispute' ||
+                  decisionKind == 'checks_cannot_report'
               ? ''
               : 'Which inspection does the inspector show?',
           'reason': decisionKind == 'delivery_decision'
@@ -10934,9 +10946,13 @@ contract.FactoryItem _workItem({
               ? 'the gate lets it through (web/gate.go): the implementer '
                     'disputes it — the check is intended; the reviewer '
                     'keeps it — a real defect'
+              : decisionKind == 'checks_cannot_report'
+              ? 'This plan requires checks that this project\u2019s Git host '
+                    'cannot report: check_run build. They can never arrive.'
               : 'the plan names both',
           'effectId': 'effect-implementer',
           'createdAt': '2026-11-17T04:05:00Z',
+          if (decisionKind == 'checks_cannot_report') 'personOnly': true,
           // A question's choices are drawn as option buttons before the free
           // reply (factory-question-choices C6), which the narrow-width check
           // covers.
@@ -10953,6 +10969,15 @@ contract.FactoryItem _workItem({
             'choices': <Object?>[
               {'label': 'Side with the implementer'},
               {'label': 'Side with the reviewer'},
+              {'label': 'Stop'},
+            ],
+          if (decisionKind == 'checks_cannot_report')
+            'choices': <Object?>[
+              {
+                'label': 'Go on without these checks',
+                'detail': 'Every other check still has to pass',
+                'recommended': true,
+              },
               {'label': 'Stop'},
             ],
         },

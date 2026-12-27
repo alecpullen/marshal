@@ -15752,6 +15752,9 @@ class FactorySignal {
     this.elapsedMinutes,
     this.usualMinutes,
     this.reviews,
+    this.model,
+    this.escapes,
+    this.items,
   });
 
   final String kind;
@@ -15761,11 +15764,18 @@ class FactorySignal {
   /// only on the kind it belongs to, and an older daemon sets none. Role,
   /// ElapsedMinutes and UsualMinutes are a slow_turn's: who is running, for
   /// how long and how long that usually takes, in whole minutes. Reviews is a
-  /// finding_repeat's: how many reviews raised it.
+  /// finding_repeat's: how many reviews raised it. On a review_escape it is
+  /// how many reviews the model finished in the window.
   final String? role;
   final int? elapsedMinutes;
   final int? usualMinutes;
   final int? reviews;
+  /// Model, Escapes and Items are a review_escape's: the reviewer model, how
+  /// many of its Reviews passed work that then failed a check, and the items
+  /// those were on, the newest first and three at most.
+  final String? model;
+  final int? escapes;
+  final List<FactorySignalItem>? items;
 
   factory FactorySignal.fromJson(Map<String, dynamic> json) {
     return FactorySignal(
@@ -15776,6 +15786,12 @@ class FactorySignal {
       elapsedMinutes: (json['elapsedMinutes'] as num?)?.toInt(),
       usualMinutes: (json['usualMinutes'] as num?)?.toInt(),
       reviews: (json['reviews'] as num?)?.toInt(),
+      model: json['model'] as String?,
+      escapes: (json['escapes'] as num?)?.toInt(),
+      items: _listOrNull(
+        json['items'],
+        (value) => _object(value, FactorySignalItem.fromJson),
+      ),
     );
   }
 
@@ -15796,6 +15812,42 @@ class FactorySignal {
     if (reviews != null) {
       json['reviews'] = reviews;
     }
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (escapes != null) {
+      json['escapes'] = escapes;
+    }
+    if (items != null) {
+      json['items'] = [
+        for (final value in items!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// FactorySignalItem is a work item a host signal is about.
+class FactorySignalItem {
+  const FactorySignalItem({
+    required this.id,
+    required this.title,
+  });
+
+  final String id;
+  final String title;
+
+  factory FactorySignalItem.fromJson(Map<String, dynamic> json) {
+    return FactorySignalItem(
+      id: json['id'] as String,
+      title: json['title'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
     return json;
   }
 }

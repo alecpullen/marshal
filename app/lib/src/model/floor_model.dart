@@ -583,6 +583,9 @@ enum HealthTone {
   note,
 }
 
+/// A work item a health row links to, on the host that reported it.
+typedef HealthItem = ({String host, String id, String title});
+
 /// One of the factory's own troubles, as a card says it (health cards H3).
 @immutable
 class HealthRow {
@@ -594,6 +597,7 @@ class HealthRow {
     this.age,
     this.host,
     this.pause,
+    this.items = const [],
   });
 
   /// What happened, in a few words and with no full stop.
@@ -616,6 +620,9 @@ class HealthRow {
   /// The pause the card offers, or null.
   final HealthPause? pause;
 
+  /// The work items the row is about, each opened from the card, or empty.
+  final List<HealthItem> items;
+
   /// This row with [name] in its title, for a Floor that shows several hosts.
   HealthRow onHost(String name) => HealthRow(
     '$title on $name',
@@ -625,6 +632,7 @@ class HealthRow {
     age: age,
     host: host,
     pause: pause,
+    items: items,
   );
 }
 
@@ -821,10 +829,19 @@ List<HealthRow> factoryHealthRows(
   // factory's own rows. An older daemon sends the old words, which are drawn
   // as the title unchanged.
   for (final signal in health.signals ?? const <FactorySignal>[]) {
+    final items = signal.kind == 'review_escape'
+        ? [
+            for (final item in signal.items ?? const <FactorySignalItem>[])
+              (host: host, id: item.id, title: item.title),
+          ]
+        : const <HealthItem>[];
     final detail = switch (signal.kind) {
       'tmp_space' => 'Builds may start to fail.',
       'model_failures' => 'The factory tries them again, so work is slower.',
-      'review_escape' => 'Its reviews may be missing problems.',
+      'review_escape' =>
+        items.isEmpty
+            ? 'Its reviews may be missing problems.'
+            : 'Its reviews may be missing problems. The work it passed:',
       _ => '',
     };
     rows.add(
@@ -832,6 +849,7 @@ List<HealthRow> factoryHealthRows(
         signal.text,
         detail,
         tone: signal.severity == 'warn' ? HealthTone.warning : HealthTone.note,
+        items: items,
       ),
     );
   }

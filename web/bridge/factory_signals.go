@@ -489,14 +489,75 @@ func factoryEffectModelFailure(e FactoryEffect) bool {
 	return false
 }
 
+// factoryReviewEscapeMinItems is how many work items a model's reviews must
+// cover before a warning is drawn from them: one item's reviews say as much
+// about the item as about the reviewer.
+const factoryReviewEscapeMinItems = 3
+
+// factoryReviewEscapeRecent is how lately a model must have finished a review
+// for a warning about its reviews to be of use.
+const factoryReviewEscapeRecent = 48 * time.Hour
+
+// factoryReviewRecord is one reviewer model's statistics with the evidence the
+// host warning needs: the items its reviews were of, the items that escaped,
+// newest first, and when its newest review ended.
+type factoryReviewRecord struct {
+	Stats   FactoryReviewStats
+	Items   int
+	Escaped []contract.FactorySignalItem
+	Newest  time.Time
+}
+
+// factoryVisualCheck reports whether key is a comparison of pictures, which a
+// reviewer who reads the code cannot foresee: Marshal's own picture review, or
+// a check that names Argos or a visual regression.
+func factoryVisualCheck(key FactoryCheckKey) bool {
+	if factoryPictureCheck(key) {
+		return true
+	}
+	lower := strings.ToLower(key.Name)
+	return strings.Contains(lower, "argos") || strings.Contains(lower, "visual regression")
+}
+
+// factoryRoundEscapedChecks returns the failed checks on r that a clean review
+// of it could have been expected to prevent: not a visual comparison, and not
+// one an earlier round of item had already failed.
+func factoryRoundEscapedChecks(item FactoryItem, r FactoryRound) []FactoryCheck {
+	failed := factoryRoundFailedChecks(r)
+	if len(failed) == 0 {
+		return nil
+	}
+	earlier := map[FactoryCheckKey]bool{}
+	for _, other := range item.Rounds {
+		if other.Number >= r.Number {
+			continue
+		}
+		for _, c := range factoryRoundFailedChecks(other) {
+			earlier[c.Key] = true
+		}
+	}
+	var out []FactoryCheck
+	for _, c := range failed {
+		if factoryVisualCheck(c.Key) || earlier[c.Key] {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // factoryHostReviewEscapeSignals reports each reviewer model with at least 5
-// reviews over 7 days whose share of clean reviews with failed CI is above
-// 35%.
+// reviews over 7 days, covering at least three work items, one of them in the
+// last 48 hours, whose share of clean reviews with failed CI is above 35%.
 func factoryHostReviewEscapeSignals(items []FactoryItem, now time.Time) []FactorySignal {
-	stats := factoryReviewStatsOf(items, now.Add(-7*24*time.Hour))
+	records := factoryReviewRecordsOf(items, now.Add(-7*24*time.Hour))
 	var out []FactorySignal
-	for _, s := range stats {
-		if s.Reviews < 5 {
+	for _, rec := range records {
+		s := rec.Stats
+		if s.Reviews < 5 || rec.Items < factoryReviewEscapeMinItems {
+			continue
+		}
+		if rec.Newest.Before(now.Add(-factoryReviewEscapeRecent)) {
 			continue
 		}
 		if float64(s.CIEscapes)/float64(s.Reviews) <= 0.35 {
@@ -504,8 +565,12 @@ func factoryHostReviewEscapeSignals(items []FactoryItem, now time.Time) []Factor
 		}
 		out = append(out, FactorySignal{
 			Kind:     "review_escape",
-			Text:     fmt.Sprintf("%d%% of the work %s passed then failed its checks", (s.CIEscapes*100+s.Reviews/2)/s.Reviews, s.Model),
+			Text:     fmt.Sprintf("%d of %d reviews by %s passed work that then failed its checks", s.CIEscapes, s.Reviews, s.Model),
 			Severity: "warn",
+			Model:    s.Model,
+			Reviews:  s.Reviews,
+			Escapes:  s.CIEscapes,
+			Items:    rec.Escaped,
 		})
 	}
 	return out
@@ -516,18 +581,36 @@ func factoryHostReviewEscapeSignals(items []FactoryItem, now time.Time) []Factor
 // clean rate, the fixed rate from later finding answers, CI escapes, and the
 // median and p90 duration.
 func factoryReviewStatsOf(items []FactoryItem, since time.Time) []FactoryReviewStats {
+	records := factoryReviewRecordsOf(items, since)
+	out := make([]FactoryReviewStats, 0, len(records))
+	for _, rec := range records {
+		out = append(out, rec.Stats)
+	}
+	return out
+}
+
+// factoryReviewRecordsOf computes per-reviewer-model review statistics from
+// the review effects since since, with the evidence the escape warning needs.
+func factoryReviewRecordsOf(items []FactoryItem, since time.Time) []factoryReviewRecord {
+	type escapedAt struct {
+		item contract.FactorySignalItem
+		at   time.Time
+	}
 	type bucket struct {
 		reviews   int
 		sendBacks int
 		clean     int
 		escapes   int
 		durations []int
+		items     map[string]bool
+		escaped   map[string]escapedAt
+		newest    time.Time
 	}
 	buckets := map[string]*bucket{}
 	bucketOf := func(model string) *bucket {
 		b, ok := buckets[model]
 		if !ok {
-			b = &bucket{}
+			b = &bucket{items: map[string]bool{}, escaped: map[string]escapedAt{}}
 			buckets[model] = b
 		}
 		return b
@@ -560,6 +643,10 @@ func factoryReviewStatsOf(items []FactoryItem, since time.Time) []FactoryReviewS
 			seenRounds[round.Number] = true
 			b := bucketOf(model)
 			b.reviews++
+			b.items[item.ID] = true
+			if at.After(b.newest) {
+				b.newest = at
+			}
 			repeat := factoryRoundReviewRepeat(item, round)
 			n := 0
 			for _, f := range round.Review.Findings {
@@ -570,8 +657,14 @@ func factoryReviewStatsOf(items []FactoryItem, since time.Time) []FactoryReviewS
 			b.sendBacks += n
 			if n == 0 {
 				b.clean++
-				if len(factoryRoundFailedChecks(round)) > 0 {
+				if len(factoryRoundEscapedChecks(item, round)) > 0 {
 					b.escapes++
+					if prev, ok := b.escaped[item.ID]; !ok || at.After(prev.at) {
+						b.escaped[item.ID] = escapedAt{
+							item: contract.FactorySignalItem{ID: item.ID, Title: item.Title},
+							at:   at,
+						}
+					}
 				}
 			}
 			if d := at.Sub(e.CreatedAt); d > 0 {
@@ -646,22 +739,44 @@ func factoryReviewStatsOf(items []FactoryItem, since time.Time) []FactoryReviewS
 		models = append(models, model)
 	}
 	sort.Strings(models)
-	out := make([]FactoryReviewStats, 0, len(models))
+	out := make([]factoryReviewRecord, 0, len(models))
 	for _, model := range models {
 		b := buckets[model]
 		if b.reviews == 0 {
 			continue
 		}
 		sort.Ints(b.durations)
-		out = append(out, FactoryReviewStats{
-			Model:             model,
-			Reviews:           b.reviews,
-			SendBackPerReview: float64(b.sendBacks) / float64(b.reviews),
-			CleanRate:         float64(b.clean) / float64(b.reviews),
-			FixedRate:         factoryRate(fixed[model], answered[model]),
-			CIEscapes:         b.escapes,
-			MedianSeconds:     factoryPercentile(b.durations, 0.5),
-			P90Seconds:        factoryPercentile(b.durations, 0.9),
+		escaped := make([]escapedAt, 0, len(b.escaped))
+		for _, e := range b.escaped {
+			escaped = append(escaped, e)
+		}
+		sort.SliceStable(escaped, func(a, c int) bool {
+			if escaped[a].at.Equal(escaped[c].at) {
+				return escaped[a].item.ID < escaped[c].item.ID
+			}
+			return escaped[a].at.After(escaped[c].at)
+		})
+		if len(escaped) > 3 {
+			escaped = escaped[:3]
+		}
+		reported := make([]contract.FactorySignalItem, 0, len(escaped))
+		for _, e := range escaped {
+			reported = append(reported, e.item)
+		}
+		out = append(out, factoryReviewRecord{
+			Stats: FactoryReviewStats{
+				Model:             model,
+				Reviews:           b.reviews,
+				SendBackPerReview: float64(b.sendBacks) / float64(b.reviews),
+				CleanRate:         float64(b.clean) / float64(b.reviews),
+				FixedRate:         factoryRate(fixed[model], answered[model]),
+				CIEscapes:         b.escapes,
+				MedianSeconds:     factoryPercentile(b.durations, 0.5),
+				P90Seconds:        factoryPercentile(b.durations, 0.9),
+			},
+			Items:   len(b.items),
+			Escaped: reported,
+			Newest:  b.newest,
 		})
 	}
 	return out

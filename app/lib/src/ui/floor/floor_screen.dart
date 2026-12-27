@@ -1954,6 +1954,7 @@ class _FloorScreenState extends State<FloorScreen> {
         rows: model.health,
         onOpenHostUpdate: widget.onOpenHostUpdate,
         onPause: widget.onPauseRunningWork == null ? null : _pauseRunningWork,
+        onOpenItem: widget.onSelectOrder,
       ),
     );
   }

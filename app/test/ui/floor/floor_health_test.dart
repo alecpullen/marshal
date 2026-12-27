@@ -36,6 +36,7 @@ void main() {
     double width = 304,
     void Function(String host)? onOpenHostUpdate,
     void Function(HealthPause pause)? onPause,
+    void Function(String host, String id)? onOpenItem,
   }) => pumpKit(
     tester,
     SizedBox(
@@ -44,6 +45,7 @@ void main() {
         rows: rows,
         onOpenHostUpdate: onOpenHostUpdate,
         onPause: onPause,
+        onOpenItem: onOpenItem,
       ),
     ),
     width: width + 64,
@@ -168,5 +170,78 @@ void main() {
 
     expect(find.byType(AlertCard), findsOneWidget);
     expect(find.byType(Btn), findsNothing);
+  });
+
+  testWidgets('a review warning opens the item that is pressed', (
+    tester,
+  ) async {
+    (String, String)? opened;
+    const row = HealthRow(
+      '4 of 12 reviews by vendor/model passed work that then failed its checks',
+      'Its reviews may be missing problems. The work it passed:',
+      items: [
+        (host: 'studio-box', id: 'wo-1', title: 'First item'),
+        (host: 'studio-box', id: 'wo-2', title: 'Second item'),
+      ],
+    );
+    await pumpCards(tester, const [
+      row,
+    ], onOpenItem: (host, id) => opened = (host, id));
+
+    expect(find.byType(Btn), findsNWidgets(2));
+    await tester.tap(find.widgetWithText(Btn, 'Second item'));
+    await tester.pump();
+    expect(opened, ('studio-box', 'wo-2'));
+  });
+
+  testWidgets('a long title does not overflow the card on a phone', (
+    tester,
+  ) async {
+    const longTitle =
+        'Show the work item title in full when it is longer than a phone '
+        'screen is wide';
+    final rows = factoryHealthRows(
+      'studio-box',
+      FactoryHealth(
+        scheduler: 'running',
+        lastPassAt: now.toIso8601String(),
+        failures: 0,
+        lastErrorAt: '',
+        forgePausedTil: '',
+        failingItems: 0,
+        idleItems: 0,
+        signals: const [
+          FactorySignal(
+            kind: 'review_escape',
+            text:
+                '4 of 12 reviews by vendor/model passed work that then failed '
+                'its checks',
+            severity: 'warn',
+            model: 'vendor/model',
+            reviews: 12,
+            escapes: 4,
+            items: [
+              FactorySignalItem(id: 'wo-1', title: longTitle),
+              FactorySignalItem(id: 'wo-2', title: 'A shorter item'),
+            ],
+          ),
+        ],
+      ),
+      now,
+    );
+    // The Floor's card column inside a 390 wide phone: 390 less the 16
+    // padding on each side and the card's own padding.
+    await pumpCards(tester, rows, width: 358, onOpenItem: (_, _) {});
+
+    expect(tester.takeException(), isNull);
+    expect(find.byType(Btn), findsNWidgets(2));
+    expect(find.text(longTitle), findsOneWidget);
+    // The long label is shortened with an ellipsis rather than overflowing.
+    expect(
+      tester
+          .renderObject<RenderParagraph>(find.text(longTitle))
+          .didExceedMaxLines,
+      isTrue,
+    );
   });
 }

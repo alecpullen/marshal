@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"testing"
@@ -269,7 +270,9 @@ func TestHostSignalModelFailures(t *testing.T) {
 }
 
 // signalReviewFixture builds an item with n clean or sending-back review
-// effects for one model, the last escapes CI-checks as escapeCount counts.
+// effects for one model, the last escapes CI-checks as escapeCount counts. Each
+// round's failing check has a name of its own, so each escaping round counts
+// once.
 func signalReviewFixture(id, model string, reviewCount, escapeCount int, baseTime time.Time) FactoryItem {
 	item := signalTestItem(id, 10)
 	for n := 1; n <= reviewCount; n++ {
@@ -283,7 +286,7 @@ func signalReviewFixture(id, model string, reviewCount, escapeCount int, baseTim
 				HeadSHA:  round.HeadSHA,
 				Complete: true,
 				Checks: []FactoryCheck{{
-					Key: FactoryCheckKey{Kind: "check", Name: "test"}, SHA: round.HeadSHA,
+					Key: FactoryCheckKey{Kind: "check", Name: fmt.Sprintf("test-%d", n)}, SHA: round.HeadSHA,
 					Status: "completed", Conclusion: "failure",
 				}},
 			}
@@ -296,6 +299,47 @@ func signalReviewFixture(id, model string, reviewCount, escapeCount int, baseTim
 		})
 	}
 	return item
+}
+
+// signalReviewKeyItem builds an item with one clean review per round from 1 to
+// rounds, each round failing the checks failed names on its head.
+func signalReviewKeyItem(id, model string, rounds int, failed map[int][]FactoryCheckKey, baseTime time.Time) FactoryItem {
+	item := signalTestItem(id, 10)
+	for n := 1; n <= rounds; n++ {
+		start := baseTime.Add(time.Duration(n*100) * time.Second)
+		end := start.Add(10 * time.Second)
+		round := signalReviewRound(n, nil)
+		round.HeadSHA = "head-" + string(rune('a'+n))
+		round.Review.HeadSHA = round.HeadSHA
+		round.Review.Findings = []ReviewFinding{}
+		if keys := failed[n]; len(keys) > 0 {
+			checks := make([]FactoryCheck, 0, len(keys))
+			for _, key := range keys {
+				checks = append(checks, FactoryCheck{
+					Key: key, SHA: round.HeadSHA,
+					Status: "completed", Conclusion: "failure",
+				})
+			}
+			round.CI = &FactoryCI{HeadSHA: round.HeadSHA, Complete: true, Checks: checks}
+		}
+		item.Rounds = append(item.Rounds, round)
+		item.Effects = append(item.Effects, signalReviewEffect(
+			"review-"+string(rune('a'+n)), n, model, start, end))
+		item.History = append(item.History, FactoryEvent{
+			At: end, Kind: "effect_completed", EffectID: "review-" + string(rune('a'+n)), Message: "review",
+		})
+	}
+	return item
+}
+
+// signalEscapingItem builds an item whose rounds each fail a check of their
+// own, so every review is a clean review that escaped.
+func signalEscapingItem(id, model string, rounds int, baseTime time.Time) FactoryItem {
+	failed := map[int][]FactoryCheckKey{}
+	for n := 1; n <= rounds; n++ {
+		failed[n] = []FactoryCheckKey{{Kind: "check", Name: fmt.Sprintf("check-%s-%d", id, n)}}
+	}
+	return signalReviewKeyItem(id, model, rounds, failed, baseTime)
 }
 
 func TestReviewStatsFixture(t *testing.T) {
@@ -368,8 +412,13 @@ func TestReviewStatsFixture(t *testing.T) {
 
 func TestHostSignalReviewEscape(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	item := signalReviewFixture("signal-escape", "vendor/sloppy", 5, 2, now.Add(-24*time.Hour))
-	got := factoryHostSignals([]FactoryItem{item}, factoryDiskUse{}, now)
+	base := now.Add(-24 * time.Hour)
+	items := []FactoryItem{
+		signalReviewFixture("signal-escape-a", "vendor/sloppy", 2, 1, base),
+		signalReviewFixture("signal-escape-b", "vendor/sloppy", 2, 1, base),
+		signalReviewFixture("signal-escape-c", "vendor/sloppy", 1, 0, base),
+	}
+	got := factoryHostSignals(items, factoryDiskUse{}, now)
 	if !hasSignal(got, "review_escape") {
 		t.Fatalf("two of five clean reviews escaping raised no review_escape: %+v", got)
 	}
@@ -377,19 +426,164 @@ func TestHostSignalReviewEscape(t *testing.T) {
 		if s.Kind == "review_escape" && s.Severity != "warn" {
 			t.Fatalf("review_escape severity = %q, want warn", s.Severity)
 		}
-		if s.Kind == "review_escape" && s.Text != "40% of the work vendor/sloppy passed then failed its checks" {
-			t.Fatalf("review_escape text = %q, want %q", s.Text, "40% of the work vendor/sloppy passed then failed its checks")
+		if s.Kind == "review_escape" && s.Text != "2 of 5 reviews by vendor/sloppy passed work that then failed its checks" {
+			t.Fatalf("review_escape text = %q, want %q", s.Text, "2 of 5 reviews by vendor/sloppy passed work that then failed its checks")
 		}
 	}
 	// One of five is 20%, below 35%.
-	item = signalReviewFixture("signal-escape-low", "vendor/sloppy", 5, 1, now.Add(-24*time.Hour))
-	if got := factoryHostSignals([]FactoryItem{item}, factoryDiskUse{}, now); hasSignal(got, "review_escape") {
+	low := []FactoryItem{
+		signalReviewFixture("signal-escape-low-a", "vendor/sloppy", 2, 1, base),
+		signalReviewFixture("signal-escape-low-b", "vendor/sloppy", 2, 0, base),
+		signalReviewFixture("signal-escape-low-c", "vendor/sloppy", 1, 0, base),
+	}
+	if got := factoryHostSignals(low, factoryDiskUse{}, now); hasSignal(got, "review_escape") {
 		t.Fatalf("one escape in five raised review_escape: %+v", got)
 	}
 	// Four reviews never warn, even with all four escaping.
-	item = signalReviewFixture("signal-escape-few", "vendor/sloppy", 4, 4, now.Add(-24*time.Hour))
-	if got := factoryHostSignals([]FactoryItem{item}, factoryDiskUse{}, now); hasSignal(got, "review_escape") {
+	few := []FactoryItem{
+		signalReviewFixture("signal-escape-few-a", "vendor/sloppy", 2, 2, base),
+		signalReviewFixture("signal-escape-few-b", "vendor/sloppy", 1, 1, base),
+		signalReviewFixture("signal-escape-few-c", "vendor/sloppy", 1, 1, base),
+	}
+	if got := factoryHostSignals(few, factoryDiskUse{}, now); hasSignal(got, "review_escape") {
 		t.Fatalf("four reviews raised review_escape: %+v", got)
+	}
+}
+
+func TestReviewEscapeCountsAStandingFailureOnce(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-7 * 24 * time.Hour)
+	testCheck := FactoryCheckKey{Kind: "check", Name: "Go tests"}
+	lintCheck := FactoryCheckKey{Kind: "check", Name: "Lint"}
+	// One check failing in rounds 2, 3 and 4 is one escape, not three.
+	item := signalReviewKeyItem("escape-standing", "vendor/x", 4, map[int][]FactoryCheckKey{
+		2: {testCheck}, 3: {testCheck}, 4: {testCheck},
+	}, now.Add(-2*time.Hour))
+	stats := factoryReviewStatsOf([]FactoryItem{item}, since)
+	if len(stats) != 1 || stats[0].CIEscapes != 1 {
+		t.Fatalf("stats = %+v, want one escape", stats)
+	}
+	// A different check that fails in round 4 makes a second.
+	item = signalReviewKeyItem("escape-two", "vendor/x", 4, map[int][]FactoryCheckKey{
+		2: {testCheck}, 3: {testCheck}, 4: {testCheck, lintCheck},
+	}, now.Add(-2*time.Hour))
+	stats = factoryReviewStatsOf([]FactoryItem{item}, since)
+	if len(stats) != 1 || stats[0].CIEscapes != 2 {
+		t.Fatalf("stats = %+v, want two escapes", stats)
+	}
+}
+
+func TestReviewEscapeIgnoresAFailureTheReviewSentBack(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	testCheck := FactoryCheckKey{Kind: "check", Name: "Go tests"}
+	item := signalReviewKeyItem("escape-sent-back", "vendor/x", 2, map[int][]FactoryCheckKey{
+		1: {testCheck}, 2: {testCheck},
+	}, now.Add(-2*time.Hour))
+	// Round 1 sent the work back; round 2 is clean but still fails the check.
+	item.Rounds[0].Review.Findings = []ReviewFinding{{Severity: "should-fix", Title: "Bug", Path: "a.go"}}
+	stats := factoryReviewStatsOf([]FactoryItem{item}, now.Add(-7*24*time.Hour))
+	if len(stats) != 1 || stats[0].CIEscapes != 0 {
+		t.Fatalf("stats = %+v, want no escape", stats)
+	}
+}
+
+func TestReviewEscapeLeavesOutVisualChecks(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-7 * 24 * time.Hour)
+	argos := FactoryCheckKey{Kind: "check", Name: "Argos / Visual regression (1/4) (pull_request)"}
+	picture := FactoryCheckKey{Kind: factoryPictureCheckKind, Name: factoryPictureCheckName}
+	tests := FactoryCheckKey{Kind: "check", Name: "Go tests"}
+	visualOnly := signalReviewKeyItem("escape-visual", "vendor/x", 1, map[int][]FactoryCheckKey{
+		1: {argos, picture},
+	}, now.Add(-2*time.Hour))
+	stats := factoryReviewStatsOf([]FactoryItem{visualOnly}, since)
+	if len(stats) != 1 || stats[0].CIEscapes != 0 {
+		t.Fatalf("stats = %+v, want visual checks to count for nothing", stats)
+	}
+	withTests := signalReviewKeyItem("escape-visual-test", "vendor/x", 1, map[int][]FactoryCheckKey{
+		1: {argos, picture, tests},
+	}, now.Add(-2*time.Hour))
+	stats = factoryReviewStatsOf([]FactoryItem{withTests}, since)
+	if len(stats) != 1 || stats[0].CIEscapes != 1 {
+		t.Fatalf("stats = %+v, want the Go tests failure to count once", stats)
+	}
+}
+
+func TestHostSignalReviewEscapeNeedsThreeItems(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	base := now.Add(-24 * time.Hour)
+	// Five escaping reviews over two items.
+	two := []FactoryItem{
+		signalEscapingItem("escape-two-a", "vendor/x", 3, base),
+		signalEscapingItem("escape-two-b", "vendor/x", 2, base),
+	}
+	if got := factoryHostSignals(two, factoryDiskUse{}, now); hasSignal(got, "review_escape") {
+		t.Fatalf("two items raised review_escape: %+v", got)
+	}
+	// Five escaping reviews over three items.
+	three := []FactoryItem{
+		signalEscapingItem("escape-three-a", "vendor/x", 2, base),
+		signalEscapingItem("escape-three-b", "vendor/x", 2, base),
+		signalEscapingItem("escape-three-c", "vendor/x", 1, base),
+	}
+	if got := factoryHostSignals(three, factoryDiskUse{}, now); !hasSignal(got, "review_escape") {
+		t.Fatalf("three items raised no review_escape: %+v", got)
+	}
+}
+
+func TestHostSignalReviewEscapeNeedsARecentReview(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	items := func(base time.Time) []FactoryItem {
+		return []FactoryItem{
+			signalEscapingItem("escape-old-a", "vendor/x", 2, base),
+			signalEscapingItem("escape-old-b", "vendor/x", 2, base),
+			signalEscapingItem("escape-old-c", "vendor/x", 1, base),
+		}
+	}
+	if got := factoryHostSignals(items(now.Add(-49*time.Hour)), factoryDiskUse{}, now); hasSignal(got, "review_escape") {
+		t.Fatalf("a newest review 49 hours old raised review_escape: %+v", got)
+	}
+	if got := factoryHostSignals(items(now.Add(-24*time.Hour)), factoryDiskUse{}, now); !hasSignal(got, "review_escape") {
+		t.Fatalf("a recent review raised no review_escape: %+v", got)
+	}
+}
+
+func TestHostSignalReviewEscapeNamesItsEvidence(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	items := []FactoryItem{
+		signalEscapingItem("escape-newest", "vendor/sloppy", 1, now.Add(-1*time.Hour)),
+		signalEscapingItem("escape-newer", "vendor/sloppy", 1, now.Add(-2*time.Hour)),
+		signalEscapingItem("escape-mid", "vendor/sloppy", 1, now.Add(-3*time.Hour)),
+		signalEscapingItem("escape-oldest", "vendor/sloppy", 1, now.Add(-4*time.Hour)),
+		signalReviewFixture("escape-clean", "vendor/sloppy", 1, 0, now.Add(-5*time.Hour)),
+	}
+	got := factoryHostSignals(items, factoryDiskUse{}, now)
+	var escape *FactorySignal
+	for n := range got {
+		if got[n].Kind == "review_escape" {
+			escape = &got[n]
+		}
+	}
+	if escape == nil {
+		t.Fatalf("four escapes in five raised no review_escape: %+v", got)
+	}
+	if escape.Text != "4 of 5 reviews by vendor/sloppy passed work that then failed its checks" {
+		t.Fatalf("text = %q", escape.Text)
+	}
+	if escape.Model != "vendor/sloppy" || escape.Reviews != 5 || escape.Escapes != 4 {
+		t.Fatalf("evidence = %+v, want vendor/sloppy, 5 reviews, 4 escapes", escape)
+	}
+	if len(escape.Items) != 3 {
+		t.Fatalf("items = %+v, want three", escape.Items)
+	}
+	want := []string{"escape-newest", "escape-newer", "escape-mid"}
+	for n, id := range want {
+		if escape.Items[n].ID != id {
+			t.Fatalf("items[%d] = %+v, want %s", n, escape.Items[n], id)
+		}
+		if escape.Items[n].Title != "Item "+id {
+			t.Fatalf("items[%d] title = %q, want %q", n, escape.Items[n].Title, "Item "+id)
+		}
 	}
 }
 

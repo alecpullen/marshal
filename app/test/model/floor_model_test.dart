@@ -1175,6 +1175,75 @@ void main() {
       expect(byTitle['Something new']!.tone, HealthTone.warning);
     });
 
+    test('a review warning carries its items and their host', () {
+      final rows = factoryHealthRows(
+        'studio',
+        health(
+          signals: const [
+            FactorySignal(
+              kind: 'review_escape',
+              text:
+                  '4 of 12 reviews by vendor/model passed work that then '
+                  'failed its checks',
+              severity: 'warn',
+              model: 'vendor/model',
+              reviews: 12,
+              escapes: 4,
+              items: [
+                FactorySignalItem(id: 'wo-1', title: 'First item'),
+                FactorySignalItem(id: 'wo-2', title: 'Second item'),
+              ],
+            ),
+          ],
+        ),
+        now,
+      );
+      final row = rows.single;
+      expect(
+        row.title,
+        '4 of 12 reviews by vendor/model passed work that then failed its '
+        'checks',
+      );
+      expect(
+        row.detail,
+        'Its reviews may be missing problems. The work it passed:',
+      );
+      expect(row.items, hasLength(2));
+      expect(row.items.first, (
+        host: 'studio',
+        id: 'wo-1',
+        title: 'First item',
+      ));
+      expect(row.items.last, (
+        host: 'studio',
+        id: 'wo-2',
+        title: 'Second item',
+      ));
+      // A Floor showing several hosts keeps the items too.
+      final renamed = row.onHost('studio');
+      expect(renamed.items, row.items);
+    });
+
+    test('a review warning from an older daemon has no items', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          signals: const [
+            FactorySignal(
+              kind: 'review_escape',
+              text:
+                  '40% of the work vendor/sloppy passed then failed its checks',
+              severity: 'warn',
+            ),
+          ],
+        ),
+        now,
+      );
+      final row = rows.single;
+      expect(row.items, isEmpty);
+      expect(row.detail, 'Its reviews may be missing problems.');
+    });
+
     test('rows come worst first and keep their order among equals', () {
       final rows = factoryHealthRows(
         'local',

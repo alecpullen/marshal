@@ -15,6 +15,7 @@ class FloorHealthCards extends StatefulWidget {
     required this.rows,
     this.onOpenHostUpdate,
     this.onPause,
+    this.onOpenItem,
   });
 
   final List<HealthRow> rows;
@@ -22,6 +23,9 @@ class FloorHealthCards extends StatefulWidget {
 
   /// Opens the sheet that asks before running work is paused.
   final void Function(HealthPause pause)? onPause;
+
+  /// Opens the work item a row is about, on the host that reported it.
+  final void Function(String host, String id)? onOpenItem;
 
   @override
   State<FloorHealthCards> createState() => _FloorHealthCardsState();
@@ -74,6 +78,7 @@ class _FloorHealthCardsState extends State<FloorHealthCards> {
     };
     final onPause = widget.onPause;
     final onOpenHostUpdate = widget.onOpenHostUpdate;
+    final onOpenItem = widget.onOpenItem;
     final command = row.command;
     return AlertCard(
       title: row.title,
@@ -92,6 +97,9 @@ class _FloorHealthCardsState extends State<FloorHealthCards> {
           Btn('Pause running work now', onTap: () => onPause(row.pause!)),
         if (row.host != null && onOpenHostUpdate != null)
           Btn('See the update', onTap: () => onOpenHostUpdate(row.host!)),
+        if (onOpenItem != null)
+          for (final item in row.items)
+            Btn(item.title, onTap: () => onOpenItem(item.host, item.id)),
       ],
     );
   }

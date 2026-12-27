@@ -437,8 +437,9 @@ Below `Layout.narrow` there is no panel: the Studio is a phone app (D15–D18).
   sheet behind one button. Work on a phone is the title **Work**, "5 open · 1
   needs you" with today's spend at its right, the filter line when one is on,
   the list and the Workers line at its foot. `⋯` holds *Filter* (the sheet,
-  with the sets first), *Factory view* (pushed, with the phone's way back to
-  Work) and *Factory controls* (a sheet of the present choices), and is left
+  with the sets first), *Factory view* (pushed, with the same *Work* back link
+  an item's page has) and *Factory controls* (a sheet of the present choices),
+  and is left
   out when there are none. Holding a queued row offers its moves.
 - **Marshal** opens on Factory watch, with the list of threads beside it where
   there is room and at `/marshal/threads` on a phone. A thread, an earlier talk

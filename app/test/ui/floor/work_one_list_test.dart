@@ -878,6 +878,32 @@ void main() {
       expect(find.text('Factory controls'), findsOneWidget);
     });
 
+    testWidgets("a phone's factory view goes back to the list by its link", (
+      tester,
+    ) async {
+      final views = <FloorView>[];
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: queuedFloor(),
+          now: now,
+          factoryView: true,
+          onViewChanged: views.add,
+        ),
+        width: 390,
+        height: 900,
+      );
+      await settle(tester);
+      expect(find.byType(FloorFactoryView), findsOneWidget);
+      final link = find.byType(BackLink);
+      expect(link, findsOneWidget);
+      await tester.tap(link);
+      await settle(tester);
+      expect(find.byType(FloorFactoryView), findsNothing);
+      expect(find.byType(FloorList), findsOneWidget);
+      expect(views.last, FloorView.list);
+    });
+
     testWidgets('holding a queued phone row offers its moves', (tester) async {
       var moved = '';
       await pumpKit(

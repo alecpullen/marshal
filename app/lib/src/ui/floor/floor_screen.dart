@@ -1802,9 +1802,25 @@ class _FloorScreenState extends State<FloorScreen> {
         ? PhoneBack(
             label: 'Work',
             onBack: () => _showView(FloorView.list),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(Space.s16),
-              child: _factoryView(model),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.s8),
+                  child: Row(
+                    children: [
+                      BackLink('Work', onTap: () => _showView(FloorView.list)),
+                      const Spacer(),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(Space.s16),
+                    child: _factoryView(model),
+                  ),
+                ),
+              ],
             ),
           )
         : null;

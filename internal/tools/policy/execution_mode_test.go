@@ -85,3 +85,53 @@ func TestPreapprovalCannotHideSystemRequirement(t *testing.T) {
 		t.Fatalf("bounded sudo = %+v, %v, want missing System denial", ev, err)
 	}
 }
+
+func evalShellInWorkspace(t *testing.T, pe *PolicyEngine, state interaction.State, cmd, ws, home string) Evaluation {
+	t.Helper()
+	a, err := AnalyzeShell(ShellInput{Command: cmd, WorkspaceRoot: ws, Dir: ws, HomeDir: home})
+	if err != nil {
+		t.Fatalf("AnalyzeShell(%q): %v", cmd, err)
+	}
+	ev, err := pe.EvaluateInput(Input{ToolName: "shell.run", ActorState: state, Shell: &a})
+	if err != nil {
+		t.Fatalf("EvaluateInput(%q): %v", cmd, err)
+	}
+	return ev
+}
+
+func TestActInstallsIntoItsOwnEnvironmentWithoutAsking(t *testing.T) {
+	cfg := config.Default()
+	cfg.Tools.Shell.Deny.Patterns = nil
+	pe := NewEngine(&cfg, nil)
+	ws, home := t.TempDir(), t.TempDir()
+	state := interaction.State{Mode: interaction.ModeAct, Revision: 1}
+	cmd := ".venv/bin/pip install -q numpy 2>&1 | tail -2; .venv/bin/python -m pytest -q"
+	ev := evalShellInWorkspace(t, pe, state, cmd, ws, home)
+	if ev.Decision != DecisionAllow {
+		t.Fatalf("Act local install = %+v, want allow", ev)
+	}
+}
+
+func TestActAsksBeforeAnInstallOutside(t *testing.T) {
+	cfg := config.Default()
+	cfg.Tools.Shell.Deny.Patterns = nil
+	pe := NewEngine(&cfg, nil)
+	ws, home := t.TempDir(), t.TempDir()
+	state := interaction.State{Mode: interaction.ModeAct, Revision: 1}
+	ev := evalShellInWorkspace(t, pe, state, "pip install x", ws, home)
+	if ev.Decision != DecisionConfirm || !ev.Required.System {
+		t.Fatalf("Act external install = %+v, want confirm requiring System", ev)
+	}
+}
+
+func TestAskStillRefusesALocalInstall(t *testing.T) {
+	cfg := config.Default()
+	cfg.Tools.Shell.Deny.Patterns = nil
+	pe := NewEngine(&cfg, nil)
+	ws, home := t.TempDir(), t.TempDir()
+	state := interaction.State{Mode: interaction.ModeAsk, Revision: 1}
+	ev := evalShellInWorkspace(t, pe, state, ".venv/bin/pip install x", ws, home)
+	if ev.Decision != DecisionDeny {
+		t.Fatalf("Ask local install = %+v, want deny", ev)
+	}
+}

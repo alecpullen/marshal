@@ -25,6 +25,77 @@ func (a *shellAnalyzer) resolveShellScopes() {
 	}
 }
 
+// settleLocalInstalls turns the environment effect of every operation
+// installsIntoOwnEnvironment accepts into a workspace write, and records
+// ReasonLocalInstall. It runs after classification, whose effect it corrects,
+// because only the analyzer knows where the environment is.
+func (a *shellAnalyzer) settleLocalInstalls() {
+	for i := range a.ops {
+		op := &a.ops[i]
+		if !a.installsIntoOwnEnvironment(op) {
+			continue
+		}
+		op.Effects &^= ShellEnvironment
+		op.Effects |= ShellWrite
+		op.Reasons = append(op.Reasons, PolicyReason{
+			Code:        ReasonLocalInstall,
+			OperationID: op.ID,
+			Message:     "installs into an environment in the workspace",
+		})
+	}
+}
+
+// installsIntoOwnEnvironment reports whether op is a `pip install` run by the
+// program of an environment whose folder is inside the workspace or a scratch
+// root. It is false for anything it cannot place.
+func (a *shellAnalyzer) installsIntoOwnEnvironment(op *ShellOperation) bool {
+	if op.Redirect || !op.Executable.Known || op.Effects&ShellEnvironment == 0 {
+		return false
+	}
+	if pipSubcommand(op) != "install" {
+		return false
+	}
+	base := lastPathSegment(op.Executable.Value)
+	if base != "pip" && base != "pip3" && !pythonRunsPip(op) {
+		return false
+	}
+	for _, f := range op.Flags {
+		switch f.Name {
+		case "--user", "--prefix", "--root", "--python", "--target", "-t":
+			return false
+		}
+	}
+	if hasShortFlag(op, 't') {
+		return false
+	}
+	exe := op.Executable.Value
+	// The analyzer does not expand `~` in an executable, so joining it to the
+	// folder would wrongly place `~/envs/a/bin/pip` inside the workspace.
+	if !strings.Contains(exe, "/") || strings.HasPrefix(exe, "~") {
+		return false
+	}
+	if !filepath.IsAbs(exe) {
+		dir := a.cwd
+		if len(op.Directories) > 0 {
+			dir = op.Directories[0]
+		}
+		exe = filepath.Join(dir, exe)
+	}
+	// Do not resolve the program itself: an environment's `python` is a link
+	// to the computer's Python, and following it would always leave the
+	// workspace.
+	programDir := filepath.Dir(exe)
+	if filepath.Base(programDir) != "bin" {
+		return false
+	}
+	environment := filepath.Dir(programDir)
+	// classifyShellPath follows links, so an environment that is a link to
+	// somewhere else is refused, and it places one that does not exist yet by
+	// its path.
+	scope, _ := classifyShellPath(environment, a.in)
+	return scope == ShellScopeWorkspace || scope == ShellScopeScratch
+}
+
 // cdTarget returns the cwd a `cd` operation leaves behind.
 func cdTarget(op *ShellOperation, dir string) (string, bool) {
 	if op.Executable.Value != "cd" || len(op.Operands) == 0 {

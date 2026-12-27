@@ -30,4 +30,13 @@ void main() {
     expect(providerDisplayName('ollama-cloud'), 'Ollama Cloud');
     expect(providerDisplayName('openscale.so'), 'Openscale');
   });
+
+  test('the ChatGPT subscription is called ChatGPT', () {
+    expect(providerDisplayName('openai-codex'), 'ChatGPT');
+  });
+
+  test('a provider named by a person keeps its name', () {
+    expect(providerDisplayName('codex-sub'), 'Codex Sub');
+    expect(providerDisplayName('agent:openai-codex'), 'Openai Codex agent');
+  });
 }

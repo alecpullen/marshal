@@ -6,7 +6,9 @@ import 'dart:convert';
 
 /// A provider's name as a person reads it: the configuration's `ollama-cloud`
 /// is "Ollama Cloud". A name that is a web address loses its ending:
-/// `openscale.so` is "Openscale".
+/// `openscale.so` is "Openscale". The ChatGPT subscription (`openai-codex`)
+/// reads "ChatGPT", while a provider a person named themselves keeps its own
+/// name.
 String providerDisplayName(String provider) {
   // An external agent's provider is "agent:<configured name>", or
   // "agent:<configured name>/<model>" for one model of it: the agent's name,
@@ -20,7 +22,7 @@ String providerDisplayName(String provider) {
     final at = fullAgent.indexOf('@');
     final agent = at < 0 ? fullAgent : fullAgent.substring(0, at);
     final account = at < 0 ? '' : fullAgent.substring(at + 1);
-    final name = providerDisplayName(agent);
+    final name = _providerWords(agent);
     if (name.isEmpty) return provider;
     final base = '$name agent';
     final detail = [
@@ -29,6 +31,14 @@ String providerDisplayName(String provider) {
     ];
     return detail.isEmpty ? base : '$base (${detail.join(', ')})';
   }
+  if (provider == 'openai-codex') return 'ChatGPT';
+  return _providerWords(provider);
+}
+
+/// The word-splitting end of [providerDisplayName]: hyphens, underscores and
+/// spaces separate words, a web address loses its ending, and every word is
+/// capitalised.
+String _providerWords(String provider) {
   final host = RegExp(r'^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$')
       .hasMatch(provider);
   final name0 = host

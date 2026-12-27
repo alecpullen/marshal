@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/llm/provider"
 	"marshal/internal/llm/schema"
+	"marshal/internal/oauth"
 )
 
 // usageRewrite sends a poll's request to target while keeping the URL the code
@@ -74,6 +76,25 @@ func usageProviders(ollamaBaseURL string) map[string]config.ProviderConfig {
 		"codex":        {Type: "openai_codex", BaseURL: "https://chatgpt.com/backend-api"},
 		"ollama-cloud": {Type: "ollama", BaseURL: ollamaBaseURL, APIKey: "sk-ollama-secret"},
 		"plain":        {Type: "openai_compatible", BaseURL: "https://api.example.test/v1"},
+	}
+}
+
+// signInChatGPT stores a valid ChatGPT sign-in for name in auth's private
+// store, so the host's resolver answers a token without touching the keychain
+// or the network.
+func signInChatGPT(t *testing.T, auth *settingsAuth, name, token string) {
+	t.Helper()
+	raw, err := json.Marshal(oauth.StoredTokens{
+		AccessToken:  token,
+		RefreshToken: "refresh-test",
+		ExpiresAt:    time.Now().Add(time.Hour),
+		IssuedAt:     time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("marshal stored tokens: %v", err)
+	}
+	if err := auth.store.Set("marshal:provider:"+name, raw); err != nil {
+		t.Fatalf("store.Set: %v", err)
 	}
 }
 
@@ -258,8 +279,9 @@ func TestProviderUsageFailedPollKeepsTheLastReading(t *testing.T) {
 // than the marshal one and is answered, because it is one of the host owner's
 // own surfaces just as the embedding's TUI is.
 func TestProviderUsageServesTheDaemon(t *testing.T) {
-	// No provider here polls: what this test is about is the audience, and a
-	// test owns whatever endpoints it uses.
+	// Codex does poll, but the poller here has no resolver, so nothing is
+	// sent. What this test is about is the audience, and a test owns whatever
+	// endpoints it uses.
 	providers := map[string]config.ProviderConfig{
 		"codex": {Type: "openai_codex", BaseURL: "https://chatgpt.com/backend-api"},
 		"plain": {Type: "openai_compatible", BaseURL: "https://api.example.test/v1"},
@@ -368,5 +390,165 @@ func TestProviderUsageServesAClientWithoutTheCapability(t *testing.T) {
 	}
 	if len(res.Providers[0].Windows) != 1 || res.Providers[0].Windows[0].Used != 0.5 {
 		t.Fatalf("windows = %+v, want the response reading's window", res.Providers[0].Windows)
+	}
+}
+
+// TestProviderUsagePollsChatGPT pins C4, C6 and C8's answer path: a session
+// whose resolver holds a codex sign-in and whose store is empty answers the
+// codex entry from the usage endpoint, with both windows.
+func TestProviderUsagePollsChatGPT(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got, want := r.URL.Path, "/backend-api/wham/usage"; got != want {
+			t.Errorf("path = %q, want %q", got, want)
+		}
+		if got, want := r.Header.Get("Authorization"), "Bearer test-at"; got != want {
+			t.Errorf("Authorization = %q, want the sign-in as bearer", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"plan_type":"plus","rate_limit":{
+			"primary_window":{"used_percent":42,"limit_window_seconds":18000,"reset_at":1798423200},
+			"secondary_window":{"used_percent":7,"limit_window_seconds":604800,"reset_at":1798919600}}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	now := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	poller := pollerOver(srv, &now)
+	s := newUsageSession(t, "s1", config.Config{Providers: usageProviders("https://ollama.com")},
+		provider.NewUsageStore(), poller)
+	signInChatGPT(t, s.auth, "codex", "test-at")
+	poller.Auth = s.auth
+	a := startSettingsAgent(t, true, []*settingsSession{s.settingsSession}, otherHandlers())
+
+	var res acpwire.ProviderUsageResult
+	a.mustCall(acpwire.MethodProviderUsage,
+		acpwire.ProviderUsageParams{SessionID: "s1", Provider: "codex"}, &res)
+	if len(res.Providers) != 1 || res.Providers[0].Provider != "codex" {
+		t.Fatalf("providers = %+v, want codex alone", res.Providers)
+	}
+	entry := res.Providers[0]
+	if entry.Error != "" {
+		t.Fatalf("error = %q, want none", entry.Error)
+	}
+	if entry.Source != schema.UsageSourcePoll || entry.Plan != "plus" {
+		t.Errorf("source/plan = %q/%q, want poll/plus", entry.Source, entry.Plan)
+	}
+	if len(entry.Windows) != 2 {
+		t.Fatalf("windows = %+v, want both", entry.Windows)
+	}
+	want := []struct {
+		label string
+		used  float64
+		reset int64
+	}{
+		{"5 hours", 0.42, 1798423200},
+		{"week", 0.07, 1798919600},
+	}
+	for i, w := range want {
+		got := entry.Windows[i]
+		if got.Label != w.label || got.Used != w.used {
+			t.Errorf("window %d = %+v, want %s at %v", i, got, w.label, w.used)
+		}
+		if wantReset := time.Unix(w.reset, 0).UTC().Format(time.RFC3339); got.ResetAt != wantReset {
+			t.Errorf("window %d reset = %q, want %q", i, got.ResetAt, wantReset)
+		}
+	}
+}
+
+// TestProviderUsageKeepsANewerChatGPTResponse pins C4: a response reading
+// observed after the poll is still the one answered.
+func TestProviderUsageKeepsANewerChatGPTResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":1,"limit_window_seconds":18000}}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	now := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	store := provider.NewUsageStore()
+	newer := schema.UsageReading{
+		Provider:   "codex",
+		Plan:       "pro",
+		Windows:    []schema.UsageWindow{{Label: "5 hours", Used: 0.9}},
+		ObservedAt: now.Add(time.Hour),
+		Source:     schema.UsageSourceResponse,
+	}
+	store.Record(newer)
+	poller := pollerOver(srv, &now)
+	s := newUsageSession(t, "s1", config.Config{Providers: usageProviders("https://ollama.com")},
+		store, poller)
+	signInChatGPT(t, s.auth, "codex", "test-at")
+	poller.Auth = s.auth
+	a := startSettingsAgent(t, true, []*settingsSession{s.settingsSession}, otherHandlers())
+
+	var res acpwire.ProviderUsageResult
+	a.mustCall(acpwire.MethodProviderUsage,
+		acpwire.ProviderUsageParams{SessionID: "s1", Provider: "codex"}, &res)
+	if len(res.Providers) != 1 {
+		t.Fatalf("providers = %+v, want codex alone", res.Providers)
+	}
+	entry := res.Providers[0]
+	if entry.Plan != "pro" || entry.Source != schema.UsageSourceResponse {
+		t.Errorf("plan/source = %q/%q, want the newer response reading", entry.Plan, entry.Source)
+	}
+	if got, want := entry.ObservedAt, newer.ObservedAt.UTC().Format(time.RFC3339); got != want {
+		t.Errorf("observedAt = %q, want %q", got, want)
+	}
+}
+
+// TestProviderUsageChatGPTFailureLeavesTheOthers pins C6: a signed-out codex
+// answers an error sentence, and Ollama Cloud's reading is still there without
+// one.
+func TestProviderUsageChatGPTFailureLeavesTheOthers(t *testing.T) {
+	srv := usageBalanceServer(t)
+	now := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	poller := pollerOver(srv, &now)
+	s := newUsageSession(t, "s1", config.Config{Providers: usageProviders("https://ollama.com")},
+		provider.NewUsageStore(), poller)
+	poller.Auth = s.auth // codex is signed out in this session's store
+	a := startSettingsAgent(t, true, []*settingsSession{s.settingsSession}, otherHandlers())
+
+	var res acpwire.ProviderUsageResult
+	a.mustCall(acpwire.MethodProviderUsage, acpwire.ProviderUsageParams{SessionID: "s1"}, &res)
+	if len(res.Providers) != 2 {
+		t.Fatalf("providers = %+v, want codex and ollama-cloud", res.Providers)
+	}
+	codex, ollama := res.Providers[0], res.Providers[1]
+	if codex.Provider != "codex" || ollama.Provider != "ollama-cloud" {
+		t.Fatalf("order = %q, %q, want codex then ollama-cloud", codex.Provider, ollama.Provider)
+	}
+	if !strings.Contains(codex.Error, "sign in again to read its usage") {
+		t.Errorf("codex error = %q, want the signed-out sentence", codex.Error)
+	}
+	if len(codex.Windows) != 0 {
+		t.Errorf("codex windows = %+v, want none", codex.Windows)
+	}
+	if ollama.Error != "" {
+		t.Errorf("ollama-cloud error = %q, want none beside its reading", ollama.Error)
+	}
+	if len(ollama.Windows) != 1 || len(ollama.Balances) != 2 {
+		t.Errorf("ollama-cloud = %+v, want its windows and balances", ollama)
+	}
+}
+
+// TestDefaultUsagePollerUsesTheSessionsResolver pins that service.New's own
+// poller resolves the session's sign-in: with an empty store it answers the
+// signed-out sentence for codex, which proves the resolver arrived. Nothing is
+// sent.
+func TestDefaultUsagePollerUsesTheSessionsResolver(t *testing.T) {
+	providers := map[string]config.ProviderConfig{
+		"codex": {Type: "openai_codex", BaseURL: "https://chatgpt.com/backend-api"},
+	}
+	s := newUsageSession(t, "s1", config.Config{Providers: providers},
+		provider.NewUsageStore(), nil)
+	a := startSettingsAgent(t, true, []*settingsSession{s.settingsSession}, otherHandlers())
+
+	var res acpwire.ProviderUsageResult
+	a.mustCall(acpwire.MethodProviderUsage,
+		acpwire.ProviderUsageParams{SessionID: "s1", Provider: "codex"}, &res)
+	if len(res.Providers) != 1 {
+		t.Fatalf("providers = %+v, want codex alone", res.Providers)
+	}
+	if !strings.Contains(res.Providers[0].Error, "sign in again to read its usage") {
+		t.Fatalf("error = %q, want the signed-out sentence from the session's resolver", res.Providers[0].Error)
 	}
 }

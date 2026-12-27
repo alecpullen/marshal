@@ -288,6 +288,7 @@ func (p *permits) calls(call toolCall) []policy.Call {
 					WorkspaceRoot: root,
 					HomeDir:       p.state.HomeDir(),
 					ScratchRoots:  []string{os.TempDir()},
+					Env:           agentShellEnv(),
 				},
 			}}
 		}
@@ -336,10 +337,21 @@ func (p *permits) locations(call toolCall, root, toolName string) []policy.Call 
 			InvocationID: call.ID,
 			ToolName:     toolName,
 			Args:         map[string]any{"path": path},
-			Targets:      []policy.ShellTarget{locationTarget(path, root)},
+			Targets:      []policy.ShellTarget{locationTarget(path, root, p.state.HomeDir())},
 		})
 	}
 	return calls
+}
+
+// agentShellEnv is what the analyzer may know of an agent's shell: its
+// temporary directory, which the agent is started with (inheritedEnv). Without
+// it, "$TMPDIR/base" is a place Marshal cannot name, and work in the agent's own
+// folder asks the user.
+func agentShellEnv() map[string]string {
+	if tmp := os.Getenv("TMPDIR"); tmp != "" {
+		return map[string]string{"TMPDIR": tmp}
+	}
+	return nil
 }
 
 // locationTarget places one location the way policy places a write target: a
@@ -350,7 +362,10 @@ func (p *permits) locations(call toolCall, root, toolName string) []policy.Call 
 // out of the workspace without ever passing the outside-workspace gate. A
 // location that cannot be placed is unknown, and policy treats that as outside
 // the workspace rather than assuming the best.
-func locationTarget(path, root string) policy.ShellTarget {
+//
+// A location in the agent's own temporary directory is scratch, as it is for
+// the agent's shell. With no home directory to keep out of it, nothing is.
+func locationTarget(path, root, home string) policy.ShellTarget {
 	target := policy.ShellTarget{Path: path}
 	if path == "" || root == "" {
 		target.Scope = policy.ShellScopeUnknown
@@ -374,6 +389,9 @@ func locationTarget(path, root string) policy.ShellTarget {
 		return target
 	}
 	target.Scope = policy.ShellScopeExternal
+	if home != "" && policy.InScratch(candidate, home, []string{os.TempDir()}) {
+		target.Scope = policy.ShellScopeScratch
+	}
 	return target
 }
 

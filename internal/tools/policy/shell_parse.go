@@ -22,7 +22,7 @@ func AnalyzeShell(in ShellInput) (ShellAnalysis, error) {
 	if err != nil {
 		return ShellAnalysis{}, fmt.Errorf("parse shell command: %w", err)
 	}
-	a := &shellAnalyzer{in: in}
+	a := &shellAnalyzer{in: in, env: in.Env}
 	a.cwd = in.Dir
 	if a.cwd == "" {
 		a.cwd = in.WorkspaceRoot
@@ -36,13 +36,17 @@ func AnalyzeShell(in ShellInput) (ShellAnalysis, error) {
 }
 
 type shellAnalyzer struct {
-	in     ShellInput
+	in ShellInput
+	// env is what the captured environment still says: in.Env without the
+	// variables the command itself may change.
+	env    map[string]string
 	cwd    string
 	ops    []ShellOperation
 	nextID int
 }
 
 func (a *shellAnalyzer) walkFile(f *syntax.File) {
+	a.forgetChangedVariables(f)
 	for _, stmt := range f.Stmts {
 		a.walkStmt(stmt, 0)
 	}
@@ -66,6 +70,7 @@ func (a *shellAnalyzer) walkScript(w ShellWord, depth int) {
 	// The wrapped shell is a child process: its cd must not leak into the
 	// parent's statements, but it does apply to the payload's own remainder.
 	saved := a.cwd
+	a.forgetChangedVariables(f)
 	a.walkStmts(f.Stmts, depth)
 	a.cwd = saved
 }
@@ -770,10 +775,71 @@ func splitFlags(args []ShellWord) ([]ShellFlag, []ShellWord) {
 	return flags, operands
 }
 
+// forgetChangedVariables drops from env every variable the script may give
+// another value, so a path built from one is unknown rather than read by the
+// value it had before the command. It does not follow the script's order: a
+// variable changed anywhere is unknown everywhere. Naming a variable outside an
+// expansion counts as a change, which covers read, unset, printf -v and env.
+func (a *shellAnalyzer) forgetChangedVariables(f *syntax.File) {
+	if len(a.env) == 0 {
+		return
+	}
+	changed := map[string]bool{}
+	syntax.Walk(f, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.Assign:
+			if n.Name != nil {
+				changed[n.Name.Value] = true
+			}
+		case *syntax.WordIter:
+			if n.Name != nil {
+				changed[n.Name.Value] = true
+			}
+		case *syntax.Word:
+			if w := decodeWord(n, nil); w.Value != "" {
+				name := w.Value
+				if i := strings.IndexAny(name, "=+-*/%&|^<>["); i > 0 {
+					name = name[:i]
+				}
+				changed[name] = true
+			}
+		}
+		return true
+	})
+	kept := make(map[string]string, len(a.env))
+	for name, value := range a.env {
+		if !changed[name] {
+			kept[name] = value
+		}
+	}
+	a.env = kept
+}
+
+// expansionValue is what a parameter expansion produces, when the captured
+// environment settles it: the plain variable, or a default for one that is set.
+// Any other form, such as ${TMPDIR%/*}, produces something else and is unknown.
+func expansionValue(p *syntax.ParamExp, env map[string]string) (string, bool) {
+	if p.Param == nil || p.Excl || p.Length || p.Width || p.Index != nil || p.Slice != nil || p.Repl != nil || p.Names != 0 {
+		return "", false
+	}
+	v, ok := env[p.Param.Value]
+	if !ok {
+		return "", false
+	}
+	if p.Exp == nil {
+		return v, true
+	}
+	switch p.Exp.Op {
+	case syntax.DefaultUnset, syntax.DefaultUnsetOrNull, syntax.AssignUnset, syntax.AssignUnsetOrNull, syntax.ErrorUnset, syntax.ErrorUnsetOrNull:
+		return v, v != ""
+	}
+	return "", false
+}
+
 // decodeWord decodes one word with a quote-aware decoder. It never executes
 // expansion callbacks; environment values come only from the captured map.
 func (a *shellAnalyzer) decodeWord(w *syntax.Word) ShellWord {
-	return decodeWord(w, a.in.Env)
+	return decodeWord(w, a.env)
 }
 
 func decodeWord(w *syntax.Word, env map[string]string) ShellWord {
@@ -796,7 +862,7 @@ func decodeWord(w *syntax.Word, env map[string]string) ShellWord {
 				case *syntax.Lit:
 					value.WriteString(unescapeLit(d.Value))
 				case *syntax.ParamExp:
-					if v, ok := env[d.Param.Value]; ok {
+					if v, ok := expansionValue(d, env); ok {
 						value.WriteString(v)
 					} else {
 						known = false
@@ -806,7 +872,7 @@ func decodeWord(w *syntax.Word, env map[string]string) ShellWord {
 				}
 			}
 		case *syntax.ParamExp:
-			if v, ok := env[p.Param.Value]; ok {
+			if v, ok := expansionValue(p, env); ok {
 				value.WriteString(v)
 			} else {
 				known = false

@@ -543,7 +543,8 @@ func factoryExpectedChecksNeedAnotherApp(item FactoryItem) bool {
 	if len(item.Approvals) == 0 {
 		return false
 	}
-	for _, k := range item.Approvals[len(item.Approvals)-1].Config.ExpectedChecks {
+	expected, _ := factoryRequiredChecks(item)
+	for _, k := range expected {
 		if k.Kind == "check_run" && k.AppID != 0 && k.AppID != githubActionsAppID {
 			return true
 		}
@@ -662,8 +663,8 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 	if o.CI != nil && len(item.Rounds) > 0 && len(item.Approvals) > 0 && f.fleet.git != nil {
 		r := item.Rounds[len(item.Rounds)-1]
 		if r.HeadSHA != "" && o.CI.HeadSHA == r.HeadSHA {
-			conf := item.Approvals[len(item.Approvals)-1].Config
-			state, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+			expected, acknowledged := factoryRequiredChecks(item)
+			state, _ := EvaluateFactoryCI(*o.CI, expected, acknowledged)
 			if state == "failed" || r.TargetWait != nil {
 				o.TargetChecked = true
 				if head, e := f.checkBaseHead(ctx, item, repo, cred); e == nil && head != "" {
@@ -1340,8 +1341,8 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			if ciErr == nil && f.markChecks != nil {
 				f.markChecks(item, &ci)
 			}
-			conf := item.Approvals[len(item.Approvals)-1].Config
-			ciState, _ := EvaluateFactoryCI(ci, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+			expected, acknowledged := factoryRequiredChecks(item)
+			ciState, _ := EvaluateFactoryCI(ci, expected, acknowledged)
 			if !factoryPRMatches(item, after) || after.State != "open" || after.HeadSHA != e.ExpectedHead || after.BaseSHA != e.ExpectedBase || ciErr != nil || ciState != "passed" {
 				if err := forge.SetFactoryDraft(ctx, repo, after, true, cred); err != nil {
 					return out, fmt.Errorf("%w: ready race, draft compensation failed: %v", ErrFactoryUncertain, err)

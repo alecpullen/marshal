@@ -69,8 +69,8 @@ func factoryAwaitedCheck(i FactoryItem, ci *FactoryCI) (FactoryCheck, bool) {
 		awaited = append(awaited, *c)
 		c.Status, c.Conclusion = "completed", "success"
 	}
-	approval := i.Approvals[len(i.Approvals)-1]
-	state, _ := EvaluateFactoryCI(cp, approval.Config.ExpectedChecks, approval.Config.NoRequiredCIAcknowledged)
+	expected, acknowledged := factoryRequiredChecks(i)
+	state, _ := EvaluateFactoryCI(cp, expected, acknowledged)
 	if state != "passed" {
 		return FactoryCheck{}, false
 	}

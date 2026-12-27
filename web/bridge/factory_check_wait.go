@@ -117,7 +117,7 @@ func factoryOptionalCheck(i FactoryItem, ci *FactoryCI) (FactoryCheck, bool) {
 	if head == "" || ci.HeadSHA != head {
 		return FactoryCheck{}, false
 	}
-	expected := i.Approvals[len(i.Approvals)-1].Config.ExpectedChecks
+	expected, acknowledged := factoryRequiredChecks(i)
 	required := make(map[FactoryCheckKey]bool, len(expected))
 	for _, k := range expected {
 		required[k] = true
@@ -140,8 +140,7 @@ func factoryOptionalCheck(i FactoryItem, ci *FactoryCI) (FactoryCheck, bool) {
 	if len(optional) == 0 {
 		return FactoryCheck{}, false
 	}
-	approval := i.Approvals[len(i.Approvals)-1]
-	state, _ := EvaluateFactoryCI(cp, approval.Config.ExpectedChecks, approval.Config.NoRequiredCIAcknowledged)
+	state, _ := EvaluateFactoryCI(cp, expected, acknowledged)
 	if state != "passed" {
 		return FactoryCheck{}, false
 	}
@@ -204,7 +203,7 @@ func (c *FactoryController) markChecks(item FactoryItem, ci *FactoryCI) {
 	if c == nil || ci == nil || len(item.Approvals) == 0 {
 		return
 	}
-	expected := item.Approvals[len(item.Approvals)-1].Config.ExpectedChecks
+	expected, _ := factoryRequiredChecks(item)
 	var chosen []FactoryCheckKey
 	if c.projectSettings != nil {
 		if ps, ok := c.projectSettings(item.ProjectRoot); ok && ps.FactoryDefaults != nil {

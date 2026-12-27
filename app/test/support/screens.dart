@@ -5828,6 +5828,16 @@ final screens = <ScreenCase>[
         kind: () => _floorSeveralTroubles(state: kind),
     },
   ),
+  // A missed-problems warning whose card opens the three work items its
+  // evidence names (review-escape-warning E5).
+  ScreenCase(
+    name: 'floor · review escape warning',
+    ready: () => _floorReviewEscape(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorReviewEscape(state: kind),
+    },
+  ),
   // A restart on its way (fast restart, R8): the Floor's health block says
   // what build it is moving to, how it ends and what it waits on, and offers
   // to pause the turns a full drain is waiting for.
@@ -16287,6 +16297,66 @@ Widget _floorSeveralTroubles({StateKind? state}) => FloorScreen(
             kind: 'tmp_space',
             text: 'Temporary storage is 91% full',
             severity: 'warn',
+          ),
+        ],
+      ),
+      shellNow,
+    ),
+  ),
+  now: shellNow,
+  state: state,
+  staleAge: state == StateKind.stale ? '4m' : null,
+  onRetry: () {},
+  onOpenHostUpdate: (_) {},
+  onNewWorkOrder: () {},
+  onSelectOrder: (_, _) {},
+  onSelectProject: (_) {},
+  onSelectHost: (_) {},
+  onAttachTui: (_) {},
+  onOpenTranscript: (_, _) {},
+);
+
+/// The Floor with a missed-problems warning whose card opens the three work
+/// items the reviews were about (review-escape-warning E5), one title longer
+/// than a phone is wide.
+Widget _floorReviewEscape({StateKind? state}) => FloorScreen(
+  model: _floorModel(
+    health: factoryHealthRows(
+      'studio-box',
+      contract.FactoryHealth(
+        scheduler: 'running',
+        lastPassAt: shellNow.toIso8601String(),
+        failures: 0,
+        lastErrorAt: '',
+        forgePausedTil: '',
+        failingItems: 0,
+        idleItems: 0,
+        signals: const [
+          contract.FactorySignal(
+            kind: 'review_escape',
+            text:
+                '4 of 12 reviews by ollama-cloud/deepseek-v4.1-flash passed '
+                'work that then failed its checks',
+            severity: 'warn',
+            model: 'ollama-cloud/deepseek-v4.1-flash',
+            reviews: 12,
+            escapes: 4,
+            items: [
+              contract.FactorySignalItem(
+                id: 'wo-1',
+                title: 'Retry a failed forge read',
+              ),
+              contract.FactorySignalItem(
+                id: 'wo-2',
+                title:
+                    'Show the work item title in full when it is longer than '
+                    'a phone screen is wide',
+              ),
+              contract.FactorySignalItem(
+                id: 'wo-3',
+                title: 'Pause the factory from the Floor',
+              ),
+            ],
           ),
         ],
       ),

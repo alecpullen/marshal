@@ -578,6 +578,103 @@ void main() {
       expect(views.last, FloorView.list);
     });
 
+    testWidgets('an item that joins factory view asks for its timeline', (
+      tester,
+    ) async {
+      var reads = 0;
+      final model = graphFloor();
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          factoryView: true,
+          timelineItems: const {},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      expect(reads, 0);
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          factoryView: true,
+          timelineItems: const {('studio-box', 'wo-base')},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      expect(reads, 1);
+    });
+
+    testWidgets('an item that leaves asks for nothing', (tester) async {
+      var reads = 0;
+      final model = graphFloor();
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          factoryView: true,
+          timelineItems: const {('studio-box', 'wo-base')},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          factoryView: true,
+          timelineItems: const {},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      expect(reads, 0);
+    });
+
+    testWidgets('an item that joins the list asks for nothing', (tester) async {
+      var reads = 0;
+      final model = graphFloor();
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          timelineItems: const {},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          timelineItems: const {('studio-box', 'wo-base')},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      expect(reads, 0);
+    });
+
     testWidgets('the workers panel has one row for each lane', (tester) async {
       await pumpKit(
         tester,

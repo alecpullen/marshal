@@ -103,6 +103,8 @@ class FloorScreen extends StatefulWidget {
     this.onRetryQueue,
     this.onApproveTogether,
     this.timelineGroups = const [],
+    this.timelineItems = const {},
+    this.onTimelineItems,
     this.timelineRange = FloorRange.twelveHours,
     this.onTimelineRange,
     this.timelineState,
@@ -314,6 +316,14 @@ class FloorScreen extends StatefulWidget {
   /// worked out by `floorTimelineRows` from the orders and the timelines the
   /// store holds. Empty draws the view's empty state.
   final List<(String programme, List<FloorTimelineRow> rows)> timelineGroups;
+
+  /// The items whose timelines Factory view draws, by host and id. While the
+  /// view is open an id that was not there before calls [onTimelineItems].
+  final Set<(String, String)> timelineItems;
+
+  /// Reads the timelines again because an item joined [timelineItems]. Null
+  /// reads nothing, as a fixture does.
+  final VoidCallback? onTimelineItems;
 
   /// The window the Timeline view is drawn over, kept by the caller so a
   /// reload does not reset it.
@@ -730,6 +740,16 @@ class _FloorScreenState extends State<FloorScreen> {
           widget.onViewChanged?.call(next);
         });
       }
+    }
+    if (_shownView == FloorView.factory &&
+        widget.timelineItems.any(
+          (id) => !oldWidget.timelineItems.contains(id),
+        )) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _shownView != FloorView.factory) return;
+        widget.onTimelineItems?.call();
+      });
+      SchedulerBinding.instance.ensureVisualUpdate();
     }
     // Pop out returns the item to a modal (D6). The selection is kept, so the
     // item must not vanish when its panel closes: the screen opens the sheet for
@@ -2635,11 +2655,8 @@ class _FloorScreenState extends State<FloorScreen> {
     range: widget.timelineRange,
     onRange: (range) {
       widget.onTimelineRange?.call(range);
-      _onRangeChanged?.call(range);
     },
   );
-
-  ValueChanged<FloorRange>? get _onRangeChanged => null;
 
   /// The Timeline view (D8): every item's time over the chosen window, grouped
   /// by programme.

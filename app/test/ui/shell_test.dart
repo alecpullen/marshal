@@ -3266,6 +3266,50 @@ void main() {
     );
   });
 
+  testWidgets('Factory view opened by its address reads the timelines once '
+      'the items load', (tester) async {
+    final result = await _pumpQuietStudio(
+      tester,
+      startPage: StartPlace(Place.work(view: 'factory')),
+    );
+    await settle(tester);
+    final implReads = result.fixture
+        .requests('local')
+        .where((r) => r.uri.contains('/items/wo-impl/timeline'))
+        .length;
+    expect(find.byType(FloorFactoryView), findsOneWidget);
+    expect(
+      implReads,
+      greaterThan(0),
+      reason: 'Factory view reads the timelines it draws once its items load',
+    );
+  });
+
+  testWidgets('choosing a range reads from that range', (tester) async {
+    final result = await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+    );
+    final fixture = result.fixture;
+    await tester.tap(find.text('Factory view').last);
+    await settle(tester);
+    await tester.tap(find.text('3 d'));
+    await settle(tester);
+    final reads = fixture
+        .requests('local')
+        .where((r) => r.uri.contains('/items/wo-impl/timeline'))
+        .toList();
+    expect(reads, isNotEmpty);
+    final since = Uri.parse(reads.last.uri).queryParameters['since'];
+    expect(since, isNotNull);
+    final age = fixture.clock.now().difference(DateTime.parse(since!));
+    expect(
+      age.inHours,
+      closeTo(72, 1),
+      reason: 'the 3 d range is read as three days before now',
+    );
+  });
+
   testWidgets('an item selected on Work is kept through the Queue', (
     tester,
   ) async {

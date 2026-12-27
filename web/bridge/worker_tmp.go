@@ -310,6 +310,7 @@ func (f *Fleet) startWorkerTmpSweep(ctx context.Context) {
 	f.workerTmpSweepOnce.Do(func() {
 		go func() {
 			f.logWorkerTmpSweep()
+			f.stopWorkerLeftovers()
 			ticker := time.NewTicker(workerTmpSweepInterval)
 			defer ticker.Stop()
 			for {
@@ -320,6 +321,7 @@ func (f *Fleet) startWorkerTmpSweep(ctx context.Context) {
 					return
 				case <-ticker.C:
 					f.logWorkerTmpSweep()
+					f.stopWorkerLeftovers()
 				}
 			}
 		}()

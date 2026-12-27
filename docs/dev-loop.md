@@ -422,6 +422,20 @@ hours and referenced by no process's working directory or open files. Whether a
 process holds a directory is read from `/proc`, so on a platform without it that
 part is skipped. What was removed, and how many bytes, is logged.
 
+The same sweep, at start-up and hourly, stops a program an ended worker left
+running in its checkout. A program is stopped only when all of these hold: its
+working folder is in a worker's checkout under `<state>/work/<agent>` (or was
+before the checkout was deleted); that worker's record is gone, or it is a
+parked factory worker with no runtime; it runs as the daemon's user in the
+daemon's own systemd service group; following its parents never reaches the
+daemon; and it has run for at least ten minutes. Each program is asked to end
+with SIGTERM, then made to with SIGKILL after two seconds; every mark is read
+again before each signal so a reused process number is never signalled. Anything
+that cannot be read is left alone, and nothing is stopped when the daemon does
+not run as a systemd service or on a system without `/proc`. How many programs
+were stopped, with their names and workers, is logged; no command line or
+environment is.
+
 A worker turn that ends incomplete, or a run error, whose text names disk
 exhaustion (`no space left on device`, `ENOSPC`, `disk exhaustion`, `disk full`)
 runs that sweep first, reclaims what the failed attempt left under the worker's

@@ -7,6 +7,7 @@ import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/floor_timeline_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
+import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/ui/floor/floor_factory_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_graph.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
@@ -16,6 +17,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import '../../model/support.dart';
 import '../../support/floor_list.dart';
 import '../../support/kit.dart';
+import 'rack_fixture.dart';
 
 /// Work is one list (work-one-list N1–N11): the queue inside the list, the
 /// sets, the lanes, Factory view as its own page, the phone page and the old
@@ -574,6 +576,147 @@ void main() {
       await tester.tap(find.widgetWithText(Btn, 'Factory view'));
       await settle(tester);
       expect(views.last, FloorView.list);
+    });
+
+    testWidgets('the workers panel has one row for each lane', (tester) async {
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: busyRackFloor(now: now),
+          now: now,
+          foldOverrides: const {'workers': false, 'rack': false},
+        ),
+        width: 1440,
+        height: 900,
+      );
+      final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
+      final slots = [for (final g in rack.groups) ...g.slots];
+      final lanes = slots.where((s) => s.laneNumber != null).toList();
+      expect(lanes, hasLength(4), reason: 'four lanes, one row each');
+      expect([for (final lane in lanes) lane.laneNumber], [1, 2, 3, 4]);
+      // The empty lane says it is free.
+      expect(lanes.where((s) => s.stateWord == 'Free'), hasLength(1));
+    });
+
+    testWidgets('a worker in a lane is one row that opens its transcript and '
+        'its subagents', (tester) async {
+      final opened = <(String, String)>[];
+      final asked = <(String, String, int)>[];
+      final item = factoryItem(
+        id: 'wo-run',
+        title: 'Running order',
+        state: 'implementing',
+        project: '/home/u/marshal',
+        repo: 'acme/marshal',
+        workers: [factoryWorker(agentId: 'ag-1', role: 'implementer')],
+      );
+      final model = buildFloorModel(
+        items: [(host: 'studio-box', item: item)],
+        independentAgents: const [],
+        hosts: [
+          HostCapacity(
+            host: 'studio-box',
+            reach: HostReach.live,
+            lastContact: now,
+            threads: 1,
+            needsYou: 0,
+          ),
+        ],
+        needsYouCount: 0,
+        readyPullCount: 0,
+        queueRows: [
+          QueueRow(
+            entry: contract.FactoryQueueEntry.fromJson({
+              'itemId': item.id,
+              'rank': 'a0',
+              'lane': true,
+              'waiting': 'lane',
+              'on': const [],
+              'priority': 'normal',
+              'effectivePriority': 'normal',
+            }),
+            item: item,
+            on: const [],
+          ),
+        ],
+        lanes: 1,
+        held: 1,
+        queueHost: 'studio-box',
+        workerAgents: [
+          threadFor(
+            'studio-box',
+            agent(
+              id: 'ag-1',
+              project: '/home/u/marshal',
+              status: contract.AgentState.agentRunning,
+              lastActive: now.subtract(const Duration(minutes: 2)),
+              subagents: [
+                contract.WorkerSubagent.fromJson({
+                  'id': 7,
+                  'label': 'scout',
+                  'status': 'running',
+                  'drillable': true,
+                }),
+              ],
+            ),
+          ),
+        ],
+        now: now,
+      );
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          foldOverrides: const {'workers': false, 'rack': false},
+          onOpenTranscript: (host, id) => opened.add((host, id)),
+          onOpenSubagent: (host, id, child) => asked.add((host, id, child)),
+        ),
+        width: 1440,
+        height: 900,
+      );
+      final rack = tester.widget<WorkerRack>(find.byType(WorkerRack));
+      final slots = [for (final g in rack.groups) ...g.slots];
+      final lane = slots.singleWhere((s) => s.laneNumber != null);
+      expect(lane.laneNumber, 1);
+      expect(
+        slots.where((s) => s.laneNumber != null),
+        hasLength(1),
+        reason: 'one row',
+      );
+      expect(lane.onTap, isNotNull);
+      lane.onTap!();
+      expect(opened, [('studio-box', 'ag-1')]);
+      expect(lane.children, hasLength(1));
+      expect(lane.onToggleChildren, isNotNull);
+      lane.onToggleChildren!();
+      await settle(tester);
+      final rebuilt = tester.widget<WorkerRack>(find.byType(WorkerRack));
+      final openLane = [for (final g in rebuilt.groups) ...g.slots]
+          .singleWhere((s) => s.laneNumber != null);
+      expect(openLane.childrenOpen, isTrue);
+      openLane.children.first.onTap!();
+      expect(asked, [('studio-box', 'ag-1', 7)]);
+    });
+
+    testWidgets('a stuck factory says so', (tester) async {
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: queuedFloor(),
+          now: now,
+          health: const FloorHealthLine(
+            scheduler: 'stuck',
+            lostNow: 0,
+            lanesBusy: 1,
+            lanes: 2,
+            lostRecent: Duration.zero,
+          ),
+        ),
+        width: 1440,
+        height: 900,
+      );
+      expect(find.text('Stuck'), findsOneWidget);
     });
 
     testWidgets('a running factory says nothing above the list', (

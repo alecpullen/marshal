@@ -1276,7 +1276,10 @@ class WorkPlace extends StatelessWidget {
     DateTime now,
   ) async {
     final factory = StudioScope.of(context).factory.factory;
-    if (factory == null || floorView != FloorView.factory) return;
+    // Every caller reads for Factory view: a tap or a link that just opened it
+    // calls before this place has rebuilt with the new `floorView`, so the
+    // widget's own field is stale here and cannot gate the read.
+    if (factory == null) return;
     final since = floorRangeSince(floorRange, now);
     // Every row the axis can draw, whatever the model's own set reaches back
     // to: a merge older than the range is off the axis and is not read — plus

@@ -722,8 +722,13 @@ class _FloorScreenState extends State<FloorScreen> {
         _shownView = next;
         _restoreViewOffset();
         // The host reads the timeline only while Factory view is open, so an
-        // address-driven move must tell it too, not only a tap.
-        widget.onViewChanged?.call(next);
+        // address-driven move must tell it too, not only a tap. Told between
+        // frames: the host writes the canonical address back for an old link
+        // (`?view=timeline`), which dirties the ancestor building this screen.
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _shownView != next) return;
+          widget.onViewChanged?.call(next);
+        });
       }
     }
     // Pop out returns the item to a modal (D6). The selection is kept, so the
@@ -2035,7 +2040,11 @@ class _FloorScreenState extends State<FloorScreen> {
     final title = _shownView == FloorView.factory
         ? 'Factory view'
         : (_shownView == FloorView.list && !compact ? '' : 'Work');
-    final subtitle = showAttention ? attentionLine(model.allOrders) : null;
+    // N9: the attention line ("N running · N queued") is not repeated over
+    // Factory view, whichever bar draws it.
+    final subtitle = showAttention && _shownView != FloorView.factory
+        ? attentionLine(model.allOrders)
+        : null;
     final extras = [
       for (final h in model.hosts)
         HostChip(

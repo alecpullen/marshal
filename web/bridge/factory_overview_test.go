@@ -603,3 +603,49 @@ func TestOverviewRouteReadsNoCheckoutWhenNothingIsBuilding(t *testing.T) {
 	}
 	_ = now
 }
+
+func TestOverviewReviewListsPlanCommandsWithoutChecks(t *testing.T) {
+	plan := "# Plan\n\n## Task 1: one\n\n**Verify:** `go test ./pkg` and `go test ./... && go vet ./...`\n"
+	item := FactoryItem{ID: "item", State: "queued"}
+	rv := factoryOverviewReview(item, plan, FactoryConfig{})
+	if rv == nil {
+		t.Fatal("Review part is absent for a draft")
+	}
+	if len(rv.Commands) != 1 || rv.Commands[0] != "go test ./pkg" {
+		t.Fatalf("commands = %v, want the runnable plan command", rv.Commands)
+	}
+	if len(rv.Unrunnable) != 1 || !strings.Contains(rv.Unrunnable[0], "&&") {
+		t.Fatalf("unrunnable = %v, want the shell command listed", rv.Unrunnable)
+	}
+	if rv.CanChange != true {
+		t.Fatal("CanChange = false for an item that is not ready")
+	}
+	// A configured check means the factory does not run the plan's commands.
+	rv = factoryOverviewReview(item, plan, FactoryConfig{PrePushCheck: &FactoryPrePushCheck{Command: []string{"check.sh"}}})
+	if len(rv.Commands) != 0 || len(rv.Unrunnable) != 0 {
+		t.Fatalf("commands = %v unrunnable = %v, want none beside a configured check", rv.Commands, rv.Unrunnable)
+	}
+}
+
+func TestOverviewReviewSuggestedByThePlan(t *testing.T) {
+	item := FactoryItem{ID: "item", State: "draft"}
+	yes := factoryOverviewReview(item, "**Review:** skip if everything passes\n\n## Task 1: one\n", FactoryConfig{})
+	if yes == nil || !yes.Suggested {
+		t.Fatalf("Suggested = %v, want true for the plan's line", yes)
+	}
+	no := factoryOverviewReview(item, "## Task 1: one\n\n**Review:** skip if everything passes\n", FactoryConfig{})
+	if no == nil || no.Suggested {
+		t.Fatalf("Suggested = %v, want false when the line is after the first task", no)
+	}
+}
+
+func TestOverviewRoundSaysNotReviewed(t *testing.T) {
+	r := FactoryRound{Number: 1, HeadSHA: "head", ReviewSkip: &FactoryReviewSkip{HeadSHA: "head", At: time.Now().UTC()}}
+	if got := factoryOverviewRoundLine(FactoryItem{Rounds: []FactoryRound{r}}, r, false); got != "Not reviewed, by your choice." {
+		t.Fatalf("round line = %q", got)
+	}
+	item := FactoryItem{State: "ready", Rounds: []FactoryRound{{Number: 1, HeadSHA: "head", CI: &FactoryCI{HeadSHA: "head", Checks: []FactoryCheck{{Conclusion: "success"}}}, ReviewSkip: &FactoryReviewSkip{HeadSHA: "head"}}}}
+	if got := factoryOverviewReadyDetail(item); !strings.Contains(got, "Not reviewed, by your choice.") {
+		t.Fatalf("ready detail = %q, want the skip said", got)
+	}
+}

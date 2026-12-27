@@ -1085,3 +1085,33 @@ func TestFactoryPreviewBodyProtectsProviderStrings(t *testing.T) {
 		}
 	})
 }
+
+func TestPRBodySaysNotReviewed(t *testing.T) {
+	r := prBodyRound(fullNarration())
+	r.ReviewSkip = &FactoryReviewSkip{HeadSHA: "head"}
+	r.PlanEvidence = &FactoryPlanEvidence{HeadSHA: "head", Checked: true, Commands: []FactoryPrePush{{Command: []string{"go", "test", "./pkg"}, DurationMillis: 1500, Passed: true}}}
+	body, err := composeFactoryPRBody([]FactoryRound{r}, nil, "head")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "## Review\n") {
+		t.Fatalf("body lacks the Review section:\n%s", body)
+	}
+	if !strings.Contains(body, "Not reviewed. A person chose to skip the review if everything passed") {
+		t.Fatalf("body lacks the skip statement:\n%s", body)
+	}
+	if !strings.Contains(body, "`go test ./pkg` (1.5s)") {
+		t.Fatalf("body lacks the plan command and its duration:\n%s", body)
+	}
+}
+
+func TestPRBodyHasNoReviewSectionForAReviewedRound(t *testing.T) {
+	r := prBodyRound(fullNarration())
+	body, err := composeFactoryPRBody([]FactoryRound{r}, nil, "head")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, "## Review\n") || strings.Contains(body, "## Review\r\n") {
+		t.Fatalf("a reviewed round carries a Review section:\n%s", body)
+	}
+}

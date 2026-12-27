@@ -1863,11 +1863,24 @@ type FactorySignal struct {
 	// only on the kind it belongs to, and an older daemon sets none. Role,
 	// ElapsedMinutes and UsualMinutes are a slow_turn's: who is running, for
 	// how long and how long that usually takes, in whole minutes. Reviews is a
-	// finding_repeat's: how many reviews raised it.
+	// finding_repeat's: how many reviews raised it. On a review_escape it is
+	// how many reviews the model finished in the window.
 	Role           string `json:"role,omitempty"`
 	ElapsedMinutes int    `json:"elapsedMinutes,omitempty"`
 	UsualMinutes   int    `json:"usualMinutes,omitempty"`
 	Reviews        int    `json:"reviews,omitempty"`
+	// Model, Escapes and Items are a review_escape's: the reviewer model, how
+	// many of its Reviews passed work that then failed a check, and the items
+	// those were on, the newest first and three at most.
+	Model   string              `json:"model,omitempty"`
+	Escapes int                 `json:"escapes,omitempty"`
+	Items   []FactorySignalItem `json:"items,omitempty"`
+}
+
+// FactorySignalItem is a work item a host signal is about.
+type FactorySignalItem struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
 }
 
 // FactoryReviewStats is one reviewer model's record over a window.

@@ -901,6 +901,10 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, factoryChecksRefusalText))
 			continue
 		}
+		if err := factoryUnreportableRefusalFor(prepared.Config.ExpectedChecks, s.factoryServerForgeKinds(prepared.Config.RepoID)); err != nil {
+			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(err)))
+			continue
+		}
 		resolved[at] = prepared
 		checked[at].config = prepared.Config
 	}

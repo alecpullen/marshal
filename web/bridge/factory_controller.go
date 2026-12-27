@@ -106,8 +106,8 @@ func factoryRerunInFlight(r FactoryRound, conf FactoryConfig, now time.Time) boo
 // requested re-run has not reported, a check that was skipped, cancelled or
 // timed out in the first attempt is the first attempt's result and not a block,
 // so the round keeps waiting (design D6).
-func factoryRoundEvaluateCI(r FactoryRound, conf FactoryConfig, now time.Time) string {
-	state, _ := EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+func factoryRoundEvaluateCI(r FactoryRound, conf FactoryConfig, expected []FactoryCheckKey, acknowledged bool, now time.Time) string {
+	state, _ := EvaluateFactoryCI(*r.CI, expected, acknowledged)
 	if (state == "blocked" || state == "unavailable") && factoryRerunInFlight(r, conf, now) {
 		return "waiting"
 	}
@@ -118,8 +118,8 @@ func factoryRoundCIState(i FactoryItem, r FactoryRound) string {
 	if r.CI == nil || len(i.Approvals) == 0 || r.CI.HeadSHA != r.HeadSHA {
 		return "unavailable"
 	}
-	conf := i.Approvals[len(i.Approvals)-1].Config
-	state, _ := EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+	expected, acknowledged := factoryRequiredChecks(i)
+	state, _ := EvaluateFactoryCI(*r.CI, expected, acknowledged)
 	return state
 }
 
@@ -1070,6 +1070,13 @@ func factoryAnswerQuestion(i *FactoryItem, decisionID, answer, kind string, p *f
 			reqID = requestID[0]
 		}
 		return factoryApplyDispute(i, decisionID, answer, kind, p, now, reqID)
+	}
+	if i.Decision.Kind == factoryUnreportableKind {
+		reqID := ""
+		if len(requestID) > 0 {
+			reqID = requestID[0]
+		}
+		return factoryApplyUnreportableChecks(i, decisionID, answer, kind, p, now, reqID)
 	}
 	if i.Decision.Kind != "question" {
 		return fmt.Errorf("%w: the decision is a %s decision, and only a question takes an answer", ErrFactoryConflict, i.Decision.Kind)
@@ -2142,6 +2149,9 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			return i, nil, nil
 		}
 	}
+	if factoryUnreportableDecision(&i, observed, now) {
+		return i, nil, nil
+	}
 	if len(i.PRs) > 0 && observed.PR == nil && i.State != "ready" && observed.Error != "" {
 		factoryDecision(&i, "ci_unavailable", "PR ownership evidence unavailable: "+observed.Error, now)
 		return i, nil, nil
@@ -2487,8 +2497,8 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				Message: "the ready pull request went back to draft because the observation carried no pull request or no checks"})
 			return i, e, nil
 		}
-		conf := i.Approvals[len(i.Approvals)-1].Config
-		ciState, _ := EvaluateFactoryCI(*observed.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+		expected, acknowledged := factoryRequiredChecks(i)
+		ciState, _ := EvaluateFactoryCI(*observed.CI, expected, acknowledged)
 		if observed.CI.HeadSHA != i.PRs[len(i.PRs)-1].HeadSHA || ciState != "passed" {
 			e := factoryNext(&i, "set_draft", "", 0, now)
 			i.State = "checking"
@@ -2960,7 +2970,8 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				conf := i.Approvals[len(i.Approvals)-1].Config
 				ciState := "waiting"
 				if evidence {
-					ciState = factoryRoundEvaluateCI(*r, conf, now)
+					expected, acknowledged := factoryRequiredChecks(i)
+					ciState = factoryRoundEvaluateCI(*r, conf, expected, acknowledged, now)
 				}
 				switch ciState {
 				case "passed", "failed":
@@ -3123,7 +3134,8 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				evidence := r.CI != nil && r.CI.HeadSHA == r.HeadSHA
 				ciState := "waiting"
 				if evidence {
-					ciState = factoryRoundEvaluateCI(*r, conf, now)
+					expected, acknowledged := factoryRequiredChecks(i)
+					ciState = factoryRoundEvaluateCI(*r, conf, expected, acknowledged, now)
 				}
 				if ciState != "failed" && r.TargetWait != nil {
 					factoryRoundClearTargetWait(&i, r, now, "the round's checks no longer fail; the wait on the target ends")
@@ -3349,7 +3361,8 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				conf := i.Approvals[len(i.Approvals)-1].Config
 				ciState := "waiting"
 				if evidence {
-					ciState, _ = EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+					expected, acknowledged := factoryRequiredChecks(i)
+					ciState, _ = EvaluateFactoryCI(*r.CI, expected, acknowledged)
 				}
 				switch ciState {
 				case "passed", "failed":
@@ -3424,7 +3437,8 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					return i, nil, nil
 				}
 				conf := i.Approvals[len(i.Approvals)-1].Config
-				ciState, _ := EvaluateFactoryCI(*r.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+				expected, acknowledged := factoryRequiredChecks(i)
+				ciState, _ := EvaluateFactoryCI(*r.CI, expected, acknowledged)
 				switch ciState {
 				case "passed":
 					if factoryRoundReviewed(i, *r) || factoryReviewCarried(i) {
@@ -4838,11 +4852,11 @@ func factoryReadyEvidenceOn(i FactoryItem, o FactoryObservation, draft bool) boo
 	}
 	r := i.Rounds[len(i.Rounds)-1]
 	p := o.PR
-	conf := i.Approvals[len(i.Approvals)-1].Config
 	if !factoryPRMatches(i, *p) || p.State != "open" || p.Draft != draft || p.HeadSHA == "" || p.BaseSHA == "" || p.HeadSHA != r.HeadSHA || !factoryPRBaseSeen(i, r, p.BaseSHA) || o.CI.HeadSHA != r.HeadSHA || !factoryRoundReviewed(i, r) {
 		return false
 	}
-	status, _ := EvaluateFactoryCI(*o.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged)
+	expected, acknowledged := factoryRequiredChecks(i)
+	status, _ := EvaluateFactoryCI(*o.CI, expected, acknowledged)
 	return status == "passed"
 }
 func CompleteFactoryEffect(item FactoryItem, effectID string, outcome FactoryOutcome, now time.Time) (FactoryItem, error) {
@@ -8656,8 +8670,8 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 			// The checks the factory raised the stop for are being read for the
 			// round's head: if they are now running, passed or definitely
 			// failed, the block is over and the item continues without a Retry.
-			conf := i.Approvals[len(i.Approvals)-1].Config
-			switch state, _ := EvaluateFactoryCI(*obs.CI, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged); state {
+			expected, acknowledged := factoryRequiredChecks(i)
+			switch state, _ := EvaluateFactoryCI(*obs.CI, expected, acknowledged); state {
 			case "waiting", "passed", "failed":
 				cleared, updateErr := c.internalUpdate(i, "observe_recovered", func(dst *FactoryItem) error {
 					if !factoryCIBlockedDecision(dst.Decision) {

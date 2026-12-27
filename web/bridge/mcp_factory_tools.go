@@ -1544,8 +1544,13 @@ func (s *Server) factoryToolSubmitPlans(w http.ResponseWriter, r *http.Request, 
 	// so nothing is appended and nothing is approved.
 	if authority != "" {
 		for at := range plans {
-			if !factoryChecksSettled(plans[at].Resolved.Config) {
+			conf := plans[at].Resolved.Config
+			if !factoryChecksSettled(conf) {
 				writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(plans[at].Key, factoryChecksRefusal()))
+				return
+			}
+			if err := factoryUnreportableRefusalFor(conf.ExpectedChecks, s.factoryServerForgeKinds(conf.RepoID)); err != nil {
+				writeFactoryToolFailure(w, id, factoryToolSubmitRefusal(plans[at].Key, err))
 				return
 			}
 		}
@@ -1906,17 +1911,26 @@ func (s *Server) factoryToolDryRunSubmit(w http.ResponseWriter, id json.RawMessa
 		// A dry run that asks to approve answers the same refusal the real
 		// call gives on the plan whose resolved configuration leaves the
 		// approval unsettled, without resolving anything further for it.
+		kinds := s.factoryServerForgeKinds(prepared.Plan.Resolved.Config.RepoID)
 		if authority != "" && !factoryChecksSettled(prepared.Plan.Resolved.Config) {
-			item := factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources)
+			item := factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources, kinds)
 			item.Refusal = factoryRefusalViewOf(factoryChecksRefusal())
 			result.Items = append(result.Items, item)
 			continue
+		}
+		if authority != "" {
+			if err := factoryUnreportableRefusalFor(prepared.Plan.Resolved.Config.ExpectedChecks, kinds); err != nil {
+				item := factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources, kinds)
+				item.Refusal = factoryRefusalViewOf(err)
+				result.Items = append(result.Items, item)
+				continue
+			}
 		}
 		resolved = append(resolved, prepared.Plan)
 		// The plan's edges are answered as sent: a "key:" edge names a plan of
 		// this submission, and nothing has been written that could give it an
 		// id (spec 2 D4).
-		item := factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources)
+		item := factoryDryRunItem(prepared.Plan.Key, prepared.Plan.Resolved, prepared.Sources, kinds)
 		if len(prepared.Plan.Resolved.AcceptanceCriteria) > 0 {
 			evidence, evidenceErr := dry.DryRunAcceptanceCriteria(prepared.Plan.Resolved.Config.ProjectRoot, prepared.Plan.Resolved.AcceptanceCriteria)
 			if evidenceErr != nil {
@@ -2392,6 +2406,10 @@ func (s *Server) factoryToolApproveAndQueue(w http.ResponseWriter, r *http.Reque
 		if !factoryChecksSettled(item.Draft.Config) {
 			writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeUnsupported, Field: entries.field(at),
 				Message: factoryChecksRefusalText})
+			return
+		}
+		if err := factoryUnreportableRefusalFor(item.Draft.Config.ExpectedChecks, s.factoryServerForgeKinds(item.Draft.Config.RepoID)); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
 			return
 		}
 		// The inputs the draft read from the repository are checked here, with

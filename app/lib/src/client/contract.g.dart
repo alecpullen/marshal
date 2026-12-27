@@ -12529,12 +12529,16 @@ class FactoryCI {
     required this.checks,
     required this.complete,
     required this.observedAt,
+    this.kinds,
   });
 
   final String headSHA;
   final List<FactoryCheck> checks;
   final bool complete;
   final String observedAt;
+  /// Kinds is the kinds of check this forge can report, when it cannot report
+  /// every kind. Empty means it can report all of them. (FactoryCI)
+  final List<String>? kinds;
 
   factory FactoryCI.fromJson(Map<String, dynamic> json) {
     return FactoryCI(
@@ -12545,6 +12549,10 @@ class FactoryCI {
       ),
       complete: json['complete'] as bool,
       observedAt: json['observedAt'] as String,
+      kinds: _listOrNull(
+        json['kinds'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -12556,6 +12564,9 @@ class FactoryCI {
     ];
     json['complete'] = complete;
     json['observedAt'] = observedAt;
+    if (kinds != null) {
+      json['kinds'] = kinds!;
+    }
     return json;
   }
 }
@@ -15544,6 +15555,7 @@ class FactoryItem {
     this.roundCauses,
     this.verification,
     this.reviewChoice,
+    this.checksWaived,
   });
 
   final String id;
@@ -15652,6 +15664,9 @@ class FactoryItem {
   final List<FactoryCriterionEvidence>? verification;
   /// ReviewChoice is a person's choice to skip the review if everything passes.
   final FactoryReviewChoice? reviewChoice;
+  /// ChecksWaived is the required checks a person let this item go on without,
+  /// because its forge can never report them. (FactoryItem)
+  final List<FactoryCheckKey>? checksWaived;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
     return FactoryItem(
@@ -15759,6 +15774,10 @@ class FactoryItem {
         json['reviewChoice'],
         FactoryReviewChoice.fromJson,
       ),
+      checksWaived: _listOrNull(
+        json['checksWaived'],
+        (value) => _object(value, FactoryCheckKey.fromJson),
+      ),
     );
   }
 
@@ -15851,6 +15870,11 @@ class FactoryItem {
     }
     if (reviewChoice != null) {
       json['reviewChoice'] = reviewChoice!.toJson();
+    }
+    if (checksWaived != null) {
+      json['checksWaived'] = [
+        for (final value in checksWaived!) value.toJson(),
+      ];
     }
     return json;
   }

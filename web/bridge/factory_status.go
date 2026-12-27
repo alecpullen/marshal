@@ -826,7 +826,8 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 		if st.WaitingOn == contract.FactoryWaitingChecks && item.State == "checking" {
 			if check, ok := queue.optionalCheck(item); ok {
 				oc := &contract.FactoryOptionalCheck{Key: check.Key, URL: check.URL}
-				if len(item.Approvals) > 0 && len(item.Approvals[len(item.Approvals)-1].Config.ExpectedChecks) > 0 && check.StartedAt != nil && !check.StartedAt.IsZero() {
+				expected, _ := factoryRequiredChecks(item)
+				if len(expected) > 0 && check.StartedAt != nil && !check.StartedAt.IsZero() {
 					until := check.StartedAt.Add(factoryOptionalPendingLimit)
 					oc.Until = &until
 				}

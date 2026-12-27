@@ -77,7 +77,11 @@ func (a *factoryAPI) DryRunDraft(req FactoryCreate, journalRequestID string, rep
 	if err := a.dryRunCheckEdges(FactoryItem{ID: replaceItemID(replace), RepoID: resolved.Config.RepoID}, resolved.Needs, resolved.NotAlongside); err != nil {
 		return FactoryDryRunResult{}, err
 	}
-	item := factoryDryRunItem("", resolved, sources)
+	var kinds []string
+	if a.fleet != nil {
+		kinds, _ = factoryWorkspaceForgeKinds(a.fleet.ws, resolved.Config.RepoID)
+	}
+	item := factoryDryRunItem("", resolved, sources, kinds)
 	if len(resolved.AcceptanceCriteria) > 0 {
 		_, evidence, err := a.factoryResolveAcceptanceCriteria(context.Background(), resolved.Config.ProjectRoot, resolved.AcceptanceCriteria, false)
 		if err != nil {
@@ -184,7 +188,7 @@ func factoryDigestOf(plan, spec string) FactoryContentDigest {
 //
 // The edges are the resolved create's own — an item id, or `key:<key>` for a
 // submission's plan, which nothing written yet can turn into an id.
-func factoryDryRunItem(key string, c FactoryCreate, sources map[string]string) FactoryDryRunItem {
+func factoryDryRunItem(key string, c FactoryCreate, sources map[string]string, kinds []string) FactoryDryRunItem {
 	item := FactoryDryRunItem{
 		Key: key, Title: c.Title,
 		Digest:       factoryDigestOf(c.Plan, c.Spec),
@@ -202,6 +206,8 @@ func factoryDryRunItem(key string, c FactoryCreate, sources map[string]string) F
 	// the draft itself is not refused.
 	if !factoryChecksSettled(c.Config) {
 		item.ApprovalRefusal = factoryRefusalViewOf(factoryChecksRefusal())
+	} else if err := factoryUnreportableRefusalFor(c.Config.ExpectedChecks, kinds); err != nil {
+		item.ApprovalRefusal = factoryRefusalViewOf(err)
 	}
 	return item
 }

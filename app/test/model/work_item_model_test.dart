@@ -1149,6 +1149,52 @@ void main() {
     ]);
   });
 
+  test('a check the forge cannot report offers going on or stopping', () {
+    final decision = FactoryDecision.fromJson({
+      'id': 'decision-1',
+      'kind': 'checks_cannot_report',
+      'question': '',
+      'reason':
+          'This plan requires checks that this project\u2019s Git host cannot '
+          'report: check_run build. They can never arrive.',
+      'effectId': 'effect-1',
+      'createdAt': '2026-11-17T09:40:00Z',
+      'personOnly': true,
+      'choices': [
+        {
+          'label': 'Go on without these checks',
+          'detail': 'Every other check still has to pass',
+          'recommended': true,
+        },
+        {'label': 'Stop'},
+      ],
+    });
+    final ask = asksOf(
+      'local',
+      factoryItem(state: 'checking', decision: decision),
+    ).single;
+    expect(ask.kind, AskKind.decision);
+    expect(ask.title, 'These checks can never arrive');
+    expect(
+      ask.body,
+      'This plan requires checks that this project\u2019s Git host cannot '
+      'report: check_run build. They can never arrive.',
+    );
+    expect(
+      [for (final action in ask.actions) action.label],
+      ['Go on without these checks', 'Stop'],
+    );
+    expect(
+      [for (final action in ask.actions) action.kind],
+      [AskActionKind.option, AskActionKind.option],
+      reason: 'the two choices are the card\u2019s actions, with no free reply',
+    );
+    expect(
+      ask.actions.where((action) => action.primary).single.label,
+      'Go on without these checks',
+    );
+  });
+
   test('an unknown outcome is reconciled, and never answered', () {
     final ask = asksOf(
       'local',

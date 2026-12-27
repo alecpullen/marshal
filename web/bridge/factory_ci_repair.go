@@ -705,7 +705,8 @@ func factoryDirectCIRepairEvidence(i FactoryItem, r FactoryRound, observed Facto
 	if observed.PR.BaseSHA != factoryRoundPRBase(i, r) {
 		return nil, false
 	}
-	failures, ok := factoryDirectCIFailures(*observed.CI, conf.ExpectedChecks, r.HeadSHA)
+	expected, _ := factoryRequiredChecks(i)
+	failures, ok := factoryDirectCIFailures(*observed.CI, expected, r.HeadSHA)
 	if !ok || len(failures) == 0 {
 		return nil, false
 	}

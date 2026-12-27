@@ -66,7 +66,7 @@ func factoryExplain(i FactoryItem, actions []string, view factoryItemView) *cont
 			recommend = factoryExplainAction("retry")
 			recommend.Reason = factoryRetryBrief(i)
 		}
-	case "question", "finding_dispute":
+	case "question", "finding_dispute", factoryUnreportableKind:
 		// The worker asked, or the implementer and reviewer disagree: the
 		// person's answer is the one command that moves the work on.
 		if admitted["answer"] {
@@ -250,6 +250,8 @@ func factoryExplainWhat(kind string) string {
 		return "The pull request changed outside the factory."
 	case "finding_dispute":
 		return "The implementer and reviewer disagree about a finding."
+	case factoryUnreportableKind:
+		return "The plan requires checks its Git host cannot report."
 	case "merge_cap":
 		return "The work used all the conflict merges it was allowed."
 	case "ci_unavailable":
@@ -293,6 +295,8 @@ func factoryCauseOf(kind, reason string) string {
 	switch kind {
 	case "need_conflict", "conflict", "finding_dispute":
 		return "conflict"
+	case factoryUnreportableKind:
+		return "external"
 	}
 	lower := strings.ToLower(reason)
 	for _, group := range factoryCausePhrases {

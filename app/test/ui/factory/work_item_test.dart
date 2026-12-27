@@ -526,6 +526,46 @@ void main() {
     expect(posted, ['the rounds'], reason: 'the words are sent as written');
   });
 
+  testWidgets('going on without the checks sends its label', (tester) async {
+    final posted = <String>[];
+    final pending = FactoryDecision.fromJson({
+      'id': 'decision-1',
+      'kind': 'checks_cannot_report',
+      'question': '',
+      'reason':
+          'This plan requires checks that this project\u2019s Git host cannot '
+          'report: check_run build. They can never arrive.',
+      'effectId': 'effect-1',
+      'createdAt': '2026-11-17T11:00:00Z',
+      'personOnly': true,
+      'choices': [
+        {
+          'label': 'Go on without these checks',
+          'detail': 'Every other check still has to pass',
+          'recommended': true,
+        },
+        {'label': 'Stop'},
+      ],
+    });
+    await show(
+      tester,
+      item(state: 'checking', pending: pending),
+      onAnswer: (answer) async => posted.add(answer),
+    );
+    expect(find.text('These checks can never arrive'), findsOneWidget);
+    expect(find.text('Go on without these checks'), findsOneWidget);
+    expect(find.text('Stop'), findsOneWidget);
+    expect(
+      find.byType(EditableText),
+      findsNothing,
+      reason: 'the two choices are the card\u2019s actions, not a typed reply',
+    );
+
+    await tester.tap(find.text('Go on without these checks'));
+    await tester.pump();
+    expect(posted, ['Go on without these checks']);
+  });
+
   testWidgets('leaving the item while an answer sends does not use a disposed '
       'draft', (tester) async {
     final gate = Completer<void>();

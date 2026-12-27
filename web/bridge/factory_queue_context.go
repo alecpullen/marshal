@@ -1297,8 +1297,8 @@ func (q *factoryQueueContext) checksAnswered(i FactoryItem, since, now time.Time
 	if len(i.Approvals) == 0 {
 		return false
 	}
-	conf := i.Approvals[len(i.Approvals)-1].Config
-	if state, _ := EvaluateFactoryCI(*ci, conf.ExpectedChecks, conf.NoRequiredCIAcknowledged); state == "waiting" {
+	expected, acknowledged := factoryRequiredChecks(i)
+	if state, _ := EvaluateFactoryCI(*ci, expected, acknowledged); state == "waiting" {
 		return false
 	}
 	if now.Sub(since) <= q.c.readyPollInterval(i) {

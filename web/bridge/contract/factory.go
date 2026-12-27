@@ -812,6 +812,9 @@ type FactoryCI struct {
 	// read from its Actions jobs, so a check another app reports is not among them.
 	// It is bridge-internal and never serialized.
 	ChecksRefused error `json:"-"`
+	// Kinds is the kinds of check this forge can report, when it cannot report
+	// every kind. Empty means it can report all of them. (FactoryCI)
+	Kinds []string `json:"kinds,omitempty"`
 }
 
 // FactoryChoice is one way forward a worker offers with a needs_input report
@@ -1871,6 +1874,9 @@ type FactoryItem struct {
 	Verification []FactoryCriterionEvidence `json:"verification,omitempty"`
 	// ReviewChoice is a person's choice to skip the review if everything passes.
 	ReviewChoice *FactoryReviewChoice `json:"reviewChoice,omitempty"`
+	// ChecksWaived is the required checks a person let this item go on without,
+	// because its forge can never report them. (FactoryItem)
+	ChecksWaived []FactoryCheckKey `json:"checksWaived,omitempty"`
 }
 
 // FactoryPlacement is the host the home placed an item on at its first spawn

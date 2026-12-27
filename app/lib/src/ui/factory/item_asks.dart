@@ -915,7 +915,8 @@ class ItemAskController extends ChangeNotifier {
     final answerField =
         explain == null &&
             ask.kind == model.AskKind.decision &&
-            _w.item.decisionKind != 'finding_dispute'
+            _w.item.decisionKind != 'finding_dispute' &&
+            _w.item.decisionKind != 'checks_cannot_report'
         ? Field(
             label: 'Your answer',
             controller: _draft.answer,
@@ -1892,10 +1893,13 @@ class ItemAskController extends ChangeNotifier {
         // drawn label of a recommended choice carries its suffix and the sent
         // answer must not.
         if (action.kind == model.AskActionKind.option) {
-          // A finding dispute's three choices are their own labels, so the
-          // label is sent as it is drawn; a question's option is read from
-          // the item's choices by the action's position.
-          final choice = _w.item.decisionKind == 'finding_dispute'
+          // A finding dispute's and an unreportable-check decision's choices
+          // are their own labels, so the label is sent as it is drawn; a
+          // question's option is read from the item's choices by the action's
+          // position.
+          final choice =
+              _w.item.decisionKind == 'finding_dispute' ||
+                  _w.item.decisionKind == 'checks_cannot_report'
               ? action.label
               : _choiceOf(ask, action);
           if (choice == null) return;

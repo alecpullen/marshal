@@ -113,7 +113,7 @@ func TestUsageReportAggregatesEachWay(t *testing.T) {
 	}
 
 	get := func(by string) usageReport {
-		rep, err := f.usageReport(7*24*time.Hour, "7d", by, now)
+		rep, err := f.usageReport(7*24*time.Hour, "7d", by, now, time.UTC)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,6 +155,82 @@ func TestUsageReportAggregatesEachWay(t *testing.T) {
 	}
 }
 
+func TestUsageReportGroupsByTheReadersDay(t *testing.T) {
+	f, _ := usageFleet(t)
+	now := time.Date(2026, 10, 4, 14, 0, 0, 0, time.UTC)
+	early := time.Date(2026, 10, 4, 12, 59, 0, 0, time.UTC)
+	late := time.Date(2026, 10, 4, 13, 1, 0, 0, time.UTC)
+	if _, err := f.usage.Append([]UsageRow{
+		usageRow("a1", 1, early, 1.0),
+		usageRow("a1", 2, late, 2.0),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loc, ok := usageOffset("660")
+	if !ok {
+		t.Fatal("offset 660 was refused")
+	}
+	rep, err := f.usageReport(48*time.Hour, "48h", "day", now, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"2026-10-03", "2026-10-04", "2026-10-05"}
+	if len(rep.Series) != len(want) {
+		t.Fatalf("day series = %+v, want keys %v", rep.Series, want)
+	}
+	costs := map[string]float64{}
+	for i, p := range rep.Series {
+		if p.Key != want[i] {
+			t.Errorf("series[%d] = %q, want %q", i, p.Key, want[i])
+		}
+		costs[p.Key] = p.CostUSD
+	}
+	if costs["2026-10-04"] != 1.0 || costs["2026-10-05"] != 2.0 {
+		t.Fatalf("day costs = %v, want 1.0 on the 4th and 2.0 on the 5th", costs)
+	}
+	if rep.Series[len(rep.Series)-1].Key != "2026-10-05" {
+		t.Fatalf("last day = %q, want now's local day", rep.Series[len(rep.Series)-1].Key)
+	}
+}
+
+func TestUsageReportDaysWestOfUTC(t *testing.T) {
+	f, _ := usageFleet(t)
+	now := time.Date(2026, 10, 4, 9, 0, 0, 0, time.UTC)
+	early := time.Date(2026, 10, 4, 7, 59, 0, 0, time.UTC)
+	late := time.Date(2026, 10, 4, 8, 1, 0, 0, time.UTC)
+	if _, err := f.usage.Append([]UsageRow{
+		usageRow("a1", 1, early, 1.0),
+		usageRow("a1", 2, late, 2.0),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loc, ok := usageOffset("-480")
+	if !ok {
+		t.Fatal("offset -480 was refused")
+	}
+	rep, err := f.usageReport(36*time.Hour, "36h", "day", now, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"2026-10-02", "2026-10-03", "2026-10-04"}
+	if len(rep.Series) != len(want) {
+		t.Fatalf("day series = %+v, want keys %v", rep.Series, want)
+	}
+	costs := map[string]float64{}
+	for i, p := range rep.Series {
+		if p.Key != want[i] {
+			t.Errorf("series[%d] = %q, want %q", i, p.Key, want[i])
+		}
+		costs[p.Key] = p.CostUSD
+	}
+	if costs["2026-10-03"] != 1.0 || costs["2026-10-04"] != 2.0 {
+		t.Fatalf("day costs = %v, want 1.0 on the 3rd and 2.0 on the 4th", costs)
+	}
+	if rep.Series[len(rep.Series)-1].Key != "2026-10-04" {
+		t.Fatalf("last day = %q, want now's local day", rep.Series[len(rep.Series)-1].Key)
+	}
+}
+
 func TestUsagePRsShippedFromAuditAndAgents(t *testing.T) {
 	f, _ := usageFleet(t)
 	now := time.Now().UTC()
@@ -185,6 +261,11 @@ func TestUsageRouteValidatesParams(t *testing.T) {
 		"/api/usage?range=30d&by=model": http.StatusOK,
 		"/api/usage?range=1y":           http.StatusBadRequest,
 		"/api/usage?range=7d&by=planet": http.StatusBadRequest,
+		"/api/usage?offset=660":         http.StatusOK,
+		"/api/usage?offset=-480":        http.StatusOK,
+		"/api/usage?offset=900":         http.StatusBadRequest,
+		"/api/usage?offset=1.5":         http.StatusBadRequest,
+		"/api/usage?offset=east":        http.StatusBadRequest,
 	} {
 		if rec := doReq(t, s, http.MethodGet, path, nil, nil); rec.Code != want {
 			t.Errorf("%s: %d, want %d (%s)", path, rec.Code, want, rec.Body.String())
@@ -312,7 +393,7 @@ func TestUsageReportNamesFactoryWork(t *testing.T) {
 			{Key: "project:/home/me/projects/kardexis", Label: "kardexis (outside the factory)", CostUSD: 0.25, Tokens: 150},
 		},
 	} {
-		rep, err := f.usageReport(7*24*time.Hour, "7d", by, now)
+		rep, err := f.usageReport(7*24*time.Hour, "7d", by, now, time.UTC)
 		if err != nil {
 			t.Fatal(err)
 		}

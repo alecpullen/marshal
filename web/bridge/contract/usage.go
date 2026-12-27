@@ -23,7 +23,7 @@ type UsagePoint struct {
 	Tokens  int     `json:"tokens"`
 }
 
-// UsageReport is GET /api/usage?range=&by='s answer.
+// UsageReport is GET /api/usage?range=&by=&offset='s answer.
 type UsageReport struct {
 	Range  string       `json:"range"`
 	Totals UsageTotals  `json:"totals"`

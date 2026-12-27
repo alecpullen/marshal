@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -347,8 +348,8 @@ type usageReport struct {
 }
 
 // usageReport aggregates the ledger over the trailing window ending at
-// now, grouped by day, project, role or model.
-func (f *Fleet) usageReport(window time.Duration, label, by string, now time.Time) (usageReport, error) {
+// now, grouped by day, project, role or model. A day is a day in loc.
+func (f *Fleet) usageReport(window time.Duration, label, by string, now time.Time, loc *time.Location) (usageReport, error) {
 	from := now.Add(-window)
 	rows, err := f.usage.Range(from, now.Add(time.Nanosecond))
 	if err != nil {
@@ -364,7 +365,7 @@ func (f *Fleet) usageReport(window time.Duration, label, by string, now time.Tim
 		rep.Totals.PromptTokens += r.PromptTokens
 		rep.Totals.CompletionTokens += r.CompletionTokens
 		durationMs += r.DurationMs
-		key, label := usageKey(r, by, owners)
+		key, label := usageKey(r, by, owners, loc)
 		g := groups[key]
 		if g == nil {
 			g = &usagePoint{Key: key, Label: label}
@@ -378,8 +379,10 @@ func (f *Fleet) usageReport(window time.Duration, label, by string, now time.Tim
 	rep.Totals.PRsShipped = f.prsShipped(from, now)
 
 	if by == "day" {
-		// Every day in the window appears, so a chart has no gaps.
-		for d := from.UTC().Truncate(24 * time.Hour); !d.After(now); d = d.AddDate(0, 0, 1) {
+		// Every day in the window appears, so a chart has no gaps. The first
+		// is the local midnight of the window's start.
+		first := from.In(loc)
+		for d := time.Date(first.Year(), first.Month(), first.Day(), 0, 0, 0, 0, loc); !d.After(now); d = d.AddDate(0, 0, 1) {
 			key := d.Format("2006-01-02")
 			if groups[key] == nil {
 				groups[key] = &usagePoint{Key: key}
@@ -432,7 +435,7 @@ func (f *Fleet) usageOwners() map[string]usageOwner {
 // alone does not read well. A factory agent's spend counts towards the project
 // its work item is in, not the throwaway checkout it ran in; by item, each
 // work item is one group, and spend outside the factory is grouped by project.
-func usageKey(r UsageRow, by string, owners map[string]usageOwner) (string, string) {
+func usageKey(r UsageRow, by string, owners map[string]usageOwner, loc *time.Location) (string, string) {
 	owner, factory := owners[r.AgentID]
 	project := r.Project
 	if factory && owner.projectRoot != "" {
@@ -462,7 +465,7 @@ func usageKey(r UsageRow, by string, owners map[string]usageOwner) (string, stri
 	case "model":
 		k = r.Model
 	default:
-		return r.started().Format("2006-01-02"), ""
+		return r.started().In(loc).Format("2006-01-02"), ""
 	}
 	if k == "" {
 		return "unknown", ""
@@ -514,6 +517,20 @@ func (f *Fleet) prsShipped(from, to time.Time) int {
 	return len(shipped)
 }
 
+// usageOffset reads the offset parameter: the reader's minutes east of UTC.
+// Empty is UTC. It reports false for anything that is not a whole number from
+// -840 to 840.
+func usageOffset(raw string) (*time.Location, bool) {
+	if raw == "" {
+		return time.UTC, true
+	}
+	minutes, err := strconv.Atoi(raw)
+	if err != nil || minutes < -840 || minutes > 840 {
+		return nil, false
+	}
+	return time.FixedZone("", minutes*60), true
+}
+
 func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) {
 	window, label, ok := usageRange(r.URL.Query().Get("range"))
 	if !ok {
@@ -529,7 +546,12 @@ func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "by must be day, project, item, role or model"})
 		return
 	}
-	rep, err := s.fleet.usageReport(window, label, by, s.fleet.now())
+	loc, ok := usageOffset(r.URL.Query().Get("offset"))
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "offset must be whole minutes from -840 to 840"})
+		return
+	}
+	rep, err := s.fleet.usageReport(window, label, by, s.fleet.now(), loc)
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -46,7 +46,7 @@ func TestUsageFallsBackToCostUSDWithoutMicro(t *testing.T) {
 	if _, err := f.usage.Append([]UsageRow{old, fine}); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := f.usageReport(24*time.Hour, "24h", "day", now)
+	rep, err := f.usageReport(24*time.Hour, "24h", "day", now, time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}

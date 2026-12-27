@@ -353,7 +353,11 @@ Future<HostReading<UsageReport>> _readUsage(
       host: host.name,
       instanceId: instanceId,
       at: at,
-      value: await host.client.usage(range: window, by: by),
+      value: await host.client.usage(
+        range: window,
+        by: by,
+        offsetMinutes: by == 'day' ? at.timeZoneOffset.inMinutes : null,
+      ),
     );
   } catch (error) {
     return HostReading(

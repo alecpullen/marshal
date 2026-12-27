@@ -38316,7 +38316,7 @@ class UsagePoint {
   }
 }
 
-/// UsageReport is GET /api/usage?range=&amp;by='s answer.
+/// UsageReport is GET /api/usage?range=&amp;by=&amp;offset='s answer.
 class UsageReport {
   const UsageReport({
     required this.range,

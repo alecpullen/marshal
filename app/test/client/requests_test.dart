@@ -404,7 +404,10 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('budgets', c.budgets);
   await r.call('overrideBudget', () => c.overrideBudget('agent-1'));
   await r.call('hold', () => c.hold('agent-1', on: true));
-  await r.call('usage', c.usage);
+  await r.call(
+    'usage',
+    () => c.usage(range: '30d', by: 'day', offsetMinutes: 660),
+  );
   await r.call('audit', c.audit);
   // The whole audit log: the first page, and a page filtered by every
   // dimension the section offers, which is what makes the filter keys part of

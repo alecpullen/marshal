@@ -46,6 +46,7 @@ const _fixtures = [
   'stack',
   'statuslinks',
   'stream',
+  'threads',
   'usage',
   'watches',
 ];
@@ -213,6 +214,11 @@ final _codecs = <String, _Codec>{
   'FactoryCompletionCommand': (json) =>
       FactoryCompletionCommand.fromJson(_object(json)).toJson(),
   'FactoryCommand': (json) => FactoryCommand.fromJson(_object(json)).toJson(),
+  // threads.json — a thread and what Factory watch waits for.
+  'ThreadState': (json) => ThreadState.fromWire(json! as String).wire,
+  'Thread': (json) => Thread.fromJson(_object(json)).toJson(),
+  'ThreadList': (json) => ThreadList.fromJson(_object(json)).toJson(),
+  'WatchAsk': (json) => WatchAsk.fromJson(_object(json)).toJson(),
   // planner.json — the plan a planning thread freezes for the factory.
   'PlannerSnapshotArtifact': (json) =>
       PlannerSnapshotArtifact.fromJson(_object(json)).toJson(),

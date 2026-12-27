@@ -37619,10 +37619,14 @@ class ThreadList {
   const ThreadList({
     required this.threads,
     this.host,
+    this.watch,
   });
 
   final List<Thread> threads;
   final String? host;
+  /// Watch is what Factory watch's own conversation is waiting on a person
+  /// for. Absent when it waits for nothing.
+  final WatchAsk? watch;
 
   factory ThreadList.fromJson(Map<String, dynamic> json) {
     return ThreadList(
@@ -37631,6 +37635,10 @@ class ThreadList {
         (value) => _object(value, Thread.fromJson),
       ),
       host: json['host'] as String?,
+      watch: _objectOrNull(
+        json['watch'],
+        WatchAsk.fromJson,
+      ),
     );
   }
 
@@ -37642,6 +37650,37 @@ class ThreadList {
     if (host != null) {
       json['host'] = host;
     }
+    if (watch != null) {
+      json['watch'] = watch!.toJson();
+    }
+    return json;
+  }
+}
+
+/// WatchAsk is a request parked on Factory watch's session.
+class WatchAsk {
+  const WatchAsk({
+    required this.sessionID,
+    required this.pending,
+  });
+
+  final String sessionID;
+  final PendingRequest pending;
+
+  factory WatchAsk.fromJson(Map<String, dynamic> json) {
+    return WatchAsk(
+      sessionID: json['sessionId'] as String,
+      pending: _object(
+        json['pending'],
+        PendingRequest.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['sessionId'] = sessionID;
+    json['pending'] = pending.toJson();
     return json;
   }
 }

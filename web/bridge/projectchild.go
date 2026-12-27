@@ -510,6 +510,11 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 					}
 				}
 			}
+			if !pc.thread && (change == changePending || change == changeTurnEnded) && f.isCoordinatorRoot(pc.root) {
+				if svc := f.threads.Load(); svc != nil {
+					svc.changed()
+				}
+			}
 		}
 		f.installClassifier(child, reg, f.agentForSession)
 		pc.ready, pc.version = false, ""

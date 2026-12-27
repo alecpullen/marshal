@@ -54,6 +54,7 @@ var fixtureFiles = []string{
 	"statuslinks.json",
 	"stream.json",
 	"terminal.json",
+	"threads.json",
 	"usage.json",
 	"watches.json",
 }
@@ -116,6 +117,11 @@ var fixtureTypes = map[string]reflect.Type{
 	"SymbolDetail":       reflect.TypeOf(SymbolDetail{}),
 	"ThoughtDetail":      reflect.TypeOf(ThoughtDetail{}),
 	"TodoDetail":         reflect.TypeOf(TodoDetail{}),
+	// thread.go — a thread and what Factory watch's own conversation waits for.
+	"ThreadState": reflect.TypeOf(ThreadState("")),
+	"Thread":      reflect.TypeOf(Thread{}),
+	"ThreadList":  reflect.TypeOf(ThreadList{}),
+	"WatchAsk":    reflect.TypeOf(WatchAsk{}),
 	// review.go — a line comment on a diff and the thread it starts.
 	"ReviewComment":        reflect.TypeOf(ReviewComment{}),
 	"ReviewCommentRequest": reflect.TypeOf(ReviewCommentRequest{}),

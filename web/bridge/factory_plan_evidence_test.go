@@ -44,9 +44,27 @@ func TestPlanCommandsRefusesAShell(t *testing.T) {
 func TestUnplannedPathsAllowsStepFilesAndTouches(t *testing.T) {
 	plan := "## Task 1: one\n\n**Files:** `a/b.go:12`, `dir/`\n\n## Task 2: two\n\n**Files:** `c.go`\n"
 	changed := []string{"a/b.go", "dir/one.md", "dir/sub/two.txt", "c.go", "declared.txt", "other.go"}
-	got := factoryUnplannedPaths(plan, []string{"declared.txt"}, changed)
+	got := factoryUnplannedPaths("item-1", plan, []string{"declared.txt"}, changed)
 	if len(got) != 1 || got[0] != "other.go" {
 		t.Fatalf("unplanned = %v, want only other.go", got)
+	}
+}
+
+func TestUnplannedPathsAllowsTheItemsOwnFactoryFolder(t *testing.T) {
+	// The seed commit writes the plan, spec and approved inputs into the
+	// item's own folder on top of its base, so the diff the evidence reads
+	// always names them; they are the item's own files, never unplanned.
+	plan := "## Task 1: one\n\n**Files:** `a.go`\n"
+	changed := []string{
+		"a.go",
+		"docs/marshal-factory/item-1/plan.md",
+		"docs/marshal-factory/item-1/spec.md",
+		"docs/marshal-factory/item-1/inputs/docs/design.md",
+		"docs/marshal-factory/other-item/plan.md",
+	}
+	got := factoryUnplannedPaths("item-1", plan, nil, changed)
+	if len(got) != 1 || got[0] != "docs/marshal-factory/other-item/plan.md" {
+		t.Fatalf("unplanned = %v, want only the other item's file", got)
 	}
 }
 
@@ -54,7 +72,7 @@ func TestUnplannedPathsSkipsAnUnreadableEntry(t *testing.T) {
 	// An entry the touch normaliser refuses must not be read as matching
 	// everything: "../bad" is skipped, so every changed file is still judged.
 	plan := "## Task 1: one\n\n**Files:** `../bad`, `ok.go`\n"
-	got := factoryUnplannedPaths(plan, nil, []string{"ok.go", "other.go"})
+	got := factoryUnplannedPaths("item-1", plan, nil, []string{"ok.go", "other.go"})
 	if len(got) != 1 || got[0] != "other.go" {
 		t.Fatalf("unplanned = %v, want other.go unplanned", got)
 	}
@@ -183,6 +201,41 @@ func TestPrePushFailingPlanCommandDoesNotStopThePush(t *testing.T) {
 	}
 	if len(ev.Commands) != 1 || ev.Commands[0].Passed {
 		t.Fatalf("commands = %+v, want the failed command recorded", ev.Commands)
+	}
+}
+
+func TestPlanCommandsReadsOnlyTaskVerifyLines(t *testing.T) {
+	plan := "## Task 1: one\n\n**Verify:** `go test ./a/...`\n\n## Final verification\n\n**Verify:** `go test ./b/...`\n"
+	commands, unrunnable := factoryPlanCommands(plan)
+	if len(unrunnable) != 0 {
+		t.Fatalf("unrunnable = %v, want none", unrunnable)
+	}
+	if len(commands) != 1 || strings.Join(commands[0], " ") != "go test ./a/..." {
+		t.Fatalf("commands = %v, want only the task's own verify command", commands)
+	}
+}
+
+func TestPrePushRunsRunnablePlanCommandsBesideAnUnrunnableOne(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	script := writePassScript(t, "verify.sh", marker)
+	plan := "## Task 1: one\n\n**Files:** `impl.txt`\n\n**Verify:** `" + script + " arg` and `go test ./... && go vet ./...`\n"
+	out, _, _, _ := runEvidencePublish(t, plan, true, nil, func(work string) {
+		if err := os.WriteFile(filepath.Join(work, "impl.txt"), []byte("work\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	ev := out.PlanEvidence
+	if ev == nil {
+		t.Fatal("no plan evidence was taken")
+	}
+	if len(ev.Commands) != 1 || !ev.Commands[0].Passed || strings.Join(ev.Commands[0].Command, " ") != script+" arg" {
+		t.Fatalf("commands = %+v, want the runnable command to have run", ev.Commands)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the runnable plan command did not run: %v", err)
+	}
+	if ev.Checked {
+		t.Fatal("Checked = true although one command could not run by itself")
 	}
 }
 

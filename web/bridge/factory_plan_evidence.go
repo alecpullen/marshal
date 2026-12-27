@@ -33,12 +33,17 @@ func factoryPlanCommands(plan string) (commands [][]string, unrunnable []string)
 		seenBad[span] = true
 		unrunnable = append(unrunnable, span)
 	}
+	inTask := false
 	for n := 0; n < len(lines); n++ {
 		if fenced[n] {
 			continue
 		}
 		trimmed := strings.TrimSpace(lines[n])
-		if !strings.HasPrefix(trimmed, "**Verify") {
+		if strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "##\t") {
+			inTask = factoryPlanTaskHeading.MatchString(lines[n])
+			continue
+		}
+		if !inTask || !strings.HasPrefix(trimmed, "**Verify") {
 			continue
 		}
 		para := []string{}
@@ -115,11 +120,17 @@ func factorySplitCommandSpan(span string) ([]string, bool) {
 }
 
 // factoryUnplannedPaths lists the changed files no step's Files line and no
-// declared touch allows. An entry ending in "/" is a directory and everything
-// under it; a line reference on an entry is stripped; an entry the touch
-// normaliser refuses is skipped rather than allowed to match everything.
-func factoryUnplannedPaths(plan string, touches, changed []string) []string {
+// declared touch allows. The item's own factory folder (the plan, spec and
+// approved inputs the seed commit writes) is always allowed, because the diff
+// against the target base includes it and no step names it. An entry ending in
+// "/" is a directory and everything under it; a line reference on an entry is
+// stripped; an entry the touch normaliser refuses is skipped rather than
+// allowed to match everything.
+func factoryUnplannedPaths(itemID, plan string, touches, changed []string) []string {
 	var allowed []string
+	if itemID = strings.TrimSpace(itemID); itemID != "" {
+		allowed = append(allowed, "docs/marshal-factory/"+itemID+"/**")
+	}
 	for _, step := range factoryPlanSteps(plan) {
 		for _, raw := range step.Files {
 			entry := strings.TrimSpace(factoryPlanLineRef.ReplaceAllString(strings.TrimSpace(raw), ""))
@@ -193,7 +204,7 @@ func (h *factoryLocalHost) factoryPrePushPlanEvidence(ctx context.Context, item 
 	if err != nil {
 		return nil
 	}
-	unplanned := factoryUnplannedPaths(plan, config.Touches, changed)
+	unplanned := factoryUnplannedPaths(item.ID, plan, config.Touches, changed)
 	ev := &FactoryPlanEvidence{BaseSHA: base, HeadSHA: head, UnplannedCount: len(unplanned)}
 	if len(unplanned) > 20 {
 		ev.Unplanned = append([]string(nil), unplanned[:20]...)
@@ -208,9 +219,9 @@ func (h *factoryLocalHost) factoryPrePushPlanEvidence(ctx context.Context, item 
 	}
 	commands, unrunnable := factoryPlanCommands(plan)
 	ev.Checked = false
-	if len(unrunnable) > 0 {
-		return ev
-	}
+	// The runnable commands still run when another cannot: the list of what
+	// ran is what the item's page and the pull request show, and Checked stays
+	// false because one command could not run by itself.
 	allPassed := len(commands) > 0
 	for _, argv := range commands {
 		res := factoryRunPrePushCheck(ctx, dir, &FactoryPrePushCheck{Command: argv}, base)
@@ -221,7 +232,7 @@ func (h *factoryLocalHost) factoryPrePushPlanEvidence(ctx context.Context, item 
 			break
 		}
 	}
-	ev.Checked = allPassed
+	ev.Checked = allPassed && len(unrunnable) == 0
 	stateHead, _, _, dirty, err := h.git.state(ctx, dir)
 	if err != nil || stateHead != head || dirty {
 		return nil

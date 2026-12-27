@@ -56,8 +56,9 @@ type FactoryOverviewReview struct {
 	SkipIfClean bool `json:"skipIfClean"`
 	// Suggested says the plan asks for it.
 	Suggested bool `json:"suggested,omitempty"`
-	// CanChange is false once the item is ready.
-	CanChange bool `json:"canChange,omitempty"`
+	// CanChange is false once the item is ready. It has no omitempty, so a
+	// ready item's false reaches the Studio instead of being read as absent.
+	CanChange bool `json:"canChange"`
 	// Commands is what the factory will run itself; Unrunnable is what it cannot.
 	Commands   []string `json:"commands,omitempty"`
 	Unrunnable []string `json:"unrunnable,omitempty"`

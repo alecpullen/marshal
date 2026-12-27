@@ -3697,14 +3697,19 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				if reason == "" {
 					reason = "no check passed on this head"
 				}
+				// A skip recorded earlier at this head no longer holds when the
+				// same head goes to the review anyway: the page and the pull
+				// request must not say "not reviewed" beside a review.
+				if r.ReviewSkip != nil && r.ReviewSkip.HeadSHA == r.HeadSHA {
+					r.ReviewSkip = nil
+				}
 				factoryNoteReviewNotSkipped(&i, r.HeadSHA, reason, now)
 			case ciState == "waiting":
 				i.State = "checking"
 				return i, nil, nil
 			default:
 				r.ReviewSkip = &FactoryReviewSkip{HeadSHA: r.HeadSHA, At: now}
-				i.History = append(i.History, FactoryEvent{At: now, Kind: "review_skipped",
-					Message: "not reviewed, by your choice: every step done, only planned files changed, and the checks passed"})
+				factoryNoteReviewSkipped(&i, r.HeadSHA, now)
 				kind = "set_ready"
 				role = ""
 			}

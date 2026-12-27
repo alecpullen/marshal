@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,6 +224,45 @@ func TestReviewRunsWhenChecksFailed(t *testing.T) {
 func TestReviewRunsWhenAnEarlierRoundWasReviewed(t *testing.T) {
 	reviewRunsWhen(t, func(i *FactoryItem, _ *FactoryObservation) {
 		i.Rounds = append([]FactoryRound{{Number: 0, ApprovalRevision: 1, HeadSHA: "old", Review: &FactoryReport{Outcome: "complete", InputsAccessible: true, Findings: []ReviewFinding{}}}}, i.Rounds...)
+	})
+}
+
+func TestReviewRunsWhenTheApprovalChanged(t *testing.T) {
+	// The round's approval is no longer the newest one: its plan match and
+	// evidence were taken against the plan that stood before, so the skip is
+	// not recorded and the round goes to the normal review.
+	reviewRunsWhen(t, func(i *FactoryItem, _ *FactoryObservation) {
+		last := i.Approvals[len(i.Approvals)-1]
+		last.Revision++
+		i.Approvals = append(i.Approvals, last)
+	})
+}
+
+func TestReviewSkipNotedOncePerHead(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	i := FactoryItem{}
+	factoryNoteReviewSkipped(&i, "head", now)
+	factoryNoteReviewSkipped(&i, "head", now)
+	i.History = append(i.History, FactoryEvent{Kind: "review_skipped", Message: "not reviewed at another-head, by your choice"})
+	factoryNoteReviewSkipped(&i, "head", now)
+	n := 0
+	for _, ev := range i.History {
+		if ev.Kind == "review_skipped" && strings.Contains(ev.Message, "head") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("review_skipped entries naming heads = %d, want one per head", n)
+	}
+}
+
+func TestReviewRunsWhenChecksFailAfterASkip(t *testing.T) {
+	// A skip recorded earlier at this head is cleared when the same head goes
+	// to the review anyway, so the page cannot say both.
+	reviewRunsWhen(t, func(i *FactoryItem, obs *FactoryObservation) {
+		i.Rounds[0].ReviewSkip = &FactoryReviewSkip{HeadSHA: "head"}
+		i.Rounds[0].PlanEvidence.Checked = false
+		obs.CI = &FactoryCI{HeadSHA: "head", Complete: true, Checks: []FactoryCheck{{Key: conflictCheck, SHA: "head", Status: "completed", Conclusion: "failure"}}}
 	})
 }
 

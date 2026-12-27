@@ -306,11 +306,16 @@ class OverviewReview extends StatefulWidget {
     super.key,
     required this.review,
     this.onChanged,
+    this.busy = false,
     this.onSendingChanged,
   });
 
   final FactoryOverviewReview review;
   final Future<void> Function(bool skipIfClean)? onChanged;
+
+  /// Whether a change to the same choice is already being sent, from this
+  /// switch or the other place the page draws it, so it cannot be sent twice.
+  final bool busy;
   final ValueChanged<bool>? onSendingChanged;
 
   @override
@@ -322,9 +327,19 @@ class _OverviewReviewState extends State<OverviewReview> {
   bool? _pending;
   String? _error;
 
+  @override
+  void didUpdateWidget(OverviewReview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The switch shows the choice it sent until the daemon's answer arrives;
+    // a refused change already put it back.
+    if (_pending != null && widget.review.skipIfClean == _pending) {
+      _pending = null;
+    }
+  }
+
   Future<void> _toggle(bool value) async {
     final onChanged = widget.onChanged;
-    if (onChanged == null || _sending) return;
+    if (onChanged == null || _sending || widget.busy) return;
     setState(() {
       _sending = true;
       _pending = value;
@@ -333,7 +348,6 @@ class _OverviewReviewState extends State<OverviewReview> {
     widget.onSendingChanged?.call(true);
     try {
       await onChanged(value);
-      if (mounted) setState(() => _pending = null);
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -351,8 +365,9 @@ class _OverviewReviewState extends State<OverviewReview> {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final review = widget.review;
-    final canChange = review.canChange ?? true;
-    final enabled = canChange && widget.onChanged != null && !_sending;
+    final canChange = review.canChange;
+    final enabled =
+        canChange && widget.onChanged != null && !_sending && !widget.busy;
     final commands = review.commands ?? const <String>[];
     final unrunnable = review.unrunnable ?? const <String>[];
     final line = review.line?.trim() ?? '';
@@ -373,7 +388,9 @@ class _OverviewReviewState extends State<OverviewReview> {
             Toggle(
               value: _pending ?? review.skipIfClean,
               onChanged: enabled ? _toggle : null,
-              tooltip: 'Skip the review if everything passes',
+              tooltip: canChange
+                  ? 'Skip the review if everything passes'
+                  : 'This cannot change once the item is ready.',
             ),
           ],
         ),
@@ -421,7 +438,7 @@ class _OverviewReviewState extends State<OverviewReview> {
         ],
         if (_error != null) ...[
           const SizedBox(height: Space.s8),
-          Text(_error!, style: e.small.tint(e.warn)),
+          Text(_error!, style: e.small.tint(e.err)),
         ],
       ],
     );

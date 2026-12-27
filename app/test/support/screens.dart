@@ -6396,6 +6396,50 @@ final screens = <ScreenCase>[
           ),
       },
     ),
+  // The draft's approval card carries the same Review switch as the page
+  // (review option, task 6 step 5), so the card's copy of the switch, its
+  // plan-suggested line and its commands are rendered too.
+  ScreenCase(
+    name: 'work item · review option draft card',
+    ready: () => overviewScreen(
+      OverviewStage.review,
+      item: factoryItem(
+        id: 'wo-overview',
+        title: 'A thread follows its work items',
+        state: 'draft',
+        plan: '## Task 1: one\nDo it.\n',
+      ),
+      review: overviewReviewFixture(
+        skipIfClean: true,
+        suggested: true,
+        canChange: true,
+        commands: ['go test ./pkg/...'],
+      ),
+      onSetReview: (_) async {},
+      onApprove: () async {},
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => overviewScreen(
+          OverviewStage.review,
+          item: factoryItem(
+            id: 'wo-overview',
+            title: 'A thread follows its work items',
+            state: 'draft',
+            plan: '## Task 1: one\nDo it.\n',
+          ),
+          review: overviewReviewFixture(
+            skipIfClean: true,
+            suggested: true,
+            canChange: true,
+            commands: ['go test ./pkg/...'],
+          ),
+          onSetReview: (_) async {},
+          onApprove: () async {},
+          state: kind,
+        ),
+    },
+  ),
   // A held item's page (factory hold D18): who has it comes first, in each of
   // the ways it can be told.
   for (final (name, held) in const [

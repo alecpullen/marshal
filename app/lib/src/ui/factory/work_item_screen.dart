@@ -531,6 +531,16 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// state at 390 and 1440 in the theme in force.
   bool _showAllPictures = false;
 
+  /// Whether a change to the review choice is being sent from either place the
+  /// page draws the switch (the page's Review part and the draft's approval
+  /// card): the approval waits for it and neither switch sends a second one.
+  bool _reviewSending = false;
+
+  void _setReviewSending(bool sending) {
+    if (!mounted || _reviewSending == sending) return;
+    setState(() => _reviewSending = sending);
+  }
+
   /// The asks' decisions and what the person has begun on them: the one
   /// builder of an ask's actions, which the page's header and the card both
   /// draw, and the state that must outlive the card (a typed answer, a form, a
@@ -939,7 +949,12 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         ],
         if (data.review case final review?) ...[
           const SizedBox(height: Space.s24),
-          OverviewReview(review: review, onChanged: widget.onSetReview),
+          OverviewReview(
+            review: review,
+            onChanged: widget.onSetReview,
+            busy: _reviewSending,
+            onSendingChanged: _setReviewSending,
+          ),
         ],
         if (data.rounds.isNotEmpty) ...[
           const SizedBox(height: Space.s24),
@@ -1037,6 +1052,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       onApprove: widget.onApprove,
       overviewReview: _overviewed ? widget.overview?.data?.review : null,
       onSetReview: widget.onSetReview,
+      reviewSending: _reviewSending,
+      onReviewSendingChanged: _setReviewSending,
       onAnswer: widget.onAnswer,
       onRetryWork: widget.onRetryWork,
       onReconcile: widget.onReconcile,

@@ -191,6 +191,8 @@ class ItemAsks extends StatefulWidget {
     this.onApprove,
     this.overviewReview,
     this.onSetReview,
+    this.reviewSending = false,
+    this.onReviewSendingChanged,
     this.onAnswer,
     this.onRetryWork,
     this.onReconcile,
@@ -296,6 +298,12 @@ class ItemAsks extends StatefulWidget {
 
   /// Chooses whether the review is skipped when everything passes.
   final Future<void> Function(bool skipIfClean)? onSetReview;
+
+  /// Whether a change to the review choice is already being sent, and who to
+  /// tell while this card's switch sends one: the page keeps one answer so the
+  /// approval waits for a change sent from either switch.
+  final bool reviewSending;
+  final ValueChanged<bool>? onReviewSendingChanged;
 
   /// Answers the decision with the person's words.
   final Future<void> Function(String answer)? onAnswer;
@@ -568,7 +576,6 @@ class ItemAskController extends ChangeNotifier {
   /// The brief the person typed for a delivery choice, kept after the sheet
   /// closed so deciding again costs no retyping.
   String _deliveryBrief = '';
-  bool _reviewSending = false;
 
   /// What the retry's fields open with: the stop's recommended brief when
   /// the factory recommended a retry with one, else the bridge's suggested
@@ -636,7 +643,7 @@ class ItemAskController extends ChangeNotifier {
     final merging =
         ask.kind == model.AskKind.completion && _w.item.mergePhase != null;
     final reviewSending =
-        ask.kind == model.AskKind.approvalDraft && _reviewSending;
+        ask.kind == model.AskKind.approvalDraft && _w.reviewSending;
     return _action(
       context,
       ask,
@@ -894,7 +901,7 @@ class ItemAskController extends ChangeNotifier {
     final merging =
         ask.kind == model.AskKind.completion && _w.item.mergePhase != null;
     final reviewSending =
-        ask.kind == model.AskKind.approvalDraft && _reviewSending;
+        ask.kind == model.AskKind.approvalDraft && _w.reviewSending;
     final enabled = !pending && !merging && !reviewSending;
     final waiting = relativeAgeWords(_w.now, ask.since);
     final body = ask.body.trim();
@@ -934,7 +941,8 @@ class ItemAskController extends ChangeNotifier {
         OverviewReview(
           review: _w.overviewReview!,
           onChanged: _w.onSetReview,
-          onSendingChanged: (sending) => _set(() => _reviewSending = sending),
+          busy: _w.reviewSending,
+          onSendingChanged: _w.onReviewSendingChanged,
         ),
       ],
       if (convergence != null) ConvergenceFindings(view: convergence),

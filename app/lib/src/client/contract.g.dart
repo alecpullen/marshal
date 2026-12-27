@@ -16217,6 +16217,7 @@ class FactoryItemSummary {
     this.blockedQueuedCount,
     this.blockedQueuedIDs,
     this.signals,
+    this.reviewChoice,
   });
 
   final String id;
@@ -16299,6 +16300,9 @@ class FactoryItemSummary {
   /// or one repair round left before the cap. Computed read-only from the
   /// journal.
   final List<FactorySignal>? signals;
+  /// ReviewChoice is the person's choice to skip the review when everything
+  /// passes, as the item carries it, so a list surface shows it too.
+  final FactoryReviewChoice? reviewChoice;
 
   factory FactoryItemSummary.fromJson(Map<String, dynamic> json) {
     return FactoryItemSummary(
@@ -16405,6 +16409,10 @@ class FactoryItemSummary {
         json['signals'],
         (value) => _object(value, FactorySignal.fromJson),
       ),
+      reviewChoice: _objectOrNull(
+        json['reviewChoice'],
+        FactoryReviewChoice.fromJson,
+      ),
     );
   }
 
@@ -16495,6 +16503,9 @@ class FactoryItemSummary {
       json['signals'] = [
         for (final value in signals!) value.toJson(),
       ];
+    }
+    if (reviewChoice != null) {
+      json['reviewChoice'] = reviewChoice!.toJson();
     }
     return json;
   }
@@ -20720,7 +20731,7 @@ class FactoryOverviewReview {
   const FactoryOverviewReview({
     required this.skipIfClean,
     this.suggested,
-    this.canChange,
+    required this.canChange,
     this.commands,
     this.unrunnable,
     this.line,
@@ -20729,8 +20740,9 @@ class FactoryOverviewReview {
   final bool skipIfClean;
   /// Suggested says the plan asks for it.
   final bool? suggested;
-  /// CanChange is false once the item is ready.
-  final bool? canChange;
+  /// CanChange is false once the item is ready. It has no omitempty, so a
+  /// ready item's false reaches the Studio instead of being read as absent.
+  final bool canChange;
   /// Commands is what the factory will run itself; Unrunnable is what it cannot.
   final List<String>? commands;
   final List<String>? unrunnable;
@@ -20741,7 +20753,7 @@ class FactoryOverviewReview {
     return FactoryOverviewReview(
       skipIfClean: json['skipIfClean'] as bool,
       suggested: json['suggested'] as bool?,
-      canChange: json['canChange'] as bool?,
+      canChange: json['canChange'] as bool,
       commands: _listOrNull(
         json['commands'],
         (value) => value as String,
@@ -20760,9 +20772,7 @@ class FactoryOverviewReview {
     if (suggested != null) {
       json['suggested'] = suggested;
     }
-    if (canChange != null) {
-      json['canChange'] = canChange;
-    }
+    json['canChange'] = canChange;
     if (commands != null) {
       json['commands'] = commands!;
     }

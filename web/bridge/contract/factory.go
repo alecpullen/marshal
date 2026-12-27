@@ -2098,6 +2098,9 @@ type FactoryItemSummary struct {
 	// or one repair round left before the cap. Computed read-only from the
 	// journal.
 	Signals []FactorySignal `json:"signals,omitempty"`
+	// ReviewChoice is the person's choice to skip the review when everything
+	// passes, as the item carries it, so a list surface shows it too.
+	ReviewChoice *FactoryReviewChoice `json:"reviewChoice,omitempty"`
 }
 
 // FactoryItemPage is the paged answer for `GET /api/factory/items?view=summary

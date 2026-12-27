@@ -209,11 +209,19 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 			if r.Review != nil {
 				out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the update merged the target branch without changing the item's own patches"}
 			}
-			if r.PlanEvidence != nil {
+			if r.PlanEvidence != nil && (out.PlanEvidence == nil || out.PlanEvidence.HeadSHA != head) {
+				// Fresh evidence the update's own PrePush took on the pushed
+				// head stands as it is; the carried evidence applies only when
+				// there is none. A head that did not move keeps the test
+				// result it had; one the merge moved is checked out again with
+				// no test result, so it needs an automatic check or a review
+				// (R6).
 				ev := *r.PlanEvidence
 				ev.BaseSHA, ev.HeadSHA = target, head
-				ev.Checked = false
-				ev.Commands = nil
+				if head != oldHead {
+					ev.Checked = false
+					ev.Commands = nil
+				}
 				out.PlanEvidence = &ev
 			}
 		}

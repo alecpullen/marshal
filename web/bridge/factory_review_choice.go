@@ -66,6 +66,12 @@ func factoryRoundHasPassedCheck(r FactoryRound) bool {
 // left for a person, and whether the factory saw a check pass on this head. A
 // check still waiting is not yet a reason.
 func factoryReviewSkipBlocked(i FactoryItem, r FactoryRound) string {
+	if !factoryRevisionCurrent(i, r.ApprovalRevision) {
+		// A round whose approval is no longer current is judged and made ready
+		// only under a current one: its evidence and plan match were taken
+		// against the plan that stood before.
+		return "the approval changed"
+	}
 	for _, rr := range i.Rounds {
 		if rr.Review != nil || rr.CarriedReviewFrom != "" {
 			return "an earlier round was reviewed"
@@ -114,6 +120,21 @@ func factoryReviewSkipBlocked(i FactoryItem, r FactoryRound) string {
 		return ""
 	}
 	return "no check passed on this head"
+}
+
+// factoryNoteReviewSkipped appends one review_skipped history entry per head:
+// the same head derived again does not repeat it.
+func factoryNoteReviewSkipped(i *FactoryItem, head string, now time.Time) {
+	if head == "" {
+		return
+	}
+	for _, ev := range i.History {
+		if ev.Kind == "review_skipped" && strings.Contains(ev.Message, head) {
+			return
+		}
+	}
+	i.History = append(i.History, FactoryEvent{At: now, Kind: "review_skipped",
+		Message: "not reviewed at " + head + ", by your choice: every step done, only planned files changed, and the checks passed"})
 }
 
 // factoryNoteReviewNotSkipped appends one review_not_skipped history entry per

@@ -357,7 +357,7 @@ Widget overviewScreen(
 FactoryOverviewReview overviewReviewFixture({
   bool skipIfClean = false,
   bool? suggested,
-  bool? canChange,
+  bool canChange = true,
   List<String>? commands,
   List<String>? unrunnable,
   String? line,

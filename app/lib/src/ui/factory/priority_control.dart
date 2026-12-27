@@ -58,6 +58,36 @@ class PriorityPill extends StatelessWidget {
   }
 }
 
+/// The four tiers as menu choices, the one in force selected. The picker and a
+/// queued row's menu both use it.
+List<MenuChoice> priorityChoices(
+  PriorityInfo info,
+  ValueChanged<FactoryPriority> onSelect, {
+  String Function(FactoryPriority tier)? orderOf,
+}) => [
+  for (final tier in FactoryPriority.values)
+    MenuChoice(
+      tier.label,
+      _prioritySecondLine(tier, orderOf),
+      onSelect: () => onSelect(tier),
+      selected: tier == info.effective,
+    ),
+];
+
+/// A tier's second line: its order in words when [orderOf] gives one, else its
+/// own explanation. Urgent is the same list as High, ahead of everything.
+String _prioritySecondLine(
+  FactoryPriority tier,
+  String Function(FactoryPriority tier)? orderOf,
+) {
+  if (orderOf == null) return tier.explanation;
+  if (tier == FactoryPriority.urgent) {
+    return 'Same list as High, ahead of everything';
+  }
+  final words = orderOf(tier);
+  return words.isEmpty ? tier.explanation : words;
+}
+
 /// The control that sets one item's own priority (factory queue priority D5,
 /// D8): a menu of the four tiers, each with its one-line explanation, anchored
 /// on a button that shows the tier in force.
@@ -100,18 +130,6 @@ class PriorityPickerMenu extends StatelessWidget {
   /// item keeps its read-only fact.
   final VoidCallback? onOrder;
 
-  /// A tier's second line: its order in words when [orderOf] gives one, else its
-  /// own explanation. Urgent is the same list as High, ahead of everything.
-  String _secondLine(FactoryPriority tier) {
-    final of = orderOf;
-    if (of == null) return tier.explanation;
-    if (tier == FactoryPriority.urgent) {
-      return 'Same list as High, ahead of everything';
-    }
-    final words = of(tier);
-    return words.isEmpty ? tier.explanation : words;
-  }
-
   @override
   Widget build(BuildContext context) {
     final select = onSelect;
@@ -141,14 +159,7 @@ class PriorityPickerMenu extends StatelessWidget {
     }
     return Menu(
       choices: [
-        if (select != null)
-          for (final tier in FactoryPriority.values)
-            MenuChoice(
-              tier.label,
-              _secondLine(tier),
-              onSelect: () => select(tier),
-              selected: orderOf != null && tier == info.effective,
-            ),
+        if (select != null) ...priorityChoices(info, select, orderOf: orderOf),
         ...extraChoices,
         if (onOrder case final open?)
           MenuChoice.place('Change the order', onSelect: open),

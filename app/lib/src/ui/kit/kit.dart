@@ -94,6 +94,7 @@ export 'pr_card.dart';
 export 'progress_lines.dart';
 export 'property_list.dart';
 export 'provider_block.dart';
+export 'rank_drag.dart';
 export 'ranked_list.dart';
 export 'row_motion.dart';
 export 'rows.dart';

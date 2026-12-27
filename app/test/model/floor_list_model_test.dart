@@ -7,7 +7,7 @@ import 'package:marshal_app/src/model/overview_model.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/work_item_model.dart'
-    show Stage, completeLabel, statusOfItem;
+    show completeLabel, statusOfItem;
 
 import 'support.dart';
 
@@ -782,90 +782,6 @@ void main() {
     });
   });
 
-  group('stage', () {
-    test("stage grouping keeps the assembly line's order", () {
-      final orders = ordersOf([
-        itemWaiting('item-plan', state: 'draft'),
-        itemWaiting('item-implement', state: 'implementing'),
-        itemWaiting('item-checks', state: 'checking'),
-        itemWaiting('item-review', state: 'reviewing'),
-        itemWaiting('item-ready', state: 'ready'),
-        itemWaiting('item-queued', waitingOn: 'lane', state: 'queued'),
-      ]);
-      // Every item waits on a party that is not the scheduler's, so each is
-      // drawn in its own stage's group; the queued one is the scheduler's.
-      const waiting = {
-        'item-plan': 'person',
-        'item-implement': 'worker',
-        'item-checks': 'checks',
-        'item-review': 'worker',
-        'item-ready': 'person',
-        'item-queued': 'lane',
-      };
-      final statuses = {
-        for (final order in orders)
-          (order.host, order.item.id): statusOf(
-            id: order.item.id,
-            waitingOn: waiting[order.item.id],
-            waitingSince: now
-                .subtract(const Duration(hours: 1))
-                .toIso8601String(),
-          ),
-      };
-
-      final groups = floorListGroups(
-        orders,
-        statuses,
-        FloorGrouping.stage,
-        now,
-      );
-
-      expect(groups.map((group) => group.title), [
-        'Plan',
-        'Implement',
-        'Checks',
-        'Review',
-        'Ready',
-        'Queued',
-      ]);
-      expect(groups.map((group) => group.key), [
-        'stage:plan',
-        'stage:implement',
-        'stage:checks',
-        'stage:review',
-        'stage:ready',
-        'stage:queued',
-      ]);
-    });
-
-    test('a queued item is grouped by the scheduler, not by its stage', () {
-      final orders = ordersOf([
-        itemWaiting('item-waiting', state: 'implementing', waitingOn: 'need'),
-      ]);
-      final statuses = {
-        ('strix', 'item-waiting'): statusOf(
-          id: 'item-waiting',
-          waitingOn: 'need',
-          waitingSince: now
-              .subtract(const Duration(hours: 1))
-              .toIso8601String(),
-        ),
-      };
-
-      final groups = floorListGroups(
-        orders,
-        statuses,
-        FloorGrouping.stage,
-        now,
-      );
-
-      expect(groups.single.title, 'Queued');
-      // The row still says the stage it is at: stage is a fact about the item
-      // in every grouping (D3, D4).
-      expect(groups.single.rows.single.order.stage, Stage.implement);
-    });
-  });
-
   group('health line', () {
     test('a stopped scheduler is reported', () {
       final line = floorHealthLine(scheduler: 'stopped');
@@ -956,14 +872,14 @@ void main() {
   });
 
   group('folded groups', () {
-    test('queued and merged fold at every width', () {
+    test('merged folds at every width and queued does not', () {
       final folded = defaultFloorFolded(const [
         FloorListGroup(key: 'you', title: 'Waiting on you', rows: []),
         FloorListGroup(key: 'queued', title: 'Queued', rows: []),
         FloorListGroup(key: 'merged', title: 'Merged today', rows: []),
       ], narrow: false);
 
-      expect(folded, {'queued', 'merged'});
+      expect(folded, {'merged'});
     });
 
     test('a narrow list folds the programmes that block nobody', () {
@@ -990,22 +906,19 @@ void main() {
         FloorListGroup(key: 'you', title: 'Waiting on you', rows: []),
         FloorListGroup(key: 'queued', title: 'Queued', rows: []),
         FloorListGroup(key: 'merged', title: 'Merged today', rows: []),
-        FloorListGroup(key: 'stage:queued', title: 'Queued', rows: []),
       ];
 
-      // A person opened Queued and said nothing about the rest.
-      final stored = floorFoldedValue({'queued': false});
-      expect(stored, 'queued:0');
+      // A person opened Merged today and said nothing about the rest.
+      final stored = floorFoldedValue({'merged': false});
+      expect(stored, 'merged:0');
 
       final folded = resolvedFloorFolded(
         groups,
         narrow: false,
         overrides: floorFoldedOf(stored),
       );
-      // Their choice holds, every group they did not touch keeps its default —
-      // including Stage's own Queued, which is a different key.
-      expect(folded, isNot(contains('queued')));
-      expect(folded, containsAll(['merged', 'stage:queued']));
+      // Their choice holds, every group they did not touch keeps its default.
+      expect(folded, isNot(contains('merged')));
     });
 
     test('a key of its own may carry a colon', () {
@@ -1189,7 +1102,7 @@ void main() {
       expect(groups.single.rows.first.nowLine, 'Ready to merge');
     });
 
-    test('Programme and Stage groupings are unchanged', () {
+    test('the Programme grouping is unchanged', () {
       final orders = ordersOf([itemWaiting('item-ready', state: 'ready')]);
       final statuses = {
         ('strix', 'item-ready'): statusOf(
@@ -1198,15 +1111,6 @@ void main() {
         ),
       };
 
-      expect(
-        floorListGroups(
-          orders,
-          statuses,
-          FloorGrouping.stage,
-          now,
-        ).map((group) => group.key),
-        ['stage:ready'],
-      );
       expect(
         floorListGroups(
           orders,

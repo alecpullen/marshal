@@ -61,7 +61,6 @@ import '../../model/tui_command.dart';
 import '../../model/worker_follow.dart';
 import '../../model/work_item_model.dart'
     show WorkItemView, isHistoricalItem, retryModelChoices, threadOfItem;
-import '../floor/floor_queue.dart' show FloorQueueView;
 import '../floor/floor_screen.dart';
 import '../floor/worker_page.dart';
 import '../factory/approve_together_sheet.dart';
@@ -1715,13 +1714,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   String? _floorProjectFilter;
   String? _floorHostFilter;
 
-  /// How the Floor's attention list groups its rows (floor-attention D4) and
-  /// which groups a person has folded (D10). Both are this device's, read from
-  /// and kept in the preference store, so a reload opens on the same list.
-  late FloorGrouping _floorGrouping = floorGroupingOf(
-    widget.services.preferences.readPreference?.call(floorGroupingPreference),
-  );
-
+  /// Which groups of the Floor's attention list a person has folded (D10). It
+  /// is this device's, read from and kept in the preference store, so a reload
+  /// opens on the same list.
   /// The device's choice of Now's view on a phone: 'list' or 'triage' (R6 T3),
   /// kept in the preference store like the Floor's grouping.
   late String _nowMode =
@@ -1799,7 +1794,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Timeline reads every shown item's timeline (D8), so the reads follow this
   /// rather than running on every poll for every row.
   FloorView _floorView = FloorView.list;
-  FloorQueueView _floorQueueView = FloorQueueView.waiting;
   String? _floorQueueChain;
 
   /// The host scope the shell's switcher names, or null for every host: what
@@ -2822,8 +2816,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   FloorView? _workViewOf(Place place) {
     if (place.kind != PlaceKind.floor) return null;
     return switch (place.workView) {
-      'timeline' => FloorView.timeline,
-      'queue' => FloorView.queue,
+      'factory' || 'timeline' => FloorView.factory,
       _ => FloorView.list,
     };
   }
@@ -2839,8 +2832,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       id: item?.id,
       view: switch (view) {
         FloorView.list => null,
-        FloorView.timeline => 'timeline',
-        FloorView.queue => 'queue',
+        FloorView.factory => 'factory',
       },
     );
     if (next == _place) return;
@@ -3317,8 +3309,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         floorQueueChain: _floorQueueChain,
         floorRange: _floorRange,
         floorView: _floorView,
-        floorQueueView: _floorQueueView,
-        floorGrouping: _floorGrouping,
         floorFoldOverrides: _floorFoldOverrides,
         read: _read,
         failure: _failure,
@@ -3346,13 +3336,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         onNewWorkOrder: (floorModel) => unawaited(
           _openNewWorkItemSheet(navigation, selected: floorModel.selectedOrder),
         ),
-        onGrouping: (grouping) {
-          setState(() => _floorGrouping = grouping);
-          widget.services.preferences.writePreference?.call(
-            floorGroupingPreference,
-            grouping.name,
-          );
-        },
         onFolded: (overrides) {
           setState(() => _floorFoldOverrides = overrides);
           widget.services.preferences.writePreference?.call(
@@ -3369,7 +3352,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         },
         onViewChanged: _writeWorkView,
         onQueueChainChanged: (id) => _floorQueueChain = id,
-        onQueueViewChanged: (view) => _floorQueueView = view,
         onSelectProject: (project) =>
             setState(() => _floorProjectFilter = project),
         onSelectHost: (host) => setState(() {

@@ -4,7 +4,6 @@ import '../tokens.dart';
 import 'cut_text.dart';
 import 'dot.dart';
 import 'hairline.dart';
-import 'label.dart';
 import 'press.dart';
 import 'segments.dart';
 import 'surface.dart';
@@ -62,6 +61,7 @@ class RackSlotData {
     this.childrenOpen = false,
     this.onToggleChildren,
     this.lane = false,
+    this.laneNumber,
     this.parked = false,
   });
 
@@ -118,6 +118,10 @@ class RackSlotData {
   /// Whether the slot is a lane of the host's queue — held by an order or free —
   /// rather than a worker. A lane is drawn as a compact chip.
   final bool lane;
+
+  /// The lane this row is, set on a free or held lane and on the worker in one,
+  /// so a lane is one row, never a chip and a card.
+  final int? laneNumber;
 
   /// Whether the worker is parked: its runtime stopped and its session saved.
   /// Parked workers are not drawn among the running ones; the rack folds them
@@ -191,6 +195,31 @@ class RackChildData {
   final VoidCallback? onTap;
 }
 
+/// The lanes and workers of one host. [name] is null when there is one host,
+/// and then no heading is drawn.
+@immutable
+class RackGroupData {
+  const RackGroupData({
+    this.name,
+    this.facts = '',
+    this.notes = const [],
+    this.lost = false,
+    required this.slots,
+  });
+
+  final String? name;
+
+  /// "4 lanes · 3 held".
+  final String facts;
+
+  /// Whether it can be reached, and its capacity, in words.
+  final List<String> notes;
+
+  /// Draws the first note in `err`: the host cannot be reached.
+  final bool lost;
+  final List<RackSlotData> slots;
+}
+
 /// The Factory Floor's worker rack (factory-floor.md §5): one summary line
 /// that opens into the running workers, the lanes as compact chips and, last, a
 /// group of the parked workers that is closed until it is opened.
@@ -204,7 +233,7 @@ class WorkerRack extends StatelessWidget {
   const WorkerRack({
     super.key,
     required this.label,
-    required this.slots,
+    required this.groups,
     this.summary = '',
     this.open = true,
     this.onToggle,
@@ -220,7 +249,7 @@ class WorkerRack extends StatelessWidget {
   final bool pinHeader;
 
   final String label;
-  final List<RackSlotData> slots;
+  final List<RackGroupData> groups;
 
   /// The one line the rack says about itself after its label: how many lanes
   /// are busy, how many workers run and how many are parked. It is what a
@@ -300,10 +329,17 @@ class WorkerRack extends StatelessWidget {
   /// What needs a person's eye, when the rack is closed and cannot show it: the
   /// worst status among the workers that are not parked, or null when none is
   /// worse than running.
+  Iterable<RackSlotData> get _allSlots sync* {
+    for (final group in groups) {
+      yield* group.slots;
+    }
+  }
+
   Status? get _attention {
     var found = false;
-    for (final slot in slots) {
-      if (slot.lane || slot.parked) continue;
+    for (final slot in _allSlots) {
+      if (slot.parked) continue;
+      if (slot.laneNumber != null && slot.lane) continue;
       if (slot.status == Status.needsYou) return Status.needsYou;
       if (slot.status == Status.failed) found = true;
     }
@@ -384,46 +420,24 @@ class WorkerRack extends StatelessWidget {
 
   List<Widget> _body(BuildContext context, {required bool compact}) {
     final e = Ember.of(context);
-    final live = [
-      for (final slot in slots)
-        if (!slot.lane && !slot.parked) slot,
-    ];
-    final lanes = [
-      for (final slot in slots)
-        if (slot.lane) slot,
-    ];
     final parked = [
-      for (final slot in slots)
+      for (final slot in _allSlots)
         if (slot.parked) slot,
     ];
-    return [
+    final anyLive = _allSlots.any((slot) => !slot.parked && !slot.lane);
+    final anyLane = _allSlots.any(
+      (slot) => slot.laneNumber != null && !slot.parked,
+    );
+    final out = <Widget>[
       const SizedBox(height: Space.s4),
-      if (live.isEmpty)
+      if (!anyLive && !anyLane)
         Padding(
           padding: const EdgeInsets.only(bottom: Space.s8),
           child: Text(empty, style: e.small.tint(e.muted)),
-        )
-      else if (compact)
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final (i, slot) in live.indexed) ...[
-              if (i > 0) const SizedBox(height: Space.s8),
-              _WorkerCard(slot, compact: true),
-            ],
-          ],
-        )
-      else
-        Wrap(
-          spacing: Space.s8,
-          runSpacing: Space.s8,
-          children: [
-            for (final slot in live) _WorkerCard(slot, compact: false),
-          ],
         ),
-      if (lanes.isNotEmpty) ...[
-        const SizedBox(height: Space.s12),
-        _lanes(context, lanes, compact: compact),
+      for (final (index, group) in groups.indexed) ...[
+        if (index > 0) const SizedBox(height: Space.s12),
+        ..._group(context, group, compact: compact),
       ],
       if (parked.isNotEmpty) ...[
         const SizedBox(height: Space.s8),
@@ -431,35 +445,189 @@ class WorkerRack extends StatelessWidget {
       ],
       const SizedBox(height: Space.s4),
     ];
+    return out;
   }
 
-  Widget _lanes(
+  /// One host's lanes and workers, under its heading when there is more than
+  /// one host.
+  List<Widget> _group(
     BuildContext context,
-    List<RackSlotData> lanes, {
+    RackGroupData group, {
     required bool compact,
   }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Label('Lanes'),
+    final e = Ember.of(context);
+    final lanes = [
+      for (final slot in group.slots)
+        if (!slot.parked && slot.laneNumber != null) slot,
+    ]..sort((a, b) => a.laneNumber!.compareTo(b.laneNumber!));
+    final live = [
+      for (final slot in group.slots)
+        if (!slot.parked && slot.laneNumber == null && !slot.lane) slot,
+    ];
+    final name = group.name;
+    return [
+      if (name != null) ...[
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Expanded(child: CutText(name, maxLines: 1, style: e.bodyStrong)),
+            if (group.facts.isNotEmpty) ...[
+              const SizedBox(width: Space.s8),
+              Text(group.facts, maxLines: 1, style: e.small.tint(e.muted)),
+            ],
+          ],
+        ),
+        for (final (index, note) in group.notes.indexed) ...[
+          const SizedBox(height: Space.s2),
+          CutText(
+            note,
+            maxLines: 2,
+            style: e.small.tint(index == 0 && group.lost ? e.err : e.muted),
+          ),
+        ],
         const SizedBox(height: Space.s4),
+      ],
+      for (final lane in lanes) _laneRow(context, lane, compact: compact),
+      if (live.isNotEmpty)
         if (compact)
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final lane in lanes) _LaneChip(lane, compact: true),
+              for (final (i, slot) in live.indexed) ...[
+                if (i > 0) const SizedBox(height: Space.s8),
+                _WorkerCard(slot, compact: true),
+              ],
             ],
           )
         else
           Wrap(
             spacing: Space.s8,
-            runSpacing: Space.s2,
+            runSpacing: Space.s8,
             children: [
-              for (final lane in lanes) _LaneChip(lane, compact: false),
+              for (final slot in live) _WorkerCard(slot, compact: false),
             ],
           ),
+    ];
+  }
+
+  /// A lane as one row: its number, the title in `bodyStrong`, the words in
+  /// `small` `muted` and the age. A worker in the lane is that same row with
+  /// its progress and children lines under it.
+  Widget _laneRow(
+    BuildContext context,
+    RackSlotData lane, {
+    required bool compact,
+  }) {
+    final e = Ember.of(context);
+    final laneNumber = lane.laneNumber!;
+    final free = lane.stateWord.isNotEmpty && lane.stateWord == 'Free';
+    final title = free ? lane.stateWord : lane.role;
+    final age = lane.age;
+    final words = lane.detail;
+    final row = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: Space.s24,
+          child: Text(
+            'L$laneNumber',
+            maxLines: 1,
+            style: e.monoSmall.tint(e.faint),
+          ),
+        ),
+        const SizedBox(width: Space.s8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: CutText(
+                      title,
+                      maxLines: compact ? 2 : 1,
+                      style: e.bodyStrong,
+                    ),
+                  ),
+                  if (age.isNotEmpty) ...[
+                    const SizedBox(width: Space.s8),
+                    Text(age, style: e.monoSmall.tint(e.faint)),
+                  ],
+                ],
+              ),
+              if (words.isNotEmpty) ...[
+                const SizedBox(height: Space.s2),
+                CutText(
+                  words,
+                  maxLines: compact ? 2 : 1,
+                  style: e.small.tint(e.muted),
+                ),
+              ],
+              if (lane.summary.isNotEmpty && !free) ...[
+                const SizedBox(height: Space.s2),
+                CutText(
+                  lane.summary,
+                  maxLines: compact ? 2 : 1,
+                  style: e.small.tint(e.muted),
+                ),
+              ],
+              for (final progress in lane.progress) ...[
+                const SizedBox(height: Space.s6),
+                CutText(
+                  progress.words,
+                  maxLines: 1,
+                  style: e.monoSmall.tint(e.muted),
+                ),
+                if (progress.done != null) ...[
+                  const SizedBox(height: Space.s2),
+                  Segments(
+                    done: progress.done!,
+                    total: progress.total,
+                    status: lane.status,
+                  ),
+                ],
+              ],
+              if (lane.childrenLine != null) ...[
+                const SizedBox(height: Space.s6),
+                _childrenLine(context, lane),
+              ],
+              if (lane.childrenOpen && lane.children.isNotEmpty) ...[
+                const SizedBox(height: Space.s4),
+                for (final child in lane.children) _childRow(context, child),
+              ],
+            ],
+          ),
+        ),
       ],
+    );
+    final tappable = Press(
+      onTap: lane.onTap,
+      semanticLabel: lane.tooltip,
+      builder: (context, state) => DecoratedBox(
+        decoration: BoxDecoration(
+          color: state.hovered ? e.hover : null,
+          borderRadius: BorderRadius.circular(Radii.control),
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: compact ? Sizes.touch : Sizes.row,
+          ),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: Space.s4,
+              vertical: compact ? Space.s8 : Space.s4,
+            ),
+            child: row,
+          ),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s4),
+      child: Tip(message: lane.tooltip, child: tappable),
     );
   }
 
@@ -525,69 +693,6 @@ SurfaceTone _toneOf(Status status) => switch (status) {
   Status.ready => SurfaceTone.ok,
   Status.idle => SurfaceTone.plain,
 };
-
-/// A lane as one line: its number, and the order that holds it or "Free". A
-/// lane that holds an order opens it; a free one is a fact with a tooltip.
-class _LaneChip extends StatelessWidget {
-  const _LaneChip(this.lane, {required this.compact});
-
-  final RackSlotData lane;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final e = Ember.of(context);
-    final free = lane.stateWord.isNotEmpty;
-    final text = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Dot(lane.status, tooltip: lane.tooltip),
-        const SizedBox(width: Space.s8),
-        Text(lane.slotCode, style: e.monoSmall.tint(e.muted)),
-        const SizedBox(width: Space.s8),
-        Flexible(
-          child: CutText(
-            free ? lane.stateWord : lane.role,
-            maxLines: compact ? 2 : 1,
-            style: e.small.tint(free ? e.muted : e.fg),
-          ),
-        ),
-      ],
-    );
-    final chip = Tip(
-      message: lane.tooltip,
-      child: Press(
-        onTap: lane.onTap,
-        semanticLabel: lane.tooltip,
-        builder: (context, state) => DecoratedBox(
-          decoration: BoxDecoration(
-            color: state.hovered ? e.hover : null,
-            borderRadius: BorderRadius.circular(Radii.control),
-          ),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: compact ? Sizes.touch : Sizes.row,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Space.s4),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                widthFactor: compact ? null : 1,
-                child: text,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    return compact
-        ? chip
-        : ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: Layout.rackSlotMax),
-            child: chip,
-          );
-  }
-}
 
 /// A parked worker as one line, so thirty of them stay a short list: its role
 /// and the item it waits on, with the status's word only when the item needs a

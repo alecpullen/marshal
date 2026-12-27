@@ -169,7 +169,6 @@ void main() {
     OutlineReader? outlines,
     void Function(FloorListRow row)? onOpen,
     void Function(String host, String id)? onSelectOrder,
-    void Function(FloorGrouping grouping)? onGrouping,
     void Function(Map<String, bool> overrides)? onFolded,
   }) => FloorScreen(
     model: model,
@@ -182,13 +181,11 @@ void main() {
       now,
       unreadable: unreadable,
     ),
-    grouping: grouping,
     foldOverrides: foldOverrides,
     health: health,
     state: state,
     stateDetail: stateDetail,
     onSelectOrder: onSelectOrder,
-    onGrouping: onGrouping,
     onFolded: onFolded,
     onAttachTui: (_) {},
   );
@@ -529,13 +526,16 @@ void main() {
 
     await pumpKit(
       tester,
-      screen(model, statuses: decemberStatuses()),
+      screen(
+        model,
+        statuses: decemberStatuses(),
+        foldOverrides: const {'queued': true},
+      ),
       width: 1440,
       height: 900,
     );
 
-    // Queued folds by default at every width (D10): its heading keeps the
-    // count and its row is not drawn.
+    // A folded Queued keeps its count in the heading and draws no rows.
     expect(find.text('Queued'), findsOneWidget);
     // The count is the heading's own — scoped to it, so this cannot pass on
     // some other "1" elsewhere on the screen.
@@ -552,51 +552,6 @@ void main() {
     await tester.pump();
 
     expect(find.text('Chained plan'), findsOneWidget);
-  });
-
-  testWidgets('the grouping is remembered', (tester) async {
-    final model = floor([answeredQuestion()]);
-    final chosen = <FloorGrouping>[];
-    // The device's own store, as `main.dart` hands the shell's two closures.
-    // The screen never reaches the client lane itself (`ui/` may not import
-    // it), so the test keeps what the screen reports and reads it back through
-    // the same keys and helpers the shell uses.
-    final store = _MemoryPreferences();
-
-    await pumpKit(
-      tester,
-      screen(model, statuses: decemberStatuses(), onGrouping: chosen.add),
-      width: 1440,
-      height: 900,
-    );
-
-    // Every grouping is a tab, and one press regroups.
-    await tester.tap(find.text('Programme'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // The screen hands the choice to its caller, which keeps it in the store.
-    expect(chosen, [FloorGrouping.programme]);
-    store.write(floorGroupingPreference, chosen.single.name);
-
-    // A reload opens on what the store kept, and the chosen option is drawn as
-    // the choice — `selected`, not the screen's one primary action.
-    final reopened = floorGroupingOf(store.read(floorGroupingPreference));
-    expect(reopened, FloorGrouping.programme);
-
-    await pumpKit(
-      tester,
-      screen(model, statuses: decemberStatuses(), grouping: reopened),
-      width: 1440,
-      height: 900,
-    );
-    final tabs = tester.widget<Tabs>(
-      find.descendant(
-        of: find.byType(FloorGroupingTabs),
-        matching: find.byType(Tabs),
-      ),
-    );
-    expect(tabs.tabs[tabs.index].label, 'Programme');
   });
 
   testWidgets('a folding choice is kept, and the other groups keep their '
@@ -624,23 +579,24 @@ void main() {
       height: 900,
     );
 
-    // Queued and Merged fold by default at every width (D10).
-    expect(find.text('Chained plan'), findsNothing);
+    // Queued is open by default; Merged today folds at every width (D10).
+    expect(find.text('Chained plan'), findsOneWidget);
+    expect(find.text('Merged overnight'), findsNothing);
 
-    // Opening Queued records a choice about Queued alone: it does not save
-    // "everything is open", so Merged stays folded.
+    // Folding Queued records a choice about Queued alone.
     await tester.tap(find.text('Queued'));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('Chained plan'), findsOneWidget);
+    expect(find.text('Chained plan'), findsNothing);
     expect(reported, [
-      {'queued': false},
+      {'queued': true},
     ]);
 
     // The stored choice reads back, and the untouched group still takes its
     // default: a tap never freezes the rest of the list.
     final overrides = floorFoldedOf(store.read(floorFoldedPreference));
-    expect(overrides, {'queued': false});
+    expect(overrides, {'queued': true});
     final groups = floorListGroups(
       model.allOrders,
       decemberStatuses(),
@@ -652,37 +608,7 @@ void main() {
       narrow: false,
       overrides: overrides,
     );
-    expect(folded, contains(floorMergedGroupKey));
-    expect(folded, isNot(contains(floorQueuedGroupKey)));
-  });
-
-  testWidgets('a grouping change keeps the defaults of the new grouping', (
-    tester,
-  ) async {
-    // The failure this guards: after one tap, the stored set used to hold only
-    // Waiting-on keys, so switching to Stage opened its Queued and Merged
-    // groups even though both fold by default (D10).
-    final model = floor([
-      answeredQuestion(),
-      queuedBehind('wo-chain', 'Chained plan'),
-      mergedAt('wo-merged', 'Merged overnight'),
-    ]);
-
-    await pumpKit(
-      tester,
-      screen(
-        model,
-        statuses: decemberStatuses(),
-        grouping: FloorGrouping.stage,
-        foldOverrides: const {'you': false},
-      ),
-      width: 1440,
-      height: 900,
-    );
-
-    // Stage's own groups fold by default, whatever a person chose elsewhere.
-    expect(find.text('Chained plan'), findsNothing);
-    expect(find.text('Merged overnight'), findsNothing);
+    expect(folded, containsAll([floorMergedGroupKey, floorQueuedGroupKey]));
   });
 
   testWidgets('a narrow box has one Workers heading, under the list', (
@@ -830,10 +756,10 @@ void main() {
       height: 900,
     );
 
-    // All lanes busy is the one time the line names them (Q4).
-    expect(find.text('Running'), findsOneWidget);
-    expect(find.text('All 4 lanes busy'), findsOneWidget);
-    // Nothing lost is no fact worth a place on the line.
+    // A running factory says nothing on the line, and lanes are the Workers
+    // line's fact now.
+    expect(find.text('Running'), findsNothing);
+    expect(find.text('All 4 lanes busy'), findsNothing);
     expect(find.text('Lost now 0'), findsNothing);
   });
 
@@ -878,16 +804,12 @@ void main() {
 
     await pumpKit(
       tester,
-      screen(
-        model,
-        statuses: decemberStatuses(),
-        grouping: FloorGrouping.programme,
-      ),
+      screen(model, statuses: decemberStatuses()),
       width: 1440,
       height: 900,
     );
 
-    expect(find.text('Other work items'), findsOneWidget);
+    expect(find.text('Needs you'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byType(FloorList),
@@ -1004,11 +926,9 @@ void main() {
       MovedMark? Function(FloorListRow row)? moved,
     }) => FloorList(
       groups: floorGroupsOf(model, now, statuses: statuses),
-      grouping: FloorGrouping.waitingOn,
       folded: const {},
       onOpen: (_) {},
       onAct: (_) {},
-      onGrouping: (_) {},
       onToggleGroup: (_) {},
       moved: moved,
     );
@@ -1242,11 +1162,9 @@ void main() {
             outlines: reader,
             selected: (host: 'strix', id: 'wo-outline'),
             groups: floorGroupsOf(model, now, statuses: statuses),
-            grouping: FloorGrouping.waitingOn,
             folded: const {},
             onOpen: (_) {},
             onAct: (_) {},
-            onGrouping: (_) {},
             onToggleGroup: (_) {},
           ),
         ),

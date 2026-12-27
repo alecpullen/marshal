@@ -15,7 +15,9 @@ import 'factory_hold.dart';
 import 'inference_model.dart' show providerOfModel;
 import 'floor_model.dart'
     show
+        FloorModel,
         FloorOrderSummary,
+        FloorQueueWaitOn,
         FloorUnreadableRow,
         awaitedCheckWords,
         optionalCheckWords,
@@ -26,7 +28,6 @@ import 'provider_words.dart';
 import 'thread_ref.dart';
 import 'work_item_model.dart'
     show
-        Stage,
         activeMergeOf,
         blockingQueuedWords,
         completeLabel,
@@ -37,8 +38,213 @@ import 'work_item_model.dart'
         stoppedMergeOf,
         waitsForChecksItself;
 
-/// How the Floor's attention list is grouped (D4).
-enum FloorGrouping { waitingOn, programme, stage }
+/// How a list of items is cut into groups. Work's list is always [waitingOn];
+/// the timeline is grouped by [programme].
+enum FloorGrouping { waitingOn, programme }
+
+/// Where a queued row stands in the queue of the host that runs it.
+@immutable
+class FloorQueuePlace {
+  const FloorQueuePlace({
+    this.number,
+    required this.tier,
+    this.waitsOn = const [],
+  });
+
+  /// Its place among the items that can start, from 1, in the daemon's own
+  /// order. Null for one that waits for something else, and for every row when
+  /// the daemon reports no order.
+  final int? number;
+
+  /// The tier *Move to top* and *Move to bottom* stay in.
+  final FactoryPriority tier;
+
+  /// The items it waits for, each of which its menu can open.
+  final List<FloorQueueWaitOn> waitsOn;
+}
+
+/// Items submitted together, two or more, as a filter and a row's tag.
+@immutable
+class FloorSet {
+  const FloorSet({
+    required this.host,
+    required this.id,
+    required this.title,
+    required this.size,
+    required this.open,
+  });
+
+  final String host;
+  final String id;
+  final String title;
+
+  /// How many were submitted, and how many of them are still open.
+  final int size;
+  final int open;
+
+  /// "1 of 2 still open".
+  String get words => '$open of $size still open';
+}
+
+/// The sets with an open item among [orders], by title.
+List<FloorSet> floorSetsOf(List<FloorOrderSummary> orders) {
+  final byKey = <(String, String), ({String title, int size, int open})>{};
+  for (final order in orders) {
+    final submission = order.item.submission;
+    if (submission == null || submission.size <= 1) continue;
+    final title = submission.title.trim();
+    if (title.isEmpty) continue;
+    final key = (order.host, submission.id);
+    final held = byKey[key];
+    final open =
+        !_isMerged(order.item) &&
+        order.item.state != 'closed' &&
+        order.item.state != 'discarded';
+    byKey[key] = (
+      title: title,
+      size: submission.size,
+      open: (held?.open ?? 0) + (open ? 1 : 0),
+    );
+  }
+  final sets = [
+    for (final MapEntry(key: key, value: value) in byKey.entries)
+      if (value.open > 0)
+        FloorSet(
+          host: key.$1,
+          id: key.$2,
+          title: value.title,
+          size: value.size,
+          open: value.open,
+        ),
+  ];
+  sets.sort((a, b) {
+    final byTitle = a.title.toLowerCase().compareTo(b.title.toLowerCase());
+    if (byTitle != 0) return byTitle;
+    return a.id.compareTo(b.id);
+  });
+  return sets;
+}
+
+/// [groups] with the Queued group in the order it will run: the rows of
+/// [FloorModel.queueNext] first, numbered, then the rest in rank order, then
+/// rows the queue does not hold (another host's). Every other group is
+/// returned as it is.
+List<FloorListGroup> floorGroupsInRunOrder(
+  List<FloorListGroup> groups,
+  FloorModel model,
+) => [
+  for (final group in groups)
+    if (group.key == floorQueuedGroupKey)
+      _queuedInRunOrder(group, model)
+    else
+      group,
+];
+
+FloorListGroup _queuedInRunOrder(FloorListGroup group, FloorModel model) {
+  final host = model.queueHost;
+  final next = model.queueNext ?? const [];
+  final blockedWaits = <String, List<FloorQueueWaitOn>>{
+    for (final row in model.queueBlocked)
+      row.itemID: List<FloorQueueWaitOn>.unmodifiable(row.waitsOn),
+  };
+  final queueRow = {for (final row in model.queue) row.itemID: row};
+  final onHost = <FloorListRow>[];
+  final others = <FloorListRow>[];
+  for (final row in group.rows) {
+    if (host == null || row.order.host != host) {
+      others.add(row);
+    } else {
+      onHost.add(row);
+    }
+  }
+  final byId = {for (final row in onHost) row.order.item.id: row};
+  final taken = <FloorListRow>{};
+  final ordered = <FloorListRow>[];
+  var number = 0;
+  for (final entry in next) {
+    final row = byId[entry.itemID];
+    if (row == null) continue;
+    number++;
+    taken.add(row);
+    final draft = row.order.item.state == 'draft';
+    final line = draft
+        ? row.nowLine
+        : entry.nextPass
+        ? 'Starts next'
+        : number == 1
+        ? 'Starts next, when a lane frees'
+        : 'Waits for a free lane';
+    ordered.add(
+      row.inQueue(
+        FloorQueuePlace(
+          number: number,
+          tier:
+              queueRow[entry.itemID]?.priority.effective ??
+              entry.priority.effective,
+          waitsOn: blockedWaits[entry.itemID] ?? const [],
+        ),
+        nowLine: line,
+      ),
+    );
+  }
+  final rest =
+      [
+        for (final row in onHost)
+          if (!taken.contains(row)) row,
+      ]..sort((a, b) {
+        final byRank = compareQueueRank(a.order, b.order);
+        if (byRank != 0) return byRank;
+        return a.order.item.id.compareTo(b.order.item.id);
+      });
+  for (final row in rest) {
+    ordered.add(
+      row.inQueue(
+        FloorQueuePlace(
+          number: null,
+          tier:
+              queueRow[row.order.item.id]?.priority.effective ??
+              row.priority.effective,
+          waitsOn: blockedWaits[row.order.item.id] ?? const [],
+        ),
+      ),
+    );
+  }
+  ordered.addAll(others);
+  return FloorListGroup(
+    key: group.key,
+    title: group.title,
+    rows: List.unmodifiable(ordered),
+    unreadable: group.unreadable,
+    blockerLine: group.blockerLine,
+    progress: group.progress,
+    mergedLine: group.mergedLine,
+  );
+}
+
+/// [groups] with the rows of [set] alone; a group left empty is dropped.
+List<FloorListGroup> floorGroupsOfSet(
+  List<FloorListGroup> groups,
+  FloorSet set,
+) => [for (final group in groups) ?_setGroup(group, set)];
+
+FloorListGroup? _setGroup(FloorListGroup group, FloorSet set) {
+  final kept = [
+    for (final row in group.rows)
+      if (row.order.host == set.host && row.order.item.submission?.id == set.id)
+        row,
+  ];
+  if (kept.isEmpty) return null;
+  if (kept.length == group.rows.length) return group;
+  return FloorListGroup(
+    key: group.key,
+    title: group.title,
+    rows: List.unmodifiable(kept),
+    unreadable: const [],
+    blockerLine: group.blockerLine,
+    progress: group.progress,
+    mergedLine: group.mergedLine,
+  );
+}
 
 /// Who has an item's next move, as a group of the attention list (D3).
 ///
@@ -76,7 +282,30 @@ class FloorListRow {
     this.blockedQueuedCount = 0,
     this.stopped = false,
     this.merge,
+    this.queue,
   });
+
+  /// Where this row stands in the queue of the host that runs it, or null for
+  /// a row the queue does not hold or one that is not queued.
+  final FloorQueuePlace? queue;
+
+  /// This row with its place in the queue, and the line about starting, when
+  /// one is given.
+  FloorListRow inQueue(FloorQueuePlace place, {String? nowLine}) =>
+      FloorListRow(
+        order: order,
+        group: group,
+        forLabel: forLabel,
+        nowLine: nowLine ?? this.nowLine,
+        programmeLine: programmeLine,
+        action: action,
+        since: since,
+        priority: priority,
+        blockedQueuedCount: blockedQueuedCount,
+        stopped: stopped,
+        merge: merge,
+        queue: place,
+      );
 
   final FloorOrderSummary order;
 
@@ -136,8 +365,7 @@ class FloorListGroup {
     this.mergedLine,
   });
 
-  /// A stable key for folding: "you", "queued", `programme:<id>`,
-  /// `stage:plan` and so on.
+  /// A stable key for folding: "you", "queued", `programme:<id>` and so on.
   final String key;
   final String title;
   final List<FloorListRow> rows;
@@ -228,19 +456,8 @@ class FloorHealthLine {
   bool get hasLostRecent => lostRecentKnown;
 }
 
-/// Where this device keeps the list's grouping and its folded groups.
-const floorGroupingPreference = 'floor.grouping';
+/// Where this device keeps the list's folded groups.
 const floorFoldedPreference = 'floor.folded';
-
-/// The grouping [name] names, or the default (Waiting on) when it names none:
-/// a value written by another version opens on the default rather than
-/// failing.
-FloorGrouping floorGroupingOf(String? name) {
-  for (final value in FloorGrouping.values) {
-    if (value.name == name) return value;
-  }
-  return FloorGrouping.waitingOn;
-}
 
 /// The person's own folding choices as one preference value: `key:1` for a
 /// group they folded, `key:0` for one they opened.
@@ -288,7 +505,7 @@ Set<String> resolvedFloorFolded(
   };
 }
 
-/// The groups a list starts folded (D10): the queued and the merged ones at
+/// The groups a list starts folded (D10): the paused and the merged ones at
 /// every width, and on a narrow list the programmes that block nobody.
 ///
 /// A folded group is still counted in its heading, so the first screen is about
@@ -304,11 +521,7 @@ Set<String> defaultFloorFolded(
 }
 
 bool _foldsByDefault(FloorListGroup group, {required bool narrow}) {
-  if (group.key == floorQueuedGroupKey ||
-      group.key == floorPausedGroupKey ||
-      group.key == floorMergedGroupKey ||
-      group.key == floorStageQueuedGroupKey ||
-      group.key == floorStageMergedGroupKey) {
+  if (group.key == floorPausedGroupKey || group.key == floorMergedGroupKey) {
     return true;
   }
   if (narrow && group.key.startsWith(programmeKeyPrefix)) {
@@ -331,9 +544,6 @@ const floorHeldGroupKey = 'held';
 const floorStoppedGroupKey = 'stopped';
 const programmeKeyPrefix = 'programme:';
 const otherWorkGroupKey = 'other';
-const stageKeyPrefix = 'stage:';
-const floorStageQueuedGroupKey = 'stage:queued';
-const floorStageMergedGroupKey = 'stage:merged';
 
 /// What the Floor's row says for an item whose plan change waits for its
 /// authorization (plan change review plan, task 2): the person's next move is
@@ -370,7 +580,6 @@ List<FloorListGroup> floorListGroups(
   return switch (grouping) {
     FloorGrouping.waitingOn => _byWaitingOn(rows, unreadable),
     FloorGrouping.programme => _byProgramme(rows, unreadable),
-    FloorGrouping.stage => _byStage(rows, unreadable),
   };
 }
 
@@ -1124,9 +1333,7 @@ Set<String> floorColumnFolded(
 ) => {
   for (final group in groups)
     if (overrides[group.key] ??
-        (group.key == floorPausedGroupKey ||
-            group.key == floorMergedGroupKey ||
-            group.key == floorStageMergedGroupKey))
+        (group.key == floorPausedGroupKey || group.key == floorMergedGroupKey))
       group.key,
 };
 
@@ -1381,51 +1588,4 @@ String? _blockerLineOf(List<FloorListRow> members) {
         : 'Blocked on you: $title holds $held more';
   }
   return null;
-}
-
-/// The Stage grouping (D4): the old assembly line as groups, then the queue
-/// and today's merges.
-List<FloorListGroup> _byStage(
-  List<FloorListRow> rows,
-  List<FloorUnreadableRow> unreadable,
-) {
-  const labels = {
-    Stage.plan: 'Plan',
-    Stage.implement: 'Implement',
-    Stage.checks: 'Checks',
-    Stage.review: 'Review',
-    Stage.ready: 'Ready',
-  };
-  final groups = <FloorListGroup>[];
-  for (final stage in Stage.values) {
-    final members = _ordered(
-      rows.where(
-        (row) =>
-            row.group != FloorWaitGroup.queued &&
-            row.group != FloorWaitGroup.merged &&
-            row.order.stage == stage,
-      ),
-    );
-    final extra = stage == Stage.plan
-        ? unreadable
-        : const <FloorUnreadableRow>[];
-    if (members.isEmpty && extra.isEmpty) continue;
-    groups.add(
-      FloorListGroup(
-        key: '$stageKeyPrefix${stage.name}',
-        title: labels[stage]!,
-        rows: members,
-        unreadable: extra,
-      ),
-    );
-  }
-  for (final (key, title, group) in [
-    (floorStageQueuedGroupKey, 'Queued', FloorWaitGroup.queued),
-    (floorStageMergedGroupKey, 'Merged today', FloorWaitGroup.merged),
-  ]) {
-    final members = _ordered(rows.where((row) => row.group == group));
-    if (members.isEmpty) continue;
-    groups.add(FloorListGroup(key: key, title: title, rows: members));
-  }
-  return groups;
 }

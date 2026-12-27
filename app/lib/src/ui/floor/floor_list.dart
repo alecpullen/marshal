@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../../model/floor_list_model.dart';
 import '../../model/merge_phase.dart';
 import '../../model/now_model.dart' show stageWordOf;
+import '../../model/factory_priority.dart';
 import '../../model/floor_model.dart' show FloorUnreadableRow, hostLossWords;
 import '../../model/floor_seen_model.dart' show MovedMark;
 import '../../model/work_item_model.dart' show exactTimeLabel;
@@ -36,65 +37,19 @@ List<FloorListGroup> _drawnFloorOrder(List<FloorListGroup> groups) {
     ..sort((a, b) => order.indexOf(a.key).compareTo(order.indexOf(b.key)));
 }
 
-/// The grouping of Work's list as tabs: all three in sight, one press each,
-/// each saying what it groups by in its tooltip.
-class FloorGroupingTabs extends StatelessWidget {
-  const FloorGroupingTabs({
-    super.key,
-    required this.grouping,
-    required this.onChanged,
-    this.spread = false,
-  });
-
-  /// Spaces the tabs across the width they stand in.
-  final bool spread;
-
-  final FloorGrouping grouping;
-  final ValueChanged<FloorGrouping> onChanged;
-
-  static String _explained(FloorGrouping value) => switch (value) {
-    FloorGrouping.waitingOn => 'Who has the next move',
-    FloorGrouping.programme => 'The submission it belongs to',
-    FloorGrouping.stage => 'Where it is on the line',
-  };
-
-  @override
-  Widget build(BuildContext context) => Tabs(
-    oneLine: true,
-    spread: spread,
-    index: FloorGrouping.values.indexOf(grouping),
-    tabs: [
-      for (final value in FloorGrouping.values)
-        TabItem(FloorList.groupingWords(value), tip: _explained(value)),
-    ],
-    onChanged: (index) {
-      final chosen = FloorGrouping.values[index];
-      if (chosen != grouping) onChanged(chosen);
-    },
-  );
-}
-
-/// Work's list (Studio redesign D14, over floor-attention D1, D3, D4, D10): a
-/// header with the grouping in one dropdown, a coloured label per group, and a
-/// [WorkRow] for each item — the same row Now draws.
-///
-/// The list draws; it decides nothing. Which group a row is in, how long it has
-/// waited and what to call its action were all worked out by
-/// `floorListGroups`, and the parties it waits on came from the bridge.
-///
-/// It owns the list keys (R7): `j`/`k` or the arrows move the selection as a
-/// click does, Enter opens the full page, Escape closes the detail pane and
-/// `a` takes the selected row's primary action when it is not destructive.
 class FloorList extends StatefulWidget {
   const FloorList({
     super.key,
     required this.groups,
-    required this.grouping,
     required this.folded,
     required this.onOpen,
     required this.onAct,
-    required this.onGrouping,
     required this.onToggleGroup,
+    this.sets = const <FloorSet>[],
+    this.onSet,
+    this.onMoveQueueRow,
+    this.queueNotice,
+    this.headAction,
     this.showHosts = false,
     this.rowKey,
     this.moved,
@@ -138,10 +93,26 @@ class FloorList extends StatefulWidget {
   final List<AskAction> Function(BuildContext context, FloorListRow row)?
   allActionsFor;
 
-  /// The groups, already ordered by the grouping in force.
+  /// The groups, in the order the list draws them.
   final List<FloorListGroup> groups;
 
-  final FloorGrouping grouping;
+  /// The sets the rows can be filtered to: each row whose item belongs to one
+  /// draws its tag.
+  final List<FloorSet> sets;
+
+  /// Chooses the set a row's tag names.
+  final ValueChanged<FloorSet>? onSet;
+
+  /// Ranks a numbered row beside another, by its id.
+  final void Function(String itemID, {String? before, String? after})?
+  onMoveQueueRow;
+
+  /// A line drawn under the Queued heading: why a move was refused, or that
+  /// the run order could not be read.
+  final Widget? queueNotice;
+
+  /// The filter action in the list's head, when the list draws its own.
+  final Widget? headAction;
 
   /// The keys of the groups that are folded: their rows are counted in the
   /// heading and not drawn.
@@ -175,8 +146,6 @@ class FloorList extends StatefulWidget {
   final List<MenuChoice> Function(BuildContext context, FloorListRow row)?
   menuFor;
 
-  final ValueChanged<FloorGrouping> onGrouping;
-
   final ValueChanged<String> onToggleGroup;
 
   /// The `Moved` mark a row draws, when its item changed while the person
@@ -204,13 +173,6 @@ class FloorList extends StatefulWidget {
 
   /// The bar over the list, with the count, the actions and *Done*.
   final Widget? selectionBar;
-
-  /// The grouping's words, on its tab.
-  static String groupingWords(FloorGrouping value) => switch (value) {
-    FloorGrouping.waitingOn => 'Waiting on',
-    FloorGrouping.programme => 'Programme',
-    FloorGrouping.stage => 'Stage',
-  };
 
   @override
   State<FloorList> createState() => _FloorListState();
@@ -405,18 +367,21 @@ class _FloorListState extends State<FloorList> {
           ?widget.selectionBar,
           _FloorListView(
             changes: _changes,
-            motionScope: (widget.motionScope, widget.grouping),
+            motionScope: widget.motionScope ?? '',
             still: widget.still,
             groups: widget.groups,
-            grouping: widget.grouping,
             folded: widget.folded,
             onOpen: (row) {
               _focus.requestFocus();
               widget.onOpen(row);
             },
             onAct: widget.onAct,
-            onGrouping: widget.onGrouping,
             onToggleGroup: widget.onToggleGroup,
+            sets: widget.sets,
+            onSet: widget.onSet,
+            onMoveQueueRow: widget.onMoveQueueRow,
+            queueNotice: widget.queueNotice,
+            headAction: widget.headAction,
             showHosts: widget.showHosts,
             rowKey: widget.rowKey,
             scrollKey: (row) => _rowKeys.putIfAbsent((
@@ -448,12 +413,15 @@ class _FloorListView extends StatelessWidget {
     required this.motionScope,
     required this.still,
     required this.groups,
-    required this.grouping,
     required this.folded,
     required this.onOpen,
     required this.onAct,
-    required this.onGrouping,
     required this.onToggleGroup,
+    this.sets = const <FloorSet>[],
+    this.onSet,
+    this.onMoveQueueRow,
+    this.queueNotice,
+    this.headAction,
     this.showHosts = false,
     this.rowKey,
     this.scrollKey,
@@ -494,10 +462,26 @@ class _FloorListView extends StatelessWidget {
       }.length >
       1;
 
-  /// The groups, already ordered by the grouping in force.
+  /// The groups, in the order the list draws them.
   final List<FloorListGroup> groups;
 
-  final FloorGrouping grouping;
+  /// The sets the rows can be filtered to: each row whose item belongs to one
+  /// draws its tag.
+  final List<FloorSet> sets;
+
+  /// Chooses the set a row's tag names.
+  final ValueChanged<FloorSet>? onSet;
+
+  /// Ranks a numbered row beside another, by its id.
+  final void Function(String itemID, {String? before, String? after})?
+  onMoveQueueRow;
+
+  /// A line drawn under the Queued heading: why a move was refused, or that
+  /// the run order could not be read.
+  final Widget? queueNotice;
+
+  /// The filter action in the list's head, when the list draws its own.
+  final Widget? headAction;
 
   /// The keys of the groups that are folded: their rows are counted in the
   /// heading and not drawn.
@@ -536,8 +520,6 @@ class _FloorListView extends StatelessWidget {
   final List<MenuChoice> Function(BuildContext context, FloorListRow row)?
   menuFor;
 
-  final ValueChanged<FloorGrouping> onGrouping;
-
   final ValueChanged<String> onToggleGroup;
 
   /// The `Moved` mark a row draws, when its item changed while the person
@@ -569,33 +551,16 @@ class _FloorListView extends StatelessWidget {
     );
   }
 
-  /// The header: *Work* in `title` and how many items it holds in `muted`,
-  /// with the grouping's tabs (D4) under it.
+  /// The head of the list: how many items are open, and the filter action when
+  /// the screen gave one.
   Widget _header(BuildContext context) {
-    final e = Ember.of(context);
-    final count = groups.fold(0, (total, group) => total + group.count);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Space.s12,
-        Space.s4,
-        Space.s12,
-        Space.s8,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Text('Work', style: e.title),
-              const SizedBox(width: Space.s8),
-              Text('$count', style: e.body.tint(e.muted)),
-            ],
-          ),
-          FloorGroupingTabs(grouping: grouping, onChanged: onGrouping),
-        ],
-      ),
+    final open = groups.fold(
+      0,
+      (total, group) =>
+          total +
+          group.rows.where((row) => row.group != FloorWaitGroup.merged).length,
     );
+    return ListHeader(title: '$open open', actions: [?headAction]);
   }
 
   /// A group: its label, then its rows unless it is folded. Groups are
@@ -606,7 +571,6 @@ class _FloorListView extends StatelessWidget {
     required bool narrow,
   }) {
     final isFolded = folded.contains(group.key);
-    final programme = group.key.startsWith(programmeKeyPrefix);
     // A group whose last rows are leaving goes with them.
     final leaving =
         group.unreadable.isEmpty &&
@@ -623,7 +587,18 @@ class _FloorListView extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           _heading(context, group, folded: isFolded),
-          if (programme && !isFolded) _programmeLines(context, group),
+          if (group.key == floorQueuedGroupKey &&
+              !isFolded &&
+              queueNotice != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.s12,
+                0,
+                Space.s12,
+                Space.s8,
+              ),
+              child: queueNotice!,
+            ),
           if (phone && !isFolded) const Hairline(),
         ],
       ),
@@ -692,14 +667,10 @@ class _FloorListView extends StatelessWidget {
     );
   }
 
-  /// A group's label colour: the Waiting on grouping's labels are coloured by
-  /// the party that has the next move, as Now's are. A Programme or Stage
-  /// group holds rows waiting on several parties, so its label is `muted`:
-  /// colouring it by whichever row sorts first would call a mostly-running
-  /// stage amber on the strength of its oldest item.
+  /// A group's label colour: coloured by the party that has the next move, as
+  /// Now's are.
   Color _groupColour(BuildContext context, FloorListGroup group) {
     final e = Ember.of(context);
-    if (grouping != FloorGrouping.waitingOn) return e.muted;
     if (group.rows.isEmpty) return e.muted;
     final first = group.rows.first;
     return switch (first.group) {
@@ -712,43 +683,6 @@ class _FloorListView extends StatelessWidget {
       FloorWaitGroup.paused ||
       FloorWaitGroup.merged => e.muted,
     };
-  }
-
-  /// A programme's own lines (D4): one dot per member in position order, each
-  /// in its party's colour, then "{merged} of {size} merged" and the line that
-  /// names what blocks it.
-  Widget _programmeLines(BuildContext context, FloorListGroup group) {
-    final e = Ember.of(context);
-    final blocked = group.blockerLine;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(Space.s12, 0, Space.s12, Space.s8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (group.progress.isNotEmpty)
-            // A wrapper rather than a bar: at 20 members, or at a doubled text
-            // scale, dots wrap instead of overflowing (D10).
-            Wrap(
-              spacing: Space.s4,
-              runSpacing: Space.s4,
-              children: [
-                for (final party in group.progress)
-                  Dot(waitStatus(party), tooltip: waitWord(party)),
-              ],
-            ),
-          if (group.mergedLine != null) ...[
-            const SizedBox(height: Space.s6),
-            Text(group.mergedLine!, style: e.small.tint(e.muted)),
-          ],
-          if (blocked != null) ...[
-            const SizedBox(height: Space.s6),
-            // It wraps: a programme's title can be long and 390 is not.
-            Text(blocked, style: e.small.tint(e.warn)),
-          ],
-        ],
-      ),
-    );
   }
 
   /// What the row's dot says: the merge's own words while one holds it.
@@ -787,16 +721,7 @@ class _FloorListView extends StatelessWidget {
     // A turn running long says what the item is doing, so it stands in place
     // of the line that would.
     final longTurn = warning?.usual != null;
-    // The Programme and Stage groupings do not say who has the move in their
-    // labels, so the sentence's first word does.
     final sentence = [
-      if (!longTurn &&
-          row.merge?.holds != true &&
-          grouping != FloorGrouping.waitingOn &&
-          !row.nowLine.toLowerCase().startsWith(
-            waitWord(row.group).toLowerCase(),
-          ))
-        waitWord(row.group, stopped: row.stopped),
       if (!longTurn) row.nowLine,
       if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
       // The narrow row has no where column, and two daemons can hold work that
@@ -808,6 +733,14 @@ class _FloorListView extends StatelessWidget {
       if (unreachable)
         'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
     ].where((part) => part.trim().isNotEmpty).join(' \u00B7 ');
+    final submission = order.item.submission;
+    final set = submission == null
+        ? null
+        : sets
+              .where(
+                (each) => each.host == order.host && each.id == submission.id,
+              )
+              .firstOrNull;
     final tail = rowTailOf(
       priority: row.priority,
       finished:
@@ -815,6 +748,13 @@ class _FloorListView extends StatelessWidget {
           order.item.state == 'closed' ||
           order.item.state == 'discarded',
       moved: mark,
+      set: phone || set == null
+          ? null
+          : RowSet(
+              set.title,
+              tooltip: 'Show only ${set.title}',
+              onTap: onSet == null ? null : () => onSet!(set),
+            ),
     );
     final actions =
         actionsFor?.call(context, row) ??
@@ -887,9 +827,29 @@ class _FloorListView extends StatelessWidget {
         ? WorkRowForm.list
         : (narrow ? WorkRowForm.narrow : WorkRowForm.wide);
     final peeked = outlines != null && !(column && isSelected);
-    final rowWidget = LayoutBuilder(
+    final place = row.queue;
+    final numbered = place?.number != null && onMoveQueueRow != null;
+    final drag = numbered
+        ? (
+            host: order.host,
+            id: order.item.id,
+            number: place!.number!,
+            tier: place.tier,
+          )
+        : null;
+    Widget rowWidget = LayoutBuilder(
       builder: (context, constraints) => WorkRow(
         status: status,
+        number: numbered ? place!.number : null,
+        grip: drag == null
+            ? null
+            : RankGrip<
+                ({String host, String id, int number, FactoryPriority tier})
+              >(
+                data: drag,
+                title: title,
+                tooltip: 'Drag to rank this work item',
+              ),
         title: title,
         sentence: sentence,
         stage: StageMarker(
@@ -917,6 +877,26 @@ class _FloorListView extends StatelessWidget {
         warning: warning,
       ),
     );
+    if (numbered) {
+      final targetNumber = place!.number!;
+      rowWidget =
+          RankTarget<
+            ({String host, String id, int number, FactoryPriority tier})
+          >(
+            accepts: (data) =>
+                data.tier == place.tier &&
+                data.host == order.host &&
+                data.id != order.item.id,
+            onDrop: (data) {
+              if (data.number > targetNumber) {
+                onMoveQueueRow!(data.id, before: order.item.id);
+              } else {
+                onMoveQueueRow!(data.id, after: order.item.id);
+              }
+            },
+            child: rowWidget,
+          );
+    }
     return _decorateRow(
       context,
       row,
@@ -1065,8 +1045,9 @@ class FloorHealthBar extends StatelessWidget {
     final e = Ember.of(context);
     final (status, word) = _scheduler(health);
     final parts = <Widget>[
-      // A scheduler the bridge said nothing about has no word to give: an
-      // "Unknown" fact says nothing a person can act on.
+      // A scheduler the bridge said nothing about — or one that is running or
+      // waiting as it should — has no word to give: the line says only what
+      // matters.
       if (word != null)
         Row(
           mainAxisSize: MainAxisSize.min,
@@ -1077,13 +1058,6 @@ class FloorHealthBar extends StatelessWidget {
           ],
         ),
       for (final wait in health.waits) Text(wait, style: e.small.tint(e.muted)),
-      // Lanes are named only when all of them are busy: a free lane is not a
-      // fact worth a place on the line (Q4).
-      if (health.lanes > 0 && health.lanesBusy >= health.lanes)
-        Text(
-          'All ${health.lanes} lanes busy',
-          style: e.monoSmall.tint(e.muted),
-        ),
       // Nothing lost is not a fact worth a place on the line.
       if (health.lostNow > 0)
         Text('Lost now ${health.lostNow}', style: e.monoSmall.tint(e.warn)),
@@ -1106,8 +1080,6 @@ class FloorHealthBar extends StatelessWidget {
   /// scheduler is drawn as unknown, never as a running factory.
   static (Status, String?) _scheduler(FloorHealthLine health) =>
       switch (health.scheduler) {
-        'running' => (Status.running, 'Running'),
-        'waiting' => (Status.ready, 'Waiting'),
         'stopped' => (Status.failed, 'Stopped'),
         'stuck' => (Status.failed, 'Stuck'),
         _ => (Status.idle, null),

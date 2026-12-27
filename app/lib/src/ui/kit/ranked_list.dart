@@ -7,8 +7,7 @@ import 'hairline.dart';
 import 'icon_btn.dart';
 import 'label.dart';
 import 'press.dart';
-import 'surface.dart';
-import 'tip.dart';
+import 'rank_drag.dart';
 import 'vocabulary.dart';
 
 /// One row of a [RankedList]: where it ranks, what it is, and why it is there.
@@ -122,17 +121,10 @@ class RankedList extends StatelessWidget {
   );
 
   Widget _rankedRow(BuildContext context, int index, bool movable) {
-    return DragTarget<int>(
-      onWillAcceptWithDetails: (details) =>
-          movable && details.data >= 0 && details.data != index,
-      onAcceptWithDetails: (details) => onMove?.call(details.data, index),
-      builder: (context, candidate, rejected) {
-        final over = candidate.isNotEmpty;
-        return Container(
-          color: over ? Ember.of(context).selected : null,
-          child: _rankedRowBody(context, index, movable),
-        );
-      },
+    return RankTarget<int>(
+      accepts: (data) => movable && data >= 0 && data != index,
+      onDrop: (data) => onMove?.call(data, index),
+      child: _rankedRowBody(context, index, movable),
     );
   }
 
@@ -207,36 +199,11 @@ class RankedList extends StatelessWidget {
 
   /// The row's drag handle: the only part of the row a drag starts from, so a
   /// press on the rest of it still opens what the row is about.
-  Widget _grip(BuildContext context, int index) {
-    final e = Ember.of(context);
-    final item = items[index];
-    return Draggable<int>(
-      data: index,
-      affinity: Axis.vertical,
-      feedback: Surface(
-        level: SurfaceLevel.card,
-        tone: SurfaceTone.active,
-        padding: const EdgeInsets.symmetric(
-          horizontal: Space.s12,
-          vertical: Space.s8,
-        ),
-        child: Text(item.title, style: e.bodyStrong),
-      ),
-      childWhenDragging: Icon(
-        Glyphs.line_horizontal_3,
-        size: Sizes.iconRow,
-        color: e.faint,
-      ),
-      child: Tip(
-        message: gripTooltip,
-        child: Icon(
-          Glyphs.line_horizontal_3,
-          size: Sizes.iconRow,
-          color: e.muted,
-        ),
-      ),
-    );
-  }
+  Widget _grip(BuildContext context, int index) => RankGrip<int>(
+    data: index,
+    title: items[index].title,
+    tooltip: gripTooltip,
+  );
 
   /// The keyboard path: one place up, one place down, disabled at the ends.
   Widget _arrows(int index) {

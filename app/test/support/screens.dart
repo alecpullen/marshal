@@ -158,7 +158,6 @@ import 'package:marshal_app/src/ui/debug/connection_check.dart';
 import 'package:marshal_app/src/ui/first_run/first_run_screen.dart';
 import 'package:marshal_app/src/ui/fleet/recovery_panel.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
-import 'package:marshal_app/src/ui/floor/floor_queue.dart' show FloorQueueView;
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
@@ -1269,7 +1268,6 @@ Widget _work({
       state: state,
       staleAge: state == StateKind.stale ? '4m' : null,
       groups: floorListGroups(listed, statuses, grouping, shellNow),
-      grouping: grouping,
       // The paused group is shown open, so a render reads its rows.
       foldOverrides: const {'paused': false},
       itemPageFor: pages ? (_, id) => _workPage(listed, statuses, id) : null,
@@ -1288,7 +1286,6 @@ Widget _work({
       onSelectOrder: (_, _) {},
       onSelectProject: (_) {},
       onSelectHost: (_) {},
-      onGrouping: (_) {},
       onCloseOrder: () {},
     ),
   );
@@ -1358,7 +1355,6 @@ Widget _workSelecting(String which, {StateKind? state}) {
         FloorGrouping.waitingOn,
         shellNow,
       ),
-      grouping: FloorGrouping.waitingOn,
       foldOverrides: const {'paused': false},
       rowMenu: tools.menu,
       rowActions: tools.rowActions,
@@ -1372,7 +1368,6 @@ Widget _workSelecting(String which, {StateKind? state}) {
       onSelectOrder: (_, _) {},
       onSelectProject: (_) {},
       onSelectHost: (_) {},
-      onGrouping: (_) {},
       onCloseOrder: () {},
     ),
   );
@@ -1700,7 +1695,6 @@ Widget _rowsWork({StateKind? state}) {
         FloorGrouping.waitingOn,
         shellNow,
       ),
-      grouping: FloorGrouping.waitingOn,
       seen: moved,
       itemPageFor: (_, id) => _workPage(floor.allOrders, statuses, id),
       linkedItem: (host: 'local', id: 'wo-review'),
@@ -1709,7 +1703,6 @@ Widget _rowsWork({StateKind? state}) {
       onSelectOrder: (_, _) {},
       onSelectProject: (_) {},
       onSelectHost: (_) {},
-      onGrouping: (_) {},
       onCloseOrder: () {},
     ),
   );
@@ -5287,19 +5280,14 @@ final screens = <ScreenCase>[
         ),
     },
   ),
-  for (final (name, grouping) in const [
-    ('waiting on', FloorGrouping.waitingOn),
-    ('programme', FloorGrouping.programme),
-    ('stage', FloorGrouping.stage),
-  ])
-    ScreenCase(
-      name: 'work · list · $name',
-      ready: () => _work(grouping: grouping, paused: true),
-      states: {
-        for (final kind in requiredStates)
-          kind: () => _work(state: kind, grouping: grouping, paused: true),
-      },
-    ),
+  ScreenCase(
+    name: 'work · list',
+    ready: () => _work(paused: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _work(state: kind, paused: true),
+    },
+  ),
   // Merging: two at once, one just merged and one that failed, on Work's list
   // and on the item's own page.
   ScreenCase(
@@ -5497,69 +5485,99 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorWaiting(state: kind),
     },
   ),
+  // Work is one list (work-one-list N1–N11): queued rows numbered and blocked,
+  // a set filtered, the run order unread, a refused move, the Workers panel's
+  // lanes, Factory view in every state, and the phone's list and menu.
   ScreenCase(
-    name: 'factory floor queue',
-    ready: () => _floorQueue(),
+    name: 'work · queued rows numbered and blocked',
+    ready: () => _workQueued(),
     states: {
-      for (final kind in requiredStates) kind: () => _floorQueue(state: kind),
-    },
-  ),
-  // The queue page's sections (factory queue page D2): lanes, the bridge's
-  // claim order as Up next, and the blocked orders worded as what unblocks
-  // them.
-  ScreenCase(
-    name: 'factory floor queue · lanes busy',
-    ready: () => _floorQueueBusy(),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _floorQueueBusy(state: kind),
+      for (final kind in requiredStates) kind: () => _workQueued(state: kind),
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · free lanes',
-    ready: () => _floorQueueFreeLanes(),
+    name: 'work · a set filtered',
+    ready: () => _workSetFiltered(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _floorQueueFreeLanes(state: kind),
+        kind: () => _workSetFiltered(state: kind),
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · blocked',
-    ready: () => _floorQueueBlocked(),
+    name: 'work · the run order unread',
+    ready: () => _workRunOrderUnread(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _floorQueueBlocked(state: kind),
+        kind: () => _workRunOrderUnread(state: kind),
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · old daemon',
-    ready: () => _floorQueueOldDaemon(),
+    name: 'work · a refused move',
+    ready: () => _workRefusedMove(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _floorQueueOldDaemon(state: kind),
+        kind: () => _workRefusedMove(state: kind),
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · waiting',
-    ready: () => _floorQueueGraph(folded: true),
+    name: 'work · lanes busy',
+    ready: () => _workLanesBusy(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _floorQueueGraph(state: kind, folded: true),
+        kind: () => _workLanesBusy(state: kind),
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · order graph',
-    ready: () => _floorQueueGraph(folded: false),
+    name: 'work · lanes held',
+    ready: () => _workLanesHeld(),
     states: {
       for (final kind in requiredStates)
-        kind: () => _floorQueueGraph(state: kind, folded: false),
+        kind: () => _workLanesHeld(state: kind),
     },
   ),
-  // The readable order graph (factory queue page D3): a 45-item queue with 25
-  // roots, 11 of them linked to nothing. The graph open as it starts, the
-  // same queue with one chain focused, and with a chain selected on a phone.
   ScreenCase(
-    name: 'factory floor queue · 45 items',
+    name: 'work · lanes by host',
+    ready: () => _workLanesByHost(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workLanesByHost(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work · an old daemon numbers nothing',
+    ready: () => _workOldDaemon(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workOldDaemon(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work · phone',
+    ready: () => _workPhone(),
+    states: {
+      for (final kind in requiredStates) kind: () => _workPhone(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work · phone menu',
+    ready: () => _workPhoneMenu(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _workPhoneMenu(state: kind),
+    },
+  ),
+  // The factory as a whole (work-one-list N7): the timeline and, under it,
+  // what waits for what. The large graph and one-chain cases are here too.
+  ScreenCase(
+    name: 'floor · factory view',
+    ready: () => _floorFactoryView(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorFactoryView(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · factory view · 45 items',
     ready: () => _floorQueueLarge(),
     states: {
       for (final kind in requiredStates)
@@ -5567,7 +5585,15 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · one chain focused',
+    name: 'floor · factory view · the graph unread',
+    ready: () => _floorFactoryView(queueState: StateKind.error),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _floorFactoryView(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'floor · factory view · one chain focused',
     ready: () => _floorQueueLarge(chainItem: 'wo-37'),
     states: {
       for (final kind in requiredStates)
@@ -5575,7 +5601,7 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
-    name: 'factory floor queue · a chain on a phone',
+    name: 'floor · factory view · a chain on a phone',
     ready: () => _floorQueueLarge(chainItem: 'wo-38'),
     states: {
       for (final kind in requiredStates)
@@ -6061,16 +6087,6 @@ final screens = <ScreenCase>[
     ready: () => _hostGrants(),
     states: {
       for (final kind in requiredStates) kind: () => _hostGrants(state: kind),
-    },
-  ),
-  // The Floor's rack with two hosts, one of them unreachable (multi-host
-  // factory design H9, decision 1).
-  ScreenCase(
-    name: 'factory floor queue · by host',
-    ready: () => _floorQueueHosts(),
-    states: {
-      for (final kind in requiredStates)
-        kind: () => _floorQueueHosts(state: kind),
     },
   ),
   ScreenCase(
@@ -15113,12 +15129,27 @@ Widget _floorWith(
   List<FloorListGroup>? groups,
   FloorHealthLine? health,
   void Function(String? submissionID)? onApproveTogether,
+  StateKind? queueState,
+  String? queueDetail,
+  String? queueStaleAge,
+  String? moveFailure,
+  VoidCallback? onRetryQueue,
+  FloorSet? initialSet,
+  Map<(String, String), FactoryItemStatus> statuses = const {},
+  bool factoryView = false,
+  List<(String, List<FloorTimelineRow>)> timelineGroups = const [],
+  StateKind? timelineState,
+  String? timelineDetail,
+  String? timelineStaleAge,
+  FloorRange timelineRange = FloorRange.twelveHours,
+  VoidCallback? onRetryTimeline,
+  String? chainItem,
 }) => FloorScreen(
   model: model,
   now: shellNow,
   seen: seen,
   inference: inference,
-  groups: groups ?? floorGroupsOf(model, shellNow),
+  groups: groups ?? floorGroupsOf(model, shellNow, statuses: statuses),
   onApproveTogether: onApproveTogether,
   foldOverrides: foldOverrides,
   health:
@@ -15132,6 +15163,21 @@ Widget _floorWith(
       ),
   state: state,
   staleAge: state == StateKind.stale ? '4m' : null,
+  queueState: queueState,
+  queueDetail: queueDetail,
+  queueStaleAge: queueStaleAge,
+  queueMoveFailure: moveFailure,
+  onRetryQueue: onRetryQueue,
+  queueChainItem: chainItem,
+  initialSet: initialSet,
+  factoryView: factoryView,
+  timelineGroups: timelineGroups,
+  timelineRange: timelineRange,
+  onTimelineRange: (_) {},
+  timelineState: timelineState,
+  timelineDetail: timelineDetail,
+  timelineStaleAge: timelineStaleAge,
+  onRetryTimeline: onRetryTimeline,
   openChildren: openChildren,
   pinned: pinned,
   itemBuilder: itemBuilder
@@ -15162,6 +15208,10 @@ Widget _floorWith(
   onSelectHost: (_) {},
   onAttachTui: (_) {},
   onOpenTranscript: (_, _) {},
+  onMoveQueueRow: (_, {before, after}) {},
+  onSetQueuePriority: (_, _) {},
+  onMoveQueueRowTop: (_) {},
+  onMoveQueueRowBottom: (_) {},
 );
 
 /// The Floor's Timeline view on the morning of 12 December (floor-attention
@@ -15302,7 +15352,7 @@ Widget _floorTimeline({StateKind? state}) {
   return FloorScreen(
     model: model,
     now: now,
-    showTimeline: true,
+    factoryView: true,
     groups: floorListGroups(
       model.allOrders,
       const {},
@@ -15427,65 +15477,40 @@ Widget _floorWaiting({StateKind? state}) => _floorWith(
   openChildren: const {'studio-box/ag-impl-1'},
 );
 
-/// The Floor with the queue open: a lane held, three orders waiting, the
-/// claim order beside them, and the needs and not-alongside edges between
-/// them.
-Widget _floorQueue({StateKind? state}) => _queuePage(
-  _floorModel(
-    queueNext: [
-      contract.FactoryQueueNext.fromJson({
-        'itemId': 'wo-15',
-        'step': 'spawn_implementer',
-        'started': false,
-        'effectivePriority': 'urgent',
-      }),
-      contract.FactoryQueueNext.fromJson({
-        'itemId': 'wo-16',
-        'step': 'resume_reviewer',
-        'started': true,
-        'effectivePriority': 'normal',
-      }),
-    ],
-    queueFree: 1,
-  ),
-  state: state,
-);
-
-/// One queue page fixture, wrapped in the Floor's queue view with the state a
-/// case asks for.
-Widget _queuePage(
+/// One Work list fixture over [model], with the queue's reads and moves wired
+/// as the shell wires them.
+Widget _workList(
   FloorModel model, {
   StateKind? state,
-  FloorQueueView view = FloorQueueView.waiting,
   String? chainItem,
-}) => FloorScreen(
-  // Each tab derives its empty message from its own rows or lanes.
-  model: state == StateKind.empty
-      ? _queuePageModel(items: const [], rows: const [], lanes: 0, held: 0)
-      : model,
-  now: shellNow,
-  showQueue: true,
-  initialQueueView: view,
-  queueChainItem: chainItem,
-  queueState: state,
-  queueDetail: switch (state) {
-    StateKind.error => 'The queue could not be read.',
-    StateKind.empty => 'Nothing is queued',
-    _ => null,
+  Map<(String, String), FactoryItemStatus> statuses = const {},
+  bool factoryView = false,
+  List<(String, List<FloorTimelineRow>)> timelineGroups = const [],
+  FloorSet? initialSet,
+  StateKind? queueState,
+  String? moveFailure,
+  VoidCallback? onRetryQueue,
+}) => _floorWith(
+  model,
+  state: state,
+  statuses: statuses,
+  queueState: queueState,
+  queueDetail: queueState == StateKind.error
+      ? 'The queue could not be read.'
+      : null,
+  queueStaleAge: queueState == StateKind.stale ? '2m' : null,
+  moveFailure: moveFailure,
+  onRetryQueue: onRetryQueue,
+  initialSet: initialSet,
+  factoryView: factoryView,
+  timelineGroups: timelineGroups,
+  timelineState: state,
+  timelineDetail: switch (state) {
+    null || StateKind.loading || StateKind.empty => null,
+    _ => 'The item timelines could not be read.',
   },
-  queueStaleAge: state == StateKind.stale ? '2m' : null,
-  onRetry: () {},
-  onRetryQueue: () {},
-  onNewWorkOrder: () {},
-  onSelectOrder: (_, _) {},
-  onSelectProject: (_) {},
-  onSelectHost: (_) {},
-  onAttachTui: (_) {},
-  onOpenTranscript: (_, _) {},
-  onMoveQueueRow: (_, {before, after}) {},
-  onSetQueuePriority: (_, _) {},
-  onMoveQueueRowTop: (_) {},
-  onMoveQueueRowBottom: (_) {},
+  timelineStaleAge: '4m',
+  chainItem: chainItem,
 );
 
 /// One queue entry for the section fixtures.
@@ -15548,7 +15573,7 @@ FloorModel _queuePageModel({
 );
 
 /// The queue page with every lane busy and a long Up next.
-Widget _floorQueueBusy({StateKind? state}) {
+Widget _workLanesBusy({StateKind? state}) {
   final held = [
     factoryItem(
       id: 'wo-lane-1',
@@ -15630,18 +15655,26 @@ Widget _floorQueueBusy({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state, view: FloorQueueView.lanes);
+  return _workList(model, state: state);
 }
 
 /// The queue page with free lanes: one held, two free, and the first two
 /// claim-order rows starting on the next pass.
-Widget _floorQueueFreeLanes({StateKind? state}) {
+Widget _workLanesHeld({StateKind? state}) {
   final held = factoryItem(
     id: 'wo-lane-1',
     title: 'Factory floor DAG & conduits',
-    state: 'implementing',
+    state: 'needs_input',
     project: '/home/u/marshal',
     repo: 'acme/marshal',
+    decision: contract.FactoryDecision.fromJson({
+      'id': 'dec-lane',
+      'kind': 'question',
+      'question': 'Keep the old shim?',
+      'reason': '',
+      'effectId': 'effect-lane',
+      'createdAt': '2026-12-12T09:20:00Z',
+    }),
   );
   final nextA = factoryItem(
     id: 'wo-free-1',
@@ -15706,11 +15739,11 @@ Widget _floorQueueFreeLanes({StateKind? state}) {
       ),
     },
   );
-  return _queuePage(model, state: state, view: FloorQueueView.lanes);
+  return _workList(model, state: state);
 }
 
 /// The queue page with a Blocked list naming every blocking reason.
-Widget _floorQueueBlocked({StateKind? state}) {
+Widget _workQueued({StateKind? state}) {
   final needed = factoryItem(
     id: 'wo-needed',
     title: 'Native apps 1',
@@ -15809,33 +15842,30 @@ Widget _floorQueueBlocked({StateKind? state}) {
       }),
     ],
   );
-  return _queuePage(model, state: state, view: FloorQueueView.blocked);
+  final statuses = {
+    ('studio-box', need.id): factoryStatusOf(need.id, waitingOn: 'need'),
+    ('studio-box', alone.id): factoryStatusOf(
+      alone.id,
+      waitingOn: 'not_alongside',
+    ),
+    ('studio-box', disk.id): factoryStatusOf(disk.id, waitingOn: 'disk'),
+    ('studio-box', slot.id): factoryStatusOf(slot.id, waitingOn: 'slot'),
+    ('studio-box', provider.id): factoryStatusOf(
+      provider.id,
+      waitingOn: 'provider',
+    ),
+    ('studio-box', ci.id): factoryStatusOf(ci.id, waitingOn: 'ci'),
+    ('studio-box', partner.id): factoryStatusOf(
+      partner.id,
+      waitingOn: 'worker',
+    ),
+  };
+  return _workList(model, state: state, statuses: statuses);
 }
 
-/// The queue page from a daemon that serves no claim order: Up next is left
-/// out rather than guessed.
-Widget _floorQueueOldDaemon({StateKind? state}) {
-  final item = factoryItem(
-    id: 'wo-old',
-    title: 'Prioritize intake queue labels',
-    state: 'queued',
-    project: '/home/u/marshal',
-    repo: 'acme/marshal',
-  );
-  final model = _queuePageModel(
-    items: [(host: 'studio-box', item: item)],
-    rows: [_queueRow(item, rank: 'a0', waiting: 'lane')],
-    lanes: 2,
-    held: 0,
-    free: 2,
-    next: null,
-  );
-  return _queuePage(model, state: state, view: FloorQueueView.next);
-}
-
-/// A small queue page with an edge between two orders, for the Order graph
-/// folded open and closed fixtures.
-Widget _floorQueueGraph({StateKind? state, required bool folded}) {
+/// A Work list with a queued row kept down by a move the bridge refused
+/// (work-one-list N5): the refusal is said under Queued.
+Widget _workRefusedMove({StateKind? state}) {
   final base = factoryItem(
     id: 'wo-base',
     title: 'Base order',
@@ -15881,10 +15911,222 @@ Widget _floorQueueGraph({StateKind? state, required bool folded}) {
       }),
     ],
   );
-  return _queuePage(
+  return _workList(
     model,
     state: state,
-    view: folded ? FloorQueueView.waiting : FloorQueueView.graph,
+    moveFailure: 'the stacked order moved while you were deciding',
+  );
+}
+
+/// A Work list over an older daemon that reports no claim order: the queued
+/// rows stay unnumbered in rank order, with no notice (work-one-list states).
+Widget _workOldDaemon({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-old',
+    title: 'Prioritize intake queue labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final model = _queuePageModel(
+    items: [(host: 'studio-box', item: item)],
+    rows: [_queueRow(item, rank: 'a0', waiting: 'lane')],
+    lanes: 2,
+    held: 0,
+    free: 2,
+    next: null,
+  );
+  return _workList(model, state: state);
+}
+
+/// A Work list over a daemon whose queue read failed: the rows stay, with no
+/// numbers and no handles, and a line under Queued says so with *Try again*.
+Widget _workRunOrderUnread({StateKind? state}) {
+  final item = factoryItem(
+    id: 'wo-old',
+    title: 'Prioritize intake queue labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final model = _queuePageModel(
+    items: [(host: 'studio-box', item: item)],
+    rows: [_queueRow(item, rank: 'a0', waiting: 'lane')],
+    lanes: 2,
+    held: 0,
+    free: 2,
+    next: null,
+  );
+  return _workList(
+    model,
+    state: state,
+    queueState: StateKind.error,
+    onRetryQueue: () {},
+  );
+}
+
+/// A Work list filtered to a submission's set (work-one-list N3): the line
+/// under the head names the set and what is still open, and the rows are the
+/// set's alone.
+Widget _workSetFiltered({StateKind? state}) {
+  final programme = contract.FactorySubmissionRef.fromJson({
+    'id': 'sub-9',
+    'title': 'Intake labels',
+    'position': 1,
+    'size': 3,
+  });
+  final first = factoryItem(
+    id: 'wo-set-1',
+    title: 'Wire the intake labels',
+    state: 'implementing',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    submission: programme,
+    updatedAt: shellNow.subtract(const Duration(minutes: 12)),
+  );
+  final second = factoryItem(
+    id: 'wo-set-2',
+    title: 'Draw the intake labels',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    submission: contract.FactorySubmissionRef.fromJson({
+      'id': 'sub-9',
+      'title': 'Intake labels',
+      'position': 2,
+      'size': 3,
+    }),
+    updatedAt: shellNow.subtract(const Duration(minutes: 30)),
+  );
+  final other = factoryItem(
+    id: 'wo-other',
+    title: 'Tidy the build scripts',
+    state: 'queued',
+    project: '/home/u/widgets',
+    repo: 'acme/widgets',
+    updatedAt: shellNow.subtract(const Duration(minutes: 5)),
+  );
+  final model = _queuePageModel(
+    items: [
+      (host: 'studio-box', item: first),
+      (host: 'studio-box', item: second),
+      (host: 'studio-box', item: other),
+    ],
+    rows: [
+      _queueRow(first, rank: 'a0', lane: true),
+      _queueRow(second, rank: 'a1', waiting: 'lane'),
+      _queueRow(other, rank: 'a2', waiting: 'lane'),
+    ],
+    lanes: 2,
+    held: 1,
+    free: 1,
+    next: [
+      contract.FactoryQueueNext.fromJson({
+        'itemId': second.id,
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'normal',
+      }),
+      contract.FactoryQueueNext.fromJson({
+        'itemId': other.id,
+        'step': 'spawn_implementer',
+        'started': true,
+        'effectivePriority': 'normal',
+      }),
+    ],
+    statuses: {
+      ('studio-box', first.id): factoryStatusOf(
+        first.id,
+        waitingOn: 'worker',
+        since: shellNow.subtract(const Duration(minutes: 12)),
+      ),
+    },
+  );
+  final sets = floorSetsOf([...model.allOrders, ...model.pausedOrders]);
+  return _workList(
+    model,
+    state: state,
+    initialSet: sets.isEmpty ? null : sets.first,
+  );
+}
+
+/// Work on a phone (work-one-list N8): the title, the count under it, the
+/// list, and its `⋯` menu with Filter, Factory view and Factory controls.
+Widget _workPhone({StateKind? state}) => _workList(_floorModel(), state: state);
+
+Widget _workPhoneMenu({StateKind? state}) => Opened(
+  open: (context) => pressFromRoot((widget) {
+    if (widget is TitleButton &&
+        widget.tooltip == 'More floor actions' &&
+        widget.onTap != null) {
+      return widget.onTap;
+    }
+    return null;
+  }),
+  child: _workPhone(state: state),
+);
+
+/// Factory view (work-one-list N7): the timeline, then what waits for what,
+/// each part with its own states.
+Widget _floorFactoryView({StateKind? state, StateKind? queueState}) {
+  final base = factoryItem(
+    id: 'wo-base',
+    title: 'Base order',
+    state: 'ready',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+  );
+  final stacked = factoryItem(
+    id: 'wo-stacked',
+    title: 'Stacked order',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    needs: const ['wo-base'],
+  );
+  final apart = factoryItem(
+    id: 'wo-apart',
+    title: 'Apart order',
+    state: 'queued',
+    project: '/home/u/marshal',
+    repo: 'acme/marshal',
+    notAlongside: const ['wo-base'],
+  );
+  final model = _queuePageModel(
+    items: [
+      for (final item in [base, stacked, apart])
+        (host: 'studio-box', item: item),
+    ],
+    rows: [
+      _queueRow(base, rank: 'a0', lane: true),
+      _queueRow(stacked, rank: 'a1', waiting: 'need', on: [base.id]),
+      _queueRow(apart, rank: 'a2', waiting: 'not_alongside', on: [base.id]),
+    ],
+    lanes: 2,
+    held: 1,
+    free: 1,
+    next: [
+      contract.FactoryQueueNext.fromJson({
+        'itemId': stacked.id,
+        'step': 'spawn_implementer',
+        'started': false,
+        'effectivePriority': 'normal',
+      }),
+    ],
+  );
+  final timelineGroups = floorTimelineRows(
+    model.allOrders,
+    (_, _) => null,
+    FloorRange.twelveHours,
+    shellNow,
+    (_, _) {},
+  );
+  return _workList(
+    model,
+    state: state,
+    factoryView: true,
+    timelineGroups: timelineGroups,
+    queueState: queueState,
   );
 }
 
@@ -15947,10 +16189,18 @@ Widget _floorQueueLarge({StateKind? state, String? chainItem}) {
       ),
     },
   );
-  return _queuePage(
+  final timelineGroups = floorTimelineRows(
+    model.allOrders,
+    (_, _) => null,
+    FloorRange.twelveHours,
+    shellNow,
+    (_, _) {},
+  );
+  return _workList(
     model,
     state: state,
-    view: FloorQueueView.graph,
+    factoryView: true,
+    timelineGroups: timelineGroups,
     chainItem: chainItem,
   );
 }
@@ -16436,7 +16686,7 @@ Widget _hostGrants({StateKind? state}) {
 /// factory design H9): the lanes are grouped by host, each group is headed by
 /// its host's name, reachability and capacity, and the unreachable host's
 /// items wait.
-Widget _floorQueueHosts({StateKind? state}) {
+Widget _workLanesByHost({StateKind? state}) {
   FactoryItem placed(String id, String host, String title) =>
       FactoryItem.fromJson({
         ...factoryItem(id: id, title: title, state: 'implementing').toJson(),
@@ -16528,7 +16778,7 @@ Widget _floorQueueHosts({StateKind? state}) {
     },
     now: shellNow,
   );
-  return _queuePage(model, state: state, view: FloorQueueView.lanes);
+  return _workList(model, state: state);
 }
 
 /// The edges sheet's fixture: a draft setting its needs among the other orders

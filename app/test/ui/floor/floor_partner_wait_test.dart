@@ -50,7 +50,11 @@ void main() {
       findsWidgets,
     );
     // Only the partner's lane runs; the waiting order's reviewer is idle.
-    final slots = tester.widget<WorkerRack>(find.byType(WorkerRack)).slots;
+    final slots = tester
+        .widget<WorkerRack>(find.byType(WorkerRack))
+        .groups
+        .expand((g) => g.slots)
+        .toList();
     expect({
       for (final s in slots) s.role: s.status,
     }, containsPair('Journal size 3: compaction', Status.running));

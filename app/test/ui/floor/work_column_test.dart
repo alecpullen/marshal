@@ -44,7 +44,6 @@ void main() {
         linkedItem: selected == null ? null : (host: 'strix', id: selected),
         itemPageFor: (host, id) => Text('page of $id'),
         onSelectOrder: (_, id) => onSelect(id),
-        onGrouping: (_) {},
         onAttachTui: (_) {},
       );
 

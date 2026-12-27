@@ -1,6 +1,5 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/bar_fixed.dart';
 import 'package:marshal_app/src/ui/shell/host_switcher.dart';
@@ -198,13 +197,7 @@ void main() {
     await show(tester, 'work');
     expect(inBar(find.text('Work')), findsOneWidget);
     expect(inBar(find.textContaining('open')), findsNothing);
-    expect(
-      find.descendant(
-        of: find.byType(FloorGroupingTabs),
-        matching: find.text('Waiting on'),
-      ),
-      findsOneWidget,
-    );
+    expect(find.textContaining('open'), findsWidgets);
     // The item's breadcrumb row: Work is the path, the project and the id are
     // in the line under the title.
     expect(find.text('wo-rebase'), findsOneWidget);

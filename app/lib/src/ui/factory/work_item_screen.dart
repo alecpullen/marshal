@@ -1485,12 +1485,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// The facts beside the daemon's overview: priority's row is the column's
   /// own, and the rounds and start are the header's and the Rounds section's.
   List<Property> _overviewProperties(BuildContext context, WorkItemView item) {
-    final passed = item.checks
-        .where((check) => check.state == WorkItemCheckState.passed)
-        .length;
-    final failed = item.checks.any(
-      (check) => check.state == WorkItemCheckState.failed,
-    );
+    final checks = checksFactOf(item.checks);
     final pull = widget.pulls.firstOrNull;
     final model = _modelOf(item);
     final usage = widget.usage;
@@ -1502,11 +1497,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           onTap: _openPr(context, pull),
         ),
       if (item.checks.isNotEmpty)
-        Property(
-          'Checks',
-          '$passed of ${item.checks.length} passed',
-          tone: failed ? Status.failed : Status.ready,
-        ),
+        Property('Checks', checks.words, tone: checks.tone),
       ..._turnProperties(item, model),
       if (item.branch.isNotEmpty) Property('Branch', item.branch, mono: true),
       if (usage != null &&
@@ -1522,12 +1513,6 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   }
 
   Widget _properties(BuildContext context, WorkItemView item) {
-    final passed = item.checks
-        .where((check) => check.state == WorkItemCheckState.passed)
-        .length;
-    final failed = item.checks
-        .where((check) => check.state == WorkItemCheckState.failed)
-        .length;
     final startedAt = item.createdAt;
     final who = item.activity.isEmpty
         ? 'you'
@@ -1538,6 +1523,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         (usage.kind == FactoryUsageKind.ready ||
             usage.kind == FactoryUsageKind.stale);
     final overviewed = _overviewed;
+    final checks = checksFactOf(item.checks);
     return WorkItemProperties(
       spread: overviewed,
       properties: overviewed
@@ -1546,11 +1532,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               Property('Rounds', _roundsValue(item)),
               Property('Branch', item.branch, mono: true),
               if (item.checks.isNotEmpty)
-                Property(
-                  'Checks',
-                  '$passed of ${item.checks.length} passed',
-                  tone: failed > 0 ? Status.failed : Status.ready,
-                ),
+                Property('Checks', checks.words, tone: checks.tone),
               if (startedAt != null)
                 Property(
                   'Started',

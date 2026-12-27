@@ -10,7 +10,6 @@ import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
-import 'package:marshal_app/src/ui/floor/floor_timeline.dart';
 import 'package:marshal_app/src/ui/floor/worker_page.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/now/now_detail.dart';
@@ -346,30 +345,6 @@ void main() {
     await settle(tester);
     expect(find.byType(WorkItemScreen), findsOneWidget);
     expect(find.byType(NowDetail), findsNothing);
-  });
-
-  testWidgets('Work on a phone: narrow rows, the view switch and the workers', (
-    tester,
-  ) async {
-    await pump(tester, place: Place.work());
-    expect(find.byType(LargeTitleScaffold), findsOneWidget);
-    expect(
-      tester.widgetList<WorkRow>(find.byType(WorkRow)).map((row) => row.form),
-      everyElement(WorkRowForm.narrow),
-    );
-    await tester.ensureVisible(find.text('Workers'));
-    await tester.pump();
-    await tester.tap(find.text('Workers'));
-    await settle(tester);
-    expect(find.byType(Sheet), findsOneWidget);
-    await tester.tap(find.byTooltip('Close'));
-    await settle(tester);
-
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, 2000));
-    await tester.pump(const Duration(seconds: 1));
-    await tester.tap(find.text('Timeline'));
-    await settle(tester);
-    expect(find.byType(FloorTimeline), findsOneWidget);
   });
 
   testWidgets('a paused item on Work resumes through the factory', (

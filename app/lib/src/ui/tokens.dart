@@ -559,6 +559,9 @@ abstract final class Sizes {
   /// The label column of a `PropertyList`.
   static const double propertyLabel = 120;
 
+  /// The most a row's set tag measures before it is cut.
+  static const double rowSet = 96;
+
   /// The label column of a phone's work-item page.
   static const double phonePropertyLabel = 84;
 

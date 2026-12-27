@@ -7,6 +7,7 @@ import 'package:flutter/services.dart'
     show LogicalKeyboardKey, SystemChannels, TextInputAction;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/host.dart'
     show HostKind, HostReach, HostRegistry;
@@ -26,7 +27,7 @@ import 'package:marshal_app/src/model/thread_view_state.dart' show Density;
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/floor/floor_item_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
-import 'package:marshal_app/src/ui/floor/floor_queue.dart';
+import 'package:marshal_app/src/ui/floor/floor_factory_view.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
@@ -200,22 +201,25 @@ Future<void> _showView(WidgetTester tester, String label) async {
   // A frame for the page to hand the bar its parts.
   await tester.pump();
   await tester.pump();
-  if (find.text(label).evaluate().isEmpty) {
-    await tester.tap(
-      find.descendant(
-        of: find.byType(StudioBar),
-        matching: find.byWidgetPredicate(
-          (widget) =>
-              widget is Btn &&
-              const ['Items', 'Timeline', 'Queue'].contains(widget.label),
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
+  final factory =
+      label == 'Queue' || label == 'Timeline' || label == 'Factory view';
+  if (factory) {
+    if (find.text('Factory view').evaluate().isNotEmpty) {
+      await tester.tap(find.text('Factory view').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+    return;
   }
-  await tester.tap(find.text(label).last);
+  // Back to the list: tap the path's Work, or the Factory view button again.
+  if (find.text('Work').evaluate().isNotEmpty) {
+    await tester.tap(find.text('Work').last);
+    await tester.pump();
+    return;
+  }
+  await tester.tap(find.text('Factory view').last);
   await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
 }
 
 Future<void> openQueue(WidgetTester tester) => _showView(tester, 'Queue');
@@ -232,12 +236,14 @@ Future<void> _sendQuietDelta(WidgetTester tester, ModelFixture fixture) async {
 }
 
 /// A Studio over a five-station factory floor, with one order in each bay.
-Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
+Future<({ModelFixture fixture, Studio studio, FactoryStore factory})>
+_pumpQuietStudio(
   WidgetTester tester, {
   StartPlace? startPage,
   bool routed = false,
   List<FactoryItem>? factoryItems,
   Map<String, FactoryItemStatus> factoryStatuses = const {},
+  Map<String, String> keptPreferences = const {},
 }) async {
   tester.view.physicalSize = const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
@@ -292,7 +298,7 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
         'rack': false,
         'rack:parked': false,
       }),
-      _ => null,
+      _ => keptPreferences[key],
     },
   );
   final studio = Studio(
@@ -319,7 +325,7 @@ Future<({ModelFixture fixture, Studio studio})> _pumpQuietStudio(
     await eventually(() => fixture.store.reach('local') == HostReach.live);
   });
   await tester.pump();
-  return (fixture: fixture, studio: studio);
+  return (fixture: fixture, studio: studio, factory: factory);
 }
 
 /// The session thread's place, pumped through the Studio: the only widget that
@@ -3097,23 +3103,6 @@ void main() {
     );
   });
 
-  testWidgets('the selected Queue view survives resizing the Studio', (
-    tester,
-  ) async {
-    await _pumpQuietStudio(tester, startPage: const StartPlace(Place.floor()));
-    await openQueue(tester);
-    await tester.tap(find.text('Blocked'));
-    await tester.pump();
-
-    tester.view.physicalSize = const Size(390, 844);
-    await tester.pump();
-
-    final queue = tester.widget<FloorQueue>(find.byType(FloorQueue));
-    expect(queue.view, FloorQueueView.blocked);
-    expect(find.text('No work is blocked.'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
   testWidgets('opening an item writes the link without pushing history', (
     tester,
   ) async {
@@ -3159,6 +3148,124 @@ void main() {
     );
   });
 
+  testWidgets('an old timeline link opens Factory view', (tester) async {
+    await _pumpQuietStudio(
+      tester,
+      startPage: StartPlace(Place.work(view: 'timeline')),
+    );
+    await tester.pump();
+    expect(find.byType(FloorFactoryView), findsOneWidget);
+    expect(find.text('What waits for what'), findsOneWidget);
+  });
+
+  testWidgets('an old queue link opens the list', (tester) async {
+    await _pumpQuietStudio(
+      tester,
+      startPage: StartPlace(Place.work(view: 'queue')),
+    );
+    await tester.pump();
+    expect(find.byType(FloorList), findsOneWidget);
+    expect(find.byType(FloorFactoryView), findsNothing);
+  });
+
+  testWidgets('an old timeline link followed while Work is mounted opens '
+      'Factory view without a build error', (tester) async {
+    await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+      routed: true,
+    );
+    expect(find.byType(FloorList), findsOneWidget);
+
+    // Following `/work?view=timeline` while the list is already on screen is
+    // the path Back and a notification take; the shell rewrites the address to
+    // the canonical `?view=factory`, which must not dirty it mid-build.
+    final router = GoRouter.of(tester.element(find.byType(FloorList)));
+    router.go('/work?view=timeline');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(tester.takeException(), isNull);
+    expect(find.byType(FloorFactoryView), findsOneWidget);
+    expect(find.byType(FloorList), findsNothing);
+  });
+
+  testWidgets('a saved grouping changes nothing', (tester) async {
+    await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+      keptPreferences: const {
+        'floor.grouping': 'stage',
+        'floor.grouping.stage': 'stage',
+      },
+    );
+    final list = tester.widget<FloorList>(find.byType(FloorList));
+    expect(list.groups, isNotEmpty);
+    // The list is always cut by who has the next move: no stage or programme
+    // group, and no control naming one.
+    for (final group in list.groups) {
+      expect(group.key, isNot(startsWith('stage:')));
+      expect(group.key, isNot(startsWith('programme:')));
+    }
+    expect(find.text('Stage'), findsNothing);
+    expect(find.text('Programme'), findsNothing);
+    expect(find.text('Waiting on'), findsNothing);
+  });
+
+  testWidgets('the Work path leads back from Factory view', (tester) async {
+    await _pumpQuietStudio(
+      tester,
+      startPage: StartPlace(Place.work(view: 'factory')),
+      routed: true,
+    );
+    expect(find.byType(FloorFactoryView), findsOneWidget);
+    // The bar's path is `Work / Factory view`.
+    final work = find.text('Work');
+    expect(work, findsWidgets);
+    await tester.tap(work.last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(FloorList), findsOneWidget);
+    expect(find.byType(FloorFactoryView), findsNothing);
+  });
+
+  testWidgets('opening Factory view reads the timelines and closing it stops '
+      'them', (tester) async {
+    final result = await _pumpQuietStudio(
+      tester,
+      startPage: const StartPlace(Place.floor()),
+    );
+    final fixture = result.fixture;
+    int implReads() => fixture
+        .requests('local')
+        .where((r) => r.uri.contains('/items/wo-impl/timeline'))
+        .length;
+    // The list reads no item timelines for a queued item.
+    expect(implReads(), 0);
+
+    await tester.tap(find.text('Factory view').last);
+    await settle(tester);
+    expect(find.byType(FloorFactoryView), findsOneWidget);
+    expect(
+      implReads(),
+      greaterThan(0),
+      reason: 'Factory view reads the timelines it draws',
+    );
+
+    // Leaving stops the reads: the factory no longer polls the timeline
+    // selection the page installed.
+    await tester.tap(find.text('Work').last);
+    await settle(tester);
+    expect(find.byType(FloorList), findsOneWidget);
+    final afterClose = implReads();
+    await tester.runAsync(() => result.factory.refresh('local'));
+    await settle(tester);
+    expect(
+      implReads(),
+      afterClose,
+      reason: 'no timeline reads once Factory view closes',
+    );
+  });
+
   testWidgets('an item selected on Work is kept through the Queue', (
     tester,
   ) async {
@@ -3191,8 +3298,8 @@ void main() {
 
     // Moving to the Queue keeps the item, and closing it keeps the Queue.
     await openQueue(tester);
-    expect(written.last, '/work/local/wo-plan?view=queue');
-    expect(find.byType(FloorQueue), findsOneWidget);
+    expect(written.last, '/work/local/wo-plan?view=factory');
+    expect(find.byType(FloorFactoryView), findsOneWidget);
 
     await showItems(tester);
     expect(written.last, '/work/local/wo-plan');
@@ -3312,7 +3419,7 @@ void main() {
     final beforeQueue = _shellRows(tester).toSet();
     // List, Timeline, Queue (floor-attention D1).
     await openQueue(tester);
-    expect(find.byType(FloorList), findsNothing);
+    expect(find.byType(FloorFactoryView), findsOneWidget);
     await showItems(tester);
 
     expectHolds(beforeQueue);

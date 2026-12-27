@@ -1268,6 +1268,26 @@ String departureWords(String code, FactoryItem? item) {
       : '$code is closed. It left the floor';
 }
 
+/// How many items need a person now, as [attentionLine] counts them: a
+/// question, a stop or a failed merge, not one paused or ready to merge.
+int needsYouOf(List<FloorOrderSummary> orders) {
+  var needsYou = 0;
+  for (final order in orders) {
+    // A paused item waits for nobody, and one ready to merge is counted where
+    // it is listed, not as needing the person.
+    if (order.item.state == 'stopped' ||
+        (order.item.state == 'ready' &&
+            !mergeFailed(order.item) &&
+            order.item.decision == null &&
+            order.workerAsk == null &&
+            order.planChange == null)) {
+      continue;
+    }
+    if (order.status == ThreadStatus.needsYou) needsYou++;
+  }
+  return needsYou;
+}
+
 /// The Floor header's attention line (factory-legibility D10): counts that
 /// are not zero, joined with " · ", or "Nothing on the floor" when all are.
 ///
@@ -1279,7 +1299,7 @@ String departureWords(String code, FactoryItem? item) {
 /// needs the person, because how deep the queue is and what needs answering
 /// now are different questions.
 String attentionLine(List<FloorOrderSummary> orders) {
-  var needsYou = 0;
+  final needsYou = needsYouOf(orders);
   var waiting = 0;
   var running = 0;
   var queued = 0;
@@ -1295,9 +1315,7 @@ String attentionLine(List<FloorOrderSummary> orders) {
             order.planChange == null)) {
       continue;
     }
-    if (order.status == ThreadStatus.needsYou) {
-      needsYou++;
-    } else if (checking) {
+    if (order.status != ThreadStatus.needsYou && checking) {
       waiting++;
     }
     if (order.status == ThreadStatus.running && !checking) {

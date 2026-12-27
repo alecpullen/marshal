@@ -7496,6 +7496,14 @@ func (c *FactoryController) dispatchClosePR(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// factoryWaitsOutUnclear reports whether a failed read this pass cannot sort is
+// waited out for i: an item that has not started, which has nothing to lose,
+// and a ready one, whose pull request must not go back to draft for a fault
+// that says nothing about it (factory-ready-read-failure R2).
+func factoryWaitsOutUnclear(i FactoryItem) bool {
+	return factoryNotStarted(i) || i.State == "ready"
+}
+
 // observeFor reads an item for the scheduler: at most once per tick, and not
 // at all while the forge is rate limited, the item's reads are backing off
 // after a failure, or the item waits on a person and was read recently.
@@ -7530,10 +7538,11 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 	failure := factoryObservationFailure(r.obs, r.err)
 	var until time.Time
 	r.class, until = classifyObservationFailure(ctx, failure, c.now())
-	if r.class == observePermanent && r.err == nil && factoryNotStarted(i) && !factoryForgeRefused(failure) {
-		// An item that has not started reads its base commit first: a failure
-		// this pass cannot sort is retried like an outage and becomes a
-		// question only once it persists.
+	if r.class == observePermanent && r.err == nil && factoryWaitsOutUnclear(i) && !factoryForgeRefused(failure) {
+		// An item that has not started reads its base commit first, and a ready
+		// item has a ready pull request to keep: a failure this pass cannot
+		// sort is retried like an outage and becomes a question only once it
+		// persists (factory-ready-read-failure R2).
 		r.class = observeTransient
 	}
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -581,14 +580,11 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 		if !ok {
 			return o, fmt.Errorf("%w: repository unavailable", ErrFactoryRefused)
 		}
-		raw, e := f.fleet.git.runCtx(ctx, "", cred, "ls-remote", gitRepo.URL, "refs/heads/"+item.Branch)
+		head, e := f.fleet.git.remoteRef(ctx, cred, gitRepo.URL, item.Branch)
 		if e != nil {
 			o.setError(e)
 		} else {
-			fields := strings.Fields(string(raw))
-			if len(fields) == 2 && fields[1] == "refs/heads/"+item.Branch {
-				o.RemoteHead = fields[0]
-			}
+			o.RemoteHead = head
 		}
 	}
 	// A stacked item's base was fixed when its stack was made, so the target
@@ -812,15 +808,7 @@ func (f *Fleet) targetHead(ctx context.Context, repo Repo, branch string, cred C
 			url = gitRepo.URL
 		}
 	}
-	raw, err := f.git.runCtx(ctx, "", cred, "ls-remote", url, "refs/heads/"+branch)
-	if err != nil {
-		return "", err
-	}
-	fields := strings.Fields(string(raw))
-	if len(fields) == 2 && fields[1] == "refs/heads/"+branch {
-		return fields[0], nil
-	}
-	return "", nil
+	return f.git.remoteRef(ctx, cred, url, branch)
 }
 
 // stackBase answers the commit a stacked item starts on, and the needs that

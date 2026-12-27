@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // hardenedGitArgs prefixes a caller's git invocation with flags that
@@ -135,6 +136,65 @@ func (g *gitRunner) runCtx(ctx context.Context, dir string, cred Credential, arg
 		return out, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return out, nil
+}
+
+// gitFailureDetailLimit is the most of what git printed an error may carry.
+const gitFailureDetailLimit = 400
+
+// gitRedactedError carries git's error with a credential-bearing address
+// removed from its text, keeping the chain so errors.Is and errors.As still
+// find the underlying error.
+type gitRedactedError struct {
+	err  error
+	text string
+}
+
+func (e gitRedactedError) Error() string { return e.text }
+func (e gitRedactedError) Unwrap() error { return e.err }
+
+// gitRedactURLUserinfo removes the name and password from every address in s.
+func gitRedactURLUserinfo(s string) string {
+	return childStderrUserinfo.ReplaceAllString(s, "$1")
+}
+
+// remoteRef reads the commit branch has at url, and "" when url has no such
+// branch. A failure ends with what git printed, so a caller can tell a network
+// fault from a refusal (factory-ready-read-failure R1).
+func (g *gitRunner) remoteRef(ctx context.Context, cred Credential, url, branch string) (string, error) {
+	raw, err := g.runCtx(ctx, "", cred, "ls-remote", url, "refs/heads/"+branch)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// A killed git says only "signal: killed"; the context's own
+			// error is the one a caller can match.
+			err = fmt.Errorf("git ls-remote %s: %w", gitRedactURLUserinfo(url), ctxErr)
+		} else {
+			err = gitRedactedError{err: err, text: gitRedactURLUserinfo(err.Error())}
+		}
+		if detail := gitFailureDetail(raw); detail != "" {
+			return "", fmt.Errorf("%w: %s", err, detail)
+		}
+		return "", err
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) == 2 && fields[1] == "refs/heads/"+branch {
+		return fields[0], nil
+	}
+	return "", nil
+}
+
+// gitFailureDetail is the end of what git printed, on one line, at most
+// gitFailureDetailLimit bytes, with the name and password removed from every
+// address in it.
+func gitFailureDetail(out []byte) string {
+	s := gitRedactURLUserinfo(strings.Join(strings.Fields(string(out)), " "))
+	if len(s) <= gitFailureDetailLimit {
+		return s
+	}
+	cut := len(s) - gitFailureDetailLimit
+	for cut < len(s) && !utf8.RuneStart(s[cut]) {
+		cut++
+	}
+	return s[cut:]
 }
 
 // run executes git with dir as the working directory and cred supplying

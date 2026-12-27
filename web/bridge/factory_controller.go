@@ -940,6 +940,21 @@ func factoryImplementerRouteChanged(i FactoryItem) bool {
 	}
 	return !bytes.Equal(a.ImplementerRouting, b.ImplementerRouting) || a.Native != b.Native || a.Workspace != b.Workspace
 }
+
+// factoryParkedOnAnOldRoute reports whether the item's implementer is parked and
+// was started under an approval whose implementer route the latest one changed.
+// A step's own revision cannot say so: a turn or a resume prepared after the
+// change carries the new revision, while the worker it runs on keeps the model
+// it was started with.
+func factoryParkedOnAnOldRoute(i FactoryItem) bool {
+	if len(i.Approvals) == 0 {
+		return false
+	}
+	w := factoryWorker(i, "implementer")
+	return w != nil && w.Parked && w.ApprovalRevision > 0 &&
+		w.ApprovalRevision != i.Approvals[len(i.Approvals)-1].Revision && factoryImplementerRouteChanged(i)
+}
+
 func factoryReviewerRouteChanged(i FactoryItem, rev uint64) bool {
 	b, ok := factoryApprovalConfigForRevision(i, rev)
 	if !ok {
@@ -3869,11 +3884,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 	// has, is not resumed: a new implementer starts on that route in the same
 	// round (provider lists L7). A resume that leads to a restack, an update, a
 	// describe, a conflict repair or a check repair waits for its agent instead.
-	if mustMove != nil && kind == "resume" && role == "implementer" &&
+	// A parked implementer whose route a person changed moves the same way: the
+	// worker cannot change its model, so resuming it would run the old one.
+	if kind == "resume" && role == "implementer" &&
 		stepBeforeResume != "restack" && stepBeforeResume != "update" &&
 		(resumeTo == "" || resumeTo == "implement") && base == "" && directCI == nil &&
 		conflictRepair == "" && factoryUnpublishedRoundStep(i) == "" &&
-		(factoryParkedResumeTo(i) == "" || factoryParkedResumeTo(i) == "implement") && mustMove(i) {
+		(factoryParkedResumeTo(i) == "" || factoryParkedResumeTo(i) == "implement") &&
+		(factoryParkedOnAnOldRoute(i) || mustMove != nil && mustMove(i)) {
 		kind, round = "spawn", 0
 	}
 	if stepGate != nil && factoryLaneEffects[kind] && !stepGate(kind, role) {

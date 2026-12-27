@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -18,7 +19,8 @@ func factoryHandoverRef(itemID, effectID string) string {
 
 // factoryHandoverFrom is the implementer whose unfinished work a new
 // implementer takes: the item's newest one, when it is parked, it is not the
-// worker effectID starts, and a pool started it on an agent. nil otherwise.
+// worker effectID starts, and either a pool started it on an agent or its route
+// was changed while its round was unfinished. nil otherwise.
 func factoryHandoverFrom(i FactoryItem, effectID string) *FactoryWorker {
 	// The worker effectID starts is itself recorded once it has spawned, so the
 	// newest implementer other than it is the one whose work it takes.
@@ -30,12 +32,32 @@ func factoryHandoverFrom(i FactoryItem, effectID string) *FactoryWorker {
 		if !w.Parked {
 			return nil
 		}
-		if _, onAgent := factoryWorkerSeat(i, &w); !onAgent {
+		if _, onAgent := factoryWorkerSeat(i, &w); !onAgent && !factoryMovedMidRound(i, w) {
 			return nil
 		}
 		return &w
 	}
 	return nil
+}
+
+// factoryMovedMidRound reports whether w's last turn ended without finishing its
+// round, and the latest approval names another implementer route than the one w
+// was started under. A worker whose round was published has nothing to hand on.
+func factoryMovedMidRound(i FactoryItem, w FactoryWorker) bool {
+	if len(i.Approvals) == 0 || w.ApprovalRevision == 0 {
+		return false
+	}
+	started, ok := factoryApprovalConfigForRevision(i, w.ApprovalRevision)
+	if !ok || bytes.Equal(started.ImplementerRouting, i.Approvals[len(i.Approvals)-1].Config.ImplementerRouting) {
+		return false
+	}
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind == "implement" && e.Worker != nil && e.Worker.AgentID == w.AgentID {
+			return e.Status == "completed" && e.Outcome != nil && e.Outcome.Error != ""
+		}
+	}
+	return false
 }
 
 // parkedCheckout is ownedCheckout for a worker that is parked: its checkout is
@@ -167,9 +189,9 @@ func (g *factoryGit) carryUnfinishedWork(ctx context.Context, item FactoryItem, 
 const factoryCarriedConfigKey = "marshal.factory-carried"
 
 // handOverUnfinishedWork gives a new implementer the unfinished work of the
-// worker an agent's limit parked, when the pool started that worker on an
-// agent. A failure is logged and never fails the spawn: the new worker then
-// starts from the last published commit (L8).
+// worker it replaces, when factoryHandoverFrom names one. A failure is logged
+// and never fails the spawn: the new worker then starts from the last published
+// commit (L8).
 func (f *Fleet) handOverUnfinishedWork(ctx context.Context, item FactoryItem, to FactoryWorker) {
 	from := factoryHandoverFrom(item, to.SpawnEffectID)
 	if from == nil {
@@ -190,7 +212,7 @@ func (f *Fleet) handOverUnfinishedWork(ctx context.Context, item FactoryItem, to
 
 // factoryHandedOverSection tells a new implementer what the worker it replaces
 // left in its checkout.
-const factoryHandedOverSection = "Another worker began this round and its provider ran out. Its unfinished commits and changes are in your checkout: read them with git log and git status, keep what is right, and carry on from there.\n"
+const factoryHandedOverSection = "Another worker began this round and did not finish it. Its unfinished commits and changes are in your checkout: read them with git log and git status, keep what is right, and carry on from there.\n"
 
 // factoryFirstImplementTurn reports whether worker has completed no implement
 // turn yet: the turn being prepared for it is then the first one it is given.

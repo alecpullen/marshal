@@ -504,7 +504,7 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 	c.obsMu.Lock()
 	defer c.obsMu.Unlock()
 	if provider, ok := c.obs.providerItems[i.ID]; ok {
-		if p := c.obs.providers[provider]; p != nil && now.Before(p.until) {
+		if p := c.obs.providers[provider]; p != nil && now.Before(p.until) && !factoryLimitedWorkerMoved(i) {
 			return provider, p.until, true
 		}
 		delete(c.obs.providerItems, i.ID)
@@ -524,6 +524,22 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 		}
 	}
 	return "", time.Time{}, false
+}
+
+// factoryLimitedWorkerMoved reports whether the worker of the item's last step
+// was started under a route the latest approval no longer names. The limit it
+// met then says nothing about the worker that replaces it, so the item does not
+// wait for that provider.
+func factoryLimitedWorkerMoved(i FactoryItem) bool {
+	last := factoryLastEffect(i)
+	if last == nil {
+		return false
+	}
+	if last.WorkerRole == "reviewer" {
+		w := factoryWorker(i, "reviewer")
+		return w != nil && w.ApprovalRevision > 0 && factoryReviewerRouteChanged(i, w.ApprovalRevision)
+	}
+	return factoryParkedOnAnOldRoute(i)
 }
 
 // poolProviderWait reports whether every route of the item's approved pool is

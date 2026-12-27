@@ -75,6 +75,9 @@ func composeFactoryPRBody(rounds []FactoryRound, preview *PreviewReport, head st
 	// A nit does not block readiness, but it is not lost (spec C1): the review
 	// that let the item become ready leaves its findings here.
 	section("## Review notes", factoryReviewNotes(round))
+	if round.ReviewSkip != nil && round.ReviewSkip.HeadSHA != "" && round.ReviewSkip.HeadSHA == round.HeadSHA {
+		section("## Review", factoryReviewSkippedBody(round))
+	}
 	if len(narration.Excerpts) > 0 {
 		b.WriteString("\n## Selected code\n")
 		for _, excerpt := range narration.Excerpts {
@@ -667,4 +670,19 @@ func factoryPreviewURL(value string) string {
 		return "<" + value + ">"
 	}
 	return factoryInlineCode("Untrusted URL: " + value)
+}
+
+// factoryReviewSkippedBody is the Review section of a round whose review the
+// person chose to skip: what held, and the plan's own commands that ran and how
+// long each took.
+func factoryReviewSkippedBody(round FactoryRound) string {
+	text := "Not reviewed. A person chose to skip the review if everything passed: every plan step is done, only files named in the plan changed, and the checks passed."
+	if round.PlanEvidence == nil || len(round.PlanEvidence.Commands) == 0 {
+		return text
+	}
+	lines := []string{text, "", "The plan's own commands that ran:"}
+	for _, c := range round.PlanEvidence.Commands {
+		lines = append(lines, fmt.Sprintf("- `%s` (%s)", strings.Join(c.Command, " "), factoryPrePushDurationText(c.DurationMillis)))
+	}
+	return strings.Join(lines, "\n")
 }

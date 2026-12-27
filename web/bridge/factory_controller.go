@@ -276,11 +276,14 @@ func factoryRoundHeadsMoved(i *FactoryItem, outcome FactoryOutcome, now time.Tim
 		r.Reruns = nil
 		r.TargetWait = nil
 		r.CarriedReviewFrom = ""
+		r.PlanEvidence = nil
+		r.ReviewSkip = nil
+		factoryRoundSetPlanEvidence(r, outcome.HeadSHA, outcome.PlanEvidence)
 		// A pending fresh run's head has now moved to this one: its memory of
 		// the checks that had the fresh run stays with the round (spec N7).
 		r.FreshRunFrom = ""
 		factoryRoundPrePushPassed(i, now, effectID, outcome)
-		if outcome.Report != nil && outcome.Report.HeadSHA != "" {
+		if r.Review != nil && outcome.Report != nil && outcome.Report.HeadSHA != "" {
 			r.CarriedReviewFrom = outcome.Report.HeadSHA
 		}
 		if !factoryRoundAcceptanceApplies(*i, *r) {
@@ -3676,6 +3679,42 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 		}
 	}
+	if (kind == "review" || (kind == "spawn" && role == "reviewer")) && i.ReviewChoice != nil && i.ReviewChoice.SkipIfClean && len(i.Rounds) > 0 {
+		// The review option: a person chose to skip the review when the plan was
+		// followed and the checks passed. Every condition is worked out against
+		// the plan in force, on this exact head; anything else goes on to the
+		// normal review with the reason recorded once per head.
+		r := &i.Rounds[len(i.Rounds)-1]
+		if r.HeadSHA != "" {
+			reason := factoryReviewSkipBlocked(i, *r)
+			target := factoryConflictTarget(i, observed)
+			if target != "" && reason == "" {
+				reason = "the branch conflicts with its target"
+			}
+			ciState := factoryRoundCIState(i, *r)
+			switch {
+			case target != "" || reason != "" || (ciState != "waiting" && ciState != "passed"):
+				if reason == "" {
+					reason = "no check passed on this head"
+				}
+				// A skip recorded earlier at this head no longer holds when the
+				// same head goes to the review anyway: the page and the pull
+				// request must not say "not reviewed" beside a review.
+				if r.ReviewSkip != nil && r.ReviewSkip.HeadSHA == r.HeadSHA {
+					r.ReviewSkip = nil
+				}
+				factoryNoteReviewNotSkipped(&i, r.HeadSHA, reason, now)
+			case ciState == "waiting":
+				i.State = "checking"
+				return i, nil, nil
+			default:
+				r.ReviewSkip = &FactoryReviewSkip{HeadSHA: r.HeadSHA, At: now}
+				factoryNoteReviewSkipped(&i, r.HeadSHA, now)
+				kind = "set_ready"
+				role = ""
+			}
+		}
+	}
 	if kind == "review" || (kind == "spawn" && role == "reviewer") || (kind == "park" && role == "reviewer") {
 		// A conflict seen while the review is running is recorded and waits for
 		// the review's result; the next round carries the merge (design D3).
@@ -4550,7 +4589,13 @@ func factoryNotConvergingReason(i FactoryItem, reviews []factoryReviewed) string
 // not a review of a head that can be marked ready, unless a person accepted
 // exactly those findings at this head (design C1, C4).
 func factoryRoundReviewed(i FactoryItem, r FactoryRound) bool {
-	return factoryRoundReviewCovers(i, r) && factoryRoundReviewClears(i, r)
+	if factoryRoundReviewCovers(i, r) && factoryRoundReviewClears(i, r) {
+		return true
+	}
+	// A round whose review was skipped at this exact head, under the approval it
+	// still stands on, is ready without a review: the choice was the person's.
+	return r.ReviewSkip != nil && r.ReviewSkip.HeadSHA != "" && r.ReviewSkip.HeadSHA == r.HeadSHA &&
+		factoryRevisionCurrent(i, r.ApprovalRevision)
 }
 
 // factoryRoundReviewCovers reports whether the round's review reports on the head
@@ -4666,6 +4711,8 @@ func factoryRoundReviewBlocksAcceptance(i FactoryItem, r FactoryRound) bool {
 // item then behaves as it does for any other unreviewed head.
 func factoryRoundMovesTo(r *FactoryRound, head string) {
 	if head != "" && head != r.HeadSHA {
+		r.PlanEvidence = nil
+		r.ReviewSkip = nil
 		r.Acceptance = nil
 		// Shadow OCR evidence describes the range it was keyed to. A new head is
 		// a new candidate, so old evidence is never attached to it (D4). A
@@ -4680,6 +4727,19 @@ func factoryRoundMovesTo(r *FactoryRound, head string) {
 		r.FreshRunFrom = ""
 	}
 	r.HeadSHA = head
+}
+
+// factoryRoundSetPlanEvidence copies the plan evidence onto a round when it
+// names the head the round now stands on, and clears it otherwise.
+func factoryRoundSetPlanEvidence(r *FactoryRound, head string, ev *FactoryPlanEvidence) {
+	if ev == nil || head == "" || ev.HeadSHA != head {
+		r.PlanEvidence = nil
+		return
+	}
+	c := *ev
+	c.Unplanned = append([]string(nil), ev.Unplanned...)
+	c.Commands = append([]FactoryPrePush(nil), ev.Commands...)
+	r.PlanEvidence = &c
 }
 
 // factoryReviewCarried reports whether the newest round's review was carried
@@ -5026,6 +5086,7 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 			// it carried does not describe this one (design C4).
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
+			factoryRoundSetPlanEvidence(r, outcome.HeadSHA, outcome.PlanEvidence)
 			factoryRoundPrePushPassed(&i, now, effectID, outcome)
 		}
 		if e.Kind == "publish" && len(i.PRs) > 0 {
@@ -5066,12 +5127,15 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 			r.Reruns = nil
 			r.TargetWait = nil
 			r.CarriedReviewFrom = ""
-			if outcome.Report != nil && outcome.Report.HeadSHA != "" {
+			r.PlanEvidence = nil
+			r.ReviewSkip = nil
+			if r.Review != nil && outcome.Report != nil && outcome.Report.HeadSHA != "" {
 				// The rebase replayed the reviewed patches, so the review the
 				// round already had describes this head too, and the round says
 				// which head that review saw (spec §4.3).
 				r.CarriedReviewFrom = outcome.Report.HeadSHA
 			}
+			factoryRoundSetPlanEvidence(r, outcome.HeadSHA, outcome.PlanEvidence)
 			// A restack that replayed the reviewed patches carried the review,
 			// and the acceptance of the head it saw with it. One that did not
 			// leaves the round standing on a head no person accepted, so the
@@ -11018,6 +11082,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplyRank(i, c, items, p, now)
 	case "set_priority":
 		return factoryApplySetPriority(i, c, p, items, now)
+	case "set_review":
+		return factoryApplySetReview(i, c, p, now)
 	case "set_edges":
 		return factoryApplySetEdges(i, c, view, now)
 	case "drop_need":

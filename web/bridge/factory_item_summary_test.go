@@ -444,6 +444,20 @@ func TestEtagMatchesIsWeakAndListAware(t *testing.T) {
 	}
 }
 
+func TestFactorySummaryKeepsReviewChoiceAndDropsPlanEvidence(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	item := summaryTestItem("a", "implementing", 1, at)
+	item.ReviewChoice = &FactoryReviewChoice{SkipIfClean: true, At: at}
+	item.Rounds[0].PlanEvidence = &FactoryPlanEvidence{BaseSHA: "b", HeadSHA: "h", Checked: true}
+	sum := factorySummarize(item)
+	if sum.ReviewChoice == nil || !sum.ReviewChoice.SkipIfClean {
+		t.Fatalf("summary review choice = %+v, want the person's choice kept", sum.ReviewChoice)
+	}
+	if len(sum.Rounds) > 0 && sum.Rounds[0].PlanEvidence != nil {
+		t.Fatalf("summary round plan evidence = %+v, want it dropped", sum.Rounds[0].PlanEvidence)
+	}
+}
+
 // TestSummaryListSizeBeforeAndAfter measures the list a phone polls, on a
 // generated factory of about a hundred items with many rounds. The two numbers
 // are the ones the change's commit message records.

@@ -932,6 +932,41 @@ type FactoryReport struct {
 	PlainSummary string `json:"plainSummary,omitempty"`
 	// Steps is what the report says of each plan step, by number, each once.
 	Steps []FactoryStepReport `json:"steps,omitempty"`
+	// PlanMatch is what a builder's report says about following the plan.
+	PlanMatch *FactoryPlanMatch `json:"planMatch,omitempty"`
+}
+
+// FactoryReviewChoice is a person's choice to skip the review if everything passes.
+type FactoryReviewChoice struct {
+	SkipIfClean bool      `json:"skipIfClean"`
+	By          *Actor    `json:"by,omitempty"`
+	At          time.Time `json:"at"`
+}
+
+// FactoryPlanEvidence is what the factory saw of a pushed head against its plan.
+type FactoryPlanEvidence struct {
+	BaseSHA string `json:"baseSha"`
+	HeadSHA string `json:"headSha"`
+	// Unplanned is the changed files no step names, at most 20, and
+	// UnplannedCount is all of them.
+	Unplanned      []string `json:"unplanned,omitempty"`
+	UnplannedCount int      `json:"unplannedCount,omitempty"`
+	// Commands is each of the plan's own test commands that ran.
+	Commands []FactoryPrePush `json:"commands,omitempty"`
+	// Checked says a check the factory ran itself passed on this head.
+	Checked bool `json:"checked,omitempty"`
+}
+
+// FactoryReviewSkip records that a round's review was skipped at one head.
+type FactoryReviewSkip struct {
+	HeadSHA string    `json:"headSha"`
+	At      time.Time `json:"at"`
+}
+
+// FactoryPlanMatch is what a builder's report says about following the plan.
+// Nil on a report that predates it, which counts as "not said".
+type FactoryPlanMatch struct {
+	Differences []string `json:"differences"`
 }
 
 // FactoryStepReport is what an implementer's report says of one plan step.
@@ -1142,6 +1177,10 @@ type FactoryRound struct {
 	// FreshRunFrom is the head a fresh run was asked for while the head it
 	// makes has not appeared. The head adopted in its place keeps FreshRuns.
 	FreshRunFrom string `json:"freshRunFrom,omitempty"`
+	// PlanEvidence is what the factory saw of this round's head against its plan.
+	PlanEvidence *FactoryPlanEvidence `json:"planEvidence,omitempty"`
+	// ReviewSkip records that this round's review was skipped at one head.
+	ReviewSkip *FactoryReviewSkip `json:"reviewSkip,omitempty"`
 }
 
 // FactoryOCRCoverage is the bounded coverage of one OCR run: counts and
@@ -1502,6 +1541,9 @@ type FactoryOutcome struct {
 	// model wrote this report, or "" when the first choice did. A
 	// bridge-internal carrier, never on the wire.
 	ReportEvent string `json:"-"`
+	// PlanEvidence is the plan evidence taken before a publish or an update,
+	// copied onto the round where it names the round's head.
+	PlanEvidence *FactoryPlanEvidence `json:"planEvidence,omitempty"`
 }
 
 // FactoryPublishRewind is a publication the bridge refused because the
@@ -1827,6 +1869,8 @@ type FactoryItem struct {
 	// counting as the current candidate's pass. It is appended last and omitted
 	// when empty, so an item journalled before criteria ran keeps its bytes.
 	Verification []FactoryCriterionEvidence `json:"verification,omitempty"`
+	// ReviewChoice is a person's choice to skip the review if everything passes.
+	ReviewChoice *FactoryReviewChoice `json:"reviewChoice,omitempty"`
 }
 
 // FactoryPlacement is the host the home placed an item on at its first spawn
@@ -2054,6 +2098,9 @@ type FactoryItemSummary struct {
 	// or one repair round left before the cap. Computed read-only from the
 	// journal.
 	Signals []FactorySignal `json:"signals,omitempty"`
+	// ReviewChoice is the person's choice to skip the review when everything
+	// passes, as the item carries it, so a list surface shows it too.
+	ReviewChoice *FactoryReviewChoice `json:"reviewChoice,omitempty"`
 }
 
 // FactoryItemPage is the paged answer for `GET /api/factory/items?view=summary
@@ -2179,6 +2226,14 @@ type FactoryCommand struct {
 	// H5, decision 5). Every other kind leaves it nil, so a command those
 	// kinds do not carry marshals as it always did.
 	Move *FactoryMoveCommand `json:"move,omitempty"`
+	// Review is the structured payload of the `set_review` command: whether a
+	// review is skipped when everything passes.
+	Review *FactoryReviewCommand `json:"review,omitempty"`
+}
+
+// FactoryReviewCommand is the payload of a person's `set_review` command.
+type FactoryReviewCommand struct {
+	SkipIfClean bool `json:"skipIfClean"`
 }
 
 // FactoryMoveCommand is the payload of an operator's `move` command (design

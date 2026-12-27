@@ -215,6 +215,10 @@ type SynthesizeReportResult struct {
 	PlainSummary string `json:"plainSummary,omitempty"`
 	// Steps is what the report says of each plan step, by number, each once.
 	Steps []SynthesizeStepReport `json:"steps,omitempty"`
+	// PlanDifferences is what an implementer's report says it left out, added
+	// or did differently from the plan. It carries no omitempty: an empty list
+	// means "followed exactly" and null means "not said".
+	PlanDifferences []string `json:"planDifferences"`
 	// Model and Attempts are diagnostics: which model answered, and how many
 	// attempts the bounded repair retry took.
 	Model    string `json:"model,omitempty"`

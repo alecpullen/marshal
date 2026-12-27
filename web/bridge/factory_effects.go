@@ -1054,16 +1054,27 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			return out, fmt.Errorf("%w: restack publish: %v", ErrFactoryUncertain, err)
 		}
 		out.HeadSHA, out.TreeSHA, out.BaseSHA = head, tree, newBase
-		if len(item.Rounds) > 0 && item.Rounds[len(item.Rounds)-1].Review != nil {
+		if len(item.Rounds) > 0 && (item.Rounds[len(item.Rounds)-1].Review != nil || item.Rounds[len(item.Rounds)-1].PlanEvidence != nil) {
 			// The round carries the review of the old head when the rebase
 			// replayed the same patches; the report names the range that review
-			// saw, which is what the round journals as carried (§4.3).
+			// saw, which is what the round journals as carried (§4.3). The plan
+			// evidence rides the same comparison, unchecked on a new head (R6).
 			carried, err := host.ReviewCarried(ctx, item, *e.Worker, oldBase, oldHead, newBase, head)
 			if err != nil {
 				return out, fmt.Errorf("%w: restack patch ids: %v", ErrFactoryUncertain, err)
 			}
 			if carried {
-				out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the restack replayed the reviewed patches"}
+				r := item.Rounds[len(item.Rounds)-1]
+				if r.Review != nil {
+					out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the restack replayed the reviewed patches"}
+				}
+				if r.PlanEvidence != nil {
+					ev := *r.PlanEvidence
+					ev.BaseSHA, ev.HeadSHA = newBase, head
+					ev.Checked = false
+					ev.Commands = nil
+					out.PlanEvidence = &ev
+				}
 			}
 		}
 	case "rerun":
@@ -1637,6 +1648,9 @@ func (f *factoryEffects) executePublish(ctx context.Context, item FactoryItem, e
 		}
 		if run.Check != nil {
 			out.PrePush = run.Check
+		}
+		if run.PlanEvidence != nil {
+			out.PlanEvidence = run.PlanEvidence
 		}
 		if run.StopReason != "" {
 			out.StopReason, out.Error, out.Output, out.Confirmed = run.StopReason, run.Error, run.Output, run.Confirmed

@@ -84,6 +84,11 @@ func factorySummarize(item FactoryItem) FactoryItemSummary {
 		p := *item.Placement
 		placement = &p
 	}
+	var reviewChoice *FactoryReviewChoice
+	if item.ReviewChoice != nil {
+		c := *item.ReviewChoice
+		reviewChoice = &c
+	}
 	return FactoryItemSummary{
 		ID: item.ID, Title: item.Title, State: item.State, Stage: item.Stage,
 		RepoID: item.RepoID, ProjectRoot: item.ProjectRoot,
@@ -103,10 +108,11 @@ func factorySummarize(item FactoryItem) FactoryItemSummary {
 		CreatedAt: item.CreatedAt, ApprovedAt: item.ApprovedAt, UpdatedAt: item.UpdatedAt,
 		Rank: item.Rank, Needs: item.Needs, NotAlongside: item.NotAlongside,
 		BacklogEntryID: item.BacklogEntryID, Submission: item.Submission, Stack: item.Stack,
-		RoundCount:  len(item.Rounds),
-		PlanHead:    factoryPlanHead(plan),
-		PlanTasks:   factoryPlanTasks(plan),
-		RoundCauses: factoryRoundCauseCounts(item),
+		RoundCount:   len(item.Rounds),
+		PlanHead:     factoryPlanHead(plan),
+		PlanTasks:    factoryPlanTasks(plan),
+		RoundCauses:  factoryRoundCauseCounts(item),
+		ReviewChoice: reviewChoice,
 	}
 }
 
@@ -165,6 +171,7 @@ func factorySummaryRound(r FactoryRound) FactoryRound {
 	}
 	r.Implementation = factorySummaryReport(r.Implementation)
 	r.Review = factorySummaryReport(r.Review)
+	r.PlanEvidence = nil
 	if r.Acceptance != nil {
 		acceptance := *r.Acceptance
 		acceptance.Findings = factorySummaryFindings(acceptance.Findings)
@@ -224,6 +231,7 @@ func factorySummaryEffects(item FactoryItem) []FactoryEffect {
 				outcome.Report = &contract.FactoryReport{Outcome: outcome.Report.Outcome}
 			}
 			outcome.ChangedPaths = nil
+			outcome.PlanEvidence = nil
 			e.Outcome = &outcome
 		}
 		out = append(out, e)

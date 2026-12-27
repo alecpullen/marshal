@@ -176,6 +176,7 @@ class WorkItemScreen extends StatefulWidget {
     this.conflict,
     this.outcome,
     this.onApprove,
+    this.onSetReview,
     this.onAnswer,
     this.onRetryWork,
     this.onReconcile,
@@ -317,6 +318,9 @@ class WorkItemScreen extends StatefulWidget {
 
   /// Approves a draft and starts it.
   final Future<void> Function()? onApprove;
+
+  /// Chooses whether the review is skipped when everything passes.
+  final Future<void> Function(bool skipIfClean)? onSetReview;
 
   /// Answers the decision with the person's words.
   final Future<void> Function(String answer)? onAnswer;
@@ -526,6 +530,16 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// Whether the pictures part shows every state and width, not only the ready
   /// state at 390 and 1440 in the theme in force.
   bool _showAllPictures = false;
+
+  /// Whether a change to the review choice is being sent from either place the
+  /// page draws the switch (the page's Review part and the draft's approval
+  /// card): the approval waits for it and neither switch sends a second one.
+  bool _reviewSending = false;
+
+  void _setReviewSending(bool sending) {
+    if (!mounted || _reviewSending == sending) return;
+    setState(() => _reviewSending = sending);
+  }
 
   /// The asks' decisions and what the person has begun on them: the one
   /// builder of an ask's actions, which the page's header and the card both
@@ -933,6 +947,15 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           const SizedBox(height: Space.s24),
           OverviewPlan(data.steps),
         ],
+        if (data.review case final review?) ...[
+          const SizedBox(height: Space.s24),
+          OverviewReview(
+            review: review,
+            onChanged: widget.onSetReview,
+            busy: _reviewSending,
+            onSendingChanged: _setReviewSending,
+          ),
+        ],
         if (data.rounds.isNotEmpty) ...[
           const SizedBox(height: Space.s24),
           OverviewRounds(data.rounds),
@@ -1027,6 +1050,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       conflict: widget.conflict,
       outcome: widget.outcome,
       onApprove: widget.onApprove,
+      overviewReview: _overviewed ? widget.overview?.data?.review : null,
+      onSetReview: widget.onSetReview,
+      reviewSending: _reviewSending,
+      onReviewSendingChanged: _setReviewSending,
       onAnswer: widget.onAnswer,
       onRetryWork: widget.onRetryWork,
       onReconcile: widget.onReconcile,

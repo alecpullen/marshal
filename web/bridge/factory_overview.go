@@ -15,7 +15,7 @@ import (
 // implementer's checkout, or nil. waiting and since are the queue's own answer
 // to who has the next move.
 func factoryOverview(item FactoryItem, live *factoryStepWork, waiting string, since, now time.Time) contract.FactoryItemOverview {
-	plan, _ := factoryItemPlan(item)
+	plan, conf := factoryItemPlan(item)
 	out := contract.FactoryItemOverview{ItemID: item.ID, Goal: factoryPlanGoal(plan)}
 
 	steps := factoryPlanSteps(plan)
@@ -29,7 +29,74 @@ func factoryOverview(item FactoryItem, live *factoryStepWork, waiting string, si
 	out.Now = factoryOverviewNow(item, steps, overviewSteps, live, waiting, since)
 	out.Rounds = factoryOverviewRounds(item, now)
 	out.Workers = factoryOverviewWorkers(item, overviewSteps, now)
+	out.Review = factoryOverviewReview(item, plan, conf)
 	return out
+}
+
+// factoryOverviewReview builds the item's Review part: absent once the item is
+// over. It lists the plan's own commands when no other check is configured, and
+// the line says what happened at the newest round.
+func factoryOverviewReview(item FactoryItem, plan string, conf FactoryConfig) *contract.FactoryOverviewReview {
+	switch item.State {
+	case "closed", "merged", "discarded":
+		return nil
+	}
+	out := &contract.FactoryOverviewReview{CanChange: item.State != "ready"}
+	if item.ReviewChoice != nil {
+		out.SkipIfClean = item.ReviewChoice.SkipIfClean
+	}
+	out.Suggested = factoryPlanSuggestsReviewSkip(plan)
+	if len(conf.ExpectedChecks) == 0 && conf.PrePushCheck == nil && strings.TrimSpace(conf.PrePublishProfile) == "" {
+		commands, unrunnable := factoryPlanCommands(plan)
+		for _, c := range commands {
+			out.Commands = append(out.Commands, strings.Join(c, " "))
+		}
+		out.Unrunnable = unrunnable
+	}
+	if len(item.Rounds) > 0 {
+		r := item.Rounds[len(item.Rounds)-1]
+		out.Line = factoryOverviewReviewLine(item, r)
+	}
+	return out
+}
+
+// factoryPlanSuggestsReviewSkip reports whether a plan asks for the skip in a
+// line before its first task heading.
+func factoryPlanSuggestsReviewSkip(plan string) bool {
+	for _, line := range strings.Split(plan, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if factoryPlanTaskHeading.MatchString(trimmed) {
+			break
+		}
+		if strings.EqualFold(strings.Join(strings.Fields(trimmed), " "), "**Review:** skip if everything passes") {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryOverviewReviewLine answers what happened to the newest round's review:
+// skipped by the person's choice, or the reason it ran anyway.
+func factoryOverviewReviewLine(item FactoryItem, r FactoryRound) string {
+	if r.ReviewSkip != nil && r.ReviewSkip.HeadSHA != "" && r.ReviewSkip.HeadSHA == r.HeadSHA {
+		return "Not reviewed, by your choice."
+	}
+	for n := len(item.History) - 1; n >= 0; n-- {
+		ev := item.History[n]
+		if !r.StartedAt.IsZero() && ev.At.Before(r.StartedAt) {
+			break
+		}
+		if ev.Kind != "review_not_skipped" {
+			continue
+		}
+		if r.HeadSHA != "" && !strings.Contains(ev.Message, r.HeadSHA) {
+			continue
+		}
+		if _, reason, ok := strings.Cut(ev.Message, ": "); ok {
+			return "Reviewed anyway: " + reason
+		}
+	}
+	return ""
 }
 
 // factoryPlanGoal is the plan's stated goal as one paragraph, cut at a sentence
@@ -332,6 +399,12 @@ func factoryOverviewReadyDetail(item FactoryItem) string {
 		}
 	}
 	var parts []string
+	if n := len(item.Rounds); n > 0 {
+		r := item.Rounds[n-1]
+		if r.ReviewSkip != nil && r.ReviewSkip.HeadSHA != "" && r.ReviewSkip.HeadSHA == r.HeadSHA {
+			parts = append(parts, "Not reviewed, by your choice.")
+		}
+	}
 	switch {
 	case reviews == 1:
 		parts = append(parts, "Reviewed once.")
@@ -532,6 +605,9 @@ func factoryOverviewRounds(item FactoryItem, now time.Time) []contract.FactoryOv
 
 // factoryOverviewRoundLine is the one line on what came of a round.
 func factoryOverviewRoundLine(item FactoryItem, r FactoryRound, running bool) string {
+	if r.ReviewSkip != nil && r.ReviewSkip.HeadSHA != "" && r.ReviewSkip.HeadSHA == r.HeadSHA {
+		return "Not reviewed, by your choice."
+	}
 	var next *FactoryRound
 	for i := range item.Rounds {
 		if item.Rounds[i].Number == r.Number+1 {

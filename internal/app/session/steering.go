@@ -186,6 +186,18 @@ func (s *State) PushSteering(msg string) {
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen, Message: msg})
 	}
+	s.publishSteeringStateEvent()
+}
+
+// publishSteeringStateEvent publishes the current steering snapshot on the
+// session's own event broker. The steering broker alone does not tell the
+// stack anything changed, so a page that reads the band would keep showing a
+// message that is no longer waiting — or miss one that is. It publishes
+// whether or not the snapshot changed: what matters is that the waiting
+// messages may have.
+func (s *State) publishSteeringStateEvent() {
+	snap := s.SteeringSnapshot()
+	s.publishEvent(EventSteeringState, Event{Steering: &snap})
 }
 
 // SteeringQueue returns a copy of the current queue (does not drain).
@@ -225,6 +237,7 @@ func (s *State) DrainSteering() []string {
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen})
 	}
+	s.publishSteeringStateEvent()
 	return out
 }
 
@@ -262,6 +275,7 @@ func (s *State) PopSteering() (string, bool) {
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen})
 	}
+	s.publishSteeringStateEvent()
 	return oldest.Text, true
 }
 
@@ -298,6 +312,7 @@ func (s *State) ClearSteering() {
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen})
 	}
+	s.publishSteeringStateEvent()
 }
 
 // SetSteeringBroker wires the pub/sub broker so PushSteering publishes.

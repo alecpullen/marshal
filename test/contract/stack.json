@@ -283,6 +283,9 @@
         "detail": "go vet ./...",
         "startedAt": 1700000004000
       }
+    ],
+    "waiting": [
+      "Also check the phone"
     ]
   },
   "WireTask": {

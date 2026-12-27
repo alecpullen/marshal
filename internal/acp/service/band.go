@@ -16,6 +16,9 @@ type BandEvidence struct {
 	Effort          string
 	EstimatedTokens *int
 	MaxTokens       *int
+	// Waiting are the messages a person sent that the agent has not read yet,
+	// oldest first; nil when there are none.
+	Waiting []string
 }
 
 // BandEvidenceOf reads the band's optional evidence from src. The child
@@ -55,6 +58,9 @@ func BandEvidenceOf(src *session.State) BandEvidence {
 		maxTokens := usage.MaxTokens
 		ev.MaxTokens = &maxTokens
 	}
+	for _, text := range src.WaitingSteering() {
+		ev.Waiting = append(ev.Waiting, strutil.ScrubText(text))
+	}
 	return ev
 }
 
@@ -73,6 +79,7 @@ func ApplyBandEvidence(tree *acpwire.WireTree, ev BandEvidence) {
 		n.Band.Effort = ev.Effort
 		n.Band.EstimatedTokens = ev.EstimatedTokens
 		n.Band.MaxTokens = ev.MaxTokens
+		n.Band.Waiting = ev.Waiting
 		return
 	}
 }

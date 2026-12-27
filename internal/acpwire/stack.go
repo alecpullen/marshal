@@ -85,6 +85,9 @@ type WireBand struct {
 	// usage; nil when the capacity is unknown.
 	EstimatedTokens *int `json:"estimatedTokens,omitempty"`
 	MaxTokens       *int `json:"maxTokens,omitempty"`
+	// Waiting are the messages a person sent that the agent has not read yet,
+	// oldest first.
+	Waiting []string `json:"waiting,omitempty"`
 }
 
 // WireChildSummary is one child the band lists: its numeric identity and

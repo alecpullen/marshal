@@ -35712,6 +35712,7 @@ class WireBand {
     this.effort,
     this.estimatedTokens,
     this.maxTokens,
+    this.waiting,
   });
 
   final bool? todos;
@@ -35744,6 +35745,9 @@ class WireBand {
   /// usage; nil when the capacity is unknown.
   final int? estimatedTokens;
   final int? maxTokens;
+  /// Waiting are the messages a person sent that the agent has not read yet,
+  /// oldest first.
+  final List<String>? waiting;
 
   factory WireBand.fromJson(Map<String, dynamic> json) {
     return WireBand(
@@ -35775,6 +35779,10 @@ class WireBand {
       effort: json['effort'] as String?,
       estimatedTokens: (json['estimatedTokens'] as num?)?.toInt(),
       maxTokens: (json['maxTokens'] as num?)?.toInt(),
+      waiting: _listOrNull(
+        json['waiting'],
+        (value) => value as String,
+      ),
     );
   }
 
@@ -35829,6 +35837,9 @@ class WireBand {
     }
     if (maxTokens != null) {
       json['maxTokens'] = maxTokens;
+    }
+    if (waiting != null) {
+      json['waiting'] = waiting!;
     }
     return json;
   }

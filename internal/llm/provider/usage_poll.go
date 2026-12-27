@@ -40,6 +40,12 @@ type usageReader struct {
 	// read turns one 2xx body into a reading, or nil when it named nothing
 	// this build can read.
 	read func(name string, body io.Reader, observedAt time.Time) (*schema.UsageReading, error)
+	// credential resolves the bearer this reader sends. Nil means the
+	// provider's configured key (ResolveAPIKey).
+	credential func(ctx context.Context, name string, auth AuthResolver) (string, error)
+	// prepare adds the headers the endpoint needs beyond the bearer. Nil adds
+	// none.
+	prepare func(req *http.Request, credential string)
 }
 
 // usageReaders is every reader this build polls, in no particular order. A
@@ -48,6 +54,7 @@ type usageReader struct {
 var usageReaders = []usageReader{
 	ollamaCloudReader,
 	opencodeGoReader,
+	codexUsageReader,
 }
 
 // usageReaderFor returns the reader that polls pc's provider, or nil when no
@@ -78,6 +85,9 @@ type UsagePoller struct {
 	Client *http.Client
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
+	// Auth resolves the sign-in of a provider that has one instead of a key.
+	// Nil makes such a provider's poll an error, sent nowhere.
+	Auth AuthResolver
 
 	mu      sync.Mutex
 	entries map[string]*usagePollEntry
@@ -151,7 +161,13 @@ func (p *UsagePoller) Poll(ctx context.Context, name string, pc config.ProviderC
 // fetch performs one request through reader. It returns the reading, the hold
 // a 429 asked for, and the error the attempt reported.
 func (p *UsagePoller) fetch(ctx context.Context, name string, pc config.ProviderConfig, now time.Time, reader *usageReader) (*schema.UsageReading, time.Duration, error) {
-	key, err := ResolveAPIKey(pc)
+	var key string
+	var err error
+	if reader.credential != nil {
+		key, err = reader.credential(ctx, name, p.Auth)
+	} else {
+		key, err = ResolveAPIKey(pc)
+	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("provider %q: %w", name, err)
 	}
@@ -162,6 +178,9 @@ func (p *UsagePoller) fetch(ctx context.Context, name string, pc config.Provider
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Accept", "application/json")
+	if reader.prepare != nil {
+		reader.prepare(req, key)
+	}
 
 	resp, err := p.httpClient().Do(req)
 	if err != nil {
@@ -195,9 +214,26 @@ func (p *UsagePoller) httpClient() *http.Client {
 		return p.Client
 	}
 	if p.client == nil {
-		p.client = &http.Client{Timeout: usagePollTimeout}
+		p.client = &http.Client{Timeout: usagePollTimeout, CheckRedirect: usageCheckRedirect}
 	}
 	return p.client
+}
+
+// usageCheckRedirect refuses a redirect to a different host and allows at most
+// ten redirects to the same host. Go drops Authorization on a cross-host
+// redirect but not headers such as the ChatGPT account id, so following one
+// would hand those to a host the user never authorized.
+func usageCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("usage request: stopped after 10 redirects")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		return fmt.Errorf("usage request: refusing cross-host redirect from %s to %s", via[0].URL.Host, req.URL.Host)
+	}
+	return nil
 }
 
 // retryAfterOf reads a 429's Retry-After as a second count. A missing,

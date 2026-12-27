@@ -196,9 +196,10 @@ type Deps struct {
 	// UsageStore holds the readings providers reported on their own responses.
 	// Nil means provider.ResponseUsage, the process's store.
 	UsageStore *provider.UsageStore
-	// UsagePoller polls the providers that publish plan usage (Ollama Cloud).
-	// Nil means the host's own, which holds each provider to one request a
-	// minute.
+	// UsagePoller polls the providers that publish plan usage (Ollama Cloud
+	// and ChatGPT). Nil means the host's own, which holds each provider to one
+	// request a minute and resolves a sign-in through the session's resolver.
+	// A caller's own poller brings its own resolver.
 	UsagePoller *provider.UsagePoller
 
 	// ReloadConfig is the runtime's config reloader: it rebuilds the runtime
@@ -465,7 +466,7 @@ func New(d Deps) (*Host, *Session) {
 	}
 	h.usagePoll = d.UsagePoller
 	if h.usagePoll == nil {
-		h.usagePoll = &provider.UsagePoller{}
+		h.usagePoll = &provider.UsagePoller{Auth: h.AuthResolver()}
 	}
 	h.agentUsage = newAgentUsages(func() string {
 		if st := h.currentState(); st != nil {

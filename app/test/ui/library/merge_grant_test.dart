@@ -5,6 +5,7 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart' show PutGrantRequest;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/clients_model.dart';
+import 'package:marshal_app/src/model/local_time.dart' show exactTimeLabel;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/library/mcp_tab.dart';
 
@@ -177,7 +178,10 @@ void main() {
 
     expect(find.text('Merge and complete authority: Standing'), findsOneWidget);
     expect(
-      find.textContaining('Granted 2026-12-12 09:30 UTC via studio.'),
+      find.textContaining(
+        'Granted ${exactTimeLabel(DateTime.utc(2026, 12, 12, 9, 30))} '
+        'via studio.',
+      ),
       findsOneWidget,
     );
   });

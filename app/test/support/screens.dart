@@ -1204,7 +1204,7 @@ Widget _workOutlineOpen({StateKind? state}) {
                     title: 'Checks station on the assembly line',
                     sentence: 'Implementing',
                     age: '12m',
-                    ageTip: '2026-11-17 04:00 UTC',
+                    ageTip: '2026-11-17 04:00',
                   ),
                 ),
               SizedBox(

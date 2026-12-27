@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/model/local_time.dart' show exactTimeLabel;
 import 'package:marshal_app/src/model/recall_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
@@ -113,7 +114,7 @@ void main() {
       hasTip(
         tester,
         find.text('Daemon reconnect decision'),
-        '2026-12-21 10:00 UTC',
+        exactTimeLabel(DateTime.utc(2026, 12, 21, 10)),
       ),
       isTrue,
     );

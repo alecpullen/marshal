@@ -923,11 +923,10 @@ void main() {
     expect(activity('not-a-time').single.at, isNull);
   });
 
-  test('an exact time names itself in UTC', () {
-    expect(
-      exactTimeLabel(DateTime.utc(2026, 11, 17, 9, 30)),
-      '2026-11-17 09:30 UTC',
-    );
+  test('an exact time names itself in the reader\'s zone', () {
+    final label = exactTimeLabel(DateTime.utc(2026, 11, 17, 9, 30));
+    expect(label, isNot(contains('UTC')));
+    expect(RegExp(r'^\d{4}-\d\d-\d\d \d\d:\d\d$').hasMatch(label), isTrue);
   });
 
   test('one ask per pending draft, decision, recovery, completion', () {

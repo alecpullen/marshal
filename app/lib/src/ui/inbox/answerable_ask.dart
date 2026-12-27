@@ -1,5 +1,6 @@
 import '../../model/age.dart';
 import '../../model/inbox_model.dart' as model;
+import '../../model/local_time.dart' show exactTimeLabel;
 import '../../model/work_item_model.dart' show roleWords;
 import '../kit/kit.dart';
 
@@ -247,7 +248,7 @@ class _AnswerableAskState extends State<AnswerableAsk> {
           title: fields ? '${ask.questions.length} questions' : ask.title,
           body: fields || lone || ask.body.isEmpty ? null : ask.body,
           waiting: sending ? 'sending…' : relativeAge(ask.since, widget.now),
-          waitingSince: ask.since.toLocal().toString(),
+          waitingSince: exactTimeLabel(ask.since),
           source: ask.provenance,
           onOpenSource: widget.onOpenSource,
           placement: widget.placement,

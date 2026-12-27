@@ -663,7 +663,19 @@ void main() {
       final merged = groups.single;
       expect(merged.title, 'Merged today');
       expect(merged.rows.map((row) => row.order.item.id), ['item-today']);
-      expect(merged.rows.single.forLabel, '04:00');
+      expect(
+        merged.rows.single.forLabel,
+        mergedClockLabel(DateTime.utc(2026, 12, 12, 4)),
+      );
+    });
+
+    test("a merged row's time is in the reader's zone", () {
+      DateTime plusEleven(DateTime at) =>
+          at.toUtc().add(const Duration(hours: 11));
+      expect(
+        mergedClockLabel(DateTime.utc(2026, 12, 12, 4), zone: plusEleven),
+        '15:00',
+      );
     });
   });
 

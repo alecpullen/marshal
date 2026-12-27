@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/local_time.dart';
 import '../../model/recipes_model.dart';
 import '../../model/schedules_model.dart';
 import '../kit/kit.dart';
@@ -110,7 +111,11 @@ class SchedulesTab extends StatelessWidget {
     parts.add(schedule.recipe.isEmpty ? 'No recipe yet' : schedule.recipe);
     final cron = schedule.cron.isEmpty ? 'No cron yet' : schedule.cron;
     final timezone = (schedule.timezone ?? '').trim();
-    parts.add(timezone.isEmpty || timezone == 'UTC' ? cron : '$cron $timezone');
+    parts.add(
+      schedule.cron.isEmpty
+          ? cron
+          : '$cron ${timezone.isEmpty ? 'UTC' : timezone}',
+    );
     final target = _target(schedule);
     if (target.isNotEmpty) parts.add(target);
     return parts.join(' · ');
@@ -487,14 +492,11 @@ class _ScheduleFormState extends State<_ScheduleForm> {
     return title.isEmpty ? recipe.name : title;
   }
 
-  /// The exact moment in UTC, so it reads the same wherever the window is.
+  /// The exact moment, in the reader's own zone.
   static String _when(String stamp) {
     final at = DateTime.tryParse(stamp);
     if (at == null) return stamp;
-    final utc = at.toUtc();
-    String two(int value) => value.toString().padLeft(2, '0');
-    return '${utc.year}-${two(utc.month)}-${two(utc.day)} '
-        '${two(utc.hour)}:${two(utc.minute)} UTC';
+    return exactTimeLabel(at);
   }
 
   static String _nextRun(Schedule schedule) {

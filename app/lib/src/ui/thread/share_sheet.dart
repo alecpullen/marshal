@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../../model/local_time.dart';
 import '../../model/share_model.dart';
 import '../kit/kit.dart';
 
@@ -184,6 +185,7 @@ class _ShareBodyState extends State<_ShareBody> {
 String _day(String expiresAt) {
   final at = DateTime.tryParse(expiresAt);
   if (at == null) return expiresAt;
+  final local = deviceTime(at);
   String two(int value) => value.toString().padLeft(2, '0');
-  return '${at.year}-${two(at.month)}-${two(at.day)}';
+  return '${local.year}-${two(local.month)}-${two(local.day)}';
 }

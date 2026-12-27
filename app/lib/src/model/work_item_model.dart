@@ -26,6 +26,7 @@ export '../client/contract.g.dart'
         FactoryExplainAction,
         FactoryAwaitedCheck,
         FactoryOptionalCheck;
+export 'local_time.dart' show exactTimeLabel;
 
 /// The five stages a work item is drawn on (F6 decision 2), in order. Checks
 /// is the wait on CI between the implementer's push and the reviewer: an item
@@ -940,14 +941,6 @@ List<FactoryCheck> _lastRoundChecks(FactoryItem item) =>
 int _passedChecks(List<FactoryCheck> checks) => checks
     .where((check) => checkStateOf(check) == WorkItemCheckState.passed)
     .length;
-
-/// An exact time for the tooltip behind a relative one (design-system.md §8).
-String exactTimeLabel(DateTime at) {
-  final utc = at.toUtc();
-  String two(int value) => value.toString().padLeft(2, '0');
-  return '${utc.year}-${two(utc.month)}-${two(utc.day)} '
-      '${two(utc.hour)}:${two(utc.minute)} UTC';
-}
 
 /// Who a history entry is attributed to, in words (F6 decision 4).
 ///

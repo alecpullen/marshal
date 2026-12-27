@@ -4,6 +4,7 @@ import '../../model/age.dart';
 import '../../model/fleet_store.dart'
     show HostTunnel, HostView, describeFailure;
 import '../../model/hosts_model.dart';
+import '../../model/local_time.dart';
 import '../../model/place.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
@@ -617,7 +618,7 @@ class _HostDetailState extends State<HostDetail> {
             'Enrolled',
             'In this daemon\'s fleet file since '
                 '${relativeAge(enrolled, widget.now)} ago · '
-                '${_stamp(enrolled)}',
+                '${exactTimeLabel(enrolled)}',
           ),
         if (tunnel != null) _Fact('Tunnel', _tunnelWords(tunnel)),
         if (problem != null)
@@ -629,7 +630,7 @@ class _HostDetailState extends State<HostDetail> {
           'Last contact',
           seen == null
               ? 'Never'
-              : '${relativeAge(seen, widget.now)} ago · ${_stamp(seen)}',
+              : '${relativeAge(seen, widget.now)} ago · ${exactTimeLabel(seen)}',
         ),
         // The daemon update is a fact about this host like the ones over it,
         // and it is drawn where a person already looks for what a host is —
@@ -742,10 +743,6 @@ class _HostDetailState extends State<HostDetail> {
     widget.model.cancel();
     unawaited(Navigator.of(context).maybePop());
   }
-
-  /// The exact moment, in the tooltip's manner: a date and a time in UTC, so
-  /// it reads the same wherever the window is.
-  static String _stamp(DateTime at) => _stampIn(at);
 }
 
 /// One named fact of a host.
@@ -947,7 +944,7 @@ class _DaemonUpdate extends StatelessWidget {
       if (observed != null)
         _Fact(
           'Last observed',
-          '${relativeAge(observed, now)} ago · ${_stampIn(observed)}',
+          '${relativeAge(observed, now)} ago · ${exactTimeLabel(observed)}',
         ),
       ..._timing(status),
       if (reason.isNotEmpty) _Fact('Why', reason),
@@ -1035,7 +1032,7 @@ class _DaemonUpdate extends StatelessWidget {
 
   /// A moment in the panel's two ways: its exact time, and how long ago it was.
   String _whenWords(DateTime at) =>
-      '${_stampIn(at)} · ${relativeAge(at, now)} ago';
+      '${exactTimeLabel(at)} · ${relativeAge(at, now)} ago';
 
   /// What an older daemon reports through its own restart field: the reason it
   /// is waiting, and the new build's failure when it refused one.
@@ -1336,13 +1333,4 @@ class _DaemonUpdate extends StatelessWidget {
 String _versionWords(DrainPair? pair) {
   final version = pair?.version?.trim() ?? '';
   return version.isEmpty ? 'a build that names no version' : version;
-}
-
-/// The exact moment, in the tooltip's manner: a date and a time in UTC, so it
-/// reads the same wherever the window is.
-String _stampIn(DateTime at) {
-  final utc = at.toUtc();
-  String two(int value) => value.toString().padLeft(2, '0');
-  return '${utc.year}-${two(utc.month)}-${two(utc.day)} '
-      '${two(utc.hour)}:${two(utc.minute)} UTC';
 }

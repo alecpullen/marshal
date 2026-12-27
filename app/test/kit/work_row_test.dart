@@ -471,11 +471,11 @@ void main() {
           title: 'Restack after the rebase',
           sentence: 'main moved',
           age: '5h',
-          ageTip: '2026-11-17 06:12 UTC',
+          ageTip: '2026-11-17 06:12',
         ),
       ),
     );
-    expect(hasTip(tester, find.text('5h'), '2026-11-17 06:12 UTC'), isTrue);
+    expect(hasTip(tester, find.text('5h'), '2026-11-17 06:12'), isTrue);
   });
 
   testWidgets("a phone's row does not", (tester) async {
@@ -488,12 +488,12 @@ void main() {
           title: 'Restack after the rebase',
           sentence: 'main moved',
           age: '5h',
-          ageTip: '2026-11-17 06:12 UTC',
+          ageTip: '2026-11-17 06:12',
           flush: true,
         ),
       ),
     );
-    expect(hasTip(tester, find.text('5h'), '2026-11-17 06:12 UTC'), isFalse);
+    expect(hasTip(tester, find.text('5h'), '2026-11-17 06:12'), isFalse);
   });
 
   testWidgets('a numbered row says its place and draws no dot', (tester) async {

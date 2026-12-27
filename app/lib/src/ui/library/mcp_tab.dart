@@ -1,4 +1,5 @@
 import '../../model/clients_model.dart';
+import '../../model/local_time.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
@@ -658,9 +659,7 @@ class _ClientDetailState extends State<_ClientDetail> {
           'user-directed until a surface grants it.';
     }
     final at = DateTime.tryParse(granted.grantedAt!);
-    final when = at == null
-        ? granted.grantedAt!
-        : '${at.toUtc().toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC';
+    final when = at == null ? granted.grantedAt! : exactTimeLabel(at);
     return 'Granted $when via ${granted.grantedBy}.';
   }
 

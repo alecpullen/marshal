@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../model/local_time.dart';
 import '../../model/suggestions_model.dart';
 import '../kit/kit.dart';
 
@@ -27,10 +28,7 @@ String _memoryStatus(String? status) => switch (status) {
 String _resolvedAt(String? iso) {
   final at = iso == null ? null : DateTime.tryParse(iso);
   if (at == null) return 'Unavailable';
-  final utc = at.toUtc();
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${utc.year}-${two(utc.month)}-${two(utc.day)} '
-      '${two(utc.hour)}:${two(utc.minute)} UTC';
+  return exactTimeLabel(at);
 }
 
 /// The Suggestions section of the Library Memory tab (ML-02, ML-07): pending

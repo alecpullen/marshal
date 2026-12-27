@@ -363,9 +363,9 @@ func (f *studioTestFixture) callTool(w http.ResponseWriter, id json.RawMessage, 
 			f.writeToolResult(w, id, `{"queued":"i1"}`, false)
 		default:
 			payload, _ := json.Marshal(map[string]any{
-				"code":      "user_direction_required",
-				"receipt":   receipt,
-				"expiresAt": time.Now().Add(5 * time.Minute).UTC().Format(time.RFC3339),
+				"code":             "user_direction_required",
+				"receipt":          receipt,
+				"receiptExpiresAt": time.Now().Add(5 * time.Minute).UTC().Format(time.RFC3339),
 			})
 			f.writeToolResult(w, id, string(payload), true)
 		}
@@ -965,5 +965,49 @@ func TestStudioNotFoundIsNotAnUnknownTool(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "unknown tool") {
 		t.Fatalf("not_found = %q, must not say unknown tool", err.Error())
+	}
+}
+
+// TestUserDirectionChallengeReadsTheBridgesRefusal pins the MCP client against
+// the bridge's own example refusal: the expiry is the field the bridge sends,
+// receiptExpiresAt, and the summary is the sentence the person is shown.
+func TestUserDirectionChallengeReadsTheBridgesRefusal(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "web", "bridge", "testdata", "user_direction_refusal.json"))
+	if err != nil {
+		t.Fatalf("read the shared refusal: %v", err)
+	}
+	res := CallToolResult{Content: []MCPContent{{Type: "text", Text: string(raw)}}, IsError: true}
+	params := CallToolParams{Name: "approve_and_queue", Arguments: json.RawMessage(`{"requestId":"r1"}`)}
+	challenge, ok := userDirectionChallengeOf(params, &res)
+	if !ok {
+		t.Fatal("the bridge's refusal was not read as a user-direction challenge")
+	}
+	if challenge.Receipt != "receipt-example" {
+		t.Fatalf("receipt = %q, want receipt-example", challenge.Receipt)
+	}
+	if challenge.Summary != "Retry *Example* with 2 more rounds" {
+		t.Fatalf("summary = %q", challenge.Summary)
+	}
+	want := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	if !challenge.ExpiresAt.Equal(want) {
+		t.Fatalf("expiry = %v, want %v", challenge.ExpiresAt, want)
+	}
+}
+
+// TestDecodeResultClearsAnEarlierRefusal proves a success that omits isError
+// is not reported as the refusal decoded into the same result before it.
+func TestDecodeResultClearsAnEarlierRefusal(t *testing.T) {
+	var result CallToolResult
+	result.IsError = true
+	result.Content = []MCPContent{{Type: "text", Text: `{"code":"user_direction_required"}`}}
+	res := Response{Result: json.RawMessage(`{"content":[{"type":"text","text":"{\"queued\":\"i1\"}"}]}`)}
+	if err := decodeResult(res, &result); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if result.IsError {
+		t.Fatal("a success without isError kept the earlier refusal's error")
+	}
+	if len(result.Content) != 1 || result.Content[0].Text != `{"queued":"i1"}` {
+		t.Fatalf("content = %+v", result.Content)
 	}
 }

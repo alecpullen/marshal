@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -521,3 +524,33 @@ func TestMarshalUserDirectionRevoked(t *testing.T) {
 
 // boolPointer names one capability value in a stored access record.
 func boolPointer(b bool) *bool { return &b }
+
+// TestUserDirectionRefusalMatchesTheSharedExample pins the bridge's
+// user-direction refusal to the one file the MCP client's tests read too, so
+// the two sides cannot part on a field name.
+func TestUserDirectionRefusalMatchesTheSharedExample(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "user_direction_refusal.json"))
+	if err != nil {
+		t.Fatalf("read the shared refusal: %v", err)
+	}
+	var want, got any
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatalf("decode the shared refusal: %v", err)
+	}
+	encoded, err := json.Marshal(factoryToolFailure{
+		Code:             factoryCodeUserDirectionRequired,
+		Message:          "the user must confirm this operation",
+		Receipt:          "receipt-example",
+		ReceiptExpiresAt: "2030-01-02T03:04:05Z",
+		Summary:          "Retry *Example* with 2 more rounds",
+	})
+	if err != nil {
+		t.Fatalf("encode the bridge's refusal: %v", err)
+	}
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatalf("decode the bridge's refusal: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("bridge refusal = %s, want %s", encoded, raw)
+	}
+}

@@ -369,10 +369,15 @@ const toolsCallMethod = "tools/call"
 // when an operation needs a person's direction before it may run.
 const userDirectionRequiredCode = "user_direction_required"
 
-// decodeResult unmarshals a response's result into the caller's value.
+// decodeResult unmarshals a response's result into the caller's value. A tool
+// result is cleared first, so a field the answer omits — IsError, which a
+// success may leave out — never keeps what an earlier answer put there.
 func decodeResult(res Response, result any) error {
 	if result == nil {
 		return nil
+	}
+	if tool, ok := result.(*CallToolResult); ok && tool != nil {
+		*tool = CallToolResult{}
 	}
 	return json.Unmarshal(res.Result, result)
 }
@@ -429,7 +434,7 @@ func userDirectionChallengeOf(params, result any) (UserDirectionChallenge, bool)
 		var payload struct {
 			Code      string `json:"code"`
 			Receipt   string `json:"receipt"`
-			ExpiresAt string `json:"expiresAt"`
+			ExpiresAt string `json:"receiptExpiresAt"`
 			Summary   string `json:"summary"`
 		}
 		if err := json.Unmarshal([]byte(content.Text), &payload); err != nil {

@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	"marshal/internal/acpwire"
@@ -102,22 +106,58 @@ func (n *progressNudge) shellEdits() bool {
 	return true
 }
 
-// workspaceStatusDigest returns a digest of `git status --porcelain` in dir, or
-// "" when it cannot be computed. It is only called on the 20th step, so the git
-// process never runs on ordinary steps.
-func workspaceStatusDigest(dir string) string {
+// workspaceDigest identifies the content of dir's working tree: its commit,
+// its difference from that commit, and each untracked file's path, size and
+// modification time. It is "" when git cannot answer within five seconds. It
+// writes nothing, the index included.
+func workspaceDigest(dir string) string {
 	if dir == "" {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain")
-	out, err := cmd.Output()
+	head, err := gitOutput(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		// No commit, no repository or no git: never read as a change.
+		return ""
+	}
+	h := sha256.New()
+	h.Write(head)
+	h.Write([]byte{0})
+	// Stream the diff into the hash: it can be large, and nothing needs it
+	// whole. --no-optional-locks keeps git from taking the index lock a
+	// concurrent command of the builder's may hold.
+	diff := exec.CommandContext(ctx, "git", "--no-optional-locks", "-C", dir,
+		"diff", "HEAD", "--no-ext-diff", "--no-textconv", "--binary")
+	diff.Stdout = h
+	if err := diff.Run(); err != nil {
+		return ""
+	}
+	h.Write([]byte{0})
+	others, err := gitOutput(ctx, dir, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256(out)
-	return hex.EncodeToString(sum[:])
+	for _, p := range bytes.Split(others, []byte{0}) {
+		if len(p) == 0 {
+			continue
+		}
+		h.Write(p)
+		h.Write([]byte{0})
+		info, err := os.Lstat(filepath.Join(dir, string(p)))
+		if err != nil {
+			// The file went between the listing and the stat; skip it.
+			continue
+		}
+		fmt.Fprintf(h, "%d\x00%d\x00", info.Size(), info.ModTime().UnixNano())
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// gitOutput runs git with the index lock left alone and returns its stdout.
+func gitOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-C", dir}, args...)...)
+	return cmd.Output()
 }
 
 // factoryBuilder reports whether this turn is a factory implement step's own:
@@ -149,7 +189,7 @@ func (r *Runner) progressNudgeAllowed() bool {
 }
 
 // startProgressNudge creates this turn's counter when the turn is eligible,
-// capturing the git status digest the turn starts from, and clears any change
+// capturing the workspace digest the turn starts from, and clears any change
 // flag left by a previous turn.
 func (r *Runner) startProgressNudge() *progressNudge {
 	r.resetProgressChange()
@@ -157,7 +197,7 @@ func (r *Runner) startProgressNudge() *progressNudge {
 		return nil
 	}
 	root := r.workspaceRoot()
-	return newProgressNudge(func() string { return workspaceStatusDigest(root) })
+	return newProgressNudge(func() string { return workspaceDigest(root) })
 }
 
 // noteProgressChange records that a tool result in this step changed a file or

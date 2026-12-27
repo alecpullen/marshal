@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -270,6 +273,106 @@ func TestProgressNudgeImplementerOnly(t *testing.T) {
 				t.Fatalf("ProgressNudges = %d, want %d", metrics.ProgressNudges, c.want)
 			}
 		})
+	}
+}
+
+func runDigestGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func writeDigestFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func digestTestRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	runDigestGit(t, dir, "init", "-q")
+	writeDigestFile(t, dir, "tracked.txt", "one\n")
+	writeDigestFile(t, dir, ".gitignore", "ignored.txt\n")
+	runDigestGit(t, dir, "add", "tracked.txt", ".gitignore")
+	runDigestGit(t, dir, "commit", "-q", "-m", "initial")
+	return dir
+}
+
+func TestWorkspaceDigestSeesASecondEdit(t *testing.T) {
+	dir := digestTestRepo(t)
+	writeDigestFile(t, dir, "tracked.txt", "two\n")
+	first := workspaceDigest(dir)
+	writeDigestFile(t, dir, "tracked.txt", "three\n")
+	second := workspaceDigest(dir)
+	if first == "" || second == "" {
+		t.Fatalf("digests = %q, %q; want non-empty", first, second)
+	}
+	if first == second {
+		t.Fatal("a second edit to a differing file did not change the digest")
+	}
+}
+
+func TestWorkspaceDigestSeesAnUntrackedEdit(t *testing.T) {
+	dir := digestTestRepo(t)
+	writeDigestFile(t, dir, "new.txt", "a\n")
+	first := workspaceDigest(dir)
+	writeDigestFile(t, dir, "new.txt", "a longer body\n")
+	second := workspaceDigest(dir)
+	if first == "" || second == "" {
+		t.Fatalf("digests = %q, %q; want non-empty", first, second)
+	}
+	if first == second {
+		t.Fatal("an untracked file that grew did not change the digest")
+	}
+}
+
+func TestWorkspaceDigestSeesACommit(t *testing.T) {
+	dir := digestTestRepo(t)
+	writeDigestFile(t, dir, "tracked.txt", "two\n")
+	before := workspaceDigest(dir)
+	runDigestGit(t, dir, "add", "tracked.txt")
+	runDigestGit(t, dir, "commit", "-q", "-m", "second")
+	after := workspaceDigest(dir)
+	if before == "" || after == "" {
+		t.Fatalf("digests = %q, %q; want non-empty", before, after)
+	}
+	if before == after {
+		t.Fatal("committing the edit did not change the digest")
+	}
+}
+
+func TestWorkspaceDigestIsStable(t *testing.T) {
+	dir := digestTestRepo(t)
+	first := workspaceDigest(dir)
+	if first == "" {
+		t.Fatal("digest of a clean repository is empty")
+	}
+	if second := workspaceDigest(dir); second != first {
+		t.Fatalf("two calls with no change gave %q and %q", first, second)
+	}
+	writeDigestFile(t, dir, "ignored.txt", "ignored\n")
+	if third := workspaceDigest(dir); third != first {
+		t.Fatalf("an ignored file changed the digest: %q -> %q", first, third)
+	}
+}
+
+func TestWorkspaceDigestOutsideARepository(t *testing.T) {
+	if got := workspaceDigest(t.TempDir()); got != "" {
+		t.Fatalf("digest outside a repository = %q, want empty", got)
 	}
 }
 

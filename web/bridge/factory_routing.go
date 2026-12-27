@@ -28,8 +28,6 @@ type factoryRouteSelection struct {
 	hasImplementer      bool
 	hasReviewer         bool
 	hasFollowUpReviewer bool
-	// auto is what the change may decide about the implementer's Auto.
-	auto factoryRouteAuto
 }
 
 // directRouteSpec is the canonical routing JSON object: the model one pass
@@ -903,12 +901,11 @@ func factoryRouteCandidate(item FactoryItem, cmd FactoryCommand) (FactoryConfig,
 // approval is appended only when at least one route actually differs from
 // the latest approval's, so a retry that re-states the routes in force
 // behaves exactly as a plain retry.
-func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, auto factoryRouteAuto, now time.Time) (FactoryApproval, bool, error) {
+func factoryRouteOnlyApproval(i FactoryItem, c FactoryCommand, now time.Time) (FactoryApproval, bool, error) {
 	sel, err := factoryRouteSelectionOf(c)
 	if err != nil {
 		return FactoryApproval{}, false, err
 	}
-	sel.auto = auto
 	return factoryRouteApproval(i, sel, now)
 }
 
@@ -927,14 +924,12 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 	// factoryRouteApplied clears the moved role's pool, so the new revision
 	// never carries a pool beside the route that replaced it.
 	candidate := factoryRouteApplied(last.Config, sel)
-	candidate.ImplementerAuto = factoryRouteImplementerAuto(i, sel, candidate)
 	// The pools are part of what a route change decides: naming a role's
 	// route clears its pool, so a command that names the route already in
 	// force still appends the revision that takes the item off its pool.
 	if bytes.Equal(candidate.ImplementerRouting, last.Config.ImplementerRouting) &&
 		bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) &&
 		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) &&
-		candidate.ImplementerAuto == last.Config.ImplementerAuto &&
 		candidate.ImplementerPool == last.Config.ImplementerPool &&
 		candidate.ReviewerPool == last.Config.ReviewerPool {
 		return FactoryApproval{}, false, nil
@@ -966,61 +961,6 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 	return approval, true, nil
 }
 
-// factoryRouteAuto says what a route change may decide about Auto when it puts
-// an item's implementer on an external agent.
-type factoryRouteAuto int
-
-const (
-	// factoryRouteAutoKept leaves the item's Auto alone: the factory's own
-	// moves, which it takes back itself.
-	factoryRouteAutoKept factoryRouteAuto = iota
-	// factoryRouteAutoRestored never turns Auto on, and gives back what the item
-	// had when the implementer leaves an agent: an MCP client's change.
-	factoryRouteAutoRestored
-	// factoryRouteAutoMoved turns Auto on when the implementer moves to another
-	// route that names an agent.
-	factoryRouteAutoMoved
-	// factoryRouteAutoStated also turns it on when the agent route in force is
-	// stated again.
-	factoryRouteAutoStated
-)
-
-// factoryRouteAutoOf is what p's own route change may decide: a person's
-// chooses unattended work with the agent, and nobody else's does.
-func factoryRouteAutoOf(p *factoryPrincipal, person factoryRouteAuto) factoryRouteAuto {
-	if p.authorized() {
-		return factoryRouteAutoRestored
-	}
-	return person
-}
-
-// factoryRouteImplementerAuto is the Auto the configuration a route change
-// leaves carries. An agent without Auto stops at its first command, so a person
-// who puts an approved item on one turns it on, as a pool's agent has it
-// (provider lists L11). A change back to a Marshal model restores what the item
-// had before the agent.
-func factoryRouteImplementerAuto(i FactoryItem, sel factoryRouteSelection, candidate FactoryConfig) bool {
-	last := i.Approvals[len(i.Approvals)-1].Config
-	if !sel.hasImplementer || sel.auto == factoryRouteAutoKept {
-		return last.ImplementerAuto
-	}
-	_, agent := factoryAgentRouteOf(candidate.ImplementerRouting)
-	if agent {
-		moved := !bytes.Equal(candidate.ImplementerRouting, last.ImplementerRouting)
-		if sel.auto == factoryRouteAutoStated || (sel.auto == factoryRouteAutoMoved && moved) {
-			return true
-		}
-		return last.ImplementerAuto
-	}
-	for n := len(i.Approvals) - 1; n >= 0; n-- {
-		conf := i.Approvals[n].Config
-		if _, was := factoryAgentRouteOf(conf.ImplementerRouting); !was {
-			return conf.ImplementerAuto
-		}
-	}
-	return last.ImplementerAuto
-}
-
 // factoryAppendRouteOnlyApproval appends the route-only approval a command
 // asks for, when one of its routes differs from the latest approval's, and
 // journals the change as a `route_changed` event. It reports whether it
@@ -1039,8 +979,8 @@ func factoryRouteImplementerAuto(i FactoryItem, sel factoryRouteSelection, candi
 // (factoryRevisionsAlike). A retry leaves it unmarked: a retry is the person
 // restarting an item that stopped, and the stop's evidence is not carried
 // across it.
-func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly bool, auto factoryRouteAuto, now time.Time) (bool, error) {
-	approval, appended, err := factoryRouteOnlyApproval(*i, c, auto, now)
+func factoryAppendRouteOnlyApproval(i *FactoryItem, c FactoryCommand, routeOnly bool, now time.Time) (bool, error) {
+	approval, appended, err := factoryRouteOnlyApproval(*i, c, now)
 	if err != nil || !appended {
 		return false, err
 	}
@@ -1122,7 +1062,7 @@ func factoryApplySetRoute(i *FactoryItem, c FactoryCommand, p *factoryPrincipal,
 	if !sel.named() {
 		return fmt.Errorf("%w: set_route names no route; give implementerRouting, reviewerRouting or followUpReviewerRouting", errFactoryInput)
 	}
-	appended, err := factoryAppendRouteOnlyApproval(i, c, true, factoryRouteAutoOf(p, factoryRouteAutoStated), now)
+	appended, err := factoryAppendRouteOnlyApproval(i, c, true, now)
 	if err != nil {
 		return err
 	}
@@ -1157,13 +1097,10 @@ func factoryApprovalRouteOnlyStep(prev, next FactoryApproval) bool {
 	b.ImplementerRouting, b.ReviewerRouting, b.FollowUpReviewerRouting = nil, nil, nil
 	a.ImplementerPool, a.ReviewerPool = "", ""
 	b.ImplementerPool, b.ReviewerPool = "", ""
-	// Auto moves only with an agent's route: any other change to it is a change
-	// to what was approved.
-	_, from := factoryAgentRouteOf(prev.Config.ImplementerRouting)
-	_, to := factoryAgentRouteOf(next.Config.ImplementerRouting)
-	if from || to {
-		a.ImplementerAuto, b.ImplementerAuto = false, false
-	}
+	// The field decides nothing, and items approved between #890 and this
+	// change hold route-only revisions that differ in it. Without this line
+	// those items lose their reviews.
+	a.ImplementerAuto, b.ImplementerAuto = false, false
 	return reflect.DeepEqual(a, b)
 }
 
@@ -1293,13 +1230,6 @@ func factoryRouteChangeMessage(before, after FactoryConfig) string {
 			continue
 		}
 		parts = append(parts, r.role+" route "+factoryRouteLabel(r.old)+" -> "+factoryRouteLabel(r.next))
-	}
-	if before.ImplementerAuto != after.ImplementerAuto {
-		if after.ImplementerAuto {
-			parts = append(parts, "the implementer runs unattended")
-		} else {
-			parts = append(parts, "the implementer no longer runs unattended")
-		}
 	}
 	return strings.Join(parts, "; ")
 }

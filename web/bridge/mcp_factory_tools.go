@@ -3690,7 +3690,7 @@ func (s *Server) factoryToolHostAction(ctx context.Context, c MCPClient, action 
 			ProjectRoot: root,
 			ItemIDs:     a.ItemIDs,
 			Reason:      a.Reason,
-		}, factoryRouteAutoRestored)
+		})
 	case "pause":
 		if named := strings.TrimSpace(a.ProjectRoot); named != "" && named != root {
 			return nil, errFactoryDenied

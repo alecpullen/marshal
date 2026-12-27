@@ -126,7 +126,7 @@ func TestFactoryChangeRoutesRecordsRequestIdentity(t *testing.T) {
 		RequestID: "routes-1",
 		Routes:    contract.FactoryRouteSet{Reviewer: json.RawMessage(`{"model":"test/alternate"}`)},
 		Reason:    "reviewer model stalls",
-	}, factoryRouteAutoMoved)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

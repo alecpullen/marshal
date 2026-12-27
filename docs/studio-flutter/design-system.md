@@ -574,9 +574,12 @@ selects the word there and opens the menu with *Copy* and *Copy the message*
 (all of that row's text); a tap elsewhere clears it, and holding a link or a
 control does what that control does. Nothing moves the list while a finger is
 on it or it is still gliding — new lines wait — and scrolling towards earlier
-messages (finger, wheel or trackpad) stops following at once. Following resumes
-when the person comes to rest at the live end, or presses *Jump to live*;
-find, a revealed row and *Jump to live* still move the list.
+messages (finger, wheel or trackpad) stops following at once, however short the
+way. Following resumes when the person scrolls back down to the live end, or
+presses *Jump to live*; find, a revealed row and *Jump to live* still move the
+list. *Jump to live* floats over the rows at the bottom, so it moves nothing when
+it comes and goes. A notch of a mouse's wheel glides (`Motion.base`, at once
+under reduced motion); a trackpad and a finger are followed exactly.
 
 Added for the visual fixes: `Notice`. A warning the harness writes into a
 conversation — a snapshot not recorded, a rollback, a compaction — was drawn

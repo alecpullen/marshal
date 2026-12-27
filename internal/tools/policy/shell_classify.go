@@ -67,6 +67,15 @@ func classifyShellOperation(op *ShellOperation) {
 		return
 	}
 	base := lastPathSegment(op.Executable.Value)
+	if pythonRunsPip(op) {
+		switch pipSubcommand(op) {
+		case "install", "cache":
+			// `python -m pip` is judged as pip itself, so an install through a
+			// Python module gets the same effect as the pip program. Other
+			// subcommands stay whatever a python invocation is.
+			base = "pip"
+		}
+	}
 	switch base {
 	case "pwd", "cd", "true", "false", "echo", "printf", "cat", "head", "tail",
 		"wc", "stat", "readlink", "realpath", "ls", "du", "date", "uname",
@@ -821,8 +830,40 @@ func classifyNode(op *ShellOperation) {
 	}
 }
 
+// pythonRunsPip reports whether op runs pip as a Python module: an executable
+// whose last path segment starts with "python", followed directly by "-m" and
+// "pip". Any other form, including one with interpreter flags first, is false.
+func pythonRunsPip(op *ShellOperation) bool {
+	if !strings.HasPrefix(lastPathSegment(op.Executable.Value), "python") {
+		return false
+	}
+	if len(op.Argv) < 3 {
+		return false
+	}
+	if !op.Argv[1].Known || op.Argv[1].Value != "-m" {
+		return false
+	}
+	return op.Argv[2].Known && op.Argv[2].Value == "pip"
+}
+
+// pipSubcommand is the subcommand of a pip operation, run directly or through
+// Python: the first operand, or for `python -m pip` the first word after "pip"
+// that does not start with "-". It is "" when there is none.
+func pipSubcommand(op *ShellOperation) string {
+	if pythonRunsPip(op) {
+		for _, w := range op.Argv[3:] {
+			if strings.HasPrefix(w.Value, "-") {
+				continue
+			}
+			return w.Value
+		}
+		return ""
+	}
+	return firstOperand(op)
+}
+
 func classifyPip(op *ShellOperation) {
-	switch firstOperand(op) {
+	switch pipSubcommand(op) {
 	case "install":
 		// --target installs into a project-local directory; --user installs
 		// into the user site-packages, outside the workspace.

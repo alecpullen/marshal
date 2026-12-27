@@ -1037,7 +1037,7 @@ func TestFactoryDirectCIRepairRouteRevision(t *testing.T) {
 		appended, err := factoryAppendRouteOnlyApproval(i, FactoryCommand{
 			Kind:               "set_route",
 			ImplementerRouting: json.RawMessage(`{"model":"test/other-route"}`),
-		}, true, factoryRouteAutoKept, now)
+		}, true, now)
 		if err != nil || !appended {
 			t.Fatalf("route-only revision: appended=%v err=%v", appended, err)
 		}

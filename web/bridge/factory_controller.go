@@ -11196,7 +11196,7 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 			// over verbatim and only the named route(s) change. The approval
 			// is appended only when a route actually differs, so a retry
 			// that re-states the routes in force behaves as a plain retry.
-			if _, err := factoryAppendRouteOnlyApproval(i, c, false, factoryRouteAutoOf(p, factoryRouteAutoMoved), now); err != nil {
+			if _, err := factoryAppendRouteOnlyApproval(i, c, false, now); err != nil {
 				return err
 			}
 		}

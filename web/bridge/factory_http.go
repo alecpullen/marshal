@@ -2182,7 +2182,7 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		if !factoryDecode(w, r, &body) {
 			return
 		}
-		result, err := concrete.changeFactoryRoutes(r.Context(), body, factoryRouteAutoMoved)
+		result, err := concrete.changeFactoryRoutes(r.Context(), body)
 		if err != nil {
 			factoryWriteError(w, err, "", 0)
 			return

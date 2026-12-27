@@ -142,15 +142,16 @@ func (f *Fleet) factoryRestoreRoute(a Agent) json.RawMessage {
 }
 
 // factorySessionPolicy is the starting policy of a factory worker's session, as
-// session/new, session/load and session/resume take it: what the approval's
-// config gives the role. A reviewer runs in Ask with the build-and-test grant;
-// an implementer runs in Act, with Auto as approved, and carries no verify key.
-func factorySessionPolicy(conf FactoryConfig, role string) *sessionPolicy {
+// session/new, session/load and session/resume take it. A reviewer runs in Ask
+// with the build-and-test grant. An implementer runs in Act without Auto, on
+// any route, and carries no verify key: Act already allows its work in the
+// checkout, and Auto would add System access to the whole computer.
+func factorySessionPolicy(role string) *sessionPolicy {
 	if role == "reviewer" {
 		ask, auto, verify := "ask", false, true
 		return &sessionPolicy{Mode: ask, Auto: &auto, Verify: &verify}
 	}
-	act, auto := "act", conf.ImplementerAuto
+	act, auto := "act", false
 	return &sessionPolicy{Mode: act, Auto: &auto}
 }
 
@@ -166,21 +167,7 @@ func (f *Fleet) factoryRestorePolicy(a Agent) *sessionPolicy {
 	if err != nil || len(item.Approvals) == 0 {
 		return nil
 	}
-	_, onSeat := factoryWorkerSeat(item, &FactoryWorker{SpawnEffectID: a.FactorySpawnEffectID})
-	return factoryOnSeatPolicy(factorySessionPolicy(item.Approvals[len(item.Approvals)-1].Config, a.FactoryRole), a.FactoryRole, onSeat)
-}
-
-// factoryOnSeatPolicy is the policy of a worker whose seat is a pooled agent
-// (onSeat from factoryWorkerSeat). An implementer there runs with Auto on
-// whatever the item says, as its spawn does (provider lists L11): an agent
-// without Auto stops at its first command. A reviewer keeps its own policy.
-func factoryOnSeatPolicy(policy *sessionPolicy, role string, onSeat bool) *sessionPolicy {
-	if !onSeat || role != "implementer" {
-		return policy
-	}
-	on := true
-	policy.Auto = &on
-	return policy
+	return factorySessionPolicy(a.FactoryRole)
 }
 
 // reattachFactoryWorker brings an exact persisted, unparked factory worker back
@@ -467,8 +454,8 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	if previous.Role == "reviewer" {
 		route = factoryReviewerRouteFor(item, approval.Revision, 0, conf)
 	}
-	// An implementer the pool started on an agent resumes on that same agent,
-	// and runs with Auto on as its spawn did (provider lists L5, L11).
+	// An implementer the pool started on an agent resumes on that same agent
+	// (provider lists L5).
 	seat, onSeat := factoryWorkerSeat(item, &previous)
 	if onSeat {
 		route = factoryPoolAgentRouting(seat)
@@ -551,7 +538,7 @@ func (f *Fleet) ResumeFactoryWorkerFresh(ctx context.Context, item FactoryItem, 
 	// build-and-test grant, so a recovered reviewer does not lose verify and
 	// start asking the person for Act (design D3). An implementer sends no
 	// verify key, as its spawn sends none.
-	policy := factoryOnSeatPolicy(factorySessionPolicy(conf, previous.Role), previous.Role, onSeat)
+	policy := factorySessionPolicy(previous.Role)
 	params := map[string]any{"cwd": cwd, "mcpServers": []any{}, "name": "Factory recovery " + item.ID, "policy": policy}
 	agentLabel := factoryRouteAgentLabel(route)
 	if route = factoryWorkerRoute(route, previous.Role); len(route) > 0 {

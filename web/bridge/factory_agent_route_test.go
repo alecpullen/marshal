@@ -581,93 +581,38 @@ func mustSetRoute(t *testing.T, i *FactoryItem, c FactoryCommand, p *factoryPrin
 	return i.Approvals[len(i.Approvals)-1].Config
 }
 
-// TestAPersonsSwitchToAnAgentRunsUnattended pins that a person who puts an
-// approved item on an agent gets a builder that does not stop at its first
-// command, and that the change is still only a route's.
-func TestAPersonsSwitchToAnAgentRunsUnattended(t *testing.T) {
-	i := attendedItem()
-	if conf := mustSetRoute(t, &i, agentRouteCommand(), &factoryPrincipal{}); !conf.ImplementerAuto {
-		t.Fatal("the switch left Auto off")
-	}
-	if !factoryRevisionsAlike(i, 1, 2) {
-		t.Fatal("the switch reads as a change to the approved work")
-	}
-	if got := i.History[len(i.History)-1].Message; !strings.Contains(got, "the implementer runs unattended") {
-		t.Fatalf("event message = %q, want it to say the implementer runs unattended", got)
-	}
-}
-
-// TestStatingTheAgentAgainRunsUnattended covers an item put on an agent before
-// a switch turned Auto on.
-func TestStatingTheAgentAgainRunsUnattended(t *testing.T) {
-	i := attendedItem()
-	i.Approvals[0].Config.ImplementerRouting = agentRouteCommand().ImplementerRouting
-	if conf := mustSetRoute(t, &i, agentRouteCommand(), &factoryPrincipal{}); !conf.ImplementerAuto || len(i.Approvals) != 2 {
-		t.Fatalf("auto = %v with %d approvals, want Auto on in a second one", conf.ImplementerAuto, len(i.Approvals))
-	}
-	mustSetRoute(t, &i, agentRouteCommand(), &factoryPrincipal{})
-	if len(i.Approvals) != 2 {
-		t.Fatalf("approvals = %d, want nothing appended the third time", len(i.Approvals))
-	}
-}
-
-func TestAClientsSwitchToAnAgentKeepsAuto(t *testing.T) {
-	i := attendedItem()
-	p := &factoryPrincipal{ClientID: "client", Action: "set_route"}
-	if conf := mustSetRoute(t, &i, agentRouteCommand(), p); conf.ImplementerAuto {
-		t.Fatal("a client's switch turned Auto on")
-	}
-}
-
-func TestLeavingAnAgentRestoresTheItemsAuto(t *testing.T) {
-	for _, was := range []bool{false, true} {
+// TestASwitchToAnAgentLeavesTheItemsAutoAlone pins that a route change no
+// longer decides Auto: a person's switch to an agent appends one approval that
+// carries the previous ImplementerAuto unchanged.
+func TestASwitchToAnAgentLeavesTheItemsAutoAlone(t *testing.T) {
+	for _, auto := range []bool{false, true} {
 		i := attendedItem()
-		i.Approvals[0].Config.ImplementerAuto = was
-		mustSetRoute(t, &i, agentRouteCommand(), &factoryPrincipal{})
-		if conf := mustSetRoute(t, &i, modelRouteCommand(), &factoryPrincipal{}); conf.ImplementerAuto != was {
-			t.Fatalf("auto after leaving the agent = %v, want the approved %v", conf.ImplementerAuto, was)
+		i.Approvals[0].Config.ImplementerAuto = auto
+		if conf := mustSetRoute(t, &i, agentRouteCommand(), &factoryPrincipal{}); conf.ImplementerAuto != auto {
+			t.Fatalf("ImplementerAuto = %v after a person's switch to an agent, want %v", conf.ImplementerAuto, auto)
 		}
-		if !factoryRevisionsAlike(i, 1, 3) {
-			t.Fatal("moving to an agent and back reads as a change to the approved work")
+		if len(i.Approvals) != 2 {
+			t.Fatalf("approvals = %d, want one appended", len(i.Approvals))
+		}
+		if !factoryRevisionsAlike(i, 1, 2) {
+			t.Fatal("the switch reads as a change to the approved work")
 		}
 	}
 }
 
-// TestARetryThatRestatesTheAgentKeepsAuto pins that a retry form, which sends
-// the route in force, does not decide Auto.
-func TestARetryThatRestatesTheAgentKeepsAuto(t *testing.T) {
+// TestARevisionThatOnlyMovedAutoKeepsItsReviews pins that the field decides
+// nothing for review evidence: two approvals naming the same agent, the second
+// route-only with ImplementerAuto true, are alike to factoryRevisionsAlike.
+func TestARevisionThatOnlyMovedAutoKeepsItsReviews(t *testing.T) {
 	i := attendedItem()
 	i.Approvals[0].Config.ImplementerRouting = agentRouteCommand().ImplementerRouting
-	appended, err := factoryAppendRouteOnlyApproval(&i, agentRouteCommand(), false, factoryRouteAutoMoved, time.Now())
-	if err != nil || appended {
-		t.Fatalf("appended = %v, err = %v, want nothing", appended, err)
-	}
-}
-
-// TestTheFactorysOwnMovesKeepAuto pins that a fallback off an agent and the
-// move back leave an unattended item unattended.
-func TestTheFactorysOwnMovesKeepAuto(t *testing.T) {
-	i := attendedItem()
-	mustSetRoute(t, &i, agentRouteCommand(), &factoryPrincipal{})
-	for _, c := range []FactoryCommand{modelRouteCommand(), agentRouteCommand()} {
-		if _, err := factoryAppendRouteOnlyApproval(&i, c, true, factoryRouteAutoKept, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !i.Approvals[len(i.Approvals)-1].Config.ImplementerAuto {
-		t.Fatal("the item came back to its agent without Auto")
-	}
-}
-
-// TestAutoAloneIsNotARouteChange pins that Auto on a Marshal model is part of
-// what was approved.
-func TestAutoAloneIsNotARouteChange(t *testing.T) {
-	i := attendedItem()
+	i.Approvals[0].Config.ImplementerAuto = false
 	next := i.Approvals[0]
 	next.Revision, next.RouteOnly = 2, true
 	next.Config = factoryCloneConfig(next.Config)
 	next.Config.ImplementerAuto = true
-	if factoryApprovalRouteOnlyStep(i.Approvals[0], next) {
-		t.Fatal("turning Auto on for a Marshal model passed as a route change")
+	i.Approvals = append(i.Approvals, next)
+	if !factoryRevisionsAlike(i, 1, 2) {
+		t.Fatal("a route-only revision that only moved Auto lost its reviews")
 	}
 }

@@ -1,6 +1,8 @@
 package policy
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"marshal/internal/app/config"
@@ -559,5 +561,90 @@ func TestShellGetoptAbbreviatedWriteOptions(t *testing.T) {
 		if len(a.Operations) == 0 || a.Operations[0].Effects != ShellRead {
 			t.Fatalf("%q: want ShellRead only, got %+v", cmd, a.Operations)
 		}
+	}
+}
+
+// analyzeInWorkspace analyzes cmd in a scratch workspace, with the home folder
+// deliberately outside it and no scratch roots: an environment is local only
+// when its folder is inside the workspace.
+func analyzeInWorkspace(t *testing.T, cmd, ws, home string) ShellAnalysis {
+	t.Helper()
+	a, err := AnalyzeShell(ShellInput{Command: cmd, WorkspaceRoot: ws, Dir: ws, HomeDir: home})
+	if err != nil {
+		t.Fatalf("AnalyzeShell(%q): %v", cmd, err)
+	}
+	return a
+}
+
+func TestAnInstallIntoTheWorkspacesEnvironmentIsAWrite(t *testing.T) {
+	ws := t.TempDir()
+	home := t.TempDir()
+	commands := []string{
+		".venv/bin/pip install x",
+		".venv/bin/pip -q install x",
+		".venv/bin/pip3 install -r r.txt",
+		".venv/bin/python -m pip install x",
+		"cd sub && .venv/bin/pip install x",
+		filepath.Join(ws, ".venv", "bin", "pip") + " install x",
+		"python3 -m venv .venv && .venv/bin/pip install x",
+	}
+	for _, cmd := range commands {
+		a := analyzeInWorkspace(t, cmd, ws, home)
+		for _, op := range a.Operations {
+			if op.Effects&ShellEnvironment != 0 {
+				t.Fatalf("%q: op %q still has ShellEnvironment (%b)", cmd, op.Executable.Value, op.Effects)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".venv")); !os.IsNotExist(err) {
+		t.Fatalf(".venv exists after analysis: %v", err)
+	}
+}
+
+func TestAnInstallAnywhereElseIsAnEnvironmentChange(t *testing.T) {
+	ws := t.TempDir()
+	home := t.TempDir()
+	commands := []string{
+		"pip install x",
+		"/usr/bin/pip install x",
+		"~/envs/a/bin/pip install x",
+		"../other/.venv/bin/pip install x",
+		"cd .. && .venv/bin/pip install x",
+		".venv/bin/pip install --user x",
+		".venv/bin/pip install --prefix=/usr x",
+		"python3 -m pip install x",
+		".venv/bin/pip install x && pip install y",
+	}
+	for _, cmd := range commands {
+		a := analyzeInWorkspace(t, cmd, ws, home)
+		found := false
+		for _, op := range a.Operations {
+			if op.Effects&ShellEnvironment != 0 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%q: no operation has ShellEnvironment (%+v)", cmd, a.Operations)
+		}
+	}
+}
+
+func TestALinkedEnvironmentOutsideIsAnEnvironmentChange(t *testing.T) {
+	ws := t.TempDir()
+	home := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(ws, ".venv")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	a := analyzeInWorkspace(t, ".venv/bin/pip install x", ws, home)
+	if len(a.Operations) == 0 || a.Operations[0].Effects&ShellEnvironment == 0 {
+		t.Fatalf("linked environment: want ShellEnvironment, got %+v", a.Operations)
+	}
+}
+
+func TestPipThroughPythonKeepsOtherSubcommands(t *testing.T) {
+	a := analyzeInWorkspace(t, "python3 -m pip --version", t.TempDir(), t.TempDir())
+	if len(a.Operations) == 0 || a.Operations[0].Effects&ShellUnknown == 0 {
+		t.Fatalf("python3 -m pip --version: want ShellUnknown, got %+v", a.Operations)
 	}
 }

@@ -725,8 +725,8 @@ func TestAnAgentPoolTurnSendsNoModelRouting(t *testing.T) {
 }
 
 // TestAPoolSpawnStartsTheAgentWithItsOptions pins that a spawn of a pool that
-// chose an agent starts the session on that agent with its options, Auto on
-// though the item's own Auto is off.
+// chose an agent starts the session on that agent with its options, in Act
+// without Auto.
 func TestAPoolSpawnStartsTheAgentWithItsOptions(t *testing.T) {
 	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
 	approval := fx.factorySubagentWorkerFixture.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
@@ -747,35 +747,54 @@ func TestAPoolSpawnStartsTheAgentWithItsOptions(t *testing.T) {
 		t.Fatalf("session/new externalAgentOptions = %v, want model haiku and effort low", params["externalAgentOptions"])
 	}
 	policy, _ := params["policy"].(map[string]any)
-	if policy["auto"] != true {
-		t.Fatalf("session/new policy = %v, want Auto on", params["policy"])
+	if policy["mode"] != "act" || policy["auto"] != false {
+		t.Fatalf("session/new policy = %v, want act with Auto off", params["policy"])
 	}
 	if worker.Agent != "claude (haiku, low)" {
 		t.Fatalf("worker agent = %q, want the agent's label", worker.Agent)
 	}
 }
 
-// TestAPinnedAgentKeepsTheItemsAuto pins that an agent the item pinned itself
-// keeps the item's own Auto setting, unlike a pool's agent.
-func TestAPinnedAgentKeepsTheItemsAuto(t *testing.T) {
+// TestAnImplementerNeverStartsWithAuto pins that an item's ImplementerAuto
+// decides nothing: a pinned agent and a Marshal model both start in Act with
+// Auto off.
+func TestAnImplementerNeverStartsWithAuto(t *testing.T) {
 	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
 	approval := fx.factorySubagentWorkerFixture.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
 	approval.Config.ImplementerRouting = json.RawMessage(`{"agent":"claude","options":{"model":"haiku"}}`)
-	approval.Config.ImplementerAuto = false
+	approval.Config.ImplementerAuto = true
 	item := fx.item("pinned", approval)
 	worker, err := fx.f.SpawnFactoryWorker(context.Background(), item, "implementer", "spawn-1")
 	if err != nil {
-		t.Fatalf("spawn: %v", err)
+		t.Fatalf("spawn pinned agent: %v", err)
 	}
 	params := sentSessionNewParams(t, fx.factorySubagentWorkerFixture, worker.AgentID)
-	policy, _ := params["policy"].(map[string]any)
-	if policy["auto"] != false {
-		t.Fatalf("a pinned agent's policy = %v, want Auto off as the item says", params["policy"])
+	if params["externalAgent"] != "claude" {
+		t.Fatalf("pinned agent externalAgent = %v, want claude", params["externalAgent"])
+	}
+	if policy, _ := params["policy"].(map[string]any); policy["mode"] != "act" || policy["auto"] != false {
+		t.Fatalf("a pinned agent's policy = %v, want act with Auto off", params["policy"])
+	}
+
+	modelApproval := fx.factorySubagentWorkerFixture.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
+	modelApproval.Config.ImplementerRouting = nil
+	modelApproval.Config.ImplementerAuto = true
+	modelItem := fx.item("modelled", modelApproval)
+	modelWorker, err := fx.f.SpawnFactoryWorker(context.Background(), modelItem, "implementer", "spawn-1")
+	if err != nil {
+		t.Fatalf("spawn model worker: %v", err)
+	}
+	modelParams := sentSessionNewParams(t, fx.factorySubagentWorkerFixture, modelWorker.AgentID)
+	if _, isAgent := modelParams["externalAgent"]; isAgent {
+		t.Fatalf("a model worker ran on an external agent: %v", modelParams["externalAgent"])
+	}
+	if policy, _ := modelParams["policy"].(map[string]any); policy["mode"] != "act" || policy["auto"] != false {
+		t.Fatalf("a model worker's policy = %v, want act with Auto off", modelParams["policy"])
 	}
 }
 
 // TestAFreshResumeKeepsThePoolsAgent pins that a fresh session for a worker the
-// pool started on an agent resumes on that agent, with Auto on.
+// pool started on an agent resumes on that agent, in Act without Auto.
 func TestAFreshResumeKeepsThePoolsAgent(t *testing.T) {
 	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
 	approval := fx.factorySubagentWorkerFixture.approval(FactorySubagentSettings{}, FactorySubagentSettings{})
@@ -793,8 +812,8 @@ func TestAFreshResumeKeepsThePoolsAgent(t *testing.T) {
 	if params["externalAgent"] != "claude" {
 		t.Fatalf("the recreated session runs %v, want claude", params["externalAgent"])
 	}
-	if policy, _ := params["policy"].(map[string]any); policy["auto"] != true {
-		t.Fatalf("the recreated session's policy = %v, want Auto on", params["policy"])
+	if policy, _ := params["policy"].(map[string]any); policy["mode"] != "act" || policy["auto"] != false {
+		t.Fatalf("the recreated session's policy = %v, want act with Auto off", params["policy"])
 	}
 }
 

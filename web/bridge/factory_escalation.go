@@ -94,7 +94,7 @@ func factoryEscalateFrom(i *FactoryItem, kind, stopReason string, now time.Time)
 			Kind:               "set_route",
 			ImplementerRouting: cfg.ImplementerFallback,
 			Reason:             "escalation fallback",
-		}, true, factoryRouteAutoKept, now)
+		}, true, now)
 		if err != nil {
 			return false, nil, err
 		}
@@ -267,7 +267,7 @@ func factoryEscalationRestore(i *FactoryItem, now time.Time) error {
 		Kind:               "set_route",
 		ImplementerRouting: route,
 		Reason:             "escalation restore",
-	}, true, factoryRouteAutoKept, now)
+	}, true, now)
 	if err != nil {
 		return err
 	}

@@ -308,6 +308,7 @@ class Transcript extends StatefulWidget {
     this.job,
     this.onOpenChanges,
     this.home,
+    this.onRunAgain,
     required this.kind,
     this.preferences,
   });
@@ -316,6 +317,9 @@ class Transcript extends StatefulWidget {
   /// project is the whole host, as Marshal's own conversation is. Null draws
   /// links as words, unless the work item of a factory worker says where it is.
   final ({String host, String? project})? home;
+
+  /// Sends a stopped turn's request again. Null draws no button.
+  final void Function(String text)? onRunAgain;
 
   /// Whether the session is working: false says every turn has finished, true
   /// that the last one is running until its answer lands, and null that only
@@ -1205,11 +1209,20 @@ class _TranscriptState extends State<Transcript> {
           speaker: _bubbles ? null : 'You',
           note: _bubbles ? 'You steered' : null,
         ),
-        status: widget.running == false
+        status: _sessionIdle
             ? 'Read with your next message'
             : 'Waiting for the current step',
       ),
   ];
+
+  /// Whether no turn is running: a caller that passed no running flag leaves
+  /// it to the tree's own live nodes, so a stopped turn reads as idle.
+  bool get _sessionIdle =>
+      widget.running == false ||
+      (widget.running == null &&
+          !widget.store.nodes.any(
+            (node) => (node.live ?? false) || node.tool?.running != null,
+          ));
 
   /// The waiting messages no message sent from this page already shows.
   List<String> get _waitingAlone {
@@ -1286,6 +1299,17 @@ class _TranscriptState extends State<Transcript> {
   /// How many messages were on their way when the view was last looked at.
   int _lastOutgoing = 0;
 
+  /// The stopped turn whose request was sent again from here and is still on
+  /// its way: its button reads Sending… and takes no second press until the
+  /// transcript moves on to a newer turn or an outgoing message fails.
+  String? _sendingAgain;
+
+  void _runAgain(String turnId, String text) {
+    if (_sendingAgain == turnId) return;
+    setState(() => _sendingAgain = turnId);
+    widget.onRunAgain?.call(text);
+  }
+
   /// The view's [ThreadViewState.readingRevision] as it was last drawn.
   int _lastReading = -1;
 
@@ -1293,6 +1317,11 @@ class _TranscriptState extends State<Transcript> {
     // Typing changes the draft and nothing a transcript draws.
     if (widget.view.readingRevision == _lastReading) return;
     _lastReading = widget.view.readingRevision;
+    // A message that failed to send puts the stopped turn's button back.
+    if (_sendingAgain != null &&
+        widget.view.outgoing.any((out) => out.failed)) {
+      _sendingAgain = null;
+    }
     // A message just sent — from here, or by another page and waiting — is
     // what the person is looking for.
     final sent = widget.view.outgoing.length + widget.store.waiting.length;
@@ -2299,13 +2328,40 @@ class _TranscriptState extends State<Transcript> {
         );
       case ReadingKind.end:
         final e = Ember.of(context);
+        // A restart stopped the last turn: the person may send the same
+        // request again. A turn the bridge started cannot be.
+        final again =
+            item.words == stoppedByRestart &&
+                item.lastTurn &&
+                widget.onRunAgain != null
+            ? promptToRunAgain(widget.store, item.turnId)
+            : null;
         return Padding(
           padding: const EdgeInsets.only(bottom: Space.s12),
-          child: Text(
-            item.words,
-            style: e.reading.tint(
-              item.words.startsWith('Failed') ? e.err : e.muted,
-            ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                item.words,
+                style: e.reading.tint(
+                  item.words.startsWith('Failed') ? e.err : e.muted,
+                ),
+              ),
+              if (again != null) ...[
+                const SizedBox(height: Space.s8),
+                Tip(
+                  message:
+                      'Sends the same request again. Anything already done '
+                      'stays done.',
+                  child: Btn(
+                    _sendingAgain == item.turnId ? 'Sending…' : 'Run again',
+                    onTap: _sendingAgain == item.turnId
+                        ? null
+                        : () => _runAgain(item.turnId, again),
+                  ),
+                ),
+              ],
+            ],
           ),
         );
     }

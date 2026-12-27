@@ -4792,6 +4792,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · stopped by a restart',
+    ready: () => talkRestartScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkRestartScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'threads · asks to allow a project',
     ready: () => talkPermissionScreen(),
     states: {

@@ -11,6 +11,8 @@ import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/model/transcript_reading.dart'
+    show stoppedByRestart;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
@@ -1974,6 +1976,31 @@ void main() {
     expect(find.byType(PendingMessage), findsNothing);
     store.dispose();
   });
+
+  testWidgets('Run again sends the same words once', (tester) async {
+    final sent = await _pumpRestart(tester);
+    final button = tester.widget<Btn>(find.widgetWithText(Btn, 'Run again'));
+    button.onTap!();
+    button.onTap!();
+    await tester.pump();
+    expect(sent, ['Turn 1 request']);
+    expect(find.text('Sending…'), findsOneWidget);
+  });
+
+  testWidgets('only the last turn offers it', (tester) async {
+    final sent = await _pumpRestart(tester, turns: 2);
+    expect(find.text(stoppedByRestart), findsNWidgets(2));
+    expect(find.widgetWithText(Btn, 'Run again'), findsOneWidget);
+    tester.widget<Btn>(find.widgetWithText(Btn, 'Run again')).onTap!();
+    await tester.pump();
+    expect(sent, ['Turn 2 request']);
+  });
+
+  testWidgets('no callback draws no button', (tester) async {
+    await _pumpRestart(tester, callback: false);
+    expect(find.text(stoppedByRestart), findsOneWidget);
+    expect(find.widgetWithText(Btn, 'Run again'), findsNothing);
+  });
 }
 
 Outgoing _outgoing(String text, {bool steer = false}) =>
@@ -2019,6 +2046,71 @@ Future<StackStore> _pumpWaiting(
   );
   await tester.pump();
   return store;
+}
+
+/// One or more turns a restart stopped: each has a prompt and the harness's
+/// note that the process went away, and no answer.
+StackSnapshot _restartTranscript({int turns = 1}) {
+  final nodes = <WireNode>[];
+  final roots = <String>[];
+  for (var i = 1; i <= turns; i++) {
+    roots.add('turn:$i');
+    nodes.add(
+      WireNode(
+        id: 'msg:$i',
+        kind: 'message',
+        parent: 'turn:$i',
+        message: WireMessage(role: 'user', content: 'Turn $i request'),
+      ),
+    );
+    nodes.add(
+      WireNode(
+        id: 'restart:$i',
+        kind: 'message',
+        parent: 'turn:$i',
+        message: WireMessage(
+          role: 'system',
+          contentType: 'harness_notice',
+          content: 'Restarting on a new build.',
+        ),
+      ),
+    );
+    nodes.add(
+      WireNode(id: 'turn:$i', kind: 'turn', children: ['msg:$i', 'restart:$i']),
+    );
+  }
+  return StackSnapshot(sessionID: 's-1', rev: 1, roots: roots, nodes: nodes);
+}
+
+/// A transcript whose last turn a restart stopped, with the callback the
+/// *Run again* button posts to.
+Future<List<String>> _pumpRestart(
+  WidgetTester tester, {
+  int turns = 1,
+  bool callback = true,
+}) async {
+  final store = StackStore.seeded(_restartTranscript(turns: turns));
+  final view = ThreadViewState();
+  final sent = <String>[];
+  await tester.pumpWidget(
+    EmberApp(
+      brightness: Brightness.light,
+      home: Transcript(
+        kind: TranscriptKind.chat,
+        store: store,
+        view: view,
+        running: false,
+        now: DateTime.utc(2026, 12, 10, 9, 30),
+        onRunAgain: callback ? sent.add : null,
+      ),
+    ),
+  );
+  await tester.pump();
+  addTearDown(() {
+    store.dispose();
+    view.dispose();
+  });
+  return sent;
 }
 
 /// Several turns, taller than a phone-sized window, so a list at its live end

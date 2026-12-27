@@ -1083,6 +1083,14 @@ class _TalkPageState extends State<TalkPage> {
                   asksFlush: true,
                   asksNameHost: widget.desk.store.hosts.length > 1,
                   onAnswer: widget.onAnswer,
+                  onRunAgain:
+                      composer == null ||
+                          thread.state == ThreadState.threadWorking ||
+                          closed ||
+                          asks.isNotEmpty ||
+                          _permission?.asking != null
+                      ? null
+                      : (text) => unawaited(composer.send(text)),
                   now: widget.now,
                   running: thread.state == ThreadState.threadWorking,
                   home: (host: host, project: null),

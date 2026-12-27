@@ -46,6 +46,7 @@ class MarshalPlace extends StatefulWidget {
     this.detailFor,
     this.asks = const [],
     this.onAnswer,
+    this.onRunAgain,
   });
 
   final MarshalWatchModel watch;
@@ -93,6 +94,9 @@ class MarshalPlace extends StatefulWidget {
 
   /// Answers one of [asks].
   final AnswerAsk? onAnswer;
+
+  /// Sends a stopped turn's request again. Null draws no button.
+  final void Function(String text)? onRunAgain;
 
   @override
   State<MarshalPlace> createState() => _MarshalPlaceState();
@@ -645,6 +649,7 @@ class _MarshalPlaceState extends State<MarshalPlace> {
       asks: widget.asks,
       asksFlush: true,
       onAnswer: widget.onAnswer,
+      onRunAgain: widget.onRunAgain,
       accessory: widget.accessory,
       onOpenSubagent: widget.onOpenSubagent,
       links: TranscriptLinks(

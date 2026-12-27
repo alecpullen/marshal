@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/marshal_watch_model.dart'
+    show marshalUpdatePrefix;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/transcript_reading.dart';
 
@@ -76,6 +78,64 @@ StackSnapshot _waitingSnapshot() {
     rev: 2,
     roots: const ['turn:1', 'turn:2', 'turn:3'],
     nodes: nodes,
+  );
+}
+
+/// One turn a restart stopped: a prompt, optionally some work, the harness's
+/// note that the process went away, and optionally an answer it gave first.
+StackSnapshot _restartSnapshot({
+  String prompt = 'Fix the failing check.',
+  bool work = true,
+  bool answered = false,
+}) {
+  final nodes = <WireNode>[
+    WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(role: 'user', content: prompt),
+    ),
+    if (work)
+      const WireNode(
+        id: 'step:1',
+        kind: 'step',
+        parent: 'turn:1',
+        step: WireStep(
+          headline: 'Reading the file',
+          startedAt: 1000,
+          endedAt: 2000,
+        ),
+      ),
+    const WireNode(
+      id: 'restart:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'system',
+        contentType: 'harness_notice',
+        content: 'Restarting on a new build.',
+      ),
+    ),
+    if (answered)
+      const WireNode(
+        id: 'final:1',
+        kind: 'final',
+        parent: 'turn:1',
+        message: WireMessage(role: 'assistant', content: 'All done.'),
+      ),
+  ];
+  return StackSnapshot(
+    sessionID: 'sess-restart',
+    rev: 1,
+    roots: const ['turn:1'],
+    nodes: [
+      WireNode(
+        id: 'turn:1',
+        kind: 'turn',
+        children: [for (final node in nodes) node.id],
+      ),
+      ...nodes,
+    ],
   );
 }
 
@@ -288,5 +348,52 @@ void main() {
     revealReading(store, view, 'tool:1');
     final entries = readingLayout(store, view, running: false).entries;
     expect(entries.expand((e) => e.ids), contains('tool:1'));
+  });
+
+  test('a restart that stopped a turn is named', () {
+    for (final work in [true, false]) {
+      final store = readingStore(_restartSnapshot(work: work));
+      final entries = readingLayout(
+        store,
+        ThreadViewState(),
+        running: false,
+      ).entries;
+      final end = _only(entries, ReadingKind.end);
+      expect(end.words, stoppedByRestart);
+      expect(end.lastTurn, isTrue);
+    }
+  });
+
+  test('a restart inside a turn that went on to answer is not an ending', () {
+    final store = readingStore(_restartSnapshot(answered: true));
+    final entries = readingLayout(
+      store,
+      ThreadViewState(),
+      running: false,
+    ).entries;
+    expect(entries.any((e) => e.kind == ReadingKind.answer), isTrue);
+    expect(
+      entries.where(
+        (e) => e.kind == ReadingKind.end && e.words == stoppedByRestart,
+      ),
+      isEmpty,
+    );
+  });
+
+  test('a person’s prompt can be run again', () {
+    final store = readingStore(_restartSnapshot());
+    expect(promptToRunAgain(store, 'turn:1'), 'Fix the failing check.');
+    expect(promptToRunAgain(store, 'turn:missing'), isNull);
+  });
+
+  test('an update the bridge started cannot be run again', () {
+    for (final prompt in [
+      '${marshalUpdatePrefix}u-2]\nwhat the bridge sent',
+      '[turn interrupted]\nThe turn was stopped.',
+      '   ',
+    ]) {
+      final store = readingStore(_restartSnapshot(prompt: prompt));
+      expect(promptToRunAgain(store, 'turn:1'), isNull);
+    }
   });
 }

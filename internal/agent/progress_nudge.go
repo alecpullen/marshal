@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"time"
 
+	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
 	"marshal/internal/db"
 	"marshal/internal/interaction"
@@ -22,7 +23,7 @@ const progressNudgeMax = 3
 
 // progressNudgeMessage tells a turn that has stopped changing files to make the
 // next change, or to say what blocks it.
-const progressNudgeMessage = "You have taken 20 steps without changing a file. You have already read what you need. Make the next change in the plan now. If something blocks you, say exactly what it is and finish the turn."
+const progressNudgeMessage = "You have taken 20 steps without changing a file. You have already read what you need. Make the next change in the plan now. If the plan is finished, stop checking and write your report. If something blocks you, say exactly what it is and finish the turn."
 
 // progressNudge counts model steps that called tools since the last changed
 // file, completed todo or nudge. A step that reports a change resets the count;
@@ -119,11 +120,29 @@ func workspaceStatusDigest(dir string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// factoryBuilder reports whether this turn is a factory implement step's own:
+// a general session at depth 0 whose dispatch names the implement phase. Its
+// subagents carry the same dispatch and are not builders.
+func (r *Runner) factoryBuilder() bool {
+	if r.role() != RoleGeneral || r.State == nil || r.State.SubagentDepth() != 0 {
+		return false
+	}
+	r.statsMu.Lock()
+	defer r.statsMu.Unlock()
+	if r.stats == nil {
+		return false
+	}
+	return r.stats.m.Driver.Phase == acpwire.UsagePhaseImplement
+}
+
 // progressNudgeAllowed reports whether this turn is nudged: only an implementer
-// whose mode allows editing. Ask mode, reviewers and ordinary conversations
-// never see it.
+// or a factory builder whose mode allows editing. Ask mode, reviewers and
+// ordinary conversations never see it.
 func (r *Runner) progressNudgeAllowed() bool {
-	if r.role() != RoleImplementer || r.State == nil {
+	if r.State == nil {
+		return false
+	}
+	if r.role() != RoleImplementer && !r.factoryBuilder() {
 		return false
 	}
 	return r.State.InteractionState().Mode == interaction.ModeAct
@@ -170,6 +189,11 @@ func (r *Runner) takeProgressChange() bool {
 func (r *Runner) progressNudgeAfterStep(progress *progressNudge) string {
 	changed := r.takeProgressChange()
 	if progress == nil || !r.progressNudgeAllowed() {
+		return ""
+	}
+	// A builder waiting on a subagent is not stuck: the count does not grow
+	// while one it started is still running.
+	if !changed && r.State.HasRunningSubagent() {
 		return ""
 	}
 	if !progress.step(changed) {

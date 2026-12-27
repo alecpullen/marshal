@@ -1,6 +1,7 @@
 package session
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -342,6 +343,17 @@ func (s *State) loadFromDB() {
 		s.todos = todos
 	} else {
 		s.logger.Warn("failed to load todos", "error", err)
+	}
+
+	// Restore the messages a person sent that no model request had carried
+	// when the previous process ended, so the next turn reads them in order.
+	// Each gets a fresh id: the old process's ids mean nothing here.
+	if waiting, err := s.db.LoadSteeringQueue(s.sessionID); err != nil {
+		s.logger.Warn("failed to load waiting messages", "error", err)
+	} else {
+		for _, text := range waiting {
+			s.steeringQueue = append(s.steeringQueue, SteeringMessage{ID: rand.Text(), Text: text})
+		}
 	}
 }
 

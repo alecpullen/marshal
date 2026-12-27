@@ -180,6 +180,9 @@ func (s *State) PushSteering(msg string) {
 	broker := s.steeringBroker
 	queueLen := len(s.steeringQueue)
 	s.mu.Unlock()
+	// Saved before anyone is told the message was accepted, so a restart right
+	// after the page shows it waiting still finds it.
+	s.saveSteering()
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen, Message: msg})
 	}
@@ -218,6 +221,7 @@ func (s *State) DrainSteering() []string {
 	queueLen := len(s.steeringQueue)
 	s.mu.Unlock()
 	s.steeringMu.Unlock()
+	s.saveSteering()
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen})
 	}
@@ -254,6 +258,7 @@ func (s *State) PopSteering() (string, bool) {
 	queueLen := len(s.steeringQueue)
 	s.mu.Unlock()
 	s.steeringMu.Unlock()
+	s.saveSteering()
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen})
 	}
@@ -289,6 +294,7 @@ func (s *State) ClearSteering() {
 	queueLen := len(s.steeringQueue)
 	s.mu.Unlock()
 	s.steeringMu.Unlock()
+	s.saveSteering()
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen})
 	}
@@ -530,6 +536,10 @@ func (s *State) SubmitSendNow(request SendNowRequest) (SteeringReceipt, error) {
 	s.steeringMu.Unlock()
 	s.accessMu.Unlock()
 
+	if !flush {
+		// The new text was accepted and waits until the next checkpoint.
+		s.saveSteering()
+	}
 	s.publishSteeringState(&receipt)
 	if startWorker && token != nil {
 		s.startSteeringInterrupt(token)
@@ -675,6 +685,10 @@ func (s *State) MarkSteeringSubmitted(turnID string, ids []string) {
 		ctl.version++
 	}
 	s.steeringMu.Unlock()
+	if changed {
+		// A model request now holds these words; they are no longer waiting.
+		s.saveSteering()
+	}
 
 	for i := range receipts {
 		r := receipts[i]
@@ -805,6 +819,7 @@ func (s *State) DrainSteeringForInterrupt() []string {
 	}
 	s.steeringMu.Unlock()
 
+	s.saveSteering()
 	if len(out) > 0 {
 		s.publishSteeringState(nil)
 	}

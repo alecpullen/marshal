@@ -636,6 +636,13 @@ type State struct {
 	steeringMu sync.Mutex
 	steering   steeringControl
 
+	// steeringSaveMu serializes saving the waiting messages to the session's
+	// database. It is taken before steeringMu and mu, never after, so a read
+	// and its write are one step and an older list cannot overwrite a newer
+	// one. It is a leaf lock: nothing is called while it is held but the read
+	// and the database write.
+	steeringSaveMu sync.Mutex
+
 	// subagentReports is the machine-generated completion queue for
 	// background agent.run children. It is deliberately separate from the
 	// human steering queue: ClearSteering (turn-cancel, Ctrl+X) and
@@ -3987,6 +3994,9 @@ func (s *State) ResolvePendingForShutdown() {
 	s.pendingSkillGate = nil
 	sudoAuth := s.pendingSudoAuth
 	s.pendingSudoAuth = nil
+	// Clearing the queue here empties memory because this process is ending.
+	// It deliberately does not save: the messages waiting in the database
+	// must outlive the process and be read back by the next one.
 	if len(protected) == 0 {
 		s.steeringQueue = nil
 	} else {

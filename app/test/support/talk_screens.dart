@@ -7,6 +7,7 @@ import 'package:marshal_app/src/client/host.dart'
     show HostKind, HostReach, HostRegistry;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
+import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
 import 'package:marshal_app/src/model/place.dart';
@@ -562,6 +563,67 @@ const talkWaitingTranscript = StackSnapshot(
   ],
 );
 
+/// A turn a restart stopped, and a message still waiting for the next step.
+const talkRestartedTranscript = StackSnapshot(
+  sessionID: 's-1',
+  rev: 1,
+  roots: ['turn:1'],
+  nodes: [
+    WireNode(
+      id: StackStore.bandId,
+      kind: 'band',
+      band: WireBand(done: 0, total: 0, waiting: ['Also check the phone']),
+    ),
+    WireNode(
+      id: 'turn:1',
+      kind: 'turn',
+      children: ['msg:1', 'step:1', 'restart:1'],
+    ),
+    WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content: 'I want to export the report to CSV.',
+      ),
+    ),
+    WireNode(
+      id: 'step:1',
+      kind: 'step',
+      parent: 'turn:1',
+      step: WireStep(
+        headline: 'Writing the exporter',
+        label: '2 reads',
+        startedAt: 1000,
+        endedAt: 2000,
+      ),
+    ),
+    WireNode(
+      id: 'restart:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'system',
+        contentType: 'harness_notice',
+        content: 'Restarting on a new build.',
+      ),
+    ),
+  ],
+);
+
+/// A thread whose last turn a restart stopped, with a message still waiting.
+Widget talkRestartScreen({StateKind? state}) => TalkPage(
+  desk: talkDesk(state: state),
+  host: 'local',
+  id: 't-1',
+  state: state,
+  now: talkNow,
+  asks: const <inbox.Ask>[],
+  storeFor: (_) => StackStore.seeded(talkRestartedTranscript),
+  onOpen: (_) {},
+);
+
 /// A thread's question with offered answers, one or [questions] of them.
 inbox.Ask talkWaitingAsk(int questions) {
   const first = inbox.AskQuestion(
@@ -963,6 +1025,34 @@ class TalkFixtureDesk extends TalkDesk {
   @override
   StackStore storeFor(String host, String threadId, String sessionId) =>
       StackStore.seeded(_planning);
+}
+
+/// A desk whose thread composer records the words it sends.
+class RecordingTalkDesk extends TalkDesk {
+  RecordingTalkDesk(this.sent, {StateKind? state})
+    : super(
+        store: TalkFixtureStore(),
+        clientFor: talkClient,
+        threads: _FixtureThreads(state, talkThreads),
+      );
+
+  final List<String> sent;
+
+  @override
+  ComposerModel composerFor(String host, Thread thread, ThreadViewState view) =>
+      ComposerModel(
+        prompt: (text) async => sent.add(text),
+        steer: (text) async => sent.add(text),
+        cancel: () async {},
+        setMode: (_) async {},
+        access: () async => const AccessState(
+          mode: 'act',
+          auto: false,
+          system: false,
+          revision: 1,
+        ),
+        view: view,
+      );
 }
 
 TalkDesk talkPlansDesk({

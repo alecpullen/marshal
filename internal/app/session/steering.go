@@ -180,9 +180,24 @@ func (s *State) PushSteering(msg string) {
 	broker := s.steeringBroker
 	queueLen := len(s.steeringQueue)
 	s.mu.Unlock()
+	// Saved before anyone is told the message was accepted, so a restart right
+	// after the page shows it waiting still finds it.
+	s.saveSteering()
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen, Message: msg})
 	}
+	s.publishSteeringStateEvent()
+}
+
+// publishSteeringStateEvent publishes the current steering snapshot on the
+// session's own event broker. The steering broker alone does not tell the
+// stack anything changed, so a page that reads the band would keep showing a
+// message that is no longer waiting — or miss one that is. It publishes
+// whether or not the snapshot changed: what matters is that the waiting
+// messages may have.
+func (s *State) publishSteeringStateEvent() {
+	snap := s.SteeringSnapshot()
+	s.publishEvent(EventSteeringState, Event{Steering: &snap})
 }
 
 // SteeringQueue returns a copy of the current queue (does not drain).
@@ -218,9 +233,11 @@ func (s *State) DrainSteering() []string {
 	queueLen := len(s.steeringQueue)
 	s.mu.Unlock()
 	s.steeringMu.Unlock()
+	s.saveSteering()
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen})
 	}
+	s.publishSteeringStateEvent()
 	return out
 }
 
@@ -254,9 +271,11 @@ func (s *State) PopSteering() (string, bool) {
 	queueLen := len(s.steeringQueue)
 	s.mu.Unlock()
 	s.steeringMu.Unlock()
+	s.saveSteering()
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen})
 	}
+	s.publishSteeringStateEvent()
 	return oldest.Text, true
 }
 
@@ -289,9 +308,11 @@ func (s *State) ClearSteering() {
 	queueLen := len(s.steeringQueue)
 	s.mu.Unlock()
 	s.steeringMu.Unlock()
+	s.saveSteering()
 	if broker != nil {
 		broker.Publish("steering", SteeringEvent{QueueLen: queueLen})
 	}
+	s.publishSteeringStateEvent()
 }
 
 // SetSteeringBroker wires the pub/sub broker so PushSteering publishes.
@@ -530,6 +551,10 @@ func (s *State) SubmitSendNow(request SendNowRequest) (SteeringReceipt, error) {
 	s.steeringMu.Unlock()
 	s.accessMu.Unlock()
 
+	if !flush {
+		// The new text was accepted and waits until the next checkpoint.
+		s.saveSteering()
+	}
 	s.publishSteeringState(&receipt)
 	if startWorker && token != nil {
 		s.startSteeringInterrupt(token)
@@ -675,6 +700,10 @@ func (s *State) MarkSteeringSubmitted(turnID string, ids []string) {
 		ctl.version++
 	}
 	s.steeringMu.Unlock()
+	if changed {
+		// A model request now holds these words; they are no longer waiting.
+		s.saveSteering()
+	}
 
 	for i := range receipts {
 		r := receipts[i]
@@ -805,6 +834,7 @@ func (s *State) DrainSteeringForInterrupt() []string {
 	}
 	s.steeringMu.Unlock()
 
+	s.saveSteering()
 	if len(out) > 0 {
 		s.publishSteeringState(nil)
 	}

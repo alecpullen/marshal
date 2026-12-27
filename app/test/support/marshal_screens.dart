@@ -249,6 +249,7 @@ typedef MarshalTurnFixture = ({
   List<(String verb, String target)> calls,
   String said,
   bool live,
+  bool restarted,
 });
 
 MarshalTurnFixture marshalTurn(
@@ -258,14 +259,32 @@ MarshalTurnFixture marshalTurn(
   String said, {
   List<(String, String)> calls = const [],
   bool live = false,
-}) => (id: id, opened: opened, age: age, calls: calls, said: said, live: live);
+  bool restarted = false,
+}) => (
+  id: id,
+  opened: opened,
+  age: age,
+  calls: calls,
+  said: said,
+  live: live,
+  restarted: restarted,
+);
 
-StackStore marshalStore(List<MarshalTurnFixture> turns) => StackStore.seeded(
+StackStore marshalStore(
+  List<MarshalTurnFixture> turns, {
+  List<String> waiting = const [],
+}) => StackStore.seeded(
   StackSnapshot(
     sessionID: 'coord-primary',
     rev: 1,
     roots: [for (final turn in turns) turn.id],
     nodes: [
+      if (waiting.isNotEmpty)
+        WireNode(
+          id: StackStore.bandId,
+          kind: 'band',
+          band: WireBand(done: 0, total: 0, waiting: waiting),
+        ),
       for (final turn in turns) ...[
         WireNode(
           id: turn.id,
@@ -273,10 +292,22 @@ StackStore marshalStore(List<MarshalTurnFixture> turns) => StackStore.seeded(
           live: turn.live ? true : null,
           children: [
             '${turn.id}/prompt',
+            if (turn.restarted) '${turn.id}/restart',
             if (turn.calls.isNotEmpty) '${turn.id}/step',
             if (turn.said.isNotEmpty) '${turn.id}/final',
           ],
         ),
+        if (turn.restarted)
+          WireNode(
+            id: '${turn.id}/restart',
+            kind: 'message',
+            parent: turn.id,
+            message: WireMessage(
+              role: 'system',
+              contentType: 'harness_notice',
+              content: 'Restarting on a new build.',
+            ),
+          ),
         WireNode(
           id: '${turn.id}/prompt',
           kind: 'message',
@@ -397,6 +428,8 @@ Widget marshalPage({
   bool running = false,
   bool empty = false,
   List<MarshalTurnFixture>? turns,
+  List<String> waiting = const [],
+  void Function(String text)? onRunAgain,
   List<model.Ask> asks = const [],
   AnswerAsk? onAnswer,
   Map<String, String> sending = const {},
@@ -435,7 +468,9 @@ Widget marshalPage({
       ),
       host: 'local',
       now: marshalNow,
-      store: held == null ? null : marshalStore(empty ? const [] : held),
+      store: held == null
+          ? null
+          : marshalStore(empty ? const [] : held, waiting: waiting),
       view: view,
       composer: (consume) => ThreadComposer(
         model: ComposerModel.fixture(
@@ -452,6 +487,7 @@ Widget marshalPage({
       permissions: (_) => const SizedBox.shrink(),
       asks: asks,
       onAnswer: onAnswer,
+      onRunAgain: onRunAgain,
     ),
   );
 }
@@ -575,6 +611,25 @@ final List<ScreenCase> marshalScreens = [
           live: true,
         ),
       ],
+    ),
+  ),
+  _case(
+    'marshal · stopped by a restart',
+    () => marshalPage(
+      home: marshalHome(),
+      watch: marshalWatch(decisions: const []),
+      turns: [
+        marshalTurn(
+          't-2',
+          'what would it take to get everything merged tonight?',
+          const Duration(minutes: 2),
+          '',
+          calls: [('read', 'the queue')],
+          restarted: true,
+        ),
+      ],
+      waiting: const ['Also check the phone'],
+      onRunAgain: (_) {},
     ),
   ),
   _case(

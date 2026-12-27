@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import 'marshal_watch_model.dart' show marshalUpdatePrefix;
 import 'stack_store.dart';
 import 'thread_view_state.dart';
 import 'transcript_activity.dart';
@@ -124,6 +125,31 @@ String writtenKey(String turnId) => 'written:$turnId';
 
 /// The key of a turn's footnote.
 String footnoteKey(String turnId) => 'footnote:$turnId';
+
+/// What a turn that a restart stopped says.
+const stoppedByRestart = 'Stopped by a restart';
+
+/// The request [turnId] was started with, when it can be sent again: a
+/// person's own words. Null for a turn the bridge started and for one whose
+/// prompt is not in the tree.
+String? promptToRunAgain(StackStore store, String turnId) {
+  for (final (id, nodes) in _turnsOf(store)) {
+    if (id != turnId) continue;
+    for (final node in nodes) {
+      if (!isPromptNode(node)) continue;
+      final content = node.message?.content ?? '';
+      final text = content.trim();
+      if (text.isEmpty) return null;
+      if (text.startsWith(marshalUpdatePrefix) ||
+          text.startsWith('[turn interrupted]')) {
+        return null;
+      }
+      return content;
+    }
+    return null;
+  }
+  return null;
+}
 
 /// How many finished steps a running turn shows before folding the rest.
 const shownFinishedSteps = 5;
@@ -746,7 +772,19 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
       // A notice about lost undo is never folded away from a turn that
       // changed files.
       if (turn.edited || open || !hasWork) footnote();
-      final words = turn.answer == null
+      // A restart that stopped a turn is named, whether or not it did any
+      // work: the answer never came because the process went away.
+      final restartStopped =
+          turn.prompt != null &&
+          turn.answer == null &&
+          turn.end == null &&
+          turn.notices.any(
+            (node) =>
+                (node.message?.content ?? '').startsWith('Restarting on '),
+          );
+      final words = restartStopped
+          ? stoppedByRestart
+          : turn.answer == null
           ? turn.end ??
                 (hasWork && turn.prompt != null
                     ? 'Ended without an answer'

@@ -214,3 +214,49 @@ func TestReleaseSubagentOnAClosedSessionFails(t *testing.T) {
 		t.Errorf("ReleaseSubagent on a closed session = %v, want errSessionClosed", err)
 	}
 }
+
+// stackBand returns the band node of a snapshot.
+func stackBand(t *testing.T, snap acpwire.StackSnapshot) *acpwire.WireBand {
+	t.Helper()
+	for _, n := range snap.Nodes {
+		if n.ID == acpwire.BandID && n.Band != nil {
+			return n.Band
+		}
+	}
+	t.Fatalf("snapshot carries no band node")
+	return nil
+}
+
+// TestStackBandCarriesWaitingMessages pins that every page is told which
+// messages a person sent are still waiting, and that a message is gone from
+// the band once a model request has carried it.
+func TestStackBandCarriesWaitingMessages(t *testing.T) {
+	fixed := time.Unix(1_700_000_000, 0)
+	state := stackState(t, "s1", fixed)
+	_, sess := New(Deps{State: state})
+
+	state.PushSteering("Also check the phone")
+	band := stackBand(t, sess.Stack(0, false))
+	if !reflect.DeepEqual(band.Waiting, []string{"Also check the phone"}) {
+		t.Fatalf("Waiting = %v, want the pushed message", band.Waiting)
+	}
+
+	turn, err := state.BeginSteeringTurn(context.Background())
+	if err != nil {
+		t.Fatalf("BeginSteeringTurn = %v", err)
+	}
+	batch, err := state.StageSteering(turn)
+	if err != nil {
+		t.Fatalf("StageSteering = %v", err)
+	}
+	ids := make([]string, 0, len(batch.Messages))
+	for _, m := range batch.Messages {
+		ids = append(ids, m.ID)
+	}
+	state.MarkSteeringSubmitted(turn, ids)
+
+	band = stackBand(t, sess.Stack(0, false))
+	if len(band.Waiting) != 0 {
+		t.Fatalf("Waiting = %v after the request carried it, want none", band.Waiting)
+	}
+}

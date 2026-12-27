@@ -1304,3 +1304,103 @@ func TestWorkACPProgressDoesNotChurnStackHashes(t *testing.T) {
 		}
 	}
 }
+
+// TestWaitingMessageReachesASubscribedClient pins that a message a person
+// steered while the turn is blocked reaches a subscribed page as a stack
+// patch carrying it in the band — and that nothing else in the transcript
+// changed with it.
+func TestWaitingMessageReachesASubscribedClient(t *testing.T) {
+	const steered = "Also check the phone"
+	st := session.New(config.Default(), t.TempDir(), time.Now(), session.Persistence{})
+	broker := pubsub.NewBroker[session.Event]()
+	st.SetEventBroker(broker)
+
+	approval := &session.PendingToolCall{
+		ID:           "call-1",
+		Name:         "shell.run",
+		Command:      "rm -rf build",
+		ResponseChan: make(chan session.UserApprovalDecision, 1),
+	}
+	turnBlocked := make(chan struct{})
+	releaseTurn := make(chan struct{})
+	var mu sync.Mutex
+	var notices []stackNotice
+	waiting := make(chan acpwire.StackPatch, 4)
+
+	rt := &TurnRuntime{SessionID: "s1", State: st, Events: broker, BeginWork: identityBeginWork}
+	rt.Run = RunnerFunc(func(ctx context.Context, prompt string) error {
+		st.AddMessage(session.RoleUser, prompt, session.ContentTypePlain)
+		// The turn stops here, waiting for the person to answer an approval.
+		broker.Publish(session.EventPendingApprovalChanged, session.Event{PendingApproval: approval})
+		close(turnBlocked)
+		select {
+		case <-releaseTurn:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return nil
+	})
+	m := NewTurnManager(TurnManagerConfig{
+		Lookup: func(id string) (*TurnRuntime, bool) { return rt, id == "s1" },
+		Notify: func(method string, params any) error {
+			p := params.(SessionUpdateParams)
+			mu.Lock()
+			notices = append(notices, stackNotice{method, p})
+			mu.Unlock()
+			if p.Update["kind"] != acpwire.UpdateStackPatch {
+				return nil
+			}
+			upsert, _ := p.Update["upsert"].([]acpwire.WireNode)
+			for _, n := range upsert {
+				if n.ID != acpwire.BandID || n.Band == nil {
+					continue
+				}
+				for _, w := range n.Band.Waiting {
+					if w == steered {
+						select {
+						case waiting <- acpwire.StackPatch{Upsert: upsert}:
+						default:
+						}
+					}
+				}
+			}
+			return nil
+		},
+	})
+	turnDone := make(chan struct{})
+	t.Cleanup(func() {
+		close(releaseTurn)
+		select {
+		case <-turnDone:
+		case <-time.After(5 * time.Second):
+		}
+		_, _ = m.Cancel(context.Background(), json.RawMessage(`{"sessionId":"s1"}`))
+	})
+	takeStack(t, m)
+	go func() {
+		defer close(turnDone)
+		_, _ = m.PromptTurn(context.Background(), json.RawMessage(`{"sessionId":"s1","prompt":[{"type":"text","text":"hello"}]}`))
+	}()
+	select {
+	case <-turnBlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the turn never reached the approval")
+	}
+
+	st.PushSteering(steered)
+
+	select {
+	case patch := <-waiting:
+		// The message reached the page in the band, not as a transcript row:
+		// it has not been read by the model yet, so no message node carries it.
+		for _, n := range patch.Upsert {
+			if n.Message != nil && strings.Contains(n.Message.Content, steered) {
+				t.Fatalf("the patch carried the waiting message as a transcript row: %+v", n)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("no stack patch carried the waiting message; notices = %d", len(notices))
+	}
+}

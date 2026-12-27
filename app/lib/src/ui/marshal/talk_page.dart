@@ -1013,7 +1013,8 @@ class _TalkPageState extends State<TalkPage> {
         store != null &&
         store.status == StackStatus.loading &&
         !held &&
-        (view?.outgoing.isEmpty ?? true);
+        (view?.outgoing.isEmpty ?? true) &&
+        store.waiting.isEmpty;
     // What stands in place of the rows when the transcript has none to draw:
     // the reason a failed open gives, or the first read still running. The
     // thread's card and asks are still drawn under it, so a plans approval
@@ -1082,6 +1083,14 @@ class _TalkPageState extends State<TalkPage> {
                   asksFlush: true,
                   asksNameHost: widget.desk.store.hosts.length > 1,
                   onAnswer: widget.onAnswer,
+                  onRunAgain:
+                      composer == null ||
+                          thread.state == ThreadState.threadWorking ||
+                          closed ||
+                          asks.isNotEmpty ||
+                          _permission?.asking != null
+                      ? null
+                      : (text) => unawaited(composer.send(text)),
                   now: widget.now,
                   running: thread.state == ThreadState.threadWorking,
                   home: (host: host, project: null),

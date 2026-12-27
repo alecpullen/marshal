@@ -174,4 +174,28 @@ void main() {
 
     expect(find.text('This session belongs to someone else.'), findsOneWidget);
   });
+
+  testWidgets('Run again posts the stopped prompt and keeps the draft', (
+    tester,
+  ) async {
+    final sent = <String>[];
+    await pumpTalk(
+      tester,
+      page(
+        desk: RecordingTalkDesk(sent),
+        storeFor: (_) => StackStore.seeded(talkRestartedTranscript),
+      ),
+    );
+
+    expect(find.text('Stopped by a restart'), findsOneWidget);
+    expect(find.text('Also check the phone'), findsOneWidget);
+    await tester.enterText(find.byType(EditableText), 'Keep this draft');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, 'Run again'));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(sent, ['I want to export the report to CSV.']);
+    expect(find.text('Keep this draft'), findsOneWidget);
+  });
 }

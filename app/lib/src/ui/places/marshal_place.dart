@@ -995,6 +995,14 @@ class _MarshalRegionState extends State<_MarshalRegion> {
                       ask.thread?.id == session)
                     ask,
               ];
+        final onRunAgain =
+            composer == null ||
+                view == null ||
+                _running ||
+                _watch.task?.state == MarshalTaskState.stopped ||
+                asks.isNotEmpty
+            ? null
+            : (String text) => unawaited(composer.send(text));
         return MarshalPlace(
           watch: _watch,
           host: widget.host,
@@ -1039,6 +1047,7 @@ class _MarshalRegionState extends State<_MarshalRegion> {
           detailFor: _detailFor,
           asks: asks,
           onAnswer: widget.inbox?.answer,
+          onRunAgain: onRunAgain,
           child: _childPanel(),
         );
       },

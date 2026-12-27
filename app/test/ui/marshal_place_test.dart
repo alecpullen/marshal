@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
@@ -132,6 +134,7 @@ void main() {
           onOpen: opened.add,
           asks: asks,
           onAnswer: onAnswer,
+          onRunAgain: (text) => unawaited(composer.send(text)),
         ),
       ),
     );
@@ -506,5 +509,32 @@ void main() {
         m.kind,
     ], isNot(contains(StateKind.error)));
     expect(find.byType(EditableText), findsNothing);
+  });
+
+  testWidgets('Run again posts the stopped turn and keeps the draft', (
+    tester,
+  ) async {
+    final page = await pump(
+      tester,
+      turns: [
+        marshalTurn(
+          't-2',
+          'what would it take to get everything merged tonight?',
+          const Duration(minutes: 2),
+          '',
+          calls: [('read', 'the queue')],
+          restarted: true,
+        ),
+      ],
+    );
+    await tester.enterText(find.byType(EditableText), 'Keep this draft');
+    await tester.pump();
+    expect(find.text('Stopped by a restart'), findsOneWidget);
+    await tester.tap(find.widgetWithText(Btn, 'Run again'));
+    await tester.pump();
+    await tester.pump();
+    expect(page.sent, ['what would it take to get everything merged tonight?']);
+    expect(find.text('Keep this draft'), findsOneWidget);
+    expect(page.view.draft, 'Keep this draft');
   });
 }

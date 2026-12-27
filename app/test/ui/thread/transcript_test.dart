@@ -11,6 +11,8 @@ import 'package:marshal_app/src/model/inspector_state.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
+import 'package:marshal_app/src/model/transcript_reading.dart'
+    show stoppedByRestart;
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
@@ -1903,6 +1905,212 @@ void main() {
     view.dispose();
     controller.dispose();
   });
+
+  testWidgets('a message another page sent is drawn as waiting', (
+    tester,
+  ) async {
+    final store = await _pumpWaiting(tester, waiting: ['Also check the phone']);
+    expect(find.text('Also check the phone'), findsOneWidget);
+    expect(find.text('Waiting for the current step'), findsOneWidget);
+    expect(find.byType(PendingMessage), findsOneWidget);
+    store.dispose();
+  });
+
+  testWidgets('a message this page sent is drawn once', (tester) async {
+    final store = await _pumpWaiting(
+      tester,
+      waiting: ['Also check the phone'],
+      outgoing: [_outgoing('Also check the phone', steer: true)],
+    );
+    expect(find.text('Also check the phone'), findsOneWidget);
+    expect(find.byType(PendingMessage), findsOneWidget);
+    store.dispose();
+  });
+
+  testWidgets('two equal messages are drawn twice', (tester) async {
+    final store = await _pumpWaiting(
+      tester,
+      waiting: ['Also check the phone', 'Also check the phone'],
+      outgoing: [_outgoing('Also check the phone', steer: true)],
+    );
+    expect(find.text('Also check the phone'), findsNWidgets(2));
+    expect(find.byType(PendingMessage), findsNWidgets(2));
+    store.dispose();
+  });
+
+  testWidgets('a kept message in an idle session says when it is read', (
+    tester,
+  ) async {
+    final store = await _pumpWaiting(
+      tester,
+      waiting: ['Also check the phone'],
+      running: false,
+    );
+    expect(find.text('Also check the phone'), findsOneWidget);
+    expect(find.text('Read with your next message'), findsOneWidget);
+    store.dispose();
+  });
+
+  testWidgets('a waiting message leaves when the band stops carrying it', (
+    tester,
+  ) async {
+    final store = await _pumpWaiting(tester, waiting: ['Also check the phone']);
+    expect(find.text('Also check the phone'), findsOneWidget);
+
+    store.onUpdate({
+      'kind': 'stack_patch',
+      'rev': 2,
+      'baseRev': 1,
+      'roots': const <String>[],
+      'upsert': [
+        {
+          'id': 'band',
+          'kind': 'band',
+          'band': {'done': 0, 'total': 0},
+        },
+      ],
+    });
+    await tester.pump();
+
+    expect(find.text('Also check the phone'), findsNothing);
+    expect(find.byType(PendingMessage), findsNothing);
+    store.dispose();
+  });
+
+  testWidgets('Run again sends the same words once', (tester) async {
+    final sent = await _pumpRestart(tester);
+    final button = tester.widget<Btn>(find.widgetWithText(Btn, 'Run again'));
+    button.onTap!();
+    button.onTap!();
+    await tester.pump();
+    expect(sent, ['Turn 1 request']);
+    expect(find.text('Sending…'), findsOneWidget);
+  });
+
+  testWidgets('only the last turn offers it', (tester) async {
+    final sent = await _pumpRestart(tester, turns: 2);
+    expect(find.text(stoppedByRestart), findsNWidgets(2));
+    expect(find.widgetWithText(Btn, 'Run again'), findsOneWidget);
+    tester.widget<Btn>(find.widgetWithText(Btn, 'Run again')).onTap!();
+    await tester.pump();
+    expect(sent, ['Turn 2 request']);
+  });
+
+  testWidgets('no callback draws no button', (tester) async {
+    await _pumpRestart(tester, callback: false);
+    expect(find.text(stoppedByRestart), findsOneWidget);
+    expect(find.widgetWithText(Btn, 'Run again'), findsNothing);
+  });
+}
+
+Outgoing _outgoing(String text, {bool steer = false}) =>
+    Outgoing(text: text, steer: steer, at: DateTime.utc(2026, 12, 10, 9, 29));
+
+/// A transcript with no rows, drawing the messages [waiting] as the band
+/// carries them.
+Future<StackStore> _pumpWaiting(
+  WidgetTester tester, {
+  List<String> waiting = const [],
+  List<Outgoing> outgoing = const [],
+  bool running = true,
+}) async {
+  final store = StackStore.seeded(
+    StackSnapshot(
+      sessionID: 's-1',
+      rev: 1,
+      roots: const [],
+      nodes: [
+        WireNode(
+          id: 'band',
+          kind: 'band',
+          band: WireBand(done: 0, total: 0, waiting: waiting),
+        ),
+      ],
+    ),
+  );
+  final view = ThreadViewState();
+  for (final out in outgoing) {
+    view.addOutgoing(out);
+  }
+  await tester.pumpWidget(
+    EmberApp(
+      brightness: Brightness.light,
+      home: Transcript(
+        kind: TranscriptKind.chat,
+        store: store,
+        view: view,
+        running: running,
+        now: DateTime.utc(2026, 12, 10, 9, 30),
+      ),
+    ),
+  );
+  await tester.pump();
+  return store;
+}
+
+/// One or more turns a restart stopped: each has a prompt and the harness's
+/// note that the process went away, and no answer.
+StackSnapshot _restartTranscript({int turns = 1}) {
+  final nodes = <WireNode>[];
+  final roots = <String>[];
+  for (var i = 1; i <= turns; i++) {
+    roots.add('turn:$i');
+    nodes.add(
+      WireNode(
+        id: 'msg:$i',
+        kind: 'message',
+        parent: 'turn:$i',
+        message: WireMessage(role: 'user', content: 'Turn $i request'),
+      ),
+    );
+    nodes.add(
+      WireNode(
+        id: 'restart:$i',
+        kind: 'message',
+        parent: 'turn:$i',
+        message: WireMessage(
+          role: 'system',
+          contentType: 'harness_notice',
+          content: 'Restarting on a new build.',
+        ),
+      ),
+    );
+    nodes.add(
+      WireNode(id: 'turn:$i', kind: 'turn', children: ['msg:$i', 'restart:$i']),
+    );
+  }
+  return StackSnapshot(sessionID: 's-1', rev: 1, roots: roots, nodes: nodes);
+}
+
+/// A transcript whose last turn a restart stopped, with the callback the
+/// *Run again* button posts to.
+Future<List<String>> _pumpRestart(
+  WidgetTester tester, {
+  int turns = 1,
+  bool callback = true,
+}) async {
+  final store = StackStore.seeded(_restartTranscript(turns: turns));
+  final view = ThreadViewState();
+  final sent = <String>[];
+  await tester.pumpWidget(
+    EmberApp(
+      brightness: Brightness.light,
+      home: Transcript(
+        kind: TranscriptKind.chat,
+        store: store,
+        view: view,
+        running: false,
+        now: DateTime.utc(2026, 12, 10, 9, 30),
+        onRunAgain: callback ? sent.add : null,
+      ),
+    ),
+  );
+  await tester.pump();
+  addTearDown(() {
+    store.dispose();
+    view.dispose();
+  });
+  return sent;
 }
 
 /// Several turns, taller than a phone-sized window, so a list at its live end

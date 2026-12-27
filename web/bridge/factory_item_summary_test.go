@@ -272,6 +272,34 @@ func TestSummaryListLeavesOutClosedAndDiscardedByDefault(t *testing.T) {
 	}
 }
 
+func TestSummaryListHoldsWhatClosedWithinADay(t *testing.T) {
+	now := time.Now()
+	item := summaryTestItem("just-done", "closed", 2, now.Add(-time.Hour))
+	item.Workers[0].AgentID = "w-today"
+	srv := summaryRoute(t, &listAPI{items: []FactoryItem{item}})
+	page := getSummaries(t, srv, "?view=summary")
+	if len(page.Items) != 1 || page.Items[0].ID != "just-done" {
+		t.Fatalf("the default list holds %+v, want the item closed an hour ago", page.Items)
+	}
+	if len(page.ClosedWorkerIDs) != 0 {
+		t.Fatalf("the closed workers are %v, want none for an item still listed", page.ClosedWorkerIDs)
+	}
+}
+
+func TestSummaryListLeavesOutWhatClosedBeforeThat(t *testing.T) {
+	now := time.Now()
+	item := summaryTestItem("long-done", "closed", 2, now.Add(-25*time.Hour))
+	item.Workers[0].AgentID = "w-old"
+	srv := summaryRoute(t, &listAPI{items: []FactoryItem{item}})
+	page := getSummaries(t, srv, "?view=summary")
+	if len(page.Items) != 0 {
+		t.Fatalf("the default list holds %+v, want the item closed 25 hours ago left out", page.Items)
+	}
+	if strings.Join(page.ClosedWorkerIDs, ",") != "w-old" {
+		t.Fatalf("the closed workers are %v, want w-old", page.ClosedWorkerIDs)
+	}
+}
+
 func TestClosedItemsComePagedNewestFirst(t *testing.T) {
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	var items []FactoryItem

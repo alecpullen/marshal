@@ -5218,7 +5218,7 @@ final screens = <ScreenCase>[
     },
   ),
   // Work (D14): the whole shell with an item selected, and the plain list in
-  // its three groupings. Timeline and the queue keep the Floor's own cases
+  // its groups. Timeline and the queue keep the Floor's own cases
   // ('floor · timeline', 'factory floor queue').
   ScreenCase(
     name: 'work · shell, nothing selected',

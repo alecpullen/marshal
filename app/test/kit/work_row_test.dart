@@ -512,9 +512,12 @@ void main() {
     expect(find.byType(Dot), findsNothing);
     expect(find.text('1'), findsOneWidget);
     expect(styleOf(tester, '1').color, e.faint);
+    final label = tester.getSemantics(find.byType(WorkRow)).label;
+    expect(label, contains('number 1 in the queue'));
     expect(
-      tester.getSemantics(find.byType(WorkRow)).label,
-      contains('number 1 in the queue'),
+      'in the queue'.allMatches(label).length,
+      1,
+      reason: 'the row says its place once, not twice',
     );
     expect(hasTip(tester, find.text('1'), 'Queued'), isTrue);
     handle.dispose();
@@ -627,14 +630,17 @@ void main() {
     await tester.pump();
     final tag = find.text(long);
     expect(tag, findsOneWidget);
+    final outline = find
+        .ancestor(of: tag, matching: find.byType(Container))
+        .first;
+    expect(tester.getSize(outline).width, lessThanOrEqualTo(Sizes.rowSet));
+    final tips = tester
+        .widgetList<Tip>(find.ancestor(of: tag, matching: find.byType(Tip)))
+        .toList();
+    expect(tips, hasLength(1));
     expect(
-      tester
-          .getSize(
-            find.ancestor(of: tag, matching: find.byType(ConstrainedBox)).first,
-          )
-          .width,
-      lessThanOrEqualTo(Sizes.rowSet),
+      tips.single.message,
+      '$long\nShow only the items submitted together',
     );
-    expect(hasTip(tester, tag, long), isTrue);
   });
 }

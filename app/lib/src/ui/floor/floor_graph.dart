@@ -32,11 +32,9 @@ class FloorGraph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = this.state;
-    if (state == null || state == StateKind.stale || state == StateKind.empty) {
-      return _graph(context);
-    }
+    if (state == null) return _graph(context);
     return switch (state) {
-      StateKind.empty => _empty('Nothing is queued.'),
+      StateKind.empty || StateKind.stale => _graph(context),
       StateKind.loading => const StateMessage.loading(
         shape: LoadingShape.rows,
         lines: 4,
@@ -59,11 +57,8 @@ class FloorGraph extends StatelessWidget {
         name: 'Order graph',
         note: 'Not built yet.',
       ),
-      StateKind.stale => const SizedBox.shrink(),
     };
   }
-
-  Widget _empty(String message) => StateMessage.empty(message: message);
 
   Widget _graph(BuildContext context) {
     final nodes = model.queueNodes;

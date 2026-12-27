@@ -437,8 +437,9 @@ Below `Layout.narrow` there is no panel: the Studio is a phone app (D15–D18).
   sheet behind one button. Work on a phone is the title **Work**, "5 open · 1
   needs you" with today's spend at its right, the filter line when one is on,
   the list and the Workers line at its foot. `⋯` holds *Filter* (the sheet,
-  with the sets first), *Factory view* (pushed, with the phone's way back to
-  Work) and *Factory controls* (a sheet of the present choices), and is left
+  with the sets first), *Factory view* (pushed, with the same *Work* back link
+  an item's page has) and *Factory controls* (a sheet of the present choices),
+  and is left
   out when there are none. Holding a queued row offers its moves.
 - **Marshal** opens on Factory watch, with the list of threads beside it where
   there is room and at `/marshal/threads` on a phone. A thread, an earlier talk
@@ -858,8 +859,8 @@ What it is: the same layered DAG, drawn to be read when the queue is large
   pick an item when nothing is selected. The whole queue is not stacked into a
   column.
 
-When to use it: the queue's order graph, and any graph whose columns are
-worth reading one line at a time.
+When to use it: Factory view's *What waits for what*, and any graph whose
+columns are worth reading one line at a time.
 
 What it must not be used for:
 
@@ -882,8 +883,8 @@ still move a row across a group boundary, and the move is reported in the one
 index space `0..items.length-1`. A list with no groups draws exactly as it did
 before.
 
-A row may carry a `trailing` control — the queue's priority picker, for
-instance. On a row at least `Layout.narrow` wide it sits between the title and
+A row may carry a `trailing` control. On a row at least `Layout.narrow` wide it
+sits between the title and
 the arrows; below `Layout.narrow` it wraps beneath the title and reason inside
 the same column, so a 390-pixel phone at twice the text size never overflows
 and the control never takes the row's tap area.

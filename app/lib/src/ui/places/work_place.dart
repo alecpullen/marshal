@@ -503,7 +503,7 @@ class WorkPlace extends StatelessWidget {
           state: state,
           stateDetail: detail,
           staleAge: state == StateKind.stale ? _floorStaleAge(store) : null,
-          // The attention list's three groupings, its folded groups and its one
+          // The attention list's groups, its folded groups and its one
           // health line (D3, D4, D9).
           groups: floorListGroups(
             listed,
@@ -536,10 +536,23 @@ class WorkPlace extends StatelessWidget {
           // The Timeline view (D8): its rows, its window and its read, which
           // starts when the view opens and stops when the person leaves it.
           timelineGroups: timelineGroups,
+          timelineItems: {
+            for (final order in floorTimelineReads(
+              floorModel.timelineOrders,
+              floorModel.allOrders,
+              floorRange,
+              store.now,
+            ))
+              (order.host, order.item.id),
+          },
+          onTimelineItems: () =>
+              unawaited(_readFloorTimelines(context, floorModel, store.now)),
           timelineRange: floorRange,
           onTimelineRange: (range) {
             onTimelineRange(range);
-            unawaited(_readFloorTimelines(context, floorModel, store.now));
+            unawaited(
+              _readFloorTimelines(context, floorModel, store.now, range: range),
+            );
           },
           timelineState: _floorTimelineState(context, floorModel, store.now),
           timelineDetail: _floorTimelineDetail(context, floorModel, store.now),
@@ -1270,17 +1283,22 @@ class WorkPlace extends StatelessWidget {
     return false;
   }
 
+  /// Reads the timelines Factory view draws over [range], or over the page's
+  /// own range when it is null. A press on a range passes the one pressed: this
+  /// widget still holds the old one until it is built again.
   Future<void> _readFloorTimelines(
     BuildContext context,
     FloorModel model,
-    DateTime now,
-  ) async {
+    DateTime now, {
+    FloorRange? range,
+  }) async {
     final factory = StudioScope.of(context).factory.factory;
     // Every caller reads for Factory view: a tap or a link that just opened it
     // calls before this place has rebuilt with the new `floorView`, so the
     // widget's own field is stale here and cannot gate the read.
     if (factory == null) return;
-    final since = floorRangeSince(floorRange, now);
+    final shown = range ?? floorRange;
+    final since = floorRangeSince(shown, now);
     // Every row the axis can draw, whatever the model's own set reaches back
     // to: a merge older than the range is off the axis and is not read — plus
     // every owned item, which the health line's twelve-hour sum is gated on
@@ -1289,7 +1307,7 @@ class WorkPlace extends StatelessWidget {
     for (final order in floorTimelineReads(
       model.timelineOrders,
       model.allOrders,
-      floorRange,
+      shown,
       now,
     )) {
       byHost.putIfAbsent(order.host, () => []).add(order.item.id);

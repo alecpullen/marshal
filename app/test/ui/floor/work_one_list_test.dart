@@ -578,6 +578,103 @@ void main() {
       expect(views.last, FloorView.list);
     });
 
+    testWidgets('an item that joins factory view asks for its timeline', (
+      tester,
+    ) async {
+      var reads = 0;
+      final model = graphFloor();
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          factoryView: true,
+          timelineItems: const {},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      expect(reads, 0);
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          factoryView: true,
+          timelineItems: const {('studio-box', 'wo-base')},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      expect(reads, 1);
+    });
+
+    testWidgets('an item that leaves asks for nothing', (tester) async {
+      var reads = 0;
+      final model = graphFloor();
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          factoryView: true,
+          timelineItems: const {('studio-box', 'wo-base')},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          factoryView: true,
+          timelineItems: const {},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      expect(reads, 0);
+    });
+
+    testWidgets('an item that joins the list asks for nothing', (tester) async {
+      var reads = 0;
+      final model = graphFloor();
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          timelineItems: const {},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: model,
+          now: now,
+          timelineItems: const {('studio-box', 'wo-base')},
+          onTimelineItems: () => reads++,
+        ),
+        width: 1440,
+        height: 900,
+      );
+      await settle(tester);
+      expect(reads, 0);
+    });
+
     testWidgets('the workers panel has one row for each lane', (tester) async {
       await pumpKit(
         tester,
@@ -779,6 +876,32 @@ void main() {
       expect(find.text('Filter'), findsOneWidget);
       expect(find.text('Factory view'), findsOneWidget);
       expect(find.text('Factory controls'), findsOneWidget);
+    });
+
+    testWidgets("a phone's factory view goes back to the list by its link", (
+      tester,
+    ) async {
+      final views = <FloorView>[];
+      await pumpKit(
+        tester,
+        FloorScreen(
+          model: queuedFloor(),
+          now: now,
+          factoryView: true,
+          onViewChanged: views.add,
+        ),
+        width: 390,
+        height: 900,
+      );
+      await settle(tester);
+      expect(find.byType(FloorFactoryView), findsOneWidget);
+      final link = find.byType(BackLink);
+      expect(link, findsOneWidget);
+      await tester.tap(link);
+      await settle(tester);
+      expect(find.byType(FloorFactoryView), findsNothing);
+      expect(find.byType(FloorList), findsOneWidget);
+      expect(views.last, FloorView.list);
     });
 
     testWidgets('holding a queued phone row offers its moves', (tester) async {

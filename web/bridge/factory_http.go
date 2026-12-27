@@ -1402,8 +1402,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			}
 		}
 		// `view=summary` is the list the Studio's surfaces read: each item
-		// reduced to what a list draws, closed items left out (they are asked for
-		// a page at a time with `state=closed`). Without it the route answers the
+		// reduced to what a list draws, with closed items older than a day left
+		// out (a client can ask for all of them a page at a time with
+		// `state=closed`). Without it the route answers the
 		// whole records, as it always has, so a client that has not moved keeps
 		// working. Both answers carry a validator, so an unchanged poll is a
 		// 304 with no body.
@@ -1461,7 +1462,7 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			if reader, ok := api.(factorySignalsReader); ok {
 				signals = reader.ItemSignals()
 			}
-			page, err := factorySummaryList(items, closedOnly, includeClosed, query.Get("before"), limit, signals)
+			page, err := factorySummaryList(items, closedOnly, includeClosed, query.Get("before"), limit, signals, time.Now())
 			if err != nil {
 				factoryWriteError(w, err, "", 0)
 				return

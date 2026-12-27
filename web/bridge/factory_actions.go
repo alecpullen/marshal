@@ -269,6 +269,9 @@ func factoryActionProbe(kind string, i FactoryItem, now time.Time) (FactoryComma
 		if kind == "answer" && i.Decision != nil && i.Decision.Kind == factoryDisputeKind {
 			cmd.Answer = factoryDisputeSideReviewer
 		}
+		if kind == "answer" && i.Decision != nil && i.Decision.Kind == factoryUnreportableKind {
+			cmd.Answer = factoryUnreportableGoOn
+		}
 	case "merge_pr", "merge_and_complete":
 		// A merge is probed with the evidence the item's own journal holds: the
 		// pull requests it linked, at the heads it recorded. No forge call is

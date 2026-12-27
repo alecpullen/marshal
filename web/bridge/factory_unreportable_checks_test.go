@@ -149,3 +149,182 @@ func TestThreadReadyReportsUnreportableChecks(t *testing.T) {
 		t.Fatalf("refusal = %q, want the unreportable checks named", failure)
 	}
 }
+
+// unreportableItem is an approved item waiting on checks with one published
+// round, whose approval requires checks named by expected.
+func unreportableItem(expected ...FactoryCheckKey) FactoryItem {
+	i := loopItem()
+	i.State = "checking"
+	i.Effects = []FactoryEffect{{ID: "resume", Kind: "resume", Status: "completed"}}
+	i.Rounds = []FactoryRound{{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1"}}
+	i.Approvals[0].Config.ExpectedChecks = expected
+	i.Approvals[0].Config.NoRequiredCIAcknowledged = false
+	return i
+}
+
+func commitStatusCI(head string, checks ...FactoryCheck) *FactoryCI {
+	return &FactoryCI{HeadSHA: head, Complete: true, Kinds: []string{"commit_status"}, Checks: checks}
+}
+
+func TestItemAsksWhenItsForgeCannotReportACheck(t *testing.T) {
+	checkRun := FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7}
+	i := unreportableItem(checkRun)
+	ci := commitStatusCI("head-1")
+	got, e, err := AdvanceFactory(i, FactoryObservation{CI: ci}, factoryConvergenceNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e != nil || got.Decision == nil || got.Decision.Kind != factoryUnreportableKind {
+		t.Fatalf("effect=%+v decision=%+v err=%v, want checks_cannot_report", e, got.Decision, err)
+	}
+	if got.State != "needs_input" {
+		t.Fatalf("state = %q, want needs_input", got.State)
+	}
+	if !got.Decision.PersonOnly {
+		t.Fatal("the decision is not person-only")
+	}
+	if !strings.Contains(got.Decision.Reason, "check_run build") {
+		t.Fatalf("reason = %q, want the check named", got.Decision.Reason)
+	}
+	choices := got.Decision.Choices
+	if len(choices) != 2 || choices[0].Label != factoryUnreportableGoOn || choices[1].Label != factoryUnreportableStop {
+		t.Fatalf("choices = %+v, want go on then stop", choices)
+	}
+	if !choices[0].Recommended || choices[0].Detail != "Every other check still has to pass" {
+		t.Fatalf("go-on choice = %+v, want recommended with its detail", choices[0])
+	}
+}
+
+func TestItemDoesNotAskFromAnOldRecord(t *testing.T) {
+	checkRun := FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7}
+	i := unreportableItem(checkRun)
+	i.Rounds[0].CI = commitStatusCI("head-1")
+	got, _, err := AdvanceFactory(i, FactoryObservation{}, factoryConvergenceNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil && got.Decision.Kind == factoryUnreportableKind {
+		t.Fatalf("an old record raised %+v, want no unreportable-checks decision", got.Decision)
+	}
+}
+
+func TestItemDoesNotAskOnGitHub(t *testing.T) {
+	checkRun := FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7}
+	i := unreportableItem(checkRun)
+	ci := &FactoryCI{HeadSHA: "head-1", Complete: true, Checks: []FactoryCheck{{Key: checkRun, SHA: "head-1", Status: "pending"}}}
+	got, _, err := AdvanceFactory(i, FactoryObservation{CI: ci}, factoryConvergenceNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil && got.Decision.Kind == factoryUnreportableKind {
+		t.Fatalf("GitHub raised %+v, want no unreportable-checks decision", got.Decision)
+	}
+}
+
+func TestGoingOnWaivesOnlyTheseChecks(t *testing.T) {
+	checkRun := FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7}
+	status := FactoryCheckKey{Kind: "commit_status", Name: "gate"}
+	i := unreportableItem(checkRun, status)
+	got, _, err := AdvanceFactory(i, FactoryObservation{CI: commitStatusCI("head-1")}, factoryConvergenceNow)
+	if err != nil || got.Decision == nil {
+		t.Fatalf("decision=%+v err=%v", got.Decision, err)
+	}
+	cmd := FactoryCommand{Kind: "answer", DecisionID: got.Decision.ID, Answer: factoryUnreportableGoOn}
+	if err := factoryApplyCommand(&got, cmd, factoryConvergenceNow); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ChecksWaived) != 1 || got.ChecksWaived[0] != checkRun {
+		t.Fatalf("checks waived = %v, want only the check run", got.ChecksWaived)
+	}
+	if got.Decision != nil || got.State != "checking" {
+		t.Fatalf("after answering: decision=%+v state=%q, want none in checking", got.Decision, got.State)
+	}
+	named := false
+	for _, ev := range got.History {
+		if ev.Kind == factoryAnswerKind && strings.Contains(ev.Message, "check_run build") {
+			named = true
+		}
+	}
+	if !named {
+		t.Fatal("the answer entry does not name the waived checks")
+	}
+}
+
+func TestStopFromUnreportableChecks(t *testing.T) {
+	i := unreportableItem(FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7})
+	got, _, err := AdvanceFactory(i, FactoryObservation{CI: commitStatusCI("head-1")}, factoryConvergenceNow)
+	if err != nil || got.Decision == nil {
+		t.Fatalf("decision=%+v err=%v", got.Decision, err)
+	}
+	cmd := FactoryCommand{Kind: "answer", DecisionID: got.Decision.ID, Answer: factoryUnreportableStop}
+	if err := factoryApplyCommand(&got, cmd, factoryConvergenceNow); err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "stopping" || got.Decision != nil {
+		t.Fatalf("stop left state=%q decision=%+v, want stopping with no decision", got.State, got.Decision)
+	}
+}
+
+func TestAgentCannotWaiveChecks(t *testing.T) {
+	i := unreportableItem(FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7})
+	got, _, err := AdvanceFactory(i, FactoryObservation{CI: commitStatusCI("head-1")}, factoryConvergenceNow)
+	if err != nil || got.Decision == nil {
+		t.Fatalf("decision=%+v err=%v", got.Decision, err)
+	}
+	cmd := FactoryCommand{Kind: "answer", DecisionID: got.Decision.ID, Answer: factoryUnreportableGoOn}
+	p := &factoryPrincipal{ClientID: "c1"}
+	if err := factoryApplyCommandFrom(&got, cmd, p, true, nil, nil, nil, factoryConvergenceNow); err == nil {
+		t.Fatal("an MCP client waived the checks")
+	}
+	if len(got.ChecksWaived) != 0 {
+		t.Fatalf("a refused answer changed the waived checks: %v", got.ChecksWaived)
+	}
+}
+
+func TestPolicyNeverWaivesChecks(t *testing.T) {
+	i := unreportableItem(FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7})
+	got, _, err := AdvanceFactory(i, FactoryObservation{CI: commitStatusCI("head-1")}, factoryConvergenceNow)
+	if err != nil || got.Decision == nil {
+		t.Fatalf("decision=%+v err=%v", got.Decision, err)
+	}
+	c := &FactoryController{}
+	answered, err := c.answerRecommendedQuestion(got)
+	if err != nil || answered {
+		t.Fatalf("policy answered=%v err=%v, want it to leave the decision to a person", answered, err)
+	}
+	if got.State != "needs_input" || len(got.ChecksWaived) != 0 {
+		t.Fatalf("policy changed the item: state=%q waived=%v", got.State, got.ChecksWaived)
+	}
+}
+
+func TestWaivedItemStillFailsOnAFailedStatus(t *testing.T) {
+	checkRun := FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7}
+	i := unreportableItem(checkRun)
+	i.ChecksWaived = []FactoryCheckKey{checkRun}
+	expected, ack := factoryRequiredChecks(i)
+	if len(expected) != 0 || !ack {
+		t.Fatalf("required=%v acknowledged=%v, want none acknowledged", expected, ack)
+	}
+	failed := commitStatusCI("head-1", FactoryCheck{
+		Key: FactoryCheckKey{Kind: "commit_status", Name: "gate"}, SHA: "head-1",
+		Status: "completed", Conclusion: "failure",
+	})
+	if state, _ := EvaluateFactoryCI(*failed, expected, ack); state != "failed" {
+		t.Fatalf("state = %q, want failed", state)
+	}
+}
+
+func TestPartlyWaivedItemStillWaits(t *testing.T) {
+	checkRun := FactoryCheckKey{Kind: "check_run", Name: "build", AppID: 7}
+	status := FactoryCheckKey{Kind: "commit_status", Name: "gate"}
+	i := unreportableItem(checkRun, status)
+	i.ChecksWaived = []FactoryCheckKey{checkRun}
+	expected, ack := factoryRequiredChecks(i)
+	if len(expected) != 1 || expected[0] != status || ack {
+		t.Fatalf("required=%v acknowledged=%v, want the status not acknowledged", expected, ack)
+	}
+	empty := commitStatusCI("head-1")
+	if state, _ := EvaluateFactoryCI(*empty, expected, ack); state != "waiting" {
+		t.Fatalf("state = %q, want waiting for the missing status", state)
+	}
+}

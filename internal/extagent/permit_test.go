@@ -1120,7 +1120,7 @@ func TestLocationTargetRelativeTraversalAndSymlinkAreExternal(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := locationTarget(tc.path, root).Scope; got != tc.want {
+			if got := locationTarget(tc.path, root, "").Scope; got != tc.want {
 				t.Errorf("locationTarget(%q) = %q, want %q", tc.path, got, tc.want)
 			}
 		})
@@ -1128,10 +1128,10 @@ func TestLocationTargetRelativeTraversalAndSymlinkAreExternal(t *testing.T) {
 
 	// A location that cannot be placed at all stays unknown, which policy
 	// treats as outside the workspace rather than assuming the best.
-	if got := locationTarget("sub/file.go", "").Scope; got != policy.ShellScopeUnknown {
+	if got := locationTarget("sub/file.go", "", "").Scope; got != policy.ShellScopeUnknown {
 		t.Errorf("locationTarget with no root = %q, want unknown", got)
 	}
-	if got := locationTarget("", root).Scope; got != policy.ShellScopeUnknown {
+	if got := locationTarget("", root, "").Scope; got != policy.ShellScopeUnknown {
 		t.Errorf("locationTarget with no path = %q, want unknown", got)
 	}
 }

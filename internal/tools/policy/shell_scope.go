@@ -238,6 +238,14 @@ func classifyShellPath(path string, in ShellInput) (ShellScope, string) {
 	return ShellScopeExternal, resolved
 }
 
+// InScratch reports whether an absolute path lies in one of the scratch roots,
+// by the rules a shell command's targets are placed by: links are followed, a
+// root is not inside itself, and the home directory is never scratch.
+func InScratch(path, home string, roots []string) bool {
+	scope, _ := classifyShellPath(path, ShellInput{HomeDir: home, ScratchRoots: roots})
+	return scope == ShellScopeScratch
+}
+
 // hasGlobMeta reports whether a path names a pattern rather than one file.
 func hasGlobMeta(path string) bool {
 	return strings.ContainsAny(path, "*?[")

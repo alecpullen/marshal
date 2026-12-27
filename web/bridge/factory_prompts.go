@@ -2314,7 +2314,8 @@ const factoryImplementerStopsPrompt = "Settle these yourself; never stop the rou
 	"- Access you do not have — a push, a token, a machine, a live service, a release tag: do everything else, list each step you could not do and what it needs as left for a person, and complete.\n" +
 	"- A CI failure in code this branch does not touch: say so in your report as unrelated, and complete. Do not ask, and do not fix code this branch does not own.\n" +
 	"- Shipping: never ask whether to ship. A round with nothing left to repair reports complete, and the review decides.\n" +
-	"- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\n"
+	"- Asking: when you must ask, mark a recommended choice, unless the question is about product intent or scope.\n" +
+	"- Throwaway files: keep environments, extra checkouts and logs in your checkout's ignored folders or under \"$TMPDIR\", which is yours alone. Do not use /tmp: other workers share it, and commands that change it can stop for a person's approval.\n"
 
 // factoryImplementerFactoryStepsPrompt is the implementer's rule for the steps
 // only the factory can take (design D4, self-resolving stops 6). Pushing the

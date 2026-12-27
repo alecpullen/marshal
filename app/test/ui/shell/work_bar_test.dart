@@ -110,7 +110,6 @@ void main() {
   Finder inBar(Finder finder) =>
       find.descendant(of: find.byType(StudioBar), matching: finder);
 
-
   testWidgets('the head of the list is the open count and the filter', (
     tester,
   ) async {
@@ -130,7 +129,7 @@ void main() {
     expect(find.text('2 open'), findsOneWidget);
   });
 
-testWidgets('no action is offered twice', (tester) async {
+  testWidgets('no action is offered twice', (tester) async {
     await window(tester, 1440);
     await tester.pumpWidget(work(drafts: 2));
     await settle(tester);

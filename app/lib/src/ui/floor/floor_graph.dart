@@ -1,4 +1,3 @@
-import '../../model/factory_priority.dart';
 import '../../model/floor_model.dart';
 import '../../model/thread_ref.dart';
 import '../kit/kit.dart';
@@ -115,7 +114,10 @@ class FloorGraph extends StatelessWidget {
         if (state == StateKind.stale)
           Padding(
             padding: const EdgeInsets.only(bottom: Space.s12),
-            child: StateMessage.stale(age: staleAge ?? '1m', detail: stateDetail),
+            child: StateMessage.stale(
+              age: staleAge ?? '1m',
+              detail: stateDetail,
+            ),
           ),
         if (select != null && nodes.isNotEmpty && narrow) ...[
           Align(

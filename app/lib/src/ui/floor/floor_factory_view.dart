@@ -1,7 +1,6 @@
 import '../../model/floor_timeline_model.dart';
 import '../kit/kit.dart';
 import 'floor_graph.dart';
-import 'floor_timeline.dart';
 
 /// The factory as a whole (work-one-list N7): the timeline, then what waits
 /// for what. Each part has its own states.

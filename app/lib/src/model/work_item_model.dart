@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
+import '../ui/kit/vocabulary.dart' show Status;
 import '../client/contract.g.dart';
 import 'factory_hold.dart';
 import 'age.dart';
@@ -2971,6 +2972,35 @@ WorkItemCheckState checkStateOf(FactoryCheck check) =>
             : WorkItemCheckState.pending,
       _ => WorkItemCheckState.failed,
     };
+
+/// The Checks fact of a work item: how many passed, and how many are still on
+/// their way, in words. Green only when every check passed, red when one
+/// failed, plain otherwise (work-one-list N10).
+({String words, Status? tone}) checksFactOf(List<WorkItemCheck> checks) {
+  final passed = checks
+      .where((check) => check.state == WorkItemCheckState.passed)
+      .length;
+  final failed = checks.any(
+    (check) => check.state == WorkItemCheckState.failed,
+  );
+  final running = checks
+      .where(
+        (check) =>
+            check.state == WorkItemCheckState.running ||
+            check.state == WorkItemCheckState.pending,
+      )
+      .length;
+  final words = [
+    '$passed of ${checks.length} passed',
+    if (running > 0) '$running running',
+  ].join(', ');
+  return (
+    words: words,
+    tone: failed
+        ? Status.failed
+        : (checks.isNotEmpty && passed == checks.length ? Status.ready : null),
+  );
+}
 
 /// How far the checks of an item's latest round have got, read from that
 /// round's CI evidence.

@@ -169,7 +169,6 @@ void main() {
     OutlineReader? outlines,
     void Function(FloorListRow row)? onOpen,
     void Function(String host, String id)? onSelectOrder,
-    void Function(FloorGrouping grouping)? onGrouping,
     void Function(Map<String, bool> overrides)? onFolded,
   }) => FloorScreen(
     model: model,
@@ -805,10 +804,7 @@ void main() {
 
     await pumpKit(
       tester,
-      screen(
-        model,
-        statuses: decemberStatuses(),
-      ),
+      screen(model, statuses: decemberStatuses()),
       width: 1440,
       height: 900,
     );

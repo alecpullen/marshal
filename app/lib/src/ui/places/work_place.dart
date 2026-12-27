@@ -497,7 +497,7 @@ class WorkPlace extends StatelessWidget {
             services.attention.inference?.tab.value = tab;
             go(const Place(PlaceKind.settings, section: 'inference'));
           },
-          showTimeline: floorView == FloorView.factory,
+          factoryView: floorView == FloorView.factory,
           queueChainItem: floorQueueChain,
           onQueueChainChanged: onQueueChainChanged,
           state: state,
@@ -551,9 +551,7 @@ class WorkPlace extends StatelessWidget {
             // The Timeline draws items merged on earlier days, which the hot
             // list leaves out once they are archived (spec D3): it asks the
             // bridge for closed items while it is the one shown.
-            services.factory.factory?.includeClosed(
-              view == FloorView.factory,
-            );
+            services.factory.factory?.includeClosed(view == FloorView.factory);
             if (view == FloorView.factory) {
               unawaited(_readFloorTimelines(context, floorModel, store.now));
             } else {

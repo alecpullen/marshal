@@ -200,7 +200,8 @@ Future<void> _showView(WidgetTester tester, String label) async {
   // A frame for the page to hand the bar its parts.
   await tester.pump();
   await tester.pump();
-  final factory = label == 'Queue' || label == 'Timeline' || label == 'Factory view';
+  final factory =
+      label == 'Queue' || label == 'Timeline' || label == 'Factory view';
   if (factory) {
     if (find.text('Factory view').evaluate().isNotEmpty) {
       await tester.tap(find.text('Factory view').last);

@@ -828,10 +828,7 @@ void main() {
               RackGroupData(
                 name: 'mac-mini',
                 facts: '1 lane · 1 held',
-                notes: [
-                  'Unreachable since 09:12',
-                  'no capacity reported',
-                ],
+                notes: ['Unreachable since 09:12', 'no capacity reported'],
                 lost: true,
                 slots: [],
               ),
@@ -847,10 +844,7 @@ void main() {
       expect(find.text('1 lane · 1 held'), findsOneWidget);
       expect(find.text('Unreachable since 09:12'), findsOneWidget);
       expect(find.text('no capacity reported'), findsOneWidget);
-      expect(
-        styleOf(tester, 'Unreachable since 09:12').color,
-        tokens().err,
-      );
+      expect(styleOf(tester, 'Unreachable since 09:12').color, tokens().err);
       expect(styleOf(tester, 'no capacity reported').color, tokens().muted);
     });
 

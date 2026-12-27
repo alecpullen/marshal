@@ -425,7 +425,9 @@ class WorkerRack extends StatelessWidget {
         if (slot.parked) slot,
     ];
     final anyLive = _allSlots.any((slot) => !slot.parked && !slot.lane);
-    final anyLane = _allSlots.any((slot) => slot.laneNumber != null && !slot.parked);
+    final anyLane = _allSlots.any(
+      (slot) => slot.laneNumber != null && !slot.parked,
+    );
     final out = <Widget>[
       const SizedBox(height: Space.s4),
       if (!anyLive && !anyLane)
@@ -469,9 +471,7 @@ class WorkerRack extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.baseline,
           textBaseline: TextBaseline.alphabetic,
           children: [
-            Expanded(
-              child: CutText(name, maxLines: 1, style: e.bodyStrong),
-            ),
+            Expanded(child: CutText(name, maxLines: 1, style: e.bodyStrong)),
             if (group.facts.isNotEmpty) ...[
               const SizedBox(width: Space.s8),
               Text(group.facts, maxLines: 1, style: e.small.tint(e.muted)),

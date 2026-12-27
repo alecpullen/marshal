@@ -347,7 +347,7 @@ void main() {
     expect(find.byType(NowDetail), findsNothing);
   });
 
-testWidgets('a paused item on Work resumes through the factory', (
+  testWidgets('a paused item on Work resumes through the factory', (
     tester,
   ) async {
     final fixture = await pump(tester, place: Place.work());

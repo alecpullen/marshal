@@ -98,7 +98,10 @@ void main() {
     final model = modelOf(
       items: items,
       statuses: {('strix', 'a'): statusOf('a'), ('strix', 'b'): statusOf('b')},
-      queueRows: [queueRow('a', rank: 'a1'), queueRow('b', rank: 'a2')],
+      queueRows: [
+        queueRow('a', rank: 'a1'),
+        queueRow('b', rank: 'a2'),
+      ],
       queueNext: [nextOf('b'), nextOf('a')],
     );
 
@@ -138,38 +141,53 @@ void main() {
     expect(rows.map((row) => row.queue?.number), [1, 2]);
   });
 
-  test('rows that wait for something else follow, unnumbered, in rank order', () {
-    final items = [
-      (host: 'strix', item: factoryItem(id: 'a', rank: 'a1', state: 'queued')),
-      (host: 'strix', item: factoryItem(id: 'w2', rank: 'a3', state: 'queued')),
-      (host: 'strix', item: factoryItem(id: 'w1', rank: 'a2', state: 'queued')),
-    ];
-    final model = modelOf(
-      items: items,
-      statuses: {
-        ('strix', 'a'): statusOf('a', waitingOn: 'lane'),
-        ('strix', 'w2'): statusOf('w2', waitingOn: 'need'),
-        ('strix', 'w1'): statusOf('w1', waitingOn: 'need'),
-      },
-      queueRows: [
-        queueRow('a', rank: 'a1'),
-        queueRow('w1', rank: 'a2', waiting: 'need', on: ['x']),
-        queueRow('w2', rank: 'a3', waiting: 'need', on: ['y']),
-      ],
-      queueNext: [nextOf('a')],
-    );
+  test(
+    'rows that wait for something else follow, unnumbered, in rank order',
+    () {
+      final items = [
+        (
+          host: 'strix',
+          item: factoryItem(id: 'a', rank: 'a1', state: 'queued'),
+        ),
+        (
+          host: 'strix',
+          item: factoryItem(id: 'w2', rank: 'a3', state: 'queued'),
+        ),
+        (
+          host: 'strix',
+          item: factoryItem(id: 'w1', rank: 'a2', state: 'queued'),
+        ),
+      ];
+      final model = modelOf(
+        items: items,
+        statuses: {
+          ('strix', 'a'): statusOf('a', waitingOn: 'lane'),
+          ('strix', 'w2'): statusOf('w2', waitingOn: 'need'),
+          ('strix', 'w1'): statusOf('w1', waitingOn: 'need'),
+        },
+        queueRows: [
+          queueRow('a', rank: 'a1'),
+          queueRow('w1', rank: 'a2', waiting: 'need', on: ['x']),
+          queueRow('w2', rank: 'a3', waiting: 'need', on: ['y']),
+        ],
+        queueNext: [nextOf('a')],
+      );
 
-    final rows = queuedOf(runOrder(model)).rows;
+      final rows = queuedOf(runOrder(model)).rows;
 
-    expect(rows.map((row) => row.order.item.id), ['a', 'w1', 'w2']);
-    expect(rows.map((row) => row.queue?.number), [1, null, null]);
-    expect(rows[1].queue?.waitsOn.map((on) => on.itemID), ['x']);
-  });
+      expect(rows.map((row) => row.order.item.id), ['a', 'w1', 'w2']);
+      expect(rows.map((row) => row.queue?.number), [1, null, null]);
+      expect(rows[1].queue?.waitsOn.map((on) => on.itemID), ['x']);
+    },
+  );
 
   test('another host\'s queued row is last and has no place', () {
     final items = [
       (host: 'strix', item: factoryItem(id: 'a', rank: 'a1', state: 'queued')),
-      (host: 'box', item: factoryItem(id: 'other', rank: 'a0', state: 'queued')),
+      (
+        host: 'box',
+        item: factoryItem(id: 'other', rank: 'a0', state: 'queued'),
+      ),
     ];
     final model = modelOf(
       items: items,
@@ -195,7 +213,10 @@ void main() {
     final model = modelOf(
       items: items,
       statuses: {('strix', 'a'): statusOf('a'), ('strix', 'b'): statusOf('b')},
-      queueRows: [queueRow('a', rank: 'a1'), queueRow('b', rank: 'a2')],
+      queueRows: [
+        queueRow('a', rank: 'a1'),
+        queueRow('b', rank: 'a2'),
+      ],
     );
 
     final rows = queuedOf(runOrder(model)).rows;
@@ -211,7 +232,10 @@ void main() {
     final model = modelOf(
       items: items,
       statuses: {('strix', 'a'): statusOf('a'), ('strix', 'b'): statusOf('b')},
-      queueRows: [queueRow('a', rank: 'a1'), queueRow('b', rank: 'a2')],
+      queueRows: [
+        queueRow('a', rank: 'a1'),
+        queueRow('b', rank: 'a2'),
+      ],
       queueNext: [nextOf('a'), nextOf('b')],
       free: 0,
     );
@@ -298,16 +322,9 @@ void main() {
       items: [
         (
           host: 'strix',
-          item: factoryItem(
-            id: 'a',
-            state: 'queued',
-            submission: submission,
-          ),
+          item: factoryItem(id: 'a', state: 'queued', submission: submission),
         ),
-        (
-          host: 'strix',
-          item: factoryItem(id: 'b', state: 'implementing'),
-        ),
+        (host: 'strix', item: factoryItem(id: 'b', state: 'implementing')),
       ],
       statuses: {
         ('strix', 'a'): statusOf('a'),
@@ -331,12 +348,13 @@ void main() {
   test('a set\'s tier comes from the queue row', () {
     final model = modelOf(
       items: [
-        (host: 'strix', item: factoryItem(id: 'a', rank: 'a1', state: 'queued')),
+        (
+          host: 'strix',
+          item: factoryItem(id: 'a', rank: 'a1', state: 'queued'),
+        ),
       ],
       statuses: {('strix', 'a'): statusOf('a')},
-      queueRows: [
-        queueRow('a', rank: 'a1', effectivePriority: 'high'),
-      ],
+      queueRows: [queueRow('a', rank: 'a1', effectivePriority: 'high')],
       queueNext: [nextOf('a')],
     );
 

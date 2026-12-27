@@ -55,7 +55,7 @@ void main() {
       // only 360 points tall. The order graph's frame pans there, so its
       // fixtures are pumped in all four shapes: a phone-only sideways scroll
       // or overflow would otherwise pass quietly.
-      if (!screen.name.startsWith('factory floor queue')) continue;
+      if (!screen.name.startsWith('floor · factory view')) continue;
       testWidgets('${screen.name} ($name) fits a phone, both ways', (
         tester,
       ) async {

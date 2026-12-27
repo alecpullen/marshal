@@ -112,7 +112,7 @@ void main() {
                 queueHost: 'local',
               ),
               now: DateTime.utc(2026, 11, 17, 12),
-              showQueue: true,
+
               onSelectOrder: (_, _) {},
               onMoveQueueRow: (id, {before, after}) =>
                   queue.move(id, before: before, after: after),

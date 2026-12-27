@@ -3633,7 +3633,10 @@ class _GalleryState extends State<Gallery> {
         RackGroupData(
           name: 'studio-box',
           facts: '3 lanes · 2 held',
-          notes: const ['Reachable', '4 free slots · 12 GiB above its disk floor'],
+          notes: const [
+            'Reachable',
+            '4 free slots · 12 GiB above its disk floor',
+          ],
           slots: [
             RackSlotData(
               slotCode: 'L1',

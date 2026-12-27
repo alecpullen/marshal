@@ -516,10 +516,7 @@ class WorkRow extends StatelessWidget {
           width: Space.s16,
           child: Padding(
             padding: const EdgeInsets.only(top: Space.s4),
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: _lead(e),
-            ),
+            child: Align(alignment: Alignment.topLeft, child: _lead(e)),
           ),
         ),
         Expanded(child: body),
@@ -639,10 +636,7 @@ class WorkRow extends StatelessWidget {
                   width: Space.s20,
                   child: Padding(
                     padding: const EdgeInsets.only(top: Space.s4),
-                    child: Align(
-                      alignment: Alignment.topLeft,
-                      child: _lead(e),
-                    ),
+                    child: Align(alignment: Alignment.topLeft, child: _lead(e)),
                   ),
                 ),
                 Expanded(

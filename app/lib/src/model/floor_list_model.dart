@@ -96,7 +96,8 @@ List<FloorSet> floorSetsOf(List<FloorOrderSummary> orders) {
     if (title.isEmpty) continue;
     final key = (order.host, submission.id);
     final held = byKey[key];
-    final open = !_isMerged(order.item) &&
+    final open =
+        !_isMerged(order.item) &&
         order.item.state != 'closed' &&
         order.item.state != 'discarded';
     byKey[key] = (
@@ -177,7 +178,8 @@ FloorListGroup _queuedInRunOrder(FloorListGroup group, FloorModel model) {
       row.inQueue(
         FloorQueuePlace(
           number: number,
-          tier: queueRow[entry.itemID]?.priority.effective ??
+          tier:
+              queueRow[entry.itemID]?.priority.effective ??
               entry.priority.effective,
           waitsOn: blockedWaits[entry.itemID] ?? const [],
         ),
@@ -185,20 +187,22 @@ FloorListGroup _queuedInRunOrder(FloorListGroup group, FloorModel model) {
       ),
     );
   }
-  final rest = [
-    for (final row in onHost)
-      if (!taken.contains(row)) row,
-  ]..sort((a, b) {
-    final byRank = compareQueueRank(a.order, b.order);
-    if (byRank != 0) return byRank;
-    return a.order.item.id.compareTo(b.order.item.id);
-  });
+  final rest =
+      [
+        for (final row in onHost)
+          if (!taken.contains(row)) row,
+      ]..sort((a, b) {
+        final byRank = compareQueueRank(a.order, b.order);
+        if (byRank != 0) return byRank;
+        return a.order.item.id.compareTo(b.order.item.id);
+      });
   for (final row in rest) {
     ordered.add(
       row.inQueue(
         FloorQueuePlace(
           number: null,
-          tier: queueRow[row.order.item.id]?.priority.effective ??
+          tier:
+              queueRow[row.order.item.id]?.priority.effective ??
               row.priority.effective,
           waitsOn: blockedWaits[row.order.item.id] ?? const [],
         ),
@@ -221,15 +225,12 @@ FloorListGroup _queuedInRunOrder(FloorListGroup group, FloorModel model) {
 List<FloorListGroup> floorGroupsOfSet(
   List<FloorListGroup> groups,
   FloorSet set,
-) => [
-  for (final group in groups) ?_setGroup(group, set),
-];
+) => [for (final group in groups) ?_setGroup(group, set)];
 
 FloorListGroup? _setGroup(FloorListGroup group, FloorSet set) {
   final kept = [
     for (final row in group.rows)
-      if (row.order.host == set.host &&
-          row.order.item.submission?.id == set.id)
+      if (row.order.host == set.host && row.order.item.submission?.id == set.id)
         row,
   ];
   if (kept.isEmpty) return null;
@@ -1332,8 +1333,7 @@ Set<String> floorColumnFolded(
 ) => {
   for (final group in groups)
     if (overrides[group.key] ??
-        (group.key == floorPausedGroupKey ||
-            group.key == floorMergedGroupKey))
+        (group.key == floorPausedGroupKey || group.key == floorMergedGroupKey))
       group.key,
 };
 
@@ -1589,5 +1589,3 @@ String? _blockerLineOf(List<FloorListRow> members) {
   }
   return null;
 }
-
-

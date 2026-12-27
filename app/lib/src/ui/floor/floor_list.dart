@@ -560,10 +560,7 @@ class _FloorListView extends StatelessWidget {
           total +
           group.rows.where((row) => row.group != FloorWaitGroup.merged).length,
     );
-    return ListHeader(
-      title: '$open open',
-      actions: [?headAction],
-    );
+    return ListHeader(title: '$open open', actions: [?headAction]);
   }
 
   /// A group: its label, then its rows unless it is folded. Groups are
@@ -741,8 +738,7 @@ class _FloorListView extends StatelessWidget {
         ? null
         : sets
               .where(
-                (each) =>
-                    each.host == order.host && each.id == submission.id,
+                (each) => each.host == order.host && each.id == submission.id,
               )
               .firstOrNull;
     final tail = rowTailOf(
@@ -847,7 +843,9 @@ class _FloorListView extends StatelessWidget {
         number: numbered ? place!.number : null,
         grip: drag == null
             ? null
-            : RankGrip<({String host, String id, int number, FactoryPriority tier})>(
+            : RankGrip<
+                ({String host, String id, int number, FactoryPriority tier})
+              >(
                 data: drag,
                 title: title,
                 tooltip: 'Drag to rank this work item',
@@ -881,22 +879,23 @@ class _FloorListView extends StatelessWidget {
     );
     if (numbered) {
       final targetNumber = place!.number!;
-      rowWidget = RankTarget<
-        ({String host, String id, int number, FactoryPriority tier})
-      >(
-        accepts: (data) =>
-            data.tier == place.tier &&
-            data.host == order.host &&
-            data.id != order.item.id,
-        onDrop: (data) {
-          if (data.number > targetNumber) {
-            onMoveQueueRow!(data.id, before: order.item.id);
-          } else {
-            onMoveQueueRow!(data.id, after: order.item.id);
-          }
-        },
-        child: rowWidget,
-      );
+      rowWidget =
+          RankTarget<
+            ({String host, String id, int number, FactoryPriority tier})
+          >(
+            accepts: (data) =>
+                data.tier == place.tier &&
+                data.host == order.host &&
+                data.id != order.item.id,
+            onDrop: (data) {
+              if (data.number > targetNumber) {
+                onMoveQueueRow!(data.id, before: order.item.id);
+              } else {
+                onMoveQueueRow!(data.id, after: order.item.id);
+              }
+            },
+            child: rowWidget,
+          );
     }
     return _decorateRow(
       context,

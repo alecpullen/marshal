@@ -27,7 +27,6 @@ import '../factory/route_change_sheet.dart';
 import '../kit/kit.dart';
 import '../shared/new_menu.dart';
 import '../shared/phone_back.dart';
-import '../shared/phone_filters_sheet.dart';
 import 'floor_health.dart';
 import 'floor_item_view.dart';
 import 'floor_list.dart';
@@ -76,11 +75,11 @@ class FloorScreen extends StatefulWidget {
     this.rowMenu,
     this.holdFor,
     this.itemPageFor,
-    this.showQueue = false,
     this.initialPicked,
     this.initialPickFailures = const {},
     this.initialPickResult,
-    this.showTimeline = false,
+    this.initialSet,
+    this.factoryView = false,
     this.groups,
     this.outlines,
     this.foldOverrides,
@@ -234,8 +233,6 @@ class FloorScreen extends StatefulWidget {
   /// sheet and pinned panel, as a caller that builds no pages does.
   final Widget? Function(String host, String itemID)? itemPageFor;
 
-  final bool showQueue;
-
   /// The rows a fixture opens with picked, for drawing the several-at-once
   /// bar and a failed row without a tap (W4). Null opens with selection off.
   final Set<(String, String)>? initialPicked;
@@ -246,9 +243,12 @@ class FloorScreen extends StatefulWidget {
   /// What the last bulk action said, drawn in the bar (W4).
   final String? initialPickResult;
 
-  /// Whether the screen opens on Factory view rather than the list, as a
-  /// fixture that draws that view does.
-  final bool showTimeline;
+  /// The set a fixture opens the list filtered to, as if its tag had been
+  /// pressed. Null opens it unfiltered.
+  final FloorSet? initialSet;
+
+  /// Whether the screen opens on Factory view rather than the list.
+  final bool factoryView;
 
   /// The attention list's groups, worked out by `floorListGroups` from the
   /// orders and the bridge's statuses (floor-attention D3, D4). Null asks the
@@ -385,14 +385,13 @@ class _FloorScreenState extends State<FloorScreen> {
 
   /// The set the list is filtered to, or null for every item. It stays while
   /// an item is opened and is dropped when the set has no open item left.
-  FloorSet? _set;
+  late FloorSet? _set = widget.initialSet;
 
   /// Whether the phone's Factory view page is open over the list.
   bool _phoneFactoryOpen = false;
 
-
-  /// Which of the three views (D1) the person is on.
-  late FloorView _shownView = widget.showTimeline
+  /// Which of Work's two pages (work-one-list N7) the person is on.
+  late FloorView _shownView = widget.factoryView
       ? FloorView.factory
       : FloorView.list;
 
@@ -716,11 +715,10 @@ class _FloorScreenState extends State<FloorScreen> {
       _detailTarget = link == null ? null : (link.host, link.id);
       _openLinkedItem();
     }
-    // The address names the view too (`/work?view=factory`): Back and a link
+    // The address names the page too (`/work?view=factory`): Back and a link
     // move the screen to it.
-    if (oldWidget.showTimeline != widget.showTimeline ||
-        oldWidget.showQueue != widget.showQueue) {
-      final next = widget.showTimeline ? FloorView.factory : FloorView.list;
+    if (oldWidget.factoryView != widget.factoryView) {
+      final next = widget.factoryView ? FloorView.factory : FloorView.list;
       if (next != _shownView) _shownView = next;
     }
     // Pop out returns the item to a modal (D6). The selection is kept, so the
@@ -916,16 +914,12 @@ class _FloorScreenState extends State<FloorScreen> {
                   for (final group in allGroups)
                     ?group.withoutApprovalRows(approvalRows),
                 ];
-          final sets = floorSetsOf([
-            ...model.allOrders,
-            ...model.pausedOrders,
-          ]);
+          final sets = floorSetsOf([...model.allOrders, ...model.pausedOrders]);
           final chosenSet = _set == null
               ? null
               : sets
                     .where(
-                      (each) =>
-                          each.host == _set!.host && each.id == _set!.id,
+                      (each) => each.host == _set!.host && each.id == _set!.id,
                     )
                     .firstOrNull;
           // When the queue's read failed the run order is unknown: the rows
@@ -975,7 +969,6 @@ class _FloorScreenState extends State<FloorScreen> {
           // sibling of the line it would steal height from a rack that cannot
           // shrink, and at a doubled text scale that overflows instead of
           // scrolling (legibility spec D8).
-          final listCount = groups.fold(0, (n, group) => n + group.count);
           final header = <Widget>[
             if (isNarrow && banner != null) ...[
               banner,
@@ -1608,7 +1601,8 @@ class _FloorScreenState extends State<FloorScreen> {
                       name: each.host,
                       description: '',
                       selected: each.host == widget.hostFilter,
-                      onTap: () => pick(() => widget.onSelectHost?.call(each.host)),
+                      onTap: () =>
+                          pick(() => widget.onSelectHost?.call(each.host)),
                     ),
                 ]),
                 const SizedBox(height: Space.s16),
@@ -1713,7 +1707,11 @@ class _FloorScreenState extends State<FloorScreen> {
               Space.s16,
               0,
             ),
-            child: Wrap(spacing: Space.s12, runSpacing: Space.s4, children: chips),
+            child: Wrap(
+              spacing: Space.s12,
+              runSpacing: Space.s4,
+              children: chips,
+            ),
           ),
         _healthLine(),
         if (state == StateKind.stale)
@@ -1766,10 +1764,7 @@ class _FloorScreenState extends State<FloorScreen> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Offstage(
-          offstage: page != null || factory != null,
-          child: list,
-        ),
+        Offstage(offstage: page != null || factory != null, child: list),
         ?factory,
         ?page,
       ],
@@ -2418,8 +2413,7 @@ class _FloorScreenState extends State<FloorScreen> {
         MenuChoice(
           set.title,
           set.words,
-          selected:
-              chosenSet?.host == set.host && chosenSet?.id == set.id,
+          selected: chosenSet?.host == set.host && chosenSet?.id == set.id,
           onSelect: () => setState(
             () => _set = chosenSet?.host == set.host && chosenSet?.id == set.id
                 ? null
@@ -2515,9 +2509,7 @@ class _FloorScreenState extends State<FloorScreen> {
   Widget? _factoryViewButton() {
     final factory = _shownView == FloorView.factory;
     final wide = MediaQuery.sizeOf(context).width >= Layout.medium;
-    final toggle = () => _showView(
-      factory ? FloorView.list : FloorView.factory,
-    );
+    void toggle() => _showView(factory ? FloorView.list : FloorView.factory);
     if (wide) {
       return Btn('Factory view', selected: factory, onTap: toggle);
     }
@@ -2563,16 +2555,13 @@ class _FloorScreenState extends State<FloorScreen> {
     if (_underBar(context) || choices.isEmpty) return filter;
     final more = Menu(
       choices: choices,
-      anchor: (context, toggle) => IconBtn(
-        Glyphs.ellipsis,
-        tooltip: 'More list actions',
-        onTap: toggle,
-      ),
+      anchor: (context, toggle) =>
+          IconBtn(Glyphs.ellipsis, tooltip: 'More list actions', onTap: toggle),
     );
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (filter != null) filter,
+        ?filter,
         const SizedBox(width: Space.s4),
         more,
       ],
@@ -2839,9 +2828,7 @@ class _FloorScreenState extends State<FloorScreen> {
       actionsFor: widget.rowActions,
       phone: phone,
       allActionsFor:
-          widget.allActions == null &&
-              widget.holdFor == null &&
-              !hasQueueMenu
+          widget.allActions == null && widget.holdFor == null && !hasQueueMenu
           ? null
           : (context, row) => [
               ...?widget.allActions?.call(context, row),
@@ -2929,7 +2916,9 @@ class _FloorScreenState extends State<FloorScreen> {
     final out = <MenuChoice>[];
     final setPriority = widget.onSetQueuePriority;
     if (setPriority != null) {
-      out.addAll(priorityChoices(row.priority, (picked) => setPriority(id, picked)));
+      out.addAll(
+        priorityChoices(row.priority, (picked) => setPriority(id, picked)),
+      );
     }
     final move = widget.onMoveQueueRow;
     if (move != null && place.number != null) {
@@ -3030,10 +3019,7 @@ class _FloorScreenState extends State<FloorScreen> {
           style: Ember.of(context).small.tint(Ember.of(context).warn),
         ),
         if (widget.onRetryQueue != null || widget.onRetry != null)
-          Btn(
-            'Try again',
-            onTap: widget.onRetryQueue ?? widget.onRetry,
-          ),
+          Btn('Try again', onTap: widget.onRetryQueue ?? widget.onRetry),
       ],
     );
   }
@@ -3107,12 +3093,7 @@ class _FloorScreenState extends State<FloorScreen> {
           );
         } else {
           out.add(
-            _laneSlot(
-              model,
-              lane,
-              openSheet: openSheet,
-              inSheet: inSheet,
-            ),
+            _laneSlot(model, lane, openSheet: openSheet, inSheet: inSheet),
           );
         }
       }
@@ -3120,9 +3101,7 @@ class _FloorScreenState extends State<FloorScreen> {
         if (used.contains(worker)) continue;
         if (host != null && worker.host != host) continue;
         used.add(worker);
-        out.add(
-          _workerSlot(worker, openSheet: openSheet, inSheet: inSheet),
-        );
+        out.add(_workerSlot(worker, openSheet: openSheet, inSheet: inSheet));
       }
       return out;
     }
@@ -3155,9 +3134,7 @@ class _FloorScreenState extends State<FloorScreen> {
           }(),
       ];
     }
-    return [
-      RackGroupData(slots: slotsFor(model.lanes, null)),
-    ];
+    return [RackGroupData(slots: slotsFor(model.lanes, null))];
   }
 
   RackSlotData _laneSlot(

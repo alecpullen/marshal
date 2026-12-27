@@ -391,18 +391,33 @@ opens the command palette.
 
 At or above `Layout.medium` Work is the rail, a list column
 (`Layout.workList`, 304) and the open item's page, drawn by `SplitFrame`. The
-column starts with the grouping as `Tabs` across its width and nothing beside
-them; the name, the count, *New*, the views (Items, Timeline, Queue), the one
-filter and *Factory controls* are the bar's. Then come the groups Needs
-you, Stopped, Running, Ready to merge, Queued, Paused and Merged today. The
-workers are a `WorkerRack` fixed under the list, at the column's foot whatever
-the list holds, folded by default and at most half the column when open. Its rows are `WorkRow`'s list form: dot, title,
-age and one sentence, no buttons — the actions are on the page, and the row's
-menu is a `HoverMenu`. The list keeps its scroll while items are opened. With
-nothing chosen the first item is drawn, without a history entry. Between
-`Layout.narrow` and `Layout.medium` the column is alone, and an opened item
-takes its place, with the breadcrumb's *Work* leading back. Below
-`Layout.narrow` nothing changes: the phone keeps its own pages.
+list column starts with its own head: `ListHeader(title: '5 open')` counting
+every open item the list holds, with one filter `IconBtn` beside it. The
+filter's menu offers the sets first, then projects and hosts; while one is
+on, a line under the head names it and holds the control that clears it. There
+is no grouping control and no view switch in the list: the list is always
+grouped by who has the next move — Needs you, Stopped, Running, Ready to merge,
+Queued, Held, Paused and Merged today — and *Queued* is the queue. The rows of
+*Queued* that can start are numbered in the daemon's claim order and each is a
+`RankGrip` handle and a `RankTarget` over the others of its tier; the rows that
+wait on something else follow, unnumbered, and a row's menu opens what it
+waits for. The row menu also carries the tiers, *Move up*, *Move down*, *Move to
+top* and *Move to bottom*. A refused move, or a queue read that failed, is said
+on a line under the *Queued* heading (`FloorList.queueNotice`). The bar carries
+the name, the count, *New*, a `Btn('Factory view', selected:)` that opens the
+factory as one page, and *Factory controls*; the factory view writes
+`/work?view=factory` and its path is *Work / Factory view*, where *Work* or the
+button leads back. The workers are a `WorkerRack` fixed under the list, at the
+column's foot whatever the list holds, folded by default and at most half the
+column when open; its `groups` are one per host when several run lanes, each
+with its reach and capacity, and the lanes of each come first as rows. Its rows
+are `WorkRow`'s list form: dot or number, title, age and one sentence, no
+buttons — the actions are on the page, and the row's menu is a `HoverMenu`. The
+list keeps its scroll while items are opened. With nothing chosen the first
+item is drawn, without a history entry. Between `Layout.narrow` and
+`Layout.medium` the column is alone, and an opened item takes its place, with
+the breadcrumb's *Work* leading back. Below `Layout.narrow` nothing changes:
+the phone keeps its own pages.
 
 **Settings** is drawn by the same panel. While it is open its items are the
 sections, in the design's order, each with an icon, under a **Back** row and a
@@ -418,7 +433,12 @@ Below `Layout.narrow` there is no panel: the Studio is a phone app (D15–D18).
   search, Pull requests, Library, Automations, Settings, the hosts and *Open
   Fleet in TUI*; **Agents** holds the projects and their agents.
 - A tab's own page has a large title (`LargeTitleScaffold`). Filters sit in a
-  sheet behind one button.
+  sheet behind one button. Work on a phone is the title **Work**, "5 open · 1
+  needs you" with today's spend at its right, the filter line when one is on,
+  the list and the Workers line at its foot. `⋯` holds *Filter* (the sheet,
+  with the sets first), *Factory view* (pushed, with the phone's way back to
+  Work) and *Factory controls* (a sheet of the present choices), and is left
+  out when there are none. Holding a queued row offers its moves.
 - **Marshal** opens on Factory watch, with the list of threads beside it where
   there is room and at `/marshal/threads` on a phone. A thread, an earlier talk
   and a thread's documents are pushed, usually with the tab bar; its bar has

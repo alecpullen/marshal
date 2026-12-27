@@ -147,7 +147,7 @@ void main() {
       FloorScreen(
         model: model,
         now: now,
-        showTimeline: true,
+        factoryView: true,
         timelineGroups: rows(model),
         timelineRange: FloorRange.twelveHours,
         onTimelineRange: (_) {},

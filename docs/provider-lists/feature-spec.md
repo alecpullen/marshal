@@ -43,7 +43,8 @@ are the screen, in the pictures in `mockups/`, and get their own plan once the p
   afterwards. A pool with no agent route behaves exactly as today.
 - **L11 It runs without asking.** An implementer a pool puts on an agent runs with Auto on, whatever the item says, because an
   agent without it stops at its first command until a person answers. Putting an agent in a list is the choice to allow that,
-  and the Order page says so where it is made. A pinned agent route keeps the item's own Auto setting.
+  and the Order page says so where it is made. A pinned agent route keeps the item's own Auto setting,
+  except that a person who moves an approved item to an agent turns Auto on with that change.
 
 ## The Order page
 

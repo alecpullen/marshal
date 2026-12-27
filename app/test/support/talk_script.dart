@@ -19,6 +19,9 @@ class TalkScript extends TalkTransport {
   /// The thread as the host holds it now.
   Thread thread;
 
+  /// What Factory watch waits for on this host, or null.
+  WatchAsk? watch;
+
   /// Every request that changes something, in order.
   final sent = <Request>[];
 
@@ -83,7 +86,7 @@ class TalkScript extends TalkTransport {
   Future<Response> send(Request request) async {
     final path = request.path;
     if (request.method == 'GET' && path == '/api/threads') {
-      return _json(ThreadList(threads: [thread]).toJson());
+      return _json(ThreadList(threads: [thread], watch: watch).toJson());
     }
     if (request.method == 'GET' && path == '/api/threads/${thread.id}') {
       reads++;

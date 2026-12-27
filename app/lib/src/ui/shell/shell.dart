@@ -3280,7 +3280,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               (place.host == null || each.host == place.host),
         )
         .firstOrNull;
-    if (talk == null) return false;
+    if (talk == null) {
+      final watchHost = widget.services.talks?.threads.watchHostOf(place.id!);
+      if (watchHost == null) return false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _place != place) return;
+        final next = Place.marshal(host: watchHost);
+        setState(() => _place = next);
+        _writeAddress(next, replace: true);
+      });
+      return true;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _place != place) return;
       final next = Place.talk(host: talk.host, id: talk.thread.id);

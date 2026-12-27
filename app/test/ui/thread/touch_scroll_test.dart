@@ -474,6 +474,138 @@ void main() {
     view.dispose();
   });
 
+  testWidgets('small trackpad steps away from the end all count', (
+    tester,
+  ) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+    final window = tester.getRect(find.byType(ListView));
+    final before = _listPosition(tester).pixels;
+
+    final pointer = TestPointer(1, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(pointer.hover(window.center));
+    for (var step = 1; step <= 6; step++) {
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, -4)));
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(_listPosition(tester).pixels, closeTo(before - 4 * step, 0.01));
+      expect(view.following, isFalse);
+    }
+
+    // A new line does not take the person back either.
+    store.onUpdate(_appendStep(store, 'step:41'));
+    await tester.pumpAndSettle();
+    expect(view.following, isFalse);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('trackpad steps back down to the end follow again', (
+    tester,
+  ) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+    final window = tester.getRect(find.byType(ListView));
+
+    final pointer = TestPointer(1, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(pointer.hover(window.center));
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, -20)));
+    await tester.pumpAndSettle();
+    expect(view.following, isFalse);
+
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 20)));
+    await tester.pumpAndSettle();
+    expect(view.following, isTrue);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a short drag up stays where the finger left it', (tester) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+    final before = _listPosition(tester).pixels;
+
+    await tester.drag(find.byType(ListView), const Offset(0, 40));
+    await tester.pumpAndSettle();
+
+    expect(_listPosition(tester).pixels, lessThan(before - 1));
+    expect(view.following, isFalse);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('the jump control does not move the list', (tester) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+    final before = tester.getRect(find.byType(ListView));
+    expect(find.textContaining('Jump to live'), findsNothing);
+
+    await tester.drag(find.byType(ListView), const Offset(0, 300));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Jump to live'), findsOneWidget);
+    expect(tester.getRect(find.byType(ListView)), before);
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets("a mouse wheel's notches glide and add up", (tester) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+    // The harness asks for less motion; this is the motion.
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures();
+    await tester.pump();
+    final window = tester.getRect(find.byType(ListView));
+    final before = _listPosition(tester).pixels;
+
+    final pointer = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(pointer.hover(window.center));
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, -100)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    final part = before - _listPosition(tester).pixels;
+    expect(part, greaterThan(0));
+    expect(part, lessThan(100));
+
+    // The second notch comes before the first has arrived.
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, -100)));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(_listPosition(tester).pixels, closeTo(before - 200, 0.01));
+
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a notch moves at once for a person who wants less motion', (
+    tester,
+  ) async {
+    final store = fixtureStore(steps: 40);
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view);
+    final window = tester.getRect(find.byType(ListView));
+    final before = _listPosition(tester).pixels;
+
+    final pointer = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(pointer.hover(window.center));
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, -100)));
+    await tester.pump();
+    expect(_listPosition(tester).pixels, closeTo(before - 100, 0.01));
+
+    store.dispose();
+    view.dispose();
+  });
+
   testWidgets('coming to rest at the end follows again', (tester) async {
     final store = fixtureStore(steps: 40);
     final view = ThreadViewState();

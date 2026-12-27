@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent, PointerSignalEvent;
 import 'package:flutter/rendering.dart' show ScrollDirection;
 
 import '../../model/age.dart';
@@ -21,6 +23,7 @@ import '../kit/kit.dart';
 import '../scope/studio_scope.dart';
 import 'link_scope.dart';
 import 'selection_layer.dart';
+import 'transcript_scroll.dart';
 
 /// One row of the flattened transcript: a node, and how deep it sits.
 @immutable
@@ -465,7 +468,7 @@ class TranscriptLinks {
 }
 
 class _TranscriptState extends State<Transcript> {
-  final _controller = ScrollController();
+  final _controller = TranscriptScrollController();
 
   /// A transcript longer than this is laid out from a row near its end, so
   /// opening it builds the rows it shows and not every row before them.
@@ -591,7 +594,10 @@ class _TranscriptState extends State<Transcript> {
 
   bool _holding = false;
 
-  /// Whether the person is moving the list towards earlier rows right now.
+  /// Whether the person last moved the list towards earlier rows. It outlasts
+  /// the movement: a wheel and a trackpad come to rest after every step, and a
+  /// step that ends near the live end is not a return to it. Moving back
+  /// towards the end clears it.
   bool _movingEarlier = false;
 
   /// Whether a person is moving the list now: a finger is on it, or it is still
@@ -1521,6 +1527,22 @@ class _TranscriptState extends State<Transcript> {
       !position.hasContentDimensions ||
       position.maxScrollExtent - position.pixels <= _endSlop;
 
+  /// Whether the person moved away from the live end and has not come back,
+  /// however short the way.
+  bool _leftEnd(ScrollPosition position) =>
+      _movingEarlier && position.maxScrollExtent - position.pixels > 0.5;
+
+  /// A mouse's wheel glides from notch to notch. A trackpad is followed exactly,
+  /// and so is a small step from a mouse: some browsers report a trackpad as
+  /// one, and a fine wheel needs no help.
+  void _onSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    final notch =
+        event.kind == PointerDeviceKind.mouse &&
+        event.scrollDelta.dy.abs() >= Sizes.touch;
+    _controller.glide = notch ? Motion.of(context, Motion.base) : Duration.zero;
+  }
+
   void _onScroll() {
     if (!_controller.hasClients) return;
     final position = _controller.position;
@@ -1541,7 +1563,7 @@ class _TranscriptState extends State<Transcript> {
     if (atEnd) {
       // Moving towards earlier rows is not following, even while the list
       // still sits within the end's slop.
-      if (_movingEarlier) return;
+      if (_leftEnd(position)) return;
       if (widget.view.following) return;
       widget.view.following = true;
       // Returning to the live end is reading the live end: nothing the
@@ -1568,15 +1590,10 @@ class _TranscriptState extends State<Transcript> {
         case ScrollDirection.reverse:
           _movingEarlier = false;
         case ScrollDirection.idle:
-          _movingEarlier = false;
           if (!_held) _settleAtEnd();
       }
     } else if (notification is ScrollEndNotification) {
-      if (_held) {
-        _endHold();
-      } else {
-        _movingEarlier = false;
-      }
+      if (_held) _endHold();
     }
     return false;
   }
@@ -1585,10 +1602,9 @@ class _TranscriptState extends State<Transcript> {
   /// take the reading place anew so an old anchor does not pull it back.
   void _endHold() {
     _holding = false;
-    _movingEarlier = false;
     if (!mounted || !_controller.hasClients) return;
     final position = _controller.position;
-    if (_atEnd(position)) {
+    if (_atEnd(position) && !_leftEnd(position)) {
       _lastPixels = position.pixels;
       widget.view.following = true;
       widget.view.clearUnseen();
@@ -1609,7 +1625,8 @@ class _TranscriptState extends State<Transcript> {
   /// Coming to rest outside a drag: follow again when it is at the end.
   void _settleAtEnd() {
     if (!mounted || !_controller.hasClients) return;
-    if (!_atEnd(_controller.position)) return;
+    final position = _controller.position;
+    if (!_atEnd(position) || _leftEnd(position)) return;
     if (widget.view.following) return;
     widget.view.following = true;
     widget.view.clearUnseen();
@@ -1773,145 +1790,173 @@ class _TranscriptState extends State<Transcript> {
               matches: matches.length,
               onClose: widget.view.closeFind,
             ),
-          // A finished transcript opened at its answer has no live end to jump
-          // to until the person moves.
-          if (!following &&
-              _rows.isNotEmpty &&
-              !(_rested && widget.view.unseen == 0))
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: Space.s4),
-              child: Btn(
-                _jumpLabel,
-                icon: Glyphs.arrow_down,
-                onTap: _jumpToLive,
-              ),
-            ),
           Expanded(
-            child: NotificationListener<ScrollNotification>(
-              onNotification: _onScrollNotification,
-              child: SelectionLayer(
-                selection: _selection,
-                store: widget.store,
-                order: _publishShown(),
-                controller: _controller,
-                child: _rows.isEmpty
-                    ? _asksAlone()
-                    : Builder(
-                        builder: (context) {
-                          final items = _entries;
-                          final heads = _agentHeads();
-                          Widget row(BuildContext context, int index) {
-                            final item = items[index];
-                            final last = index == items.length - 1;
-                            final pinned = _asksFor([
-                              item.id,
-                              ...item.ids,
-                            ], last);
-                            // A turn's footer follows its last drawn row, which
-                            // is the one before the next turn's first.
-                            final closes =
-                                last || items[index + 1].turnId != item.turnId;
-                            final footer = !closes
-                                ? null
-                                : widget.turnFooter?.call(context, item.turnId);
-                            return Align(
-                              alignment: Alignment.topCenter,
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: Layout.reading,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    if (heads.containsKey(item.id))
-                                      TranscriptSpeaker(
-                                        _kind == TranscriptKind.worker
-                                            ? 'Worker'
-                                            : 'Agent',
-                                        at: heads[item.id],
-                                      )
-                                    // The answer stands clear of the steps.
-                                    else if (!_bubbles &&
-                                        item.kind == ReadingKind.answer)
-                                      const SizedBox(height: Space.s12),
-                                    _itemWidget(item),
-                                    for (final ask in pinned)
-                                      _PinnedAsk(
-                                        indent: widget.asksFlush
-                                            ? 0
-                                            : Sizes.row,
-                                        ask: ask,
-                                        now: widget.now,
-                                        onAnswer: widget.onAnswer,
-                                        namesHost: widget.asksNameHost,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Listener(
+                  onPointerSignal: _onSignal,
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _onScrollNotification,
+                    child: SelectionLayer(
+                      selection: _selection,
+                      store: widget.store,
+                      order: _publishShown(),
+                      controller: _controller,
+                      child: _rows.isEmpty
+                          ? _asksAlone()
+                          : Builder(
+                              builder: (context) {
+                                final items = _entries;
+                                final heads = _agentHeads();
+                                Widget row(BuildContext context, int index) {
+                                  final item = items[index];
+                                  final last = index == items.length - 1;
+                                  final pinned = _asksFor([
+                                    item.id,
+                                    ...item.ids,
+                                  ], last);
+                                  // A turn's footer follows its last drawn row, which
+                                  // is the one before the next turn's first.
+                                  final closes =
+                                      last ||
+                                      items[index + 1].turnId != item.turnId;
+                                  final footer = !closes
+                                      ? null
+                                      : widget.turnFooter?.call(
+                                          context,
+                                          item.turnId,
+                                        );
+                                  return Align(
+                                    alignment: Alignment.topCenter,
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: Layout.reading,
                                       ),
-                                    ?footer,
-                                    if (last) ..._pending(),
-                                    if (last) ?widget.tail,
-                                  ],
-                                ),
-                              ),
-                            );
-                          }
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          if (heads.containsKey(item.id))
+                                            TranscriptSpeaker(
+                                              _kind == TranscriptKind.worker
+                                                  ? 'Worker'
+                                                  : 'Agent',
+                                              at: heads[item.id],
+                                            )
+                                          // The answer stands clear of the steps.
+                                          else if (!_bubbles &&
+                                              item.kind == ReadingKind.answer)
+                                            const SizedBox(height: Space.s12),
+                                          _itemWidget(item),
+                                          for (final ask in pinned)
+                                            _PinnedAsk(
+                                              indent: widget.asksFlush
+                                                  ? 0
+                                                  : Sizes.row,
+                                              ask: ask,
+                                              now: widget.now,
+                                              onAnswer: widget.onAnswer,
+                                              namesHost: widget.asksNameHost,
+                                            ),
+                                          ?footer,
+                                          if (last) ..._pending(),
+                                          if (last) ?widget.tail,
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                }
 
-                          final split = _splitOf(items);
-                          if (split == null) {
-                            return ListView.builder(
-                              key: _listKey,
-                              controller: _controller,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: Layout.pageSide,
-                                vertical: Space.s12,
-                              ),
-                              itemCount: items.length,
-                              itemBuilder: row,
-                            );
-                          }
-                          // Two halves growing away from the origin: only what
-                          // is near the window is built, whichever way it goes.
-                          return CustomScrollView(
-                            key: _listKey,
-                            controller: _controller,
-                            center: _originKey,
-                            slivers: [
-                              SliverPadding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  Layout.pageSide,
-                                  Space.s12,
-                                  Layout.pageSide,
-                                  0,
-                                ),
-                                sliver: SliverList.builder(
-                                  // A sliver out of sight still builds its
-                                  // first child, at every patch: a sliver of
-                                  // space costs nothing where a row does. It
-                                  // has a height, or the list builds past it.
-                                  itemCount: split + 1,
-                                  itemBuilder: (context, index) => index == 0
-                                      ? const SizedBox(height: Space.s2)
-                                      : row(context, split - index),
-                                ),
-                              ),
-                              SliverPadding(
-                                key: _originKey,
-                                padding: const EdgeInsets.fromLTRB(
-                                  Layout.pageSide,
-                                  0,
-                                  Layout.pageSide,
-                                  Space.s12,
-                                ),
-                                sliver: SliverList.builder(
-                                  itemCount: items.length - split,
-                                  itemBuilder: (context, index) =>
-                                      row(context, split + index),
-                                ),
-                              ),
-                            ],
-                          );
-                        },
+                                final split = _splitOf(items);
+                                if (split == null) {
+                                  return ListView.builder(
+                                    key: _listKey,
+                                    controller: _controller,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: Layout.pageSide,
+                                      vertical: Space.s12,
+                                    ),
+                                    itemCount: items.length,
+                                    itemBuilder: row,
+                                  );
+                                }
+                                // Two halves growing away from the origin: only what
+                                // is near the window is built, whichever way it goes.
+                                return CustomScrollView(
+                                  key: _listKey,
+                                  controller: _controller,
+                                  center: _originKey,
+                                  slivers: [
+                                    SliverPadding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        Layout.pageSide,
+                                        Space.s12,
+                                        Layout.pageSide,
+                                        0,
+                                      ),
+                                      sliver: SliverList.builder(
+                                        // A sliver out of sight still builds its
+                                        // first child, at every patch: a sliver of
+                                        // space costs nothing where a row does. It
+                                        // has a height, or the list builds past it.
+                                        itemCount: split + 1,
+                                        itemBuilder: (context, index) =>
+                                            index == 0
+                                            ? const SizedBox(height: Space.s2)
+                                            : row(context, split - index),
+                                      ),
+                                    ),
+                                    SliverPadding(
+                                      key: _originKey,
+                                      padding: const EdgeInsets.fromLTRB(
+                                        Layout.pageSide,
+                                        0,
+                                        Layout.pageSide,
+                                        Space.s12,
+                                      ),
+                                      sliver: SliverList.builder(
+                                        itemCount: items.length - split,
+                                        itemBuilder: (context, index) =>
+                                            row(context, split + index),
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                    ),
+                  ),
+                ),
+                // Over the rows rather than above them: it comes and goes
+                // while the list is moving, and must not move the list. A
+                // finished transcript opened at its answer has no live end to
+                // jump to until the person moves.
+                if (!following &&
+                    _rows.isNotEmpty &&
+                    !(_rested && widget.view.unseen == 0))
+                  Positioned(
+                    left: Layout.pageSide,
+                    right: Layout.pageSide,
+                    bottom: Space.s8,
+                    child: Center(
+                      child: Surface.flush(
+                        level: SurfaceLevel.card,
+                        bordered: false,
+                        radius: Radii.control,
+                        child: Btn(
+                          _jumpLabel,
+                          icon: Glyphs.arrow_down,
+                          // On a phone the button fills its touch target, so
+                          // the ground behind it does not show around it.
+                          tall:
+                              MediaQuery.sizeOf(context).width < Layout.narrow,
+                          onTap: _jumpToLive,
+                        ),
                       ),
-              ),
+                    ),
+                  ),
+              ],
             ),
           ),
         ],

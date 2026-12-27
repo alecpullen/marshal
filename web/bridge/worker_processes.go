@@ -17,6 +17,9 @@ package bridge
 // (P4).
 
 import (
+	"fmt"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -134,4 +137,64 @@ func (s workerProcessSweep) run() []workerProcess {
 		_ = s.signal(p.PID, true)
 	}
 	return asked
+}
+
+// workerEnded reports whether agentID's checkout belongs to no worker that can
+// still run: its record is gone, or it is a parked factory worker with no
+// runtime. An ordinary agent's record answers false, running or not.
+func (f *Fleet) workerEnded(agentID string) bool {
+	if agentID == "" {
+		return false
+	}
+	a, ok := f.ws.Agent(agentID)
+	if !ok {
+		return true
+	}
+	if a.FactoryItemID == "" || !a.FactoryParked {
+		return false
+	}
+	f.mu.Lock()
+	_, running := f.runtimes[agentID]
+	f.mu.Unlock()
+	return !running
+}
+
+// stopWorkerLeftovers runs the sweep once and logs what it stopped: how many,
+// and each one's name and worker (P5). It does nothing on a system it cannot
+// read, or when this process is not in a systemd service.
+func (f *Fleet) stopWorkerLeftovers() {
+	if f.stateDir == "" {
+		return
+	}
+	list, read, ok := workerProcessReader("/proc", os.Getpid())
+	if !ok {
+		return
+	}
+	sweep := workerProcessSweep{
+		work:   filepath.Join(f.stateDir, "work"),
+		ended:  f.workerEnded,
+		list:   list,
+		read:   read,
+		signal: signalWorkerProcess,
+		grace:  workerProcessGrace,
+	}
+	stopped := sweep.run()
+	if len(stopped) == 0 {
+		return
+	}
+	slog.Default().Info("webbridge: stopped programs ended workers left running",
+		"count", len(stopped), "programs", workerLeftoverWords(stopped, sweep.workerOf))
+}
+
+// workerLeftoverWords names each stopped program for the log, "name (worker id)",
+// ten at most. It says no folder and no command line.
+func workerLeftoverWords(stopped []workerProcess, workerOf func(string) string) []string {
+	if len(stopped) > 10 {
+		stopped = stopped[:10]
+	}
+	words := make([]string, 0, len(stopped))
+	for _, p := range stopped {
+		words = append(words, fmt.Sprintf("%s (%s)", p.Name, workerOf(p.Dir)))
+	}
+	return words
 }

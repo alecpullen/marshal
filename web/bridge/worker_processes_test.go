@@ -1,6 +1,9 @@
 package bridge
 
 import (
+	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -194,5 +197,82 @@ func TestASweepStopsWhenTheWorkerComesBack(t *testing.T) {
 	s.run()
 	if signals != 1 {
 		t.Fatalf("the sweep sent %d signal(s) after the worker came back, want one", signals)
+	}
+}
+
+func TestWorkerEndedIsParkedOrGone(t *testing.T) {
+	t.Run("record gone", func(t *testing.T) {
+		f, _, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+		if !f.workerEnded("no-such-agent") {
+			t.Fatal("a worker with no record was not ended")
+		}
+	})
+	t.Run("parked factory worker", func(t *testing.T) {
+		f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+		if err := f.ParkFactoryWorker(context.Background(), w); err != nil {
+			t.Fatalf("park: %v", err)
+		}
+		if !f.workerEnded(w.AgentID) {
+			t.Fatal("a parked factory worker with no runtime was not ended")
+		}
+	})
+	t.Run("parked with a runtime", func(t *testing.T) {
+		f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+		a, ok := f.ws.Agent(w.AgentID)
+		if !ok {
+			t.Fatal("fixture lost the worker record")
+		}
+		a.FactoryParked = true
+		if err := f.ws.PutAgent(a); err != nil {
+			t.Fatal(err)
+		}
+		if f.workerEnded(w.AgentID) {
+			t.Fatal("a parked factory worker with a runtime was ended")
+		}
+	})
+	t.Run("factory worker not parked", func(t *testing.T) {
+		f, w, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+		if f.workerEnded(w.AgentID) {
+			t.Fatal("a running factory worker was ended")
+		}
+		f.mu.Lock()
+		delete(f.runtimes, w.AgentID)
+		f.mu.Unlock()
+		if f.workerEnded(w.AgentID) {
+			t.Fatal("a factory worker that is not parked was ended")
+		}
+	})
+	t.Run("ordinary agent with no runtime", func(t *testing.T) {
+		f, _, _, _ := parkedFixture(t, json.RawMessage(`{}`), nil)
+		if err := f.ws.PutAgent(Agent{ID: "plain", Project: "/tmp/plain"}); err != nil {
+			t.Fatal(err)
+		}
+		if f.workerEnded("plain") {
+			t.Fatal("an ordinary agent with no runtime was ended")
+		}
+	})
+}
+
+func TestStopWorkerLeftoversNamesNoCommandLine(t *testing.T) {
+	stopped := []workerProcess{
+		{Name: "flutter_tester", Dir: "/state/work/a1/app"},
+		{Name: "dart", Dir: "/state/work/a2/sub/dir"},
+	}
+	s := sweepFor(t, func(string) bool { return true })
+	words := workerLeftoverWords(stopped, s.workerOf)
+	if len(words) != 2 || words[0] != "flutter_tester (a1)" || words[1] != "dart (a2)" {
+		t.Fatalf("words = %v, want name and worker for each", words)
+	}
+	for _, word := range words {
+		if strings.Contains(word, "/state/work") || strings.Contains(word, "app") {
+			t.Errorf("word %q names a folder", word)
+		}
+	}
+	many := make([]workerProcess, 12)
+	for i := range many {
+		many[i] = workerProcess{Name: "p", Dir: "/state/work/w/app"}
+	}
+	if got := workerLeftoverWords(many, s.workerOf); len(got) != 10 {
+		t.Fatalf("workerLeftoverWords kept %d words, want ten at most", len(got))
 	}
 }

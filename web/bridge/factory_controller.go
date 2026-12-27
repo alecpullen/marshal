@@ -276,11 +276,14 @@ func factoryRoundHeadsMoved(i *FactoryItem, outcome FactoryOutcome, now time.Tim
 		r.Reruns = nil
 		r.TargetWait = nil
 		r.CarriedReviewFrom = ""
+		r.PlanEvidence = nil
+		r.ReviewSkip = nil
+		factoryRoundSetPlanEvidence(r, outcome.HeadSHA, outcome.PlanEvidence)
 		// A pending fresh run's head has now moved to this one: its memory of
 		// the checks that had the fresh run stays with the round (spec N7).
 		r.FreshRunFrom = ""
 		factoryRoundPrePushPassed(i, now, effectID, outcome)
-		if outcome.Report != nil && outcome.Report.HeadSHA != "" {
+		if r.Review != nil && outcome.Report != nil && outcome.Report.HeadSHA != "" {
 			r.CarriedReviewFrom = outcome.Report.HeadSHA
 		}
 		if !factoryRoundAcceptanceApplies(*i, *r) {
@@ -4666,6 +4669,8 @@ func factoryRoundReviewBlocksAcceptance(i FactoryItem, r FactoryRound) bool {
 // item then behaves as it does for any other unreviewed head.
 func factoryRoundMovesTo(r *FactoryRound, head string) {
 	if head != "" && head != r.HeadSHA {
+		r.PlanEvidence = nil
+		r.ReviewSkip = nil
 		r.Acceptance = nil
 		// Shadow OCR evidence describes the range it was keyed to. A new head is
 		// a new candidate, so old evidence is never attached to it (D4). A
@@ -4680,6 +4685,19 @@ func factoryRoundMovesTo(r *FactoryRound, head string) {
 		r.FreshRunFrom = ""
 	}
 	r.HeadSHA = head
+}
+
+// factoryRoundSetPlanEvidence copies the plan evidence onto a round when it
+// names the head the round now stands on, and clears it otherwise.
+func factoryRoundSetPlanEvidence(r *FactoryRound, head string, ev *FactoryPlanEvidence) {
+	if ev == nil || head == "" || ev.HeadSHA != head {
+		r.PlanEvidence = nil
+		return
+	}
+	c := *ev
+	c.Unplanned = append([]string(nil), ev.Unplanned...)
+	c.Commands = append([]FactoryPrePush(nil), ev.Commands...)
+	r.PlanEvidence = &c
 }
 
 // factoryReviewCarried reports whether the newest round's review was carried
@@ -5026,6 +5044,7 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 			// it carried does not describe this one (design C4).
 			factoryRoundMovesTo(r, outcome.HeadSHA)
 			r.TreeSHA = outcome.TreeSHA
+			factoryRoundSetPlanEvidence(r, outcome.HeadSHA, outcome.PlanEvidence)
 			factoryRoundPrePushPassed(&i, now, effectID, outcome)
 		}
 		if e.Kind == "publish" && len(i.PRs) > 0 {
@@ -5066,12 +5085,15 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 			r.Reruns = nil
 			r.TargetWait = nil
 			r.CarriedReviewFrom = ""
-			if outcome.Report != nil && outcome.Report.HeadSHA != "" {
+			r.PlanEvidence = nil
+			r.ReviewSkip = nil
+			if r.Review != nil && outcome.Report != nil && outcome.Report.HeadSHA != "" {
 				// The rebase replayed the reviewed patches, so the review the
 				// round already had describes this head too, and the round says
 				// which head that review saw (spec §4.3).
 				r.CarriedReviewFrom = outcome.Report.HeadSHA
 			}
+			factoryRoundSetPlanEvidence(r, outcome.HeadSHA, outcome.PlanEvidence)
 			// A restack that replayed the reviewed patches carried the review,
 			// and the acceptance of the head it saw with it. One that did not
 			// leaves the round standing on a head no person accepted, so the

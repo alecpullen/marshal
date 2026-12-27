@@ -170,6 +170,9 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 		if run.Check != nil {
 			out.PrePush = run.Check
 		}
+		if run.PlanEvidence != nil {
+			out.PlanEvidence = run.PlanEvidence
+		}
 		if run.StopReason != "" {
 			out.StopReason, out.Error, out.Output, out.Confirmed = run.StopReason, run.Error, run.Output, run.Confirmed
 			// Nothing is pushed, and the merge is undone, so the checkout is
@@ -190,10 +193,11 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 		return out, fmt.Errorf("%w: update publish: %v", ErrFactoryUncertain, err)
 	}
 	out.HeadSHA, out.TreeSHA, out.BaseSHA = head, tree, target
-	if n := len(item.Rounds); n > 0 && item.Rounds[n-1].Review != nil {
+	if n := len(item.Rounds); n > 0 && (item.Rounds[n-1].Review != nil || item.Rounds[n-1].PlanEvidence != nil) {
 		// A head the target was already in is the reviewed head itself; any
 		// other carries the review when the item's own patches are unchanged,
-		// by the same patch-id reasoning a restack uses (spec §4.3).
+		// by the same patch-id reasoning a restack uses (spec §4.3). The plan
+		// evidence rides the same comparison, unchecked on a new base (R6).
 		carried := head == oldHead
 		if !carried && oldBase != "" {
 			if carried, err = host.ReviewCarried(ctx, item, *e.Worker, oldBase, oldHead, target, head); err != nil {
@@ -201,7 +205,17 @@ func (f *factoryEffects) update(ctx context.Context, item FactoryItem, e Factory
 			}
 		}
 		if carried {
-			out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the update merged the target branch without changing the item's own patches"}
+			r := item.Rounds[n-1]
+			if r.Review != nil {
+				out.Report = &FactoryReport{OperationID: e.ID, Outcome: "complete", BaseSHA: oldBase, HeadSHA: oldHead, InputsAccessible: true, Summary: "the update merged the target branch without changing the item's own patches"}
+			}
+			if r.PlanEvidence != nil {
+				ev := *r.PlanEvidence
+				ev.BaseSHA, ev.HeadSHA = target, head
+				ev.Checked = false
+				ev.Commands = nil
+				out.PlanEvidence = &ev
+			}
 		}
 	}
 	// The merge ran and was pushed: the outcome is known, exactly as it is for

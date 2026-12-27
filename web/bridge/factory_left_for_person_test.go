@@ -90,6 +90,36 @@ func TestFactoryLeftForPersonIsCleaned(t *testing.T) {
 	}
 }
 
+func TestFactoryOwnStepDropsTheFactorysSteps(t *testing.T) {
+	for _, entry := range []string{
+		"Pushing the branch.",
+		"Push, delivery PR CI and review are the factory's steps.",
+		"the delivery PR's CI and review",
+		"Pushing the branch and the delivery pull request's CI/review are the factory's own steps after this round.",
+		"The delivery PR's CI run and its review happen after this round.",
+		"The delivery PR’s CI run and its review happen after this round.",
+	} {
+		if !factoryOwnStep(entry) {
+			t.Errorf("factoryOwnStep(%q) = false, want true", entry)
+		}
+	}
+}
+
+func TestFactoryOwnStepKeepsAPersonsStep(t *testing.T) {
+	for _, entry := range []string{
+		"push the tag",
+		"push the release tag; needs a token",
+		"Merge the pull request",
+		"Re-run the Argos check after the push",
+		"Confirm the review notification on an installed iPhone app",
+		"run on Fedora",
+	} {
+		if factoryOwnStep(entry) {
+			t.Errorf("factoryOwnStep(%q) = true, want false", entry)
+		}
+	}
+}
+
 // TestParseFactoryReportCarriesLeftForPerson pins that the structured report a
 // worker may still write carries the list, cleaned the way every other list is.
 func TestParseFactoryReportCarriesLeftForPerson(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // factorySynthesizeMethod is the host-level ACP method that turns a factory
@@ -1222,18 +1223,68 @@ func factorySynthRemaining(remaining []string) []string {
 	return kept
 }
 
+// factoryOwnStepNames are the factory's own steps after a turn. An entry is
+// only dropped when it names one of them.
+var factoryOwnStepNames = factoryWordSet("push pushes pushing pushed pr prs pull ci review reviews reviewing")
+
+// factoryOwnStepWords are the only words an entry about nothing but the
+// factory's own steps is made of, the names included.
+var factoryOwnStepWords = factoryWordSet("push pushes pushing pushed pr prs pull ci review reviews reviewing " +
+	"a after all and any are as be branch by checks delivery do done every factory factorys for from happen happens in " +
+	"instructed is it its itself left needs of on open opening or own part perform performed performs remain remaining remains " +
+	"report request requests resulting round run running runs s side step steps still take taken that the then these they this " +
+	"those to turn turns wait waiting will with work")
+
+// factoryWordSet is the set of the words in words, which are parted by spaces.
+func factoryWordSet(words string) map[string]bool {
+	out := map[string]bool{}
+	for _, word := range strings.Split(words, " ") {
+		if word != "" {
+			out[word] = true
+		}
+	}
+	return out
+}
+
+// factoryOwnStep reports whether entry is about the factory's own steps and
+// nothing else: every word is in factoryOwnStepWords and one is in
+// factoryOwnStepNames. A word it does not know makes it false, so an entry that
+// names a tag, a token, a device or a file is always kept.
+func factoryOwnStep(entry string) bool {
+	lowered := strings.ToLower(entry)
+	lowered = strings.NewReplacer("'", "", "’", "", "`", "").Replace(lowered)
+	words := strings.FieldsFunc(lowered, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	if len(words) == 0 {
+		return false
+	}
+	named := false
+	for _, word := range words {
+		if !factoryOwnStepWords[word] {
+			return false
+		}
+		if factoryOwnStepNames[word] {
+			named = true
+		}
+	}
+	return named
+}
+
 // factoryCleanLeftForPerson normalizes the steps one round leaves for a person
-// (design D4). An entry is trimmed and its inner spacing collapsed, an entry
-// that says nothing is dropped, and an entry repeating one already kept —
-// ignoring case and spacing — is not carried twice, because two wordings of one
-// step would read on the item and in the pull request as two steps. The order
-// the worker gave is kept: it is the order it expects the person to work in.
+// (design D4). An entry about nothing but the factory's own steps is skipped
+// before the repeat check, an entry is trimmed and its inner spacing collapsed,
+// an entry that says nothing is dropped, and an entry repeating one already
+// kept — ignoring case and spacing — is not carried twice, because two wordings
+// of one step would read on the item and in the pull request as two steps. The
+// order the worker gave is kept: it is the order it expects the person to work
+// in.
 func factoryCleanLeftForPerson(left []string) []string {
 	var kept []string
 	seen := make(map[string]bool, len(left))
 	for _, entry := range left {
 		entry = strings.Join(strings.Fields(entry), " ")
-		if entry == "" {
+		if entry == "" || factoryOwnStep(entry) {
 			continue
 		}
 		key := strings.ToLower(entry)

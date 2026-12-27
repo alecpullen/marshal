@@ -447,6 +447,14 @@ func TestSynthPartialNeedsSummaryAndRemaining(t *testing.T) {
 	})
 }
 
+func TestReportInstructionsLeaveOutTheFactorysSteps(t *testing.T) {
+	rules := synthesizeSystemPrompt(acpwire.SynthesizeRoleImplementer)
+	want := "Never list the factory's own steps: pushing the branch, the pull request, its CI run and its review happen after every turn without a person."
+	if !strings.Contains(rules, want) {
+		t.Fatalf("the implementer rules do not say %q:\n%s", want, rules)
+	}
+}
+
 // A review is given or it is not. The outcome that describes a hand-back is
 // never offered to a reviewer, and one a model volunteers anyway is refused.
 func TestSynthReviewerIsNeverPartial(t *testing.T) {

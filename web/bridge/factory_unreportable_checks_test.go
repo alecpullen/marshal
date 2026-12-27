@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestForgeCheckKinds(t *testing.T) {
@@ -326,5 +327,144 @@ func TestPartlyWaivedItemStillWaits(t *testing.T) {
 	empty := commitStatusCI("head-1")
 	if state, _ := EvaluateFactoryCI(*empty, expected, ack); state != "waiting" {
 		t.Fatalf("state = %q, want waiting for the missing status", state)
+	}
+}
+
+// unreportableReviewedItem is a delivery item on a Forgejo-style forge whose
+// reviewer has reported findings on the published head and parked, needing a
+// check_run the forge can never report. The CI observation carries that forge's
+// kinds.
+func unreportableReviewedItem(t *testing.T, findings []ReviewFinding) (FactoryItem, FactoryObservation, time.Time) {
+	t.Helper()
+	i, published := parkedDeliveryItem(60)
+	r := &i.Rounds[0]
+	r.Review = &FactoryReport{
+		OperationID: "review", Outcome: "complete", InputsAccessible: true,
+		HeadSHA: r.HeadSHA, BaseSHA: r.BaseSHA, Findings: findings,
+	}
+	i.Effects = append(i.Effects,
+		FactoryEffect{ID: "review", Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 1, ApprovalRevision: 1, CreatedAt: published},
+		FactoryEffect{ID: "review-park", Kind: "park", Status: "completed", WorkerRole: "reviewer", ApprovalRevision: 1, CreatedAt: published},
+	)
+	obs := waitingObservation(i, "clean", "")
+	obs.CI = &FactoryCI{HeadSHA: r.HeadSHA, Complete: true, Kinds: []string{"commit_status"}}
+	return i, obs, published
+}
+
+// waiveUnreportableChecks advances i until the checks_cannot_report decision is
+// asked and answers it with Go on without these checks, returning the item.
+func waiveUnreportableChecks(t *testing.T, i FactoryItem, obs FactoryObservation, now time.Time) FactoryItem {
+	t.Helper()
+	asked, _, err := AdvanceFactory(i, obs, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked.Decision == nil || asked.Decision.Kind != factoryUnreportableKind {
+		t.Fatalf("decision = %+v, want checks_cannot_report", asked.Decision)
+	}
+	cmd := FactoryCommand{Kind: "answer", DecisionID: asked.Decision.ID, Answer: factoryUnreportableGoOn}
+	if err := factoryApplyCommand(&asked, cmd, now); err != nil {
+		t.Fatal(err)
+	}
+	return asked
+}
+
+// TestWaivedItemWithFindingsRepairs: going on without the check the forge cannot
+// report does not throw away the review already made at the head: its should-fix
+// finding still sends the implementer back for a new round.
+func TestWaivedItemWithFindingsRepairs(t *testing.T) {
+	i, obs, published := unreportableReviewedItem(t, []ReviewFinding{{Severity: "should-fix", Path: "web/repair.go", Line: 4, Title: "a defect", Body: "broken"}})
+	now := published.Add(time.Minute)
+	waived := waiveUnreportableChecks(t, i, obs, now)
+	if len(waived.ChecksWaived) != 1 || waived.ChecksWaived[0] != conflictCheck {
+		t.Fatalf("checks waived = %v, want the check run", waived.ChecksWaived)
+	}
+
+	got, e, err := AdvanceFactory(waived, obs, now.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "resume" || e.WorkerRole != "implementer" || got.Decision != nil {
+		t.Fatalf("effect=%+v decision=%+v err=%v, want the implementer sent back for the review's finding", e, got.Decision, err)
+	}
+	got = completeEffect(t, got, e, now.Add(time.Minute))
+	next, e, err := AdvanceFactory(got, obs, now.Add(2*time.Minute))
+	if err != nil || e == nil || e.Kind != "implement" || e.WorkerRole != "implementer" || e.Round != 2 || next.Decision != nil {
+		t.Fatalf("effect=%+v decision=%+v rounds=%d err=%v, want a new round repairing the finding", e, next.Decision, len(next.Rounds), err)
+	}
+	if len(next.Rounds) != 2 || next.Rounds[1].Number != 2 {
+		t.Fatalf("rounds = %+v, want the repair in round 2", next.Rounds)
+	}
+}
+
+// TestWaivedItemWithNitsBecomesReady: once the unreportable check is waived and
+// the review has only nits, the item passes its (now empty) required checks and
+// becomes ready without waiting for a check that can never arrive.
+func TestWaivedItemWithNitsBecomesReady(t *testing.T) {
+	i, obs, published := unreportableReviewedItem(t, []ReviewFinding{{Severity: "nit", Path: "web/other.go", Title: "tidy"}})
+	now := published.Add(time.Minute)
+	waived := waiveUnreportableChecks(t, i, obs, now)
+
+	got, e, err := AdvanceFactory(waived, obs, now.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "set_ready" || got.Decision != nil {
+		t.Fatalf("effect=%+v decision=%+v state=%s err=%v, want the item ready", e, got.Decision, got.State, err)
+	}
+}
+
+// TestWaivedItemMerges: the completion batch's check guard reads the waived
+// list too, so a ready item whose only required check the forge cannot report
+// merges with no check required instead of stopping the batch waiting for it.
+func TestWaivedItemMerges(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	req := factoryReq()
+	req.Config.TargetBranch = "main"
+	req.Config.ExpectedChecks = []FactoryCheckKey{conflictCheck}
+	req.Config.NoRequiredCIAcknowledged = false
+	created, err := s.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, _ := readyDeliveryItem(5)
+	saved, err := s.Update(created.ID, "waived-ready", created.Version, json.RawMessage(`{"seed":true}`), func(dst *FactoryItem) error {
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: now}}
+		dst.State = "ready"
+		dst.Branch = "marshal/factory/item"
+		dst.PRs = []FactoryPR{reviewedPR(12)}
+		dst.PRs[0].HeadSHA = "head"
+		dst.Rounds, dst.Workers, dst.Effects = ready.Rounds, ready.Workers, ready.Effects
+		for n := range dst.Effects {
+			dst.Effects[n].ID = dst.ID + "-seed-" + dst.Effects[n].ID
+		}
+		dst.Grants = ready.Grants
+		dst.ChecksWaived = []FactoryCheckKey{conflictCheck}
+		completion := factoryCompletionOf(*dst)
+		completion.Links = append(completion.Links, FactoryPRLink{RepoID: "repo", PR: dst.PRs[0], Origin: "user", ObservedAt: now, Fresh: true})
+		completion.Links[0].PR = dst.PRs[0]
+		completion.Links[0].PR.Mergeable = "clean"
+		dst.Completion = &completion
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := reviewedPR(12)
+	pr.HeadSHA = "head"
+	// The forge reports the item's head with its kind set and no check at all:
+	// the check run was waived, so nothing is required to pass.
+	forge := &batchForge{
+		prs: map[int]FactoryPR{12: pr},
+		ci:  &FactoryCI{HeadSHA: "head", Complete: true, Kinds: []string{"commit_status"}},
+	}
+	c := batchController(s, forge, forge, func() time.Time { return now })
+	mergeReadyItem(t, c, saved, "merge-waived", 12, "head")
+	advanceBatches(t, c)
+	got := currentItem(t, s, saved.ID)
+	if len(forge.merges) != 1 || forge.merges[0].HeadSHA != "head" {
+		t.Fatalf("merges = %+v, want the delivery pull request merged", forge.merges)
+	}
+	if got.Completion == nil || got.Completion.Batch == nil || got.Completion.Batch.State != "complete" {
+		t.Fatalf("batch = %+v, want complete", got.Completion)
 	}
 }

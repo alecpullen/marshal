@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import '../../model/age.dart';
+import '../../model/inbox_model.dart' as inbox;
 import '../../model/marshal_briefing.dart';
 import '../../model/marshal_model.dart';
 import '../../model/marshal_watch_model.dart';
 import '../../model/place.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_view_state.dart';
+import '../inbox/answerable_ask.dart' show AnswerAsk;
 import '../kit/kit.dart';
 import '../thread/link_scope.dart';
 import '../thread/transcript.dart';
@@ -42,6 +44,8 @@ class MarshalPlace extends StatefulWidget {
     this.onAttach,
     this.permissions,
     this.detailFor,
+    this.asks = const [],
+    this.onAnswer,
   });
 
   final MarshalWatchModel watch;
@@ -83,6 +87,12 @@ class MarshalPlace extends StatefulWidget {
   /// what blocks it, its worker — or null when it has none and its own page is
   /// where it opens.
   final Widget? Function(BuildContext context, String itemId)? detailFor;
+
+  /// What this conversation waits for a person to answer.
+  final List<inbox.Ask> asks;
+
+  /// Answers one of [asks].
+  final AnswerAsk? onAnswer;
 
   @override
   State<MarshalPlace> createState() => _MarshalPlaceState();
@@ -632,6 +642,9 @@ class _MarshalPlaceState extends State<MarshalPlace> {
       view: view,
       now: widget.now,
       flush: true,
+      asks: widget.asks,
+      asksFlush: true,
+      onAnswer: widget.onAnswer,
       accessory: widget.accessory,
       onOpenSubagent: widget.onOpenSubagent,
       links: TranscriptLinks(

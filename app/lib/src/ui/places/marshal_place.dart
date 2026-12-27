@@ -982,51 +982,66 @@ class _MarshalRegionState extends State<_MarshalRegion> {
     final view = _view;
     final own = _watch.task?.id;
     return ListenableBuilder(
-      listenable: _model,
-      builder: (context, _) => MarshalPlace(
-        watch: _watch,
-        host: widget.host,
-        now: now,
-        store: _store,
-        view: view,
-        composer: composer == null || view == null
-            ? null
-            : (consume) => ThreadComposer(
-                model: composer,
-                view: view,
-                hint: marshalComposerHint,
-                consume: consume,
-                onOpenHost: widget.navigation.go,
-                // Drawn once something is attached: until then the way to
-                // attach is in the page's menu, and the field stands alone.
-                referenceSlot: _model.references.isEmpty
-                    ? null
-                    : MarshalReferenceBar(model: _model, more: widget.more),
-                referenceBlock: () => _model.referencePreview,
-                onReferenceSent: _model.clearReferences,
-              ),
-        accessory: _accessoryFor,
-        onOpenSubagent: widget.childThreadFor == null ? null : _openChild,
-        earlier: [
-          for (final task in _model.tasks)
-            if (task.id != own) task,
-        ],
-        onOpen: widget.navigation.go,
-        onAttach: composer == null
-            ? null
-            : () => unawaited(
-                attachMarshalReference(
-                  context,
-                  model: _model,
-                  more: widget.more,
+      listenable: widget.inbox == null
+          ? _model
+          : Listenable.merge([_model, widget.inbox!]),
+      builder: (context, _) {
+        final session = _sessionId;
+        final asks = _isEarlier || session == null
+            ? const <Ask>[]
+            : [
+                for (final ask in widget.inbox?.asks ?? const <Ask>[])
+                  if (ask.thread?.host == widget.host &&
+                      ask.thread?.id == session)
+                    ask,
+              ];
+        return MarshalPlace(
+          watch: _watch,
+          host: widget.host,
+          now: now,
+          store: _store,
+          view: view,
+          composer: composer == null || view == null
+              ? null
+              : (consume) => ThreadComposer(
+                  model: composer,
+                  view: view,
+                  hint: marshalComposerHint,
+                  consume: consume,
+                  onOpenHost: widget.navigation.go,
+                  // Drawn once something is attached: until then the way to
+                  // attach is in the page's menu, and the field stands alone.
+                  referenceSlot: _model.references.isEmpty
+                      ? null
+                      : MarshalReferenceBar(model: _model, more: widget.more),
+                  referenceBlock: () => _model.referencePreview,
+                  onReferenceSent: _model.clearReferences,
                 ),
-              ),
-        permissions: _model.canReadAccess && own != null
-            ? (context) => MarshalPermissions(model: _model)
-            : null,
-        detailFor: _detailFor,
-        child: _childPanel(),
-      ),
+          accessory: _accessoryFor,
+          onOpenSubagent: widget.childThreadFor == null ? null : _openChild,
+          earlier: [
+            for (final task in _model.tasks)
+              if (task.id != own) task,
+          ],
+          onOpen: widget.navigation.go,
+          onAttach: composer == null
+              ? null
+              : () => unawaited(
+                  attachMarshalReference(
+                    context,
+                    model: _model,
+                    more: widget.more,
+                  ),
+                ),
+          permissions: _model.canReadAccess && own != null
+              ? (context) => MarshalPermissions(model: _model)
+              : null,
+          detailFor: _detailFor,
+          asks: asks,
+          onAnswer: widget.inbox?.answer,
+          child: _childPanel(),
+        );
+      },
     );
   }
 

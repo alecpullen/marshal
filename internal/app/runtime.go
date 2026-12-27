@@ -3215,6 +3215,32 @@ func marshalUserDirectionTarget(arguments map[string]any) string {
 	return b.String()
 }
 
+// userDirectionMargin is how long a receipt must still have to be presented
+// rather than refreshed.
+const userDirectionMargin = 10 * time.Second
+
+// currentUserDirection returns challenge while its receipt still has
+// userDirectionMargin left at now, and otherwise the fresh one its Refresh
+// answers with. It fails when the challenge cannot be refreshed, or when the
+// fresh one is for another tool or carries another summary: the person agreed
+// to the words they read and to nothing else.
+func currentUserDirection(ctx context.Context, challenge mcp.UserDirectionChallenge, now time.Time) (mcp.UserDirectionChallenge, error) {
+	if now.Add(userDirectionMargin).Before(challenge.ExpiresAt) {
+		return challenge, nil
+	}
+	if challenge.Refresh == nil {
+		return mcp.UserDirectionChallenge{}, errors.New("marshal studio: the confirmation lapsed and cannot be refreshed")
+	}
+	fresh, err := challenge.Refresh(ctx)
+	if err != nil {
+		return mcp.UserDirectionChallenge{}, err
+	}
+	if fresh.Tool != challenge.Tool || fresh.Summary != challenge.Summary {
+		return mcp.UserDirectionChallenge{}, errors.New("marshal studio: the refreshed confirmation is for another operation")
+	}
+	return fresh, nil
+}
+
 // confirmMarshalUserDirection asks the person, through the session's ordinary
 // approval path, to direct one operation the instance refused, records the
 // confirmation in the session's ledger and returns the receipt to present.
@@ -3246,9 +3272,13 @@ func confirmMarshalUserDirection(ctx context.Context, state *session.State, chal
 	if !requestMarshalUserDirectionApproval(ctx, state, action, target, challenge.Summary) {
 		return "", errors.New("marshal studio: the operation was not directed")
 	}
+	current, err := currentUserDirection(ctx, challenge, time.Now())
+	if err != nil {
+		return "", err
+	}
 	if _, err := state.ConfirmUserDirection(session.UserDirectionRequest{
-		ID:        challenge.Receipt,
-		ExpiresAt: challenge.ExpiresAt,
+		ID:        current.Receipt,
+		ExpiresAt: current.ExpiresAt,
 		ProjectID: projectID,
 		Action:    action,
 		Target:    target,

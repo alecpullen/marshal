@@ -85,13 +85,23 @@ func TestMarshalUserDirectionSessionUnverified(t *testing.T) {
 		t.Fatalf("a partly claimed association confirmed a receipt: %v", err)
 	}
 
-	// A confirmation for a project other than the verified one is refused
-	// rather than rebound to it.
+	// A verified session on project-1 records a confirmation for project-2: one
+	// session acts on several projects, and the bridge checks the receipt.
 	other := confirmation(now)
 	other.ProjectID = "project-2"
 	verified := userDirectionState(t, now, verifiedAssociation())
-	if _, err := verified.ConfirmUserDirection(other); !errors.Is(err, errUserDirectionUnverified) {
-		t.Fatalf("a confirmation for another project was recorded: %v", err)
+	if _, err := verified.ConfirmUserDirection(other); err != nil {
+		t.Fatalf("a confirmation for another project was refused: %v", err)
+	}
+	if _, ok := verified.TakeUserDirectionReceipt(other.ProjectID, other.Action, other.Target, other.RequestID); !ok {
+		t.Fatal("the confirmation for another project was not handed back for that project")
+	}
+	verified = userDirectionState(t, now, verifiedAssociation())
+	if _, err := verified.ConfirmUserDirection(other); err != nil {
+		t.Fatalf("confirm again: %v", err)
+	}
+	if _, ok := verified.TakeUserDirectionReceipt("project-1", other.Action, other.Target, other.RequestID); ok {
+		t.Fatal("a confirmation for project-2 was handed back for project-1")
 	}
 }
 

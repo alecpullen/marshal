@@ -144,7 +144,18 @@ type UserDirectionChallenge struct {
 	Tool      string
 	Arguments map[string]any
 	Summary   string
+
+	// Refresh sends the same request again without a receipt and returns the
+	// challenge it is answered with, for a confirmation that outlived its
+	// receipt. It answers ErrUserDirectionSettled when the request was not
+	// challenged again: the caller already holds that answer and must present
+	// nothing. Nil when the challenge came from no request.
+	Refresh func(ctx context.Context) (UserDirectionChallenge, error)
 }
+
+// ErrUserDirectionSettled says a refreshed request was answered without a
+// challenge, so there is nothing left to confirm.
+var ErrUserDirectionSettled = errors.New("mcp: the operation was answered without a confirmation")
 
 // userDirectionConfirm is WithUserDirectionConfirm's configured hook.
 type userDirectionConfirm struct {
@@ -344,6 +355,24 @@ func (c *HTTPClient) Call(ctx context.Context, method string, params, result any
 	challenge, ok := userDirectionChallengeOf(params, result)
 	if !ok {
 		return nil
+	}
+	challenge.Refresh = func(ctx context.Context) (UserDirectionChallenge, error) {
+		res, err := c.roundTrip(ctx, req, map[string]string{})
+		if err != nil {
+			return UserDirectionChallenge{}, err
+		}
+		if res.Error != nil {
+			return UserDirectionChallenge{}, &MCPError{Code: res.Error.Code, Message: res.Error.Message}
+		}
+		if err := decodeResult(res, result); err != nil {
+			return UserDirectionChallenge{}, err
+		}
+		fresh, ok := userDirectionChallengeOf(params, result)
+		if !ok {
+			return UserDirectionChallenge{}, ErrUserDirectionSettled
+		}
+		fresh.Refresh = nil
+		return fresh, nil
 	}
 	receipt, cerr := c.userDirection.confirm(ctx, challenge)
 	if cerr != nil || receipt == "" {

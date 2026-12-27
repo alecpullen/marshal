@@ -637,6 +637,106 @@ func TestMarshalStudioRealSessionWritesFollowTheAccessSurface(t *testing.T) {
 	})
 }
 
+// TestMarshalStudioRealSessionConfirmsAnApproval proves the whole confirmation
+// path against a real session and a real bridge: a user-directed approval is
+// parked as an approval on the session, answering it with the once decision
+// queues the draft under the verified user-directed origin, and denying it
+// leaves the draft untouched.
+func TestMarshalStudioRealSessionConfirmsAnApproval(t *testing.T) {
+	approveArgs := func(t *testing.T, projectID, itemID string) string {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"projectId": projectID, "itemId": itemID, "requestId": "studio-approve",
+			"expectedVersion": 1, "authority": "user_directed",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		decision   acpwire.ApprovalDecision
+		wantQueued bool
+	}{
+		{name: "approve once", decision: acpwire.ApprovalOnce, wantQueued: true},
+		{name: "deny", decision: acpwire.ApprovalDeny, wantQueued: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, root := studioProject(t)
+			b := newStudioBridge(t, home, root)
+			draft := b.seedDraft(t, "seeded-draft")
+			b.grant(t, bridge.MarshalFactoryAccess{
+				Read:              studioBool(true),
+				ApproveAndQueue:   studioBool(true),
+				ApprovalAuthority: studioString("user_directed"),
+			})
+
+			scripted := &studioProvider{script: []studioScript{{
+				marker: "ask to approve",
+				tool:   studioToolApprove,
+				args:   approveArgs(t, b.projectID, draft.ID),
+			}}}
+			modelSrv := httptest.NewServer(http.HandlerFunc(scripted.handler))
+			defer modelSrv.Close()
+
+			studioServedPass(t, home, root, modelSrv.URL, func(ctx context.Context, sess *service.Session) {
+				answered := make(chan error, 1)
+				go func() {
+					deadline := time.Now().Add(5 * time.Second)
+					for time.Now().Before(deadline) {
+						if approvals := sess.Pending().Approvals; len(approvals) > 0 {
+							answered <- sess.AnswerApproval(ctx, approvals[0].Key,
+								acpwire.ApprovalAnswer{Decision: tc.decision})
+							return
+						}
+						time.Sleep(time.Millisecond)
+					}
+					answered <- fmt.Errorf("the session was never asked to confirm the operation")
+				}()
+				if _, err := sess.Prompt(ctx, acpwire.PromptParams{Text: "ask to approve"}); err != nil {
+					t.Errorf("the turn: %v", err)
+				}
+				select {
+				case err := <-answered:
+					if err != nil {
+						t.Errorf("answer the approval: %v", err)
+					}
+				case <-time.After(time.Second):
+					t.Error("the approval was never answered")
+				}
+			})
+
+			stored, err := b.store.Get(draft.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantQueued {
+				if stored.State != "queued" {
+					t.Fatalf("the draft is %q after the approval, want queued", stored.State)
+				}
+				if len(stored.History) != 1 {
+					t.Fatalf("the approval journalled %d entries, want one", len(stored.History))
+				}
+				provenance := stored.History[0].Provenance
+				if provenance == nil {
+					t.Fatalf("the approval carries no provenance: %+v", stored.History[0])
+				}
+				if provenance.AuthorityOrigin != "verified_user_directed" {
+					t.Fatalf("the approval's authority origin = %q, want verified_user_directed",
+						provenance.AuthorityOrigin)
+				}
+			} else {
+				if stored.State != "draft" || len(stored.History) != 0 {
+					t.Fatalf("a denied approval left the draft %q with %d entries, want it untouched",
+						stored.State, len(stored.History))
+				}
+			}
+		})
+	}
+}
+
 // studioServed captures the service pair each pass serves, so the turn these
 // tests drive runs on the session launch built — not on a second one.
 type studioServed struct {

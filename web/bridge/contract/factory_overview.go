@@ -47,6 +47,22 @@ type FactoryItemOverview struct {
 	Steps   []FactoryOverviewStep   `json:"steps"`
 	Rounds  []FactoryOverviewRound  `json:"rounds"`
 	Workers []FactoryOverviewWorker `json:"workers"`
+	// Review is the item's Review part. It is absent once the item is over.
+	Review *FactoryOverviewReview `json:"review,omitempty"`
+}
+
+// FactoryOverviewReview is the item's Review part. It is absent once the item is over.
+type FactoryOverviewReview struct {
+	SkipIfClean bool `json:"skipIfClean"`
+	// Suggested says the plan asks for it.
+	Suggested bool `json:"suggested,omitempty"`
+	// CanChange is false once the item is ready.
+	CanChange bool `json:"canChange,omitempty"`
+	// Commands is what the factory will run itself; Unrunnable is what it cannot.
+	Commands   []string `json:"commands,omitempty"`
+	Unrunnable []string `json:"unrunnable,omitempty"`
+	// Line is what happened: skipped, or why a review runs anyway.
+	Line string `json:"line,omitempty"`
 }
 
 // FactoryOverviewNow is the one thing happening now.

@@ -165,6 +165,7 @@ func factorySummaryRound(r FactoryRound) FactoryRound {
 	}
 	r.Implementation = factorySummaryReport(r.Implementation)
 	r.Review = factorySummaryReport(r.Review)
+	r.PlanEvidence = nil
 	if r.Acceptance != nil {
 		acceptance := *r.Acceptance
 		acceptance.Findings = factorySummaryFindings(acceptance.Findings)
@@ -224,6 +225,7 @@ func factorySummaryEffects(item FactoryItem) []FactoryEffect {
 				outcome.Report = &contract.FactoryReport{Outcome: outcome.Report.Outcome}
 			}
 			outcome.ChangedPaths = nil
+			outcome.PlanEvidence = nil
 			e.Outcome = &outcome
 		}
 		out = append(out, e)

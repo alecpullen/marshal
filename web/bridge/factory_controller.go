@@ -11018,6 +11018,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplyRank(i, c, items, p, now)
 	case "set_priority":
 		return factoryApplySetPriority(i, c, p, items, now)
+	case "set_review":
+		return factoryApplySetReview(i, c, p, now)
 	case "set_edges":
 		return factoryApplySetEdges(i, c, view, now)
 	case "drop_need":

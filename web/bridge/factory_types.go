@@ -139,6 +139,16 @@ type (
 	FactoryCI = contract.FactoryCI
 	// FactoryReport is contract.FactoryReport.
 	FactoryReport = contract.FactoryReport
+	// FactoryReviewChoice is contract.FactoryReviewChoice.
+	FactoryReviewChoice = contract.FactoryReviewChoice
+	// FactoryPlanEvidence is contract.FactoryPlanEvidence.
+	FactoryPlanEvidence = contract.FactoryPlanEvidence
+	// FactoryReviewSkip is contract.FactoryReviewSkip.
+	FactoryReviewSkip = contract.FactoryReviewSkip
+	// FactoryPlanMatch is contract.FactoryPlanMatch.
+	FactoryPlanMatch = contract.FactoryPlanMatch
+	// FactoryReviewCommand is contract.FactoryReviewCommand.
+	FactoryReviewCommand = contract.FactoryReviewCommand
 	// FactoryStepReport is contract.FactoryStepReport.
 	FactoryStepReport = contract.FactoryStepReport
 	// FactoryStepCommit is contract.FactoryStepCommit.

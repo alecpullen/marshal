@@ -469,16 +469,17 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 		}
 	}
 	mode := "act"
-	auto := conf.ImplementerAuto
+	// Every implementer starts in Act without Auto, on any route: Act already
+	// allows its work in the checkout, and Auto would add System access to the
+	// whole computer.
+	auto := false
 	routing := conf.ImplementerRouting
 	if role == "implementer" {
 		// A pool that chose an agent for this spawn starts the worker on it
-		// (provider lists L5). The agent runs with Auto on whatever the item
-		// says, since an agent without it stops at its first command (L11).
+		// (provider lists L5).
 		if pooled := factoryEffectPoolRoute(item, effectID); pooled != nil {
 			if _, isAgent := factoryPoolAgentRoute(*pooled); isAgent {
 				routing = factoryPoolAgentRouting(*pooled)
-				auto = true
 			}
 		}
 	}
@@ -494,7 +495,6 @@ func (f *Fleet) spawnFactoryWorkerFrom(ctx context.Context, item FactoryItem, ro
 	subagents := approval.ImplementerSubagents
 	if role == "reviewer" {
 		mode = "ask"
-		auto = false
 		grant := true
 		verify = &grant
 		routing = factoryReviewerRouteFor(item, approval.Revision, 0, conf)

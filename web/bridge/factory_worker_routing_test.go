@@ -445,8 +445,8 @@ func TestFactoryFollowUpReviewerRoutingLifecycle(t *testing.T) {
 	})
 }
 
-// TestFactoryResumeRestoresTheApprovedMode: an implementer approved with Auto is
-// loaded in Act with Auto, and no verify key, as its spawn sends none.
+// TestFactoryResumeRestoresTheApprovedMode: an implementer approved with Auto
+// is loaded in Act without Auto, and no verify key, as its spawn sends none.
 func TestFactoryResumeRestoresTheApprovedMode(t *testing.T) {
 	f, _, parked := routedParkedWorkerWith(t, func(c *FactoryConfig) { c.ImplementerAuto = true })
 	tr := &captureTransport{}
@@ -458,8 +458,8 @@ func TestFactoryResumeRestoresTheApprovedMode(t *testing.T) {
 	if policy == nil {
 		t.Fatal("session/load carried no policy")
 	}
-	if policy["mode"] != "act" || policy["auto"] != true {
-		t.Fatalf("policy = %v, want act with auto", policy)
+	if policy["mode"] != "act" || policy["auto"] != false {
+		t.Fatalf("policy = %v, want act with Auto off", policy)
 	}
 	if _, ok := policy["verify"]; ok {
 		t.Fatalf("policy = %v, an implementer sends no verify key", policy)
@@ -545,7 +545,7 @@ func TestAFreshResumeSendsTheSameMode(t *testing.T) {
 		auto bool
 		want map[string]any
 	}{
-		{"implementer with auto", "implementer", true, map[string]any{"mode": "act", "auto": true}},
+		{"implementer with auto", "implementer", true, map[string]any{"mode": "act", "auto": false}},
 		{"implementer without auto", "implementer", false, map[string]any{"mode": "act", "auto": false}},
 		{"reviewer", "reviewer", true, map[string]any{"mode": "ask", "auto": false, "verify": true}},
 	} {
@@ -620,10 +620,10 @@ func TestAProcessRestartRestoresTheMode(t *testing.T) {
 	}
 }
 
-// TestAPooledSeatRestoresWithAuto: an implementer the pool started on an agent
-// is loaded with Auto on, whatever the item says, as its spawn ran it; a worker
-// on a model keeps the item's own Auto.
-func TestAPooledSeatRestoresWithAuto(t *testing.T) {
+// TestAPooledSeatRestoresWithoutAuto: an implementer the pool started on an
+// agent is loaded in Act without Auto, and so is a worker on a model, even when
+// the item's ImplementerAuto is true.
+func TestAPooledSeatRestoresWithoutAuto(t *testing.T) {
 	fx := newAgentWorkerFixture(t, externalAgentsAnswer(true, map[string]any{"claude": claudeEntry()}))
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
@@ -635,7 +635,7 @@ func TestAPooledSeatRestoresWithAuto(t *testing.T) {
 		t.Fatal(err)
 	}
 	approvals := loopItem().Approvals
-	approvals[0].Config.ImplementerAuto = false
+	approvals[0].Config.ImplementerAuto = true
 	seat := FactoryProviderPoolRoute{Model: "agent:claude/haiku", Thinking: "low"}
 	item, err := s.Update(created.ID, "prepare", created.Version, json.RawMessage(`{"kind":"prepare"}`), func(dst *FactoryItem) error {
 		dst.State = "repairing"
@@ -649,11 +649,11 @@ func TestAPooledSeatRestoresWithAuto(t *testing.T) {
 	fx.f.SetFactoryController(NewFactoryController(s, nil, time.Now))
 
 	seated := Agent{FactoryItemID: item.ID, FactoryRole: "implementer", FactorySpawnEffectID: "spawn-1"}
-	if got := fx.f.factoryRestorePolicy(seated); got == nil || got.Auto == nil || !*got.Auto || got.Mode != "act" {
-		t.Fatalf("a pooled seat's restore policy = %+v, want act with Auto on", got)
+	if got := fx.f.factoryRestorePolicy(seated); got == nil || got.Auto == nil || *got.Auto || got.Mode != "act" {
+		t.Fatalf("a pooled seat's restore policy = %+v, want act with Auto off", got)
 	}
 	modelled := Agent{FactoryItemID: item.ID, FactoryRole: "implementer", FactorySpawnEffectID: "spawn-2"}
-	if got := fx.f.factoryRestorePolicy(modelled); got == nil || got.Auto == nil || *got.Auto {
-		t.Fatalf("a model worker's restore policy = %+v, want Auto off as the item says", got)
+	if got := fx.f.factoryRestorePolicy(modelled); got == nil || got.Auto == nil || *got.Auto || got.Mode != "act" {
+		t.Fatalf("a model worker's restore policy = %+v, want act with Auto off", got)
 	}
 }

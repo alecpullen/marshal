@@ -3679,6 +3679,37 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 			}
 		}
 	}
+	if (kind == "review" || (kind == "spawn" && role == "reviewer")) && i.ReviewChoice != nil && i.ReviewChoice.SkipIfClean && len(i.Rounds) > 0 {
+		// The review option: a person chose to skip the review when the plan was
+		// followed and the checks passed. Every condition is worked out against
+		// the plan in force, on this exact head; anything else goes on to the
+		// normal review with the reason recorded once per head.
+		r := &i.Rounds[len(i.Rounds)-1]
+		if r.HeadSHA != "" {
+			reason := factoryReviewSkipBlocked(i, *r)
+			target := factoryConflictTarget(i, observed)
+			if target != "" && reason == "" {
+				reason = "the branch conflicts with its target"
+			}
+			ciState := factoryRoundCIState(i, *r)
+			switch {
+			case target != "" || reason != "" || (ciState != "waiting" && ciState != "passed"):
+				if reason == "" {
+					reason = "no check passed on this head"
+				}
+				factoryNoteReviewNotSkipped(&i, r.HeadSHA, reason, now)
+			case ciState == "waiting":
+				i.State = "checking"
+				return i, nil, nil
+			default:
+				r.ReviewSkip = &FactoryReviewSkip{HeadSHA: r.HeadSHA, At: now}
+				i.History = append(i.History, FactoryEvent{At: now, Kind: "review_skipped",
+					Message: "not reviewed, by your choice: every step done, only planned files changed, and the checks passed"})
+				kind = "set_ready"
+				role = ""
+			}
+		}
+	}
 	if kind == "review" || (kind == "spawn" && role == "reviewer") || (kind == "park" && role == "reviewer") {
 		// A conflict seen while the review is running is recorded and waits for
 		// the review's result; the next round carries the merge (design D3).
@@ -4553,7 +4584,13 @@ func factoryNotConvergingReason(i FactoryItem, reviews []factoryReviewed) string
 // not a review of a head that can be marked ready, unless a person accepted
 // exactly those findings at this head (design C1, C4).
 func factoryRoundReviewed(i FactoryItem, r FactoryRound) bool {
-	return factoryRoundReviewCovers(i, r) && factoryRoundReviewClears(i, r)
+	if factoryRoundReviewCovers(i, r) && factoryRoundReviewClears(i, r) {
+		return true
+	}
+	// A round whose review was skipped at this exact head, under the approval it
+	// still stands on, is ready without a review: the choice was the person's.
+	return r.ReviewSkip != nil && r.ReviewSkip.HeadSHA != "" && r.ReviewSkip.HeadSHA == r.HeadSHA &&
+		factoryRevisionCurrent(i, r.ApprovalRevision)
 }
 
 // factoryRoundReviewCovers reports whether the round's review reports on the head

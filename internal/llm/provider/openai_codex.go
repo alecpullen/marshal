@@ -41,6 +41,12 @@ const (
 	// token's namespaced claim.
 	codexAccountIDHeader = "ChatGPT-Account-ID"
 
+	// codexSessionHeader names the conversation. ChatGPT picks the machine
+	// that holds a conversation's cache from it (OpenAI's Codex client,
+	// codex-rs/core/src/client.rs), so without it a session's requests keep
+	// landing on cold ones.
+	codexSessionHeader = "session-id"
+
 	// codexAuthClaimPath is the namespaced claim holding the account id.
 	codexAuthClaimPath = "https://api.openai.com/auth"
 
@@ -337,6 +343,11 @@ func (p *OpenAICodex) post(ctx context.Context, req schema.ChatRequest, token st
 	httpReq.Header.Set(codexOriginatorHeader, codexOriginator)
 	if acct := accountIDFromAccessToken(token); acct != "" {
 		httpReq.Header.Set(codexAccountIDHeader, acct)
+	}
+	// The cache-affinity header is separate from the body key: it is sent
+	// even after the endpoint has rejected prompt_cache_key in the body.
+	if key := promptCacheKey(p.sessionID); key != "" {
+		httpReq.Header.Set(codexSessionHeader, key)
 	}
 
 	resp, err := p.httpClient.Do(httpReq)

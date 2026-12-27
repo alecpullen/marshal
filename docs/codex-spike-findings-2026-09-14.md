@@ -192,6 +192,16 @@ model (which 400'd for model reasons, not auth reasons), so the header's
 necessity is not fully isolated. Codex always sends it; the provider should
 too.
 
+**2026-12-28 — cache affinity (`session-id`):** OpenAI's Codex client sends
+the conversation id in a `session-id` header and notes in
+`codex-rs/core/src/client.rs` that "ChatGPT derives cache affinity from the
+Responses session-id header". Marshal now sends the same header, carrying the
+same hashed value as the body's `prompt_cache_key`
+(`docs/chatgpt-cache/feature-spec.md`, rules K1–K6). The four measured cache
+shares before the change were 2% (24,320 / 1,000,967 input tokens), 22%
+(764,160 / 3,547,135), 11% (244,480 / 2,236,611) and 19% (421,888 / 2,196,477).
+The effect of the header has not been measured yet.
+
 **Agree / differ vs Task 1 source notes:**
 
 | Claim | Source notes | Observed | Verdict |

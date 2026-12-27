@@ -41,10 +41,8 @@ are the screen, in the pictures in `mockups/`, and get their own plan once the p
 - **L9 Reports** are still structured on a Marshal model: a pool's agent routes are passed over when one is chosen.
 - **L10 Nothing else changes.** An approval keeps the routes it froze, so a provider added to a list is used by work approved
   afterwards. A pool with no agent route behaves exactly as today.
-- **L11 It runs without asking.** An implementer a pool puts on an agent runs with Auto on, whatever the item says, because an
-  agent without it stops at its first command until a person answers. Putting an agent in a list is the choice to allow that,
-  and the Order page says so where it is made. A pinned agent route keeps the item's own Auto setting,
-  except that a person who moves an approved item to an agent turns Auto on with that change.
+- **L11 It works in its own copy.** An implementer on an agent runs in Act without Auto, as every implementer does. Work in
+  its checkout needs no answer, and work outside it asks a person. The Order page says so where an agent is added.
 
 ## The Order page
 
@@ -56,7 +54,7 @@ are the screen, in the pictures in `mockups/`, and get their own plan once the p
   "runs slower".
 - **S4** *Add to this list* opens one sheet: the providers and agents of this host, with how full each is, then model and
   effort. One already in the list says so and cannot be chosen. Agents are not offered under *Reviews*. Choosing an
-  agent shows "Runs commands without asking you."
+  agent shows "Works in its own copy of the project, and asks before it works outside."
 - **S5** The row's menu changes its model and effort, moves it and removes it. The last row cannot be removed.
 - **S6** Under the lists: "Work you approve from now on can use a provider you add. An item already on Claude stays there unless
   Claude runs out."

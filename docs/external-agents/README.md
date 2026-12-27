@@ -491,13 +491,12 @@ session is told which project it works for, and the project's permission is what
 lets the agent run there, so nobody is asked to allow the checkout.
 
 Marshal's subagent settings do not apply to an external agent's worker: none are
-sent to it, and its prompt has no delegation section. An agent that asks before
-commands waits for a person to answer its requests unless the item has Auto on.
-A person who changes an approved item's implementer to an agent turns Auto on
-with it, and the item's history says so; changing it back to a Marshal model
-restores the Auto the item had. The factory's own route changes and an MCP
-client's never turn it on. A change to the agent or its options starts a new
-worker, as a route change already does.
+sent to it, and its prompt has no delegation section. Every implementer runs in
+Act without Auto, on an agent and on a Marshal model alike: work in its checkout
+needs no answer, and work outside it asks a person. A route change never turns
+Auto on. This is a check of commands, not a sandbox: a shell command that writes
+outside the checkout in some other way is not noticed. A change to the agent or
+its options starts a new worker, as a route change already does.
 
 A host's pool, the priority lists on the Order page, may also hold an agent
 route such as `agent:claude/haiku`, with `thinking` as the agent's effort. This
@@ -505,10 +504,9 @@ is for builds only: an implementer's start chooses the agent when the pool
 offers it and it has room, and keeps that worker on it for its life. When the
 agent runs out, a new implementer on another route takes the round, and the
 unfinished commits and changes in the first worker's checkout are carried into
-its checkout. An agent route runs with Auto on, whatever the item says, because
-an agent without it stops at its first command. A project must be trusted or
-allowed for the route to be used; otherwise the route is left out of the
-approval, and the pool's other routes stand. See
+its checkout. A project must be trusted or allowed for the route to be used;
+otherwise the route is left out of the approval, and the pool's other routes
+stand. See
 [`docs/provider-lists/feature-spec.md`](../provider-lists/feature-spec.md).
 
 A Claude worker loads the repository's own `CLAUDE.md`, settings and skills, and

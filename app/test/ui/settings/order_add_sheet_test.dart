@@ -96,7 +96,12 @@ void main() {
     );
     await tester.tap(find.text('Claude agent'));
     await tester.pumpAndSettle();
-    expect(find.text('Runs commands without asking you.'), findsOneWidget);
+    expect(
+      find.text(
+        'Works in its own copy of the project, and asks before it works outside.',
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Choose a model'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Haiku').last);

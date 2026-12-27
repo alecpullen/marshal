@@ -123,8 +123,7 @@ class _OrderSheetState extends State<_OrderSheet> {
     final ready = _provider != null && _model.isNotEmpty;
     final choice = _choice;
     final notes = [
-      if (widget.side == OrderSide.builds && (chosen?.agent ?? false))
-        'Runs commands without asking you.',
+      if (widget.side == OrderSide.builds && (chosen?.agent ?? false)) 'Works in its own copy of the project, and asks before it works outside.',
       if (chosen != null && chosen.model.isNotEmpty && !chosen.listed)
         'It runs this model in High, Normal and Low.',
     ];

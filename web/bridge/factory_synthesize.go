@@ -194,7 +194,10 @@ type factorySynthResponse struct {
 	// PlainSummary is what changed and what is left, in two plain sentences.
 	PlainSummary string `json:"plainSummary"`
 	// Steps is what the report says of each plan step, by number, each once.
-	Steps    []FactoryStepReport `json:"steps"`
+	Steps []FactoryStepReport `json:"steps"`
+	// PlanDifferences is what the report says about following the plan: nil
+	// when the report does not say, empty when the plan was followed exactly.
+	PlanDifferences []string `json:"planDifferences"`
 	Model    string              `json:"model"`
 	Attempts int                 `json:"attempts"`
 	// Usage is what the synthesis call spent; absent from an older host, which
@@ -1028,6 +1031,15 @@ func factoryApplyStepReport(report *FactoryReport, res factorySynthResponse, pla
 		steps = append(steps, FactoryStepReport{Number: step.Number, State: step.State})
 	}
 	report.Steps = steps
+	if res.PlanDifferences != nil {
+		differences := []string{}
+		for _, d := range res.PlanDifferences {
+			if t := strings.TrimSpace(d); t != "" {
+				differences = append(differences, t)
+			}
+		}
+		report.PlanMatch = &FactoryPlanMatch{Differences: differences}
+	}
 }
 
 // factoryReportFromSynthesisOCR is factoryReportFromSynthesis for a review

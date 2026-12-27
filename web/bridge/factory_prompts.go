@@ -2333,7 +2333,7 @@ const factoryImplementerFactoryStepsPrompt = "The factory's own steps: pushing y
 // factoryImplementerPlanStepsPrompt asks the implementer to name each plan step
 // it finishes and to account for every step in its report. It is fixed text, so
 // the prompt's prefix stays the same between steps.
-const factoryImplementerPlanStepsPrompt = "The plan's steps: commit once for each `## Task N` section you finish, and end that commit's message with a line `Plan-step: N`. In your report, say for every task number whether it is done or left. Also write two plain sentences under the heading \"In plain words\": what changed, for someone who has not read the code, and what is left, if anything.\n"
+const factoryImplementerPlanStepsPrompt = "The plan's steps: commit once for each `## Task N` section you finish, and end that commit's message with a line `Plan-step: N`. In your report, say for every task number whether it is done or left. Also write two plain sentences under the heading \"In plain words\": what changed, for someone who has not read the code, and what is left, if anything. Under the heading `Differences from the plan`, list anything you left out, added or did differently from the plan, or write `None`.\n"
 
 // factoryImplementerVisualPrompt makes looking at a visible change part of
 // building it (screens looked at, L1, L2): a fault its builder can see costs

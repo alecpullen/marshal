@@ -89,7 +89,7 @@ const (
 const synthesizeImplementerSchema = `{
   "type": "object",
   "additionalProperties": false,
-  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "leftForPerson", "narration", "roundNote", "findingResponses", "plainSummary", "steps"],
+  "required": ["outcome", "summary", "question", "reason", "choices", "personOnly", "remaining", "leftForPerson", "narration", "roundNote", "findingResponses", "plainSummary", "steps", "planDifferences"],
   "properties": {
     "outcome": {"type": "string", "enum": ["complete", "needs_input", "incomplete", "partial"]},
     "summary": {"type": "string"},
@@ -97,6 +97,7 @@ const synthesizeImplementerSchema = `{
     "reason": {"type": "string", "description": "Why the turn did not finish; required when outcome is incomplete or needs_input."},
     "roundNote": {"type": "string"},
     "plainSummary": {"type": "string"},
+    "planDifferences": {"type": "array", "items": {"type": "string"}},
     "steps": {
       "type": "array",
       "items": {
@@ -1054,6 +1055,15 @@ func synthesizeNormalizeStepReport(res *acpwire.SynthesizeReportResult, role, ou
 		return
 	}
 	res.PlainSummary = synthesizeTruncateRunes(strings.TrimSpace(res.PlainSummary), 500)
+	if res.PlanDifferences != nil {
+		kept := []string{}
+		for _, d := range res.PlanDifferences {
+			if t := strings.TrimSpace(d); t != "" {
+				kept = append(kept, t)
+			}
+		}
+		res.PlanDifferences = kept
+	}
 	allowed := make(map[int]bool, len(planSteps))
 	for _, step := range planSteps {
 		allowed[step.Number] = true
@@ -1665,6 +1675,7 @@ Rules:
 - Use outcome "complete" only when the turn finished the task. It needs a summary of what changed and a narration: issue (the problem the change solves) and approach (what the change does about it), plus existingBehaviour, alternatives, tradeoffs, choice, verification and limitations wherever the turn shows them.
 - If the turn wrote a separate short note on what this round did and why (a round note, beside the whole-change narration), copy it into roundNote in the turn's own words; otherwise leave roundNote empty. Never invent one for a round that wrote none.
 - If the turn wrote two plain sentences under "In plain words", copy them into plainSummary; otherwise leave it empty.
+- Copy each entry under "Differences from the plan" into planDifferences, and leave it empty when that part says none. When the turn has no such part, add one entry: "The report does not say whether the plan was followed."
 - For each step in the list of plan steps, add {"number", "state"} to steps: "done" when the turn says it finished that step, "left" when it says it did not. Leave a step out when the turn does not say. Never decide it from the plan alone.
 - When the turn was sent findings in a repair prompt (each with an id), transcribe its answer for every one into findingResponses: {"id": the id, "status": "fixed", "disputed", "deferred" or "unanswered", "where": what a fixed answer names as the commit or path:line, "reason": why a disputed or deferred answer says so} in the turn's own words. Use status "unanswered" for an id the report does not mention. Leave findingResponses empty when the turn was sent no findings.
 - Use outcome "partial" when the turn handed work back on purpose: it finished part of the plan, committed that work, and said what is left. It needs a non-empty summary of what it finished and a non-empty "remaining" list, one entry per piece of plan work still to do, in the turn's own words. "I stopped at task 2; tasks 2b and 3 remain" is partial. Say what remains as work, not as an apology.

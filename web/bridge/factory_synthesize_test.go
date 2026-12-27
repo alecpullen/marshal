@@ -1706,3 +1706,33 @@ func TestFactoryReportFromAnOlderHostHasNoSteps(t *testing.T) {
 		t.Fatalf("older host report = %+v", report)
 	}
 }
+
+func TestFactoryReportPlanMatchFromDifferences(t *testing.T) {
+	report, err := factoryReportFromSynthesis(factorySynthResponse{
+		Outcome: "complete", Summary: "did it",
+		Narration:       &factorySynthNarration{Issue: "i", Approach: "a"},
+		PlanDifferences: []string{"  skipped the last step ", "", "  "},
+	}, FactoryEffect{ID: "op1", Kind: "implement"}, "implementer", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.PlanMatch == nil {
+		t.Fatal("PlanMatch = nil, want the reported differences")
+	}
+	if len(report.PlanMatch.Differences) != 1 || report.PlanMatch.Differences[0] != "skipped the last step" {
+		t.Fatalf("differences = %#v, want the trimmed entry", report.PlanMatch.Differences)
+	}
+}
+
+func TestFactoryReportPlanMatchNilWhenNotSaid(t *testing.T) {
+	report, err := factoryReportFromSynthesis(factorySynthResponse{
+		Outcome: "complete", Summary: "did it",
+		Narration: &factorySynthNarration{Issue: "i", Approach: "a"},
+	}, FactoryEffect{ID: "op1", Kind: "implement"}, "implementer", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.PlanMatch != nil {
+		t.Fatalf("PlanMatch = %+v, want nil when the report did not say", report.PlanMatch)
+	}
+}

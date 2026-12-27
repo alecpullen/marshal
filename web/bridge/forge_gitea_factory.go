@@ -370,7 +370,7 @@ type giteaActionJob struct {
 // its one check to the status's own description and link instead of failing the
 // observation.
 func (g *giteaForge) ObserveFactoryCI(ctx context.Context, repo Repo, sha string, cred Credential) (FactoryCI, error) {
-	ci := FactoryCI{HeadSHA: sha, ObservedAt: time.Now().UTC()}
+	ci := FactoryCI{HeadSHA: sha, ObservedAt: time.Now().UTC(), Kinds: factoryForgeCheckKinds(g.product)}
 	if strings.TrimSpace(sha) == "" {
 		return ci, fmt.Errorf("missing head SHA")
 	}

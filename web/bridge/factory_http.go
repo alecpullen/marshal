@@ -1036,6 +1036,9 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 		if !factoryChecksSettled(item.Draft.Config) {
 			return FactoryItem{}, factoryChecksRefusal()
 		}
+		if err := a.factoryUnreportableChecksRefusal(item.Draft.Config); err != nil {
+			return FactoryItem{}, err
+		}
 		by := requestActor(ctx)
 		conf, moved, err := a.factoryApproverConfig(ctx, item.Draft.Config, by)
 		if err != nil {

@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -44,18 +45,59 @@ func stackMergeItem(t *testing.T, s *FactoryStore, now time.Time, title string, 
 	return saved
 }
 
-// stackMergeFixture opens a store and a controller over it.
-func stackMergeFixture(t *testing.T) (*FactoryStore, *FactoryController, time.Time) {
+// stackMergeStore opens an empty journal and its clock.
+func stackMergeStore(t *testing.T) (*FactoryStore, time.Time) {
 	t.Helper()
 	s, err := OpenFactoryStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
-	c := batchController(s, &batchForge{prs: map[int]FactoryPR{}}, nil, func() time.Time { return now })
+	return s, time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+}
+
+// stackMergeController builds a controller over the store with the given forge.
+func stackMergeController(s *FactoryStore, forge *batchForge, now time.Time) *FactoryController {
+	c := batchController(s, forge, forge, func() time.Time { return now })
 	c.admitAfterRecovery()
+	return c
+}
+
+// stackMergeFixture opens a store and a controller over it.
+func stackMergeFixture(t *testing.T) (*FactoryStore, *FactoryController, time.Time) {
+	t.Helper()
+	s, now := stackMergeStore(t)
+	c := stackMergeController(s, &batchForge{prs: map[int]FactoryPR{}}, now)
 	return s, c, now
+}
+
+// stackForge answers pull requests at the identity each ready item stands on.
+func stackMergeForge(items ...FactoryItem) *batchForge {
+	prs := map[int]FactoryPR{}
+	for _, it := range items {
+		pr := factoryStackItemPR(it)
+		prs[pr.Number] = pr
+	}
+	return &batchForge{prs: prs}
+}
+
+// stackEffectsAfter seeds one item with an anchor step and the steps that
+// followed a press, so the step rules can be exercised without a worker.
+func stackEffectsAfter(t *testing.T, s *FactoryStore, id string, now time.Time, after ...FactoryEffect) FactoryItem {
+	t.Helper()
+	current := currentItem(t, s, id)
+	effects := append([]FactoryEffect{{ID: "anchor", Kind: "set_ready", Status: "completed", Outcome: &FactoryOutcome{Confirmed: true}}}, after...)
+	saved, err := s.Update(id, fmt.Sprintf("effects-%s-%d", id, current.Version), current.Version, json.RawMessage(`{"effects":true}`), func(dst *FactoryItem) error {
+		dst.Effects = effects
+		if dst.Completion != nil && dst.Completion.Stack != nil {
+			dst.Completion.Stack.AfterEffect = "anchor"
+		}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
 }
 
 // stackMergeRequest builds the request a press sends for the named items, in
@@ -413,4 +455,345 @@ func hasHistoryKind(i FactoryItem, kind string) bool {
 		}
 	}
 	return false
+}
+
+// stackStepItem builds an in-memory waiting item and its view, for the pure
+// step rules.
+func stackStepItem(item, prev FactoryItem) factoryItemView {
+	return func(id string) (FactoryItem, bool) {
+		if id == item.ID {
+			return item, true
+		}
+		if id == prev.ID {
+			return prev, true
+		}
+		return FactoryItem{}, false
+	}
+}
+
+// waitingApproval shapes item as a waiting member of a stack whose previous
+// item is prev, merged, with the same approval.
+func waitingApproval(item, prev FactoryItem, id string) (FactoryItem, FactoryItem) {
+	pr := reviewedPR(2)
+	pr.HeadSHA = "head-b"
+	item.PRs = []FactoryPR{pr}
+	prevPR := reviewedPR(1)
+	prevPR.HeadSHA = "head-a"
+	prev.PRs = []FactoryPR{prevPR}
+	prev.Stack = nil
+	prevApprovals := []FactoryStackMergeItem{{ItemID: prev.ID, Title: prev.Title, Number: 1}, {ItemID: item.ID, Title: item.Title, Number: 2}}
+	prev.Completion = &FactoryCompletion{Stack: &FactoryStackMerge{ID: id, Strategy: "squash", Items: prevApprovals, Revision: 1, State: FactoryStackMergeMerged}}
+	item.Completion = &FactoryCompletion{Stack: &FactoryStackMerge{ID: id, Strategy: "squash", Items: prevApprovals, Revision: 1, State: FactoryStackMergeWaiting}}
+	return item, prev
+}
+
+func TestStackMergeGoesOnAfterACleanRebase(t *testing.T) {
+	s, now := stackMergeStore(t)
+	a := stackMergeItem(t, s, now, "a", 1, "r1")
+	b := stackMergeItem(t, s, now, "b", 2, "r2", a.ID)
+	forge := stackMergeForge(a, b)
+	c := stackMergeController(s, forge, now)
+	b = stackEffectsAfter(t, s, b.ID, now, FactoryEffect{ID: "restack", Kind: "restack", Status: "completed", Outcome: &FactoryOutcome{Confirmed: true, HeadSHA: "head-b", Report: &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-b"}}})
+	if _, err := c.AuthorizeStackMerge(stackMergeRequest(t, s, "req-1", a, b), nil); err != nil {
+		t.Fatal(err)
+	}
+	for n := 0; n < 6; n++ {
+		if err := c.advanceStackMerges(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.advanceCompletionBatches(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(forge.merges) != 2 {
+		t.Fatalf("merges = %d, want 2: %+v", len(forge.merges), forge.merges)
+	}
+	seen := map[int]int{}
+	for _, m := range forge.merges {
+		seen[m.Number]++
+	}
+	if seen[1] != 1 || seen[2] != 1 {
+		t.Fatalf("each pull request should merge once: %v", seen)
+	}
+	if got := currentItem(t, s, a.ID).Completion.Stack.State; got != FactoryStackMergeMerged {
+		t.Fatalf("first stack state = %s", got)
+	}
+	if got := currentItem(t, s, b.ID).Completion.Stack.State; got != FactoryStackMergeMerged {
+		t.Fatalf("second stack state = %s", got)
+	}
+}
+
+func TestStackMergeOfThree(t *testing.T) {
+	s, now := stackMergeStore(t)
+	a := stackMergeItem(t, s, now, "a", 1, "r1")
+	b := stackMergeItem(t, s, now, "b", 2, "r2", a.ID)
+	d := stackMergeItem(t, s, now, "c", 3, "r3", b.ID)
+	forge := stackMergeForge(a, b, d)
+	c := stackMergeController(s, forge, now)
+	if _, err := c.AuthorizeStackMerge(stackMergeRequest(t, s, "req-three", a, b, d), nil); err != nil {
+		t.Fatal(err)
+	}
+	for n := 0; n < 12; n++ {
+		if err := c.advanceStackMerges(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.advanceCompletionBatches(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(forge.merges) != 3 {
+		t.Fatalf("merges = %d, want 3", len(forge.merges))
+	}
+	order := []int{forge.merges[0].Number, forge.merges[1].Number, forge.merges[2].Number}
+	if strings.Trim(fmt.Sprint(order), "[]") != "1 2 3" {
+		t.Fatalf("merge order = %v, want 1 2 3", order)
+	}
+}
+
+func TestStackMergeWaitsForChecks(t *testing.T) {
+	item := FactoryItem{ID: "b", Title: "b", State: "ready", Effects: []FactoryEffect{
+		{ID: "anchor", Kind: "set_ready", Status: "completed", Outcome: &FactoryOutcome{Confirmed: true}},
+		{ID: "draft", Kind: "set_draft", Status: "dispatched"},
+	}}
+	prev := FactoryItem{ID: "a", Title: "a", State: "closed"}
+	item, prev = waitingApproval(item, prev, "stack-1")
+	item.Completion.Stack.AfterEffect = "anchor"
+	item.Approvals = []FactoryApproval{{Revision: 1}}
+	prev.Completion.Stack.Revision = 1
+	head, ok, reason := factoryStackMergeStep(stackStepItem(item, prev), item)
+	if head != "" || ok || reason != "" {
+		t.Fatalf("an open step should wait, got head=%q ok=%v reason=%q", head, ok, reason)
+	}
+	item.Effects[1].Status = "completed"
+	item.Effects[1].Outcome = &FactoryOutcome{Confirmed: true}
+	head, ok, reason = factoryStackMergeStep(stackStepItem(item, prev), item)
+	if !ok || head != "head-b" || reason != "" {
+		t.Fatalf("after the rebase completed: head=%q ok=%v reason=%q", head, ok, reason)
+	}
+}
+
+func TestStackMergeStops(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*FactoryItem, *FactoryItem)
+		want   string
+	}{
+		{
+			name: "changed rebase",
+			mutate: func(item, prev *FactoryItem) {
+				item.Effects = append(item.Effects, FactoryEffect{ID: "restack", Kind: "restack", Status: "completed", Outcome: &FactoryOutcome{Confirmed: true, HeadSHA: "head-b"}})
+			},
+			want: "The rebase changed what was reviewed",
+		},
+		{
+			name: "conflict",
+			mutate: func(item, prev *FactoryItem) {
+				item.Effects = append(item.Effects, FactoryEffect{ID: "restack", Kind: "restack", Status: "completed", Outcome: &FactoryOutcome{Confirmed: true, Error: "merging main conflicts in a.go"}})
+			},
+			want: "It needed more work",
+		},
+		{
+			name: "question",
+			mutate: func(item, prev *FactoryItem) {
+				item.Decision = &FactoryDecision{ID: "d", Kind: "question", Question: "why?", Reason: "why?"}
+			},
+			want: "question",
+		},
+		{
+			name: "hold",
+			mutate: func(item, prev *FactoryItem) {
+				item.Hold = &FactoryItemHold{ID: "h", State: contract.FactoryHoldInForce, Owner: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}, Reason: "busy"}
+			},
+			want: "held",
+		},
+		{
+			name: "new revision",
+			mutate: func(item, prev *FactoryItem) {
+				item.Approvals = []FactoryApproval{{Revision: 1}, {Revision: 2}}
+				item.Completion.Stack.Revision = 1
+			},
+			want: "approved revision changed",
+		},
+		{
+			name: "repair round",
+			mutate: func(item, prev *FactoryItem) {
+				item.Effects = append(item.Effects, FactoryEffect{ID: "review", Kind: "review", Status: "completed", Outcome: &FactoryOutcome{Confirmed: true}})
+			},
+			want: "It needed more work",
+		},
+		{
+			name: "scope lost",
+			mutate: func(item, prev *FactoryItem) {
+				item.Completion.Stack.AfterEffect = "gone"
+			},
+			want: "gone",
+		},
+		{
+			name: "previous stopped",
+			mutate: func(item, prev *FactoryItem) {
+				prev.Completion.Stack.State = FactoryStackMergeStopped
+				prev.Completion.Stack.Reason = "The rebase changed what was reviewed"
+			},
+			want: "a stopped",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			item := FactoryItem{ID: "b", Title: "b", State: "ready"}
+			prev := FactoryItem{ID: "a", Title: "a", State: "closed"}
+			item, prev = waitingApproval(item, prev, "stack-1")
+			item.Approvals = []FactoryApproval{{Revision: 1}}
+			prev.Approvals = []FactoryApproval{{Revision: 1}}
+			item.Completion.Stack.AfterEffect = "anchor"
+			item.Effects = []FactoryEffect{{ID: "anchor", Kind: "set_ready", Status: "completed", Outcome: &FactoryOutcome{Confirmed: true}}}
+			tc.mutate(&item, &prev)
+			_, ok, reason := factoryStackMergeStep(stackStepItem(item, prev), item)
+			if ok || reason == "" {
+				t.Fatalf("step = ok %v reason %q, want a stop", ok, reason)
+			}
+			if !strings.Contains(reason, tc.want) {
+				t.Fatalf("reason = %q, want it to name %q", reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestStackMergeStopEndsTheRest(t *testing.T) {
+	s, now := stackMergeStore(t)
+	a := stackMergeItem(t, s, now, "a", 1, "r1")
+	b := stackMergeItem(t, s, now, "b", 2, "r2", a.ID)
+	d := stackMergeItem(t, s, now, "c", 3, "r3", b.ID)
+	forge := stackMergeForge(a, b, d)
+	c := stackMergeController(s, forge, now)
+	if _, err := c.AuthorizeStackMerge(stackMergeRequest(t, s, "req-stop", a, b, d), nil); err != nil {
+		t.Fatal(err)
+	}
+	// Let the first merge complete, then hold the second so it stops.
+	if err := c.advanceCompletionBatches(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mustUpdate(t, s, b.ID, now, func(dst *FactoryItem) {
+		dst.Hold = &FactoryItemHold{ID: "h", State: contract.FactoryHoldInForce, Owner: contract.Actor{Kind: contract.ActorPerson, Name: "alice"}, Reason: "busy"}
+	})
+	if err := c.advanceStackMerges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	savedB := currentItem(t, s, b.ID)
+	savedC := currentItem(t, s, d.ID)
+	if savedB.Completion.Stack.State != FactoryStackMergeStopped {
+		t.Fatalf("second item = %+v, want stopped", savedB.Completion.Stack)
+	}
+	if savedC.Completion.Stack.State != FactoryStackMergeStopped {
+		t.Fatalf("third item = %+v, want stopped", savedC.Completion.Stack)
+	}
+	if !strings.Contains(savedC.Completion.Stack.Reason, savedB.Title) {
+		t.Fatalf("third item's reason %q does not name %q", savedC.Completion.Stack.Reason, savedB.Title)
+	}
+}
+
+func TestStackMergeSurvivesARestart(t *testing.T) {
+	s, now := stackMergeStore(t)
+	a := stackMergeItem(t, s, now, "a", 1, "r1")
+	b := stackMergeItem(t, s, now, "b", 2, "r2", a.ID)
+	forge := stackMergeForge(a, b)
+	c := stackMergeController(s, forge, now)
+	if _, err := c.AuthorizeStackMerge(stackMergeRequest(t, s, "req-restart", a, b), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.advanceCompletionBatches(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh controller over the same journal continues the approval.
+	restarted := stackMergeController(s, forge, now)
+	for n := 0; n < 8; n++ {
+		if err := restarted.advanceStackMerges(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := restarted.advanceCompletionBatches(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[int]int{}
+	for _, m := range forge.merges {
+		seen[m.Number]++
+	}
+	if seen[1] != 1 || seen[2] != 1 {
+		t.Fatalf("each pull request should merge once across a restart: %v", seen)
+	}
+}
+
+func TestStackMergeUnfinishedApproval(t *testing.T) {
+	item := FactoryItem{ID: "b", Title: "b", State: "ready", Approvals: []FactoryApproval{{Revision: 1}}}
+	prev := FactoryItem{ID: "a", Title: "a", State: "ready"}
+	item, prev = waitingApproval(item, prev, "stack-1")
+	prev.Completion = nil // the first item's write never landed
+	_, ok, reason := factoryStackMergeStep(stackStepItem(item, prev), item)
+	if ok || reason == "" || !strings.Contains(reason, "a") {
+		t.Fatalf("step = ok %v reason %q, want a stop naming a", ok, reason)
+	}
+}
+
+func TestStackMergeCommandEndsIt(t *testing.T) {
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	item := FactoryItem{ID: "b", Title: "b", State: "ready"}
+	prev := FactoryItem{ID: "a", Title: "a"}
+	item, prev = waitingApproval(item, prev, "stack-1")
+	factoryStopStackMerge(&item, "retry", now)
+	if item.Completion.Stack.State != FactoryStackMergeStopped {
+		t.Fatalf("retry left the stack %s", item.Completion.Stack.State)
+	}
+	if !strings.Contains(item.Completion.Stack.Reason, "retry, so the stack will not merge it by itself.") {
+		t.Fatalf("retry reason = %q", item.Completion.Stack.Reason)
+	}
+	other := FactoryItem{ID: "c", Title: "c", State: "ready"}
+	other, prev = waitingApproval(other, prev, "stack-1")
+	factoryStopStackMerge(&other, "rank", now)
+	if other.Completion.Stack.State != FactoryStackMergeWaiting {
+		t.Fatalf("rank stopped the stack: %s", other.Completion.Stack.State)
+	}
+}
+
+func TestStackMergeStopsWhenTheBatchStops(t *testing.T) {
+	cases := []struct {
+		name string
+		ci   *FactoryCI
+		merr error
+	}{
+		{name: "failed check", ci: &FactoryCI{HeadSHA: "head-a", Complete: true, Checks: []FactoryCheck{{Key: FactoryCheckKey{Kind: "check"}, SHA: "head-a", Status: "completed", Conclusion: "failure"}}}},
+		{name: "forge refuses", merr: ErrFactoryMergeRejected},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, now := stackMergeStore(t)
+			a := stackMergeItem(t, s, now, "a", 1, "r1")
+			b := stackMergeItem(t, s, now, "b", 2, "r2", a.ID)
+			forge := stackMergeForge(a, b)
+			forge.ci = tc.ci
+			forge.mergeErr = tc.merr
+			c := stackMergeController(s, forge, now)
+			if _, err := c.AuthorizeStackMerge(stackMergeRequest(t, s, "req-batch-stop", a, b), nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.advanceCompletionBatches(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.advanceStackMerges(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			savedA := currentItem(t, s, a.ID)
+			savedB := currentItem(t, s, b.ID)
+			if savedA.Completion.Stack.State != FactoryStackMergeStopped {
+				t.Fatalf("first item = %+v, want stopped", savedA.Completion.Stack)
+			}
+			if savedA.Completion.Stack.Reason == "" {
+				t.Fatalf("the stop carries no reason")
+			}
+			if savedB.Completion.Stack.State != FactoryStackMergeStopped {
+				t.Fatalf("second item = %+v, want stopped", savedB.Completion.Stack)
+			}
+			if !strings.Contains(savedB.Completion.Stack.Reason, savedA.Title) {
+				t.Fatalf("second reason %q does not name %q", savedB.Completion.Stack.Reason, savedA.Title)
+			}
+		})
+	}
 }

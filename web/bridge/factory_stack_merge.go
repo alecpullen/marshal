@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -639,4 +640,282 @@ func (c *FactoryController) StopStackMerge(id string, p *factoryPrincipal) (Fact
 		answer.Items = append(answer.Items, it)
 	}
 	return answer, nil
+}
+
+// factoryStackItemMerged reports whether the item's own pull request has merged:
+// its approval says so, its state is closed, or its delivery pull request is
+// merged on the forge.
+func factoryStackItemMerged(i FactoryItem) bool {
+	if c := factoryCompletionOf(i); c.Stack != nil && c.Stack.State == FactoryStackMergeMerged {
+		return true
+	}
+	if i.State == "closed" {
+		return true
+	}
+	return factoryNeedMerged(i)
+}
+
+// factoryStackMergeStep is what an item that waits does now: go on waiting (ok
+// false, reason ""), be merged at head (ok true), or stop with a reason.
+func factoryStackMergeStep(view factoryItemView, i FactoryItem) (head string, ok bool, reason string) {
+	approval := factoryCompletionOf(i).Stack
+	if approval == nil {
+		return "", false, "It is not part of a stack merge."
+	}
+	idx := -1
+	for n, it := range approval.Items {
+		if it.ItemID == i.ID {
+			idx = n
+			break
+		}
+	}
+	if idx <= 0 {
+		return "", false, "It is not waiting on an earlier item."
+	}
+	prevItem := approval.Items[idx-1]
+	prev, found := factoryEdgeTarget(view, prevItem.ItemID)
+	if !found {
+		return "", false, prevItem.Title + " is no longer in this factory."
+	}
+	prevApproval := factoryCompletionOf(prev).Stack
+	if prevApproval == nil || prevApproval.ID != approval.ID {
+		return "", false, prevItem.Title + " no longer holds this stack merge."
+	}
+	if prevApproval.State == FactoryStackMergeStopped {
+		return "", false, prevItem.Title + " stopped, so this item stopped with it."
+	}
+	if factoryHeld(i) {
+		return "", false, "It is held."
+	}
+	if i.Decision != nil {
+		return "", false, "It has a question waiting for a person."
+	}
+	if i.State == "stopped" || i.State == "closed" {
+		return "", false, "It is " + i.State + "."
+	}
+	if factoryStackMergeRevision(i) != approval.Revision {
+		return "", false, "The approved revision changed."
+	}
+	anchor := -1
+	if approval.AfterEffect != "" {
+		found := false
+		for n, e := range i.Effects {
+			if e.ID == approval.AfterEffect {
+				anchor, found = n, true
+				break
+			}
+		}
+		if !found {
+			return "", false, "The step the press was made at is gone."
+		}
+	}
+	open := false
+	for n := anchor + 1; n < len(i.Effects); n++ {
+		e := i.Effects[n]
+		switch e.Kind {
+		case "set_draft", "resume", "park", "set_ready", "restack", "update":
+		default:
+			return "", false, "It needed more work."
+		}
+		if e.Status == "completed" {
+			if e.Outcome == nil || e.Outcome.Error != "" {
+				return "", false, "It needed more work."
+			}
+			if (e.Kind == "restack" || e.Kind == "update") && e.Outcome.Report == nil {
+				return "", false, "The rebase changed what was reviewed"
+			}
+			continue
+		}
+		if e.Status == "failed" {
+			return "", false, "It needed more work."
+		}
+		open = true
+	}
+	if !factoryStackItemMerged(prev) {
+		return "", false, ""
+	}
+	if i.State != "ready" {
+		return "", false, ""
+	}
+	if open {
+		return "", false, ""
+	}
+	if err := factoryMergeOrderRefusal(i); err != nil {
+		return "", false, ""
+	}
+	h := factoryStackItemPR(i).HeadSHA
+	if h == "" {
+		return "", false, ""
+	}
+	return h, true, ""
+}
+
+// advanceStackMerges moves every open approval one step.
+func (c *FactoryController) advanceStackMerges(ctx context.Context) error {
+	if c == nil || c.store == nil {
+		return nil
+	}
+	items := c.store.List()
+	sort.SliceStable(items, func(a, b int) bool { return factoryRankLess(items[a], items[b]) })
+	for _, item := range items {
+		completion := factoryCompletionOf(item)
+		stack := completion.Stack
+		if stack == nil {
+			continue
+		}
+		switch stack.State {
+		case FactoryStackMergeMerging:
+			if err := c.settleStackMerge(item); err != nil {
+				return err
+			}
+		case FactoryStackMergeWaiting:
+			if err := c.advanceStackMergeWaiting(ctx, item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// settleStackMerge moves an item whose merge was authorized to merged when its
+// batch completed and to stopped when its batch stopped.
+func (c *FactoryController) settleStackMerge(item FactoryItem) error {
+	completion := factoryCompletionOf(item)
+	stack := completion.Stack
+	if stack == nil || stack.State != FactoryStackMergeMerging {
+		return nil
+	}
+	merged := factoryStackItemMerged(item)
+	reason := ""
+	if !merged && completion.Batch != nil {
+		switch completion.Batch.State {
+		case "complete":
+			merged = true
+		case "stopped":
+			reason = "The merge stopped."
+			for _, s := range completion.Batch.Steps {
+				if s.State == "failed" || s.State == "uncertain" {
+					if strings.TrimSpace(s.Result) != "" {
+						reason = s.Result
+					}
+					break
+				}
+			}
+		}
+	}
+	if !merged && reason == "" {
+		return nil
+	}
+	now := c.now()
+	_, err := c.internalUpdate(item, "stack_merge_settle", func(dst *FactoryItem) error {
+		comp := factoryCompletionOf(*dst)
+		if comp.Stack == nil || comp.Stack.ID != stack.ID || comp.Stack.State != FactoryStackMergeMerging {
+			return ErrFactoryConflict
+		}
+		if merged {
+			comp.Stack.State = FactoryStackMergeMerged
+		} else {
+			comp.Stack.State = FactoryStackMergeStopped
+			comp.Stack.Reason = reason
+			dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventStackStopped, Message: reason})
+		}
+		dst.Completion = &comp
+		return nil
+	})
+	if errors.Is(err, ErrFactoryConflict) {
+		return nil
+	}
+	return err
+}
+
+// advanceStackMergeWaiting moves one waiting item one step: stop it, leave it
+// waiting, or authorize its merge on its own head.
+func (c *FactoryController) advanceStackMergeWaiting(ctx context.Context, item FactoryItem) error {
+	view := c.factoryNeedView()
+	head, ok, reason := factoryStackMergeStep(view, item)
+	now := c.now()
+	if reason != "" {
+		_, err := c.internalUpdate(item, "stack_merge_stop", func(dst *FactoryItem) error {
+			comp := factoryCompletionOf(*dst)
+			if comp.Stack == nil || comp.Stack.State != FactoryStackMergeWaiting {
+				return ErrFactoryConflict
+			}
+			comp.Stack.State = FactoryStackMergeStopped
+			comp.Stack.Reason = reason
+			dst.Completion = &comp
+			dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventStackStopped, Message: reason})
+			return nil
+		})
+		if errors.Is(err, ErrFactoryConflict) {
+			return nil
+		}
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	_, err := c.internalUpdate(item, "stack_merge_go_on", func(dst *FactoryItem) error {
+		comp := factoryCompletionOf(*dst)
+		if comp.Stack == nil || comp.Stack.State != FactoryStackMergeWaiting {
+			return ErrFactoryConflict
+		}
+		own := factoryStackItemPR(*dst)
+		for n := range comp.Links {
+			if comp.Links[n].PR.Number == own.Number && factoryForgeID(comp.Links[n].PR) == factoryForgeID(own) {
+				comp.Links[n].PR.HeadSHA = head
+				comp.Links[n].PR.BaseRef = own.BaseRef
+			}
+		}
+		dst.Completion = &comp
+		cmd := FactoryCommand{
+			RequestID: "stack-" + comp.Stack.ID + "-" + dst.ID,
+			Kind:      "merge_and_complete",
+			Completion: &FactoryCompletionCommand{
+				PRs:           factoryMergeProbePRs(*dst),
+				Strategy:      comp.Stack.Strategy,
+				CompleteAfter: true,
+			},
+		}
+		if applyErr := factoryApplyMergeCommand(dst, cmd, nil, now); applyErr != nil {
+			after := factoryCompletionOf(*dst)
+			if after.Stack != nil {
+				after.Stack.State = FactoryStackMergeStopped
+				after.Stack.Reason = applyErr.Error()
+				dst.Completion = &after
+			}
+			dst.History = append(dst.History, FactoryEvent{At: now, Kind: factoryEventStackStopped, Message: applyErr.Error()})
+			return nil
+		}
+		after := factoryCompletionOf(*dst)
+		after.Stack.State = FactoryStackMergeMerging
+		dst.Completion = &after
+		dst.History = append(dst.History, FactoryEvent{
+			At:      now,
+			Kind:    factoryEventStackGoesOn,
+			Message: fmt.Sprintf("the stack merge of %s goes on: merging #%d on its own head %s without a new press", comp.Stack.At.UTC().Format(time.RFC3339), own.Number, factorySeedShortSHA(head)),
+		})
+		return nil
+	})
+	if errors.Is(err, ErrFactoryConflict) {
+		return nil
+	}
+	return err
+}
+
+// factoryStopStackMerge ends the item's waiting approval inside a command's own
+// write. It does nothing for a kind factoryMergeCarryKeeps names.
+func factoryStopStackMerge(i *FactoryItem, kind string, now time.Time) {
+	if factoryMergeCarryKeeps[kind] {
+		return
+	}
+	if i == nil || i.Completion == nil || i.Completion.Stack == nil {
+		return
+	}
+	if i.Completion.Stack.State != FactoryStackMergeWaiting {
+		return
+	}
+	reason := fmt.Sprintf("%s, so the stack will not merge it by itself.", kind)
+	i.Completion.Stack.State = FactoryStackMergeStopped
+	i.Completion.Stack.Reason = reason
+	i.History = append(i.History, FactoryEvent{At: now, Kind: factoryEventStackStopped, Message: reason})
 }

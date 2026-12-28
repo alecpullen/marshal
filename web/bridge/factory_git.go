@@ -1280,6 +1280,60 @@ func (g *factoryGit) HeadDescent(ctx context.Context, item FactoryItem, oldHead,
 	return g.BaseDescent(ctx, item, oldHead, newHead)
 }
 
+// MergedTarget reports whether newHead is only a clean merge of branch into oldHead.
+func (g *factoryGit) MergedTarget(ctx context.Context, item FactoryItem, oldHead, newHead, branch string) bool {
+	if g == nil || g.fleet == nil || g.fleet.git == nil || g.fleet.ws == nil || g.fleet.creds == nil || branch == "" || !factoryCommitPattern.MatchString(oldHead) || !factoryCommitPattern.MatchString(newHead) {
+		return false
+	}
+	repo, ok := g.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return false
+	}
+	cred, err := g.fleet.creds.Resolve(ctx, DefaultOwnerID, repo.CredRef)
+	if err != nil {
+		return false
+	}
+	mirror, err := g.fleet.git.EnsureMirrorCapped(ctx, g.fleet.stateDir, repo.URL, cred, g.fleet.limits.MaxCloneMB<<20)
+	if err != nil {
+		return false
+	}
+	fetch := func(name string) bool {
+		ref := "refs/heads/" + name
+		if _, err := g.git(ctx, mirror, "check-ref-format", ref); err != nil {
+			return false
+		}
+		_, err := g.fleet.git.runCtx(ctx, mirror, cred, "fetch", "origin", "+"+ref+":"+ref)
+		return err == nil
+	}
+	for _, head := range []string{oldHead, newHead} {
+		if _, err := g.git(ctx, mirror, "cat-file", "-e", head+"^{commit}"); err != nil {
+			branch := item.Branch
+			if len(item.PRs) > 0 && item.PRs[len(item.PRs)-1].HeadRef != "" {
+				branch = item.PRs[len(item.PRs)-1].HeadRef
+			}
+			if !fetch(branch) {
+				return false
+			}
+			break
+		}
+	}
+	out, err := g.git(ctx, mirror, "rev-list", "--parents", "-n", "1", newHead)
+	parents := strings.Fields(out)
+	if err != nil || len(parents) != 3 || parents[1] != oldHead || !fetch(branch) {
+		return false
+	}
+	if _, err := g.git(ctx, mirror, "merge-base", "--is-ancestor", parents[2], "refs/heads/"+branch); err != nil {
+		return false
+	}
+	merged, err := g.git(ctx, mirror, "merge-tree", "--write-tree", oldHead, parents[2])
+	if err != nil {
+		return false
+	}
+	mergedTree, _, _ := strings.Cut(strings.TrimSpace(merged), "\n")
+	tree, err := g.git(ctx, mirror, "rev-parse", newHead+"^{tree}")
+	return err == nil && mergedTree == strings.TrimSpace(tree)
+}
+
 // holdCommits answers how many commits the branch added since oldHead and their
 // subject lines, at most 20, from the repository's mirror. A mirror or range
 // git cannot read answers none, so the release still applies with what the

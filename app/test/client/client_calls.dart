@@ -412,6 +412,9 @@ const Map<String, String> clientCalls = {
   'planUsage':
       'requests only: no screen reads it yet, and a reading needs a provider '
       'with a usage reader the fixture does not configure',
+  'chooseProviderShare':
+      'requests only: no screen reads it yet, and a reading needs a provider '
+      'with a usage reader the fixture does not configure',
   'prune':
       'requests only: pruning reclaims mirrors and work directories a '
       'fixture does not create',

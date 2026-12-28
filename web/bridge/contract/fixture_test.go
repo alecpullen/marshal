@@ -349,10 +349,13 @@ var fixtureTypes = map[string]reflect.Type{
 	"UsageTotals": reflect.TypeOf(UsageTotals{}),
 	// providerusage.go — what each subscription plan has left (subscription
 	// usage plan 2).
-	"ProviderUsage":       reflect.TypeOf(ProviderUsage{}),
-	"ProviderUsageAnswer": reflect.TypeOf(ProviderUsageAnswer{}),
-	"UsageBalance":        reflect.TypeOf(UsageBalance{}),
-	"UsageWindow":         reflect.TypeOf(UsageWindow{}),
+	"ProviderUsage":        reflect.TypeOf(ProviderUsage{}),
+	"ProviderUsageAnswer":  reflect.TypeOf(ProviderUsageAnswer{}),
+	"ProviderDay":          reflect.TypeOf(ProviderDay{}),
+	"ProviderDayUse":       reflect.TypeOf(ProviderDayUse{}),
+	"ProviderShareRequest": reflect.TypeOf(ProviderShareRequest{}),
+	"UsageBalance":         reflect.TypeOf(UsageBalance{}),
+	"UsageWindow":          reflect.TypeOf(UsageWindow{}),
 	// notifications.go — where Marshal reaches the user.
 	"NotifyConfig":     reflect.TypeOf(NotifyConfig{}),
 	"NotifyEvent":      reflect.TypeOf(NotifyEvent("")),

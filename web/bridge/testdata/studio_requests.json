@@ -236,6 +236,16 @@
     "body": []
   },
   {
+    "method": "chooseProviderShare",
+    "http": "POST",
+    "path": "/api/models/usage/share",
+    "query": [],
+    "body": [
+      "action",
+      "provider"
+    ]
+  },
+  {
     "method": "ciHistory",
     "http": "GET",
     "path": "/api/automations/ci/history",

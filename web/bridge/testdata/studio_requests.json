@@ -102,6 +102,15 @@
     ]
   },
   {
+    "method": "answerThreadQuestions",
+    "http": "POST",
+    "path": "/api/threads/thread-1/questions/set-1/answers",
+    "query": [],
+    "body": [
+      "answers"
+    ]
+  },
+  {
     "method": "applySkillDraft",
     "http": "POST",
     "path": "/api/library/skills/drafts/apply",

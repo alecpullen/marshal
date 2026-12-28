@@ -258,6 +258,20 @@ class BridgeClient {
         body: message,
       );
 
+  /// POST /api/threads/{id}/questions/{set}/answers: answers the questions a
+  /// thread's agent left for the person.
+  Future<Thread> answerThreadQuestions(
+    String id,
+    String set,
+    ThreadAnswersRequest request,
+  ) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}'
+    '/questions/${Uri.encodeComponent(set)}/answers',
+    Thread.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
   /// POST /api/threads/{id}/resend: sends the thread's failed message again.
   Future<Thread> resendThreadMessage(String id, ThreadResendRequest request) =>
       _objectOf(

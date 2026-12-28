@@ -1357,6 +1357,20 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     () => c.threadDocument('thread-1', 'document-1', version: 1),
   );
   await r.call(
+    'answerThreadQuestions',
+    () => c.answerThreadQuestions(
+      'thread-1',
+      'set-1',
+      const ThreadAnswersRequest(
+        answers: [
+          ThreadQuestionAnswer(id: 'q-1', choice: 0),
+          ThreadQuestionAnswer(id: 'q-2', text: 'a text'),
+          ThreadQuestionAnswer(id: 'q-3', decide: true),
+        ],
+      ),
+    ),
+  );
+  await r.call(
     'pressThreadReady',
     () => c.pressThreadReady(
       'thread-1',

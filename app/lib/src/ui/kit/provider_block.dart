@@ -195,7 +195,7 @@ class ProviderBlock extends StatelessWidget {
           Expanded(child: mid),
           const SizedBox(width: Space.s8),
           SizedBox(
-            width: scaler.scale(Space.s32 * 2),
+            width: scaler.scale(Space.s32 + Space.s12),
             child: Text(
               value,
               textAlign: TextAlign.end,

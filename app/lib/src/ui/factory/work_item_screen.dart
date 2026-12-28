@@ -1262,17 +1262,21 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                       ],
                       Row(
                         children: [
-                          Pill(
-                            [
-                              word,
-                              // A merge is seconds long and has no age.
-                              if (!discarded && item.mergePhase == null)
-                                relativeAge(since, _now),
-                            ].join(' '),
-                            status: status,
+                          Flexible(
+                            flex: 3,
+                            child: Pill(
+                              [
+                                word,
+                                // A merge is seconds long and has no age.
+                                if (!discarded && item.mergePhase == null)
+                                  relativeAge(since, _now),
+                              ].join(' '),
+                              status: status,
+                            ),
                           ),
                           const SizedBox(width: Space.s8),
                           Flexible(
+                            flex: 2,
                             child: CutText(
                               where,
                               maxLines: 1,

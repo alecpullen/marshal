@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import '../../client/contract.g.dart' show FactoryItem;
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
@@ -787,7 +786,15 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           : null,
       onChangeShareModel: shareHold == null || !shareModelAvailable
           ? null
-          : () => unawaited(_changeShareModel(context, host, item, shareRole)),
+          : () => unawaited(
+              _changeShareModel(
+                context,
+                host,
+                item.id,
+                routesOf(item),
+                shareRole,
+              ),
+            ),
       shareWindow: (shareDay?.window ?? 'week').toLowerCase(),
       shareUntil: shareDay == null
           ? null
@@ -810,19 +817,20 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
   Future<void> _changeShareModel(
     BuildContext context,
     String host,
-    FactoryItem item,
+    String id,
+    Map<RouteRole, RouteSpec> current,
     RouteRole role,
   ) async {
     await showRouteChangeSheet(
       context,
       RouteChangeSheet(
         title: RouteChangeSheet.itemTitle,
-        current: routesOf(item),
+        current: current,
         itemCount: 1,
         models: _models,
         initialRole: role,
         onSubmit: (roles) async {
-          await widget.factory.repointItem(host, item.id, roles: roles);
+          await widget.factory.repointItem(host, id, roles: roles);
           await widget.factory.refresh(host);
           return const RouteChangeReport(
             changed: 1,

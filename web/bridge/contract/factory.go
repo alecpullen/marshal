@@ -485,12 +485,29 @@ type FactoryNitSecondLook struct {
 	Raised  bool    `json:"raised"`
 }
 
+// FactoryIssueRef is the forge issue a draft was planned from.
+type FactoryIssueRef struct {
+	RepoID string `json:"repoId"`
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	URL    string `json:"url,omitempty"`
+	// Digest is a SHA-256 of the title and the body as they were planned.
+	Digest string `json:"digest,omitempty"`
+	// Comments is how many comments there were.
+	Comments int `json:"comments,omitempty"`
+	// Closes says this draft's pull request closes the issue. A draft that is
+	// only part of the work leaves it false.
+	Closes bool `json:"closes,omitempty"`
+}
+
 type FactoryCreate struct {
 	RequestID string        `json:"requestId"`
 	Title     string        `json:"title"`
 	Plan      string        `json:"plan"`
 	Spec      string        `json:"spec"`
 	Config    FactoryConfig `json:"config"`
+	// Issue is the issue this draft was planned from.
+	Issue *FactoryIssueRef `json:"issue,omitempty"`
 	// EditSnapshot is the reviewed selection a planner handoff bound to this
 	// draft. It is optional and absent on every draft a Studio surface creates,
 	// so those journals keep their bytes. The field is a pointer because

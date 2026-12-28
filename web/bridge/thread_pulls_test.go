@@ -28,6 +28,9 @@ func (f *threadPullsFakeForge) GetIssue(context.Context, Repo, int, Credential) 
 func (f *threadPullsFakeForge) ListIssues(context.Context, Repo, IssueQuery, Credential) ([]Issue, error) {
 	return nil, errThreadPullsForgeUnused
 }
+func (f *threadPullsFakeForge) ListIssueComments(context.Context, Repo, Issue, int, Credential) ([]IssueComment, error) {
+	return nil, nil
+}
 func (f *threadPullsFakeForge) CommentIssue(context.Context, Repo, int, string, Credential) error {
 	return errThreadPullsForgeUnused
 }

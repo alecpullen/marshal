@@ -2119,6 +2119,13 @@ func factoryNormalize(r *FactoryCreate) error {
 	if err := factoryNormalizeOCRConfig(c.OCR); err != nil {
 		return factoryInputRefusal("config.ocr", err.Error())
 	}
+	// The issue the draft was planned from, when it names one, is trimmed and
+	// held to the draft's own repository.
+	issue, issueErr := factoryNormalizeIssue(r.Issue, c.RepoID)
+	if issueErr != nil {
+		return issueErr
+	}
+	r.Issue = issue
 	// The edges are normalized here, where a draft is made, so a sorted and
 	// de-duplicated list is what the journal stores. Whether an edge may exist
 	// at all is a question about the journal's other items, which only the
@@ -3271,6 +3278,9 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		i.Draft.SpecFrom = draft.SpecFrom
 		i.Draft.AcceptanceCriteria = factoryCloneAcceptanceCriteria(draft.AcceptanceCriteria)
 		i.Draft.Brief = brief
+		// The replace mutation does not name the issue reference, so a rewrite
+		// keeps the draft's own reference: the draft stays planned from the
+		// issue it was planned from, even when the rewrite carries none.
 		// A replacement that sends pictures replaces the draft's; one that
 		// leaves the field out keeps the pictures the draft already carries,
 		// and an empty list removes them (pictures P1).

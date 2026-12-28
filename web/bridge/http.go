@@ -2882,7 +2882,11 @@ func (s *Server) listRepoIssues(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, issues)
+	out := make([]contract.RepoIssue, 0, len(issues))
+	for _, issue := range issues {
+		out = append(out, repoIssueOf(issue))
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // spawnFromIssue turns one issue into a submission.

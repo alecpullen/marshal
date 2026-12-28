@@ -475,9 +475,11 @@ func (c *FactoryController) AuthorizeStackMerge(req FactoryStackMergeRequest, p 
 	view := c.factoryNeedView()
 	// A repeated request finds its own writes and answers the items as they are
 	// now, writing nothing.
-	if current, err := c.store.Get(req.Items[0].ItemID); err == nil && len(req.Items) > 0 {
-		if completion := factoryCompletionOf(current); completion.Stack != nil && completion.Stack.ID == id {
-			return c.factoryStackMergeAnswer(req, id)
+	if len(req.Items) > 0 {
+		if current, err := c.store.Get(req.Items[0].ItemID); err == nil {
+			if completion := factoryCompletionOf(current); completion.Stack != nil && completion.Stack.ID == id {
+				return c.factoryStackMergeAnswer(req, id)
+			}
 		}
 	}
 	items := make([]FactoryItem, 0, len(req.Items))
@@ -513,6 +515,16 @@ func (c *FactoryController) AuthorizeStackMerge(req FactoryStackMergeRequest, p 
 			dst.History = append(dst.History, p.event(factoryEventStackApproved, fmt.Sprintf("stack merge %s approved: merging %s", id, factoryStackMergeNumbers(mergeItems)), "", now))
 			return nil
 		}, now)
+		if err == nil {
+			// A replayed write answers the item as the earlier attempt left it.
+			// Only a waiting copy of this approval means the earlier write
+			// stands; a stopped one belonged to an attempt whose failure was
+			// cleaned up, and going on would merge the stack around it.
+			completion := factoryCompletionOf(saved)
+			if completion.Stack == nil || completion.Stack.ID != id || completion.Stack.State != FactoryStackMergeWaiting {
+				err = fmt.Errorf("%w: %s was already written by an earlier attempt that stopped; start a new stack merge", ErrFactoryConflict, it.Title)
+			}
+		}
 		if err != nil {
 			c.factoryStackMergeStopWritten(written, it, id, by, req.Strategy, mergeItems, now)
 			return FactoryStackMergeAnswer{}, err

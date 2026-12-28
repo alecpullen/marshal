@@ -436,6 +436,40 @@ func TestStackApprovalRepeated(t *testing.T) {
 	}
 }
 
+func TestStackApprovalRetryAfterAFailedStart(t *testing.T) {
+	s, c, now := stackMergeFixture(t)
+	a := stackMergeItem(t, s, now, "a", 1, "r1")
+	b := stackMergeItem(t, s, now, "b", 2, "r2", a.ID)
+	req := stackMergeRequest(t, s, "req-retry", a, b)
+	id := "stack-req-retry"
+	// An earlier attempt wrote the waiting item and then failed before writing
+	// the first item; its cleanup stopped the waiting item.
+	raw, _ := json.Marshal(map[string]any{"kind": factoryEventStackApproved, "stack": id, "version": req.Items[1].ExpectedVersion})
+	if _, err := s.UpdateWithView(b.ID, "req-retry-2", req.Items[1].ExpectedVersion, raw, func(dst *FactoryItem, _ factoryItemView, _ factoryItems) error {
+		completion := factoryCompletionOf(*dst)
+		completion.Stack = factoryStackMergeRecord(id, "tester", req.Strategy, factoryStackMergeItems([]FactoryItem{a, b}), factoryStackMergeRevision(*dst), factoryStackMergeAfterEffect(*dst), FactoryStackMergeWaiting, now)
+		dst.Completion = &completion
+		return nil
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	mustUpdate(t, s, b.ID, now, func(dst *FactoryItem) {
+		completion := factoryCompletionOf(*dst)
+		completion.Stack.State = FactoryStackMergeStopped
+		completion.Stack.Reason = "The stack was not started: a changed."
+		dst.Completion = &completion
+	})
+	if _, err := c.AuthorizeStackMerge(req, nil); err == nil {
+		t.Fatal("the retried approval was accepted")
+	} else if !strings.Contains(err.Error(), b.Title) {
+		t.Fatalf("error = %q, want it to name %s", err, b.Title)
+	}
+	savedA := currentItem(t, s, a.ID)
+	if savedA.Completion.Batch != nil {
+		t.Fatalf("a batch exists after the refused retry: %+v", savedA.Completion.Batch)
+	}
+}
+
 func mustUpdate(t *testing.T, s *FactoryStore, id string, now time.Time, mutate func(*FactoryItem)) FactoryItem {
 	t.Helper()
 	current := currentItem(t, s, id)
@@ -882,6 +916,12 @@ func TestStackMergeRouteErrors(t *testing.T) {
 		{
 			name:   "one item",
 			body:   stackMergeRequest(t, f.store, "r-one", a),
+			status: http.StatusBadRequest,
+			want:   "two items",
+		},
+		{
+			name:   "no items",
+			body:   FactoryStackMergeRequest{RequestID: "r-empty", Strategy: "squash", Items: []FactoryStackMergeEntry{}},
 			status: http.StatusBadRequest,
 			want:   "two items",
 		},

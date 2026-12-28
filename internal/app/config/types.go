@@ -1071,7 +1071,24 @@ type ExternalAgentConfig struct {
 	OwnerOnly bool `toml:"owner_only,omitempty" json:"ownerOnly,omitempty"`
 	// Accounts are its other sign-ins, by name.
 	Accounts map[string]ExternalAgentAccount `toml:"accounts,omitempty" json:"accounts,omitempty"`
+	// Dir is the absolute folder that holds the agent's own sign-in, for an
+	// agent Marshal runs from a folder of its own. Empty for any other.
+	Dir string `toml:"dir,omitempty" json:"-"`
 }
+
+// ExternalAgentOwnFolder says the agent runs from a folder of Marshal's, given
+// as an argument: true for agy.
+func ExternalAgentOwnFolder(a ExternalAgentConfig) bool {
+	program := a.Program
+	if program == "" {
+		program = a.Command
+	}
+	return filepath.Base(program) == "agy"
+}
+
+// ExternalAgentMainAccount is the folder name of such an agent's own sign-in,
+// so no added account may take it.
+const ExternalAgentMainAccount = "main"
 
 // ExternalAgentAccountDir is the variable that moves the sign-in of the program
 // an agent runs, or "" when Marshal knows none: CLAUDE_CONFIG_DIR for claude.
@@ -1220,13 +1237,46 @@ func (c Config) ExternalAgent(name string) (ExternalAgentConfig, error) {
 	if err := checkExternalAgentSecrets(agentName, a); err != nil {
 		return ExternalAgentConfig{}, err
 	}
+	if ExternalAgentOwnFolder(a) {
+		if err := checkExternalAgentOwnFolder(agentName, a); err != nil {
+			return ExternalAgentConfig{}, err
+		}
+	}
 	if accountName == "" {
+		if ExternalAgentOwnFolder(a) && (a.Dir == "" || !filepath.IsAbs(a.Dir)) {
+			return ExternalAgentConfig{}, fmt.Errorf(
+				"external agent %q needs a folder of its own. Set one up with: marshal agents login %s",
+				agentName, agentName)
+		}
 		if err := CheckExternalAgentOwner(a.Person, a.OwnerOnly); err != nil {
 			return ExternalAgentConfig{}, err
 		}
 		return a, nil
 	}
 	return resolveExternalAgentAccount(agentName, a, accountName)
+}
+
+// externalAgentOwnFolderArgs are the arguments an agent that runs from its own
+// folder may not set itself: Marshal decides the folder, and the agent's mode.
+var externalAgentOwnFolderArgs = []string{
+	"--dangerously-skip-permissions", "--gemini-dir", "--gemini_dir",
+	"--app-data-dir", "--app_data_dir",
+}
+
+// checkExternalAgentOwnFolder refuses an entry of an agent Marshal runs from a
+// folder of its own that would override the folder or ask nothing.
+func checkExternalAgentOwnFolder(name string, a ExternalAgentConfig) error {
+	for _, arg := range a.Args {
+		for _, flag := range externalAgentOwnFolderArgs {
+			if arg == flag || strings.HasPrefix(arg, flag+"=") {
+				return fmt.Errorf("external agent %q: Marshal runs it from a folder of its own, so its args may not set %s", name, flag)
+			}
+		}
+	}
+	if a.AskMode == "auto" || a.ActMode == "auto" {
+		return fmt.Errorf("external agent %q: Marshal runs it from a folder of its own, so its modes may not be \"auto\"", name)
+	}
+	return nil
 }
 
 // resolveExternalAgentAccount is the copy of a that runs one account: the
@@ -1236,8 +1286,9 @@ func resolveExternalAgentAccount(agentName string, a ExternalAgentConfig, accoun
 	if !externalAgentName.MatchString(accountName) {
 		return ExternalAgentConfig{}, fmt.Errorf("external agent %q has no account %q", agentName, accountName)
 	}
+	ownFolder := ExternalAgentOwnFolder(a)
 	dirVar := ExternalAgentAccountDir(a)
-	if dirVar == "" {
+	if dirVar == "" && !ownFolder {
 		return ExternalAgentConfig{}, fmt.Errorf("external agent %q has no account sign-in folder", agentName)
 	}
 	account, ok := a.Accounts[accountName]
@@ -1249,6 +1300,20 @@ func resolveExternalAgentAccount(agentName string, a ExternalAgentConfig, accoun
 	}
 	if err := CheckExternalAgentOwner(account.Person, account.OwnerOnly); err != nil {
 		return ExternalAgentConfig{}, err
+	}
+	if ownFolder {
+		// An agent with a folder of its own takes the account's folder as its
+		// own: no variable moves its sign-in.
+		a.Dir = account.Dir
+		label := account.Label
+		if label == "" {
+			label = accountName
+		}
+		a.Label = fmt.Sprintf("%s (%s)", a.Title(agentName), label)
+		a.Person = account.Person
+		a.OwnerOnly = account.OwnerOnly
+		a.Accounts = nil
+		return a, nil
 	}
 	env := make(map[string]string, len(a.Env)+1)
 	for name, value := range a.Env {

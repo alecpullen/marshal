@@ -56,6 +56,17 @@ func Catalog() []Known {
 			Usage:      "claude",
 		},
 		{
+			ID:        "antigravity",
+			Title:     "Antigravity",
+			Command:   "agy",
+			Args:      []string{"acp"},
+			AskMode:   "default",
+			ActMode:   "default",
+			OwnSignIn: true,
+			SignIn:    "agy acp --login",
+			Docs:      "https://antigravity.google/docs/cli",
+		},
+		{
 			ID:          "codex",
 			Title:       "Codex",
 			Command:     "codex-acp",

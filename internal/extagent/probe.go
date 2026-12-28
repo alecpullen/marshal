@@ -81,7 +81,12 @@ func Probe(ctx context.Context, name string, cfg config.ExternalAgentConfig, sec
 	ctx, cancel := context.WithTimeout(parent, probeBounds.Total)
 	defer cancel()
 
-	transport, stderrOf, err := dial(ctx, probeSpec(name, title, cfg, program, secrets), dir)
+	spec, specErr := probeSpec(name, title, cfg, program, secrets)
+	if specErr != nil {
+		result.Error = specErr.Error()
+		return result, nil
+	}
+	transport, stderrOf, err := dial(ctx, spec, dir)
 	if err != nil {
 		if parentErr := parent.Err(); parentErr != nil {
 			return result, parentErr
@@ -155,13 +160,18 @@ func Probe(ctx context.Context, name string, cfg config.ExternalAgentConfig, sec
 // probeSpec is the program a probe starts: the environment the config gives
 // the agent, then the secrets the probe was handed, then — last, as the engine
 // puts it — the variable that hands the agent's own program its path.
-func probeSpec(name, title string, cfg config.ExternalAgentConfig, program string, secrets []string) Spec {
+func probeSpec(name, title string, cfg config.ExternalAgentConfig, program string, secrets []string) (Spec, error) {
+	if err := PrepareFolder(cfg); err != nil {
+		return Spec{}, fmt.Errorf("%s could not start: %v", title, err)
+	}
 	env := Environment(cfg, os.LookupEnv)
 	env = append(env, secrets...)
 	if cfg.Program != "" {
 		env = append(env, cfg.ProgramEnv+"="+program)
 	}
-	return Spec{Name: name, Title: title, Command: cfg.Command, Args: cfg.Args, Env: env}
+	args := append([]string(nil), cfg.Args...)
+	args = append(args, folderArgs(cfg)...)
+	return Spec{Name: name, Title: title, Command: cfg.Command, Args: args, Env: env}, nil
 }
 
 // missingEnv lists the env_pass variables this process does not set. A probe

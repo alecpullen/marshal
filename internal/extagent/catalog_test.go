@@ -2,6 +2,7 @@ package extagent
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"marshal/internal/app/config"
@@ -24,17 +25,19 @@ func knownByID(t *testing.T, id string) Known {
 func TestTheCatalogNamesAreValid(t *testing.T) {
 	for _, k := range Catalog() {
 		cfg := config.Default()
-		cfg.ExternalAgents = map[string]config.ExternalAgentConfig{
-			k.ID: {
-				Label:      k.Title,
-				Command:    k.Command,
-				Args:       k.Args,
-				Program:    k.Program,
-				ProgramEnv: k.ProgramEnv,
-				AskMode:    k.AskMode,
-				ActMode:    k.ActMode,
-			},
+		entry := config.ExternalAgentConfig{
+			Label:      k.Title,
+			Command:    k.Command,
+			Args:       k.Args,
+			Program:    k.Program,
+			ProgramEnv: k.ProgramEnv,
+			AskMode:    k.AskMode,
+			ActMode:    k.ActMode,
 		}
+		if config.ExternalAgentOwnFolder(entry) {
+			entry.Dir = filepath.Join(t.TempDir(), config.ExternalAgentMainAccount)
+		}
+		cfg.ExternalAgents = map[string]config.ExternalAgentConfig{k.ID: entry}
 		if _, err := cfg.ExternalAgent(k.ID); err != nil {
 			t.Errorf("catalog entry %q: %v", k.ID, err)
 		}

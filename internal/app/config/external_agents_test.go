@@ -660,3 +660,82 @@ func TestExternalAgentRefusals(t *testing.T) {
 		}
 	}
 }
+
+// TestAntigravityWithoutAFolderIsRefused: an agent Marshal runs from its own
+// folder needs an absolute one, and the refusal names the way to set it up.
+func TestAntigravityWithoutAFolderIsRefused(t *testing.T) {
+	cfg := Default()
+	cfg.ExternalAgents = map[string]ExternalAgentConfig{
+		"antigravity": {
+			Label: "Antigravity", Command: "agy", Args: []string{"acp"},
+			AskMode: "default", ActMode: "default",
+		},
+	}
+	_, err := cfg.ExternalAgent("antigravity")
+	if err == nil {
+		t.Fatal("ExternalAgent(antigravity) accepted an entry with no folder")
+	}
+	if !strings.Contains(err.Error(), "marshal agents login antigravity") {
+		t.Fatalf("error = %q, want it to name marshal agents login", err.Error())
+	}
+
+	cfg.ExternalAgents["antigravity"] = ExternalAgentConfig{
+		Label: "Antigravity", Command: "agy", Args: []string{"acp"},
+		AskMode: "default", ActMode: "default", Dir: "relative/dir",
+	}
+	if _, err := cfg.ExternalAgent("antigravity"); err == nil {
+		t.Fatal("ExternalAgent(antigravity) accepted a relative folder")
+	}
+
+	dir := filepath.Join(t.TempDir(), "main")
+	cfg.ExternalAgents["antigravity"] = ExternalAgentConfig{
+		Label: "Antigravity", Command: "agy", Args: []string{"acp"},
+		AskMode: "default", ActMode: "default", Dir: dir,
+	}
+	resolved, err := cfg.ExternalAgent("antigravity")
+	if err != nil {
+		t.Fatalf("ExternalAgent(antigravity) with a folder: %v", err)
+	}
+	if resolved.Dir != dir {
+		t.Errorf("Dir = %q, want %q", resolved.Dir, dir)
+	}
+}
+
+// TestAntigravityRefusesItsUnsafeArguments: the agent's folder is Marshal's to
+// set, and its mode is never "auto".
+func TestAntigravityRefusesItsUnsafeArguments(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "main")
+	base := ExternalAgentConfig{
+		Label: "Antigravity", Command: "agy",
+		AskMode: "default", ActMode: "default", Dir: dir,
+	}
+	for _, arg := range []string{
+		"--dangerously-skip-permissions", "--gemini-dir", "--gemini-dir=/tmp/x",
+		"--gemini_dir", "--gemini_dir=/tmp/x", "--app-data-dir", "--app-data-dir=/tmp/x",
+		"--app_data_dir", "--app_data_dir=/tmp/x",
+	} {
+		cfg := Default()
+		entry := base
+		entry.Args = []string{"acp", arg}
+		cfg.ExternalAgents = map[string]ExternalAgentConfig{"antigravity": entry}
+		if _, err := cfg.ExternalAgent("antigravity"); err == nil {
+			t.Errorf("ExternalAgent(antigravity) accepted arg %q", arg)
+		}
+	}
+	for _, mode := range []string{"auto"} {
+		for _, field := range []string{"ask", "act"} {
+			cfg := Default()
+			entry := base
+			entry.Args = []string{"acp"}
+			if field == "ask" {
+				entry.AskMode = mode
+			} else {
+				entry.ActMode = mode
+			}
+			cfg.ExternalAgents = map[string]ExternalAgentConfig{"antigravity": entry}
+			if _, err := cfg.ExternalAgent("antigravity"); err == nil {
+				t.Errorf("ExternalAgent(antigravity) accepted %s mode %q", field, mode)
+			}
+		}
+	}
+}

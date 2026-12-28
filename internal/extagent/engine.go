@@ -639,6 +639,7 @@ type processKey struct {
 	env        []string
 	program    string
 	programEnv string
+	dir        string
 }
 
 // keyOf is the key of the process cfg would start. The program's own path is
@@ -654,13 +655,14 @@ func keyOf(name string, cfg config.ExternalAgentConfig) processKey {
 		env:        Environment(cfg, os.LookupEnv),
 		program:    cfg.Program,
 		programEnv: cfg.ProgramEnv,
+		dir:        cfg.Dir,
 	}
 }
 
 // same reports whether two keys would start the same process.
 func (k processKey) same(other processKey) bool {
 	return k.name == other.name && k.command == other.command &&
-		k.program == other.program && k.programEnv == other.programEnv &&
+		k.program == other.program && k.programEnv == other.programEnv && k.dir == other.dir &&
 		slices.Equal(k.args, other.args) && slices.Equal(k.env, other.env)
 }
 
@@ -669,6 +671,12 @@ func (k processKey) same(other processKey) bool {
 // The values are read here, when a process is started, and never kept: they
 // are in no argument, no log and no error.
 func (k processKey) spec(title string, cfg config.ExternalAgentConfig, secrets func(names []string) ([]string, error)) (Spec, error) {
+	if err := PrepareFolder(cfg); err != nil {
+		return Spec{}, &refusal{
+			message: fmt.Sprintf("%s could not start: %v", title, err),
+			cause:   ErrFolder,
+		}
+	}
 	env := slices.Clone(k.env)
 	program := ""
 	if k.program != "" {
@@ -702,7 +710,9 @@ func (k processKey) spec(title string, cfg config.ExternalAgentConfig, secrets f
 	if program != "" {
 		env = append(env, k.programEnv+"="+program)
 	}
-	return Spec{Name: k.name, Title: title, Command: k.command, Args: k.args, Env: env}, nil
+	args := slices.Clone(k.args)
+	args = append(args, folderArgs(cfg)...)
+	return Spec{Name: k.name, Title: title, Command: k.command, Args: args, Env: env}, nil
 }
 
 // load reads the session's binding when there is a store to read it from.

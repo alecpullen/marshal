@@ -1405,3 +1405,126 @@ func TestALoadedSessionKeepsItsAskMode(t *testing.T) {
 		t.Errorf("no session/set_mode ask was sent after the load; calls: %v", callMethods(f.agent))
 	}
 }
+
+// antigravityEngineConfig is an Antigravity entry with a folder of its own.
+func antigravityEngineConfig(dir string) config.ExternalAgentConfig {
+	return config.ExternalAgentConfig{
+		Label: "Antigravity", Command: "agy", Args: []string{"acp"},
+		AskMode: "default", ActMode: "default", Dir: dir,
+	}
+}
+
+// TestAntigravityStartsFromItsFolder: the exact arguments of the process
+// started carry its own folder, and strict settings are written first.
+func TestAntigravityStartsFromItsFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), config.ExternalAgentMainAccount)
+	f := newFixtureWith(t, func(d *extagent.Deps) { d.Name = "antigravity" })
+	f.agent.Modes = []string{"default"}
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { *cfg = antigravityEngineConfig(dir) })
+
+	if err := f.run("hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	specs := f.dialedSpecs()
+	if len(specs) != 1 {
+		t.Fatalf("%d processes started, want one", len(specs))
+	}
+	want := []string{"acp", "--gemini-dir", filepath.Join(dir, ".gemini")}
+	if len(specs[0].Args) != len(want) {
+		t.Fatalf("args = %v, want %v", specs[0].Args, want)
+	}
+	for i := range want {
+		if specs[0].Args[i] != want[i] {
+			t.Fatalf("args = %v, want %v", specs[0].Args, want)
+		}
+	}
+	if specs[0].Command != "agy" {
+		t.Errorf("command = %q, want agy", specs[0].Command)
+	}
+	if err := extagent.PrepareFolder(antigravityEngineConfig(dir)); err != nil {
+		t.Fatalf("PrepareFolder: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".gemini", "antigravity-cli", "settings.json"))
+	if err != nil {
+		t.Fatalf("settings were not written: %v", err)
+	}
+	if !strings.Contains(string(data), `"toolPermission": "strict"`) {
+		t.Errorf("settings are not strict:\n%s", data)
+	}
+}
+
+// TestAFolderThatIsNotReadyRefusesTheTurn: a failure to prepare the folder
+// refuses the turn and starts nothing.
+func TestAFolderThatIsNotReadyRefusesTheTurn(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), config.ExternalAgentMainAccount)
+	if err := os.WriteFile(dir, []byte("not a folder"), 0o600); err != nil {
+		t.Fatalf("write stand-in: %v", err)
+	}
+	f := newFixtureWith(t, func(d *extagent.Deps) { d.Name = "antigravity" })
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { *cfg = antigravityEngineConfig(dir) })
+
+	err := f.run("hello")
+	if !errors.Is(err, extagent.ErrFolder) {
+		t.Fatalf("Run = %v, want ErrFolder", err)
+	}
+	if got := f.dialCount(); got != 0 {
+		t.Errorf("%d processes were started, want none", got)
+	}
+}
+
+// TestAnAccountOfAntigravityUsesItsOwnFolder: an account of an agent with a
+// folder of its own runs from the account's folder, with no variable moving
+// its sign-in.
+func TestAnAccountOfAntigravityUsesItsOwnFolder(t *testing.T) {
+	accountDir := filepath.Join(t.TempDir(), "sam")
+	cfg := config.Default()
+	cfg.ExternalAgents = map[string]config.ExternalAgentConfig{
+		"antigravity": {
+			Label: "Antigravity", Command: "agy", Args: []string{"acp"},
+			AskMode: "default", ActMode: "default",
+			Accounts: map[string]config.ExternalAgentAccount{
+				"sam": {Label: "Sam", Dir: accountDir},
+			},
+		},
+	}
+	resolved, err := cfg.ExternalAgent("antigravity@sam")
+	if err != nil {
+		t.Fatalf("ExternalAgent(antigravity@sam): %v", err)
+	}
+	if resolved.Dir != accountDir {
+		t.Fatalf("Dir = %q, want %q", resolved.Dir, accountDir)
+	}
+	if len(resolved.Env) != 0 {
+		t.Errorf("Env = %v, want none: the folder is an argument", resolved.Env)
+	}
+
+	f := newFixtureWith(t, func(d *extagent.Deps) {
+		d.Name = "antigravity@sam"
+		d.Resolve = func() (config.ExternalAgentConfig, error) {
+			return cfg.ExternalAgent("antigravity@sam")
+		}
+	})
+	f.agent.Modes = []string{"default"}
+	if err := f.run("hello"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	specs := f.dialedSpecs()
+	if len(specs) != 1 {
+		t.Fatalf("%d processes started, want one", len(specs))
+	}
+	if specs[0].Title != "Antigravity (Sam)" {
+		t.Errorf("title = %q, want Antigravity (Sam)", specs[0].Title)
+	}
+	want := []string{"acp", "--gemini-dir", filepath.Join(accountDir, ".gemini")}
+	if len(specs[0].Args) != len(want) {
+		t.Fatalf("args = %v, want %v", specs[0].Args, want)
+	}
+	for i := range want {
+		if specs[0].Args[i] != want[i] {
+			t.Fatalf("args = %v, want %v", specs[0].Args, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(accountDir, ".gemini", "antigravity-cli", "settings.json")); err != nil {
+		t.Errorf("the account's folder was not prepared: %v", err)
+	}
+}

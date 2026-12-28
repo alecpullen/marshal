@@ -233,14 +233,14 @@ void main() {
         await tester.tap(find.text('Selected').first);
         await tester.pump();
         expect(
-          find.widgetWithText(Btn, 'Approve the 8 reviewed drafts'),
+          find.widgetWithText(Btn, 'Review the 8 reviewed drafts'),
           findsOneWidget,
         );
 
         // Keyboard: focus the approval and press Enter. The exact reviewed
         // set — instance, canonical project, ordered ids and versions — is
         // what the approval confirms.
-        await pressKey(tester, find.text('Approve the 8 reviewed drafts'));
+        await pressKey(tester, find.text('Review the 8 reviewed drafts'));
         expect(asked, hasLength(1));
         final set = asked.single;
         expect(set.instance, 'd-a');
@@ -275,11 +275,11 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.widgetWithText(Btn, 'Approve the 7 reviewed drafts'),
+        find.widgetWithText(Btn, 'Review the 7 reviewed drafts'),
         findsOneWidget,
       );
       await tester.tap(
-        find.widgetWithText(Btn, 'Approve the 7 reviewed drafts'),
+        find.widgetWithText(Btn, 'Review the 7 reviewed drafts'),
       );
       await tester.pump();
       expect(asked, hasLength(1));

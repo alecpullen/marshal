@@ -282,6 +282,7 @@ import 'floor_list.dart'
     show factoryStatusOf, floorGroupsOf, floorItemBuilder, floorItemFor;
 import 'marshal_screens.dart';
 import 'overview_fixtures.dart';
+import 'review_screens.dart';
 import 'pulls.dart' show pullView;
 import 'queue_fixture.dart';
 import 'reading_fixtures.dart';
@@ -5383,6 +5384,61 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _rowsNow(state: kind),
     },
   ),
+  ScreenCase(
+    name: 'review',
+    ready: () => reviewScreen(),
+    states: {
+      for (final kind in requiredStates) kind: () => reviewScreen(state: kind),
+    },
+  ),
+  for (final (name, build) in <(String, Widget Function({StateKind? state}))>[
+    (
+      'review · who does it',
+      ({state}) => reviewScreen(state: state, tab: 'Checks and models'),
+    ),
+    (
+      'review · choosing a builder',
+      ({state}) =>
+          reviewScreen(state: state, tab: 'Checks and models', picker: true),
+    ),
+    (
+      'review · cannot run',
+      ({state}) => reviewScreen(state: state, crew: reviewStuckCrew),
+    ),
+    (
+      'review · refused approval',
+      ({state}) => reviewScreen(
+        state: state,
+        refusal: 'The plan changed since you read it.',
+      ),
+    ),
+  ])
+    ScreenCase(
+      name: name,
+      ready: () => build(),
+      states: {
+        for (final kind in requiredStates) kind: () => build(state: kind),
+      },
+    ),
+  ScreenCase(
+    name: 'threads · documents · who does it',
+    ready: () => talkPlansScreen(
+      card: talkCard(
+        contract.ThreadReadyState.threadReadyOpen,
+        crew: reviewCrew,
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkPlansScreen(
+          state: kind,
+          card: talkCard(
+            contract.ThreadReadyState.threadReadyOpen,
+            crew: reviewCrew,
+          ),
+        ),
+    },
+  ),
   ...marshalScreens,
   ScreenCase(
     name: 'marshal · blocker detail',
@@ -6488,7 +6544,7 @@ final screens = <ScreenCase>[
         commands: ['go test ./pkg/...'],
       ),
       onSetReview: (_) async {},
-      onApprove: () async {},
+      onReview: () {},
     ),
     states: {
       for (final kind in requiredStates)
@@ -6507,7 +6563,7 @@ final screens = <ScreenCase>[
             commands: ['go test ./pkg/...'],
           ),
           onSetReview: (_) async {},
-          onApprove: () async {},
+          onReview: () {},
           state: kind,
         ),
     },

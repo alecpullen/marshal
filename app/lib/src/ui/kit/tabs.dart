@@ -195,11 +195,14 @@ class Tabs extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        tabs[i].label,
-                        style: current
-                            ? e.bodyStrong
-                            : e.body.tint(state.hovered ? e.fg : e.muted),
+                      // A label wider than the whole line wraps within it.
+                      Flexible(
+                        child: Text(
+                          tabs[i].label,
+                          style: current
+                              ? e.bodyStrong
+                              : e.body.tint(state.hovered ? e.fg : e.muted),
+                        ),
                       ),
                       if (count != null) ...[
                         const SizedBox(width: Space.s6),

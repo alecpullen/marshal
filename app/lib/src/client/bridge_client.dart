@@ -3064,6 +3064,23 @@ class BridgeClient {
     return FactoryItemOverview.fromJson(_object(response));
   }
 
+  /// GET /api/factory/items/{id}/plan-check: the names the item's plan uses
+  /// that its target branch does not have. A daemon older than the route
+  /// answers its mux's plain 404, which reads as null.
+  Future<FactoryPlanCheck?> factoryPlanCheck(String id) async {
+    try {
+      return await _objectOf(
+        '/api/factory/items/${Uri.encodeComponent(id)}/plan-check',
+        FactoryPlanCheck.fromJson,
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404 || failure.message == _unknownFactoryItem) {
+        rethrow;
+      }
+      return null;
+    }
+  }
+
   /// GET /api/factory/items/{id}/usage: the item's measured cost, token,
   /// request and duration totals by phase and outcome, plus the journal's CI
   /// wait, pre-push time and repair causes.

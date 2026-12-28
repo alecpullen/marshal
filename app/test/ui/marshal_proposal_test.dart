@@ -212,10 +212,10 @@ void main() {
       );
       // The approval is offered for the count it reviewed.
       expect(
-        find.widgetWithText(Btn, 'Approve the 9 reviewed drafts'),
+        find.widgetWithText(Btn, 'Review the 9 reviewed drafts'),
         findsOneWidget,
       );
-      expect(primary(tester, 'Approve the 9 reviewed drafts').onTap, isNotNull);
+      expect(primary(tester, 'Review the 9 reviewed drafts').onTap, isNotNull);
       // The graph is the kit's canvas on a wide window.
       expect(find.byType(DagCanvas), findsOneWidget);
     });
@@ -232,7 +232,7 @@ void main() {
       );
       await tester.pump();
       await tester.tap(
-        find.widgetWithText(Btn, 'Approve the 9 reviewed drafts'),
+        find.widgetWithText(Btn, 'Review the 9 reviewed drafts'),
       );
       await tester.pump();
 
@@ -257,7 +257,7 @@ void main() {
       await tester.tap(find.text('Selected').first);
       await tester.pump();
       expect(
-        find.widgetWithText(Btn, 'Approve the 8 reviewed drafts'),
+        find.widgetWithText(Btn, 'Review the 8 reviewed drafts'),
         findsOneWidget,
       );
 
@@ -277,7 +277,7 @@ void main() {
       await tester.tap(find.widgetWithText(Btn, 'Back'));
       await tester.pump();
       expect(
-        find.widgetWithText(Btn, 'Approve the 8 reviewed drafts'),
+        find.widgetWithText(Btn, 'Review the 8 reviewed drafts'),
         findsOneWidget,
       );
       expect(asked, isEmpty);
@@ -302,7 +302,7 @@ void main() {
       expect(y(find.text('Step 1')), lessThan(y(find.text('Step 5'))));
       // The approval is still offered, for the same count.
       expect(
-        find.widgetWithText(Btn, 'Approve the 9 reviewed drafts'),
+        find.widgetWithText(Btn, 'Review the 9 reviewed drafts'),
         findsOneWidget,
       );
     });
@@ -348,7 +348,7 @@ void main() {
         findsOneWidget,
       );
       // A preview is never a stored draft: nothing is offered to approve.
-      expect(primary(tester, 'Approve the reviewed drafts').onTap, isNull);
+      expect(primary(tester, 'Review the drafts').onTap, isNull);
       expect(find.text('Selected'), findsNothing);
     });
 
@@ -367,7 +367,7 @@ void main() {
         find.textContaining('does not cover the whole submission'),
         findsOneWidget,
       );
-      expect(primary(tester, 'Approve the 9 reviewed drafts').onTap, isNull);
+      expect(primary(tester, 'Review the 9 reviewed drafts').onTap, isNull);
       expect(
         find.text('Approval is not offered for this set.'),
         findsOneWidget,
@@ -386,7 +386,7 @@ void main() {
         find.textContaining('cannot approve work on this host'),
         findsOneWidget,
       );
-      expect(primary(tester, 'Approve the 9 reviewed drafts').onTap, isNull);
+      expect(primary(tester, 'Review the 9 reviewed drafts').onTap, isNull);
     });
 
     testWidgets('a cycle offers no approval and names it', (tester) async {
@@ -414,7 +414,7 @@ void main() {
       await tester.pump();
       expect(find.textContaining('need each other in a cycle'), findsOneWidget);
       expect(find.textContaining('each needs the next'), findsOneWidget);
-      expect(primary(tester, 'Approve the 2 reviewed drafts').onTap, isNull);
+      expect(primary(tester, 'Review the 2 reviewed drafts').onTap, isNull);
     });
 
     testWidgets('a mid-review change refuses the stale set', (tester) async {
@@ -461,14 +461,14 @@ void main() {
         height: 2400,
       );
       await tester.pump();
-      expect(primary(tester, 'Approve the 9 reviewed drafts').onTap, isNotNull);
+      expect(primary(tester, 'Review the 9 reviewed drafts').onTap, isNotNull);
 
       // The fresh read moved 03: the review refuses the set it reviewed.
       setOuter(() => proposal = after);
       await tester.pump();
       expect(find.textContaining('03 is at version 4, not 1'), findsOneWidget);
       expect(
-        find.widgetWithText(Btn, 'Approve the 9 reviewed drafts'),
+        find.widgetWithText(Btn, 'Review the 9 reviewed drafts'),
         findsNothing,
       );
       expect(primary(tester, 'Review the refreshed set').onTap, isNotNull);
@@ -478,9 +478,9 @@ void main() {
       // read now holds.
       await tester.tap(find.widgetWithText(Btn, 'Review the refreshed set'));
       await tester.pump();
-      expect(primary(tester, 'Approve the 9 reviewed drafts').onTap, isNotNull);
+      expect(primary(tester, 'Review the 9 reviewed drafts').onTap, isNotNull);
       await tester.tap(
-        find.widgetWithText(Btn, 'Approve the 9 reviewed drafts'),
+        find.widgetWithText(Btn, 'Review the 9 reviewed drafts'),
       );
       await tester.pump();
       expect(asked.single.versions['03'], 4);
@@ -511,7 +511,7 @@ void main() {
       // drafts start chosen, and the approved row carries no choice.
       expect(find.widgetWithText(Btn, 'Selected'), findsNWidgets(8));
       expect(
-        find.widgetWithText(Btn, 'Approve the 8 reviewed drafts'),
+        find.widgetWithText(Btn, 'Review the 8 reviewed drafts'),
         findsOneWidget,
       );
     });

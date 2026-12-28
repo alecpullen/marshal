@@ -469,6 +469,7 @@ String _label(PlaceKind kind) => switch (kind) {
   // thread's own (plan 3.1). It is not a fixed place: it is reached by a link,
   // and the row it lights is the project's.
   PlaceKind.run => 'Plan run',
+  PlaceKind.review => 'Review',
   PlaceKind.project => 'Project',
   PlaceKind.thread => 'Agent',
   PlaceKind.automations => 'Automations',

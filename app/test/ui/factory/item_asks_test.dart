@@ -391,19 +391,19 @@ void main() {
     expect(body['reason'], 'The worker agent-1 has stopped');
   });
 
-  testWidgets('a draft approval answers through the item', (tester) async {
+  testWidgets('a draft is reviewed before it is approved', (tester) async {
     var approved = 0;
     await pumpKit(
       tester,
       WorkItemScreen(
         item: WorkItemView.of('local', item(state: 'draft')),
         now: now,
-        onApprove: () async => approved++,
+        onReview: () => approved++,
       ),
       width: 1000,
       height: 2000,
     );
-    await tester.tap(find.text('Approve and start'));
+    await tester.tap(find.text('Review'));
     await tester.pump();
     expect(approved, 1);
   });
@@ -1417,13 +1417,13 @@ void main() {
         item: WorkItemView.of('local', item(state: 'draft')),
         now: now,
         conflict: FactoryStore.conflictWords,
-        onApprove: () async => approved++,
+        onReview: () => approved++,
       ),
       width: 1000,
       height: 2000,
     );
     expect(find.text(FactoryStore.conflictWords), findsOneWidget);
-    await tester.tap(find.text('Approve and start'));
+    await tester.tap(find.text('Review'));
     await tester.pump();
     expect(approved, 1, reason: 'the action is still there to take');
   });

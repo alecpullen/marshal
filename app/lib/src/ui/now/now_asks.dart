@@ -284,7 +284,7 @@ class NowAskDesk {
         planChangeThreadTitle: config.planChangeThreadTitle,
         onOpenPlanChangeThread: config.onOpenPlanChangeThread,
         insideThreadID: config.insideThreadID,
-        onApprove: config.onApprove,
+        onReview: config.onReview,
         onAnswer: config.onAnswer,
         onRetryWork: config.onRetryWork,
         onReconcile: config.onReconcile,

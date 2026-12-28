@@ -48,6 +48,7 @@ var threadTools = map[string]bool{
 	threadToolRevise:         true,
 	threadToolPulls:          true,
 	threadToolAsk:            true,
+	threadToolSkipIssue:      true,
 }
 
 var (
@@ -137,6 +138,10 @@ func limitThreadAccess(access MarshalFactoryAccess) MarshalFactoryAccess {
 // threadToolFailure maps a thread admission refusal to the domain failure a
 // caller reads.
 func threadToolFailure(err error) factoryToolFailure {
+	var skipRefusal issuePlanSkipFailure
+	if errors.As(err, &skipRefusal) {
+		return skipRefusal.failure
+	}
 	switch {
 	case errors.Is(err, errThreadToolNotAllowed):
 		return factoryToolFailure{Code: factoryCodeDenied, Message: "not available for a thread"}
@@ -207,6 +212,15 @@ func (s *Server) threadDraftArgs(rec threadRecord, name string, args json.RawMes
 	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
 		if err := json.Unmarshal(trimmed, &fields); err != nil {
 			return nil, fmt.Errorf("%w: arguments are not readable", errThreadDocument)
+		}
+	}
+	if name == factoryToolCreateDraft && rec.Issue != nil {
+		var dryRun bool
+		if raw, ok := fields["dryRun"]; ok {
+			_ = json.Unmarshal(raw, &dryRun)
+		}
+		if !dryRun {
+			return nil, issuePlanSkipInvalid("Call thread_ready. It saves the plans as drafts.")
 		}
 	}
 	resolve := func(docKey, textKey, sourceKey string, kind contract.ThreadDocumentKind) error {
@@ -295,7 +309,7 @@ func threadItemOwnedBy(item FactoryItem, threadID string) bool {
 // whether the name was one.
 func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec threadRecord, name string, args json.RawMessage) bool {
 	switch name {
-	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady, threadToolAnswer, threadToolRevise, threadToolPulls, threadToolAsk:
+	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady, threadToolAnswer, threadToolRevise, threadToolPulls, threadToolAsk, threadToolSkipIssue:
 	default:
 		return false
 	}
@@ -479,6 +493,20 @@ func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec t
 			"asked":   len(set.Questions),
 			"message": "Saved. End your turn now. The answers start your next turn.",
 		})
+	case threadToolSkipIssue:
+		var a struct {
+			Kind   string `json:"kind"`
+			Reason string `json:"reason"`
+		}
+		if err := decodeFactoryToolArgs(rawArgs, &a); err != nil {
+			writeFactoryToolFailure(w, id, threadToolFailure(err))
+			return true
+		}
+		if err := s.threadSkipIssue(rec, a.Kind, a.Reason); err != nil {
+			writeFactoryToolFailure(w, id, threadToolFailure(err))
+			return true
+		}
+		writeFactoryToolResult(w, id, map[string]any{"skipped": true})
 	}
 	return true
 }
@@ -515,6 +543,7 @@ func threadMCPToolDefinitions() []map[string]any {
 	out = append(out, threadReviseToolDefinition())
 	out = append(out, threadPullsToolDefinition())
 	out = append(out, threadQuestionsToolDefinitions()...)
+	out = append(out, threadSkipIssueToolDefinition())
 	return out
 }
 

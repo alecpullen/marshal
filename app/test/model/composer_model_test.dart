@@ -821,6 +821,23 @@ void main() {
       expect(model.attachments, isEmpty);
     });
 
+    test('chips alone carry a sentence the bridge accepts', () async {
+      final routes = _MentionRoutes();
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      model.attach('notes.txt', Uint8List.fromList(utf8.encode('cold starts')));
+
+      await model.send('');
+
+      final sent = routes.sent.single;
+      expect(sent.text, isNotEmpty);
+      expect(sent.text, ComposerModel.chipWords(attachments: 1, mentions: 0));
+      expect(sent.attachments!.single.name, 'notes.txt');
+      expect(model.attachments, isEmpty);
+    });
+
     test('a size is counted in bytes, and never rounded down to a limit', () {
       // 'é' is two UTF-8 bytes but one UTF-16 code unit, so the chip must not
       // size it as one byte.

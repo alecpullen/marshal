@@ -268,15 +268,21 @@ class _ThreadComposerState extends State<ThreadComposer> {
       ? ''
       : (widget.quoted?.call().text ?? '').trim();
 
+  /// Whether the mention and attachment chips ride this send. A steer carries
+  /// text alone and leaves its chips for the next prompt, so a steer with no
+  /// words has nothing to send.
+  bool get _chipsTravel =>
+      !widget.model.running &&
+      (widget.model.mentions.isNotEmpty || widget.model.attachments.isNotEmpty);
+
   /// Whether pressing Send would send nothing: no words, no reference block,
-  /// no quote comments, no mention and no attachment. It is the same test
+  /// no quote comments and no chips this send carries. It is the same test
   /// [_send] makes, so the button is offered exactly when it does something.
   bool get _nothingToSend =>
       _text.text.trim().isEmpty &&
       _reference.isEmpty &&
       _quoteComments.isEmpty &&
-      widget.model.mentions.isEmpty &&
-      widget.model.attachments.isEmpty;
+      !_chipsTravel;
 
   /// Whether a send is already in flight: a second Send or Enter while the
   /// first is unacknowledged is a duplicate, not a send, so it must not clear
@@ -317,10 +323,9 @@ class _ThreadComposerState extends State<ThreadComposer> {
     final message = block.isEmpty
         ? typed
         : withMarshalReferenceBlock(typed, block);
-    // A send with only an attachment or a mentioned file still carries them.
-    final carriesChips =
-        model.mentions.isNotEmpty || model.attachments.isNotEmpty;
-    if (message.trim().isEmpty && !carriesChips) return;
+    // A send with only an attachment or a mentioned file still carries them;
+    // the same test the Send button makes.
+    if (message.trim().isEmpty && !_chipsTravel) return;
     widget.onSend?.call();
     _sending = true;
     try {

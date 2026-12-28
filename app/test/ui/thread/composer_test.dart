@@ -69,9 +69,11 @@ ComposerModel _model(
   String? readOnlyReason,
   void Function()? onCancel,
   Future<void> Function(String text)? prompt,
+  Future<void> Function(PromptRequest)? promptRequest,
   Future<void> Function(String text)? steer,
 }) => ComposerModel(
   prompt: prompt ?? (text) async {},
+  promptRequest: promptRequest,
   steer: steer ?? (text) async {},
   cancel: () async => onCancel?.call(),
   setMode: (mode) async {},
@@ -742,8 +744,11 @@ void main() {
   testWidgets('an attachment alone can be sent', (tester) async {
     final store = fixtureStore();
     final view = ThreadViewState();
-    final sent = <String>[];
-    final composer = _model(view, prompt: (text) async => sent.add(text));
+    final sent = <PromptRequest>[];
+    final composer = _model(
+      view,
+      promptRequest: (request) async => sent.add(request),
+    );
     await pumpThread(
       tester,
       store: store,
@@ -757,7 +762,45 @@ void main() {
     await tester.tap(find.text('Send'));
     await tester.pump();
     expect(sent, hasLength(1));
+    // The bridge refuses a prompt whose text is empty: the chips carry a
+    // sentence, and the attachment travels beside it.
+    expect(sent.single.text, isNotEmpty);
+    expect(
+      sent.single.text,
+      ComposerModel.chipWords(attachments: 1, mentions: 0),
+    );
+    expect(sent.single.attachments!.single.name, 'notes.txt');
     expect(composer.attachments, isEmpty);
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('a steer with only an attachment has nothing to send', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _model(view, running: true);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+    composer.attach('notes.txt', Uint8List.fromList([104, 105]));
+    await tester.pump();
+    // A steer carries text alone, so its chips wait for the next prompt.
+    final steer = tester.widget<Btn>(
+      find.ancestor(of: find.text('Steer'), matching: find.byType(Btn)),
+    );
+    expect(steer.onTap, isNull);
+    await tester.enterText(find.byType(EditableText), 'also check the cache');
+    await tester.pump();
+    final ready = tester.widget<Btn>(
+      find.ancestor(of: find.text('Steer'), matching: find.byType(Btn)),
+    );
+    expect(ready.onTap, isNotNull);
     store.dispose();
     view.dispose();
     composer.dispose();

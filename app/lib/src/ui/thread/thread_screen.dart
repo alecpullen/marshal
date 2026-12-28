@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../../client/host.dart' show HostReach;
 import '../../model/child_thread_model.dart';
 import '../../model/fleet_store.dart' show FleetStore, describeFailure;
 import '../../model/inbox_model.dart' as asks_model;
@@ -403,6 +404,10 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// when this thread's host stops answering.
   FleetStore? _fleet;
 
+  /// The liveness last read, so a fleet delta that does not move this
+  /// thread's host does not rebuild the screen.
+  bool? _hostConnectedLast;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -412,21 +417,33 @@ class _ThreadScreenState extends State<ThreadScreen> {
       _fleet?.removeListener(_hostsMoved);
       _fleet = fleet;
       _fleet?.addListener(_hostsMoved);
+      _hostConnectedLast = _hostConnected;
     }
   }
 
   void _hostsMoved() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final connected = _hostConnected;
+    if (connected == _hostConnectedLast) return;
+    _hostConnectedLast = connected;
+    setState(() {});
   }
 
-  /// Whether this thread's host answers now. A screen built without the
-  /// Studio's scope (a bare widget in a test) reads as connected.
+  /// Whether this thread's host answers now.
+  ///
+  /// A host the Studio has not listed yet, or is still finding (connecting),
+  /// counts as answering: nothing has said it is away. A screen built without
+  /// the Studio's scope (a bare widget in a test) reads the session store's
+  /// opening state, so a saved conversation still opening says it is
+  /// reconnecting.
   bool get _hostConnected {
     final fleet = _fleet;
-    if (fleet == null) return true;
-    return fleet.hosts.any(
-      (each) => each.name == widget.thread.host && each.live,
-    );
+    if (fleet == null) return !widget.store.connecting;
+    final host = fleet.hosts
+        .where((each) => each.name == widget.thread.host)
+        .firstOrNull;
+    if (host == null) return true;
+    return host.reach == HostReach.live || host.reach == HostReach.connecting;
   }
 
   @override

@@ -1374,6 +1374,28 @@ void main() {
     expect(fixture.store.projects(), hasLength(1));
   });
 
+  test('a host that changes reach tells the pages that read it', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+
+    var told = 0;
+    fixture.store.addListener(() => told++);
+    await fixture.frames['local']!.end();
+    fixture.clock.advance(const Duration(milliseconds: 500));
+    await eventually(
+      () => fixture.store.reach('local') == HostReach.unreachable,
+      reason: 'the connection died',
+    );
+
+    expect(
+      told,
+      greaterThan(0),
+      reason: 'a reach change wakes the pages that show it',
+    );
+  });
+
   test('a host that comes back is live again and reads its rows', () async {
     final fixture = await fixtureWith();
     await fixture.refresh();

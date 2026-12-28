@@ -726,6 +726,16 @@ class FleetStore extends ChangeNotifier {
       if (_disposed || !_isCurrentOwner(owner)) return;
       _followState(owner.name, stream.state.value);
     };
+    // A host's reach is part of what this store exposes to the pages that
+    // read it (a thread's status line, a watch's reconnecting words), so a
+    // reach transition is a change of what the store holds.
+    void reachChanged() {
+      if (_disposed || !_isCurrentOwner(owner)) return;
+      notifyListeners();
+    }
+
+    owner.addListener(reachChanged);
+    wiring.unlistenReach = () => owner.removeListener(reachChanged);
     _wiring[owner.name] = wiring;
     wiring.state.addListener(wiring.listen!);
     if (wiring.streamState != StreamState.connecting) {
@@ -1382,6 +1392,9 @@ class _HostWiring {
   /// The store's listener on [state], kept so it can be taken off again.
   VoidCallback? listen;
 
+  /// Takes the store's reach listener off its host again.
+  VoidCallback? unlistenReach;
+
   /// The stream's state as of the last notification.
   StreamState streamState;
 
@@ -1392,6 +1405,8 @@ class _HostWiring {
     bootstrap?.cancel();
     events.cancel();
     gaps.cancel();
+    unlistenReach?.call();
+    unlistenReach = null;
     final listen = this.listen;
     if (listen == null) return;
     state.removeListener(listen);

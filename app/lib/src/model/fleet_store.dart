@@ -349,13 +349,15 @@ class FleetStore extends ChangeNotifier {
   HostReach reach(String host) => _ownerOf(host)?.reach ?? HostReach.connecting;
 
   /// Whether [host] answers now, for a conversation's status line: a host
-  /// that is live or still being found (connecting), or a host the Studio
-  /// has not listed yet, counts as answering. Only a host that has stopped
-  /// answering — stale, unreachable or refused by the proxy — does not.
+  /// that is live, still being found (connecting) or merely quiet (stale —
+  /// its connection stands), or a host the Studio has not listed yet, counts
+  /// as answering. Only a host that has stopped answering — unreachable or
+  /// refused by the proxy — does not.
   bool hostAnswers(String host) {
     final view = hosts.where((each) => each.name == host).firstOrNull;
-    if (view == null) return true;
-    return view.answers;
+    if (view != null) return view.answers;
+    final r = reach(host);
+    return r != HostReach.unreachable && r != HostReach.unauthorized;
   }
 
   /// When [host] last said anything, or null when it never has.
@@ -1537,9 +1539,12 @@ class HostView {
   /// Whether the host is answering now.
   bool get live => reach.name == 'live';
 
-  /// Whether the host answers now for a conversation's status line: live or
-  /// still being found (connecting).
-  bool get answers => reach == HostReach.live || reach == HostReach.connecting;
+  /// Whether the host answers now for a conversation's status line: live,
+  /// still being found (connecting) or quiet (stale — its connection stands).
+  bool get answers => switch (reach) {
+    HostReach.live || HostReach.connecting || HostReach.stale => true,
+    HostReach.unreachable || HostReach.unauthorized => false,
+  };
 
   /// Whether the operator's proxy refused the request for it. A refusal is not
   /// a silence: a screen names the host and says the page is signed out.

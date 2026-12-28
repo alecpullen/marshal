@@ -735,7 +735,8 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
           }
         } else if (seen < folded && !outside(node)) {
           continue;
-        } else if (runningBelow &&
+        } else if (last &&
+            runningBelow &&
             !neverFolded(node) &&
             node.tool?.running != null) {
           // A call running at the turn's own level is named by the status

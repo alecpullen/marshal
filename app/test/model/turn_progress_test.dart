@@ -173,7 +173,7 @@ void main() {
       _runningCall('tool:3', target: 'c', verb: 'read'),
     ]);
     final progress = turnProgress(store, running: true)!;
-    expect(progress.words, 'read a and 2 more');
+    expect(progress.words, 'read c and 2 more');
   });
 
   test('a subagent’s call is not this agent’s', () {

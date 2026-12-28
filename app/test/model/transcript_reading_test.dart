@@ -407,6 +407,119 @@ void main() {
     expect(_rows(entries), contains('node tool:1'));
   });
 
+  test('a turn-level running call has no row when it is said below', () {
+    final store = readingStore(
+      StackSnapshot(
+        sessionID: 'sess-stray',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: [
+          const WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['msg:1', 'step:1', 'tool:1'],
+          ),
+          const WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'Run it.'),
+          ),
+          const WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            live: true,
+            step: WireStep(headline: 'Running', startedAt: 1000),
+          ),
+          const WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'turn:1',
+            tool: WireTool(
+              name: 'shell.run',
+              display: 'Run command',
+              verb: 'Run',
+              running: WireRunning(callID: 'c-1', subject: 'go test ./web'),
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    for (final (inline, answerFirst) in [(false, true), (true, false)]) {
+      final entries = readingLayout(
+        store,
+        view,
+        running: true,
+        inline: inline,
+        answerFirst: answerFirst,
+        runningBelow: true,
+      ).entries;
+      expect(_rows(entries), isNot(contains('node tool:1')));
+    }
+  });
+
+  test('an earlier held turn keeps its turn-level call row', () {
+    final store = readingStore(
+      StackSnapshot(
+        sessionID: 'sess-held',
+        rev: 1,
+        roots: const ['turn:1', 'turn:2'],
+        nodes: [
+          const WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['msg:1', 'tool:1'],
+          ),
+          const WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'First.'),
+          ),
+          const WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'turn:1',
+            tool: WireTool(
+              name: 'shell.run',
+              display: 'Run command',
+              verb: 'Run',
+              running: WireRunning(callID: 'c-1', subject: 'first call'),
+            ),
+          ),
+          const WireNode(
+            id: 'turn:2',
+            kind: 'turn',
+            children: ['msg:2', 'step:2'],
+          ),
+          const WireNode(
+            id: 'msg:2',
+            kind: 'message',
+            parent: 'turn:2',
+            message: WireMessage(role: 'user', content: 'Second.'),
+          ),
+          const WireNode(
+            id: 'step:2',
+            kind: 'step',
+            parent: 'turn:2',
+            live: true,
+            step: WireStep(headline: 'Running', startedAt: 2000),
+          ),
+        ],
+      ),
+    );
+    final entries = readingLayout(
+      store,
+      ThreadViewState(),
+      running: true,
+      answerFirst: true,
+      runningBelow: true,
+    ).entries;
+    expect(_rows(entries), contains('node tool:1'));
+  });
+
   test('a long prompt is told by its length or its lines', () {
     expect(isLongPrompt('short'), isFalse);
     expect(isLongPrompt('a' * (longPromptCharacters + 1)), isTrue);

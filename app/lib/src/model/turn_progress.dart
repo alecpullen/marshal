@@ -150,7 +150,7 @@ TurnProgress? _runningCall(StackStore store, List<WireNode> last) {
   final calls = <(WireNode, WireRunning)>[];
   for (final node in last.reversed) {
     if (node.kind == 'step') {
-      for (final id in node.children ?? const <String>[]) {
+      for (final id in (node.children ?? const <String>[]).reversed) {
         final child = store.node(id);
         final running = child?.tool?.running;
         if (child == null || running == null) continue;

@@ -2473,7 +2473,8 @@ class _TranscriptState extends State<Transcript> {
   /// This is the one condition `_layout` passes as `runningBelow` and
   /// `_runningBelowFor` reads, so the reading layout and the call rows never
   /// disagree: a lost connection or a question does not name the call, and a
-  /// call that is never folded keeps its row either way.
+  /// call that is never folded keeps its row (with its live line hidden, so
+  /// the status line names it only once).
   bool get _namesRunningCall =>
       widget.progress != null && _progress?.kind == ProgressKind.running;
 
@@ -2482,7 +2483,7 @@ class _TranscriptState extends State<Transcript> {
   bool _runningBelowFor(String nodeId) {
     if (!_namesRunningCall) return false;
     final node = widget.store.node(nodeId);
-    if (node?.tool?.running == null || neverFolded(node!)) return false;
+    if (node == null || node.tool?.running == null) return false;
     final roots = widget.store.roots;
     if (roots.isEmpty) return false;
     final last = roots.last;

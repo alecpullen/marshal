@@ -202,7 +202,6 @@ class _NewTalkPageState extends State<NewTalkPage> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
-    final host = _start.place?.host ?? '';
     final permission = widget.desk.startPermission;
     return ListenableBuilder(
       listenable: Listenable.merge([
@@ -218,6 +217,7 @@ class _NewTalkPageState extends State<NewTalkPage> {
           ..._fills(_start.issues, 'Issue'),
         ];
         final project = _start.place;
+        final host = project?.host ?? '';
         final key = project?.key ?? '';
         final picked = _picked.of(key);
         final written = _start.backlogCount;
@@ -235,9 +235,7 @@ class _NewTalkPageState extends State<NewTalkPage> {
               Expanded(
                 child: _FirstMessage(
                   sending,
-                  connected: widget.desk.store.hosts.any(
-                    (each) => each.name == host && each.live,
-                  ),
+                  connected: widget.desk.store.hostAnswers(host),
                   external: _start.runner != marshalRunner,
                   agentName: _start.runnerName,
                 ),

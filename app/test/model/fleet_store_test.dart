@@ -1357,6 +1357,13 @@ void main() {
     );
     expect(fixture.store.inbox(), hasLength(1));
     expect(fixture.store.lastContact('local'), isNotNull);
+    // A stale host is quiet, not gone: its connection stands, so the status
+    // line still reads it as answering.
+    expect(
+      fixture.store.hostAnswers('local'),
+      isTrue,
+      reason: 'a stale host still answers for the status line',
+    );
 
     // Then the connection went: unreachable, and still nothing is dropped.
     // The fake bridge ends the body rather than cutting the socket mid-frame

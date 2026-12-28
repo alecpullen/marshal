@@ -38,6 +38,19 @@ class _AwayStore extends TalkFixtureStore {
   ];
 }
 
+/// A fixture host that is quiet: its connection stands, it just is not live.
+class _QuietStore extends TalkFixtureStore {
+  @override
+  List<HostView> get hosts => [
+    HostView(
+      name: 'local',
+      kind: HostKind.local,
+      reach: HostReach.stale,
+      lastContact: talkNow,
+    ),
+  ];
+}
+
 Thread _thread(String id, String session) => Thread(
   id: id,
   title: 'Export to CSV',
@@ -693,6 +706,41 @@ void main() {
     expect(find.text('Sent'), findsOneWidget);
     expect(find.text('Starting the agent'), findsOneWidget);
     expect(find.byType(StatusLine), findsOneWidget);
+    script.creating?.complete();
+    await _settle(tester);
+  });
+
+  testWidgets('a new thread on a quiet host still says it is starting', (
+    tester,
+  ) async {
+    final script = TalkScript(thread: _idleThread())
+      ..creating = Completer<void>();
+    final desk = TalkDesk(
+      store: _QuietStore(),
+      clientFor: script.client,
+      threads: script.threads,
+    );
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1440 - 32,
+        height: 900 - 32,
+        child: NewTalkPage(desk: desk, onOpen: (_) {}),
+      ),
+      width: 1440,
+      height: 900,
+    );
+    await _settle(tester);
+    await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    final out = desk.draft.outgoing.last;
+    out.state = OutgoingState.sent;
+    desk.draft.outgoingChanged();
+    await tester.pump();
+    expect(find.text('Starting the agent'), findsOneWidget);
+    expect(find.text('Reconnecting. Marshal keeps working'), findsNothing);
     script.creating?.complete();
     await _settle(tester);
   });

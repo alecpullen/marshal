@@ -304,6 +304,69 @@ void main() {
     view.dispose();
   });
 
+  testWidgets('a never-folded running call is named once', (tester) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: [
+          const WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['msg:old', 'step:1'],
+          ),
+          const WireNode(
+            id: 'msg:old',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'earlier'),
+          ),
+          const WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            live: true,
+            children: ['tool:1'],
+            step: WireStep(headline: 'Cleaning', startedAt: 1000),
+          ),
+          const WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'shell.run',
+              display: 'Run command',
+              verb: 'Run',
+              calls: [
+                WireCall(
+                  callID: 'c-1',
+                  target: 'rm -rf build',
+                  risk: 'destructive',
+                ),
+              ],
+              running: WireRunning(
+                callID: 'c-1',
+                subject: 'rm -rf build',
+                startedAt: 5000,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    await _pumpTranscript(tester, store: store, view: view, running: true);
+    // The destructive call keeps its row, but its live line is left to the
+    // status line, so the call is named once.
+    expect(find.text('Run rm -rf build'), findsOneWidget);
+    expect(find.byType(LiveRow), findsNothing);
+    expect(find.byType(StatusLine), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
   testWidgets('in the Everything density the running call is said once', (
     tester,
   ) async {

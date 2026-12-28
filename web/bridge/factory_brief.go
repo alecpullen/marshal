@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -269,7 +271,28 @@ func factoryApplyDecisionChange(i *FactoryItem, c FactoryCommand, p *factoryPrin
 // factoryBriefWake answers the question a thread's agent is woken with for a
 // draft with pending changes, nil when there is none.
 func factoryBriefWake(item FactoryItem) *FactoryDecision {
-	return nil
+	pending := factoryBriefPending(item.Draft.Brief)
+	if len(pending) == 0 {
+		return nil
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\n", item.ID)
+	lines := make([]string, 0, len(pending))
+	var newest time.Time
+	for _, d := range pending {
+		answer := strings.TrimSpace(d.Change.Answer)
+		fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\n", d.ID, answer, d.Change.At.UTC().Format(time.RFC3339Nano), d.Answer)
+		lines = append(lines, fmt.Sprintf("%s → %s (was: %s)", d.Question, answer, d.Answer))
+		if d.Change.At.After(newest) {
+			newest = d.Change.At
+		}
+	}
+	return &FactoryDecision{
+		ID:        "chg-" + hex.EncodeToString(h.Sum(nil))[:16],
+		Kind:      factoryBriefKind,
+		Question:  strings.Join(lines, "; "),
+		CreatedAt: newest,
+	}
 }
 
 // factoryThreadCanUpdate reports whether the item's thread is open and has not

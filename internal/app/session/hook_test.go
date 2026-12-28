@@ -103,6 +103,59 @@ func TestHookSessionSharing(t *testing.T) {
 	}
 }
 
+func TestHookSessionSharedThroughOwner(t *testing.T) {
+	root := New(config.Default(), t.TempDir(), time.Unix(100, 0), Persistence{})
+	root.SetTrusted(true)
+	key := trust.HookKey{Root: trust.Canonicalize(root.WorkingDir), Source: "project", ID: "fmt"}
+	review := trust.HookReview{Fingerprint: "fp", Approved: true}
+
+	// Sharing allocates the session on the lineage owner, not on the parent
+	// child it was requested from.
+	child := hookTestChild(t, root, root.WorkingDir, interaction.Ceiling{Act: true})
+	child.ShareHookSession(root)
+	if got := child.HookSession(); got != root.HookSession() {
+		t.Fatal("shared child does not resolve the owner's session")
+	}
+	if err := child.HookSession().Decide(map[trust.HookKey]trust.HookReview{key: review}); err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if got, ok := root.HookSession().Lookup(key); !ok || got.Fingerprint != "fp" {
+		t.Fatalf("owner does not see the child's grant: %+v, %v", got, ok)
+	}
+
+	// A grandchild sharing with a shared child resolves the same owner
+	// session rather than allocating a fresh one on the child.
+	grandchild := hookTestChild(t, root, root.WorkingDir, interaction.Ceiling{Act: true})
+	grandchild.ShareHookSession(child)
+	if got := grandchild.HookSession(); got != root.HookSession() {
+		t.Fatal("grandchild did not resolve the owner's session")
+	}
+	if got, ok := grandchild.HookSession().Lookup(key); !ok || got.Fingerprint != "fp" {
+		t.Fatalf("grandchild does not see the shared grant: %+v, %v", got, ok)
+	}
+
+	// Revoking trust closes the owner's session even though only children
+	// ever called HookSession before the revocation.
+	shared := root.HookSession()
+	root.SetTrusted(false)
+	if _, ok := shared.Lookup(key); ok {
+		t.Fatal("revoked shared session still reports a grant")
+	}
+	if err := shared.Decide(map[trust.HookKey]trust.HookReview{key: review}); !errors.Is(err, trust.ErrHookSessionClosed) {
+		t.Fatalf("closed shared session still accepts decisions: %v", err)
+	}
+	fresh := root.HookSession()
+	if fresh == shared {
+		t.Fatal("owner did not detach the closed hook session")
+	}
+	if child.HookSession() != fresh || grandchild.HookSession() != fresh {
+		t.Fatal("children did not resolve the owner's fresh session after revocation")
+	}
+	if _, ok := child.HookSession().Lookup(key); ok {
+		t.Fatal("child still sees a revoked grant")
+	}
+}
+
 func TestHookSessionSharingCanonicalRoot(t *testing.T) {
 	base := t.TempDir()
 	realDir := filepath.Join(base, "project")

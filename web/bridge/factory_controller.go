@@ -8904,7 +8904,7 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 	c.clearPartnerWait(i.ID)
 	c.clearHostWait(i.ID)
 	if e == nil && factorySameInSubstance(next, i) {
-		return nil
+		return c.noteStall(i, obs)
 	}
 	if e != nil && factoryLaneEffects[e.Kind] && c.factoryNotAlongsideLaneHeld(i.ID) != "" {
 		// A partner took a lane between the gate and here: the same rule.

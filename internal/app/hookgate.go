@@ -1,0 +1,902 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"marshal/internal/app/config"
+	"marshal/internal/app/session"
+	"marshal/internal/hooks"
+	"marshal/internal/redact"
+	"marshal/internal/sandbox"
+	"marshal/internal/sandbox/envutil"
+	"marshal/internal/tools/policy"
+	"marshal/internal/trust"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// Hook review statuses. Only "approved" (and "unavailable", which stays
+// dispatchable so the failure policy applies) may execute.
+const (
+	HookStatusApproved    = "approved"
+	HookStatusPending     = "pending"
+	HookStatusChanged     = "changed"
+	HookStatusDeclined    = "declined"
+	HookStatusUnavailable = "unavailable"
+	HookStatusInactive    = "inactive"
+)
+
+// HookReviewItem is one external hook's consent state for review.
+type HookReviewItem struct {
+	Entry    hooks.Entry
+	Previous trust.HookReview
+	Proposed trust.HookReview
+	Status   string
+}
+
+// HookGate binds executable hooks to reviewed code and the session's policy.
+// It builds a dormant hooks.Engine from fresh approvals and executes one
+// approved entry only after revalidating consent, trust and policy admission.
+type HookGate struct {
+	Root            string
+	RequiredBackend string
+	Store           *trust.Store
+	State           *session.State
+	Backend         sandbox.Sandbox
+	Authorizer      *policy.Authorizer
+	Current         func([]hooks.Native) (hooks.Catalog, error)
+}
+
+type hookReviewDefinition struct {
+	Version    int      `json:"version"`
+	Event      string   `json:"event"`
+	Matcher    string   `json:"matcher,omitempty"`
+	Paths      []string `json:"paths,omitempty"`
+	Exclude    []string `json:"exclude,omitempty"`
+	Command    string   `json:"command"`
+	TimeoutMS  int      `json:"timeout_ms"`
+	DataAccess string   `json:"data_access"`
+	OnError    string   `json:"on_error"`
+	Dir        string   `json:"dir"`
+	Script     string   `json:"script,omitempty"`
+}
+
+type hookReviewFingerprint struct {
+	Version    int      `json:"version"`
+	Event      string   `json:"event"`
+	Matcher    string   `json:"matcher,omitempty"`
+	Paths      []string `json:"paths,omitempty"`
+	Exclude    []string `json:"exclude,omitempty"`
+	Command    string   `json:"command"`
+	TimeoutMS  int      `json:"timeout_ms"`
+	DataAccess string   `json:"data_access"`
+	OnError    string   `json:"on_error"`
+	Dir        string   `json:"dir"`
+	Script     string   `json:"script,omitempty"`
+	Digest     string   `json:"digest,omitempty"`
+}
+
+func hookBackendName(cfg config.Config) string {
+	if b := cfg.Tools.Shell.Sandbox.Backend; b != "" {
+		return b
+	}
+	return "restricted"
+}
+
+func (g *HookGate) canonicalRoot() string {
+	if g.Root == "" {
+		if g.State != nil {
+			return trust.Canonicalize(g.State.WorkingDir)
+		}
+		return ""
+	}
+	return trust.Canonicalize(g.Root)
+}
+
+func entryReviewEvent(e hooks.Entry) string {
+	if e.Meta.Event != "" {
+		return e.Meta.Event
+	}
+	return e.Definition.Event
+}
+
+func entryReviewOnError(e hooks.Entry) string {
+	if e.Definition.OnError != "" {
+		return e.Definition.OnError
+	}
+	if e.Meta.OnError != "" {
+		return e.Meta.OnError
+	}
+	return "warn"
+}
+
+func entryReviewAccess(e hooks.Entry) string {
+	if e.Definition.DataAccess != "" {
+		return e.Definition.DataAccess
+	}
+	if e.Legacy && entryReviewEvent(e) == hooks.EventPreToolUse {
+		return "full"
+	}
+	return "summary"
+}
+
+func entryReviewTimeout(e hooks.Entry) int {
+	if e.Definition.TimeoutMS != nil && *e.Definition.TimeoutMS > 0 {
+		return *e.Definition.TimeoutMS
+	}
+	return 5000
+}
+
+func entryReviewDir(root string, e hooks.Entry) string {
+	if e.Dir != "" {
+		return e.Dir
+	}
+	return root
+}
+
+// inspectHook parses the entry's command, identifies a direct executable or
+// interpreter script operand that resolves into the project, reads that
+// script's reviewed bytes and computes the versioned review and fingerprint.
+// It never writes or runs anything, and it refuses ambiguous project
+// resolution rather than inferring trust.
+func inspectHook(root string, entry hooks.Entry) (trust.HookReview, []byte, error) {
+	canonicalRoot := trust.Canonicalize(root)
+	dir := entryReviewDir(canonicalRoot, entry)
+	script, err := findHookScript(canonicalRoot, dir, entry.Definition.Command)
+	if err != nil {
+		return trust.HookReview{}, nil, err
+	}
+	var scriptBytes []byte
+	digest := ""
+	if script != "" {
+		if data, err := os.ReadFile(script); err == nil {
+			scriptBytes = data
+			sum := sha256.Sum256(data)
+			digest = hex.EncodeToString(sum[:])
+		}
+	}
+	fields := hookReviewFingerprint{
+		Version:    1,
+		Event:      entryReviewEvent(entry),
+		Matcher:    entry.Definition.Matcher,
+		Paths:      entry.Definition.Paths,
+		Exclude:    entry.Definition.Exclude,
+		Command:    entry.Definition.Command,
+		TimeoutMS:  entryReviewTimeout(entry),
+		DataAccess: entryReviewAccess(entry),
+		OnError:    entryReviewOnError(entry),
+		Dir:        dir,
+		Script:     script,
+	}
+	defData, err := json.Marshal(hookReviewDefinition{
+		Version:    fields.Version,
+		Event:      fields.Event,
+		Matcher:    fields.Matcher,
+		Paths:      fields.Paths,
+		Exclude:    fields.Exclude,
+		Command:    fields.Command,
+		TimeoutMS:  fields.TimeoutMS,
+		DataAccess: fields.DataAccess,
+		OnError:    fields.OnError,
+		Dir:        fields.Dir,
+		Script:     fields.Script,
+	})
+	if err != nil {
+		return trust.HookReview{}, nil, err
+	}
+	fields.Digest = digest
+	fpData, err := json.Marshal(fields)
+	if err != nil {
+		return trust.HookReview{}, nil, err
+	}
+	sum := sha256.Sum256(fpData)
+	return trust.HookReview{
+		Fingerprint: hex.EncodeToString(sum[:]),
+		Definition:  string(defData),
+		Script:      script,
+		Digest:      digest,
+	}, scriptBytes, nil
+}
+
+// hookInterpreters maps interpreter names whose first file operand is a
+// script the project may control.
+var hookInterpreters = map[string]bool{
+	"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true, "fish": true,
+	"python": true, "python3": true, "node": true, "deno": true, "bun": true,
+	"ruby": true, "perl": true, "php": true, "lua": true,
+}
+
+var hookScriptExtensions = map[string]bool{
+	".sh": true, ".bash": true, ".zsh": true, ".py": true, ".js": true,
+	".mjs": true, ".cjs": true, ".ts": true, ".rb": true, ".pl": true,
+	".php": true, ".lua": true,
+}
+
+func looksLikeScriptPath(value string) bool {
+	if strings.ContainsAny(value, "/\\") || strings.HasPrefix(value, ".") {
+		return true
+	}
+	return hookScriptExtensions[strings.ToLower(filepath.Ext(value))]
+}
+
+// findHookScript returns the project-controlled script operand of command, or
+// "" when the command runs no project script.
+func findHookScript(root, dir, command string) (string, error) {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return "", fmt.Errorf("parse hook command: %w", err)
+	}
+	simple := len(file.Stmts) == 1 && !file.Stmts[0].Background
+	var simpleCall *syntax.CallExpr
+	if simple {
+		call, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
+		if !ok {
+			simple = false
+		} else {
+			simpleCall = call
+		}
+	}
+	var found []string
+	var walkErr error
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if walkErr != nil {
+			return false
+		}
+		call, ok := node.(*syntax.CallExpr)
+		if !ok {
+			return true
+		}
+		script, err := callScriptOperand(root, dir, call)
+		if err != nil {
+			if simple && call == simpleCall {
+				walkErr = err
+				return false
+			}
+			// In a compound command, an unresolvable script reference is not
+			// inferred as trusted.
+			if strings.Contains(err.Error(), "resolves outside") {
+				walkErr = err
+				return false
+			}
+			return true
+		}
+		if script != "" {
+			found = append(found, script)
+		}
+		return true
+	})
+	if walkErr != nil {
+		return "", walkErr
+	}
+	unique := map[string]bool{}
+	for _, s := range found {
+		unique[s] = true
+	}
+	if len(unique) == 0 {
+		return "", nil
+	}
+	if len(unique) > 1 {
+		return "", errors.New("hook command references multiple project scripts ambiguously")
+	}
+	if !simple {
+		return "", errors.New("hook command is compound and references a project script")
+	}
+	for s := range unique {
+		return s, nil
+	}
+	return "", nil
+}
+
+func callScriptOperand(root, dir string, call *syntax.CallExpr) (string, error) {
+	if len(call.Args) == 0 {
+		return "", nil
+	}
+	exe, lit := literalWordHook(call.Args[0])
+	if !lit {
+		return "", errors.New("hook executable is not a literal word")
+	}
+	if hookInterpreters[filepath.Base(exe)] {
+		var candidates []string
+		sawNonLiteral := false
+		for _, arg := range call.Args[1:] {
+			value, ok := literalWordHook(arg)
+			if !ok {
+				sawNonLiteral = true
+				continue
+			}
+			if strings.HasPrefix(value, "-") {
+				continue
+			}
+			if !looksLikeScriptPath(value) {
+				continue
+			}
+			p := joinHookDir(dir, value)
+			inProject, path, err := projectScriptPath(root, p)
+			if err != nil {
+				return "", err
+			}
+			if inProject {
+				candidates = append(candidates, path)
+			}
+		}
+		if len(candidates) > 1 {
+			return "", errors.New("hook command passes multiple project scripts to the interpreter")
+		}
+		if len(candidates) == 1 {
+			return candidates[0], nil
+		}
+		if sawNonLiteral {
+			return "", errors.New("hook script operand is not a literal path")
+		}
+		return "", nil
+	}
+	if !looksLikeScriptPath(exe) {
+		return "", nil
+	}
+	inProject, path, err := projectScriptPath(root, joinHookDir(dir, exe))
+	if err != nil || !inProject {
+		return "", err
+	}
+	return path, nil
+}
+
+func joinHookDir(dir, value string) string {
+	if filepath.IsAbs(value) {
+		return value
+	}
+	return filepath.Join(dir, value)
+}
+
+// projectScriptPath resolves p against root. A path inside root lexically but
+// whose symlinks resolve outside root is an ambiguous project reference and is
+// refused rather than trusted.
+func projectScriptPath(root, p string) (bool, string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return false, "", err
+	}
+	abs = filepath.Clean(abs)
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return false, "", err
+	}
+	rootAbs = filepath.Clean(rootAbs)
+	if !withinPath(rootAbs, abs) {
+		return false, "", nil
+	}
+	resolved := abs
+	if eval, err := filepath.EvalSymlinks(abs); err == nil {
+		evalAbs, err := filepath.Abs(eval)
+		if err != nil {
+			return false, "", err
+		}
+		evalAbs = filepath.Clean(evalAbs)
+		rootResolved := rootAbs
+		if r, err := filepath.EvalSymlinks(rootAbs); err == nil {
+			rootResolved = r
+		}
+		if !withinPath(rootResolved, evalAbs) {
+			return false, "", fmt.Errorf("hook script %s resolves outside the project root", abs)
+		}
+		resolved = evalAbs
+	}
+	return true, resolved, nil
+}
+
+func withinPath(root, p string) bool {
+	if p == root {
+		return true
+	}
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func literalWordHook(w *syntax.Word) (string, bool) {
+	if w == nil {
+		return "", false
+	}
+	var b strings.Builder
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			b.WriteString(p.Value)
+		case *syntax.SglQuoted:
+			b.WriteString(p.Value)
+		case *syntax.DblQuoted:
+			if p.Dollar {
+				return "", false
+			}
+			for _, pp := range p.Parts {
+				lit, ok := pp.(*syntax.Lit)
+				if !ok {
+					return "", false
+				}
+				b.WriteString(lit.Value)
+			}
+		default:
+			return "", false
+		}
+	}
+	return b.String(), true
+}
+
+// hookEvaluation is one entry's evaluated review/consent state.
+type hookEvaluation struct {
+	review       trust.HookReview
+	bytes        []byte
+	previous     trust.HookReview
+	hasPrevious  bool
+	needsConsent bool
+	status       string
+	dispatchable bool
+	inspectErr   error
+}
+
+func (g *HookGate) loadPermanent() (map[trust.HookKey]trust.HookReview, error) {
+	out := map[trust.HookKey]trust.HookReview{}
+	if g.Store == nil {
+		return out, nil
+	}
+	records, err := g.Store.Hooks(g.canonicalRoot())
+	if err != nil {
+		return nil, fmt.Errorf("read hook decisions: %w", err)
+	}
+	for _, rec := range records {
+		if rec.Review != nil {
+			out[trust.HookKey{Root: g.canonicalRoot(), Source: rec.Key.Source, ID: rec.Key.ID}] = *rec.Review
+		}
+	}
+	return out, nil
+}
+
+func (g *HookGate) priorReview(key trust.HookKey, permanent map[trust.HookKey]trust.HookReview) (trust.HookReview, bool) {
+	if g.State != nil {
+		hs := g.State.HookSession()
+		if r, ok := hs.Lookup(key); ok {
+			return r, true
+		}
+	}
+	r, ok := permanent[key]
+	return r, ok
+}
+
+// evaluateEntry computes one external entry's review and consent status.
+func (g *HookGate) evaluateEntry(entry hooks.Entry, baseActive bool, permanent map[trust.HookKey]trust.HookReview) hookEvaluation {
+	ev := hookEvaluation{}
+	review, bytes, err := inspectHook(g.canonicalRoot(), entry)
+	if err != nil {
+		ev.inspectErr = err
+		ev.status = HookStatusInactive
+		ev.dispatchable = false
+		if baseActive {
+			ev.status = HookStatusUnavailable
+		}
+		return ev
+	}
+	ev.review = review
+	ev.bytes = bytes
+	ev.needsConsent = entry.Source == "project" || review.Script != ""
+	if !ev.needsConsent {
+		ev.status = HookStatusApproved
+		ev.dispatchable = baseActive
+		return ev
+	}
+	key := trust.HookKey{Root: g.canonicalRoot(), Source: entry.Source, ID: entry.ID}
+	prior, ok := g.priorReview(key, permanent)
+	ev.previous = prior
+	ev.hasPrevious = ok
+	if !ok {
+		ev.status = HookStatusPending
+		ev.dispatchable = false
+		return ev
+	}
+	// A previously approved script that is now missing or unreadable remains
+	// dispatchable so the entry's failure policy applies at execution.
+	if prior.Approved && review.Script != "" && review.Digest == "" && prior.Digest != "" &&
+		prior.Definition == review.Definition && prior.Script == review.Script {
+		ev.status = HookStatusUnavailable
+		ev.dispatchable = baseActive
+		return ev
+	}
+	switch {
+	case prior.Fingerprint != review.Fingerprint:
+		ev.status = HookStatusChanged
+		ev.dispatchable = false
+	case prior.Approved:
+		ev.status = HookStatusApproved
+		ev.dispatchable = baseActive
+	default:
+		ev.status = HookStatusDeclined
+		ev.dispatchable = false
+	}
+	return ev
+}
+
+// Review returns the consent review list for external hooks. Native hooks
+// need no consent and are not listed. Previous comes from the session first,
+// then permanent host state.
+func (g *HookGate) Review() ([]HookReviewItem, error) {
+	if g.Current == nil {
+		return nil, errors.New("hook gate has no catalog source")
+	}
+	cat, err := g.Current(nil)
+	if err != nil {
+		return nil, err
+	}
+	permanent, err := g.loadPermanent()
+	if err != nil {
+		return nil, err
+	}
+	var items []HookReviewItem
+	for _, entry := range cat.Entries {
+		if entry.Source == "builtin" {
+			continue
+		}
+		ev := g.evaluateEntry(entry, entry.Active, permanent)
+		if !ev.needsConsent && !ev.hasPrevious && ev.inspectErr == nil {
+			continue
+		}
+		items = append(items, HookReviewItem{
+			Entry:    entry,
+			Previous: ev.previous,
+			Proposed: ev.review,
+			Status:   ev.status,
+		})
+	}
+	return items, nil
+}
+
+// Decide records approval or decline for a whole batch. It rechecks every
+// item against fresh fingerprints before writing anything, and never grants
+// project trust.
+func (g *HookGate) Decide(items []HookReviewItem, permanent bool) error {
+	if g.Current == nil {
+		return errors.New("hook gate has no catalog source")
+	}
+	root := g.canonicalRoot()
+	if root == "" {
+		return errors.New("hook gate has no project root")
+	}
+	if permanent && g.Store == nil {
+		return errors.New("hook gate has no decision store")
+	}
+	if !permanent && g.State == nil {
+		return errors.New("hook gate has no session state")
+	}
+	cat, err := g.Current(nil)
+	if err != nil {
+		return err
+	}
+	byKey := map[hooks.Key]hooks.Entry{}
+	for _, entry := range cat.Entries {
+		if entry.Source == "builtin" {
+			continue
+		}
+		byKey[entry.Key] = entry
+	}
+	existingStore := map[trust.HookKey]trust.HookRecord{}
+	if permanent {
+		records, err := g.Store.Hooks(root)
+		if err != nil {
+			return fmt.Errorf("read hook decisions: %w", err)
+		}
+		for _, rec := range records {
+			existingStore[trust.HookKey{Root: root, Source: rec.Key.Source, ID: rec.Key.ID}] = rec
+		}
+	}
+
+	type pendingDecision struct {
+		key    trust.HookKey
+		review trust.HookReview
+	}
+	var decisions []pendingDecision
+	for _, item := range items {
+		key := item.Entry.Key
+		if key.Source == "builtin" || key.Source == "" || key.ID == "" {
+			return fmt.Errorf("invalid hook key for review: %s:%s", key.Source, key.ID)
+		}
+		fresh, ok := byKey[key]
+		if !ok {
+			return fmt.Errorf("hook %s:%s is no longer defined", key.Source, key.ID)
+		}
+		ev := g.evaluateEntry(fresh, fresh.Active, map[trust.HookKey]trust.HookReview{})
+		if ev.inspectErr != nil {
+			return fmt.Errorf("hook %s:%s could not be inspected: %w", key.Source, key.ID, ev.inspectErr)
+		}
+		if item.Proposed.Fingerprint == "" || item.Proposed.Fingerprint != ev.review.Fingerprint ||
+			item.Proposed.Definition != ev.review.Definition || item.Proposed.Script != ev.review.Script {
+			return fmt.Errorf("hook %s:%s changed since it was reviewed", key.Source, key.ID)
+		}
+		selected := ev.review
+		selected.Approved = item.Proposed.Approved
+		decisions = append(decisions, pendingDecision{
+			key:    trust.HookKey{Root: root, Source: key.Source, ID: key.ID},
+			review: selected,
+		})
+	}
+
+	if !permanent {
+		batch := make(map[trust.HookKey]trust.HookReview, len(decisions))
+		for _, d := range decisions {
+			batch[d.key] = d.review
+		}
+		return g.State.HookSession().Decide(batch)
+	}
+
+	changes := make([]trust.HookRecord, 0, len(decisions))
+	for _, d := range decisions {
+		rev := d.review
+		rec := trust.HookRecord{Key: d.key, Review: &rev}
+		if existing, ok := existingStore[d.key]; ok && existing.Enabled != nil {
+			v := *existing.Enabled
+			rec.Enabled = &v
+		}
+		changes = append(changes, rec)
+	}
+	return g.Store.SaveHooks(root, changes)
+}
+
+// Engine builds the dormant hook engine from the current catalog and overlays
+// consent on every external entry: native entries keep their resolved settings
+// and need no consent; unapproved, changed, declined or unavailable project
+// code is inactive (or dispatchable-to-fail for a missing previously approved
+// script).
+func (g *HookGate) Engine(native []hooks.Native, targets func(string, json.RawMessage) ([]string, error)) (*hooks.Engine, error) {
+	if g.Current == nil {
+		return nil, errors.New("hook gate has no catalog source")
+	}
+	cat, err := g.Current(native)
+	if err != nil {
+		return nil, err
+	}
+	permanent, err := g.loadPermanent()
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]hooks.Entry, 0, len(cat.Entries))
+	for _, entry := range cat.Entries {
+		if entry.Source == "builtin" {
+			entries = append(entries, entry)
+			continue
+		}
+		baseActive := entry.Active
+		ev := g.evaluateEntry(entry, baseActive, permanent)
+		entry.Active = baseActive && ev.dispatchable
+		if ev.inspectErr != nil && baseActive {
+			entry.Reason = ev.inspectErr.Error()
+		} else if baseActive && !entry.Active {
+			switch ev.status {
+			case HookStatusPending:
+				entry.Reason = "needs approval"
+			case HookStatusChanged:
+				entry.Reason = "changed since approval; needs approval"
+			case HookStatusDeclined:
+				entry.Reason = "declined"
+			default:
+				entry.Reason = ev.status
+			}
+		} else if entry.Active && ev.status == HookStatusUnavailable {
+			entry.Reason = "script unavailable"
+		}
+		entries = append(entries, entry)
+	}
+	cat.Entries = entries
+	return &hooks.Engine{
+		Catalog:  cat,
+		Native:   native,
+		Executor: g,
+		Targets:  targets,
+	}, nil
+}
+
+type hookByteCounter struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (c *hookByteCounter) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.n += len(p)
+	return len(p), nil
+}
+
+func (c *hookByteCounter) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
+}
+
+// Run executes one approved external hook. It re-reviews the entry, verifies
+// current trust and the exact catalog entry, admits the exact shell.run call
+// through policy without fabricating approval, and runs it through the
+// required sandbox backend.
+func (g *HookGate) Run(ctx context.Context, entry hooks.Entry, input []byte) (hooks.Execution, error) {
+	if entry.Source == "builtin" {
+		return hooks.Execution{}, errors.New("hook gate does not execute native hooks")
+	}
+	if g.Current == nil {
+		return hooks.Execution{}, errors.New("hook gate has no catalog source")
+	}
+	cat, err := g.Current(nil)
+	if err != nil {
+		return hooks.Execution{}, err
+	}
+	var fresh *hooks.Entry
+	for i := range cat.Entries {
+		e := &cat.Entries[i]
+		if e.Source == entry.Source && e.ID == entry.ID {
+			fresh = e
+			break
+		}
+	}
+	if fresh == nil {
+		return hooks.Execution{}, hooks.ErrInactive
+	}
+	if fresh.Fingerprint != entry.Fingerprint {
+		return hooks.Execution{}, hooks.ErrInactive
+	}
+	permanent, err := g.loadPermanent()
+	if err != nil {
+		return hooks.Execution{}, err
+	}
+	ev := g.evaluateEntry(*fresh, fresh.Active, permanent)
+	if ev.inspectErr != nil {
+		return hooks.Execution{}, hooks.ErrInactive
+	}
+	// Recheck current trust for project code.
+	projectCode := fresh.Source == "project" || ev.review.Script != ""
+	if projectCode {
+		if g.State != nil {
+			if !g.State.Trusted() {
+				return hooks.Execution{}, hooks.ErrInactive
+			}
+		} else if !g.projectStoreTrusted() {
+			return hooks.Execution{}, hooks.ErrInactive
+		}
+		if g.Store != nil {
+			st, err := trust.StatusFor(g.Store, g.canonicalRoot())
+			if err != nil {
+				return hooks.Execution{}, err
+			}
+			if st.Trusted && st.Fingerprint != st.Reviewed {
+				return hooks.Execution{}, hooks.ErrInactive
+			}
+		}
+	}
+	if !fresh.Active && !ev.dispatchable {
+		return hooks.Execution{}, hooks.ErrInactive
+	}
+	if ev.status != HookStatusApproved && ev.status != HookStatusUnavailable {
+		return hooks.Execution{}, hooks.ErrInactive
+	}
+	if !ev.dispatchable {
+		return hooks.Execution{}, hooks.ErrInactive
+	}
+	if ev.review.Script != "" && ev.bytes == nil {
+		return hooks.Execution{}, fmt.Errorf("hook script unavailable: %s", ev.review.Script)
+	}
+
+	dir := entryReviewDir(g.canonicalRoot(), *fresh)
+	command := fresh.Definition.Command
+	if g.Authorizer == nil {
+		return hooks.Execution{}, errors.New("hook policy authorizer unavailable")
+	}
+	facts := policy.ShellInput{
+		Command:       command,
+		Dir:           dir,
+		WorkspaceRoot: g.canonicalRoot(),
+		HomeDir:       os.Getenv("HOME"),
+		ScratchRoots:  []string{os.TempDir()},
+	}
+	call := policy.Call{
+		InvocationID: "hook:" + fresh.Source + ":" + fresh.ID,
+		ToolName:     "shell.run",
+		Shell:        &facts,
+		EffectKey:    ev.review.Fingerprint,
+	}
+	auth, _, err := g.Authorizer.Evaluate(ctx, call)
+	if err != nil {
+		return hooks.Execution{}, fmt.Errorf("hook policy evaluation failed: %s", redact.Secrets(err.Error()))
+	}
+	admitCtx := policy.WithAuthorization(ctx, auth)
+	admission, err := g.Authorizer.BeginTool(admitCtx, call)
+	if err != nil {
+		return hooks.Execution{}, fmt.Errorf("hook denied by policy: %s", redact.Secrets(err.Error()))
+	}
+	defer admission.Release()
+	if admission.Contained() {
+		return hooks.Execution{}, errors.New("hook execution cannot be contained")
+	}
+	if err := admission.Commit(); err != nil {
+		return hooks.Execution{}, fmt.Errorf("hook admission failed: %s", redact.Secrets(err.Error()))
+	}
+
+	env := hookEnvironment()
+	stdout := &hookByteCounter{}
+	stderr := &hookByteCounter{}
+	res, runErr := sandbox.RunHook(ctx, g.Backend, sandbox.HookRequest{
+		Command:         command,
+		Dir:             dir,
+		RequiredBackend: g.RequiredBackend,
+		Script:          ev.review.Script,
+		ScriptBytes:     ev.bytes,
+		Input:           input,
+		Environment:     env,
+		Stdout:          stdout,
+		Stderr:          stderr,
+	})
+	exitCode := res.ExitCode
+	ex := hooks.Execution{
+		Stdout:         []byte(res.Stdout),
+		Stderr:         []byte(res.Stderr),
+		StdoutOverflow: stdout.count() > 65536,
+		StderrOverflow: stderr.count() > 65536,
+		ExitCode:       &exitCode,
+	}
+	if runErr != nil {
+		return ex, fmt.Errorf("%s", redact.Secrets(runErr.Error()))
+	}
+	return ex, nil
+}
+
+func (g *HookGate) projectStoreTrusted() bool {
+	if g.Store == nil {
+		return false
+	}
+	st, err := trust.StatusFor(g.Store, g.canonicalRoot())
+	return err == nil && st.Trusted
+}
+
+// hookEnvironment builds the explicit sanitized environment hooks receive:
+// the safe host allowlist with the trusted host PATH.
+func hookEnvironment() []string {
+	env := envutil.AllowList(os.Environ())
+	if path, ok := os.LookupEnv("PATH"); ok && path != "" {
+		env = envutil.Set(env, "PATH", path)
+	} else {
+		env = envutil.Set(env, "PATH", "/usr/local/bin:/usr/bin:/bin")
+	}
+	return env
+}
+
+// currentHookCatalog resolves the live global/project hook layers, personal
+// overrides and trust for one gate, then calls hooks.Resolve with the supplied
+// native registrations. An unreadable layer or decision store is an error, not
+// a silent default approval.
+func currentHookCatalog(gate *HookGate, homeDir string, native []hooks.Native) (hooks.Catalog, error) {
+	root := gate.canonicalRoot()
+	trusted := false
+	if gate.State != nil {
+		trusted = gate.State.Trusted()
+	}
+	layers, err := config.LoadSessionLayers(homeDir, root, trusted)
+	if err != nil {
+		return hooks.Catalog{}, err
+	}
+	personal := map[hooks.Key]bool{}
+	if gate.Store != nil {
+		records, err := gate.Store.Hooks(root)
+		if err != nil {
+			return hooks.Catalog{}, err
+		}
+		for _, rec := range records {
+			if rec.Enabled != nil {
+				personal[hooks.Key{Source: rec.Key.Source, ID: rec.Key.ID}] = *rec.Enabled
+			}
+		}
+	}
+	return hooks.Resolve(layers.Merged.Hooks.Layers, native, personal, trusted, root, root), nil
+}

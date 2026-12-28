@@ -71,39 +71,49 @@ void main() {
   });
 
   test('Marshal is a tab of its own, and pull requests are under More', () {
-    final tabs = PhoneTabs()..visit(const Place.marshal());
+    final tabs = PhoneTabs()..visit(const Place.threads());
     expect(tabs.current, PhoneTab.marshal);
+    expect(PhoneTabs.root(PhoneTab.marshal), const Place.threads());
     expect(PhoneTabs.isRoot(const Place.marshal()), isTrue);
+    expect(PhoneTabs.isRoot(const Place.threads()), isTrue);
     expect(PhoneTabs.isRoot(const Place.talk()), isFalse);
-    expect(PhoneTabs.isRoot(const Place.threads()), isFalse);
     tabs.visit(const Place(PlaceKind.pulls));
     expect(tabs.current, PhoneTab.more);
   });
 
-  test("a phone's Marshal tab comes back to the thread it was left on", () {
+  test('pressing Marshal from another tab opens the bare place, so the rule '
+      'decides', () {
     const thread = Place.talk(host: 'local', id: 't-1');
     final tabs = PhoneTabs()
-      ..visit(const Place.marshal())
-      ..visit(thread);
-    expect(tabs.current, PhoneTab.marshal);
+      ..visit(const Place.threads())
+      ..visit(thread)
+      ..visit(const Place.now());
+    expect(tabs.current, PhoneTab.now);
 
-    tabs.visit(const Place.now());
-    expect(tabs.destination(PhoneTab.marshal), thread);
-
-    // Once on that thread, pressing Marshal again goes to its own page.
-    tabs.visit(tabs.destination(PhoneTab.marshal));
     expect(tabs.destination(PhoneTab.marshal), const Place.marshal());
   });
 
-  test('the list of threads is a pushed page with Marshal behind it', () {
+  test('pressing Marshal again opens the list, and Back from a thread too', () {
+    const thread = Place.talk(host: 'local', id: 't-1');
     final tabs = PhoneTabs()
-      ..visit(const Place.marshal())
-      ..visit(const Place.threads());
+      ..visit(const Place.threads())
+      ..visit(thread);
     expect(tabs.current, PhoneTab.marshal);
-    expect(tabs.back, const Place.marshal());
-    expect(
-      PhoneTabs.pageOf(const Place.threads()),
-      isNot(PhoneTabs.pageOf(const Place.marshal())),
-    );
+    expect(tabs.back, const Place.threads());
+
+    expect(tabs.destination(PhoneTab.marshal), const Place.threads());
+  });
+
+  test('the bare place never enters a stack', () {
+    final tabs = PhoneTabs()..visit(const Place.marshal());
+    expect(tabs.current, PhoneTab.marshal);
+    expect(tabs.back, isNull);
+    expect(tabs.destination(PhoneTab.marshal), const Place.threads());
+
+    final pushed = PhoneTabs()
+      ..visit(const Place.talk(host: 'local', id: 't-1'))
+      ..visit(const Place.marshal());
+    expect(pushed.back, isNull);
+    expect(pushed.destination(PhoneTab.marshal), const Place.threads());
   });
 }

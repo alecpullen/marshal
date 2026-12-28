@@ -3485,4 +3485,120 @@ void main() {
     expectOneRowPerItem();
     expectCurrentSelection(beside: false);
   });
+
+  testWidgets('a stale mark comes and goes over the same page', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final builds = <int>[];
+    StateKind? state;
+    late StateSetter rebuild;
+    const place = Place.overview();
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuild = setState;
+            return Shell(
+              nav: shellNavFor(place),
+              hosts: shellHosts,
+              place: place,
+              state: state,
+              now: shellNow,
+              onSelect: (_) {},
+              content: (_) => _BuildProbe(builds),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(builds, hasLength(1));
+    expect(find.textContaining('The fleet has not answered'), findsNothing);
+
+    rebuild(() => state = StateKind.stale);
+    await tester.pump();
+    expect(builds, hasLength(1), reason: 'the mark does not rebuild the page');
+    expect(find.textContaining('The fleet has not answered'), findsOneWidget);
+
+    rebuild(() => state = null);
+    await tester.pump();
+    expect(builds, hasLength(1), reason: 'the mark leaving does not either');
+    expect(find.textContaining('The fleet has not answered'), findsNothing);
+  });
+
+  testWidgets('a notice comes and goes over the same page', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final builds = <int>[];
+    String? notice;
+    late StateSetter rebuild;
+    const place = Place.overview();
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuild = setState;
+            return Shell(
+              nav: shellNavFor(place),
+              hosts: shellHosts,
+              place: place,
+              notice: notice,
+              now: shellNow,
+              onSelect: (_) {},
+              onDismissNotice: () {},
+              content: (_) => _BuildProbe(builds),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(builds, hasLength(1));
+
+    rebuild(() => notice = 'That link names nothing this build knows.');
+    await tester.pump();
+    expect(
+      builds,
+      hasLength(1),
+      reason: 'the notice does not rebuild the page',
+    );
+    expect(
+      find.text('That link names nothing this build knows.'),
+      findsOneWidget,
+    );
+
+    rebuild(() => notice = null);
+    await tester.pump();
+    expect(builds, hasLength(1), reason: 'the notice leaving does not either');
+    expect(
+      find.text('That link names nothing this build knows.'),
+      findsNothing,
+    );
+  });
+}
+
+/// A place that counts how often it is built, so a test can say whether a
+/// mark or notice over it built it again.
+class _BuildProbe extends StatefulWidget {
+  const _BuildProbe(this.builds);
+
+  final List<int> builds;
+
+  @override
+  State<_BuildProbe> createState() => _BuildProbeState();
+}
+
+class _BuildProbeState extends State<_BuildProbe> {
+  @override
+  void initState() {
+    super.initState();
+    widget.builds.add(0);
+  }
+
+  @override
+  Widget build(BuildContext context) => const Text('probe page');
 }

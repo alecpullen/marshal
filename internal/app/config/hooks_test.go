@@ -468,3 +468,117 @@ command = "echo global"
 		t.Fatalf("flattened entries = %+v, want project rows", reloaded.Hooks.Entries)
 	}
 }
+
+func TestHookSaveAddKeepsGlobalAndDeleteShadows(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	userPath := UserConfigPath(home)
+	projectPath := ProjectConfigPath(work)
+	writeConfigFile(t, userPath, `
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo global"
+`)
+	cfg, layers := loadTrusted(t, home, work)
+	if len(cfg.Hooks.Entries) != 1 || cfg.Hooks.Entries[0].Command != "echo global" {
+		t.Fatalf("initial entries = %+v", cfg.Hooks.Entries)
+	}
+
+	// Adding a project hook must not shadow the user's global hook.
+	cfg.Hooks.Entries = append(append([]HookConfig{}, cfg.Hooks.Entries...),
+		HookConfig{Event: "turn_end", Command: "echo added"})
+	if err := SaveProjectConfig(projectPath, cfg, layers); err != nil {
+		t.Fatalf("SaveProjectConfig add: %v", err)
+	}
+	reloaded, layers2 := loadTrusted(t, home, work)
+	if len(reloaded.Hooks.Entries) != 2 ||
+		reloaded.Hooks.Entries[0].Command != "echo global" ||
+		reloaded.Hooks.Entries[1].Command != "echo added" {
+		t.Fatalf("after add flattened entries = %+v, want global then added", reloaded.Hooks.Entries)
+	}
+
+	// Deleting the user's hook from the effective list must persist.
+	reloaded.Hooks.Entries = reloaded.Hooks.Entries[1:]
+	if err := SaveProjectConfig(projectPath, reloaded, layers2); err != nil {
+		t.Fatalf("SaveProjectConfig delete: %v", err)
+	}
+	afterDelete, _ := loadTrusted(t, home, work)
+	if len(afterDelete.Hooks.Entries) != 1 || afterDelete.Hooks.Entries[0].Command != "echo added" {
+		t.Fatalf("after delete flattened entries = %+v, want only added", afterDelete.Hooks.Entries)
+	}
+
+	// Deleting the only effective row must shadow the user's hook with an
+	// explicit empty project list instead of being silently dropped.
+	writeConfigFile(t, projectPath, "")
+	cfg3, layers4 := loadTrusted(t, home, work)
+	if len(cfg3.Hooks.Entries) != 1 || cfg3.Hooks.Entries[0].Command != "echo global" {
+		t.Fatalf("reset entries = %+v", cfg3.Hooks.Entries)
+	}
+	cfg3.Hooks.Entries = nil
+	if err := SaveProjectConfig(projectPath, cfg3, layers4); err != nil {
+		t.Fatalf("SaveProjectConfig delete all: %v", err)
+	}
+	reloaded3, _ := loadTrusted(t, home, work)
+	if len(reloaded3.Hooks.Entries) != 0 {
+		t.Fatalf("after deleting all flattened entries = %+v, want none", reloaded3.Hooks.Entries)
+	}
+}
+
+func TestHookSavePreservesInvalidLegacyRow(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	path := ProjectConfigPath(work)
+	writeConfigFile(t, path, `
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo odd"
+extra = 1
+`)
+	cfg, layers := loadTrusted(t, home, work)
+	if len(cfg.Hooks.Entries) != 0 {
+		t.Fatalf("invalid legacy row projected: %+v", cfg.Hooks.Entries)
+	}
+	if err := SaveProjectConfig(path, cfg, layers); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	raw, _ := os.ReadFile(path)
+	if !strings.Contains(string(raw), "echo odd") {
+		t.Fatalf("unrelated save deleted the invalid legacy row:\n%s", raw)
+	}
+	reloaded, _ := loadTrusted(t, home, work)
+	project := findHookLayer(reloaded.Hooks.Layers, "project")
+	if project == nil || len(project.Entries) != 1 || project.Entries[0].Command != "echo odd" {
+		t.Fatalf("project layer after save = %+v, want the row retained", project)
+	}
+}
+
+func TestHookSaveReordersLegacyHooks(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	path := ProjectConfigPath(work)
+	writeConfigFile(t, path, `
+[[hooks.entries]]
+event = "pre_tool_use"
+command = "echo a"
+
+[[hooks.entries]]
+event = "pre_tool_use"
+command = "echo b"
+`)
+	cfg, layers := loadTrusted(t, home, work)
+	if len(cfg.Hooks.Entries) != 2 || cfg.Hooks.Entries[0].Command != "echo a" {
+		t.Fatalf("initial entries = %+v", cfg.Hooks.Entries)
+	}
+	cfg.Hooks.Entries[0], cfg.Hooks.Entries[1] = cfg.Hooks.Entries[1], cfg.Hooks.Entries[0]
+	if err := SaveProjectConfig(path, cfg, layers); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	reloaded, _ := loadTrusted(t, home, work)
+	if len(reloaded.Hooks.Entries) != 2 ||
+		reloaded.Hooks.Entries[0].Command != "echo b" ||
+		reloaded.Hooks.Entries[1].Command != "echo a" {
+		t.Fatalf("after reorder flattened entries = %+v, want b then a", reloaded.Hooks.Entries)
+	}
+}

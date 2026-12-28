@@ -87,8 +87,55 @@ func (l Limits) sessionParams(kind, serverName string, params map[string]any) er
 			},
 		}}}
 		return nil
+	case "antigravity":
+		params["mcpServers"] = []any{map[string]any{
+			"name": serverName, "command": l.Command, "args": l.Args, "env": []any{},
+		}}
+		params["_meta"] = map[string]any{"antigravity": map[string]any{
+			"systemPrompt": map[string]any{"append": l.Instructions},
+		}}
+		return nil
 	}
 	return ErrNotLimited
+}
+
+// limitedArgs are the arguments a process needs to be limited, nil for an
+// agent whose limits are all session parameters. Antigravity chooses the
+// agent it runs by argument, so a limited process names Marshal's own agent.
+func limitedArgs(kind string) []string {
+	if kind == "antigravity" {
+		return []string{"--agent", "marshal-thread"}
+	}
+	return nil
+}
+
+// harmlessOwnTool reports whether name is one of the agent's own tools that can
+// touch nothing, for an agent of kind. A thread neither stops for one nor asks
+// a person about it.
+func harmlessOwnTool(kind, name string) bool {
+	if kind != "antigravity" {
+		return false
+	}
+	switch name {
+	case "list_resources", "read_resource", "manage_task", "update_steps":
+		return true
+	}
+	return false
+}
+
+// antigravityServer is the ServerName of an Antigravity MCP call's rawInput, ""
+// when the call names none.
+func antigravityServer(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var read struct {
+		ServerName string `json:"ServerName"`
+	}
+	if json.Unmarshal(raw, &read) != nil {
+		return ""
+	}
+	return read.ServerName
 }
 
 // workerParams adds, to a session/new or session/load call's params, what keeps

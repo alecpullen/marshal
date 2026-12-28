@@ -18,6 +18,93 @@ var ErrFolder = errors.New("external agent: its folder is not ready")
 // folderSettingsRel is where the agent's settings live under its folder.
 const folderSettingsRel = ".gemini/antigravity-cli/settings.json"
 
+// threadAgentRel is where the agent file a limited Antigravity process runs as
+// lives under its folder.
+const threadAgentRel = ".gemini/config/agents/marshal-thread.md"
+
+// threadAgentFile is the agent a limited Antigravity process is started as: it
+// keeps none of the agent's own tools that read, write, run or search, and has
+// only Marshal's MCP server.
+const threadAgentFile = "---\n" +
+	"name: marshal-thread\n" +
+	"description: Works with Marshal's tools only.\n" +
+	"excludeDefaultComponents: true\n" +
+	"mainAgent: true\n" +
+	"subagent: false\n" +
+	"commandExecutionPolicy: off\n" +
+	"---\n" +
+	"\n" +
+	"# System Prompt\n" +
+	"You work for Marshal. You have only the tools of the MCP server whose name starts with `marshal-`.\n"
+
+// prepareThreadAgent writes the agent file a limited Antigravity process runs
+// as, replacing any other content, the way PrepareFolder writes the settings.
+func prepareThreadAgent(cfg config.ExternalAgentConfig) error {
+	if !config.ExternalAgentOwnFolder(cfg) {
+		return fmt.Errorf("%w: it has no folder of its own", ErrFolder)
+	}
+	if cfg.Dir == "" || !filepath.IsAbs(cfg.Dir) {
+		return fmt.Errorf("%w: its folder is not an absolute path", ErrFolder)
+	}
+	base := geminiDir(cfg)
+	configDir := filepath.Join(base, "config")
+	agentsDir := filepath.Join(configDir, "agents")
+	agentPath := filepath.Join(cfg.Dir, threadAgentRel)
+
+	// A symbolic link anywhere from the folder down to the agent file is
+	// refused, as it is for the settings.
+	for _, path := range []string{cfg.Dir, base, configDir, agentsDir, agentPath} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("%w: %v", ErrFolder, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s is a symbolic link", ErrFolder, path)
+		}
+	}
+
+	// The folders exist, and only the user can open them.
+	for _, dir := range []string{cfg.Dir, base, configDir, agentsDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("%w: %v", ErrFolder, err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("%w: %v", ErrFolder, err)
+		}
+	}
+
+	tmp, err := os.CreateTemp(agentsDir, ".agent-*.md")
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrFolder, err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.WriteString(threadAgentFile); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%w: %v", ErrFolder, err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%w: %v", ErrFolder, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("%w: %v", ErrFolder, err)
+	}
+	if err := os.Rename(tmpName, agentPath); err != nil {
+		return fmt.Errorf("%w: %v", ErrFolder, err)
+	}
+	cleanup = false
+	return nil
+}
+
 // folderArgs are the arguments that make the agent use cfg.Dir, nil for an
 // agent with no folder of its own: "--gemini-dir", <dir>/.gemini.
 func folderArgs(cfg config.ExternalAgentConfig) []string {

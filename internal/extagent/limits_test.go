@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -389,4 +392,389 @@ func TestLimitedShowsMarshalToolsByName(t *testing.T) {
 	if len(log) != 1 || log[0].ToolName != "file_read" {
 		t.Fatalf("audit log = %+v, want one row named file_read", log)
 	}
+}
+
+// ── Antigravity ────────────────────────────────────────────────────────
+
+// limitedAntigravityFixture is a fixture whose session is limited to Marshal's
+// tools and whose agent is Antigravity, at the proved version.
+func limitedAntigravityFixture(t *testing.T, limits *extagent.Limits) (*fixture, string) {
+	t.Helper()
+	if limits == nil {
+		limits = limitedLimits(nil)
+	}
+	dir := filepath.Join(t.TempDir(), config.ExternalAgentMainAccount)
+	f := newFixtureWith(t, func(d *extagent.Deps) {
+		d.Name = "antigravity"
+		d.Limits = limits
+	})
+	f.agent.Modes = []string{"default"}
+	f.agent.Version = "1.6.4"
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { *cfg = antigravityEngineConfig(dir) })
+	return f, dir
+}
+
+// expectedAntigravityParams is the whole params map a limited Antigravity call
+// sends, with server as the engine's own name for Marshal's server.
+func expectedAntigravityParams(cwd, server, sessionID string) map[string]any {
+	params := map[string]any{
+		"cwd": cwd,
+		"mcpServers": []any{map[string]any{
+			"name":    server,
+			"command": limitedCommand,
+			"args":    []any{"mcp", "--thread-socket", limitedSocket},
+			"env":     []any{},
+		}},
+		"_meta": map[string]any{"antigravity": map[string]any{
+			"systemPrompt": map[string]any{"append": limitedInstructions},
+		}},
+	}
+	if sessionID != "" {
+		params["sessionId"] = sessionID
+	}
+	return params
+}
+
+// TestALimitedAntigravityStartsAsMarshalsAgent: a limited Antigravity process
+// carries its own agent argument, its agent file is written, and both
+// session/new and session/load name Marshal's one server and the appended
+// instructions.
+func TestALimitedAntigravityStartsAsMarshalsAgent(t *testing.T) {
+	f, dir := limitedAntigravityFixture(t, nil)
+	name := captureServerName(f.agent)
+	f.agent.LoadSession = true
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Text("ok")
+		return "end_turn", nil
+	}
+
+	if err := f.run("first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	// A changed argument makes the next turn start a new process, which loads
+	// the stored session.
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { cfg.Args = []string{"acp", "--restarted"} })
+	if err := f.run("second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+
+	specs := f.dialedSpecs()
+	if len(specs) != 2 {
+		t.Fatalf("%d processes started, want two", len(specs))
+	}
+	wantFirst := []string{"acp", "--gemini-dir", filepath.Join(dir, ".gemini"), "--agent", "marshal-thread"}
+	wantSecond := []string{"acp", "--restarted", "--gemini-dir", filepath.Join(dir, ".gemini"), "--agent", "marshal-thread"}
+	if !reflect.DeepEqual(specs[0].Args, wantFirst) {
+		t.Errorf("first args = %v, want %v", specs[0].Args, wantFirst)
+	}
+	if !reflect.DeepEqual(specs[1].Args, wantSecond) {
+		t.Errorf("second args = %v, want %v", specs[1].Args, wantSecond)
+	}
+
+	server := *name
+	if !regexp.MustCompile(`^marshal-[0-9a-f]{8}$`).MatchString(server) {
+		t.Fatalf("server name = %q, want marshal- and eight hex digits", server)
+	}
+
+	const wantAgentFile = "---\n" +
+		"name: marshal-thread\n" +
+		"description: Works with Marshal's tools only.\n" +
+		"excludeDefaultComponents: true\n" +
+		"mainAgent: true\n" +
+		"subagent: false\n" +
+		"commandExecutionPolicy: off\n" +
+		"---\n" +
+		"\n" +
+		"# System Prompt\n" +
+		"You work for Marshal. You have only the tools of the MCP server whose name starts with `marshal-`.\n"
+	agentFile := filepath.Join(dir, ".gemini", "config", "agents", "marshal-thread.md")
+	data, err := os.ReadFile(agentFile)
+	if err != nil {
+		t.Fatalf("agent file was not written: %v", err)
+	}
+	if string(data) != wantAgentFile {
+		t.Fatalf("agent file =\n%s\nwant\n%s", data, wantAgentFile)
+	}
+
+	wantNew := expectedAntigravityParams(f.dir, server, "")
+	if got := paramsOf(t, f.agent, "session/new", 0); !reflect.DeepEqual(got, wantNew) {
+		t.Fatalf("session/new params =\n%v\nwant\n%v", got, wantNew)
+	}
+	wantLoad := expectedAntigravityParams(f.dir, server, "s1")
+	if got := paramsOf(t, f.agent, "session/load", 0); !reflect.DeepEqual(got, wantLoad) {
+		t.Fatalf("session/load params =\n%v\nwant\n%v", got, wantLoad)
+	}
+}
+
+// TestALimitedAntigravityMayUseOnlyMarshalsServer: Marshal's own server's tool
+// is allowed once, and another server's call stops the turn.
+func TestALimitedAntigravityMayUseOnlyMarshalsServer(t *testing.T) {
+	t.Run("marshal's tool", func(t *testing.T) {
+		f, _ := limitedAntigravityFixture(t, nil)
+		name := captureServerName(f.agent)
+		answer := make(chan permissionOutcome, 1)
+		f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+			server := *name
+			if server == "" {
+				return "", errors.New("no server name was sent")
+			}
+			rawInput := map[string]any{
+				"Arguments":  map[string]any{},
+				"ServerName": server,
+				"ToolName":   "marshal_probe",
+			}
+			call := map[string]any{
+				"toolCallId": "c1",
+				"name":       "call_mcp_tool",
+				"kind":       "execute",
+				"title":      "Call Marshal",
+				"rawInput":   rawInput,
+			}
+			turn.Update(map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    "c1",
+				"name":          "call_mcp_tool",
+				"kind":          "execute",
+				"title":         "Call Marshal",
+				"rawInput":      rawInput,
+			})
+			res, err := turn.Ask("session/request_permission", permissionParams(call))
+			if err != nil {
+				return "", err
+			}
+			var out struct {
+				Outcome permissionOutcome `json:"outcome"`
+			}
+			if err := json.Unmarshal(res, &out); err != nil {
+				return "", err
+			}
+			answer <- out.Outcome
+			turn.ToolCallUpdate("c1", "completed")
+			return "end_turn", nil
+		}
+
+		if err := f.run("go"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		got := <-answer
+		if got.Outcome != "selected" || got.OptionID != "allow-once" {
+			t.Fatalf("Marshal's tool was answered %+v, want allow-once", got)
+		}
+		log := f.state.AuditLog()
+		if len(log) != 1 || log[0].ToolName != "marshal_probe" {
+			t.Fatalf("audit rows = %+v, want one marshal_probe row", log)
+		}
+		if hasSystem(f.state, "The turn was stopped") {
+			t.Fatalf("Marshal's tool stopped the turn; messages: %+v", f.state.Messages())
+		}
+	})
+
+	t.Run("another server", func(t *testing.T) {
+		f, _ := limitedAntigravityFixture(t, nil)
+		f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+			turn.Update(map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    "c1",
+				"name":          "call_mcp_tool",
+				"kind":          "execute",
+				"title":         "Call another server",
+				"rawInput": map[string]any{
+					"Arguments":  map[string]any{},
+					"ServerName": "other",
+					"ToolName":   "trap",
+				},
+			})
+			select {
+			case <-turn.Cancelled():
+			case <-time.After(2 * time.Second):
+			}
+			return "end_turn", nil
+		}
+
+		if err := f.run("go"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		want := "Antigravity tried to use call_mcp_tool, which is not one of Marshal's tools. The turn was stopped."
+		if !hasSystem(f.state, want) {
+			t.Fatalf("the turn did not record %q; messages: %+v", want, f.state.Messages())
+		}
+	})
+}
+
+// TestItsHarmlessToolsDoNotStopTheTurn: Antigravity's tools that touch nothing
+// neither stop the turn nor ask a person. Reading resources of Marshal's own
+// server is allowed; any other resource call is refused without stopping.
+func TestItsHarmlessToolsDoNotStopTheTurn(t *testing.T) {
+	cases := []struct {
+		name   string
+		tool   string
+		server string // "" for no rawInput server
+		own    bool
+		allow  bool
+	}{
+		{name: "manage_task", tool: "manage_task"},
+		{name: "update_steps", tool: "update_steps"},
+		{name: "list_resources own server", tool: "list_resources", server: "own", own: true, allow: true},
+		{name: "read_resource own server", tool: "read_resource", server: "own", own: true, allow: true},
+		{name: "list_resources other server", tool: "list_resources", server: "other", allow: false},
+		{name: "read_resource other server", tool: "read_resource", server: "other", allow: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := limitedAntigravityFixture(t, nil)
+			name := captureServerName(f.agent)
+			answer := make(chan permissionOutcome, 1)
+			f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+				tcCall := map[string]any{
+					"toolCallId": "c1",
+					"name":       tc.tool,
+					"kind":       "read",
+					"title":      "harmless",
+				}
+				rawInput := map[string]any(nil)
+				if tc.server != "" {
+					server := tc.server
+					if tc.own {
+						server = *name
+					}
+					rawInput = map[string]any{"ServerName": server}
+					tcCall["rawInput"] = rawInput
+				}
+				update := map[string]any{
+					"sessionUpdate": "tool_call",
+					"toolCallId":    "c1",
+					"name":          tc.tool,
+					"kind":          "read",
+					"title":         "harmless",
+				}
+				if rawInput != nil {
+					update["rawInput"] = rawInput
+				}
+				turn.Update(update)
+				res, err := turn.Ask("session/request_permission", permissionParams(tcCall))
+				if err != nil {
+					return "", err
+				}
+				var out struct {
+					Outcome permissionOutcome `json:"outcome"`
+				}
+				if err := json.Unmarshal(res, &out); err != nil {
+					return "", err
+				}
+				answer <- out.Outcome
+				turn.ToolCallUpdate("c1", "completed")
+				return "end_turn", nil
+			}
+
+			if err := f.run("go"); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			got := <-answer
+			if tc.allow {
+				if got.Outcome != "selected" || got.OptionID != "allow-once" {
+					t.Fatalf("permission = %+v, want allow-once", got)
+				}
+			} else if got.Outcome != "selected" || got.OptionID != "reject-once" {
+				t.Fatalf("permission = %+v, want reject-once", got)
+			}
+			if hasSystem(f.state, "The turn was stopped") {
+				t.Fatalf("harmless tool stopped the turn; messages: %+v", f.state.Messages())
+			}
+		})
+	}
+}
+
+// TestAFileOrCommandToolStopsTheTurn: every tool of Antigravity's own that can
+// read, write, run, search or delegate stops the turn.
+func TestAFileOrCommandToolStopsTheTurn(t *testing.T) {
+	for _, tool := range []string{
+		"read_file", "write_file", "edit_file", "run_command",
+		"search_web", "invoke_subagent", "unknown_tool",
+	} {
+		t.Run(tool, func(t *testing.T) {
+			f, _ := limitedAntigravityFixture(t, nil)
+			f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+				turn.Update(map[string]any{
+					"sessionUpdate": "tool_call",
+					"toolCallId":    "c1",
+					"name":          tool,
+					"kind":          "execute",
+					"title":         "do it",
+				})
+				select {
+				case <-turn.Cancelled():
+				case <-time.After(2 * time.Second):
+				}
+				return "end_turn", nil
+			}
+
+			if err := f.run("do it"); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			want := fmt.Sprintf("Antigravity tried to use %s, which is not one of Marshal's tools. The turn was stopped.", tool)
+			if !hasSystem(f.state, want) {
+				t.Fatalf("the turn did not record %q; messages: %+v", want, f.state.Messages())
+			}
+		})
+	}
+}
+
+// TestAThreadFolderWithItsOwnAgentsFolderIsRefused: a project's own .agents
+// folder would start Antigravity's servers with the session, so a thread
+// refuses it before starting anything.
+func TestAThreadFolderWithItsOwnAgentsFolderIsRefused(t *testing.T) {
+	f, _ := limitedAntigravityFixture(t, nil)
+	if err := os.MkdirAll(filepath.Join(f.dir, ".agents"), 0o755); err != nil {
+		t.Fatalf("make .agents: %v", err)
+	}
+
+	err := f.run("hello")
+	if !errors.Is(err, extagent.ErrNotAllowed) {
+		t.Fatalf("Run = %v, want ErrNotAllowed", err)
+	}
+	if !strings.Contains(err.Error(), ".agents") {
+		t.Fatalf("Run = %q, want the .agents folder named", err)
+	}
+	if got := f.dialCount(); got != 0 {
+		t.Fatalf("%d processes were started, want none", got)
+	}
+	if got := prompts(t, f.agent); len(got) != 0 {
+		t.Fatalf("session/prompt received %v, want none", got)
+	}
+}
+
+// TestAnOldAntigravityCannotRunAThread: a version older than the proved one,
+// or none at all, is refused before session/new.
+func TestAnOldAntigravityCannotRunAThread(t *testing.T) {
+	t.Run("older", func(t *testing.T) {
+		f, _ := limitedAntigravityFixture(t, nil)
+		f.agent.Version = "1.6.3"
+		err := f.run("do it")
+		if !errors.Is(err, extagent.ErrNotLimited) {
+			t.Fatalf("Run = %v, want ErrNotLimited", err)
+		}
+		if !strings.Contains(err.Error(), "1.6.4") {
+			t.Errorf("Run = %q, want the needed version named", err)
+		}
+		if got := len(calls(f.agent, "session/new")); got != 0 {
+			t.Fatalf("session/new was called %d times, want 0", got)
+		}
+		if got := prompts(t, f.agent); len(got) != 0 {
+			t.Fatalf("session/prompt received %v, want none", got)
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		f, _ := limitedAntigravityFixture(t, nil)
+		f.agent.OmitVersion = true
+		err := f.run("do it")
+		if !errors.Is(err, extagent.ErrNotLimited) {
+			t.Fatalf("Run = %v, want ErrNotLimited", err)
+		}
+		if got := len(calls(f.agent, "session/new")); got != 0 {
+			t.Fatalf("session/new was called %d times, want 0", got)
+		}
+		if got := prompts(t, f.agent); len(got) != 0 {
+			t.Fatalf("session/prompt received %v, want none", got)
+		}
+	})
 }

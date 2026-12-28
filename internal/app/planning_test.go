@@ -415,6 +415,7 @@ func TestPlanningPrompt(t *testing.T) {
 		"thread_save_document",
 		"thread_answer",
 		"thread_revise_plan",
+		"thread_ask",
 		"factory_create_draft",
 		"A dry run needs the settings the card would fill in: config.repoId from factory_defaults and, when the project states no workspace, config.native true.",
 		"Leave config out of thread_ready unless the person chose something: the card uses the project's settings.",

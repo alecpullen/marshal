@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -362,5 +363,159 @@ func TestCrewRewriteWithoutAChoice(t *testing.T) {
 	}
 	if err := json.Unmarshal(rewritten.Draft.Config.ReviewerRouting, &rev); err != nil || rev.Model != "test/new-reviewer" {
 		t.Fatalf("reviewer = %s (%v), want the replacement's reviewer", rewritten.Draft.Config.ReviewerRouting, err)
+	}
+}
+
+func crewOverviewGet(t *testing.T, f *factoryDefaultsFixture, id string) contract.FactoryItemOverview {
+	t.Helper()
+	rec := doReq(t, f.srv, http.MethodGet, "/api/factory/items/"+id+"/overview", nil, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("overview: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var ov contract.FactoryItemOverview
+	decodeBody(t, rec, &ov)
+	return ov
+}
+
+func TestOverviewCrewNamesEachKind(t *testing.T) {
+	item := FactoryItem{State: "draft"}
+	pools := []FactoryProviderPool{{
+		Name:   "by-priority",
+		Routes: []FactoryProviderPoolRoute{{Model: "alpha/model", Thinking: "high"}, {Model: "beta/model"}},
+	}}
+	conf := FactoryConfig{
+		ImplementerPool:         "by-priority",
+		ReviewerRouting:         json.RawMessage(`{"model":"test/model","thinking":"high"}`),
+		FollowUpReviewerRouting: agentRouteJSON("claude", map[string]string{"model": "haiku"}),
+	}
+	crew := factoryOverviewCrew(item, conf, nil, pools)
+	if crew == nil {
+		t.Fatal("crew = nil, want a crew")
+	}
+	if crew.Implementer.Kind != contract.FactoryOverviewRolePool || crew.Implementer.Name != "by-priority" ||
+		!reflect.DeepEqual(crew.Implementer.Routes, []string{"alpha/model", "beta/model"}) {
+		t.Fatalf("implementer = %+v, want the pool with its routes in order", crew.Implementer)
+	}
+	if crew.Reviewer.Kind != contract.FactoryOverviewRoleModel || crew.Reviewer.Name != "test/model" || crew.Reviewer.Thinking != "high" {
+		t.Fatalf("reviewer = %+v, want the model with its effort", crew.Reviewer)
+	}
+	if crew.FollowUpReviewer == nil {
+		t.Fatal("follow-up reviewer = nil, want the agent named")
+	}
+	if crew.FollowUpReviewer.Kind != contract.FactoryOverviewRoleAgent || crew.FollowUpReviewer.Name != "claude" ||
+		crew.FollowUpReviewer.Options["model"] != "haiku" {
+		t.Fatalf("follow-up reviewer = %+v, want the agent with its options", crew.FollowUpReviewer)
+	}
+	none := factoryOverviewCrew(item, FactoryConfig{}, nil, nil)
+	if none.Implementer.Kind != contract.FactoryOverviewRoleNone || none.Reviewer.Kind != contract.FactoryOverviewRoleNone {
+		t.Fatalf("empty configuration = %+v, want no role", none)
+	}
+}
+
+func TestOverviewCrewMarksTheProjectsOwn(t *testing.T) {
+	item := FactoryItem{State: "draft"}
+	defaults := FactoryConfig{
+		ImplementerRouting: json.RawMessage(`{"model":"test/model","thinking":"high"}`),
+		ReviewerRouting:    json.RawMessage(`{"model":"test/model"}`),
+	}
+	inherited := FactoryConfig{
+		ImplementerRouting: json.RawMessage(`{"thinking":"high","model":"test/model"}`),
+		ReviewerRouting:    json.RawMessage(`{"model":"test/model"}`),
+	}
+	crew := factoryOverviewCrew(item, inherited, &defaults, nil)
+	if !crew.Implementer.ProjectDefault || !crew.Reviewer.ProjectDefault {
+		t.Fatalf("crew = %+v, want both roles marked the project's own", crew)
+	}
+	if crew.Implementer.ChosenByPerson || crew.Reviewer.ChosenByPerson {
+		t.Fatalf("crew = %+v, want neither role marked chosen by a person", crew)
+	}
+	changed := inherited
+	changed.ImplementerRouting = json.RawMessage(`{"model":"test/other"}`)
+	item.CrewChoice = &FactoryCrewChoice{Implementer: true}
+	crew = factoryOverviewCrew(item, changed, &defaults, nil)
+	if crew.Implementer.ProjectDefault || !crew.Implementer.ChosenByPerson {
+		t.Fatalf("implementer = %+v, want changed and chosen by a person", crew.Implementer)
+	}
+	if !crew.Reviewer.ProjectDefault || crew.Reviewer.ChosenByPerson {
+		t.Fatalf("reviewer = %+v, want the project's own still", crew.Reviewer)
+	}
+}
+
+func TestOverviewCrewFollowUpOnlyWhenItDiffers(t *testing.T) {
+	item := FactoryItem{State: "draft"}
+	reviewer := json.RawMessage(`{"model":"test/reviewer"}`)
+	same := json.RawMessage(`{"model":"test/reviewer"}`)
+	other := json.RawMessage(`{"model":"test/follow-up"}`)
+	crew := factoryOverviewCrew(item, FactoryConfig{ReviewerRouting: reviewer, FollowUpReviewerRouting: other}, nil, nil)
+	if crew.FollowUpReviewer == nil || crew.FollowUpReviewer.Name != "test/follow-up" {
+		t.Fatalf("follow-up = %+v, want the other route named", crew.FollowUpReviewer)
+	}
+	crew = factoryOverviewCrew(item, FactoryConfig{ReviewerRouting: reviewer, FollowUpReviewerRouting: same}, nil, nil)
+	if crew.FollowUpReviewer != nil {
+		t.Fatalf("follow-up = %+v, want none when it is the reviewer's own route", crew.FollowUpReviewer)
+	}
+	crew = factoryOverviewCrew(item, FactoryConfig{ReviewerPool: "pilot", ReviewerRouting: reviewer, FollowUpReviewerRouting: other}, nil, nil)
+	if crew.FollowUpReviewer != nil {
+		t.Fatalf("follow-up = %+v, want none beside a reviewer pool", crew.FollowUpReviewer)
+	}
+}
+
+func TestOverviewCrewSaysWhatCannotRun(t *testing.T) {
+	f, _ := agentPoolFixture(t, ProjectSettings{FactoryDefaults: crewTestDefaults()},
+		true, []FactoryProviderPoolRoute{agentPoolAlpha}, nil)
+	item := crewTestDraft(t, f, "create-1", func(req *FactoryCreate) {
+		req.Config.ImplementerPool = "pilot"
+		req.Config.ImplementerRouting = nil
+	})
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{Lanes: 12}, ""); err != nil {
+		t.Fatal(err)
+	}
+	ov := crewOverviewGet(t, f, item.ID)
+	if ov.Crew == nil {
+		t.Fatal("crew = nil, want a crew on a draft")
+	}
+	if ov.Crew.Problem == "" || ov.Crew.ProblemField != "config.implementerPool" {
+		t.Fatalf("crew = %+v, want a problem naming config.implementerPool", ov.Crew)
+	}
+	if !ov.Crew.CanChange {
+		t.Fatal("canChange = false on a draft")
+	}
+}
+
+func TestOverviewCrewUnreadableModelsIsNoProblem(t *testing.T) {
+	f, _ := agentPoolFixture(t, ProjectSettings{FactoryDefaults: crewTestDefaults()},
+		true, []FactoryProviderPoolRoute{agentPoolAlpha}, nil)
+	item := crewTestDraft(t, f, "create-1", nil)
+	f.agent.refusals = map[string]*childError{"config/get": {Code: -32603, Message: "no configuration"}}
+	ov := crewOverviewGet(t, f, item.ID)
+	if ov.Crew == nil {
+		t.Fatal("crew = nil, want a crew on a draft")
+	}
+	if ov.Crew.Problem != "" || ov.Crew.ProblemField != "" {
+		t.Fatalf("crew = %+v, want no problem when the model list cannot be read", ov.Crew)
+	}
+}
+
+func TestOverviewCrewAfterApproval(t *testing.T) {
+	f, _ := agentPoolFixture(t, ProjectSettings{FactoryDefaults: crewTestDefaults()},
+		true, []FactoryProviderPoolRoute{agentPoolAlpha}, nil)
+	item := crewTestDraft(t, f, "create-1", nil)
+	running, err := f.store.Update(item.ID, "make-running", item.Version, json.RawMessage(`{}`), func(i *FactoryItem) error {
+		i.State = "queued"
+		return nil
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.agent.calls("config/get"))
+	ov := crewOverviewGet(t, f, running.ID)
+	if ov.Crew == nil {
+		t.Fatal("crew = nil, want a crew on a running item")
+	}
+	if ov.Crew.CanChange {
+		t.Fatal("canChange = true on a running item")
+	}
+	if after := len(f.agent.calls("config/get")); after != before {
+		t.Fatalf("overview made %d model configuration reads, want none", after-before)
 	}
 }

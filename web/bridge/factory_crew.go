@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // factoryCrewValid refuses a crew command that names no role, or a pick that
@@ -277,4 +280,91 @@ func factoryCrewLabel(pool string, route json.RawMessage) string {
 		return "the pool " + name
 	}
 	return factoryRouteLabel(factoryUnsetRoute(route))
+}
+
+// factoryCrewRoutesEqual compares two routes after decoding them, so key order
+// and whitespace do not matter.
+func factoryCrewRoutesEqual(a, b json.RawMessage) bool {
+	a, b = factoryUnsetRoute(a), factoryUnsetRoute(b)
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == 0 && len(b) == 0
+	}
+	var av, bv any
+	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
+		return bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b))
+	}
+	return reflect.DeepEqual(av, bv)
+}
+
+// factoryOverviewCrew builds the overview's Crew part from the configuration in
+// force. defaults is nil when the project's defaults could not be read, which
+// leaves ProjectDefault false. pools are the host's.
+func factoryOverviewCrew(item FactoryItem, conf FactoryConfig, defaults *FactoryConfig, pools []FactoryProviderPool) *contract.FactoryOverviewCrew {
+	switch item.State {
+	case "closed", "merged", "discarded":
+		return nil
+	}
+	out := &contract.FactoryOverviewCrew{
+		Implementer: factoryOverviewRole(conf.ImplementerPool, conf.ImplementerRouting, pools),
+		Reviewer:    factoryOverviewRole(conf.ReviewerPool, conf.ReviewerRouting, pools),
+		CanChange:   item.State == "draft",
+	}
+	followUp := factoryUnsetRoute(conf.FollowUpReviewerRouting)
+	if len(followUp) > 0 && strings.TrimSpace(conf.ReviewerPool) == "" &&
+		!factoryCrewRoutesEqual(followUp, conf.ReviewerRouting) {
+		role := factoryOverviewRole("", followUp, pools)
+		out.FollowUpReviewer = &role
+	}
+	if defaults != nil {
+		out.Implementer.ProjectDefault = conf.ImplementerPool == defaults.ImplementerPool &&
+			factoryCrewRoutesEqual(conf.ImplementerRouting, defaults.ImplementerRouting)
+		out.Reviewer.ProjectDefault = conf.ReviewerPool == defaults.ReviewerPool &&
+			factoryCrewRoutesEqual(conf.ReviewerRouting, defaults.ReviewerRouting) &&
+			factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting)
+		if out.FollowUpReviewer != nil {
+			out.FollowUpReviewer.ProjectDefault = factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting)
+		}
+	}
+	if item.CrewChoice != nil {
+		out.Implementer.ChosenByPerson = item.CrewChoice.Implementer
+		out.Reviewer.ChosenByPerson = item.CrewChoice.Reviewer
+		if out.FollowUpReviewer != nil {
+			out.FollowUpReviewer.ChosenByPerson = item.CrewChoice.Reviewer
+		}
+	}
+	return out
+}
+
+// factoryOverviewRole names one role's choice: a pool wins over a route, as it
+// does when a turn starts.
+func factoryOverviewRole(pool string, route json.RawMessage, pools []FactoryProviderPool) contract.FactoryOverviewRole {
+	if name := strings.TrimSpace(pool); name != "" {
+		role := contract.FactoryOverviewRole{Kind: contract.FactoryOverviewRolePool, Name: name}
+		if routes, ok := factoryPoolByName(FactoryHostSettings{ProviderPools: pools}, name); ok {
+			for _, r := range routes {
+				role.Routes = append(role.Routes, r.Model)
+			}
+		}
+		return role
+	}
+	route = factoryUnsetRoute(route)
+	if agent, ok := factoryAgentRouteOf(route); ok {
+		role := contract.FactoryOverviewRole{Kind: contract.FactoryOverviewRoleAgent, Name: agent.Agent}
+		if len(agent.Options) > 0 {
+			role.Options = make(map[string]string, len(agent.Options))
+			for id, value := range agent.Options {
+				role.Options[id] = value
+			}
+		}
+		return role
+	}
+	var read factoryRouteRead
+	if len(route) > 0 && json.Unmarshal(route, &read) == nil && strings.TrimSpace(read.Model) != "" {
+		return contract.FactoryOverviewRole{
+			Kind:     contract.FactoryOverviewRoleModel,
+			Name:     strings.TrimSpace(read.Model),
+			Thinking: strings.TrimSpace(read.Thinking),
+		}
+	}
+	return contract.FactoryOverviewRole{Kind: contract.FactoryOverviewRoleNone}
 }

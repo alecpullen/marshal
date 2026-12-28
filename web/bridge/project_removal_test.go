@@ -274,6 +274,45 @@ func TestRemovalKeepsATokenAnotherRepositoryUses(t *testing.T) {
 	}
 }
 
+func TestRemovalUsesTheListedSpellingAndScrubsDisconnectedRepo(t *testing.T) {
+	f := discardHTTPFixture(t)
+	root := filepath.Join(t.TempDir(), "proj")
+	unclean := root + string(filepath.Separator)
+	if err := f.fleet.ws.AddProject(unclean); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fleet.ws.PutProjectSettings(unclean, ProjectSettings{Intake: ProjectIntake{RepoID: "repo-9"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fleet.ws.PutRepo(Repo{
+		ID: "repo-9", URL: "https://example.invalid/nine.git", OwnerID: DefaultOwnerID, Forge: "github",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The request spells the root canonically; the workspace stored it with a
+	// trailing separator.
+	rec := doReq(t, f.srv, http.MethodDelete, "/api/projects", contract.RemoveProjectRequest{Root: root, Disconnect: true}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/projects = %d, body %s", rec.Code, rec.Body.String())
+	}
+	for _, p := range f.fleet.ws.Projects() {
+		if filepath.Clean(p) == filepath.Clean(root) {
+			t.Fatal("the project is still listed after its removal")
+		}
+	}
+	if _, ok := f.fleet.ws.Repo("repo-9"); ok {
+		t.Fatal("repo-9 survived the disconnect")
+	}
+
+	if err := f.fleet.ws.AddProject(unclean); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.fleet.ws.ProjectSettingsFor(unclean).Intake.RepoID; got != "" {
+		t.Fatalf("restored settings intake repoId = %q, want empty after the repository was disconnected", got)
+	}
+}
+
 func TestNewProjectOptionsListsRemovedProjects(t *testing.T) {
 	f := discardHTTPFixture(t)
 	projectID, ok := f.fleet.ws.ProjectID(f.root)

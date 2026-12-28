@@ -13,9 +13,10 @@ import (
 // projectRemovalFor says what removing root would do now (remove-project R3,
 // R7 to R9).
 func (s *Server) projectRemovalFor(root string) (contract.ProjectRemoval, error) {
+	stored := s.listedProjectRoot(root)
 	root = filepath.Clean(root)
 	out := contract.ProjectRemoval{
-		Root:      root,
+		Root:      stored,
 		OpenItems: []contract.ProjectRemovalItem{},
 		Agents:    []string{},
 		Repos:     []contract.ProjectRemovalRepo{},
@@ -29,7 +30,7 @@ func (s *Server) projectRemovalFor(root string) (contract.ProjectRemoval, error)
 			out.Agents = append(out.Agents, agentDisplayName(a))
 		}
 	}
-	projectID, _ := ws.ProjectID(root)
+	projectID, _ := ws.ProjectID(stored)
 	out.AccessEnds = s.projectAccessEnds(projectID)
 
 	all := s.factoryItemsAll()
@@ -49,7 +50,7 @@ func (s *Server) projectRemovalFor(root string) (contract.ProjectRemoval, error)
 			thisRepos[item.RepoID] = true
 		}
 	}
-	if id := ws.ProjectSettingsFor(root).Intake.RepoID; id != "" {
+	if id := ws.ProjectSettingsFor(stored).Intake.RepoID; id != "" {
 		thisRepos[id] = true
 	}
 
@@ -145,6 +146,22 @@ func (s *Server) factoryItemsAll() []FactoryItem {
 // placement existed does.
 func itemOnLocalHost(item FactoryItem) bool {
 	return item.HostID == "" || item.HostID == factoryHostLocal
+}
+
+// listedProjectRoot returns the workspace's own spelling of root when it is a
+// listed project, cleaning to compare, and the cleaned root otherwise. The
+// workspace keys its maps by the exact string it was given, so a removal must
+// run on the spelling the project was registered with.
+func (s *Server) listedProjectRoot(root string) string {
+	clean := filepath.Clean(root)
+	if s.fleet != nil {
+		for _, p := range s.fleet.ws.Projects() {
+			if filepath.Clean(p) == clean {
+				return p
+			}
+		}
+	}
+	return clean
 }
 
 // listedRoot reports whether root is one of the workspace's listed projects.
@@ -333,11 +350,19 @@ func (s *Server) projectDisconnectAfterRemoval(removal contract.ProjectRemoval) 
 		if !ok {
 			continue
 		}
-		if err := s.fleet.ws.RemoveRepo(r.ID); err != nil && !errors.Is(err, ErrUnknownRepo) {
-			slog.Default().Warn("webbridge: remove a removed project's repository", "repo", r.ID, "err", err)
-			continue
+		if err := s.fleet.ws.RemoveRepo(r.ID); err != nil {
+			if !errors.Is(err, ErrUnknownRepo) {
+				slog.Default().Warn("webbridge: remove a removed project's repository", "repo", r.ID, "err", err)
+				continue
+			}
+		} else {
+			s.fleet.auditf(AuditEvent{Event: AuditRepoRemoved, OwnerID: DefaultOwnerID, RepoID: r.ID})
 		}
-		s.fleet.auditf(AuditEvent{Event: AuditRepoRemoved, OwnerID: DefaultOwnerID, RepoID: r.ID})
+		// The removed project's settings must not point at a repository the
+		// disconnect deleted: adding it back would refuse every draft on it.
+		if err := s.fleet.ws.ClearRemovedProjectRepo(r.ID); err != nil {
+			slog.Default().Warn("webbridge: clear a disconnected repository from the removed project", "repo", r.ID, "err", err)
+		}
 		if repo.CredRef == "" {
 			continue
 		}

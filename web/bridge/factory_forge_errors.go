@@ -283,6 +283,9 @@ type factoryObserveState struct {
 	// of its approved provider pool free. It is the lane want's twin and stands
 	// the same way: memory, and forgotten as soon as it stops being true.
 	poolWants map[string]factoryLaneWant
+	// stalls is, per item, since when passes have found nothing to do for it
+	// (factory_stalled.go). It is memory, so a restart starts the wait again.
+	stalls map[string]factoryStall
 }
 
 type factoryObserveFailing struct {

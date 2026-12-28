@@ -121,6 +121,7 @@ func TestAnyDecisionAnsweredOnAReadyItemDraftsBeforeWork(t *testing.T) {
 		"exhausted", "no_progress", "not_converging", "nothing_to_repair",
 		"restack_conflict", "prepush_failed", "invalid_result", "recovery",
 		"delivery_decision", "need_failed", "repeated_failure", "retarget_unavailable",
+		factoryStalledKind,
 	}
 	for _, kind := range kinds {
 		t.Run(kind, func(t *testing.T) {

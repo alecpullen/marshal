@@ -2715,6 +2715,50 @@ void main() {
       expect(copy.explanation, isEmpty);
     });
 
+    test('a stalled stop says nothing is moving the item', () {
+      final copy = stopCopyOf('stalled', '');
+      expect(copy.title, 'Nothing is moving this item');
+      expect(
+        copy.explanation,
+        isEmpty,
+        reason: 'the bridge reason says what the factory saw and for how long',
+      );
+    });
+
+    test('a stalled item shows the bridge reason and offers check again', () {
+      const reason =
+          'Nothing is working on this item, and the factory found no next '
+          'step for it. It has been like this for 30 minutes.';
+      final item = factoryItem(
+        state: 'needs_input',
+        decision: FactoryDecision.fromJson({
+          'id': 'decision-1',
+          'kind': 'stalled',
+          'question': '',
+          'reason': reason,
+          'effectId': '',
+          'createdAt': '2026-11-17T09:40:00Z',
+        }),
+      );
+      final ask = asksOf(
+        'local',
+        item,
+        status: FactoryItemStatus(
+          itemID: 'item-1',
+          retryNeedsRounds: false,
+          unpushed: 0,
+          unpushedKnown: false,
+          observedAt: '2026-11-17T09:45:00Z',
+          waitingSince: '2026-11-17T09:45:00Z',
+          actions: const ['retry', 'stop', 'reconcile'],
+        ),
+      ).single;
+      expect(ask.title, 'Nothing is moving this item');
+      expect(ask.body, contains('Nothing is working on this item'));
+      expect(ask.body, contains('It has been like this for 30 minutes.'));
+      expect(ask.actions.map((a) => a.label), contains(checkAgainLabel));
+    });
+
     test('next step notes', () {
       expect(
         nextStepNote('publish', 0),

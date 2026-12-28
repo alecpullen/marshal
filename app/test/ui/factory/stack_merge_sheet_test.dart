@@ -6,8 +6,6 @@ import 'package:marshal_app/src/ui/factory/stack_merge_sheet.dart';
 import 'package:marshal_app/src/ui/factory/stack_progress_card.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 
-import '../../model/support.dart';
-
 FactoryStackPreviewRow _row(
   String id, {
   String? title,
@@ -55,10 +53,7 @@ Future<void> _openSheet(WidgetTester tester, StackMergeModel model) async {
       brightness: Brightness.light,
       home: Builder(
         builder: (context) => Center(
-          child: Btn(
-            'Open',
-            onTap: () => showStackMergeSheet(context, model),
-          ),
+          child: Btn('Open', onTap: () => showStackMergeSheet(context, model)),
         ),
       ),
     ),
@@ -70,12 +65,7 @@ Future<void> _openSheet(WidgetTester tester, StackMergeModel model) async {
 void main() {
   final rows = [
     _row('a', title: 'Search remembers its filters', number: 16),
-    _row(
-      'b',
-      title: 'Filters can be shared',
-      needs: ['a'],
-      number: 17,
-    ),
+    _row('b', title: 'Filters can be shared', needs: ['a'], number: 17),
   ];
 
   testWidgets('the sheet lists the rows in order with the merge style', (
@@ -90,7 +80,10 @@ void main() {
     expect(find.text('Filters can be shared'), findsOneWidget);
     expect(find.text('Goes first: #17 needs it'), findsOneWidget);
     expect(find.text('Leave it off'), findsOneWidget);
-    expect(find.text('Review passed, 1 small note · checks passed'), findsOneWidget);
+    expect(
+      find.text('Review passed, 1 small note · checks passed'),
+      findsOneWidget,
+    );
     expect(find.text('Squash'), findsOneWidget);
     expect(find.text('Merge'), findsOneWidget);
     expect(find.text('Rebase'), findsOneWidget);
@@ -285,8 +278,10 @@ void main() {
 
     expect(find.text('The stack stopped after 1 of 2'), findsOneWidget);
     expect(
-      find.text('#17 is reviewed again after the repair. You then merge it '
-          'yourself.'),
+      find.text(
+        '#17 is reviewed again after the repair. You then merge it '
+        'yourself.',
+      ),
       findsOneWidget,
     );
     expect(

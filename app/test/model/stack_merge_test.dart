@@ -55,7 +55,7 @@ FactoryStackMerge _merge({
   'items': [for (final each in items) each.toJson()],
   'revision': 1,
   'state': state.wire,
-  if (reason != null) 'reason': reason,
+  'reason': ?reason,
 });
 
 FactoryCompletion _completion({
@@ -94,8 +94,6 @@ FactoryItem _stacked(
 bool _isReady(FactoryItem item) => item.state == 'ready';
 
 void main() {
-  final now = DateTime.utc(2026, 11, 17, 12);
-
   group('readyStackOf', () {
     test('a chain of two is ordered from each end', () {
       final a = _ready(_a, title: 'Base', number: 16);

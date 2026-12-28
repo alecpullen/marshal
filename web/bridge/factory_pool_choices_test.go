@@ -19,7 +19,7 @@ func choiceRowsFor(settings FactoryHostSettings, routes []FactoryProviderPoolRou
 	for _, p := range planned {
 		inPlan[p.Route.Model] = true
 	}
-	return poolChoiceRows(routes, settings, tier, order, capacity, inPlan, found, chosen, now)
+	return poolChoiceRows(routes, settings, tier, order, capacity, inPlan, found, chosen, now, factoryShareRunGroups(planned, settings), nil)
 }
 
 // TestPoolChoicesNeverCallAPlannedRowKept pins the case that said "kept" and
@@ -249,5 +249,99 @@ func TestHealthWithoutPoolsHasNoChoices(t *testing.T) {
 	defer c.Quiesce()
 	if choices := c.Health().PoolChoices; choices != nil {
 		t.Fatalf("health with no pool has choices %+v, want none", choices)
+	}
+}
+
+// TestPoolChoicesShareTheNextTurn pins that the Studio's rows keep the order
+// the person set while the row marked next is the shared choice, and that each
+// row names its group and what is left of today's share there.
+func TestPoolChoicesShareTheNextTurn(t *testing.T) {
+	settings := shareTurnSettings()
+	days := map[string]contract.ProviderDay{
+		"alpha": shareDay(0.2, 0.05),
+		"beta":  shareDay(0.2, 0.02),
+	}
+	_, c, _, _ := newShareWorkController(t, settings, days)
+	choices := c.poolChoices()
+	var rows []FactoryPoolChoiceRow
+	for _, choice := range choices {
+		if choice.Pool == "pilot" && choice.Tier == contract.FactoryPriorityNormal {
+			rows = choice.Rows
+		}
+	}
+	if len(rows) != 2 || rows[0].Model != "alpha/model" || rows[1].Model != "beta/model" {
+		t.Fatalf("rows = %+v, want the person's order alpha then beta", rows)
+	}
+	if got := nextModel(rows); got != "beta/model" {
+		t.Fatalf("next = %q, want beta/model with more of today's share left", got)
+	}
+	for _, row := range rows {
+		if row.Shared != "flash" {
+			t.Fatalf("row %+v shared = %q, want flash", row, row.Shared)
+		}
+		if row.Left == nil {
+			t.Fatalf("row %+v has no left figure", row)
+		}
+	}
+	if rows[0].Left == nil || rows[1].Left == nil || !(*rows[0].Left < *rows[1].Left) {
+		t.Fatalf("left = %v, %v; want alpha below beta", rows[0].Left, rows[1].Left)
+	}
+
+	// A pool with no sharing group names none and keeps its order.
+	plain := shareTurnSettings()
+	plain.ModelGroups = nil
+	_, c2, _, _ := newShareWorkController(t, plain, days)
+	for _, choice := range c2.poolChoices() {
+		if choice.Pool != "pilot" || choice.Tier != contract.FactoryPriorityNormal {
+			continue
+		}
+		for _, row := range choice.Rows {
+			if row.Shared != "" {
+				t.Fatalf("an ungrouped row %+v shared = %q, want none", row, row.Shared)
+			}
+		}
+		if got := nextModel(choice.Rows); got != "alpha/model" {
+			t.Fatalf("an ungrouped pool's next = %q, want alpha/model in its listed order", got)
+		}
+	}
+}
+
+// TestPoolChoicesAgreeWithATurn pins that with shared groups and running
+// turns, the row marked next is the route a real turn of the same tier takes.
+func TestPoolChoicesAgreeWithATurn(t *testing.T) {
+	settings := shareTurnSettings()
+	days := map[string]contract.ProviderDay{
+		"alpha": shareDay(0.2, 0.05),
+		"beta":  shareDay(0.2, 0.02),
+	}
+	s, c, clock, fx := newShareWorkController(t, settings, days)
+	routes := settings.ProviderPools[0].Routes
+	for n := 0; n < 3; n++ {
+		item := schedulePoolItem(t, s, fmt.Sprintf("agree-share-%d", n), routes, clock.now())
+		dispatchPoolTurn(t, c, s, fx, item.ID)
+	}
+	probe := shareChoiceItem(contract.FactoryPriorityNormal)
+	for _, tier := range []string{contract.FactoryPriorityHigh, contract.FactoryPriorityNormal, contract.FactoryPriorityLow} {
+		probe.Priority = tier
+		route, _, ok := c.choosePoolRoute(probe, "implement", routes)
+		choices := c.poolChoices()
+		var rows []FactoryPoolChoiceRow
+		for _, choice := range choices {
+			if choice.Pool == "pilot" && choice.Tier == tier {
+				rows = choice.Rows
+			}
+		}
+		if rows == nil {
+			t.Fatalf("no choice for tier %s", tier)
+		}
+		if !ok {
+			if got := nextModel(rows); got != "" {
+				t.Fatalf("%s: next is %q but a real turn finds no route", tier, got)
+			}
+			continue
+		}
+		if got := nextModel(rows); got != route.Model {
+			t.Fatalf("%s: next is %q but a real turn takes %q", tier, got, route.Model)
+		}
 	}
 }

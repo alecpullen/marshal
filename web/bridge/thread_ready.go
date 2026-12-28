@@ -59,8 +59,12 @@ type threadReadyRecord struct {
 	// existed has none, and is compared by Settings as it always was.
 	Resolved map[string]string `json:"resolved,omitempty"`
 	// Crew is what a person chose, by plan key. A card made again keeps it.
-	Crew   map[string]threadReadyCrew `json:"crew,omitempty"`
-	Closed bool                       `json:"closed,omitempty"`
+	Crew map[string]threadReadyCrew `json:"crew,omitempty"`
+	// Issue is the issue reference the card was made with. It is read from here
+	// on a press: the thread's own reference may move on, and a repeated press
+	// has to send the same request.
+	Issue  *FactoryIssueRef `json:"issue,omitempty"`
+	Closed bool             `json:"closed,omitempty"`
 }
 
 // threadReadyRefusal is a card refusal worded for the agent: it carries the
@@ -83,6 +87,17 @@ func threadReadyProblemText(err error) string {
 		return refusal.Reason
 	}
 	return err.Error()
+}
+
+// threadReadyFirstProblem answers the first problem a press left on a plan of
+// the card, "" when it left none.
+func threadReadyFirstProblem(card contract.ThreadReady) string {
+	for _, plan := range card.Plans {
+		if strings.TrimSpace(plan.Problem) != "" {
+			return plan.Problem
+		}
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------------------
@@ -238,6 +253,17 @@ func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecor
 	}
 	var order []string
 	groups := map[string]*threadReadySubmission{}
+	// An issue's thread makes its drafts low priority and ties each plan of the
+	// issue's repository to the issue, closing it on the last such plan only.
+	issue := ready.Issue
+	lastIssuePlan := -1
+	if issue != nil {
+		for at, plan := range ready.Card.Plans {
+			if plan.Config.RepoID == issue.RepoID {
+				lastIssuePlan = at
+			}
+		}
+	}
 	var answerPictures []FactoryPicture
 	qrec, err := svc.store.Questions(rec.ID)
 	if err != nil {
@@ -270,6 +296,12 @@ func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecor
 			CrewChoice:         threadReadyCrewChoiceOf(chosen),
 			BriefAnswered:      threadAnsweredDecisionIDs(plan.Brief),
 			Pictures:           factoryClonePictures(answerPictures),
+		}
+		if issue != nil && plan.Config.RepoID == issue.RepoID {
+			create.Priority = contract.FactoryPriorityLow
+			ref := factoryCloneIssue(issue)
+			ref.Closes = at == lastIssuePlan
+			create.Issue = ref
 		}
 		group := groups[plan.ProjectID]
 		if group == nil {
@@ -1066,7 +1098,7 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	for at, p := range checked {
 		storedArgs[at] = p.args
 	}
-	record := threadReadyRecord{Version: 1, Card: card, Args: storedArgs, Settings: settings}
+	record := threadReadyRecord{Version: 1, Card: card, Args: storedArgs, Settings: settings, Issue: factoryCloneIssue(rec.Issue)}
 	if len(keptCrew) > 0 {
 		crew := map[string]threadReadyCrew{}
 		for _, p := range checked {

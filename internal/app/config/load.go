@@ -34,6 +34,40 @@ func loadFile(path string) (configFile, error) {
 	if err := toml.Unmarshal(data, &file); err != nil {
 		return configFile{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	// Keep the raw [hooks] table so captureHookLayer can report unknown keys
+	// rather than silently dropping them from the typed mirror.
+	var raw map[string]any
+	if len(data) > 0 && toml.Unmarshal(data, &raw) == nil {
+		if h, ok := raw["hooks"].(map[string]any); ok {
+			file.hooksRaw = h
+		}
+	}
+	// Keep each hook entry's unrecognised settings on the typed mirror too, so
+	// every save that preserves the loaded [hooks] table writes them back and
+	// an invalid row does not silently become a valid legacy hook on reload.
+	if file.Hooks != nil && len(file.Hooks.Entries) > 0 {
+		if rawEntries, ok := file.hooksRaw["entries"].([]any); ok {
+			file.Hooks.entryUnknown = make([]map[string]any, len(file.Hooks.Entries))
+			for i := range file.Hooks.Entries {
+				if i >= len(rawEntries) {
+					break
+				}
+				tbl, ok := rawEntries[i].(map[string]any)
+				if !ok {
+					continue
+				}
+				for key, val := range tbl {
+					if hookEntryKeys[key] {
+						continue
+					}
+					if file.Hooks.entryUnknown[i] == nil {
+						file.Hooks.entryUnknown[i] = map[string]any{}
+					}
+					file.Hooks.entryUnknown[i][key] = val
+				}
+			}
+		}
+	}
 	return file, nil
 }
 

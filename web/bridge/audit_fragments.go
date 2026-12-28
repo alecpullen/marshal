@@ -157,6 +157,8 @@ var auditFragments = map[string]auditFragment{
 	},
 	"POST /api/threads/{id}/ready/{card}/crew":  {Fragment: "chose who works on a thread's plan"},
 	"POST /api/threads/{id}/ready/{card}/close": {Fragment: "closed a thread's card"},
+	"POST /api/issue-plans":                     {Fragment: "asked for a plan of an issue"},
+	"POST /api/issue-plans/drop":                {Fragment: "dropped an issue's plan"},
 	// The host forward route is one subtree pattern with no method: a
 	// forwarded request is recorded under the method it arrived with.
 	"POST /api/hosts/":   {Fragment: "forwarded a change to a host"},

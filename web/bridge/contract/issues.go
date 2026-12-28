@@ -1,5 +1,7 @@
 package contract
 
+import "time"
+
 // A repository's issues as GET /api/repos/{id}/issues answers it, for the
 // new-work dialog's Issues list (F3).
 //
@@ -14,9 +16,13 @@ package contract
 
 // RepoIssue is one issue GET /api/repos/{id}/issues lists.
 type RepoIssue struct {
-	Number int      `json:"Number"`
-	Title  string   `json:"Title"`
-	Body   string   `json:"Body"`
-	URL    string   `json:"URL"`
-	Labels []string `json:"Labels,omitempty"`
+	Number    int        `json:"Number"`
+	Title     string     `json:"Title"`
+	Body      string     `json:"Body"`
+	URL       string     `json:"URL"`
+	Labels    []string   `json:"Labels,omitempty"`
+	Author    string     `json:"Author,omitempty"`
+	UpdatedAt *time.Time `json:"UpdatedAt,omitempty"`
+	Comments  int        `json:"Comments,omitempty"`
+	Closed    bool       `json:"Closed,omitempty"`
 }

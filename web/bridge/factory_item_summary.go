@@ -64,6 +64,9 @@ func factorySummarize(item FactoryItem) FactoryItemSummary {
 	draft.Plan, draft.Spec = "", ""
 	draft.PlanFrom, draft.SpecFrom, draft.EditSnapshot = nil, nil, nil
 	draft.Brief = nil
+	// The issue reference is short and a card shows it, so the summary keeps
+	// it; it is copied so the answer never shares the journal's pointer.
+	draft.Issue = factoryCloneIssue(draft.Issue)
 	draft.Config = factorySummaryConfig(draft.Config)
 
 	approvals := []FactoryApproval{}

@@ -111,15 +111,6 @@ func (f *Fleet) backlogCheckWaiting(settings FactoryHostSettings, bc *FactoryBac
 	if !ok {
 		return "The check's model is not configured."
 	}
-	if c := f.factory; c != nil && c.factoryPause() != nil {
-		return "The factory is paused."
-	}
-	if f.drainOwners().busy() {
-		return "The daemon is draining."
-	}
-	if f.backlogCheckProviderPaused(provider, now) {
-		return fmt.Sprintf("Waiting for %s to be available again", provider)
-	}
 	daily := bc.Daily
 	if daily == 0 {
 		daily = backlogCheckDailyDefault
@@ -135,11 +126,39 @@ func (f *Fleet) backlogCheckWaiting(settings FactoryHostSettings, bc *FactoryBac
 	if now.Before(retryAt) {
 		return "Waiting to try again."
 	}
+	if waiting := f.providerLaneWaiting(settings, provider, 0, false, now); waiting != "" {
+		return waiting
+	}
+	return ""
+}
+
+// providerLaneWaiting answers why a background turn cannot use provider now, ""
+// when it can: paused, cooling down, no lane free, or an item waits for it.
+// taken is how many lanes other background work holds. fullSpeed counts only the
+// lanes the provider runs at full speed.
+func (f *Fleet) providerLaneWaiting(settings FactoryHostSettings, provider string, taken int, fullSpeed bool, now time.Time) string {
+	if c := f.factory; c != nil && c.factoryPause() != nil {
+		return "The factory is paused."
+	}
+	if f.drainOwners().busy() {
+		return "The daemon is draining."
+	}
+	if f.backlogCheckProviderPaused(provider, now) {
+		return fmt.Sprintf("Waiting for %s to be available again", provider)
+	}
 	if c := f.factory; c != nil {
 		budget := settings.ProviderBudgets[provider]
 		if budget.Turns > 0 {
+			limit := budget.Turns
+			if fullSpeed {
+				if budget.FullSpeedTurns > 0 {
+					limit = budget.FullSpeedTurns
+				} else {
+					limit = budget.Turns
+				}
+			}
 			reserved := factoryPoolReservedTurns(c.Items())[provider]
-			if reserved >= budget.Turns {
+			if reserved+taken >= limit {
 				return fmt.Sprintf("Waiting for a free lane on %s", provider)
 			}
 		}

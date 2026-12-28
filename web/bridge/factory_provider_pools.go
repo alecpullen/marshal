@@ -263,7 +263,7 @@ func factoryCloneModelGroups(groups []FactoryModelGroup) []FactoryModelGroup {
 	for n, g := range groups {
 		models := make([]FactoryGroupModel, len(g.Models))
 		copy(models, g.Models)
-		out[n] = FactoryModelGroup{Name: g.Name, Models: models}
+		out[n] = FactoryModelGroup{Name: g.Name, Models: models, InOrder: g.InOrder}
 	}
 	return out
 }

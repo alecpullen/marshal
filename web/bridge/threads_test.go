@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -1616,5 +1617,77 @@ func TestAThreadWhoseItemsAreFinishedCanBeDeleted(t *testing.T) {
 	rec := doReq(t, f.srv, http.MethodDelete, "/api/threads/"+second.ID, nil, f.headers())
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE a thread whose item is discarded = %d, want 204 (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
+// TestIssueThreadNeverFallsBackToAnotherModel pins that a thread planning an
+// issue whose chosen model the agent refuses stays waiting with the failure
+// recorded, and its message is never sent to another model, while an ordinary
+// thread keeps the behaviour it always had.
+func TestIssueThreadNeverFallsBackToAnotherModel(t *testing.T) {
+	fx := newThreadFixture(t)
+	ctx := ctlContext(t)
+	fx.f.newProjectChild = func(root, socket string) (*Child, error) {
+		fake := newFakeProjectChild(socket)
+		fake.handler = func(method string, params json.RawMessage) (any, *rpcError, bool) {
+			if method == "session/set_agent_option" {
+				return nil, &rpcError{Code: -32602, Message: "model is not available"}, true
+			}
+			return nil, nil, false
+		}
+		fx.mu.Lock()
+		fx.children[filepath.Clean(root)] = fake
+		fx.mu.Unlock()
+		return &Child{Transport: fake, Dir: root}, nil
+	}
+
+	issue := FactoryIssueRef{RepoID: "repo-a", Number: 7, Title: "Fix the bug"}
+	issueRec, err := fx.store().CreateForIssue(contract.ThreadCreateRequest{
+		ProjectID: fx.projectA,
+		Options:   map[string]string{"model": "bad-model"},
+		Message:   contract.PromptRequest{RequestID: "issue-plan-req-1", Text: "Plan issue #7"},
+	}, nil, issue, "#7 Fix the bug")
+	if err != nil {
+		t.Fatalf("CreateForIssue: %v", err)
+	}
+	fx.srv.threadDeliver(ctx, issueRec.ID)
+	current, err := fx.store().Get(issueRec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Failure == "" || !strings.Contains(current.Failure, "is not available") {
+		t.Fatalf("issue thread failure = %q, want the refused model", current.Failure)
+	}
+	if len(current.Options) == 0 {
+		t.Fatalf("issue thread lost the refused options")
+	}
+	if _, ok, _ := fx.store().Pending(issueRec.ID); !ok {
+		t.Fatalf("issue thread message was consumed after a refused model")
+	}
+	if fake := fx.child(fx.workDir(issueRec.ID)); fake != nil && len(fake.calls("session/prompt")) > 0 {
+		t.Fatalf("issue thread sent its message on another model: %v", fake.calls("session/prompt"))
+	}
+
+	// An ordinary thread behaves as before: the refused option is cleared, the
+	// failure is recorded, and the message still goes out on the default model.
+	ordinary, created, err := fx.store().Create(contract.ThreadCreateRequest{
+		ProjectID: fx.projectA,
+		Options:   map[string]string{"model": "bad-model"},
+		Message:   contract.PromptRequest{RequestID: "ordinary-req-1", Text: "hello"},
+	}, nil)
+	if err != nil || !created {
+		t.Fatalf("Create ordinary = (%+v, %v, %v)", ordinary, created, err)
+	}
+	fx.srv.threadDeliver(ctx, ordinary.ID)
+	workDir := fx.workDir(ordinary.ID)
+	waitFor(t, 5*time.Second, "the ordinary thread's prompt", func() bool {
+		fx.mu.Lock()
+		child := fx.children[filepath.Clean(workDir)]
+		fx.mu.Unlock()
+		return child != nil && len(child.calls("session/prompt")) == 1
+	})
+	after, _ := fx.store().Get(ordinary.ID)
+	if len(after.Options) != 0 {
+		t.Fatalf("ordinary thread kept refused options: %v", after.Options)
 	}
 }

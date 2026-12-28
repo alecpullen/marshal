@@ -446,6 +446,10 @@ type DiagnosticsConfig struct {
 type HooksConfig struct {
 	FailClosed bool         `toml:"fail_closed"`
 	Entries    []HookConfig `toml:"entries"`
+	// Layers holds per-source snapshots (global then project) captured before
+	// merge flattened the legacy projection. It is never serialized directly:
+	// each config scope writes only its own layer.
+	Layers []HookLayer `toml:"-" json:"-"`
 }
 
 // HookConfig is one lifecycle hook entry. Event names are validated by the

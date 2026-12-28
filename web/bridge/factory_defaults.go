@@ -132,7 +132,13 @@ func (a *factoryAPI) factoryResolveDefaultsWithSources(req FactoryCreate) (Facto
 	req.Config = factoryApplyProjectAgentDefaults(req.Config, settings)
 	factoryRecordFilledSources(sources, before, req.Config, factorySourceProjectAgentDefaults)
 	before = req.Config
-	req.Config = a.factoryApplyHostDefaultPools(req.Config)
+	var hostErr error
+	req.Config, hostErr = a.factoryApplyHostDefaultPools(req.Config)
+	if hostErr != nil {
+		// An unreadable host settings file is not "no host default": silently
+		// dropping the layer would leave the item permanently not following.
+		return FactoryCreate{}, nil, hostErr
+	}
 	factoryRecordFilledSources(sources, before, req.Config, factorySourceHostDefaults)
 	return req, sources, nil
 }
@@ -142,13 +148,16 @@ func (a *factoryAPI) factoryResolveDefaultsWithSources(req FactoryCreate) (Facto
 // following the default (model groups G5, G6). It marks the role following
 // even when the host names no default pool, so a host default added later
 // reaches the item.
-func (a *factoryAPI) factoryApplyHostDefaultPools(c FactoryConfig) FactoryConfig {
+func (a *factoryAPI) factoryApplyHostDefaultPools(c FactoryConfig) (FactoryConfig, error) {
 	if a == nil || a.store == nil {
-		return c
+		return c, nil
 	}
 	settings, _, err := a.store.HostSettings()
 	if err != nil {
-		return c
+		// The read failure is passed through rather than read as "no host
+		// default": the store is unavailable or its settings file is corrupt,
+		// and resolution must not answer as though the host named nothing.
+		return FactoryConfig{}, fmt.Errorf("%w: host settings unavailable: %w", ErrFactoryUnavailable, err)
 	}
 	if c.ImplementerPool == "" && len(c.ImplementerRouting) == 0 {
 		c.ImplementerFollows = true
@@ -162,7 +171,7 @@ func (a *factoryAPI) factoryApplyHostDefaultPools(c FactoryConfig) FactoryConfig
 			c.ReviewerPool = settings.DefaultReviewerPool
 		}
 	}
-	return c
+	return c, nil
 }
 
 // The layers a resolved configuration field can come from. They are wire
@@ -264,6 +273,17 @@ func factoryApplyProjectAgentDefaults(c FactoryConfig, ps ProjectSettings) Facto
 	// overrides and their absence, not a copy of a resolved value.
 	if !c.Native && c.Workspace == "" {
 		c.Workspace = ps.Workspace
+	}
+	// A role the handoff and the project's factory defaults both left open
+	// follows the default (G6), whatever fills it at this layer — the
+	// project's agent routing included. Marking it before the route is filled
+	// keeps the flag independent of whether a FactoryDefaults record exists,
+	// and of whether the host names a default pool at all.
+	if c.ImplementerPool == "" && len(c.ImplementerRouting) == 0 {
+		c.ImplementerFollows = true
+	}
+	if c.ReviewerPool == "" && len(c.ReviewerRouting) == 0 && len(c.FollowUpReviewerRouting) == 0 {
+		c.ReviewerFollows = true
 	}
 	route := factoryProjectRouting(ps.Routing)
 	if len(c.ImplementerRouting) == 0 && c.ImplementerPool == "" {

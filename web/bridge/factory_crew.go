@@ -151,6 +151,12 @@ func factoryCrewNeedsDefaults(c *FactoryCrewCommand) bool {
 			return true
 		}
 	}
+	if c.FollowUpReviewer != nil && c.FollowUpReviewer.Default {
+		// The follow-up default checks whether the reviewer role already
+		// matches the project's defaults before it marks the role following,
+		// so it needs the real defaults, not a zero value.
+		return true
+	}
 	return false
 }
 
@@ -257,13 +263,17 @@ func factoryApplySetCrew(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, 
 	revChanged := before.ReviewerPool != after.ReviewerPool ||
 		!bytes.Equal(factoryUnsetRoute(before.ReviewerRouting), factoryUnsetRoute(after.ReviewerRouting))
 	follChanged := !bytes.Equal(factoryUnsetRoute(before.FollowUpReviewerRouting), factoryUnsetRoute(after.FollowUpReviewerRouting))
+	implFollowChanged := before.ImplementerFollows != after.ImplementerFollows
+	revFollowChanged := before.ReviewerFollows != after.ReviewerFollows
 
-	message := "builder " + factoryCrewChange(implChanged,
+	message := "builder " + factoryCrewRoleMessage(implChanged || implFollowChanged, implChanged,
 		factoryCrewLabel(before.ImplementerPool, before.ImplementerRouting),
-		factoryCrewLabel(after.ImplementerPool, after.ImplementerRouting)) +
-		"; reviewer " + factoryCrewChange(revChanged,
+		factoryCrewLabel(after.ImplementerPool, after.ImplementerRouting),
+		after.ImplementerFollows) +
+		"; reviewer " + factoryCrewRoleMessage(revChanged || revFollowChanged, revChanged,
 		factoryCrewLabel(before.ReviewerPool, before.ReviewerRouting),
-		factoryCrewLabel(after.ReviewerPool, after.ReviewerRouting))
+		factoryCrewLabel(after.ReviewerPool, after.ReviewerRouting),
+		after.ReviewerFollows)
 	if follChanged {
 		message += "; follow-up reviewer " + factoryCrewChange(true,
 			factoryRouteLabel(factoryUnsetRoute(before.FollowUpReviewerRouting)),
@@ -314,6 +324,22 @@ func factoryCrewConfigSame(a, b FactoryConfig) bool {
 func factoryCrewChange(changed bool, from, to string) string {
 	if !changed {
 		return "unchanged"
+	}
+	return from + " -> " + to
+}
+
+// factoryCrewRoleMessage names one role's move for the journal: "unchanged",
+// "<old> -> <new>", or — when the pool and route are the same and only the
+// follow flag changed — whether the role now follows the default.
+func factoryCrewRoleMessage(moved, routeChanged bool, from, to string, followsAfter bool) string {
+	if !moved {
+		return "unchanged"
+	}
+	if !routeChanged {
+		if followsAfter {
+			return "now follows the default"
+		}
+		return "no longer follows the default"
 	}
 	return from + " -> " + to
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 func TestANewDefaultReachesApprovedItems(t *testing.T) {
@@ -290,6 +292,73 @@ func TestFollowRunsAgainAfterARestart(t *testing.T) {
 			t.Fatalf("the restarted factory never applied the saved default: approvals %d", len(got.Approvals))
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestFollowDoesNotJournalATransientPoolFailure: a control call that fails
+// while freezing a pool is not a refusal of the new default. It counts as
+// waiting, is retried, and is never written to the item's history as
+// route_refused.
+func TestFollowDoesNotJournalATransientPoolFailure(t *testing.T) {
+	f := newApproverAccountFixture(t, ProjectSettings{
+		AgentAccount: contract.AgentAccountApprover,
+		FactoryDefaults: &FactoryDefaults{
+			TargetBranch:    "main",
+			HostID:          "local",
+			ImplementerPool: "pilot",
+			ReviewerRouting: json.RawMessage(`{"model":"test/model"}`),
+		},
+	})
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{{
+			Name:   "pilot",
+			Routes: []FactoryProviderPoolRoute{{Model: "alpha/model"}},
+		}},
+	}, ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	api := f.api.(*factoryAPI)
+	item := followDraft(t, f, "create-transient", nil)
+	item = followApprove(t, f, item, "sam@example.com", "approve-transient")
+
+	// The pool now names an external agent, so freezing it for sam asks the
+	// control agent, which fails transiently.
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{{
+			Name:   "pilot",
+			Routes: []FactoryProviderPoolRoute{{Model: "agent:claude/haiku"}},
+		}},
+	}, ""); err != nil {
+		t.Fatalf("move pool to an agent route: %v", err)
+	}
+	f.agent.refusals = map[string]*childError{"config/external_agents": {Code: -32603, Message: "no external agents"}}
+
+	changed, waiting, err := api.followDefaults(context.Background())
+	if err == nil {
+		t.Fatal("followDefaults = nil error with the control agent unavailable")
+	}
+	if changed != 0 || waiting != 1 {
+		t.Fatalf("follow = changed %d waiting %d err %v, want one waiting", changed, waiting, err)
+	}
+	got, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range got.History {
+		if ev.Kind == factoryFollowRefusalKind {
+			t.Fatalf("a transient pool failure was journaled as a refusal: %+v", ev)
+		}
+	}
+	if len(got.Approvals) != 1 {
+		t.Fatalf("approvals = %d, want the item untouched", len(got.Approvals))
+	}
+
+	f.agent.refusals = nil
+	changed, waiting, err = api.followDefaults(context.Background())
+	if err != nil || changed != 1 || waiting != 0 {
+		t.Fatalf("after the control agent answers = changed %d waiting %d err %v, want it changed", changed, waiting, err)
 	}
 }
 

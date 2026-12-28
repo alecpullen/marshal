@@ -44,11 +44,13 @@ type factoryAPI struct {
 	assessor FactoryCompletionAssessor
 
 	// followRunMu keeps one followDefaults run at a time; followMu schedules
-	// follow loops, remembering a save that arrives while one runs.
+	// follow loops, remembering a save that arrives while one runs. followWake
+	// wakes a loop sleeping on the retry timer when a save arrives.
 	followRunMu  sync.Mutex
 	followMu     sync.Mutex
 	followActive bool
 	followPend   bool
+	followWake   chan struct{}
 	followAfter  func(time.Duration) <-chan time.Time
 }
 

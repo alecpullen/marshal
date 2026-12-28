@@ -52,10 +52,19 @@ func (a *factoryAPI) scheduleFollow() {
 	a.followMu.Lock()
 	if a.followActive {
 		a.followPend = true
+		// Wake a loop sleeping on the retry timer so the save is not held for
+		// the full interval.
+		if a.followWake != nil {
+			select {
+			case a.followWake <- struct{}{}:
+			default:
+			}
+		}
 		a.followMu.Unlock()
 		return
 	}
 	a.followActive = true
+	a.followWake = make(chan struct{}, 1)
 	a.followMu.Unlock()
 	go a.followLoop()
 }
@@ -85,12 +94,20 @@ func (a *factoryAPI) followLoop() {
 				a.followMu.Unlock()
 				continue
 			}
+			wake := a.followWake
 			a.followMu.Unlock()
 			wait := a.followAfter
 			if wait == nil {
 				wait = time.After
 			}
-			<-wait(factoryFollowRetry)
+			select {
+			case <-wait(factoryFollowRetry):
+			case <-wake:
+				// A save arrived while sleeping; run again at once.
+				a.followMu.Lock()
+				a.followPend = false
+				a.followMu.Unlock()
+			}
 			continue
 		}
 		a.followMu.Lock()
@@ -203,7 +220,15 @@ func (a *factoryAPI) followDefaults(ctx context.Context) (changed, waiting int, 
 			}
 		}
 		if derr := defaultsErrCache[key]; derr != nil {
-			refuse(item, derr.Error())
+			if errors.Is(derr, errFactoryConfig) {
+				// The project's defaults themselves are refused: that is a
+				// refusal the person has to fix, recorded once.
+				refuse(item, derr.Error())
+			} else {
+				// Anything else (an unreadable host settings file, say) is
+				// transient: wait and retry rather than journaling a refusal.
+				fail(derr)
+			}
 			continue
 		}
 
@@ -246,7 +271,17 @@ func (a *factoryAPI) followDefaults(ctx context.Context) (changed, waiting int, 
 			var ferr error
 			implRoutes, revRoutes, ferr = a.factoryFreezeProviderPoolsWith(ctx, nextConf, factoryItemApproverActor(item), mc, &hostSettings)
 			if ferr != nil {
-				refuse(item, ferr.Error())
+				if errors.Is(ferr, errFactoryConfig) {
+					// The new default itself cannot be used (a provider not
+					// open to the approver, a pool with no usable route): keep
+					// the routes and record the refusal once.
+					refuse(item, ferr.Error())
+				} else {
+					// A transient failure (host settings or a control call
+					// unavailable) is not a refusal of the default: wait and
+					// retry, never journal it.
+					fail(ferr)
+				}
 				continue
 			}
 		}

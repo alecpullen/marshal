@@ -827,8 +827,8 @@ func TestFactoryBootstrapAcceptanceContractStillHolds(t *testing.T) {
 // TestFactoryAgentDefaultsFollowProject pins resolution's lower precedence
 // level: the project's agent workspace and routing profile are what a handoff
 // inherits when neither the handoff nor the project's factory defaults set
-// them. A change between two creates reaches only the second one, and each
-// draft stays a snapshot of the settings its own create resolved against.
+// them. A role the handoff left open follows that routing, so a change between
+// two creates reaches both the new create and the draft that follows.
 func TestFactoryAgentDefaultsFollowProject(t *testing.T) {
 	f := newFactoryDefaultsFixture(t)
 	firstWorkspace, secondWorkspace := "first", "second"
@@ -877,13 +877,27 @@ func TestFactoryAgentDefaultsFollowProject(t *testing.T) {
 	second := f.created(t, nativeCreate("agent-defaults-create-2"))
 	assertFactoryRoutes(t, second.Draft.Config, `{"model":"test/later"}`)
 
-	// The first draft keeps the profile it resolved against: both roles follow
-	// the project, but only for creates made after the change.
-	stored, err := f.store.Get(first.ID)
-	if err != nil {
-		t.Fatal(err)
+	// The first draft follows the project's agent routing, so the save's follow
+	// run updates its open roles without an approval. Wait for that to land.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		stored, err := f.store.Get(first.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(stored.Draft.Config.ImplementerRouting) == `{"model":"test/later"}` {
+			if !stored.Draft.Config.ImplementerFollows || !stored.Draft.Config.ReviewerFollows {
+				t.Fatalf("following flags = %v/%v, want both following the project's agent routing",
+					stored.Draft.Config.ImplementerFollows, stored.Draft.Config.ReviewerFollows)
+			}
+			assertFactoryRoutes(t, stored.Draft.Config, `{"model":"test/later"}`)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the following draft never took the new project routing: %+v", stored.Draft.Config)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	assertFactoryRoutes(t, stored.Draft.Config, `{"model":"test/model"}`)
 }
 
 // TestFactoryExplicitOverridesAndReset pins the precedence of each of the three
@@ -1123,7 +1137,30 @@ func TestFactoryReplayAfterAgentDefaultsChange(t *testing.T) {
 		Routing:   json.RawMessage(`{"model":"test/later"}`),
 	})
 
-	// The same request id and payload returns the original draft: replay
+	// The draft follows the project's agent routing, so the save's follow run
+	// updates it without an approval. Wait for that to land: the replay then
+	// answers with the stored item as it stands.
+	deadline := time.Now().Add(2 * time.Second)
+	var followed FactoryItem
+	for {
+		current, err := f.store.Get(original.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(current.Draft.Config.ImplementerRouting) == `{"model":"test/later"}` {
+			followed = current
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the following draft never took the new project routing: %+v", current.Draft.Config)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if followed.Version == original.Version {
+		t.Fatalf("the followed draft stayed at version %d", followed.Version)
+	}
+
+	// The same request id and payload returns the stored draft: replay
 	// identity is the request the operator sent, never the settings resolution
 	// reads.
 	replay := f.create(t, req)
@@ -1134,15 +1171,15 @@ func TestFactoryReplayAfterAgentDefaultsChange(t *testing.T) {
 		Item FactoryItem `json:"item"`
 	}
 	decodeBody(t, replay, &body)
-	if body.Item.ID != original.ID || body.Item.Version != original.Version {
-		t.Fatalf("replay returned %s@%d, want the original %s@%d", body.Item.ID, body.Item.Version, original.ID, original.Version)
+	if body.Item.ID != original.ID || body.Item.Version != followed.Version {
+		t.Fatalf("replay returned %s@%d, want the stored %s@%d", body.Item.ID, body.Item.Version, original.ID, followed.Version)
 	}
-	assertFactoryRoutes(t, body.Item.Draft.Config, `{"model":"test/model"}`)
+	assertFactoryRoutes(t, body.Item.Draft.Config, `{"model":"test/later"}`)
 	stored, err := f.store.Get(original.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertFactoryRoutes(t, stored.Draft.Config, `{"model":"test/model"}`)
+	assertFactoryRoutes(t, stored.Draft.Config, `{"model":"test/later"}`)
 
 	// A request the journal has not seen is resolved against the new settings,
 	// which proves the change took effect.
@@ -1153,7 +1190,7 @@ func TestFactoryReplayAfterAgentDefaultsChange(t *testing.T) {
 	// The retry path stays unchanged: a replacement is an authored
 	// configuration and remains literal, so the project's new profile is not
 	// applied to a route the replacement states.
-	parked, err := f.store.Update(original.ID, "park-for-question", original.Version, json.RawMessage(`{"decision":"question"}`), func(dst *FactoryItem) error {
+	parked, err := f.store.Update(original.ID, "park-for-question", followed.Version, json.RawMessage(`{"decision":"question"}`), func(dst *FactoryItem) error {
 		dst.State = "needs_input"
 		dst.Decision = &FactoryDecision{ID: "q", Kind: "question", Question: "continue?", Reason: "implementer needs input"}
 		return nil

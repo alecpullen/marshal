@@ -3,6 +3,9 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -82,6 +85,77 @@ func TestDefaultsMarkTheRolesTheyFill(t *testing.T) {
 	}
 	if resolved.Config.ImplementerFollows || !resolved.Config.ReviewerFollows {
 		t.Fatalf("chosen flags = %v/%v, want only the reviewer following", resolved.Config.ImplementerFollows, resolved.Config.ReviewerFollows)
+	}
+}
+
+// TestAgentRoutingDefaultFollows: a project with agent routing and no
+// FactoryDefaults record fills an open role from its own route, and the role
+// still follows the default (G6, G7). A chosen role is not marked following.
+func TestAgentRoutingDefaultFollows(t *testing.T) {
+	f, api := newFollowFixture(t, nil)
+	if err := f.fleet.ws.PutProjectSettings(f.root, ProjectSettings{Routing: json.RawMessage(`{"model":"test/model"}`)}); err != nil {
+		t.Fatalf("put project settings: %v", err)
+	}
+	resolved, err := api.factoryResolveDefaults(f.handoff("agent-open", f.root))
+	if err != nil {
+		t.Fatalf("resolve open: %v", err)
+	}
+	if !resolved.Config.ImplementerFollows || !resolved.Config.ReviewerFollows {
+		t.Fatalf("open handoff flags = %v/%v, want both following the project's agent routing",
+			resolved.Config.ImplementerFollows, resolved.Config.ReviewerFollows)
+	}
+	if string(resolved.Config.ImplementerRouting) != `{"model":"test/model"}` {
+		t.Fatalf("implementer routing = %s, want the project's agent routing", resolved.Config.ImplementerRouting)
+	}
+
+	chosen := f.handoff("agent-chosen", f.root)
+	chosen.Config.ImplementerRouting = json.RawMessage(`{"model":"test/chosen"}`)
+	resolved, err = api.factoryResolveDefaults(chosen)
+	if err != nil {
+		t.Fatalf("resolve chosen: %v", err)
+	}
+	if resolved.Config.ImplementerFollows || !resolved.Config.ReviewerFollows {
+		t.Fatalf("chosen flags = %v/%v, want only the reviewer following",
+			resolved.Config.ImplementerFollows, resolved.Config.ReviewerFollows)
+	}
+
+	// The flag is what lets a changed project agent route reach an approved
+	// item from its next turn.
+	item := followDraft(t, f, "create-agent", func(req *FactoryCreate) {
+		req.Config.TargetBranch = "main"
+		req.Config.HostID = "local"
+	})
+	item = followApprove(t, f, item, "sam@example.com", "approve-agent")
+	if err := f.fleet.ws.PutProjectSettings(f.root, ProjectSettings{Routing: json.RawMessage(`{"model":"test/later"}`)}); err != nil {
+		t.Fatalf("change project routing: %v", err)
+	}
+	changed, waiting, err := api.followDefaults(context.Background())
+	if err != nil {
+		t.Fatalf("followDefaults: %v", err)
+	}
+	if changed != 1 || waiting != 0 {
+		t.Fatalf("follow = changed %d waiting %d, want the item changed", changed, waiting)
+	}
+	got, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Approvals) != 2 || string(got.Approvals[1].Config.ImplementerRouting) != `{"model":"test/later"}` {
+		t.Fatalf("approvals after the routing change = %d, latest route %s", len(got.Approvals), got.Approvals[len(got.Approvals)-1].Config.ImplementerRouting)
+	}
+}
+
+// TestUnreadableHostSettingsFailsResolution: a host settings file that cannot
+// be read is an error, not "the host names no default", so resolution never
+// silently drops the follow flags.
+func TestUnreadableHostSettingsFailsResolution(t *testing.T) {
+	f, api := newFollowFixture(t, nil)
+	if err := os.WriteFile(filepath.Join(f.store.dir, factoryHostSettingsFile), []byte("{not json"), 0600); err != nil {
+		t.Fatalf("corrupt host settings: %v", err)
+	}
+	_, err := api.factoryResolveDefaults(f.handoff("host-unreadable", f.root))
+	if err == nil || !errors.Is(err, ErrFactoryUnavailable) {
+		t.Fatalf("resolve with unreadable host settings = %v, want unavailable", err)
 	}
 }
 

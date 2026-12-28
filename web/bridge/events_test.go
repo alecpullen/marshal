@@ -160,6 +160,28 @@ func TestEventLogAppendAndReplay(t *testing.T) {
 	}
 }
 
+// A position from an earlier process is lost whatever its number: here it is
+// one the new log would otherwise hold.
+func TestBootEventLogRefusesAnEarlierPosition(t *testing.T) {
+	l := newBootEventLog()
+	first := int64(0)
+	for i := 0; i < 10; i++ {
+		id, err := l.Append("s1", map[string]any{"n": i})
+		if err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		if first == 0 {
+			first = id
+		}
+	}
+	if _, overflow := l.Replay("s1", 5); !overflow {
+		t.Fatal("an earlier process's position was taken for this log's")
+	}
+	if evs, overflow := l.Replay("s1", first+7); overflow || len(evs) != 2 {
+		t.Fatalf("own position = %d events, overflow %v, want 2 and none", len(evs), overflow)
+	}
+}
+
 func TestEventLogRingWraparound(t *testing.T) {
 	l := NewEventLog()
 	const total = ringCap + 20

@@ -74,6 +74,9 @@ type EventLog struct {
 	// idle sweep gives it a full timeout from the disconnect (P4 D7a).
 	OnUnsubscribe func(sessionID string)
 
+	// firstID numbers a log key's first event. See newBootEventLog.
+	firstID int64
+
 	mu       sync.Mutex
 	sessions map[string]*sessionLog
 	subs     map[*subscriber]struct{}
@@ -84,10 +87,23 @@ type EventLog struct {
 func NewEventLog() *EventLog {
 	return &EventLog{
 		HeartbeatInterval: 25 * time.Second,
+		firstID:           1,
 		sessions:          make(map[string]*sessionLog),
 		subs:              make(map[*subscriber]struct{}),
 		subCount:          make(map[string]int),
 	}
+}
+
+// newBootEventLog returns an EventLog for a stream whose clients outlive this
+// process. Its ids start at the current time in milliseconds, so a position a
+// client brings from an earlier process is always older than everything held
+// here and answers with the overflow nudge. Numbered from 1, the same position
+// could fall inside the new log, or ahead of it, and the client would go on
+// without knowing that it had missed anything.
+func newBootEventLog() *EventLog {
+	l := NewEventLog()
+	l.firstID = time.Now().UnixMilli()
+	return l
 }
 
 // Append stores payload in the session's ring and broadcasts it to the
@@ -102,7 +118,7 @@ func (l *EventLog) Append(sessionID string, payload any) (int64, error) {
 	defer l.mu.Unlock()
 	sl := l.sessions[sessionID]
 	if sl == nil {
-		sl = &sessionLog{nextID: 1}
+		sl = &sessionLog{nextID: l.firstID}
 		l.sessions[sessionID] = sl
 	}
 	ev := Event{ID: sl.nextID, SessionID: sessionID, Data: data}
@@ -145,7 +161,8 @@ func (l *EventLog) Broadcast(sessionID string, payload any) error {
 
 // Replay returns the retained events with ID > afterID for a session.
 // overflowed is true when afterID is older than the oldest retained
-// event, i.e. events the client missed have been evicted. An afterID
+// event, i.e. events the client missed have been evicted, and when it is
+// ahead of the newest, i.e. it belongs to a log that is gone. An afterID
 // <= 0 means "no replay" (fresh connect) and returns nothing.
 func (l *EventLog) Replay(sessionID string, afterID int64) ([]Event, bool) {
 	l.mu.Lock()
@@ -161,7 +178,10 @@ func (l *EventLog) Replay(sessionID string, afterID int64) ([]Event, bool) {
 		// silently stuck.
 		return nil, true
 	}
-	if afterID >= sl.nextID-1 {
+	if afterID >= sl.nextID {
+		return nil, true
+	}
+	if afterID == sl.nextID-1 {
 		return nil, false
 	}
 	oldest := sl.nextID - int64(sl.count)

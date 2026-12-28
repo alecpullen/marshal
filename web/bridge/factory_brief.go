@@ -260,9 +260,6 @@ func factoryApplyDecisionChange(i *FactoryItem, c FactoryCommand, p *factoryPrin
 		}
 		decision.Change = &FactoryBriefChange{Answer: answer, By: by, At: now.UTC()}
 	}
-	if p == nil {
-		p = &factoryPrincipal{}
-	}
 	i.History = append(i.History, p.event("decision_changed",
 		fmt.Sprintf("decision changed: %s: %s", decision.Question, answer), "", now))
 	return nil

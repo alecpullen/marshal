@@ -70,9 +70,17 @@ func (a *factoryAPI) DryRunDraft(req FactoryCreate, journalRequestID string, rep
 		return FactoryDryRunResult{}, err
 	}
 	if replace != nil {
-		if err := a.dryRunReplaceCheck(*replace, resolved); err != nil {
+		item, err := a.dryRunReplaceCheck(*replace, resolved)
+		if err != nil {
 			return FactoryDryRunResult{}, err
 		}
+		// A replacement carries the decisions a person made, exactly as the
+		// store does before it writes anything.
+		brief, err := factoryBriefCarried(item.Draft.Brief, resolved.Brief)
+		if err != nil {
+			return FactoryDryRunResult{}, err
+		}
+		resolved.Brief = brief
 	}
 	if err := a.dryRunCheckEdges(FactoryItem{ID: replaceItemID(replace), RepoID: resolved.Config.RepoID}, resolved.Needs, resolved.NotAlongside); err != nil {
 		return FactoryDryRunResult{}, err
@@ -111,24 +119,24 @@ func replaceItemID(replace *factoryDryRunReplace) string {
 // where the store's checks live: a dry run that green-lit a stale or approved
 // item would be worse than no dry run, and a second copy of the rules in a
 // handler would drift from both.
-func (a *factoryAPI) dryRunReplaceCheck(replace factoryDryRunReplace, candidate FactoryCreate) error {
+func (a *factoryAPI) dryRunReplaceCheck(replace factoryDryRunReplace, candidate FactoryCreate) (FactoryItem, error) {
 	item, err := a.store.Get(replace.ItemID)
 	if err != nil {
-		return err
+		return FactoryItem{}, err
 	}
 	if item.State != "draft" {
-		return fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, item.State)
+		return FactoryItem{}, fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, item.State)
 	}
 	if item.Version != replace.ExpectedVersion {
-		return &factoryStaleError{current: item.Version, expected: replace.ExpectedVersion}
+		return FactoryItem{}, &factoryStaleError{current: item.Version, expected: replace.ExpectedVersion}
 	}
 	// The candidate is resolved and normalised, so its host is the one the
 	// store would compare: normalize fills "local" for a handoff that states
 	// none.
 	if candidate.Config.RepoID != item.RepoID || candidate.Config.ProjectRoot != item.ProjectRoot || factoryLegacyHostID(candidate.Config.HostID) != item.HostID {
-		return fmt.Errorf("%w: an edit cannot move a draft to another host, project or repository", ErrFactoryConflict)
+		return FactoryItem{}, fmt.Errorf("%w: an edit cannot move a draft to another host, project or repository", ErrFactoryConflict)
 	}
-	return nil
+	return item, nil
 }
 
 // dryRunCheckEdges checks a draft's edges against the journal as it stands,

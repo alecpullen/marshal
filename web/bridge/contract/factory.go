@@ -542,7 +542,9 @@ type FactoryCreate struct {
 	// its bytes.
 	Pictures []FactoryPicture `json:"pictures,omitempty"`
 	// Brief is the draft in plain words, with the decisions behind it. An update
-	// that leaves it out keeps the draft's own.
+	// that leaves it out keeps the draft's own, unless a person has answered or
+	// changed one of its decisions: then the rewrite must send the brief with
+	// that decision, or it is refused as a conflict.
 	Brief *FactoryBrief `json:"brief,omitempty"`
 	// CrewChoice is which roles a person chose before the draft existed. The
 	// daemon sets it from a thread's card. It is never read from a request.
@@ -2475,8 +2477,10 @@ type FactoryDryRunItem struct {
 	// each criterion with its profile descriptor digest, workspace capability
 	// and whether it can run. It is absent for a prose-only plan.
 	AcceptanceCriteria []FactoryDryRunAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
-	// Brief is the draft's brief as it would be stored, trimmed and with its
-	// decisions assumed. It is absent when the request sent none.
+	// Brief is the draft's brief as it would be stored: trimmed, with its
+	// decisions assumed, and for a replacement with the decisions a person made
+	// carried over as answered. It is absent when the item would be stored
+	// without one.
 	Brief *FactoryBrief `json:"brief,omitempty"`
 }
 

@@ -11860,7 +11860,9 @@ class FactoryCreate {
   /// its bytes.
   final List<FactoryPicture>? pictures;
   /// Brief is the draft in plain words, with the decisions behind it. An update
-  /// that leaves it out keeps the draft's own.
+  /// that leaves it out keeps the draft's own, unless a person has answered or
+  /// changed one of its decisions: then the rewrite must send the brief with
+  /// that decision, or it is refused as a conflict.
   final FactoryBrief? brief;
 
   factory FactoryCreate.fromJson(Map<String, dynamic> json) {
@@ -17445,8 +17447,10 @@ class FactoryDryRunItem {
   /// each criterion with its profile descriptor digest, workspace capability
   /// and whether it can run. It is absent for a prose-only plan.
   final List<FactoryDryRunAcceptanceCriterion>? acceptanceCriteria;
-  /// Brief is the draft's brief as it would be stored, trimmed and with its
-  /// decisions assumed. It is absent when the request sent none.
+  /// Brief is the draft's brief as it would be stored: trimmed, with its
+  /// decisions assumed, and for a replacement with the decisions a person made
+  /// carried over as answered. It is absent when the item would be stored
+  /// without one.
   final FactoryBrief? brief;
 
   factory FactoryDryRunItem.fromJson(Map<String, dynamic> json) {

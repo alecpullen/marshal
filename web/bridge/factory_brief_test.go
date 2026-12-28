@@ -370,6 +370,64 @@ func briefTestDecision() *FactoryBrief {
 	}
 }
 
+// TestBriefDryRunCarriesThePersonsDecision pins that a dry run of a
+// replacement settles the carried decisions the way the store does: a rewrite
+// that follows a person's change is answered as answered, and one that drops
+// or contradicts the decision, or omits the brief while it waits, is refused
+// with the same conflict the real call would answer.
+func TestBriefDryRunCarriesThePersonsDecision(t *testing.T) {
+	fx := newThreadAccessFixture(t)
+	rec := fx.newThread(fx.projectID)
+	item := briefDraftWithThread(t, fx, rec.ID, "create-1", briefTestDecision())
+	api := fx.api.(*factoryAPI)
+	changed, err := briefDecisionChange(api, item, "change-1", "layout", "Roomier")
+	if err != nil {
+		t.Fatalf("change_decision: %v", err)
+	}
+	req := changed.Draft
+	req.RequestID = "rewrite-1"
+	req.Plan = "a roomier plan"
+	req.Brief = &FactoryBrief{
+		Problem: "Too cramped",
+		Decisions: []FactoryBriefDecision{{
+			ID: "layout", Question: "How should it look?", Answer: "Roomier",
+		}},
+	}
+	replace := &factoryDryRunReplace{ItemID: changed.ID, ExpectedVersion: changed.Version}
+	res, err := api.DryRunDraft(req, "rewrite-dry", replace)
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if len(res.Items) != 1 {
+		t.Fatalf("dry run answered %d items, want 1", len(res.Items))
+	}
+	brief := res.Items[0].Brief
+	if brief == nil || len(brief.Decisions) != 1 {
+		t.Fatalf("dry run brief = %+v", brief)
+	}
+	if d := brief.Decisions[0]; d.Source != FactoryBriefAnswered || d.Change != nil || d.Answer != "Roomier" {
+		t.Fatalf("dry run decision = %+v, want answered Roomier without a change", d)
+	}
+
+	old := req
+	old.RequestID = "rewrite-old"
+	old.Brief = &FactoryBrief{
+		Problem: "Too cramped",
+		Decisions: []FactoryBriefDecision{{
+			ID: "layout", Question: "How should it look?", Answer: "Compact",
+		}},
+	}
+	if _, err := api.DryRunDraft(old, "rewrite-old-dry", replace); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("old answer dry run err = %v, want ErrFactoryConflict", err)
+	}
+	none := req
+	none.RequestID = "rewrite-none"
+	none.Brief = nil
+	if _, err := api.DryRunDraft(none, "rewrite-none-dry", replace); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("omitted brief dry run err = %v, want ErrFactoryConflict", err)
+	}
+}
+
 func TestBriefKeepsOlderIdentities(t *testing.T) {
 	req := FactoryCreate{
 		RequestID: "create", Title: "title", Plan: "plan", Spec: "spec",

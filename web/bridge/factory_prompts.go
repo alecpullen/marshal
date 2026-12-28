@@ -281,9 +281,12 @@ func parseFactoryReport(text, operationID, role, kind, baseSHA, headSHA string, 
 				}
 				verdict := strings.TrimSpace(answer.Verdict)
 				switch verdict {
-				case "", "accepted", "rejected":
+				case "", "accepted", "rejected", factoryVerdictUnanswered:
 				default:
-					return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers verdict must be accepted or rejected")
+					return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers verdict must be accepted, rejected or unanswered")
+				}
+				if *answer.Fixed && verdict == factoryVerdictUnanswered {
+					return FactoryReport{}, fmt.Errorf("factory: malformed report: findingAnswers lists id %q as fixed and unanswered", id)
 				}
 				wire.FindingAnswers = append(wire.FindingAnswers, FindingAnswer{ID: id, Fixed: *answer.Fixed || verdict == "accepted", Verdict: verdict, Reason: strings.TrimSpace(answer.Reason)})
 			}

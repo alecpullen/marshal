@@ -169,6 +169,58 @@ func repairReviewResponsesItem(verdict string) FactoryItem {
 	return i
 }
 
+// TestReviewOwesAnswersOnly pins D3's rule: a complete review with no finding
+// of its own that sends the item back, whose only unresolved required findings
+// are answered unanswered, is one that owes answers only. A review that also
+// answered a finding not fixed, reported a new should-fix, or answered every
+// finding fixed is not.
+func TestReviewOwesAnswersOnly(t *testing.T) {
+	item := func(answers []FindingAnswer, findings []ReviewFinding) FactoryItem {
+		i := loopItem()
+		i.State = "reviewing"
+		i.Rounds = []FactoryRound{
+			{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", TreeSHA: "tree-1", Review: &FactoryReport{Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-1", Findings: []ReviewFinding{
+				{Severity: "should-fix", Title: "the gate lets it through", Path: "web/gate.go", Line: 4, Body: "narrow the check"},
+				{Severity: "should-fix", Title: "the check ignores the target", Path: "web/gate.go", Line: 9, Body: "read the target"},
+			}}},
+			{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2", TreeSHA: "tree-2", Review: &FactoryReport{
+				Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-2",
+				Findings: findings, FindingAnswers: answers,
+			}},
+		}
+		return i
+	}
+	both := []FindingAnswer{
+		{ID: "1/0", Fixed: false, Verdict: factoryVerdictUnanswered},
+		{ID: "1/1", Fixed: false, Verdict: factoryVerdictUnanswered},
+	}
+	notFixed := []FindingAnswer{
+		{ID: "1/0", Fixed: false, Verdict: factoryVerdictUnanswered},
+		{ID: "1/1", Fixed: false},
+	}
+	allFixed := []FindingAnswer{{ID: "1/0", Fixed: true}, {ID: "1/1", Fixed: true}}
+	cases := []struct {
+		name    string
+		answers []FindingAnswer
+		finding []ReviewFinding
+		want    bool
+	}{
+		{"unanswered alone", both, nil, true},
+		{"one answered not fixed", notFixed, nil, false},
+		{"a new should-fix finding", both, []ReviewFinding{{Severity: "should-fix", Title: "a new defect", Path: "web/gate.go"}}, false},
+		{"answered fixed", allFixed, nil, false},
+		{"nothing required", allFixed, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			i := item(tc.answers, tc.finding)
+			if got := factoryReviewOwesAnswersOnly(i, i.Rounds[1]); got != tc.want {
+				t.Fatalf("factoryReviewOwesAnswersOnly = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestRepairReviewShowsImplementerResponses pins Task 2 at the prompt: after
 // an earlier finding, the implementer's response is shown with where or reason.
 func TestRepairReviewShowsImplementerResponses(t *testing.T) {

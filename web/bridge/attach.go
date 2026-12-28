@@ -130,9 +130,10 @@ func (s *Server) attachProject(w http.ResponseWriter, r *http.Request) {
 	// the Studio gets the projects it can spawn into, and it reads the
 	// workspace, which until now only a spawn or an explicit POST filled. An
 	// attach is proof the daemon runs this project, so the TUI opening a
-	// session is enough to list it. Best-effort: a workspace that cannot be
-	// saved must not cost the user their session.
-	if err := s.fleet.ws.AddProject(root); err != nil {
+	// session is enough to list it — unless a person removed it, in which
+	// case it stays removed (remove-project R6). Best-effort: a workspace
+	// that cannot be saved must not cost the user their session.
+	if err := s.fleet.ws.RegisterProject(root); err != nil {
 		slog.Default().Warn("webbridge: register attached project", "root", root, "err", err)
 	}
 

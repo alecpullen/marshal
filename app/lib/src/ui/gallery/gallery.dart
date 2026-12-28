@@ -117,6 +117,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('TimeTrack', _timeTracks()),
         ..._section('Chart', _charts()),
         ..._section('DayChart', _dayCharts()),
+        ..._section('ShareWeek', _shareWeeks()),
         ..._section('CheckStrip', _strips()),
         ..._section('DiffView', _diffViews()),
         ..._section('GateList', _gateLists()),
@@ -2845,11 +2846,177 @@ class _GalleryState extends State<Gallery> {
     notes: ['No usage limit'],
   );
 
+  /// A share with room left: today is under the line, later days are still
+  /// to come.
+  static const _shareRoomDays = [
+    ShareDay(label: 'Mon', value: 0.15, tip: 'Mon: 15% of the week'),
+    ShareDay(
+      label: 'Today',
+      value: 0.10,
+      tip: 'Today: 10% of the week, 15% is today\u2019s share',
+      today: true,
+      limit: 0.15,
+    ),
+    ShareDay(
+      label: 'Wed',
+      value: 0.12,
+      tip: 'Wed: about 12% of the week',
+      later: true,
+    ),
+    ShareDay(
+      label: 'Thu',
+      value: 0.12,
+      tip: 'Thu: about 12% of the week',
+      later: true,
+    ),
+    ShareDay(
+      label: 'Fri',
+      value: 0.12,
+      tip: 'Fri: about 12% of the week',
+      later: true,
+    ),
+  ];
+
+  /// A share used: today is at the line, and the block offers the two ways on.
+  static const _shareUsedDays = [
+    ShareDay(label: 'Mon', value: 0.20, tip: 'Mon: 20% of the week'),
+    ShareDay(
+      label: 'Today',
+      value: 0.15,
+      tip: 'Today: 15% of the week, 15% is today\u2019s share',
+      today: true,
+      limit: 0.15,
+    ),
+    ShareDay(
+      label: 'Wed',
+      value: 0.13,
+      tip: 'Wed: about 13% of the week',
+      later: true,
+    ),
+    ShareDay(
+      label: 'Thu',
+      value: 0.13,
+      tip: 'Thu: about 13% of the week',
+      later: true,
+    ),
+  ];
+
+  /// A share with a day added: a second share stands above the line.
+  static const _shareAddedDays = [
+    ShareDay(label: 'Mon', value: 0.15, tip: 'Mon: 15% of the week'),
+    ShareDay(
+      label: 'Today',
+      value: 0.15,
+      tip: 'Today: 15% of the week, 30% is today\u2019s share',
+      today: true,
+      limit: 0.30,
+    ),
+    ShareDay(
+      label: 'Wed',
+      value: 0.11,
+      tip: 'Wed: about 11% of the week',
+      later: true,
+    ),
+    ShareDay(
+      label: 'Thu',
+      value: 0.11,
+      tip: 'Thu: about 11% of the week',
+      later: true,
+    ),
+  ];
+
+  static const _shareRoom = ProviderReading(
+    name: 'Claude',
+    tag: 'Pro',
+    bars: [
+      ProviderBar(label: 'Week', fraction: 0.40, mark: 0.15),
+      ProviderBar(label: 'Today', fraction: 0.10, value: '10/15%'),
+    ],
+    notes: [
+      'Today\u2019s share is 15% of the week. What you do not use moves to '
+          'later days.',
+    ],
+    days: _shareRoomDays,
+    actions: [StateAction('Ignore until the week resets', onTap: _nothing)],
+  );
+
+  static const _shareUsed = ProviderReading(
+    name: 'Claude',
+    tag: 'Pro',
+    bars: [
+      ProviderBar(label: 'Week', fraction: 0.40, mark: 0.15),
+      ProviderBar(
+        label: 'Today',
+        fraction: 0.15,
+        tone: Status.needsYou,
+        value: '15/15%',
+      ),
+    ],
+    notes: [
+      'Today\u2019s share is used. New work goes to the next provider until '
+          'midnight.',
+    ],
+    warnNote: true,
+    days: _shareUsedDays,
+    actions: [
+      StateAction('Use more today', onTap: _nothing),
+      StateAction('Ignore until the week resets', onTap: _nothing),
+    ],
+  );
+
+  static const _shareAdded = ProviderReading(
+    name: 'Claude',
+    tag: 'Pro',
+    bars: [
+      ProviderBar(label: 'Week', fraction: 0.40, mark: 0.15),
+      ProviderBar(label: 'Today', fraction: 0.15, value: '15/30%'),
+    ],
+    notes: [
+      'One more day\u2019s share added. That leaves about 11% a day until '
+          'the week resets.',
+    ],
+    days: _shareAddedDays,
+    actions: [
+      StateAction('Use more today', onTap: _nothing),
+      StateAction('Ignore until the week resets', onTap: _nothing),
+    ],
+  );
+
   List<Widget> _providerBlocks() => [
     _row([
       const SizedBox(width: Layout.inference, child: ProviderBlock(_quota)),
       const SizedBox(width: Layout.inference, child: ProviderBlock(_unmetered)),
     ]),
+    _row([
+      const SizedBox(
+        width: Layout.inference,
+        child: ProviderBlock(_shareRoom, showDays: true),
+      ),
+      const SizedBox(
+        width: Layout.inference,
+        child: ProviderBlock(_shareUsed, showDays: true),
+      ),
+      const SizedBox(
+        width: Layout.inference,
+        child: ProviderBlock(_shareAdded, showDays: true),
+      ),
+    ]),
+  ];
+
+  List<Widget> _shareWeeks() => const [
+    SizedBox(
+      width: Layout.inference,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ShareWeek(days: _shareRoomDays),
+          SizedBox(height: Space.s16),
+          ShareWeek(days: _shareUsedDays),
+          SizedBox(height: Space.s16),
+          ShareWeek(days: _shareAddedDays),
+        ],
+      ),
+    ),
   ];
 
   List<Widget> _inferencePanels() => [

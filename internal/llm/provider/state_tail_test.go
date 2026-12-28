@@ -177,3 +177,66 @@ func TestAnthropicBodyUnchangedByFold(t *testing.T) {
 		t.Fatalf("state block = %+v, want the working-state text", last.Content[1])
 	}
 }
+
+// codexInput builds the ChatGPT endpoint's input items for req.
+func codexInput(t *testing.T, req schema.ChatRequest) []responsesInputItem {
+	t.Helper()
+	body, err := buildResponsesRequestBodyWithSystemRole(t.Context(), req, false, nil, codexSystemRole)
+	if err != nil {
+		t.Fatalf("build body: %v", err)
+	}
+	var parsed responsesRequestBody
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return parsed.Input
+}
+
+func TestCodexBodySendsStateAsTheLastDeveloperMessage(t *testing.T) {
+	items := codexInput(t, stateTailRequest())
+	last := items[len(items)-1]
+	raw, err := json.Marshal(last.Content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.Role != "developer" || !strings.Contains(string(raw), "Current working state") {
+		t.Fatalf("last item is not the state as a developer message: role %q, %s", last.Role, raw)
+	}
+	before := items[len(items)-2]
+	if before.Type != "function_call_output" || strings.Contains(before.Output, "Current working state") {
+		t.Fatalf("the tool result before the state = %q %q, want it without the state", before.Type, before.Output)
+	}
+}
+
+// ChatGPT saves its cache at the last tool result, so the next request must
+// repeat everything up to it.
+func TestCodexInputRepeatsUpToTheLastToolResult(t *testing.T) {
+	first := stateTailRequest()
+	next := first
+	stable := first.Messages
+	for len(stable) > 0 && stable[len(stable)-1].Volatile {
+		stable = stable[:len(stable)-1]
+	}
+	next.Messages = append(append([]schema.ChatMessage{}, stable...),
+		schema.ChatMessage{Role: schema.RoleAssistant, ToolCalls: []schema.ToolCall{{ID: "call_next", Name: "file.read", Args: json.RawMessage(`{}`)}}},
+		schema.ChatMessage{Role: schema.RoleTool, ToolCallID: "call_next", Content: "more"},
+		schema.ChatMessage{Role: schema.RoleUser, Volatile: true, Content: "Current working state: changed"},
+	)
+	a, b := codexInput(t, first), codexInput(t, next)
+	kept, _ := json.Marshal(a[:len(a)-1])
+	again, _ := json.Marshal(b[:len(a)-1])
+	if string(kept) != string(again) {
+		t.Fatalf("the saved prefix changed:\n%s\n%s", kept, again)
+	}
+}
+
+func TestCodexBodyWithoutStateIsUnchanged(t *testing.T) {
+	req := stateTailRequest()
+	for len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Volatile {
+		req.Messages = req.Messages[:len(req.Messages)-1]
+	}
+	items := codexInput(t, req)
+	if last := items[len(items)-1]; last.Type != "function_call_output" {
+		t.Fatalf("last item = %q, want the tool result", last.Type)
+	}
+}

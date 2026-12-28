@@ -254,6 +254,12 @@ class _ReviewPlaceState extends State<ReviewPlace> {
       final read = factory.hosts.any((h) => factory.lastReadAt(h) != null);
       return message(read ? StateKind.empty : StateKind.loading);
     }
+    if (item == null && factory.isUnknownHost(draft.host)) {
+      return message(
+        StateKind.empty,
+        empty: 'There is no host called ${draft.host} here',
+      );
+    }
     if (item == null || !full) {
       return message(failure == null ? StateKind.loading : failed(held: false));
     }

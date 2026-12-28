@@ -512,6 +512,11 @@ class FactoryStore extends ChangeNotifier {
   List<String> get hosts =>
       List.unmodifiable([for (final owner in _hosts.hosts) owner.name]);
 
+  /// Whether the hosts have been listed and [host] is not one of them, so
+  /// nothing of it will ever be read.
+  bool isUnknownHost(String host) =>
+      _hosts.discovered && _ownerOf(host) == null;
+
   /// The items every host reported, or one host's, or one project's.
   ///
   /// The bridge's order is kept: it is the order the factory screen sorts, and

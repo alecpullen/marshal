@@ -104,4 +104,50 @@ void main() {
     // Unmounted here, so the page's timers stop before the test ends.
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('an address that names no draft says so instead of loading', (
+    tester,
+  ) async {
+    late FactoryStore store;
+    await tester.runAsync(() async {
+      final fixture = await ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      ]);
+      store = FactoryStore(fixture.registry, now: fixture.clock.now);
+      await store.refresh('local');
+    });
+    addTearDown(store.dispose);
+
+    Future<void> show(String host) async {
+      await pumpKit(
+        tester,
+        ReviewPlace(
+          key: ValueKey(host),
+          factory: store,
+          host: host,
+          id: 'wo-gone',
+          onOpen: (_) {},
+          onBack: () {},
+          onDone: () {},
+        ),
+        width: 1200,
+        height: 900,
+      );
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 40)),
+        );
+        await tester.pump();
+      }
+    }
+
+    await show('nowhere');
+    expect(find.text('There is no host called nowhere here'), findsOneWidget);
+    expect(find.text('Back'), findsOneWidget);
+
+    await show('local');
+    expect(find.text('Try again'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
 }

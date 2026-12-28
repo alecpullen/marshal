@@ -284,6 +284,8 @@ void main() {
             )
             .first,
       );
+      await tester.ensureVisible(find.text('Details'));
+      await settleIo(tester);
       await tester.tap(find.text('Details'));
       await settleIo(tester);
       expect(find.textContaining('2 occurrences'), findsOneWidget);

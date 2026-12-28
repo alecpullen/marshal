@@ -240,7 +240,7 @@ void main() {
     expect(view.outgoing, hasLength(2));
     expect(_bubble('go on'), findsNWidgets(3));
     expect(
-      find.text('The agent will read this after the current step'),
+      find.text('Clean up the fixtures will read this after the current step'),
       findsNWidgets(2),
     );
 
@@ -254,7 +254,7 @@ void main() {
     expect(view.outgoing, isEmpty);
     expect(_bubble('go on'), findsNWidgets(3));
     expect(
-      find.text('The agent will read this after the current step'),
+      find.text('Clean up the fixtures will read this after the current step'),
       findsNothing,
     );
   });
@@ -324,7 +324,10 @@ void main() {
     tester,
   ) async {
     const words = 'Enter to send, Shift+Enter for a new line';
-    await _thread(tester);
+    final (_, _, _, _) = await _thread(tester);
+    // Send says why it is off until there are words to send.
+    expect(find.byTooltip('Type a message first'), findsOneWidget);
+    await _type(tester, 'one');
     expect(find.byTooltip(words), findsOneWidget);
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;

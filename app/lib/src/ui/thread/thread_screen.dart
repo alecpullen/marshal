@@ -1112,6 +1112,15 @@ class _ThreadScreenState extends State<ThreadScreen> {
                         // asks belong to the parent's conversation (decision 1).
                         asks: widget.child == null ? widget.asks : const [],
                         running: _turnRunning,
+                        progress: widget.child != null
+                            ? null
+                            : TranscriptProgress(
+                                connected: !store.connecting,
+                                external: (widget.thread.agent ?? '')
+                                    .trim()
+                                    .isNotEmpty,
+                                agentName: widget.thread.title,
+                              ),
                         home: (
                           host: widget.thread.host,
                           project: widget.thread.project,

@@ -242,6 +242,9 @@ class _ThreadComposerState extends State<ThreadComposer> {
     // change: a "/" at the start opens the command menu, and typing after it
     // filters what that menu lists.
     widget.model.draftChanged(_text.text);
+    // Whether Send is offered follows the words in the field, so the first
+    // letter turns it on and emptying the field turns it off.
+    if (mounted) setState(() {});
     if (widget.view.fieldText == _text.text) return;
     widget.view.draft = _text.text;
   }
@@ -340,6 +343,12 @@ class _ThreadComposerState extends State<ThreadComposer> {
               ? widget.view.draftConflict
               : null;
           final connecting = widget.connection?.connecting ?? false;
+          // Nothing to send: no words, no mention, no attachment, no quote.
+          final nothingToSend =
+              _text.text.trim().isEmpty &&
+              model.mentions.isEmpty &&
+              model.attachments.isEmpty &&
+              widget.quotes.isEmpty;
           if (model.limitedTo case final name? when !model.readOnly) {
             return _LimitedComposer(name: name, model: model);
           }
@@ -402,11 +411,15 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 menuFooter: model.running
                     ? 'Applies from your next message'
                     : null,
-                onSend: model.readOnly || connecting
+                onSend: model.readOnly || connecting || nothingToSend
                     ? null
                     : () => unawaited(_send()),
                 onStop: model.running && !connecting ? model.stop : null,
-                sendBlocked: connecting ? 'Connecting to the agent…' : null,
+                sendBlocked: connecting
+                    ? 'Connecting to the agent…'
+                    : nothingToSend
+                    ? 'Type a message first'
+                    : null,
                 onMode: widget.onMode,
                 onModel: widget.onModel,
                 suggestions: _suggestions(model),

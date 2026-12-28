@@ -5,9 +5,13 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/backlog_picks.dart';
+import 'package:marshal_app/src/client/host.dart' show HostKind, HostReach;
+import 'package:marshal_app/src/model/fleet_store.dart' show HostView;
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
+import 'package:marshal_app/src/model/thread_view_state.dart'
+    show OutgoingState;
 import 'package:marshal_app/src/model/threads_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/talk_page.dart';
@@ -20,6 +24,19 @@ import '../../support/screens.dart' show shellHosts, shellNavFor, shellNow;
 import '../../support/talk_screens.dart';
 import '../../support/talk_script.dart';
 import 'support.dart';
+
+/// A fixture host that does not answer.
+class _AwayStore extends TalkFixtureStore {
+  @override
+  List<HostView> get hosts => [
+    HostView(
+      name: 'local',
+      kind: HostKind.local,
+      reach: HostReach.unreachable,
+      lastContact: talkNow,
+    ),
+  ];
+}
 
 Thread _thread(String id, String session) => Thread(
   id: id,
@@ -189,6 +206,7 @@ void main() {
     await pumpThread(tester, script);
 
     await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
     await tester.tap(find.byTooltip('Send'));
     await settle(tester);
     expect(find.text('Allow external agents in marshal?'), findsOneWidget);
@@ -217,6 +235,7 @@ void main() {
     await pumpThread(tester, script);
 
     await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
     await tester.tap(find.byTooltip('Send'));
     await settle(tester);
     expect(find.text('Allow and send'), findsOneWidget);
@@ -238,6 +257,7 @@ void main() {
     expect(desk.startPermission.asking, isNull);
 
     await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
     await tester.tap(find.byTooltip('Send'));
     await _settle(tester);
     expect(find.text('Allow external agents in marshal?'), findsOneWidget);
@@ -253,6 +273,7 @@ void main() {
     final box = desk.blank;
 
     await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
     await tester.tap(find.byTooltip('Send'));
     await _settle(tester);
     expect(desk.startPermission.asking, isNotNull);
@@ -273,6 +294,7 @@ void main() {
     await _pumpNew(tester, script);
 
     await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
     await tester.tap(find.byTooltip('Send'));
     await _settle(tester);
     expect(find.text('Allow external agents in 2 projects?'), findsOneWidget);
@@ -345,6 +367,7 @@ void main() {
     await _settle(tester);
 
     await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
     await tester.tap(find.byTooltip('Send'));
     await tester.pump();
 
@@ -378,6 +401,7 @@ void main() {
     await tester.pump();
     desk.blank.attach('notes.txt', Uint8List.fromList(utf8.encode('one')));
     await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
     await tester.tap(find.byTooltip('Send'));
     await tester.pump();
     expect(find.text('What should we build?'), findsNothing);
@@ -632,6 +656,64 @@ void main() {
     await pumpShell(1200);
 
     expect(fieldText(tester), 'half a thought');
+  });
+
+  testWidgets('a new thread says it is starting under the first message', (
+    tester,
+  ) async {
+    final script = TalkScript(thread: _idleThread())
+      ..creating = Completer<void>();
+    final desk = TalkDesk(
+      store: TalkFixtureStore(),
+      clientFor: script.client,
+      threads: script.threads,
+    );
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 1440 - 32,
+        height: 900 - 32,
+        child: NewTalkPage(desk: desk, onOpen: (_) {}),
+      ),
+      width: 1440,
+      height: 900,
+    );
+    await _settle(tester);
+    await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(find.text('Sending'), findsOneWidget);
+    expect(find.byType(StatusLine), findsNothing);
+
+    final out = desk.draft.outgoing.last;
+    out.state = OutgoingState.sent;
+    desk.draft.outgoingChanged();
+    await tester.pump();
+    expect(find.text('Sent'), findsOneWidget);
+    expect(find.text('Starting the agent'), findsOneWidget);
+    expect(find.byType(StatusLine), findsOneWidget);
+    script.creating?.complete();
+    await _settle(tester);
+  });
+
+  testWidgets('a thread whose host is away says reconnecting', (tester) async {
+    final thread = _thread('t-1', 's-1');
+    final working = Thread(
+      id: thread.id,
+      title: thread.title,
+      projectIDs: thread.projectIDs,
+      state: ThreadState.threadWorking,
+      line: 'Working',
+      sessionID: 's-1',
+      revision: 1,
+      createdAt: thread.createdAt,
+      activeAt: thread.activeAt,
+    );
+    final script = TalkScript(thread: working);
+    await pumpThread(tester, script, store: _AwayStore());
+    expect(find.text('Reconnecting. Marshal keeps working'), findsOneWidget);
+    expect(find.byType(StatusLine), findsOneWidget);
   });
 }
 

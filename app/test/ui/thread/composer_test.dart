@@ -84,6 +84,11 @@ ComposerModel _model(
   model: 'qwen3-coder',
 );
 
+/// The Send button of the composer, as the kit drew it.
+Btn _sendButton(WidgetTester tester) => tester.widget<Btn>(
+  find.ancestor(of: find.text('Send'), matching: find.byType(Btn)),
+);
+
 /// The composer's own words, apart from the transcript's pending message.
 Finder _receiptSays(String words) => find.descendant(
   of: find.byType(ThreadComposer),
@@ -713,6 +718,63 @@ void main() {
     expect(view.draft, '/');
 
     connection.dispose();
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('Send is off with nothing to send', (tester) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _model(view);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+    expect(_sendButton(tester).onTap, isNull);
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('an attachment alone can be sent', (tester) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _model(view);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+    expect(_sendButton(tester).onTap, isNull);
+    composer.attach('notes.txt', Uint8List.fromList([104, 105]));
+    await tester.pump();
+    expect(_sendButton(tester).onTap, isNotNull);
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('Send turns on with the first letter', (tester) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _model(view);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+    expect(_sendButton(tester).onTap, isNull);
+    await tester.enterText(find.byType(EditableText), 'a');
+    await tester.pump();
+    expect(_sendButton(tester).onTap, isNotNull);
+    await tester.enterText(find.byType(EditableText), '   ');
+    await tester.pump();
+    expect(_sendButton(tester).onTap, isNull);
     store.dispose();
     view.dispose();
     composer.dispose();

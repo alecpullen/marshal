@@ -137,10 +137,7 @@ List<WireNode> _lastTurnTop(StackStore store) {
   final root = store.node(roots.last);
   if (root == null) return const [];
   if (root.kind != 'turn') return [root];
-  return [
-    for (final id in root.children ?? const <String>[])
-      if (store.node(id) case final node?) node,
-  ];
+  return [for (final id in root.children ?? const <String>[]) ?store.node(id)];
 }
 
 /// The call running in the last turn's steps, as the status line names it.
@@ -150,8 +147,9 @@ TurnProgress? _runningCall(StackStore store, List<WireNode> last) {
     if (node.kind != 'step') continue;
     for (final id in node.children ?? const <String>[]) {
       final child = store.node(id);
-      final running = child?.tool?.running;
-      if (child == null || running == null) continue;
+      if (child == null) continue;
+      final running = child.tool?.running;
+      if (running == null) continue;
       calls.add((child, running));
     }
   }
@@ -160,7 +158,7 @@ TurnProgress? _runningCall(StackStore store, List<WireNode> last) {
   final tool = node.tool!;
   final verb = (tool.verb ?? '').trim().isNotEmpty
       ? tool.verb!.trim()
-      : (tool.display ?? tool.name).trim();
+      : tool.display.trim();
   final target = (running.subject ?? running.target ?? '').trim();
   final said = '$verb $target'.trim();
   final more = calls.length - 1;

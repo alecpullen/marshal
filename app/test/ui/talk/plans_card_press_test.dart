@@ -122,6 +122,7 @@ void main() {
     final script = TalkScript();
     await pumpThread(t, script);
     await t.enterText(find.byType(EditableText), 'go ahead');
+    await t.pump();
 
     // The key, and what a platform reports for it.
     await t.sendKeyEvent(LogicalKeyboardKey.enter);

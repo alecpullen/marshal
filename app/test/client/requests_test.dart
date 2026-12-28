@@ -1219,6 +1219,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('factoryItemUsage', () => c.factoryItemUsage('item-1'));
   await r.call('factoryItemOverview', () => c.factoryItemOverview('item-1'));
+  await r.call('factoryPlanCheck', () => c.factoryPlanCheck('item-1'));
   await r.call('factoryCommand', () => c.factoryCommand('item-1', _approve()));
   await r.call('factoryHostSettings', c.factoryHostSettings);
   await r.call('factoryHostCapacities', c.factoryHostCapacities);

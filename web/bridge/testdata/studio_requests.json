@@ -1004,6 +1004,13 @@
     "body": []
   },
   {
+    "method": "factoryPlanCheck",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/plan-check",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "factoryQueue",
     "http": "GET",
     "path": "/api/factory/queue",

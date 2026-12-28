@@ -1229,7 +1229,7 @@ void main() {
     submittedDraft('wo-b', 'Second plan', 2),
   ]);
 
-  testWidgets('two drafts offer approve together beside the work item', (
+  testWidgets('two drafts offer their review beside the work item', (
     tester,
   ) async {
     final asked = <String?>[];
@@ -1255,7 +1255,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    await tester.tap(find.text('Approve drafts together'));
+    await tester.tap(find.text('Review drafts'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
 
@@ -1289,7 +1289,7 @@ void main() {
   });
 
   testWidgets(
-    'narrow floor at 390px exposes Approve drafts together in the chevron menu',
+    'narrow floor at 390px exposes Review drafts in the chevron menu',
     (tester) async {
       final asked = <String?>[];
       await pumpKit(
@@ -1316,7 +1316,7 @@ void main() {
       await tester.tap(find.text('Factory controls'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
-      await tester.tap(find.text('Approve drafts together'));
+      await tester.tap(find.text('Review drafts'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
 

@@ -23,6 +23,10 @@ enum PlaceKind {
   /// Back land on the conversation they were written for.
   marshal,
 
+  /// One draft, read before it is approved (issue drafts I1): `/review` or
+  /// `/review/<host>/<id>`.
+  review,
+
   /// A plan run a link names by its agent id (plan 3.1). It is work no fleet
   /// list carries, so the kind is what makes a cold open find it.
   run,
@@ -44,6 +48,9 @@ enum PlaceKind {
   /// it, and `/work` is what it is written as.
   static const PlaceKind work = floor;
 }
+
+/// The path segment that names a draft's review page.
+const reviewSegment = 'review';
 
 /// The path segment that names a plan run: `/run/<id>` or `/run/<host>/<id>`.
 ///
@@ -200,6 +207,11 @@ class Place {
 
   /// The Factory Floor: Studio's default home screen.
   const Place.floor() : this(PlaceKind.floor);
+
+  /// The review page of the draft [id] on [host], or with neither the first
+  /// draft that waits.
+  const Place.review({String? host, String? id})
+    : this(PlaceKind.review, host: host, id: id);
 
   /// The overview: the fleet at a glance.
   const Place.overview() : this(PlaceKind.overview);
@@ -674,6 +686,11 @@ Place _placeOf(List<String> parts) {
       return parts.length == 3
           ? Place.work(host: parts[1], id: parts[2])
           : _unknown;
+    case reviewSegment:
+      if (parts.length == 1) return const Place.review();
+      return parts.length == 3
+          ? Place.review(host: parts[1], id: parts[2])
+          : _unknown;
     case 'overview':
       return parts.length == 1 ? const Place.overview() : _unknown;
     case 'inbox':
@@ -804,6 +821,8 @@ String formatPlace(Place place) {
           PlaceKind.now => _nowPath(place),
           PlaceKind.marshal => _marshalPath(place),
           PlaceKind.run => _targetPath(runSegment, place),
+          PlaceKind.review when place.id == null => '/$reviewSegment',
+          PlaceKind.review => _targetPath(reviewSegment, place),
           PlaceKind.project when place.conversation => _conversationPath(place),
           PlaceKind.project => _projectPath(place),
           // A thread a link names without its host keeps that form: the path

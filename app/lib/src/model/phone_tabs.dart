@@ -82,6 +82,7 @@ class PhoneTabs {
         PlaceKind.library ||
         PlaceKind.automations ||
         PlaceKind.settings => PhoneTab.more,
+        PlaceKind.review => _visited ? _current : PhoneTab.now,
         PlaceKind.thread || PlaceKind.run || PlaceKind.project =>
           _visited ? _current : (workItem ? PhoneTab.work : PhoneTab.chats),
       };

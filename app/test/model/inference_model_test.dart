@@ -102,11 +102,15 @@ void main() {
     until: '2026-12-15T14:00:00Z',
   );
 
-  InferenceProvider providerWith(ProviderDay? day) => InferenceProvider(
+  InferenceProvider providerWith(
+    ProviderDay? day, {
+    List<InferenceWindow> windows = const [],
+  }) => InferenceProvider(
     host: 'local',
     id: 'claude',
     name: 'Claude',
     inUse: true,
+    windows: windows,
     day: day,
   );
 
@@ -167,6 +171,58 @@ void main() {
         ),
         'No daily share until the month resets',
       );
+    });
+
+    test('names the day the window resets, from the reading own window', () {
+      // Monday 21 December 11:00 is six days on: a weekly window that names
+      // its reset is the Monday one, never one day late.
+      final reset = DateTime(2026, 12, 21, 11);
+      final windowed = providerWith(
+        dayOf(ignored: true, added: 1, daysLeft: 6),
+        windows: [InferenceWindow(label: 'week', used: .4, resets: reset)],
+      );
+      expect(
+        shareWords(windowed, tuesday),
+        'No daily share until the week resets on Monday',
+      );
+      expect(shareUntilWords(windowed, tuesday), 'Monday');
+      final added = providerWith(
+        dayOf(added: 1, daysLeft: 6),
+        windows: [InferenceWindow(label: 'week', used: .4, resets: reset)],
+      );
+      expect(
+        shareWords(added, tuesday),
+        'One more day\u2019s share added. That leaves about 11% a day until '
+        'Monday.',
+      );
+    });
+
+    test('a month names the date of its reset', () {
+      final december = DateTime(2026, 12, 28, 12);
+      final reset = DateTime(2027, 1, 26, 12);
+      final provider = providerWith(
+        dayOf(window: 'month', ignored: true, daysLeft: 29),
+        windows: [InferenceWindow(label: 'month', used: .5, resets: reset)],
+      );
+      expect(
+        shareWords(provider, december),
+        'No daily share until the month resets on 26 Jan',
+      );
+      expect(shareUntilWords(provider, december), '26 Jan');
+    });
+
+    test('a reading with no reset for the window stays dayless', () {
+      final provider = providerWith(
+        dayOf(ignored: true, daysLeft: 6),
+        windows: [
+          InferenceWindow(label: 'five-hour', used: .4, resets: tuesday),
+        ],
+      );
+      expect(
+        shareWords(provider, tuesday),
+        'No daily share until the week resets',
+      );
+      expect(shareUntilWords(provider, tuesday), 'the week resets');
     });
 
     test('last day', () {

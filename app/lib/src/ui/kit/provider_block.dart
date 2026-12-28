@@ -230,7 +230,14 @@ class _QuietAction extends StatelessWidget {
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          children: [Text(action.label, style: e.body.tint(e.muted))],
+          children: [
+            Flexible(
+              child: Text(
+                action.label,
+                style: e.body.tint(action.enabled ? e.muted : e.faint),
+              ),
+            ),
+          ],
         ),
       ),
     );

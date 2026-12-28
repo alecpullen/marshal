@@ -11,6 +11,7 @@ class ShareWaitBlock extends StatelessWidget {
     this.onChangeModel,
     this.onIgnore,
     this.until,
+    this.sending = false,
     this.failure,
   });
 
@@ -27,12 +28,22 @@ class ShareWaitBlock extends StatelessWidget {
   final VoidCallback? onMore;
   final VoidCallback? onChangeModel;
   final VoidCallback? onIgnore;
+
+  /// Whether a choice is in flight: the buttons wait for it.
+  final bool sending;
+
   final String? failure;
 
   String get _ignoreLabel {
     final reset = (until ?? '').trim();
     if (reset.isNotEmpty) return 'Ignore until $reset';
-    return 'Ignore until the $window resets';
+    final plan = window.trim().toLowerCase();
+    // Without a reading that names the plan's window, the action promises
+    // only what it does: the share stops for the window, whichever it is.
+    if (plan == 'week' || plan == 'month') {
+      return 'Ignore until the $plan resets';
+    }
+    return 'Ignore until the reset';
   }
 
   @override
@@ -40,9 +51,20 @@ class ShareWaitBlock extends StatelessWidget {
     final e = Ember.of(context);
     final muted = e.small.tint(e.muted);
     final actions = <Widget>[
-      if (onMore != null) Btn.primary('Use more today', onTap: onMore),
-      if (onChangeModel != null) Btn('Change the model', onTap: onChangeModel),
-      if (onIgnore != null) Btn(_ignoreLabel, onTap: onIgnore),
+      if (onMore != null)
+        Btn.primary(
+          'Use more today',
+          onTap: sending ? null : onMore,
+          reason: sending ? 'Sending\u2026' : null,
+        ),
+      if (onChangeModel != null)
+        Btn('Change the model', onTap: sending ? null : onChangeModel),
+      if (onIgnore != null)
+        Btn(
+          _ignoreLabel,
+          onTap: sending ? null : onIgnore,
+          reason: sending ? 'Sending\u2026' : null,
+        ),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

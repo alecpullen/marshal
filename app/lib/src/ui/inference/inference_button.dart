@@ -43,7 +43,7 @@ List<StateAction> shareActions(
         enabled: enabled,
       ),
     StateAction(
-      'Ignore until ${shareUntilWords(day, now)}',
+      'Ignore until ${shareUntilWords(provider, now)}',
       onTap: () => onChoose('ignore'),
       enabled: enabled,
     ),

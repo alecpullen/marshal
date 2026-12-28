@@ -334,22 +334,62 @@ const _weekdays = [
 
 const _shortWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-/// What [day]'s window resets into, without its preposition: "the week
-/// resets". The day of the reset is left unnamed on purpose: `daysLeft` counts
-/// today and the reset's own day alike, so today plus `daysLeft` is one day
-/// late whenever the reset falls six hours or more into its own day
-/// (web/bridge/plan_days.go's `planDaysLeft`), and the payload carries nothing
-/// that tells the two apart.
-String shareUntilWords(ProviderDay day, DateTime now) =>
-    'the ${day.window.toLowerCase()} resets';
+/// The reset of the window [day] belongs to, read from the provider's own
+/// windows; null when the reading carries none for it.
+DateTime? _shareReset(InferenceProvider provider, ProviderDay day) {
+  final window = day.window.trim().toLowerCase();
+  for (final w in provider.windows) {
+    if (w.label.trim().toLowerCase() != window) continue;
+    final reset = w.resets;
+    if (reset != null) return reset;
+  }
+  return null;
+}
+
+/// The day [reset] falls on, without its preposition: "Monday", "26 Jan".
+String _resetDayWords(DateTime reset, DateTime now) {
+  final local = reset.toLocal();
+  final ahead = local.difference(now.toLocal());
+  if (ahead < const Duration(days: 7)) {
+    return _weekdays[local.weekday - 1];
+  }
+  return planResetWords(
+    DateTime(local.year, local.month, local.day),
+    now,
+  ).split(' ').take(2).join(' ');
+}
+
+/// The reset of the window [day] belongs to, worded without its preposition:
+/// "Monday", "26 Jan". Null when the reading names no reset for that window.
+String? _shareResetDay(
+  InferenceProvider provider,
+  ProviderDay day,
+  DateTime now,
+) {
+  final reset = _shareReset(provider, day);
+  return reset == null ? null : _resetDayWords(reset, now);
+}
+
+/// What an action after "Ignore until" says for [provider]'s share: the day
+/// the window resets ("Monday", "26 Jan"), or the window itself ("the week
+/// resets") when the reading names no reset for it.
+String shareUntilWords(InferenceProvider provider, DateTime now) {
+  final day = provider.day;
+  if (day == null) return 'the reset';
+  final when = _shareResetDay(provider, day, now);
+  return when ?? 'the ${day.window.toLowerCase()} resets';
+}
 
 /// The one sentence under a provider with a share, "" when it is off.
 String shareWords(InferenceProvider provider, DateTime now) {
   final day = provider.day;
   if (day == null || !day.on) return '';
   final window = day.window.toLowerCase();
+  final when = _shareResetDay(provider, day, now);
   if (day.ignored ?? false) {
-    return 'No daily share until the $window resets';
+    return when == null
+        ? 'No daily share until the $window resets'
+        : 'No daily share until the $window resets on $when';
   }
   if (day.daysLeft <= 1) {
     return 'Last day before the reset, so all that is left can be used';
@@ -364,8 +404,8 @@ String shareWords(InferenceProvider provider, DateTime now) {
     final days = added == 1
         ? 'One more day\u2019s share'
         : '$added more days\u2019 shares';
-    return '$days added. That leaves about $pct% a day until the $window '
-        'resets.';
+    return '$days added. That leaves about $pct% a day until '
+        '${when ?? 'the $window resets'}.';
   }
   final pct = (day.share.clamp(0.0, 1.0) * 100).round();
   return 'Today\u2019s share is $pct% of the $window. What you do not use moves '

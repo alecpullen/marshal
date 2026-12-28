@@ -2823,41 +2823,108 @@ void main() {
       until: '2026-12-30T00:00:00Z',
       share: true,
     );
-    FactoryEffect effect({String kind = 'spawn', String role = 'reviewer'}) =>
-        FactoryEffect(
-          id: 'e-1',
-          kind: kind,
-          status: 'prepared',
-          workerRole: role,
-          round: 1,
-          approvalRevision: 1,
-          expectedHead: '',
-          expectedBase: '',
-          createdAt: '2026-12-29T09:00:00Z',
-        );
-    FactoryItem itemWith(FactoryEffect? effect) {
+    FactoryEffect effect({
+      String kind = 'spawn',
+      String role = 'reviewer',
+      String? resumeTo,
+    }) => FactoryEffect.fromJson({
+      ...FactoryEffect(
+        id: 'e-1',
+        kind: kind,
+        status: 'prepared',
+        workerRole: role,
+        round: 1,
+        approvalRevision: 1,
+        expectedHead: '',
+        expectedBase: '',
+        createdAt: '2026-12-29T09:00:00Z',
+      ).toJson(),
+      'resumeTo': ?resumeTo,
+    });
+    FactoryItem itemWith(
+      FactoryEffect? effect, {
+      List<FactoryApproval> approvals = const [],
+      List<FactoryRound> rounds = const [],
+    }) {
       final base = factoryItem(state: 'queued');
       return FactoryItem.fromJson({
         ...base.toJson(),
+        'approvals': [for (final a in approvals) a.toJson()],
         if (effect != null) 'effects': [effect.toJson()],
+        if (rounds.isNotEmpty) 'rounds': [for (final r in rounds) r.toJson()],
       });
     }
 
     // A reviewer's held spawn carries the reviewer's provider, though the step
     // kind alone would read as the implementer's.
-    expect(shareHoldRole(itemWith(effect()), shareHold('spawn')), RouteRole.reviewer);
+    expect(
+      shareHoldRole(itemWith(effect()), shareHold('spawn')),
+      RouteRole.reviewer,
+    );
+    // A prepared park's step is the step it hands the item to (its resumeTo):
+    // an implementer park after a publish resumes into the reviewer's spawn.
     expect(
       shareHoldRole(
-        itemWith(effect(kind: 'resume', role: 'follow-up reviewer')),
-        shareHold('resume'),
+        itemWith(effect(kind: 'park', role: 'implementer', resumeTo: 'spawn')),
+        shareHold('spawn'),
       ),
-      RouteRole.followUpReviewer,
+      RouteRole.reviewer,
+    );
+    expect(
+      shareHoldRole(
+        itemWith(effect(kind: 'park', role: 'reviewer', resumeTo: 'implement')),
+        shareHold('implement'),
+      ),
+      RouteRole.implementer,
     );
     // A review step with no effect of its own still reads as the reviewer's.
-    expect(shareHoldRole(itemWith(null), shareHold('review')), RouteRole.reviewer);
+    expect(
+      shareHoldRole(itemWith(null), shareHold('review')),
+      RouteRole.reviewer,
+    );
     expect(
       shareHoldRole(itemWith(effect(role: 'implementer')), shareHold('spawn')),
       RouteRole.implementer,
+    );
+    // A follow-up review runs on the follow-up route once a completed review
+    // exists under the approval revision and that route is configured.
+    final approval = FactoryApproval.fromJson({
+      ...factoryApproval().toJson(),
+      'config': {
+        ...factoryApproval().config.toJson(),
+        'followUpReviewerRouting': {'model': 'ollama-cloud/kimi-k3'},
+      },
+    });
+    final reviewed = FactoryRound.fromJson({
+      ...factoryRound().toJson(),
+      'number': 1,
+      'approvalRevision': 1,
+      'review': {
+        'operationId': 'op-1',
+        'outcome': 'complete',
+        'summary': 'Reviewed.',
+        'question': '',
+        'reason': '',
+        'baseSha': 'base-1',
+        'headSha': 'head-1',
+        'inputsAccessible': true,
+        'findings': [],
+      },
+    });
+    expect(
+      shareHoldRole(
+        itemWith(null, approvals: [approval], rounds: [reviewed]),
+        shareHold('review'),
+      ),
+      RouteRole.followUpReviewer,
+    );
+    // Without the follow-up route configured the reviewer's own route stands.
+    expect(
+      shareHoldRole(
+        itemWith(null, approvals: [factoryApproval()], rounds: [reviewed]),
+        shareHold('review'),
+      ),
+      RouteRole.reviewer,
     );
   });
 

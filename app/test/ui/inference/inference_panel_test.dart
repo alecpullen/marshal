@@ -49,8 +49,11 @@ class _ShareBridge implements Transport {
   }
 }
 
-
-InferenceModel _sharingTwo(_ShareBridge bridge, DateTime now, {ProviderDay? day}) {
+InferenceModel _sharingTwo(
+  _ShareBridge bridge,
+  DateTime now, {
+  ProviderDay? day,
+}) {
   final providerDay = day ?? shareDayFixture(used: true);
   final usage = ProviderUsageModel.fixture(
     hosts: [
@@ -218,10 +221,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Use more today'));
     await tester.pumpAndSettle();
-    expect(
-      find.textContaining('the host refused the choice'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('the host refused the choice'), findsOneWidget);
     await tester.tap(find.byType(GaugeButton));
     await tester.pumpAndSettle();
     bridge.refuse = false;

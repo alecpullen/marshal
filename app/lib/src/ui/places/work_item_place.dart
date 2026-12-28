@@ -496,11 +496,13 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     final shareHold = view.shareHold;
     final shareInference = _inference;
     final shareProvider = (shareHold?.provider ?? '').trim();
-    final shareDay = shareInference
-        ?.providersOn(host)
-        .where((p) => p.id == shareProvider)
-        .firstOrNull
-        ?.day;
+    final shareReading = shareHold == null || shareInference == null
+        ? null
+        : shareInference
+              .providersOn(host)
+              .where((p) => p.id == shareProvider)
+              .firstOrNull;
+    final shareDay = shareReading?.day;
     final shareClientAvailable = shareInference?.clientFor?.call(host) != null;
     final shareModelAvailable = widget.factory.clientFor(host) != null;
     final shareRole = shareHold == null
@@ -797,10 +799,10 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
                 shareRole,
               ),
             ),
-      shareWindow: (shareDay?.window ?? 'week').toLowerCase(),
-      shareUntil: shareDay == null
+      shareWindow: (shareDay?.window ?? '').toLowerCase(),
+      shareUntil: shareReading == null || shareDay == null
           ? null
-          : shareUntilWords(shareDay, widget.now ?? DateTime.now()),
+          : shareUntilWords(shareReading, widget.now ?? DateTime.now()),
     );
   }
 

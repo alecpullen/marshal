@@ -73,6 +73,10 @@ void main() {
     var line = tester.getRect(find.byKey(const ValueKey('share-limit-Today')));
     expect(bar.height, greaterThan(0));
     expect((line.top - bar.top).abs(), lessThanOrEqualTo(Space.s2));
+    // The whole mark stands inside the chart, even at the tallest value.
+    expect(line.top, greaterThanOrEqualTo(bar.top - 0.01));
+    expect(line.bottom, lessThanOrEqualTo(bar.bottom + 0.01));
+    expect(line.height, closeTo(Space.s2, 0.01));
 
     await pumpWith(0.30);
     bar = tester.getRect(find.byKey(const ValueKey('share-bar-Today')));
@@ -81,6 +85,81 @@ void main() {
     // Halfway down the bar when today's amount is twice its share.
     final fromTop = line.center.dy - bar.top;
     expect(fromTop, closeTo(bar.height / 2, 0.5));
+  });
+
+  testWidgets('empty days draw nothing, and zero values draw no bar', (
+    tester,
+  ) async {
+    await pumpKit(tester, const ShareWeek(days: []));
+    expect(find.byType(ShareWeek).hitTestable(), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await pumpKit(
+      tester,
+      const ShareWeek(
+        days: [
+          ShareDay(label: 'Mon', value: 0, tip: 'Mon'),
+          ShareDay(label: 'Today', value: 0, tip: 'Today', today: true),
+        ],
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(find.byKey(const ValueKey('share-bar-Today'))).height,
+      0,
+    );
+    expect(find.text('0%'), findsNWidgets(2));
+  });
+
+  testWidgets('a zero day beside a used one still draws its label', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      const ShareWeek(
+        days: [
+          ShareDay(label: 'Mon', value: 0, tip: 'Mon'),
+          ShareDay(label: 'Today', value: 0.4, tip: 'Today', today: true),
+        ],
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text('Mon'), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const ValueKey('share-bar-Mon'))).height,
+      0,
+    );
+    expect(
+      tester.getSize(find.byKey(const ValueKey('share-bar-Today'))).height,
+      closeTo(Sizes.shareWeek, 0.01),
+    );
+  });
+
+  testWidgets('a limit as tall as the tallest day stays inside the chart', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      const ShareWeek(
+        days: [
+          ShareDay(
+            label: 'Today',
+            value: 0.30,
+            tip: 'Today',
+            today: true,
+            limit: 0.30,
+          ),
+        ],
+      ),
+    );
+    final bar = tester.getRect(find.byKey(const ValueKey('share-bar-Today')));
+    final line = tester.getRect(
+      find.byKey(const ValueKey('share-limit-Today')),
+    );
+    expect(bar.height, closeTo(Sizes.shareWeek, 0.01));
+    expect(line.top, greaterThanOrEqualTo(bar.top - 0.01));
+    expect(line.bottom, lessThanOrEqualTo(bar.bottom + 0.01));
+    expect(line.height, closeTo(Space.s2, 0.01));
   });
 
   testWidgets('at 320 wide with text twice the size nothing overflows', (

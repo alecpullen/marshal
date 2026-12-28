@@ -58,6 +58,11 @@ class ShareWeek extends StatelessWidget {
     final wordRoom = scaler.scale(Space.s20);
     return LayoutBuilder(
       builder: (context, constraints) {
+        if (!constraints.hasBoundedWidth) {
+          // A day row is drawn against a known width, as a [DayChart] is;
+          // inside an unbounded parent there is no slot to give a day.
+          return const SizedBox.shrink();
+        }
         final slot = constraints.maxWidth / math.max(1, days.length);
         final roomy = slot >= scaler.scale(Space.s32 + Space.s4);
         final gap = roomy ? math.min(Space.s16, slot * 0.2) : Space.s2;
@@ -154,7 +159,10 @@ class ShareWeek extends StatelessWidget {
           Positioned(
             left: 0,
             right: 0,
-            bottom: limitHeight - Space.s2 / 2,
+            bottom: (limitHeight - Space.s2 / 2).clamp(
+              0.0,
+              Sizes.shareWeek - Space.s2,
+            ),
             child: SizedBox(
               key: ValueKey('share-limit-${day.label}'),
               height: Space.s2,

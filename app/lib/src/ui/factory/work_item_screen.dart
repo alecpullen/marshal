@@ -558,18 +558,27 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// once a choice is sent and before one is.
   String? _shareFailure;
 
+  /// Whether a choice about today's share is in flight: the block's buttons
+  /// wait for it so one tap cannot add two days' shares.
+  bool _shareSending = false;
+
   Future<void> _chooseShare(Future<String?> Function() choice) async {
-    if (mounted && _shareFailure != null) {
-      setState(() => _shareFailure = null);
-    }
+    if (_shareSending) return;
+    setState(() {
+      _shareSending = true;
+      _shareFailure = null;
+    });
     final failure = await choice();
     if (!mounted) return;
-    setState(() => _shareFailure = failure);
+    setState(() {
+      _shareSending = false;
+      _shareFailure = failure;
+    });
   }
 
   static String _shareHoldKey(WorkItemView item) {
     final hold = item.shareHold;
-    return hold == null ? '' : '${hold.provider}/${hold.step}';
+    return hold == null ? '' : '${hold.provider}/${hold.step}/${hold.until}';
   }
 
   void _setReviewSending(bool sending) {
@@ -902,6 +911,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           onIgnore: widget.onShareIgnore == null
               ? null
               : () => unawaited(_chooseShare(widget.onShareIgnore!)),
+          sending: _shareSending,
           failure: _shareFailure,
         ),
         const SizedBox(height: Space.s16),

@@ -94,19 +94,29 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('a pending message says it is sending only when it is slow', (
-    tester,
-  ) async {
+  testWidgets('sending is said from the first frame', (tester) async {
     await pumpKit(
       tester,
       const PendingMessage(
         message: TurnPrompt(text: 'go on'),
-        slow: 'Sending',
+        status: 'Sending',
       ),
     );
-    expect(find.text('Sending'), findsNothing);
-    await tester.pump(const Duration(seconds: 1));
     expect(find.text('Sending'), findsOneWidget);
+    expect(find.byIcon(Glyphs.checkmark), findsNothing);
+  });
+
+  testWidgets('a taken message says sent with a tick', (tester) async {
+    await pumpKit(
+      tester,
+      const PendingMessage(
+        message: TurnPrompt(text: 'go on'),
+        status: 'Sent',
+        tick: true,
+      ),
+    );
+    expect(find.text('Sent'), findsOneWidget);
+    expect(find.byIcon(Glyphs.checkmark), findsOneWidget);
   });
 
   testWidgets('a failed message says why, in err, on the side it is on', (

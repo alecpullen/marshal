@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../../model/child_thread_model.dart';
-import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/fleet_store.dart' show FleetStore, describeFailure;
 import '../../model/inbox_model.dart' as asks_model;
 import '../../model/inspector_state.dart';
 import '../../model/place.dart';
@@ -22,6 +22,7 @@ import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
 import '../recall/recall_panel.dart';
+import '../scope/studio_scope.dart';
 import 'child_panel.dart';
 import 'reconnecting_line.dart';
 import 'review_head.dart';
@@ -398,14 +399,51 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// dispose can close the Recall sheet without an ancestor lookup.
   NavigatorState? _navigator;
 
+  /// The fleet's liveness: the status line says the agent is reconnecting
+  /// when this thread's host stops answering.
+  FleetStore? _fleet;
+
+  /// The liveness last read, so a fleet delta that does not move this
+  /// thread's host does not rebuild the screen.
+  bool? _hostConnectedLast;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _navigator = Navigator.maybeOf(context);
+    final fleet = StudioScope.maybeOf(context)?.fleet.store;
+    if (!identical(fleet, _fleet)) {
+      _fleet?.removeListener(_hostsMoved);
+      _fleet = fleet;
+      _fleet?.addListener(_hostsMoved);
+      _hostConnectedLast = _hostConnected;
+    }
+  }
+
+  void _hostsMoved() {
+    if (!mounted) return;
+    final connected = _hostConnected;
+    if (connected == _hostConnectedLast) return;
+    _hostConnectedLast = connected;
+    setState(() {});
+  }
+
+  /// Whether this thread's host answers now.
+  ///
+  /// A host the Studio has not listed yet, or is still finding (connecting),
+  /// counts as answering: nothing has said it is away. A screen built without
+  /// the Studio's scope (a bare widget in a test) reads the session store's
+  /// opening state, so a saved conversation still opening says it is
+  /// reconnecting.
+  bool get _hostConnected {
+    final fleet = _fleet;
+    if (fleet == null) return !widget.store.connecting;
+    return fleet.hostAnswers(widget.thread.host);
   }
 
   @override
   void dispose() {
+    _fleet?.removeListener(_hostsMoved);
     // The Recall sheet closes with the thread: quoting only ever wrote the
     // unsent draft, so nothing is left behind to land anywhere else.
     if (_recallOpen) _navigator?.pop();
@@ -1112,6 +1150,18 @@ class _ThreadScreenState extends State<ThreadScreen> {
                         // asks belong to the parent's conversation (decision 1).
                         asks: widget.child == null ? widget.asks : const [],
                         running: _turnRunning,
+                        progress: widget.child != null
+                            ? null
+                            : TranscriptProgress(
+                                connected: _hostConnected,
+                                external: (widget.thread.agent ?? '')
+                                    .trim()
+                                    .isNotEmpty,
+                                agentName:
+                                    (widget.thread.agent ?? '').trim().isEmpty
+                                    ? 'Marshal'
+                                    : widget.thread.agent!.trim(),
+                              ),
                         home: (
                           host: widget.thread.host,
                           project: widget.thread.project,

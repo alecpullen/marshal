@@ -234,9 +234,9 @@ void main() {
     await tester.drag(find.byType(ListView), const Offset(0, 300));
     await tester.pumpAndSettle();
 
-    // The newest row's first line is what the agent is doing now.
+    // The jump control says what the status line says (P10).
     expect(
-      find.textContaining('Step number 40 mapped the fixtures'),
+      find.textContaining('Jump to live · Waiting for the model'),
       findsOneWidget,
     );
 

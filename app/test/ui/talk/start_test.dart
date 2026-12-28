@@ -26,6 +26,9 @@ void main() {
     );
     await settle(tester);
 
+    // Send is off, and names why, until there is something to send.
+    await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
     final labels = ['Any project', 'Marshal', 'qwen3-coder'];
     for (final label in labels) {
       expect(find.text(label), findsOneWidget, reason: label);

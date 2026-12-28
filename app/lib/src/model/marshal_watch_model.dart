@@ -257,6 +257,7 @@ class MarshalWatchModel extends ChangeNotifier {
     _seenAt = DateTime.tryParse(read?.call(seenKey(host)) ?? '');
     _fleetVersion = fleet?.marshalWatchVersion(host) ?? 0;
     _wasLive = fleet?.reach(host) == HostReach.live;
+    _wasDown = fleet?.reach(host) == HostReach.unreachable;
     fleet?.addListener(_fleetMoved);
     factory?.addListener(_storesMoved);
     inbox?.addListener(_storesMoved);
@@ -338,6 +339,7 @@ class MarshalWatchModel extends ChangeNotifier {
 
   int _fleetVersion = 0;
   bool _wasLive = false;
+  bool _wasDown = false;
   Timer? _again;
   Future<void>? _inflight;
   bool _readAgain = false;
@@ -402,6 +404,14 @@ class MarshalWatchModel extends ChangeNotifier {
 
   bool get _behind =>
       _homeFailure != null || (_watchFailure != null && !watchUnsupported);
+
+  /// Whether a turn is running, as the conversation last reported it: a host
+  /// that drops mid-turn keeps this true, so the screen can say it is
+  /// reconnecting instead of losing what it was saying.
+  bool get turnRunning => _turnRunning;
+
+  /// Whether the host is not answering now.
+  bool get hostDown => _hostDown;
 
   MarshalPageState get state {
     if (_signedOut) return MarshalPageState.unauthorized;
@@ -940,10 +950,16 @@ class MarshalWatchModel extends ChangeNotifier {
     final live = fleet.reach(host) == HostReach.live;
     final moved = version != _fleetVersion;
     final turned = live != _wasLive;
+    // A host that goes stale and then unreachable keeps `live` false the
+    // whole way, so the page is told when it stops answering too: the
+    // conversation's status line says it is reconnecting from then on.
+    final down = _hostDown;
+    final downTurned = down != _wasDown;
     _fleetVersion = version;
     _wasLive = live;
+    _wasDown = down;
     if (moved || (turned && live)) unawaited(refresh());
-    if (turned) notifyListeners();
+    if (turned || downTurned) notifyListeners();
   }
 
   void _storesMoved() {

@@ -495,6 +495,11 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
 /// [answerFirst] is the chat: the answer comes before the line for its work,
 /// every finished step of a running turn folds into one line, and the call in
 /// progress is drawn by the current step rather than as a row of its own.
+///
+/// [runningBelow] says the running call's own row is left to the status line
+/// below the conversation, so it is drawn neither in the current entry's
+/// [ReadingEntry.ids] nor as a row of its own. A call that is never folded
+/// keeps its row either way.
 ({List<ReadingEntry> entries, String? runningTurn}) readingLayout(
   StackStore store,
   ThreadViewState view, {
@@ -502,6 +507,7 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
   bool waiting = false,
   bool inline = false,
   bool answerFirst = false,
+  bool runningBelow = false,
 }) {
   final entries = <ReadingEntry>[];
   String? runningTurn;
@@ -709,14 +715,15 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
               entry(
                 ReadingKind.current,
                 node.id,
-                ids: [node.id, if (answerFirst) ...inProgress],
+                ids: [node.id, if (answerFirst && !runningBelow) ...inProgress],
                 open: open,
               ),
             );
             if (open) calls(node, finished: false);
             flagged(node);
-            // The call in progress, one line.
-            if (!answerFirst) {
+            // The call in progress, one line. Said below the conversation
+            // instead, it has no row of its own here.
+            if (!answerFirst && !runningBelow) {
               for (final id in inProgress) {
                 entries.add(entry(ReadingKind.node, id));
               }
@@ -728,6 +735,12 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
           }
         } else if (seen < folded && !outside(node)) {
           continue;
+        } else if (last &&
+            runningBelow &&
+            !neverFolded(node) &&
+            node.tool?.running != null) {
+          // A call running at the turn's own level is named by the status
+          // line below, so it has no row of its own here (P9).
         } else {
           workNode(node);
         }

@@ -821,6 +821,23 @@ void main() {
       expect(model.attachments, isEmpty);
     });
 
+    test('chips alone carry a sentence the bridge accepts', () async {
+      final routes = _MentionRoutes();
+      final view = ThreadViewState();
+      final model = routes.model(view);
+      addTearDown(model.dispose);
+
+      model.attach('notes.txt', Uint8List.fromList(utf8.encode('cold starts')));
+
+      await model.send('');
+
+      final sent = routes.sent.single;
+      expect(sent.text, isNotEmpty);
+      expect(sent.text, ComposerModel.chipWords(attachments: 1, mentions: 0));
+      expect(sent.attachments!.single.name, 'notes.txt');
+      expect(model.attachments, isEmpty);
+    });
+
     test('a size is counted in bytes, and never rounded down to a limit', () {
       // 'é' is two UTF-8 bytes but one UTF-16 code unit, so the chip must not
       // size it as one byte.
@@ -871,6 +888,37 @@ void main() {
       // A steer carries text alone, so it transmits no chips and consumes
       // none: they wait for a prompt that will.
       expect(steers, ['also check the cache']);
+      expect(sent, isEmpty);
+      expect(model.attachments, hasLength(1));
+    });
+
+    test('a steer with only an attachment sends nothing', () async {
+      final sent = <PromptRequest>[];
+      final steers = <String>[];
+      final view = ThreadViewState()..draft = '';
+      final model = ComposerModel(
+        prompt: (_) async {},
+        steer: (text) async => steers.add(text),
+        cancel: () async {},
+        setMode: (_) async {},
+        access: () async => const AccessState(
+          mode: 'act',
+          auto: false,
+          system: false,
+          revision: 1,
+        ),
+        promptRequest: (request) async => sent.add(request),
+        view: view,
+        running: true,
+      );
+      addTearDown(model.dispose);
+      model.attach('notes.txt', Uint8List.fromList(utf8.encode('cold starts')));
+
+      // Chips do not travel with a steer, so a steer with no words has
+      // nothing to send: no sentence about a file it would not carry.
+      await model.send('');
+
+      expect(steers, isEmpty);
       expect(sent, isEmpty);
       expect(model.attachments, hasLength(1));
     });

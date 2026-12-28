@@ -166,7 +166,7 @@ void main() {
       expect(_field(tester), '');
       expect(view.draft, 'tidy the fixtures', reason: 'kept until answered');
       expect(view.following, isTrue);
-      expect(find.text('Sending'), findsNothing);
+      expect(find.text('Sending'), findsOneWidget);
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Sending'), findsOneWidget);
 
@@ -176,7 +176,8 @@ void main() {
       expect(view.draft, '');
       final top = tester.getTopLeft(_bubble('tidy the fixtures'));
 
-      // The real one takes its place, in the same place.
+      // The real one takes its place, in the same place; the words under it
+      // close without moving it.
       _arrive(store, 'msg:2', 'tidy the fixtures');
       await tester.pumpAndSettle();
       expect(_bubble('tidy the fixtures'), findsOneWidget);
@@ -238,7 +239,10 @@ void main() {
     expect(sent, ['go on', 'go on']);
     expect(view.outgoing, hasLength(2));
     expect(_bubble('go on'), findsNWidgets(3));
-    expect(find.text('Waiting for the current step'), findsNWidgets(2));
+    expect(
+      find.text('Marshal will read this after the current step'),
+      findsNWidgets(2),
+    );
 
     _arrive(store, 'msg:2', 'go on', steer: true);
     await tester.pumpAndSettle();
@@ -249,7 +253,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(view.outgoing, isEmpty);
     expect(_bubble('go on'), findsNWidgets(3));
-    expect(find.text('Waiting for the current step'), findsNothing);
+    expect(
+      find.text('Marshal will read this after the current step'),
+      findsNothing,
+    );
   });
 
   testWidgets('a send the daemon did not confirm is taken back when it shows '
@@ -317,7 +324,10 @@ void main() {
     tester,
   ) async {
     const words = 'Enter to send, Shift+Enter for a new line';
-    await _thread(tester);
+    final (_, _, _, _) = await _thread(tester);
+    // Send says why it is off until there are words to send.
+    expect(find.byTooltip('Type a message first'), findsOneWidget);
+    await _type(tester, 'one');
     expect(find.byTooltip(words), findsOneWidget);
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;

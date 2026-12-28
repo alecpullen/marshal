@@ -456,10 +456,12 @@ void main() {
       size: const Size(1280, 900),
     );
 
-    // Five children run and the thread's own status says nothing waits:
-    // the strip never claims the parent is waiting.
+    // Five children run and the thread's own status says nothing waits: the
+    // strip never claims the parent is waiting, though the status line says
+    // what the parent's own agent is doing.
     expect(find.text('5 running'), findsOneWidget);
-    expect(find.textContaining('Waiting'), findsNothing);
+    expect(find.text('Waiting for the model'), findsOneWidget);
+    expect(find.textContaining('Waiting for you'), findsNothing);
   });
 
   testWidgets('the session own wait says so once, with its status', (

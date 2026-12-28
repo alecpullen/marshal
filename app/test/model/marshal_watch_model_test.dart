@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/client/host.dart' show HostReach, HostRegistry;
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/fleet_store.dart';
 import 'package:marshal_app/src/model/marshal_watch_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 
@@ -20,10 +22,12 @@ void main() {
     Future<void> Function(bool paused)? setPaused,
     Future<void> Function(String id)? drop,
     Map<String, String>? kept,
+    FleetStore? fleet,
   }) {
     final asked = <String>[];
     final model = MarshalWatchModel(
       host: 'local',
+      fleet: fleet,
       routes: MarshalWatchRoutes(
         home: () async {
           asked.add('home');
@@ -375,4 +379,41 @@ void main() {
     await host.model.setPaused(true);
     expect(host.model.paused, isTrue);
   });
+
+  test('a host that goes stale then unreachable tells the page', () async {
+    final fleet = _ReachStore();
+    final host = hosted(fleet: fleet);
+    await host.model.refresh();
+    expect(host.model.hostDown, isFalse);
+
+    var told = 0;
+    host.model.addListener(() => told++);
+    // The host stops answering: stale first, then unreachable. Both keep
+    // `live` false, so only reach's second step changes what the page says.
+    fleet.setReach(HostReach.stale);
+    expect(host.model.hostDown, isFalse);
+    final before = told;
+    fleet.setReach(HostReach.unreachable);
+    expect(host.model.hostDown, isTrue);
+    expect(
+      told,
+      greaterThan(before),
+      reason: 'the page is told when the host stops answering',
+    );
+  });
+}
+
+/// A fleet store whose host reach a test moves by hand.
+class _ReachStore extends FleetStore {
+  _ReachStore() : super(HostRegistry(discovery: () async => const []));
+
+  HostReach _reach = HostReach.live;
+
+  @override
+  HostReach reach(String host) => _reach;
+
+  void setReach(HostReach value) {
+    _reach = value;
+    notifyListeners();
+  }
 }

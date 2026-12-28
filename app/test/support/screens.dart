@@ -220,6 +220,8 @@ import 'package:marshal_app/src/ui/project/picture_review_sheet.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/project/project_friction_view.dart';
 import 'package:marshal_app/src/ui/project/project_recall_view.dart';
+import 'package:marshal_app/src/model/remove_project_model.dart';
+import 'package:marshal_app/src/ui/project/remove_project_sheet.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
@@ -9122,7 +9124,77 @@ final views = <ScreenCase>[
     ready: _backlogPriorityPicker,
     states: const {},
   ),
+  // Removing a project: its confirmation in each state, wide and narrow
+  // through the shape loop's widths.
+  for (final (name, model) in removeProjectSheetStates)
+    ScreenCase(
+      name: 'remove project · $name',
+      ready: () => _removeProjectSheet(model: model),
+      states: const {},
+    ),
 ];
+
+/// One model per state of the removal confirmation, for the screen registry.
+final removeProjectSheetStates = <(String, RemoveProjectModel)>[
+  (
+    'ready',
+    RemoveProjectModel.fixture(
+      removal: removalFixture(accessEnds: true),
+    ),
+  ),
+  (
+    'ready · no repository',
+    RemoveProjectModel.fixture(
+      removal: removalFixture(repos: const []),
+    ),
+  ),
+  (
+    'blocked',
+    RemoveProjectModel.fixture(
+      state: RemoveProjectState.blocked,
+      removal: removalFixture(
+        openItems: const [
+          ProjectRemovalItem(
+            id: 'i-1',
+            title: 'Price-alert evaluation',
+            state: 'implementing',
+          ),
+          ProjectRemovalItem(
+            id: 'i-2',
+            title: 'Pricing docs drift cleanup',
+            state: 'draft',
+          ),
+        ],
+      ),
+    ),
+  ),
+  (
+    'removing',
+    RemoveProjectModel.fixture(state: RemoveProjectState.removing),
+  ),
+  (
+    'failed',
+    RemoveProjectModel.fixture(
+      state: RemoveProjectState.failed,
+      failure: '“hello claude” did not stop in time. Nothing was changed.',
+    ),
+  ),
+  (
+    'loading',
+    RemoveProjectModel.fixture(state: RemoveProjectState.loading),
+  ),
+  (
+    'unread',
+    RemoveProjectModel.fixture(
+      state: RemoveProjectState.unread,
+      failure: 'The Studio could not reach the daemon.',
+    ),
+  ),
+];
+
+/// The removal confirmation drawn in place, as its sheet stands.
+Widget _removeProjectSheet({required RemoveProjectModel model}) =>
+    RemoveProjectSheet(model: model, name: 'kardexis');
 
 /// One backlog entry's sheet with its priority picker open: the row menu a
 /// person opens to set the entry's tier.

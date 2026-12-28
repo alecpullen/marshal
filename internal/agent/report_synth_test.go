@@ -1391,6 +1391,45 @@ func TestSynthesizeRepeatReviewRequiresFindingAnswers(t *testing.T) {
 	}
 }
 
+// TestSynthesizeReviewKeepsAnUnansweredFinding pins D2: a repeat review may say
+// an earlier finding was not mentioned, and the answer is kept with fixed false.
+func TestSynthesizeReviewKeepsAnUnansweredFinding(t *testing.T) {
+	reviewCtx := &acpwire.SynthesizeReviewContext{RequiredAnswers: []string{"1/0"}}
+	raw := `{"outcome":"complete","summary":"Reviewed the repair.","inputsAccessible":true,"findings":[],"findingAnswers":[{"id":"1/0","fixed":false,"verdict":"unanswered","reason":""}]}`
+	res, err := synthesizeParse([]byte(raw), acpwire.SynthesizeRoleReviewer, nil, reviewCtx, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.FindingAnswers) != 1 {
+		t.Fatalf("finding answers = %+v, want one", res.FindingAnswers)
+	}
+	if got := res.FindingAnswers[0]; got.Verdict != acpwire.SynthesizeVerdictUnanswered || got.Fixed {
+		t.Fatalf("unanswered answer = %+v, want verdict unanswered and fixed false", got)
+	}
+}
+
+// TestSynthesizeReviewRefusesFixedAndUnanswered pins that an answer cannot be
+// both fixed and unanswered: the attempt is refused and the repair retry runs.
+func TestSynthesizeReviewRefusesFixedAndUnanswered(t *testing.T) {
+	reviewCtx := &acpwire.SynthesizeReviewContext{RequiredAnswers: []string{"1/0"}}
+	params := acpwire.SynthesizeReportParams{
+		Role: "reviewer", FinalMessage: "Reviewed the repair.", ReviewContext: reviewCtx,
+	}
+	both := `{"outcome":"complete","summary":"Reviewed.","inputsAccessible":true,"findings":[],"findingAnswers":[{"id":"1/0","fixed":true,"verdict":"unanswered","reason":""}]}`
+	good := `{"outcome":"complete","summary":"Reviewed.","inputsAccessible":true,"findings":[],"findingAnswers":[{"id":"1/0","fixed":false,"verdict":"unanswered","reason":""}]}`
+	p := newSynthProvider(synthCapsStructured, synthStep{text: both}, synthStep{text: good})
+	res := mustSynth(t, p, params)
+	if len(p.reqs) != 2 {
+		t.Fatalf("requests = %d, want the fixed-and-unanswered answer repaired", len(p.reqs))
+	}
+	if got := p.reqs[1].Messages[3].Content; !strings.Contains(got, `findingAnswers lists id "1/0" as fixed and unanswered`) {
+		t.Fatalf("the repair prompt does not name the refusal: %q", got)
+	}
+	if len(res.FindingAnswers) != 1 || res.FindingAnswers[0].Fixed {
+		t.Fatalf("finding answers = %+v, want the repaired answer", res.FindingAnswers)
+	}
+}
+
 // A reviewer that could not read an input has not reviewed the change, so any
 // OCR adjudication it volunteered is dropped rather than carried.
 func TestSynthesizeInaccessibleReviewClearsOCRDispositions(t *testing.T) {

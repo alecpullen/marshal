@@ -1,10 +1,14 @@
 package bridge
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestHardenedGitArgsDisableHooks(t *testing.T) {
@@ -62,6 +66,62 @@ func TestGitEnvPassesSecretOutOfBand(t *testing.T) {
 	}
 	if hasEnv(env, "GH_TOKEN=s3cr3t") {
 		t.Fatalf("secret leaked as plain env var: %v", env)
+	}
+}
+
+func TestGitEnvTakesNoOptionalLocks(t *testing.T) {
+	creds := []Credential{
+		{Kind: "none"},
+		{Kind: "pat", User: "me", literal: "secret"},
+		{Kind: "ssh", KeyPath: "/home/me/.ssh/id_ed25519"},
+	}
+	for _, cred := range creds {
+		env := gitEnv("/bin/askpass", cred)
+		if !hasEnv(env, "GIT_OPTIONAL_LOCKS=0") {
+			t.Fatalf("GIT_OPTIONAL_LOCKS=0 missing for %q credential: %v", cred.Kind, env)
+		}
+	}
+}
+
+// TestGitStatusLeavesTheIndexAlone proves a read-only status cannot take the
+// index lock a writer needs: touching a tracked file's mtime without changing
+// its bytes would otherwise make git refresh and rewrite .git/index.
+func TestGitStatusLeavesTheIndexAlone(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	mustGit(t, dir, "init", "--initial-branch=main")
+	mustGit(t, dir, "config", "user.email", "test@example.com")
+	mustGit(t, dir, "config", "user.name", "Test")
+	file := filepath.Join(dir, "f.txt")
+	if err := os.WriteFile(file, []byte("same bytes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "add", "f.txt")
+	mustGit(t, dir, "commit", "-m", "seed")
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(file, later, later); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(dir, ".git", "index")
+	before, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := newGitRunner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.runCtx(context.Background(), dir, Credential{}, "status", "--porcelain"); err != nil {
+		t.Fatalf("git status: %v", err)
+	}
+	after, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("git status rewrote .git/index")
 	}
 }
 

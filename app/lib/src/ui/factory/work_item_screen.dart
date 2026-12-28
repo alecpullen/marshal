@@ -38,6 +38,7 @@ import 'plan_tab.dart';
 import 'priority_control.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
+import 'share_wait_block.dart';
 import 'stop_confirm.dart';
 import 'pulls_tab.dart';
 import 'work_item_header.dart';
@@ -214,6 +215,11 @@ class WorkItemScreen extends StatefulWidget {
     this.warnings = const [],
     this.onAnswerWorkerAsk,
     this.onDoNotWait,
+    this.onShareMore,
+    this.onChangeShareModel,
+    this.onShareIgnore,
+    this.shareWindow = 'week',
+    this.shareUntil,
     this.usage,
     this.onRetryUsage,
     this.onAuthorizePlanChange,
@@ -479,6 +485,18 @@ class WorkItemScreen extends StatefulWidget {
   /// the factory stops waiting for it. Null leaves the block with no button.
   final Future<void> Function()? onDoNotWait;
 
+  /// What the person does about today's share when an item waits on one. Each
+  /// answers why it failed, or null. Null leaves that button out.
+  final Future<String?> Function()? onShareMore;
+  final VoidCallback? onChangeShareModel;
+  final Future<String?> Function()? onShareIgnore;
+
+  /// The plan window the share is of: "week" or "month".
+  final String shareWindow;
+
+  /// The day of the reset, worded for the ignore button.
+  final String? shareUntil;
+
   /// The item's measured cost and time breakdown by phase, when the host
   /// reports it. Null leaves the section off: a caller that wired no usage
   /// read draws the page it always did.
@@ -535,6 +553,42 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// page draws the switch (the page's Review part and the draft's approval
   /// card): the approval waits for it and neither switch sends a second one.
   bool _reviewSending = false;
+
+  /// Why the last choice about today's share failed, said in its block; null
+  /// once a choice is sent and before one is.
+  String? _shareFailure;
+
+  /// Whether a choice about today's share is in flight: the block's buttons
+  /// wait for it so one tap cannot add two days' shares.
+  bool _shareSending = false;
+
+  Future<void> _chooseShare(Future<String?> Function() choice) async {
+    if (_shareSending) return;
+    final holdKey = _shareHoldKey(widget.item);
+    setState(() {
+      _shareSending = true;
+      _shareFailure = null;
+    });
+    String? failure;
+    try {
+      failure = await choice();
+    } catch (_) {
+      failure = 'Could not send the choice';
+    }
+    if (!mounted) return;
+    setState(() {
+      _shareSending = false;
+      // A refusal belongs to the hold that was held when it was sent; a hold
+      // that has since moved to another provider or reset shows no failure of
+      // its own.
+      if (_shareHoldKey(widget.item) == holdKey) _shareFailure = failure;
+    });
+  }
+
+  static String _shareHoldKey(WorkItemView item) {
+    final hold = item.shareHold;
+    return hold == null ? '' : '${hold.provider}/${hold.step}/${hold.until}';
+  }
 
   void _setReviewSending(bool sending) {
     if (!mounted || _reviewSending == sending) return;
@@ -616,6 +670,12 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     // The item's round moved: its pictures are read again (pictures P5).
     if (widget.item.roundCount != old.item.roundCount) {
       widget.pictures?.read();
+    }
+    // A refusal belongs to the hold it was said about: it goes when the hold
+    // moves to another provider or clears.
+    if (_shareFailure != null &&
+        _shareHoldKey(widget.item) != _shareHoldKey(old.item)) {
+      _shareFailure = null;
     }
   }
 
@@ -794,6 +854,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         widget.workerAsks.isNotEmpty ||
         (live && item.awaitedCheck != null) ||
         (live && item.optionalCheck != null) ||
+        (live && item.shareHold != null) ||
         item.planChange?.awaitingPerson == true ||
         (!ready && (item.asks.isNotEmpty || item.completionReceipt != null));
     final column = <Widget>[
@@ -841,6 +902,26 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           check: item.optionalCheck!,
           now: _now,
           onDoNotWait: widget.onDoNotWait,
+        ),
+        const SizedBox(height: Space.s16),
+      ],
+      if (live && item.shareHold != null) ...[
+        ShareWaitBlock(
+          key: ValueKey(
+            'share-wait-${item.shareHold!.provider}:${item.shareHold!.step}',
+          ),
+          provider: item.shareProviderName,
+          window: widget.shareWindow,
+          until: widget.shareUntil,
+          onMore: widget.onShareMore == null
+              ? null
+              : () => unawaited(_chooseShare(widget.onShareMore!)),
+          onChangeModel: widget.onChangeShareModel,
+          onIgnore: widget.onShareIgnore == null
+              ? null
+              : () => unawaited(_chooseShare(widget.onShareIgnore!)),
+          sending: _shareSending,
+          failure: _shareFailure,
         ),
         const SizedBox(height: Space.s16),
       ],
@@ -1214,17 +1295,21 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                       ],
                       Row(
                         children: [
-                          Pill(
-                            [
-                              word,
-                              // A merge is seconds long and has no age.
-                              if (!discarded && item.mergePhase == null)
-                                relativeAge(since, _now),
-                            ].join(' '),
-                            status: status,
+                          Flexible(
+                            flex: 3,
+                            child: Pill(
+                              [
+                                word,
+                                // A merge is seconds long and has no age.
+                                if (!discarded && item.mergePhase == null)
+                                  relativeAge(since, _now),
+                              ].join(' '),
+                              status: status,
+                            ),
                           ),
                           const SizedBox(width: Space.s8),
                           Flexible(
+                            flex: 2,
                             child: CutText(
                               where,
                               maxLines: 1,

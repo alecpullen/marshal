@@ -423,6 +423,155 @@ func TestRestackAbortsCleanlyWhenContextCancelled(t *testing.T) {
 	}
 }
 
+// TestAbortWaitsForTheIndexLock proves an abort that meets another git
+// command's index lock tries again: the conflicting restack's first
+// rebase --abort fails on a real .git/index.lock, which the test removes after
+// that attempt, and the checkout still ends clean on the item's branch.
+func TestAbortWaitsForTheIndexLock(t *testing.T) {
+	f := newRestackFixture(t)
+	g := newFactoryGit(f.fleet)
+	worker := FactoryWorker{AgentID: "agent-dep", SessionID: "session-dep", Role: "implementer", SpawnEffectID: "spawn-dep"}
+
+	if err := os.WriteFile(filepath.Join(f.depWork, "conflict.txt"), []byte("dependent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, f.depWork, "add", "conflict.txt")
+	gitText(t, f.depWork, "commit", "-m", "the dependent's file")
+	oldHead := gitText(t, f.depWork, "rev-parse", "HEAD")
+	newBase := f.onNeedBranch(func() {
+		if err := os.WriteFile(filepath.Join(f.work, "conflict.txt"), []byte("need\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	runner := f.fleet.git
+	prev := runner.exec
+	lock := filepath.Join(f.depWork, ".git", "index.lock")
+	aborts := 0
+	runner.exec = func(dir string, env []string, args ...string) ([]byte, error) {
+		cmd := exec.Command(runner.bin, args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		has := func(want string) bool {
+			for _, a := range args {
+				if a == want {
+					return true
+				}
+			}
+			return false
+		}
+		if has("rebase") && has("--onto") {
+			// The rebase has stopped mid-flight: take the lock the abort needs.
+			if werr := os.WriteFile(lock, []byte("held\n"), 0o644); werr != nil {
+				t.Errorf("write index.lock: %v", werr)
+			}
+		}
+		if has("rebase") && has("--abort") {
+			aborts++
+			if aborts == 1 {
+				if rerr := os.Remove(lock); rerr != nil {
+					t.Errorf("remove index.lock: %v", rerr)
+				}
+			}
+		}
+		return out, err
+	}
+	t.Cleanup(func() { runner.exec = prev })
+
+	_, _, conflicts, err := g.Restack(context.Background(), f.dep, worker, f.needAt, newBase)
+	if err != nil {
+		t.Fatalf("a conflicting restack after the lock cleared: %v", err)
+	}
+	if len(conflicts) == 0 {
+		t.Fatal("a conflicting restack reported no conflicts")
+	}
+	if aborts < 2 {
+		t.Fatalf("rebase --abort ran %d times, want at least 2", aborts)
+	}
+	if _, statErr := os.Stat(filepath.Join(f.depWork, ".git", "rebase-merge")); !os.IsNotExist(statErr) {
+		t.Fatalf("the aborted restack left .git/rebase-merge: %v", statErr)
+	}
+	if status := gitText(t, f.depWork, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("the aborted restack left the checkout dirty: %q", status)
+	}
+	if got := gitText(t, f.depWork, "symbolic-ref", "--quiet", "--short", "HEAD"); got != f.dep.Branch {
+		t.Fatalf("the aborted restack left the checkout on %q, want %q", got, f.dep.Branch)
+	}
+	if got := gitText(t, f.depWork, "rev-parse", "HEAD"); got != oldHead {
+		t.Fatalf("the aborted restack left HEAD at %s, want %s", got, oldHead)
+	}
+}
+
+// TestAbortGivesUpWhenTheLockStays proves abort returns within its context when
+// the index lock never clears, and never removes a lock it does not own.
+func TestAbortGivesUpWhenTheLockStays(t *testing.T) {
+	dir := t.TempDir()
+	mustGit(t, dir, "init", "--initial-branch=main")
+	mustGit(t, dir, "config", "user.email", "test@example.com")
+	mustGit(t, dir, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(dir, "conflict.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "add", "conflict.txt")
+	mustGit(t, dir, "commit", "-m", "base")
+	mustGit(t, dir, "checkout", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(dir, "conflict.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "add", "conflict.txt")
+	mustGit(t, dir, "commit", "-m", "feature")
+	mustGit(t, dir, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(dir, "conflict.txt"), []byte("main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "add", "conflict.txt")
+	mustGit(t, dir, "commit", "-m", "main")
+	mustGit(t, dir, "checkout", "feature")
+	conflict := exec.Command("git", "rebase", "main")
+	conflict.Dir = dir
+	if err := conflict.Run(); err == nil {
+		t.Fatal("the fixture rebase did not conflict")
+	}
+	lock := filepath.Join(dir, ".git", "index.lock")
+	if err := os.WriteFile(lock, []byte("held\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := newGitRunner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newFactoryGit(&Fleet{git: runner})
+	ctx, cancel := context.WithTimeout(context.Background(), factoryGitAbortRetry+100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	g.abort(ctx, dir, "rebase")
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("abort took %v to give up", elapsed)
+	}
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatalf("abort removed the lock file: %v", err)
+	}
+}
+
+// TestAbortDoesNotRepeatAnotherFailure proves an abort that fails for a reason
+// other than the index lock ends after one attempt.
+func TestAbortDoesNotRepeatAnotherFailure(t *testing.T) {
+	calls := 0
+	runner := &gitRunner{
+		bin: "git",
+		exec: func(dir string, env []string, args ...string) ([]byte, error) {
+			calls++
+			return []byte("fatal: No rebase in progress?\n"), errors.New("exit status 128")
+		},
+	}
+	g := newFactoryGit(&Fleet{git: runner})
+	g.abort(context.Background(), "/tmp/checkout", "rebase")
+	if calls != 1 {
+		t.Fatalf("abort ran git %d times, want 1", calls)
+	}
+}
+
 // TestMergeTargetAbortsCleanlyWhenContextCancelled proves a cancelled target
 // merge still aborts: no MERGE_HEAD is left behind and the checkout stays
 // clean on the item's branch.

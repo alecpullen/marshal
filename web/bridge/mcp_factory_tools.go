@@ -7013,7 +7013,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 						"enum":        factoryActActions(),
 						"description": "The control to run, named by the item's actions; set_routes, pause and the host resume are host-scoped and take no item",
 					},
-					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and recorded in the bridge log"},
+					"reason": map[string]any{"type": "string", "description": "Why this was done; optional where the action does not demand it, and recorded in the bridge log. A retry's reason is shown to the worker that continues the item. Say what you observed. Do not say the review is clean or tell the worker what to skip: the worker has the review's findings and goes by them."},
 					"implementerRouting": map[string]any{
 						"type":        "object",
 						"description": "set_route only: the route new implementer workers start on, {\"model\": \"<provider>/<model>\", \"thinking\": \"<level>\"} or {\"agent\": \"<name>\", \"options\": {\"model\": \"<value>\"}} for an external agent from the user's settings, never both; omit to leave the implementer route as it is",

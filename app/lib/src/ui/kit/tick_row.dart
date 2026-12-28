@@ -61,10 +61,7 @@ class TickRow extends StatelessWidget {
                       Text(label, style: e.bodyStrong),
                       if (description != null && description.isNotEmpty) ...[
                         const SizedBox(height: Space.s4),
-                        Text(
-                          description,
-                          style: e.small.tint(e.muted),
-                        ),
+                        Text(description, style: e.small.tint(e.muted)),
                       ],
                     ],
                   ),

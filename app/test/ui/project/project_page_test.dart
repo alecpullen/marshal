@@ -2052,11 +2052,8 @@ void main() {
             projectFor: (host, root) => _model(),
             removeProjectFor: (host, root) => RemoveProjectModel(
               root: root,
-              read: (_) async => removalFixture(
-                root: root,
-                agents: const [],
-                repos: const [],
-              ),
+              read: (_) async =>
+                  removalFixture(root: root, agents: const [], repos: const []),
               remove: (_) async => const [],
             ),
           ),
@@ -2077,9 +2074,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Removed alpha from the Studio.'), findsOneWidget);
-    expect(
-      tester.widget<Shell>(find.byType(Shell)).place,
-      const Place.floor(),
-    );
+    expect(tester.widget<Shell>(find.byType(Shell)).place, const Place.floor());
   });
 }

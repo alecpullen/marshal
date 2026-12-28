@@ -29,12 +29,7 @@ Future<void> showRemoveProjectSheet(
           if (sheetContext.mounted) Navigator.of(sheetContext).maybePop();
         });
       }
-      return _sheetFor(
-        sheetContext,
-        model,
-        name: name,
-        onOpenItem: onOpenItem,
-      );
+      return _sheetFor(sheetContext, model, name: name, onOpenItem: onOpenItem);
     },
   );
   if (model.state == RemoveProjectState.removed) onRemoved();
@@ -58,12 +53,8 @@ class RemoveProjectSheet extends StatelessWidget {
   final void Function(String itemId)? onOpenItem;
 
   @override
-  Widget build(BuildContext context) => _sheetFor(
-    context,
-    model,
-    name: name,
-    onOpenItem: onOpenItem ?? (_) {},
-  );
+  Widget build(BuildContext context) =>
+      _sheetFor(context, model, name: name, onOpenItem: onOpenItem ?? (_) {});
 }
 
 Sheet _sheetFor(
@@ -115,10 +106,7 @@ Widget _body(
     case RemoveProjectState.unread:
       return StateMessage.error(
         message: model.failure ?? 'The project could not be read.',
-        retry: StateAction(
-          'Try again',
-          onTap: () => unawaited(model.load()),
-        ),
+        retry: StateAction('Try again', onTap: () => unawaited(model.load())),
       );
     case RemoveProjectState.blocked:
       final items = removal?.openItems ?? const <ProjectRemovalItem>[];
@@ -220,7 +208,9 @@ String _hiddenWords(ProjectRemoval removal) {
     );
   }
   if (removal.threads > 0) {
-    parts.add('${removal.threads} ${removal.threads == 1 ? 'thread' : 'threads'}');
+    parts.add(
+      '${removal.threads} ${removal.threads == 1 ? 'thread' : 'threads'}',
+    );
   }
   return parts.join(', ');
 }
@@ -263,7 +253,6 @@ String _stateWords(String state) => switch (state.trim()) {
   'stopped' => 'Stopped',
   'needs_input' => 'Needs you',
   final other when other.isNotEmpty =>
-    other[0].toUpperCase() +
-        other.substring(1).replaceAll('_', ' '),
+    other[0].toUpperCase() + other.substring(1).replaceAll('_', ' '),
   _ => 'Open',
 };

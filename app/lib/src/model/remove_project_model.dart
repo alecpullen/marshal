@@ -5,6 +5,11 @@ import '../client/contract.g.dart';
 import '../client/transport.dart' show BridgeFailure;
 import 'fleet_store.dart' show describeFailure;
 
+// The routes are named for what they do and their fields stay private, so the
+// parameters cannot be initializing formals: Dart has no private named
+// parameter.
+// ignore_for_file: prefer_initializing_formals
+
 // The removal's own types reach the sheet through the model, so `ui/` reads
 // `model/` and never `client/` (test/boundary_test.dart).
 export '../client/contract.g.dart'
@@ -42,8 +47,9 @@ enum RemoveProjectState {
 /// What a project's removal reads and does, so a test or the screen registry
 /// can seed one without a bridge.
 typedef ProjectRemovalRead = Future<ProjectRemoval> Function(String root);
-typedef ProjectRemovalWrite =
-    Future<List<ProjectStatus>> Function(RemoveProjectRequest request);
+typedef ProjectRemovalWrite = Future<List<ProjectStatus>> Function(
+  RemoveProjectRequest request,
+);
 
 /// One project's removal: what it would do, and doing it
 /// (docs/remove-project/feature-spec.md).
@@ -158,10 +164,7 @@ class RemoveProjectModel extends ChangeNotifier {
     _notify();
     try {
       await _remove(
-        RemoveProjectRequest(
-          root: root,
-          disconnect: _disconnect ? true : null,
-        ),
+        RemoveProjectRequest(root: root, disconnect: _disconnect ? true : null),
       );
       if (_disposed) return;
       _state = RemoveProjectState.removed;

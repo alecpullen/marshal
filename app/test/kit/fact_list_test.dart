@@ -14,7 +14,10 @@ void main() {
         child: FactList(
           facts: [
             Fact('Stops', '1 idle agent, “hello claude”'),
-            Fact('Stays', 'The folder, its branches and its open pull requests'),
+            Fact(
+              'Stays',
+              'The folder, its branches and its open pull requests',
+            ),
           ],
         ),
       ),
@@ -36,10 +39,7 @@ void main() {
       const SizedBox(
         width: 400,
         child: FactList(
-          facts: [
-            Fact('Stops', 'one value'),
-            Fact('Hidden', 'another value'),
-          ],
+          facts: [Fact('Stops', 'one value'), Fact('Hidden', 'another value')],
         ),
       ),
     );

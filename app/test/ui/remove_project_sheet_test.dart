@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart' show BridgeFailure;
 import 'package:marshal_app/src/model/remove_project_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
@@ -71,9 +70,7 @@ void main() {
     expect(find.text('4 finished work items, 1 thread'), findsOneWidget);
     expect(find.text('Ends'), findsOneWidget);
     expect(
-      find.text(
-        'Access outside apps have to it. You give that again yourself',
-      ),
+      find.text('Access outside apps have to it. You give that again yourself'),
       findsOneWidget,
     );
     expect(find.text('Stays'), findsOneWidget);
@@ -88,10 +85,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(
-      find.textContaining('Nothing changes at the forge'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Nothing changes at the forge'), findsOneWidget);
     expect(find.widgetWithText(Btn, 'Remove from Studio'), findsOneWidget);
     expect(find.widgetWithText(Btn, 'Cancel'), findsOneWidget);
   });
@@ -118,7 +112,10 @@ void main() {
   });
 
   testWidgets('more than two agents are counted', (tester) async {
-    await _open(tester, _model(removal: removalFixture(agents: const ['a', 'b', 'c'])));
+    await _open(
+      tester,
+      _model(removal: removalFixture(agents: const ['a', 'b', 'c'])),
+    );
     expect(find.text('3 idle agents'), findsOneWidget);
   });
 
@@ -235,13 +232,12 @@ void main() {
     final pending = Completer<ProjectRemoval>();
     await _open(
       tester,
-      _model(
-        removal: removalFixture(),
-        read: (_) => pending.future,
-      ),
+      _model(removal: removalFixture(), read: (_) => pending.future),
     );
     expect(
-      tester.widgetList<StateMessage>(find.byType(StateMessage)).map((m) => m.kind),
+      tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind),
       [StateKind.loading],
     );
     pending.complete(removalFixture());
@@ -251,19 +247,16 @@ void main() {
       tester,
       _model(
         removal: removalFixture(),
-        read: (_) async => throw BridgeFailure(
-          500,
-          'The Studio could not reach the daemon.',
-        ),
+        read: (_) async =>
+            throw BridgeFailure(500, 'The Studio could not reach the daemon.'),
       ),
     );
     expect(
-      tester.widgetList<StateMessage>(find.byType(StateMessage)).map((m) => m.kind),
+      tester
+          .widgetList<StateMessage>(find.byType(StateMessage))
+          .map((m) => m.kind),
       [StateKind.error],
     );
-    expect(
-      find.text('The Studio could not reach the daemon.'),
-      findsOneWidget,
-    );
+    expect(find.text('The Studio could not reach the daemon.'), findsOneWidget);
   });
 }

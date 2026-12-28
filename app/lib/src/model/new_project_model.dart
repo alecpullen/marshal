@@ -58,6 +58,21 @@ class NewProjectModel extends ChangeNotifier {
            ? host
            : (clients.isEmpty ? null : clients.keys.first);
 
+  /// A model seeded for the screen registry and widget tests: no bridge is
+  /// called, the host's folder and [removed] list are already known.
+  factory NewProjectModel.fixture({
+    List<RemovedProject> removed = const [],
+    String host = 'local',
+    String projectsDir = '/home/u/projects',
+  }) {
+    final model = NewProjectModel(clients: const {}, host: host);
+    model._host = host;
+    model._projectsDir = projectsDir;
+    model._removed = removed;
+    model._fixture = true;
+    return model;
+  }
+
   final Map<String, BridgeClient> _clients;
 
   /// How long a clone is left between reads of its creation.
@@ -85,6 +100,8 @@ class NewProjectModel extends ChangeNotifier {
   bool _busy = false;
   String? _failure;
   ProjectCreation? _creation;
+  String? _restoredRoot;
+  bool _fixture = false;
   bool _disposed = false;
 
   /// Every host a project can be made on, in the order the Studio lists them.
@@ -151,6 +168,13 @@ class NewProjectModel extends ChangeNotifier {
   String? get created =>
       _creation?.state == CreationState.creationReady ? _creation!.root : null;
 
+  /// The root of the removed project last added back through [addBack], once
+  /// it is registered; null for a newly made project.
+  String? get restoredRoot {
+    final root = _restoredRoot;
+    return created == null ? null : root;
+  }
+
   /// Why the project cannot be made yet, or null when it can.
   String? get problem {
     if (_way == NewProjectWay.clone && _url.trim().isEmpty) {
@@ -191,6 +215,10 @@ class NewProjectModel extends ChangeNotifier {
 
   /// Reads the host's projects folder, and fills the folder from it.
   Future<void> load() async {
+    if (_fixture) {
+      _notify();
+      return;
+    }
     final host = _host;
     final client = host == null ? null : _clients[host];
     if (client == null) {
@@ -331,6 +359,7 @@ class NewProjectModel extends ChangeNotifier {
     _pathEdited = true;
     _failure = null;
     _creation = null;
+    _restoredRoot = root;
     _notify();
     await create();
     if (created != null && _removed.any((entry) => entry.root == root)) {

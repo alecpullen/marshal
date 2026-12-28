@@ -5,6 +5,7 @@ import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
 import 'package:marshal_app/src/model/new_project_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
+import 'package:marshal_app/src/ui/shell/new_project_sheet.dart';
 
 import '../../model/support.dart';
 import '../../support/fake_bridge.dart';
@@ -125,6 +126,7 @@ void main() {
     await tester.tap(find.byTooltip('Add a project'));
     await settleIo(tester);
     expect(find.text('Add a project'), findsOneWidget);
+    expect(find.text('Removed before'), findsNothing);
 
     await tester.tap(find.widgetWithText(Btn, 'Clone').first);
     await tester.pump();
@@ -521,5 +523,228 @@ void main() {
     await tester.pump();
 
     expect(ticked(), ['forgejo']);
+  });
+
+  testWidgets('two removed projects with one name show their folders', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(600, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final model = NewProjectModel.fixture(
+      removed: const [
+        RemovedProject(
+          root: '/home/u/one/app',
+          removedAt: '2026-12-29T09:00:00Z',
+          items: 4,
+          threads: 1,
+        ),
+        RemovedProject(
+          root: '/home/u/two/app',
+          removedAt: '2026-12-28T09:00:00Z',
+          items: 2,
+          threads: 0,
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SingleChildScrollView(
+          padding: const EdgeInsets.all(Space.s16),
+          child: NewProjectForm(model: model),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Removed before'), findsOneWidget);
+    expect(find.text('Or a new one'), findsOneWidget);
+    expect(
+      find.text('4 work items, 1 thread, its settings · /home/u/one/app'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('2 work items, its settings · /home/u/two/app'),
+      findsOneWidget,
+    );
+    expect(find.text('Add back'), findsNWidgets(2));
+  });
+
+  testWidgets('adding a removed project back sends its folder and opens its '
+      'page', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final fixture = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      ], now: now),
+    );
+    final bridge = fixture!.bridges['local']!;
+    await tester.runAsync(() => fixture.refresh());
+    const root = '/home/u/kardexis';
+    final creation = {
+      'id': 'np-2',
+      'kind': 'existing',
+      'root': root,
+      'state': 'ready',
+      'startedAt': 1764000000000,
+    };
+    bridge
+      ..reply(
+        'GET',
+        '/api/projects/new',
+        json({
+          'projectsDir': '/home/u/projects',
+          'creations': [],
+          'removed': [
+            {
+              'root': root,
+              'removedAt': '2026-12-29T09:00:00Z',
+              'items': 4,
+              'threads': 1,
+            },
+          ],
+        }),
+      )
+      ..reply('GET', '/api/credentials', json([]))
+      ..reply('POST', '/api/projects/new', json(creation));
+    fixture.serve('local', '/api/projects', [
+      project('/home/u/alpha').toJson(),
+      project(root).toJson(),
+    ]);
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+
+    tester.view.physicalSize = const Size(600, 900);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newProjectFor: (host) => NewProjectModel(
+              clients: {'local': fixture.clientFor('local')},
+              host: host,
+              poll: Duration.zero,
+            ),
+          ),
+          initialPlace: const Place.floor(),
+        ),
+      ),
+    );
+    await settleIo(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBarBottom),
+        matching: find.text('Agents'),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Add a project'));
+    await settleIo(tester);
+
+    expect(find.text('Removed before'), findsOneWidget);
+    await tester.tap(find.text('Add back'));
+    await settleIo(tester);
+    await tester.pump(const Duration(milliseconds: 400));
+    await settleIo(tester);
+
+    final post = bridge.requests.singleWhere(
+      (r) => r.method == 'POST' && r.uri == '/api/projects/new',
+    );
+    expect(jsonDecode(post.body), {'kind': 'existing', 'root': root});
+    expect(find.byType(Sheet), findsNothing);
+    expect(
+      tester.widget<Shell>(find.byType(Shell)).place,
+      Place.project(host: 'local', id: root),
+    );
+    expect(
+      find.text('kardexis is back, with its work and settings'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a refused add back stays on the sheet', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final fixture = await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(name: 'local', projects: [project('/home/u/alpha')]),
+      ], now: now),
+    );
+    final bridge = fixture!.bridges['local']!;
+    await tester.runAsync(() => fixture.refresh());
+    const root = '/home/u/kardexis';
+    bridge
+      ..reply(
+        'GET',
+        '/api/projects/new',
+        json({
+          'projectsDir': '/home/u/projects',
+          'creations': [],
+          'removed': [
+            {
+              'root': root,
+              'removedAt': '2026-12-29T09:00:00Z',
+              'items': 4,
+              'threads': 1,
+            },
+          ],
+        }),
+      )
+      ..reply('GET', '/api/credentials', json([]))
+      ..reply(
+        'POST',
+        '/api/projects/new',
+        json({'error': 'The folder is missing on this host'}, 400),
+      );
+    final inboxModel = inbox.InboxModel(
+      fixture.store,
+      client: fixture.clientFor,
+    );
+    addTearDown(inboxModel.dispose);
+
+    tester.view.physicalSize = const Size(600, 900);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inboxModel,
+            newProjectFor: (host) => NewProjectModel(
+              clients: {'local': fixture.clientFor('local')},
+              host: host,
+              poll: Duration.zero,
+            ),
+          ),
+          initialPlace: const Place.floor(),
+        ),
+      ),
+    );
+    await settleIo(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TabBarBottom),
+        matching: find.text('Agents'),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Add a project'));
+    await settleIo(tester);
+
+    await tester.tap(find.text('Add back'));
+    await settleIo(tester);
+
+    expect(find.byType(Sheet), findsOneWidget);
+    expect(find.text('The folder is missing on this host'), findsOneWidget);
   });
 }

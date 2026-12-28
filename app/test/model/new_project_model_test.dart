@@ -419,10 +419,7 @@ void main() {
 
     await model.addBack('/home/u/projects/kardexis');
 
-    expect(posted(), {
-      'kind': 'existing',
-      'root': '/home/u/projects/kardexis',
-    });
+    expect(posted(), {'kind': 'existing', 'root': '/home/u/projects/kardexis'});
     expect(model.created, '/home/u/projects/kardexis');
     expect(model.removed, isEmpty);
   });

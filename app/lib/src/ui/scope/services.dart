@@ -169,8 +169,7 @@ class ComposeServices {
 
   /// Builds one project's removal model on the host that holds it. Null leaves
   /// the Studio with no way to remove a project.
-  final RemoveProjectModel Function(String host, String root)?
-  removeProjectFor;
+  final RemoveProjectModel Function(String host, String root)? removeProjectFor;
   final ProjectMemory? memory;
 }
 

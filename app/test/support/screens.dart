@@ -222,6 +222,8 @@ import 'package:marshal_app/src/ui/project/project_friction_view.dart';
 import 'package:marshal_app/src/ui/project/project_recall_view.dart';
 import 'package:marshal_app/src/model/remove_project_model.dart';
 import 'package:marshal_app/src/ui/project/remove_project_sheet.dart';
+import 'package:marshal_app/src/model/new_project_model.dart';
+import 'package:marshal_app/src/ui/shell/new_project_sheet.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
@@ -9137,21 +9139,39 @@ final views = <ScreenCase>[
     ready: () => _projectScreen(removed: true),
     states: const {},
   ),
+  ScreenCase(
+    name: 'add a project · with removed',
+    ready: _newProjectWithRemoved,
+    states: const {},
+  ),
 ];
+
+/// The add-a-project sheet when the host lists a project its people removed.
+Widget _newProjectWithRemoved() => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: NewProjectForm(
+    model: NewProjectModel.fixture(
+      removed: const [
+        RemovedProject(
+          root: '/home/u/projects/kardexis',
+          removedAt: '2026-12-29T09:00:00Z',
+          items: 4,
+          threads: 1,
+        ),
+      ],
+    ),
+  ),
+);
 
 /// One model per state of the removal confirmation, for the screen registry.
 final removeProjectSheetStates = <(String, RemoveProjectModel)>[
   (
     'ready',
-    RemoveProjectModel.fixture(
-      removal: removalFixture(accessEnds: true),
-    ),
+    RemoveProjectModel.fixture(removal: removalFixture(accessEnds: true)),
   ),
   (
     'ready · no repository',
-    RemoveProjectModel.fixture(
-      removal: removalFixture(repos: const []),
-    ),
+    RemoveProjectModel.fixture(removal: removalFixture(repos: const [])),
   ),
   (
     'blocked',
@@ -9173,10 +9193,7 @@ final removeProjectSheetStates = <(String, RemoveProjectModel)>[
       ),
     ),
   ),
-  (
-    'removing',
-    RemoveProjectModel.fixture(state: RemoveProjectState.removing),
-  ),
+  ('removing', RemoveProjectModel.fixture(state: RemoveProjectState.removing)),
   (
     'failed',
     RemoveProjectModel.fixture(
@@ -9184,10 +9201,7 @@ final removeProjectSheetStates = <(String, RemoveProjectModel)>[
       failure: '“hello claude” did not stop in time. Nothing was changed.',
     ),
   ),
-  (
-    'loading',
-    RemoveProjectModel.fixture(state: RemoveProjectState.loading),
-  ),
+  ('loading', RemoveProjectModel.fixture(state: RemoveProjectState.loading)),
   (
     'unread',
     RemoveProjectModel.fixture(

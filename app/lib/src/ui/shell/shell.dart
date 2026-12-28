@@ -3783,9 +3783,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         removeProjectFor: widget.services.compose.removeProjectFor,
         onRemoved: (name) {
           navigation.go(
-            _phone
-                ? const Place(PlaceKind.chats)
-                : const Place.floor(),
+            _phone ? const Place(PlaceKind.chats) : const Place.floor(),
           );
           if (mounted) {
             setState(() => _notice = 'Removed $name from the Studio.');
@@ -4478,10 +4476,32 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     model.dispose();
     final project = made;
     if (project == null) return;
+    final restored = model.restoredRoot;
     await widget.services.fleet.store.refresh(project.host);
     if (!mounted) return;
     _memory.rememberProject(project.host, project.root);
+    if (restored == project.root) {
+      _go(Place.project(host: project.host, id: project.root));
+      if (mounted) {
+        setState(
+          () => _notice =
+              '${_projectNameOf(project.root)} is back, with its work and '
+              'settings',
+        );
+      }
+      return;
+    }
     _go(Place.conversation(host: project.host, id: project.root));
+  }
+
+  /// A project folder's own name: the last segment of its path.
+  static String _projectNameOf(String root) {
+    final parts = root
+        .replaceAll(RegExp(r'/+$'), '')
+        .split('/')
+        .where((part) => part.isNotEmpty)
+        .toList();
+    return parts.isEmpty ? root : parts.last;
   }
 
   /// Whether a text field has the keyboard, so that a key the shell would
@@ -4932,8 +4952,7 @@ class _ProjectPlace extends StatefulWidget {
 
   /// Builds one removal model for this project. Null leaves both ways to
   /// remove it off the page.
-  final RemoveProjectModel Function(String host, String root)?
-  removeProjectFor;
+  final RemoveProjectModel Function(String host, String root)? removeProjectFor;
 
   /// Told the project's name once it has been removed from this Studio.
   final void Function(String name)? onRemoved;

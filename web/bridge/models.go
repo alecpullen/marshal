@@ -259,7 +259,7 @@ func (s *Server) modelsUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.fleet.planUsage.record(planUsageControl, answer)
-	s.fleet.observePlanDays(answer)
+	s.fleet.observePlanDays()
 	writeJSON(w, http.StatusOK, s.fleet.providerUsageDays(answer))
 }
 
@@ -295,7 +295,7 @@ func (f *Fleet) providerUsageDays(answer contract.ProviderUsageAnswer) contract.
 			continue
 		}
 		day.On = settings.ProviderBudgets[provider].DailyShare
-		day.Used = day.On && !day.Ignored && day.DaysLeft > 1 && day.Today >= day.Room-0.0005
+		day.Used = day.On && providerShareUsed(day)
 		answer.Providers[n].Day = &day
 	}
 	return answer
@@ -332,19 +332,7 @@ func (s *Server) modelsUsageShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.fleet.now()
-	if s.fleet.planDays == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("provider %q has no plan window to spread", body.Provider),
-		})
-		return
-	}
-	if _, ok := s.fleet.planDays.day(body.Provider, now); !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("provider %q has no plan window to spread", body.Provider),
-		})
-		return
-	}
-	if !s.fleet.planDays.choose(body.Provider, body.Action, now) {
+	if s.fleet.planDays == nil || !s.fleet.planDays.choose(body.Provider, body.Action, now) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": fmt.Sprintf("provider %q has no plan window to spread", body.Provider),
 		})

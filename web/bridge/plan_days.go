@@ -51,7 +51,10 @@ type planDays struct {
 	path string
 	loc  *time.Location
 	mu   sync.Mutex
-	recs map[string]planDayProvider
+	// writeMu serialises the file writes, so a slow write holds no reader of
+	// the records back.
+	writeMu sync.Mutex
+	recs    map[string]planDayProvider
 }
 
 // planDaysDocument is the ledger's file: every provider's record.
@@ -123,7 +126,6 @@ func (d *planDays) observe(usage contract.ProviderUsage, now time.Time) {
 	}
 
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.recs == nil {
 		d.recs = map[string]planDayProvider{}
 	}
@@ -169,23 +171,49 @@ func (d *planDays) observe(usage contract.ProviderUsage, now time.Time) {
 		} else if w.used < next.Start {
 			next.Start = w.used
 		}
+		if planDayWindowEqual(held, next) {
+			continue
+		}
 		rec.Windows[w.key] = next
 		changed = true
 	}
 	if !changed {
+		d.mu.Unlock()
 		return
 	}
 	d.recs[usage.Provider] = rec
-	d.saveLocked()
+	d.mu.Unlock()
+	d.save()
 }
 
-// saveLocked writes the ledger when it has a path. The caller holds d.mu. A
-// failed write is logged once and does not stop the caller.
-func (d *planDays) saveLocked() {
+// planDayWindowEqual reports whether two records of a window are the same, so
+// an unchanged reading is not written out again.
+func planDayWindowEqual(a, b planDayWindow) bool {
+	if a.Label != b.Label || !a.ResetAt.Equal(b.ResetAt) || a.Date != b.Date ||
+		a.Start != b.Start || a.Used != b.Used || len(a.Past) != len(b.Past) {
+		return false
+	}
+	for i := range a.Past {
+		if a.Past[i] != b.Past[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// save writes the ledger when it has a path, without holding the records'
+// mutex across the write: the file is marshalled under it, then written under
+// writeMu so two writes cannot land out of order. A failed write is logged
+// once and does not stop the caller.
+func (d *planDays) save() {
 	if d.path == "" {
 		return
 	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	d.mu.Lock()
 	raw, err := json.Marshal(planDaysDocument{Providers: d.recs})
+	d.mu.Unlock()
 	if err != nil {
 		slog.Default().Warn("webbridge: cannot encode the plan-days ledger", "err", err)
 		return
@@ -209,6 +237,11 @@ func (d *planDays) tighterWindowLocked(p planDayProvider, now time.Time) (string
 	found := false
 	for key, w := range p.Windows {
 		if key != "week" && key != "month" {
+			continue
+		}
+		if !w.ResetAt.After(now) {
+			// The window's reset has passed: the provider no longer reports
+			// this window, and what it held is spent.
 			continue
 		}
 		day := planDayOf(w, p, now, d.loc)
@@ -243,14 +276,15 @@ func (d *planDays) day(provider string, now time.Time) (contract.ProviderDay, bo
 // choose applies a person's action. It is false for a provider with no window.
 func (d *planDays) choose(provider, action string, now time.Time) bool {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	rec, ok := d.recs[provider]
 	if !ok {
+		d.mu.Unlock()
 		return false
 	}
 	now = now.In(d.loc)
 	_, w, ok := d.tighterWindowLocked(rec, now)
 	if !ok {
+		d.mu.Unlock()
 		return false
 	}
 	switch action {
@@ -268,10 +302,12 @@ func (d *planDays) choose(provider, action string, now time.Time) bool {
 		rec.AddedOn = ""
 		rec.IgnoredUntil = time.Time{}
 	default:
+		d.mu.Unlock()
 		return false
 	}
 	d.recs[provider] = rec
-	d.saveLocked()
+	d.mu.Unlock()
+	d.save()
 	return true
 }
 

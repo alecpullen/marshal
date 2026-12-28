@@ -408,3 +408,34 @@ func TestProviderShareUnlimitedRefused(t *testing.T) {
 		t.Fatalf("error = %q, want %q", err, want)
 	}
 }
+
+func TestProviderShareStaleReadingDoesNotReopenTheDay(t *testing.T) {
+	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	reset := now.Add(6 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	f := &Fleet{}
+	f.clock = func() time.Time { return now }
+	f.planDays = openPlanDays("", time.UTC)
+
+	reading := func(at time.Time, used float64) contract.ProviderUsageAnswer {
+		return contract.ProviderUsageAnswer{Providers: []contract.ProviderUsage{{
+			Provider:   "codex",
+			ObservedAt: at.Format(time.RFC3339),
+			Windows:    []contract.UsageWindow{{Label: "week", Used: used, ResetAt: reset}},
+		}}}
+	}
+
+	// The first reading starts the day at 0; a fresh one takes it to 50%, and
+	// a child's older 20% figure must not move it back.
+	f.planUsage.record(planUsageControl, reading(now.Add(-20*time.Minute), 0))
+	f.observePlanDays()
+	f.planUsage.record(planUsageControl, reading(now.Add(-time.Minute), 0.5))
+	f.observePlanDays()
+	f.planUsage.record("child", reading(now.Add(-10*time.Minute), 0.2))
+	f.observePlanDays()
+
+	day, ok := f.planDays.day("codex", now)
+	if !ok {
+		t.Fatal("day answered no window")
+	}
+	planNear(t, "Today", day.Today, 0.5)
+}

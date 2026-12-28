@@ -59,6 +59,9 @@ type FactoryItemOverview struct {
 	Review *FactoryOverviewReview `json:"review,omitempty"`
 	// Crew is who builds and who reviews. It is absent once the item is over.
 	Crew *FactoryOverviewCrew `json:"crew,omitempty"`
+	// DecisionsChange says a person can change this draft's decisions: its
+	// thread is there to update the plan. It has no omitempty.
+	DecisionsChange bool `json:"decisionsChange"`
 }
 
 // FactoryOverviewCrew is who builds and who reviews an item.

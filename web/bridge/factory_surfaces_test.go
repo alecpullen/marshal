@@ -483,7 +483,13 @@ func TestToolListCapabilitiesCoverEveryTool(t *testing.T) {
 // 12423 tokens (49691 bytes), 229 tokens past the 12194 recorded above. Ten
 // percent over 12423 is 13665.3, so the budget is 13666, rounded up, as every
 // raise here is.
-const managerToolListTokens = 13666
+//
+// Raised to 15391 by issue-drafts-3: the authoring tools (create, update,
+// submit plans and the thread's card) now carry the draft brief's schema,
+// whose description and decisions fields grew the set by 325 tokens to 13991
+// tokens (55961 bytes). Ten percent over 13991 is 15390.1, so the budget is
+// 15391, rounded up, as every raise here is.
+const managerToolListTokens = 15391
 
 // TestManagerToolListSize measures the whole manager set in tokens, estimated as
 // bytes over four, and fails when it has grown past the recorded budget.

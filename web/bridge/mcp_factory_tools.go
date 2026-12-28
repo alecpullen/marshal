@@ -1283,6 +1283,7 @@ func (s *Server) factoryToolCreateDraft(w http.ResponseWriter, c MCPClient, id j
 	// the id is part of the request, so it is part of the replay identity: the
 	// draft a create makes is the one that call described (decision 4).
 	req.SubmissionID = strings.TrimSpace(a.SubmissionID)
+	req.Brief = a.Brief
 	if err := s.factoryToolCheckEdges(FactoryItem{RepoID: req.Config.RepoID}, req.Needs, req.NotAlongside); err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -1791,6 +1792,7 @@ func (s *Server) factoryToolSubmissionPlan(work *factoryToolSubmissionWork, a fa
 	if err != nil {
 		return factoryToolSubmissionPrepared{}, factorySubmissionRefusalField(err, at, plan.Config, a.Defaults)
 	}
+	req.Brief = plan.Brief
 	// The edges that name items this journal already holds are answered here,
 	// so a plan naming an item it cannot see is invalid input rather than the
 	// store's conflict. A "key:" edge names a plan of the submission and is the
@@ -2180,6 +2182,7 @@ func (s *Server) factoryToolUpdateDraft(w http.ResponseWriter, c MCPClient, id j
 		return
 	}
 	req.RefreshSources = a.RefreshSources
+	req.Brief = a.Brief
 	// sent is the replacement as the client sent it, and it is the journal's
 	// request identity: a repeat after a branch moved must be answered by what
 	// it sent, so the identity is taken before a refresh or a read fills it.
@@ -4469,7 +4472,7 @@ func (s *Server) factoryToolDryRunDraft(w http.ResponseWriter, id json.RawMessag
 	if itemID != "" {
 		replace = &factoryDryRunReplace{ItemID: itemID, ExpectedVersion: expectedVersion}
 	}
-	result, err := dry.DryRunDraft(req, journal, replace)
+	result, err := dry.DryRunDraft(req, journal, replace, s.factoryToolDryRunPrincipal(c, projectID, capability, requestID))
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -4587,6 +4590,28 @@ func (s *Server) factoryToolOwned(itemID, root string) error {
 // the journal namespace itself.
 func factoryToolPrincipal(clientID, projectID, action, requestID, authority string) factoryPrincipal {
 	return factoryPrincipal{ClientID: clientID, ProjectID: projectID, Action: action, RequestID: requestID, Authority: authority}
+}
+
+// factoryToolDryRunPrincipal is the principal a dry run would be journalled
+// under, so a replacement's hold gate answers the same question the real call
+// does. It reads the identity and grants no capability: the dry run's own
+// capability check has already run.
+func (s *Server) factoryToolDryRunPrincipal(c MCPClient, projectID, capability, requestID string) *factoryPrincipal {
+	if binding, ok := s.marshalBindingFor(c.ID); ok {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
+			return nil
+		}
+		status, err := s.factoryAuth.marshalStatus(binding)
+		if err != nil {
+			return nil
+		}
+		p := binding.principal(capability, status.Access)
+		p.RequestID = requestID
+		return &p
+	}
+	p := factoryToolPrincipal(c.ID, projectID, capability, requestID, "")
+	return &p
 }
 
 // factoryToolJournalRequest is the journal request identity this call's request
@@ -5539,6 +5564,8 @@ type factoryToolCreateArgs struct {
 	// PictureUploads are the pictures the draft carries (pictures P1). They are
 	// optional and, as a create's, part of the request it described.
 	PictureUploads []FactoryPictureUpload `json:"pictureUploads,omitempty"`
+	// Brief is the draft in plain words, with the decisions behind it.
+	Brief *FactoryBrief `json:"brief,omitempty"`
 }
 
 type factoryToolUpdateArgs struct {
@@ -5590,6 +5617,9 @@ type factoryToolUpdateArgs struct {
 	// removes them. It is a slice rather than a pointer so JSON's nil and empty
 	// list keep the two apart.
 	PictureUploads []FactoryPictureUpload `json:"pictureUploads,omitempty"`
+	// Brief is the draft in plain words, with the decisions behind it. Omitted
+	// keeps the draft's own.
+	Brief *FactoryBrief `json:"brief,omitempty"`
 }
 
 type factoryToolRankArgs struct {
@@ -5874,6 +5904,8 @@ type factoryToolSubmitPlanArgs struct {
 	// PictureUploads are this plan's pictures (pictures P1), optional like a
 	// create's.
 	PictureUploads []FactoryPictureUpload `json:"pictureUploads,omitempty"`
+	// Brief is the plan in plain words, with the decisions behind it.
+	Brief *FactoryBrief `json:"brief,omitempty"`
 }
 
 // factoryToolSubmitApprove is the approval a submission asks for. The authority
@@ -6308,6 +6340,46 @@ func (s *Server) factoryBusinessOutcome(r *http.Request, c MCPClient, projectID 
 	return saved[0], nil
 }
 
+// factoryBriefToolSchema is the shared schema of a draft's brief, used by every
+// tool that takes one.
+func factoryBriefToolSchema() map[string]any {
+	return map[string]any{
+		"type":                 "object",
+		"description":          "The draft in plain words, for the person who approves it: the problem, what changes, what they will notice, what is left out and the main risk. In decisions list each choice you made for them, with the answer, why, and other answers that would work. Leave out what the code settles.",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"problem": map[string]any{"type": "string", "description": "What is wrong or missing now"},
+			"changes": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What will be different, one entry each"},
+			"notice":  map[string]any{"type": "string", "description": "What a person using the product will see or notice"},
+			"leftOut": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What the work does not do, one entry each"},
+			"risk":    map[string]any{"type": "string", "description": "The main thing that could go wrong"},
+			"decisions": map[string]any{
+				"type":        "array",
+				"description": "Choices the plan rests on; the daemon sets each decision's source",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"properties": map[string]any{
+						"id":       map[string]any{"type": "string", "description": "Short and stable when the draft is rewritten: a-z, 0-9 and -"},
+						"question": map[string]any{"type": "string", "description": "What was chosen"},
+						"answer":   map[string]any{"type": "string", "description": "The answer the plan rests on"},
+						"why":      map[string]any{"type": "string", "description": "The reason for the answer"},
+						"options":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Other answers that would work, without the answer"},
+						// These two are the daemon's: every brief read back carries
+						// source, and one with a waiting change carries change. They
+						// are accepted here so a brief just read with factory_get can
+						// be sent back, and ignored on the way in; the daemon sets
+						// both itself.
+						"source": map[string]any{"type": "string", "description": "Set by the daemon (assumed or answered); a value sent here is ignored"},
+						"change": map[string]any{"type": "object", "description": "A person's waiting answer, set by the daemon; a value sent here is ignored"},
+					},
+					"required": []string{"id", "question", "answer"},
+				},
+			},
+		},
+	}
+}
+
 // factoryMCPToolDefinitions returns the ten factory tools. Each accepts only
 // the arguments it is documented with: the schema is what a client validates
 // against, and the decoder refuses anything else.
@@ -6373,6 +6445,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 	draftArgs := map[string]any{
 		"title":    map[string]any{"type": "string"},
 		"priority": priorityArg,
+		"brief":    factoryBriefToolSchema(),
 		"plan":     map[string]any{"type": "string", "description": "Markdown plan (plan and spec together stay under 1 MiB); give this or planSource, not both"},
 		"spec":     map[string]any{"type": "string", "description": "The design document the plan was written from; give this or specSource, not both"},
 		"pictureUploads": map[string]any{
@@ -6475,6 +6548,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 			"title":          draftArgs["title"],
 			"plan":           draftArgs["plan"],
 			"spec":           draftArgs["spec"],
+			"brief":          draftArgs["brief"],
 			"planSource":     draftArgs["planSource"],
 			"specSource":     draftArgs["specSource"],
 			"pictureUploads": draftArgs["pictureUploads"],
@@ -6643,6 +6717,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 				"properties": map[string]any{
 					"projectId": projectID, "requestId": requestID,
 					"title": draftArgs["title"], "plan": draftArgs["plan"], "spec": draftArgs["spec"],
+					"brief":      draftArgs["brief"],
 					"planSource": draftArgs["planSource"], "specSource": draftArgs["specSource"],
 					"pictureUploads": draftArgs["pictureUploads"],
 					"needs":          draftArgs["needs"], "notAlongside": draftArgs["notAlongside"],
@@ -6714,6 +6789,7 @@ func factoryMCPToolDefinitions() []map[string]any {
 					"projectId": projectID, "itemId": itemID, "requestId": requestID,
 					"expectedVersion": expectedVersion,
 					"title":           draftArgs["title"], "plan": draftArgs["plan"], "spec": draftArgs["spec"],
+					"brief":      draftArgs["brief"],
 					"planSource": draftArgs["planSource"], "specSource": draftArgs["specSource"],
 					"pictureUploads": draftArgs["pictureUploads"],
 					"refreshSources": map[string]any{"type": "boolean", "description": "Re-read every file this draft records, at the ref it recorded, and replace the text where the file moved"},

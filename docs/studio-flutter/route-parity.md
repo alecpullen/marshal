@@ -198,6 +198,7 @@ until the work it names lands.
 | GET | `/api/threads/X/progress` | threadProgress | the daemon's lines about the thread's work items (T30) |
 | POST | `/api/threads/X/ready/X/press` | pressThreadReady | approve the plans, or submit them as drafts (T27) |
 | POST | `/api/threads/X/ready/X/close` | closeThreadReady | keep talking: put the card away (T27) |
+| POST | `/api/threads/X/ready/X/crew` | chooseThreadCrew | choose who builds and who reviews one plan before the card is pressed (issue-drafts-2 I4) |
 | POST | `/api/marshal/commitments/X/drop` | dropMarshalCommitment | the person stops Marshal watching one commitment (marshal-always-on MA-2) |
 | GET | `/api/marshal/access?host=…` | marshalAccess | the project page's section and a task's access row |
 | PUT | `/api/marshal/access/default` | putMarshalAccessDefault | the project page sets what Marshal may do |
@@ -215,7 +216,7 @@ until the work it names lands.
 | PUT | `/api/models/routing` | setRouting |  |
 | GET | `/api/models/templates` | providerTemplates | the agent's provider catalog, read on the control session; a method-not-found answers an empty list |
 | GET | `/api/models/usage` | planUsage |  |
-| POST | `/api/models/usage/share` | chooseProviderShare |  |
+| POST | `/api/models/usage/share` | chooseProviderShare | a person's choice about today's share of a provider's plan (provider-daily-share) |
 | GET | `/api/network` | networkHosts |  |
 | POST | `/api/network/decisions` | networkDecision |  |
 | GET | `/api/network/pending` | networkPending |  |

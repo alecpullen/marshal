@@ -122,6 +122,10 @@ func threadItemOf(item FactoryItem) (threadID string, out threadItem, ok bool) {
 	if item.Decision != nil {
 		decision := copyFactoryDecision(*item.Decision)
 		out.decision = &decision
+	} else if wake := factoryBriefWake(item); wake != nil {
+		// A person's change wakes the thread that wrote the draft, without
+		// journalling a decision on the item: Factory watch is never handed it.
+		out.decision = wake
 	}
 	out.view = view
 	return threadID, out, true

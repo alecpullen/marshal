@@ -541,6 +541,14 @@ type FactoryCreate struct {
 	// changed draft. Optional, so every draft before pictures existed keeps
 	// its bytes.
 	Pictures []FactoryPicture `json:"pictures,omitempty"`
+	// Brief is the draft in plain words, with the decisions behind it. An update
+	// that leaves it out keeps the draft's own, unless a person has answered or
+	// changed one of its decisions: then the rewrite must send the brief with
+	// that decision, or it is refused as a conflict.
+	Brief *FactoryBrief `json:"brief,omitempty"`
+	// CrewChoice is which roles a person chose before the draft existed. The
+	// daemon sets it from a thread's card. It is never read from a request.
+	CrewChoice *FactoryCrewChoice `json:"-"`
 }
 
 type FactoryApproval struct {
@@ -1974,7 +1982,8 @@ type FactoryReviewStats struct {
 //     two hundred.
 //   - Proposals, and every free-text body (spec, plan, narration, finding
 //     bodies, log tails), are left out. CrewChoice is left out too: only the
-//     item's page reads it. Everything else is the item's own.
+//     item's page reads it. A draft's `brief` is left out as well. Everything
+//     else is the item's own.
 //
 // Which field is here is decided by who reads it. The audit of
 // app/lib/src/model/, in the order a reader appears:
@@ -2241,6 +2250,8 @@ type FactoryCommand struct {
 	// Crew is the structured payload of the `set_crew` command: who builds and
 	// who reviews a draft. Every other kind leaves it nil.
 	Crew *FactoryCrewCommand `json:"crew,omitempty"`
+	// DecisionChange is the payload of the `change_decision` command.
+	DecisionChange *FactoryDecisionChange `json:"decisionChange,omitempty"`
 	// CrewFreeze is the configuration a set_crew resolved outside the journal's
 	// lock. It is server-owned and never read from a request.
 	CrewFreeze *FactoryConfig `json:"-"`
@@ -2466,6 +2477,11 @@ type FactoryDryRunItem struct {
 	// each criterion with its profile descriptor digest, workspace capability
 	// and whether it can run. It is absent for a prose-only plan.
 	AcceptanceCriteria []FactoryDryRunAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	// Brief is the draft's brief as it would be stored: trimmed, with its
+	// decisions assumed, and for a replacement with the decisions a person made
+	// carried over as answered. It is absent when the item would be stored
+	// without one.
+	Brief *FactoryBrief `json:"brief,omitempty"`
 }
 
 // FactoryDryRunResult is what a dry run answers: what each item would be

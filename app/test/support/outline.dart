@@ -46,6 +46,7 @@ FactoryItemOverview outlineOverview({
   'steps': steps,
   'rounds': rounds,
   'workers': <Object?>[],
+  'decisionsChange': false,
 });
 
 Map<String, Object?> outlineStep(int number, String title, String state) => {

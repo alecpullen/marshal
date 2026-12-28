@@ -248,6 +248,40 @@ func TestPlanDayPicksTheTighterWindow(t *testing.T) {
 	}
 }
 
+func TestPlanDaySkipsAPassedWindow(t *testing.T) {
+	loc := planSydney(t)
+	d := openPlanDays("", loc)
+	now := planAt(loc, 2026, 12, 29, 9, 0)
+	weekReset := now.Add(2 * time.Hour)
+	monthReset := planAt(loc, 2027, 1, 20, 11, 0)
+	d.observe(contract.ProviderUsage{
+		Provider: "codex",
+		Windows: []contract.UsageWindow{
+			{Label: "week", Used: 0.9, ResetAt: weekReset.UTC().Format(time.RFC3339)},
+			{Label: "month", Used: 0.2, ResetAt: monthReset.UTC().Format(time.RFC3339)},
+		},
+	}, now)
+
+	later := weekReset.Add(time.Minute)
+	day, ok := d.day("codex", later)
+	if !ok {
+		t.Fatal("day answered no window")
+	}
+	if day.Window != "month" {
+		t.Fatalf("Window = %q, want month once the week reset has passed", day.Window)
+	}
+	if !d.choose("codex", contract.ProviderShareIgnore, later) {
+		t.Fatal("choose ignore refused")
+	}
+	after, _ := d.day("codex", later)
+	if !after.Ignored {
+		t.Fatal("Ignored = false after ignoring a provider whose week passed")
+	}
+	if after.DaysLeft <= 1 {
+		t.Fatalf("DaysLeft = %d, want the month's days", after.DaysLeft)
+	}
+}
+
 func TestPlanDaysSurviveARestart(t *testing.T) {
 	loc := planSydney(t)
 	dir := t.TempDir()

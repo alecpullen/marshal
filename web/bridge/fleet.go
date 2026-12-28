@@ -740,7 +740,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 	f := &Fleet{
 		ws: ws, marshalBin: marshalBin, agentEnv: agentEnv,
 		buildVersion: buildVersion,
-		fleetLog:     NewEventLog(), live: newLiveState(),
+		fleetLog:     newBootEventLog(), live: newLiveState(),
 		runtimes:     make(map[string]*agentRuntime),
 		sessionAgent: make(map[string]string),
 		orphans:      make(map[string][]string), reconciled: make(map[string]bool),
@@ -1455,7 +1455,7 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 	}
 	reg := NewRegistry(child)
 	reg.RootCwd = a.Project
-	log := NewEventLog()
+	log := newBootEventLog()
 	Attach(log, child, reg)
 
 	rt := &agentRuntime{id: a.ID, root: a.Project, profile: a.Profile,

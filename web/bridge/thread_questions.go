@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -68,6 +69,8 @@ type threadAnswered struct {
 	// Pictures are the answer's pictures, as the picture store holds them.
 	Pictures []FactoryPicture `json:"pictures,omitempty"`
 	At       time.Time        `json:"at"`
+	// Order keeps the order the questions were asked in, across sets.
+	Order int `json:"order,omitempty"`
 }
 
 func (s *threadStore) questionsPath(threadID string) string {
@@ -388,6 +391,12 @@ func (s *Server) threadAnswerSet(rec threadRecord, set string, req contract.Thre
 	for k, v := range stored.Decisions {
 		decisions[k] = v
 	}
+	nextOrder := 0
+	for _, d := range stored.Decisions {
+		if d.Order >= nextOrder {
+			nextOrder = d.Order + 1
+		}
+	}
 	at := 0
 	for _, q := range open.Questions {
 		a := answerByID[q.ID]
@@ -398,7 +407,9 @@ func (s *Server) threadAnswerSet(rec threadRecord, set string, req contract.Thre
 			Options:  options,
 			Assumed:  assumed,
 			At:       now,
+			Order:    nextOrder,
 		}
+		nextOrder++
 		if n := counts[q.ID]; n > 0 {
 			entry.Pictures = append([]FactoryPicture(nil), storedPictures[at:at+n]...)
 			at += n
@@ -546,10 +557,103 @@ func (s *Server) threadSendAnswers(threadID string) error {
 	})
 }
 
+// threadOrderedAnswers answers the thread's answers in the order the questions
+// were asked.
+func threadOrderedAnswers(decisions map[string]threadAnswered) []threadAnsweredWithID {
+	out := make([]threadAnsweredWithID, 0, len(decisions))
+	for id, rec := range decisions {
+		out = append(out, threadAnsweredWithID{ID: id, Answer: rec})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Answer.Order != out[j].Answer.Order {
+			return out[i].Answer.Order < out[j].Answer.Order
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+type threadAnsweredWithID struct {
+	ID     string
+	Answer threadAnswered
+}
+
 // threadBriefWithAnswers answers brief with the thread's own answers among its
 // decisions, which replace the agent's words for the same id.
 func threadBriefWithAnswers(brief *FactoryBrief, decisions map[string]threadAnswered) *FactoryBrief {
-	return brief
+	if len(decisions) == 0 {
+		return factoryCloneBrief(brief)
+	}
+	out := factoryCloneBrief(brief)
+	if out == nil {
+		out = &FactoryBrief{}
+	}
+	whys := map[string]string{}
+	if brief != nil {
+		for _, d := range brief.Decisions {
+			whys[d.ID] = d.Why
+		}
+	}
+	answered := map[string]bool{}
+	var list []FactoryBriefDecision
+	for _, item := range threadOrderedAnswers(decisions) {
+		answered[item.ID] = true
+		source := FactoryBriefAnswered
+		if item.Answer.Assumed {
+			source = FactoryBriefAssumed
+		}
+		list = append(list, FactoryBriefDecision{
+			ID:       item.ID,
+			Question: item.Answer.Question,
+			Answer:   item.Answer.Answer,
+			Why:      whys[item.ID],
+			Options:  append([]string(nil), item.Answer.Options...),
+			Source:   source,
+		})
+	}
+	for _, own := range out.Decisions {
+		if answered[own.ID] {
+			continue
+		}
+		copied := own
+		copied.Options = append([]string(nil), own.Options...)
+		copied.Source = FactoryBriefAssumed
+		list = append(list, copied)
+	}
+	out.Decisions = list
+	return out
+}
+
+// threadAnsweredDecisionIDs answers the ids of a brief's decisions a person
+// answered, in the brief's order.
+func threadAnsweredDecisionIDs(brief *FactoryBrief) []string {
+	if brief == nil {
+		return nil
+	}
+	var out []string
+	for _, d := range brief.Decisions {
+		if d.Source == FactoryBriefAnswered {
+			out = append(out, d.ID)
+		}
+	}
+	return out
+}
+
+// threadAnswerPictures answers the stored pictures of the thread's answers, in
+// the order the questions were asked and without repeats.
+func threadAnswerPictures(decisions map[string]threadAnswered) []FactoryPicture {
+	seen := map[string]bool{}
+	var out []FactoryPicture
+	for _, item := range threadOrderedAnswers(decisions) {
+		for _, p := range item.Answer.Pictures {
+			if p.SHA256 == "" || seen[p.SHA256] {
+				continue
+			}
+			seen[p.SHA256] = true
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // threadAnswersRoute is POST /api/threads/{id}/questions/{set}/answers.

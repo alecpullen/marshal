@@ -58,6 +58,10 @@ func factoryStoredDraft(c FactoryCreate) FactoryCreate {
 	// draft: a draft read back from the journal carries none, so one in memory
 	// drops it too.
 	c.CrewChoice = nil
+	// Which of the brief's decisions a person answered is the daemon's note on
+	// the item, never part of the draft, so a draft read back from the journal
+	// carries none.
+	c.BriefAnswered = nil
 	return c
 }
 

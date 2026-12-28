@@ -238,6 +238,10 @@ func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecor
 	}
 	var order []string
 	groups := map[string]*threadReadySubmission{}
+	var answerPictures []FactoryPicture
+	if qrec, qerr := svc.store.Questions(rec.ID); qerr == nil {
+		answerPictures = threadAnswerPictures(qrec.Decisions)
+	}
 	for at, plan := range ready.Card.Plans {
 		doc, text, derr := svc.store.Document(rec.ID, plan.DocumentID, plan.Version)
 		if derr != nil {
@@ -262,6 +266,8 @@ func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecor
 			AcceptanceCriteria: criteria,
 			Brief:              factoryCloneBrief(plan.Brief),
 			CrewChoice:         threadReadyCrewChoiceOf(chosen),
+			BriefAnswered:      threadAnsweredDecisionIDs(plan.Brief),
+			Pictures:           factoryClonePictures(answerPictures),
 		}
 		group := groups[plan.ProjectID]
 		if group == nil {
@@ -630,6 +636,7 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	if stored, qerr := svc.store.Questions(rec.ID); qerr == nil && stored.Open != nil {
 		return contract.ThreadReady{}, threadReadyInvalid("Your questions are not answered yet. Wait for the answers, or take the questions back with an empty thread_ask.")
 	}
+	answers, answersErr := svc.store.Questions(rec.ID)
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return contract.ThreadReady{}, threadReadyInvalid("The card needs a title.")
@@ -737,6 +744,9 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		if berr != nil {
 			problems = append(problems, fmt.Sprintf("%s: %s", label, threadReadyProblemText(berr)))
 			continue
+		}
+		if answersErr == nil {
+			brief = threadBriefWithAnswers(brief, answers.Decisions)
 		}
 		a.Brief = brief
 		checked = append(checked, threadReadyCheckedPlan{args: a, doc: doc, text: text, projectID: projectID, title: doc.Title, key: key})

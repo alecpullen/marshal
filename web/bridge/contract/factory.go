@@ -549,6 +549,9 @@ type FactoryCreate struct {
 	// CrewChoice is which roles a person chose before the draft existed. The
 	// daemon sets it from a thread's card. It is never read from a request.
 	CrewChoice *FactoryCrewChoice `json:"-"`
+	// BriefAnswered are the ids of Brief's decisions a person answered. The
+	// daemon sets it from a thread's answers. It is never read from a request.
+	BriefAnswered []string `json:"-"`
 }
 
 type FactoryApproval struct {

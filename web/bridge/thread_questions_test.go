@@ -676,3 +676,260 @@ func TestThreadAnswersPicturesAreNamed(t *testing.T) {
 		t.Fatalf("stored picture = %+v", d.Pictures)
 	}
 }
+
+func threadCardBrief(t *testing.T, result map[string]any, index int) map[string]any {
+	t.Helper()
+	card, _ := result["card"].(map[string]any)
+	plans, _ := card["plans"].([]any)
+	if index >= len(plans) {
+		t.Fatalf("card has %d plans, want plan %d: %v", len(plans), index, result)
+	}
+	plan, _ := plans[index].(map[string]any)
+	brief, _ := plan["brief"].(map[string]any)
+	if brief == nil {
+		t.Fatalf("plan %d has no brief: %v", index, plan)
+	}
+	return brief
+}
+
+func threadBriefDecision(t *testing.T, brief map[string]any, id string) map[string]any {
+	t.Helper()
+	decisions, _ := brief["decisions"].([]any)
+	for _, raw := range decisions {
+		d, _ := raw.(map[string]any)
+		if d["id"] == id {
+			return d
+		}
+	}
+	t.Fatalf("brief has no decision %q: %v", id, brief)
+	return nil
+}
+
+func threadBriefDecisionIDs(brief map[string]any) []string {
+	decisions, _ := brief["decisions"].([]any)
+	out := make([]string, 0, len(decisions))
+	for _, raw := range decisions {
+		d, _ := raw.(map[string]any)
+		id, _ := d["id"].(string)
+		out = append(out, id)
+	}
+	return out
+}
+
+func factoryDecisionByID(t *testing.T, brief *FactoryBrief, id string) FactoryBriefDecision {
+	t.Helper()
+	if brief == nil {
+		t.Fatalf("the draft has no brief, want decision %q", id)
+	}
+	for _, d := range brief.Decisions {
+		if d.ID == id {
+			return d
+		}
+	}
+	t.Fatalf("the draft's brief has no decision %q: %+v", id, brief.Decisions)
+	return FactoryBriefDecision{}
+}
+
+func TestAnswersAreTheDaemonsWords(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	fx.clearPending(t, rec)
+	threadAskSet(t, fx, token, "",
+		threadAskQuestion("q-one", "Which layout?", "Side by side", "A list"),
+		threadAskQuestion("q-two", "Which name?", "Accounts", "Members"))
+	stored, err := fx.threads().store.Questions(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := contract.ThreadAnswersRequest{Answers: []contract.ThreadQuestionAnswer{
+		{ID: "q-one", Choice: choiceOf(1)},
+		{ID: "q-two", Text: "Ledger"},
+	}}
+	resp := doReq(t, fx.srv, http.MethodPost,
+		"/api/threads/"+rec.ID+"/questions/"+stored.Open.ID+"/answers", req, nil)
+	if resp.Code != http.StatusAccepted {
+		t.Fatalf("answers = %d %s", resp.Code, resp.Body.String())
+	}
+
+	plan := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the thing", 1)
+	agentBrief := map[string]any{
+		"problem": "the page is crowded",
+		"decisions": []map[string]any{
+			{"id": "q-one", "question": "Which layout?", "answer": "Side by side",
+				"why": "so the page fits", "options": []string{"Side by side"}},
+			{"id": "keep-one", "question": "Keep the header?", "answer": "Yes", "why": "it names the page"},
+		},
+	}
+	result := fx.makeReadyCard(t, token, "The work",
+		readyPlan(plan, "one", map[string]any{"brief": agentBrief}))
+	brief := threadCardBrief(t, result, 0)
+	if brief["problem"] != "the page is crowded" {
+		t.Fatalf("brief problem = %v", brief["problem"])
+	}
+	qOne := threadBriefDecision(t, brief, "q-one")
+	if qOne["answer"] != "A list" || qOne["source"] != contract.FactoryBriefAnswered {
+		t.Fatalf("q-one = %v, want the person's answer as the daemon's words", qOne)
+	}
+	if qOne["why"] != "so the page fits" {
+		t.Fatalf("q-one why = %v, want the agent's why", qOne["why"])
+	}
+	options, _ := qOne["options"].([]any)
+	if len(options) != 1 || options[0] != "Side by side" {
+		t.Fatalf("q-one options = %v, want the other choice", options)
+	}
+	qTwo := threadBriefDecision(t, brief, "q-two")
+	if qTwo["answer"] != "Ledger" || qTwo["source"] != contract.FactoryBriefAnswered {
+		t.Fatalf("q-two = %v", qTwo)
+	}
+	keep := threadBriefDecision(t, brief, "keep-one")
+	if keep["source"] != contract.FactoryBriefAssumed || keep["answer"] != "Yes" {
+		t.Fatalf("keep-one = %v, want the agent's own assumption", keep)
+	}
+	ids := threadBriefDecisionIDs(brief)
+	want := []string{"q-one", "q-two", "keep-one"}
+	if len(ids) != len(want) {
+		t.Fatalf("decision order = %v, want %v", ids, want)
+	}
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("decision order = %v, want %v", ids, want)
+		}
+	}
+}
+
+func TestDecideIsAnAssumption(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	fx.clearPending(t, rec)
+	threadAskSet(t, fx, token, "", threadAskQuestion("q-one", "Which layout?", "Side by side", "A list"))
+	stored, err := fx.threads().store.Questions(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := contract.ThreadAnswersRequest{Answers: []contract.ThreadQuestionAnswer{{ID: "q-one", Decide: true}}}
+	resp := doReq(t, fx.srv, http.MethodPost,
+		"/api/threads/"+rec.ID+"/questions/"+stored.Open.ID+"/answers", req, nil)
+	if resp.Code != http.StatusAccepted {
+		t.Fatalf("answers = %d %s", resp.Code, resp.Body.String())
+	}
+
+	plan := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the thing", 1)
+	result := fx.makeReadyCard(t, token, "The work", readyPlan(plan, "one", nil))
+	d := threadBriefDecision(t, threadCardBrief(t, result, 0), "q-one")
+	if d["answer"] != "Side by side" {
+		t.Fatalf("decision answer = %v, want the recommended choice", d["answer"])
+	}
+	if d["source"] != contract.FactoryBriefAssumed {
+		t.Fatalf("decision source = %v, want assumed", d["source"])
+	}
+}
+
+func TestAnsweredSurvivesThePress(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	fx.clearPending(t, rec)
+	threadAskSet(t, fx, token, "",
+		threadAskQuestion("q-one", "Which layout?", "Side by side", "A list"),
+		threadAskQuestion("q-two", "Which name?", "Accounts", "Members"))
+	stored, err := fx.threads().store.Questions(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := contract.ThreadAnswersRequest{Answers: []contract.ThreadQuestionAnswer{
+		{ID: "q-one", Choice: choiceOf(1)},
+		{ID: "q-two", Decide: true},
+	}}
+	resp := doReq(t, fx.srv, http.MethodPost,
+		"/api/threads/"+rec.ID+"/questions/"+stored.Open.ID+"/answers", req, nil)
+	if resp.Code != http.StatusAccepted {
+		t.Fatalf("answers = %d %s", resp.Code, resp.Body.String())
+	}
+
+	plan := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the thing", 1)
+	agentBrief := map[string]any{"decisions": []map[string]any{
+		{"id": "q-one", "question": "Which layout?", "answer": "Side by side"},
+	}}
+	result := fx.makeReadyCard(t, token, "The work",
+		readyPlan(plan, "one", map[string]any{"brief": agentBrief}))
+	card, _ := result["card"].(map[string]any)
+	cardID, _ := card["id"].(string)
+	press, _ := fx.pressCard(t, rec, cardID, contract.ThreadPressDrafts)
+	if press.Code != http.StatusOK {
+		t.Fatalf("press = %d %s", press.Code, press.Body.String())
+	}
+	item := fx.itemByPlan(t, "do the thing")
+	qOne := factoryDecisionByID(t, item.Draft.Brief, "q-one")
+	if qOne.Source != FactoryBriefAnswered || qOne.Answer != "A list" {
+		t.Fatalf("q-one = %+v, want answered with the person's answer", qOne)
+	}
+	qTwo := factoryDecisionByID(t, item.Draft.Brief, "q-two")
+	if qTwo.Source != FactoryBriefAssumed || qTwo.Answer != "Accounts" {
+		t.Fatalf("q-two = %+v, want assumed with the recommended answer", qTwo)
+	}
+
+	// The answer survives the journal being opened again.
+	dir := fx.store.dir
+	if err := fx.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatalf("OpenFactoryStore: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	saved, err := reopened.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qOne = factoryDecisionByID(t, saved.Draft.Brief, "q-one")
+	if qOne.Source != FactoryBriefAnswered || qOne.Answer != "A list" {
+		t.Fatalf("q-one after reopen = %+v, want answered", qOne)
+	}
+}
+
+func TestAnswerPictureReachesTheDraft(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	fx.clearPending(t, rec)
+	threadAskSet(t, fx, token, "", map[string]any{
+		"id": "look-one", "question": "How should it look?", "look": true,
+		"choices":     []map[string]any{{"label": "Like the settings page"}, {"label": "Something else"}},
+		"recommended": 0,
+	})
+	stored, err := fx.threads().store.Questions(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := contract.ThreadAnswersRequest{Answers: []contract.ThreadQuestionAnswer{{
+		ID: "look-one",
+		Pictures: []contract.FactoryPictureUpload{
+			{Name: "look.png", About: "what I mean", Data: testPNG(7)},
+			{Name: "look-again.png", About: "the same picture", Data: testPNG(7)},
+		},
+	}}}
+	resp := doReq(t, fx.srv, http.MethodPost,
+		"/api/threads/"+rec.ID+"/questions/"+stored.Open.ID+"/answers", req, nil)
+	if resp.Code != http.StatusAccepted {
+		t.Fatalf("answers = %d %s", resp.Code, resp.Body.String())
+	}
+
+	plan := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the thing", 1)
+	result := fx.makeReadyCard(t, token, "The work", readyPlan(plan, "one", nil))
+	card, _ := result["card"].(map[string]any)
+	cardID, _ := card["id"].(string)
+	press, _ := fx.pressCard(t, rec, cardID, contract.ThreadPressDrafts)
+	if press.Code != http.StatusOK {
+		t.Fatalf("press = %d %s", press.Code, press.Body.String())
+	}
+	item := fx.itemByPlan(t, "do the thing")
+	if len(item.Draft.Pictures) != 1 {
+		t.Fatalf("draft pictures = %+v, want the picture once without repeats", item.Draft.Pictures)
+	}
+	if item.Draft.Pictures[0].Name != "look.png" || item.Draft.Pictures[0].SHA256 == "" {
+		t.Fatalf("draft picture = %+v", item.Draft.Pictures[0])
+	}
+}

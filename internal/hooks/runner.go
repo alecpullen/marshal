@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -154,24 +153,15 @@ func (r *Runner) matchingEntries(event, value string) []HookEntry {
 }
 
 func match(pattern, value string) bool {
-	if pattern == "" || pattern == "*" {
-		return true
-	}
-	// Legacy alias: hooks written for the retired model-facing
-	// file.write_patch tool keep matching its successor.
-	if pattern == "file.write_patch" && value == "file.edit" {
-		return true
-	}
-	ok, err := filepath.Match(pattern, value)
-	return err == nil && ok
+	return matchToolPattern(pattern, value)
 }
 
 // maxHookOutputBytes caps the bytes captured from a single hook's
 // stdout. A hook that exceeds the cap is treated as a hook error
 // (subject to fail-open/fail-closed), preventing an unbounded buffer
-// from OOMing the Marshal process. 1 MiB is generous for a JSON
-// decision payload while bounding the worst case.
-const maxHookOutputBytes = 1 << 20
+// from OOMing the Marshal process. v1 caps each stream at 64 KiB per
+// invocation while bounding the worst case.
+const maxHookOutputBytes = 65536
 
 // hookWaitDelay bounds how long cmd.Wait may block after the hook's process
 // group has been killed. It covers I/O that outlives the group — a

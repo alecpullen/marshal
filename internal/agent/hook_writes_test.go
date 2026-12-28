@@ -137,7 +137,10 @@ func TestHookWriteAccounting(t *testing.T) {
 		return &hooks.Engine{Catalog: cat, Executor: exec}, nil
 	}
 	var recorded []string
-	runner.RecordHookWrite = func(paths []string) {
+	runner.RecordHookWrite = func(root string, paths []string) {
+		if root != runner.workspaceRoot() {
+			t.Errorf("RecordHookWrite root = %q, want %q", root, runner.workspaceRoot())
+		}
 		recorded = append(recorded, paths...)
 	}
 

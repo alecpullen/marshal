@@ -234,7 +234,7 @@ func (x trackedExecutor) Run(ctx context.Context, e hooks.Entry, input []byte) (
 			r.CacheInvalidator()
 		}
 		if r.RecordHookWrite != nil {
-			r.RecordHookWrite(changed)
+			r.RecordHookWrite(root, changed)
 		}
 		r.hookMu.Lock()
 		r.hookWriteSeq++
@@ -296,10 +296,10 @@ func scanWorkspaceFiles(root string) (map[string]string, error) {
 	out := map[string]string{}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
+			// A single unreadable entry (a permission-denied path, a vanished
+			// build output) must not make the whole comparison fail and mark
+			// every hook run's turn uncertain.
+			return nil
 		}
 		if d.IsDir() {
 			if d.Name() == ".git" {
@@ -312,11 +312,11 @@ func scanWorkspaceFiles(root string) (map[string]string, error) {
 		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
-			return err
+			return nil
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
-			return err
+			return nil
 		}
 		sum := sha256.Sum256(data)
 		out[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
@@ -369,7 +369,7 @@ func (r *Runner) resetHookTurn() {
 // hookInput converts the turn's ledger into an immutable v1 input. Draft prose
 // is never read.
 func (r *Runner) hookInput(event string) hooks.Input {
-	in := hooks.Input{Version: 1, Event: event}
+	in := hooks.Input{Version: 1, Event: event, Step: int(r.curStep)}
 	if r.State != nil {
 		in.SessionID = r.State.SessionID()
 		turnIndex := r.State.TurnIndex()
@@ -473,7 +473,7 @@ func (r *Runner) evaluateHooks(ctx context.Context, in hooks.Input) (hooks.Repor
 		in.Continuation.Used = used
 		in.Continuation.Limit = limit
 	}
-	report := engine.Evaluate(ctx, in, r.hookState)
+	report := engine.Evaluate(ctx, in, r.hookStateSnapshot())
 	r.hookMu.Lock()
 	r.hookActivity = append(r.hookActivity, report.Activity...)
 	r.hookMu.Unlock()
@@ -533,6 +533,13 @@ func (r *Runner) toolTargetPaths(toolName string, args json.RawMessage) []string
 		out = append(out, rel)
 	}
 	return out
+}
+
+// ResolveHookTargetPaths resolves tool arguments into workspace-relative
+// slash-separated candidate paths for hook matching, including after a
+// rewrite. It uses the same validated target logic as tool events.
+func (r *Runner) ResolveHookTargetPaths(toolName string, args json.RawMessage) []string {
+	return r.toolTargetPaths(toolName, args)
 }
 
 // enginePreToolUse evaluates the pre_tool_use event once for a call.

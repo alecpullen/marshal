@@ -548,8 +548,9 @@ type Runner struct {
 	hookBaselineMu sync.Mutex
 	hookBaseline   string
 	// RecordHookWrite writes hook-observed paths into the session's file
-	// ledger with the hook actor. Nil leaves file tracking untouched.
-	RecordHookWrite func(paths []string)
+	// ledger with the hook actor. root is the runner's active workspace root
+	// the paths are relative to. Nil leaves file tracking untouched.
+	RecordHookWrite func(root string, paths []string)
 	// pendingProposal holds the draft a blocked completion kept for retry or
 	// recovery, with its report, state and input. Guarded by hookMu.
 	pendingProposal *proposal

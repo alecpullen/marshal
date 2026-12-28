@@ -1064,8 +1064,21 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 			rewrittenArgs, hookOut, hookErr = r.runPreToolUseHook(ctx, toolName, args)
 		}
 		endHook()
-		if hookErr != nil && r.HookEngine != nil && ctx.Err() != nil {
-			return nil, ctx.Err()
+		if hookErr != nil && r.HookEngine != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			// A setup failure is not an execution failure: the default warn
+			// policy records a diagnostic and lets the call proceed instead of
+			// refusing every tool while the hook engine cannot be built.
+			engineReports = append(engineReports, hooks.Report{Findings: []hooks.Finding{{Failure: hookErr.Error()}}})
+			warning := "warning: hook setup failed: " + hookErr.Error()
+			if engineFeedback == "" {
+				engineFeedback = warning
+			} else {
+				engineFeedback += "\n" + warning
+			}
+			hookErr = nil
 		}
 		lastHookOut = hookOut
 		if hookErr != nil {
@@ -1678,10 +1691,11 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 			if ctx.Err() != nil {
 				return schema.ChatMessage{}, ctx.Err()
 			}
-			r.countToolCall(true, false)
-			return BuildNativeToolErrorMessage(call.Name, "blocked by pre_tool_use hook: "+preErr.Error(), call.ID), nil
+			questionReports = append(questionReports, hooks.Report{Findings: []hooks.Finding{{Failure: preErr.Error()}}})
+			questionFeedback = "warning: hook setup failed: " + preErr.Error()
+		} else {
+			questionFeedback = report.Feedback
 		}
-		questionFeedback = report.Feedback
 		if report.Decision == hooks.DecisionBlock || report.Blocked {
 			reason := firstFindingReason(report)
 			if reason == "" {
@@ -1762,22 +1776,21 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 		r.tracker.recordIdle("question.ask declined")
 		r.trackerMu.Unlock()
 		msg := schema.ChatMessage{Role: schema.RoleTool, ToolCallID: call.ID, Content: "The user declined to answer every question. Proceed with your best judgment."}
-		r.emitQuestionAudit(questionReports)
+		r.emitQuestionAudit(call, time.Since(questionStart), questionReports)
 		return emitQuestionPost(msg), nil
 	}
-	r.emitQuestionAudit(questionReports)
+	r.emitQuestionAudit(call, time.Since(questionStart), questionReports)
 	return emitQuestionPost(schema.ChatMessage{Role: schema.RoleTool, ToolCallID: call.ID, Content: strings.Join(parts, "\n")}), nil
 }
 
-func (r *Runner) emitQuestionAudit(reports []hooks.Report) {
+func (r *Runner) emitQuestionAudit(call schema.ToolCall, duration time.Duration, reports []hooks.Report) {
 	if len(reports) == 0 {
 		return
 	}
-	r.logToolCall("question.ask", registry.AuditEvent{
-		Timestamp: r.Now(),
-		ToolName:  "question.ask",
-		Hooks:     engineHookAudit(reports...),
-	})
+	event := registry.NewAuditEvent(r.Now(), registry.Tool{}, registry.ToolCall{ID: call.ID, Name: call.Name, Args: call.Args}, registry.ToolResult{Summary: "question.ask"}, registry.ApprovalNotRequired, nil)
+	event.Hooks = engineHookAudit(reports...)
+	event.Duration = duration
+	r.logToolCall(call.ID, event)
 }
 
 // rejectedQuestionAsk charges a question.ask the runner refused before it ever

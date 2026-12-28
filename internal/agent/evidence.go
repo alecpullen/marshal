@@ -90,6 +90,9 @@ type turnEvidence struct {
 	lastChangeStep  int
 	lastAttemptSeq  int
 	lastAttemptStep int
+	// uncertain records that workspace comparison failed, so freshness can
+	// never be claimed as a definite value for the remainder of the turn.
+	uncertain bool
 }
 
 // observe appends one fact, or ignores an irrelevant invocation.
@@ -219,8 +222,9 @@ func (e *turnEvidence) recomputeLocked() {
 	}
 	// An attempt must follow the latest known change. A check in the same
 	// step as a change may have begun before the write, so it does not count
-	// as fresh either.
-	fresh := e.lastAttemptSeq > e.lastChangeSeq && e.lastAttemptStep > e.lastChangeStep
+	// as fresh either. An uncertain comparison makes freshness unknown: the
+	// view reports a nil pointer and never claims the tree passed.
+	fresh := !e.uncertain && e.lastAttemptSeq > e.lastChangeSeq && e.lastAttemptStep > e.lastChangeStep
 	hasChanges := len(e.view.Changes) > 0
 	hasCompleted := e.lastAttemptSeq > 0
 
@@ -235,8 +239,12 @@ func (e *turnEvidence) recomputeLocked() {
 		e.view.Status = statusNotApplicable
 	}
 
-	b := fresh
-	e.view.AfterLastEdit = &b
+	if e.uncertain {
+		e.view.AfterLastEdit = nil
+	} else {
+		b := fresh
+		e.view.AfterLastEdit = &b
+	}
 }
 
 // observationOutcome classifies one settled invocation. Nonzero exit fails

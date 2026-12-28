@@ -112,7 +112,17 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 	beforeWrites := r.hookWriteCount()
 	p, err := r.assessCompletion(ctx, answer)
 	if err != nil {
-		return messages, completionAccept, err
+		if ctx.Err() != nil {
+			return messages, completionAccept, err
+		}
+		// A setup failure under the default warn policy keeps its diagnostic
+		// and lets the completion be accepted instead of failing the turn.
+		warning := "warning: hook setup failed: " + err.Error()
+		task.Warnings = append(task.Warnings, warning)
+		if r.State != nil {
+			r.State.AddMessage(session.RoleSystem, "harness hook feedback (not a user request):\n"+warning, session.ContentTypePlain)
+		}
+		return messages, completionAccept, nil
 	}
 	changedDuringAssessment := r.hookWriteCount() != beforeWrites
 	if p.Report.Blocked {

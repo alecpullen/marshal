@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -41,6 +42,16 @@ type factoryAPI struct {
 	// the assessment as unavailable: an assessment that does not exist is a
 	// state the surfaces render, and it never starts a planner of its own.
 	assessor FactoryCompletionAssessor
+
+	// followRunMu keeps one followDefaults run at a time; followMu schedules
+	// follow loops, remembering a save that arrives while one runs. followWake
+	// wakes a loop sleeping on the retry timer when a save arrives.
+	followRunMu  sync.Mutex
+	followMu     sync.Mutex
+	followActive bool
+	followPend   bool
+	followWake   chan struct{}
+	followAfter  func(time.Duration) <-chan time.Time
 }
 
 var errFactoryConfig = errors.New("factory configuration or capability unsupported")
@@ -87,6 +98,8 @@ func NewFactoryAPI(store *FactoryStore, controller *FactoryController, fleet *Fl
 	if store != nil && fleet != nil {
 		store.attachLiveSink(fleet.emit)
 	}
+	// A default saved just before a stop is applied once the factory starts.
+	api.scheduleFollow()
 	return api
 }
 
@@ -2044,6 +2057,63 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		}
 		writeJSON(w, 200, map[string]any{"item": item})
 	})
+	// What pressing Merge stack on an item covers, in merge order, and what
+	// blocks it. It is derived from the journal and reads no forge.
+	s.mux.HandleFunc("GET /api/factory/items/{id}/merge-stack", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.controller == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		preview, err := concrete.controller.factoryStackPreview(id)
+		if err != nil {
+			factoryWriteError(w, err, id, 0)
+			return
+		}
+		writeJSON(w, 200, preview)
+	})
+	// One approval to merge a stack of items in order. It is a person's press:
+	// no agent's credential is admitted.
+	s.mux.HandleFunc("POST /api/factory/merge-stack", func(w http.ResponseWriter, r *http.Request) {
+		if s.threadReadyRefusesAgent(w, r) {
+			return
+		}
+		var req FactoryStackMergeRequest
+		if !factoryDecode(w, r, &req) {
+			return
+		}
+		noteRequestDetail(r, "merge_stack", req.RequestID)
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.controller == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), "", 0)
+			return
+		}
+		answer, err := concrete.controller.AuthorizeStackMerge(req, studioPrincipal(r.Context()))
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		writeJSON(w, 200, answer)
+	})
+	// Ends a stack merge for every item whose merge has not been sent.
+	s.mux.HandleFunc("POST /api/factory/merge-stack/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
+		if s.threadReadyRefusesAgent(w, r) {
+			return
+		}
+		id := r.PathValue("id")
+		concrete, ok := api.(*factoryAPI)
+		if !ok || concrete.controller == nil {
+			factoryWriteError(w, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable), id, 0)
+			return
+		}
+		answer, err := concrete.controller.StopStackMerge(id, studioPrincipal(r.Context()))
+		if err != nil {
+			factoryWriteError(w, err, "", 0)
+			return
+		}
+		writeJSON(w, 200, answer)
+	})
 	// The version a review displays and an approval echoes back is composed
 	// from the project's settings and the control session's reported defaults.
 	// It is served from the same method an approval checks against, so a client
@@ -2185,6 +2255,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			return
 		}
 		noteRequestChanges(r, settingsChanges("PUT /api/factory/host-settings", prev, settings))
+		if factoryRelevantHostChange(prev, settings) {
+			concrete.scheduleFollow()
+		}
 		var controller *FactoryController
 		if concrete.controller != nil {
 			controller = concrete.controller

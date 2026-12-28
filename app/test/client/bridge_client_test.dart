@@ -144,6 +144,28 @@ void main() {
     );
   });
 
+  test('similarModels asks for the matches of one model', () async {
+    fake.reply(
+      'GET',
+      '/api/models/similar',
+      const FakeReply(
+        200,
+        body:
+            '{"model":"alpha/model","matches":[{"model":"beta/model",'
+            '"name":"Model","match":"build"}]}',
+      ),
+    );
+
+    final matches = await client.similarModels('alpha/model');
+
+    expect(matches.model, 'alpha/model');
+    expect(matches.matches, hasLength(1));
+    expect(matches.matches.first.model, 'beta/model');
+    expect(matches.matches.first.match, 'build');
+    expect(fake.requests.single.method, 'GET');
+    expect(fake.requests.single.uri, '/api/models/similar?model=alpha%2Fmodel');
+  });
+
   test('providerTemplates reads the catalog as a list', () async {
     fake.reply(
       'GET',

@@ -108,6 +108,9 @@ until the work it names lands.
 | GET | `/api/factory/items/X/pictures/X` | factoryItemPicture | one picture's bytes, only for a digest the item names |
 | GET | `/api/factory/items/X/plan-check` | factoryPlanCheck | the names a plan uses that the code does not have; the review page is the only caller |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
+| GET | `/api/factory/items/X/merge-stack` | factoryStackPreview | what pressing *Merge stack* on an item covers, in merge order |
+| POST | `/api/factory/merge-stack` | mergeFactoryStack | one approval to merge a stack of items in order |
+| POST | `/api/factory/merge-stack/X/stop` | stopFactoryStack | ends a stack merge for every item whose merge has not been sent |
 | POST | `/api/factory/discard` | factoryDiscard | several drafts ended in one all-or-nothing request |
 | POST | `/api/factory/priority` | factorySetPriority | several work items moved into one priority tier in one all-or-nothing request |
 | POST | `/api/factory/items/X/sources/refresh` | factoryRefreshSources | a draft's recorded sources re-read at the refs it recorded; the Studio's Plan tab is the only caller |
@@ -145,6 +148,9 @@ until the work it names lands.
 | * | `/api/hosts/X/…` | — | dropped: the relayed transport prefixes every route; no method names it |
 | GET | `/api/inbox` | inbox |  |
 | GET | `/api/identity` | identity | who this daemon attributes the caller to; caller-scoped, so it names you where the daemon document names nobody |
+| GET | `/api/issue-plans?projectId=X` | issuePlans | a project's issues and where each one's plan stands |
+| POST | `/api/issue-plans` | planIssue | asks Marshal to plan an issue, or to plan it again |
+| POST | `/api/issue-plans/drop` | dropIssuePlan | drops an issue's plan and closes its planning thread |
 | GET | `/api/library/memory` | memory |  |
 | DELETE | `/api/library/memory/X` | deleteMemory |  |
 | POST | `/api/library/memory/X/confidence` | setMemoryConfidence |  |
@@ -200,12 +206,14 @@ until the work it names lands.
 | POST | `/api/threads/X/ready/X/press` | pressThreadReady | approve the plans, or submit them as drafts (T27) |
 | POST | `/api/threads/X/ready/X/close` | closeThreadReady | keep talking: put the card away (T27) |
 | POST | `/api/threads/X/ready/X/crew` | chooseThreadCrew | choose who builds and who reviews one plan before the card is pressed (issue-drafts-2 I4) |
+| POST | `/api/threads/X/questions/X/answers` | answerThreadQuestions | a thread's saved questions (issue-drafts-4 I11) |
 | POST | `/api/marshal/commitments/X/drop` | dropMarshalCommitment | the person stops Marshal watching one commitment (marshal-always-on MA-2) |
 | GET | `/api/marshal/access?host=…` | marshalAccess | the project page's section and a task's access row |
 | PUT | `/api/marshal/access/default` | putMarshalAccessDefault | the project page sets what Marshal may do |
 | PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |
 | PUT | `/api/marshal/access/selection` | putMarshalSelection |  |
 | GET | `/api/models` | models |  |
+| GET | `/api/models/similar?model=…` | similarModels | models of other providers that may be the same one, best first |
 | PUT | `/api/models/overrides` | setModelOverrides |  |
 | POST | `/api/models/probe` | probeProvider |  |
 | POST | `/api/models/providers` | createProvider |  |

@@ -8,8 +8,6 @@ import (
 	"sync"
 
 	"marshal/internal/trust"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 // legacySubtaskIterationsDefault is the old implicit default for
@@ -800,7 +798,7 @@ func SaveUserConfigValue(path, dottedPath string, value any) error {
 	if err != nil {
 		return err
 	}
-	data, err := toml.Marshal(&canonical)
+	data, err := marshalConfigFile(&canonical)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
 	}

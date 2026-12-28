@@ -136,6 +136,9 @@ func TestHookReview(t *testing.T) {
 			hookTestProjectEntry("script", "sh .marshal/hooks/check.sh"),
 			hookTestProjectEntry("retarget", "sh .marshal/hooks/link.sh"),
 			hookTestProjectEntry("command", "echo first"),
+			hookTestProjectEntry("interp-c", `sh -c "go test ./..."`),
+			hookTestProjectEntry("interp-m", "python3 -m pytest ./internal"),
+			hookTestProjectEntry("interp-bash", `bash -c "echo /tmp/x"`),
 		},
 	}
 	globalLayer := config.HookLayer{
@@ -165,6 +168,9 @@ func TestHookReview(t *testing.T) {
 		{Source: "project", ID: "script"},
 		{Source: "project", ID: "retarget"},
 		{Source: "project", ID: "command"},
+		{Source: "project", ID: "interp-c"},
+		{Source: "project", ID: "interp-m"},
+		{Source: "project", ID: "interp-bash"},
 		{Source: "global", ID: "globalref"},
 	} {
 		item, ok := byKey[key]
@@ -185,15 +191,27 @@ func TestHookReview(t *testing.T) {
 	if got := byKey[hooks.Key{Source: "global", ID: "globalref"}]; got.Proposed.Script == "" || got.Proposed.Digest == "" {
 		t.Fatalf("global project-script reference was not detected: %+v", got.Proposed)
 	}
+	// An interpreter's inline program or module argument is not a project
+	// script operand: no fabricated script path or missing digest.
+	for _, id := range []string{"interp-c", "interp-m", "interp-bash"} {
+		got := byKey[hooks.Key{Source: "project", ID: id}]
+		if got.Proposed.Script != "" || got.Proposed.Digest != "" {
+			t.Fatalf("%s: inline interpreter argument was treated as a script: script=%q digest=%q",
+				id, got.Proposed.Script, got.Proposed.Digest)
+		}
+	}
 
 	// Approve all but "declined", decline that one.
 	approved := map[hooks.Key]bool{
-		{Source: "project", ID: "ok"}:       true,
-		{Source: "project", ID: "declined"}: false,
-		{Source: "project", ID: "script"}:   true,
-		{Source: "project", ID: "retarget"}: true,
-		{Source: "project", ID: "command"}:  true,
-		{Source: "global", ID: "globalref"}: true,
+		{Source: "project", ID: "ok"}:          true,
+		{Source: "project", ID: "declined"}:    false,
+		{Source: "project", ID: "script"}:      true,
+		{Source: "project", ID: "retarget"}:    true,
+		{Source: "project", ID: "command"}:     true,
+		{Source: "project", ID: "interp-c"}:    true,
+		{Source: "project", ID: "interp-m"}:    true,
+		{Source: "project", ID: "interp-bash"}: true,
+		{Source: "global", ID: "globalref"}:    true,
 	}
 	var batch []HookReviewItem
 	for i := range items {
@@ -483,11 +501,170 @@ func TestHookAdmission(t *testing.T) {
 	_ = root
 }
 
+func hookTestBackendAndPolicy(t *testing.T, gate *HookGate, state *session.State) {
+	t.Helper()
+	cfg := config.Default()
+	pe := policy.NewEngine(&cfg, nil)
+	gate.Authorizer = policy.NewAuthorizer(pe, state.InteractionAuthority())
+	backend, err := sandbox.New(sandbox.Config{Backend: "restricted"}, nil)
+	if err != nil {
+		t.Fatalf("sandbox.New: %v", err)
+	}
+	gate.Backend = backend
+}
+
+func TestHookInlineCommandRuns(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	layer := config.HookLayer{
+		Source:  "project",
+		Entries: []config.HookDefinition{hookTestProjectEntry("inline", `sh -c "printf inline-ok"`)},
+	}
+	gate, state, _ := newHookTestGate(t, root, []config.HookLayer{layer}, true)
+	hookTestBackendAndPolicy(t, gate, state)
+	items, err := gate.Review()
+	if err != nil {
+		t.Fatalf("Review: %v", err)
+	}
+	for _, item := range items {
+		if item.Entry.ID == "inline" && (item.Proposed.Script != "" || item.Proposed.Digest != "") {
+			t.Fatalf("inline program misread as script: %q / %q", item.Proposed.Script, item.Proposed.Digest)
+		}
+	}
+	entry := hookTestApprove(t, gate, hooks.Key{Source: "project", ID: "inline"}, true, false)
+	ex, err := gate.Run(ctx, entry, []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Run inline -c hook: %v", err)
+	}
+	if string(ex.Stdout) != "inline-ok" {
+		t.Fatalf("stdout = %q, want inline-ok", string(ex.Stdout))
+	}
+}
+
+func TestHookRunRejectsStaleTrustRevision(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, ".marshal", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooksDir, "check.sh"), []byte("printf hook-ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configText := "[[hooks.entries]]\nid = \"run\"\nevent = \"pre_tool_use\"\nmatcher = \"shell.run\"\ncommand = \"sh .marshal/hooks/check.sh\"\n"
+	cfgPath := filepath.Join(root, ".marshal", "config.toml")
+	if err := os.WriteFile(cfgPath, []byte(configText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := session.New(config.Default(), root, time.Unix(100, 0), session.Persistence{})
+	state.SetTrusted(true)
+	store := trust.NewStore(filepath.Join(t.TempDir(), "data"))
+	st, err := trust.StatusFor(store, root)
+	if err != nil {
+		t.Fatalf("StatusFor: %v", err)
+	}
+	if _, err := trust.Accept(store, root, st.Fingerprint); err != nil {
+		t.Fatalf("Accept trust: %v", err)
+	}
+	layer := config.HookLayer{
+		Source:  "project",
+		Entries: []config.HookDefinition{hookTestProjectEntry("run", "sh .marshal/hooks/check.sh")},
+	}
+	gate := &HookGate{
+		Root:            trust.Canonicalize(root),
+		RequiredBackend: "restricted",
+		Store:           store,
+		State:           state,
+		Current:         hookTestCurrent(trust.Canonicalize(root), []config.HookLayer{layer}, state),
+	}
+	hookTestBackendAndPolicy(t, gate, state)
+	entry := hookTestApprove(t, gate, hooks.Key{Source: "project", ID: "run"}, true, true)
+	if _, err := gate.Run(ctx, entry, []byte(`{}`)); err != nil {
+		t.Fatalf("Run approved: %v", err)
+	}
+	// An unrelated project-config edit changes the trust revision while the
+	// hook definition itself is unchanged.
+	if err := os.WriteFile(cfgPath, []byte(configText+"\n# unrelated edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gate.Run(ctx, entry, []byte(`{}`)); !errors.Is(err, hooks.ErrInactive) {
+		t.Fatalf("Run after stale trust revision = %v, want ErrInactive", err)
+	}
+}
+
+func TestHookUnresolvableScriptStaysDispatchable(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, ".marshal", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(hooksDir, "real.sh")
+	if err := os.WriteFile(target, []byte("printf hook-ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(hooksDir, "check.sh")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	def := hookTestProjectEntry("run", "sh .marshal/hooks/check.sh")
+	def.OnError = "block"
+	layer := config.HookLayer{Source: "project", Entries: []config.HookDefinition{def}}
+	gate, state, _ := newHookTestGate(t, root, []config.HookLayer{layer}, true)
+	hookTestBackendAndPolicy(t, gate, state)
+	entry := hookTestApprove(t, gate, hooks.Key{Source: "project", ID: "run"}, true, true)
+	if _, err := gate.Run(ctx, entry, []byte(`{}`)); err != nil {
+		t.Fatalf("Run before retarget: %v", err)
+	}
+
+	// Retarget the approved script symlink outside the project.
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "outside.sh")
+	if err := os.WriteFile(outside, []byte("printf outside\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := hookTestStatus(t, gate, hooks.Key{Source: "project", ID: "run"}); got != HookStatusUnavailable {
+		t.Fatalf("status after retarget = %q, want unavailable", got)
+	}
+	eng, err := gate.Engine(nil, nil)
+	if err != nil {
+		t.Fatalf("Engine: %v", err)
+	}
+	var active bool
+	for _, e := range eng.Catalog.Entries {
+		if e.Source == "project" && e.ID == "run" {
+			active = e.Active
+		}
+	}
+	if !active {
+		t.Fatal("previously approved unresolvable script is not dispatchable")
+	}
+	report := eng.Evaluate(ctx, hooks.Input{Event: hooks.EventPreToolUse, ToolName: "shell.run", Args: json.RawMessage(`{}`)}, hooks.State{})
+	if !report.Blocked {
+		t.Fatalf("unresolvable approved script with on_error=block did not block: %+v", report)
+	}
+	if _, err := gate.Run(ctx, entry, []byte(`{}`)); err == nil || errors.Is(err, hooks.ErrInactive) {
+		t.Fatalf("Run unresolvable script = %v, want execution error (not ErrInactive)", err)
+	}
+}
+
 func TestHookAdmissionWorktreeRun(t *testing.T) {
 	ctx := context.Background()
 	gate, state, root, _ := hookTestAdmissionFixture(t, nil, "printf hook-worktree\n")
 	worktree := filepath.Join(root, ".marshal", "worktrees", "feature")
 	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(worktree, ".marshal", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, ".marshal", "hooks", "check.sh"), []byte("printf hook-worktree\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	state.SetWorkspace(session.Workspace{ProjectRoot: root, ActiveRoot: worktree, Branch: "feature"})
@@ -629,5 +806,98 @@ func TestHookWiring(t *testing.T) {
 	}
 	if _, err := os.Stat(marker + "2"); !os.IsNotExist(err) {
 		t.Fatalf("reload launched a hook (marker err=%v)", err)
+	}
+}
+
+func TestHookInterpreterOptionScripts(t *testing.T) {
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, ".marshal", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"x.sh", "check.py", "check.ts", "check.js", "script.pl", "reg.js"} {
+		if err := os.WriteFile(filepath.Join(hooksDir, name), []byte("true\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name    string
+		command string
+		script  string
+		ref     bool
+	}{
+		{"bash -o", "bash -o pipefail .marshal/hooks/x.sh", filepath.Join(hooksDir, "x.sh"), true},
+		{"bash -eo", "bash -eo pipefail .marshal/hooks/x.sh", filepath.Join(hooksDir, "x.sh"), true},
+		{"python -X", "python3 -X dev .marshal/hooks/check.py", filepath.Join(hooksDir, "check.py"), true},
+		{"bash rcfile", "bash --rcfile /dev/null .marshal/hooks/x.sh", filepath.Join(hooksDir, "x.sh"), true},
+		{"deno run", "deno run .marshal/hooks/check.ts", filepath.Join(hooksDir, "check.ts"), true},
+		{"bun run", "bun run .marshal/hooks/check.js", filepath.Join(hooksDir, "check.js"), true},
+		{"perl -I", "perl -I .marshal/hooks .marshal/hooks/script.pl", filepath.Join(hooksDir, "script.pl"), true},
+		{"node -r", "node -r ./reg.js .marshal/hooks/check.js", filepath.Join(hooksDir, "check.js"), true},
+		{"node require eq", "node --require=./reg.js .marshal/hooks/check.js", filepath.Join(hooksDir, "check.js"), true},
+		{"inline go test", `sh -c "go test ./..."`, "", true},
+		{"inline tmp", `bash -c "echo /tmp/x"`, "", false},
+		{"inline project script", `sh -c ".marshal/hooks/x.sh"`, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script, ref, err := findHookScript(trust.Canonicalize(root), root, tc.command)
+			if err != nil {
+				t.Fatalf("findHookScript(%q): %v", tc.command, err)
+			}
+			if script != tc.script {
+				t.Fatalf("script = %q, want %q", script, tc.script)
+			}
+			if ref != tc.ref {
+				t.Fatalf("projectRef = %v, want %v", ref, tc.ref)
+			}
+		})
+	}
+}
+
+func TestHookInlineProgramRequiresProjectTrust(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, ".marshal", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooksDir, "gen.sh"), []byte("printf gen-ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	layer := config.HookLayer{
+		Source: "global",
+		Entries: []config.HookDefinition{
+			hookTestProjectEntry("inline-project", `sh -c ".marshal/hooks/gen.sh"`),
+		},
+	}
+	gate, state, _ := newHookTestGate(t, root, []config.HookLayer{layer}, false)
+	eng, err := gate.Engine(nil, nil)
+	if err != nil {
+		t.Fatalf("Engine: %v", err)
+	}
+	var entry hooks.Entry
+	found := false
+	for _, e := range eng.Catalog.Entries {
+		if e.Key == (hooks.Key{Source: "global", ID: "inline-project"}) {
+			entry = e
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("Engine catalog lacks global inline-project entry")
+	}
+	if _, err := gate.Run(ctx, entry, []byte(`{}`)); !errors.Is(err, hooks.ErrInactive) {
+		t.Fatalf("Run untrusted project trust = %v, want ErrInactive", err)
+	}
+	// Once the project is trusted, the same global inline hook runs.
+	state.SetTrusted(true)
+	hookTestBackendAndPolicy(t, gate, state)
+	ex, err := gate.Run(ctx, entry, []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Run trusted: %v", err)
+	}
+	if string(ex.Stdout) != "gen-ok" {
+		t.Fatalf("stdout = %q, want gen-ok", string(ex.Stdout))
 	}
 }

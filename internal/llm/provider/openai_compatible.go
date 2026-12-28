@@ -258,7 +258,17 @@ func (p *OpenAICompatible) Models(ctx context.Context) ([]schema.ModelInfo, erro
 	}
 	models := make([]schema.ModelInfo, 0, len(parsed.Data))
 	for _, m := range parsed.Data {
-		models = append(models, schema.ModelInfo{ID: m.ID, OwnedBy: m.OwnedBy, Thinking: m.Thinking})
+		name := optionalString(m.Name)
+		if name == m.ID {
+			name = ""
+		}
+		models = append(models, schema.ModelInfo{
+			ID:       m.ID,
+			OwnedBy:  m.OwnedBy,
+			Name:     name,
+			Build:    optionalString(m.CanonicalID),
+			Thinking: m.Thinking,
+		})
 	}
 	if p.capabilities.ToolCalling {
 		// /models reports no per-model tool support. The provider-level

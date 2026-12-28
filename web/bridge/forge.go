@@ -30,11 +30,23 @@ type PR struct {
 
 // Issue is a forge issue, normalised across providers.
 type Issue struct {
-	Number int
-	Title  string
-	Body   string
-	URL    string
-	Labels []string
+	Number    int
+	Title     string
+	Body      string
+	URL       string
+	Labels    []string
+	Author    string
+	UpdatedAt time.Time
+	// Comments is how many comments the forge counts.
+	Comments int
+	Closed   bool
+}
+
+// IssueComment is one comment on an issue.
+type IssueComment struct {
+	Author    string
+	Body      string
+	CreatedAt time.Time
 }
 
 // IssueQuery filters a list-issues call.
@@ -100,6 +112,9 @@ type Forge interface {
 	CreatePR(ctx context.Context, repo Repo, req PRRequest, cred Credential) (PR, error)
 	GetIssue(ctx context.Context, repo Repo, number int, cred Credential) (Issue, error)
 	ListIssues(ctx context.Context, repo Repo, q IssueQuery, cred Credential) ([]Issue, error)
+	// ListIssueComments returns the newest limit comments of an issue GetIssue
+	// read, oldest first.
+	ListIssueComments(ctx context.Context, repo Repo, issue Issue, limit int, cred Credential) ([]IssueComment, error)
 	CommentIssue(ctx context.Context, repo Repo, number int, body string, cred Credential) error
 	// RepoSize reports the repository's size in bytes, as reported by
 	// the forge. It is a fast-path pre-check: a repo already over the

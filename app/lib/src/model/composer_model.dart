@@ -1078,10 +1078,25 @@ class ComposerModel extends ChangeNotifier {
   /// and a send refused as a conflict keeps it too. When it does not, the
   /// plain routes run exactly as they did before receipts existed.
   Future<void> send(String text) async {
-    final message = text.trim();
+    final typed = text.trim();
+    // A send carrying only an attachment or a mentioned file has no words.
+    // The bridge refuses a prompt whose text is empty, so chips alone carry
+    // a sentence naming what the person picked beside them. A steer carries
+    // words only (its chips stay for the next prompt), so a steer with no
+    // words sends nothing rather than a sentence about chips it does not
+    // carry.
+    final carriesChips = _attachments.isNotEmpty || _mentions.isNotEmpty;
+    final message = typed.isEmpty && carriesChips && !_running
+        ? chipWords(
+            attachments: _attachments.length,
+            mentions: _mentions.length,
+          )
+        : typed;
     // One send at a time. Two taps a frame apart would both read `_running`
     // false and post two prompts, and the second is not a steer of the first.
-    if (message.isEmpty || _readOnly || _limitedTo != null || _sending) return;
+    if (message.isEmpty || _readOnly || _limitedTo != null || _sending) {
+      return;
+    }
     _sending = true;
     try {
       // "/name args" is a command, not a turn: pressing Enter on it runs the
@@ -1089,7 +1104,7 @@ class ComposerModel extends ChangeNotifier {
       // does. Which method runs it depends on its kind: a prompt command is a
       // turn the agent would refuse through session/command, so its body is the
       // turn's text and what followed its name is appended to it.
-      final line = parseCommandLine(message);
+      final line = message.isEmpty ? null : parseCommandLine(message);
       if (line != null && offersCommands) {
         // The list is asked for if the menu has not loaded it yet: dispatching
         // by kind is only possible once the command is known.
@@ -1109,6 +1124,21 @@ class ComposerModel extends ChangeNotifier {
     } finally {
       _sending = false;
     }
+  }
+
+  /// The words a send with chips and no typed text carries: the bridge
+  /// refuses a prompt whose text is empty, and the chips travel beside it.
+  ///
+  /// It names what the person picked, so the turn reads as a sentence and the
+  /// bubble that says the message was sent says the same words.
+  static String chipWords({required int attachments, required int mentions}) {
+    String files(int count) => count == 1 ? 'file' : 'files';
+    if (attachments > 0 && mentions > 0) {
+      return 'Look at the attached ${files(attachments)} and mentioned '
+          '${files(mentions)}.';
+    }
+    if (attachments > 0) return 'Look at the attached ${files(attachments)}.';
+    return 'Look at the mentioned ${files(mentions)}.';
   }
 
   /// Posts [message] as a turn or a steer, clearing [clearLine] once the bridge

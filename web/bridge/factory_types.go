@@ -92,6 +92,9 @@ type (
 	// contract.FactoryVerificationProfileView: one host-advertised profile a
 	// draft or revision may select, without its command or path.
 	FactoryVerificationProfileView = contract.FactoryVerificationProfileView
+	// FactoryIssueRef is contract.FactoryIssueRef: the forge issue a draft was
+	// planned from.
+	FactoryIssueRef = contract.FactoryIssueRef
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.
@@ -296,6 +299,15 @@ type (
 	// FactoryProviderPoolRoute is contract.FactoryProviderPoolRoute: one route
 	// of a pool, a canonical model ref and an optional thinking level.
 	FactoryProviderPoolRoute = contract.FactoryProviderPoolRoute
+	// FactoryModelGroup is contract.FactoryModelGroup: one model at several
+	// providers.
+	FactoryModelGroup = contract.FactoryModelGroup
+	// FactoryGroupModel is contract.FactoryGroupModel: one provider's model in
+	// a group.
+	FactoryGroupModel = contract.FactoryGroupModel
+	// FactoryPoolGroup is contract.FactoryPoolGroup: a group a pool draws its
+	// routes from.
+	FactoryPoolGroup = contract.FactoryPoolGroup
 	// FactoryProviderBudget is contract.FactoryProviderBudget: the host-scoped
 	// turn and request caps of one provider profile.
 	FactoryProviderBudget = contract.FactoryProviderBudget

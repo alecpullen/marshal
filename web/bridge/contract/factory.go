@@ -357,6 +357,10 @@ type FactoryConfig struct {
 	// allowance stop reaches a person. It is optional and omitted when unset,
 	// so a configuration written before escalation existed keeps its bytes.
 	Escalation *FactoryEscalation `json:"escalation,omitempty"`
+	// ImplementerFollows and ReviewerFollows say the role follows the default,
+	// so a new default reaches it (G6). The daemon writes them.
+	ImplementerFollows bool `json:"implementerFollows,omitempty"`
+	ReviewerFollows    bool `json:"reviewerFollows,omitempty"`
 }
 
 // FactoryEscalation is the budget the factory spends before a convergence or
@@ -481,12 +485,29 @@ type FactoryNitSecondLook struct {
 	Raised  bool    `json:"raised"`
 }
 
+// FactoryIssueRef is the forge issue a draft was planned from.
+type FactoryIssueRef struct {
+	RepoID string `json:"repoId"`
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	URL    string `json:"url,omitempty"`
+	// Digest is a SHA-256 of the title and the body as they were planned.
+	Digest string `json:"digest,omitempty"`
+	// Comments is how many comments there were.
+	Comments int `json:"comments,omitempty"`
+	// Closes says this draft's pull request closes the issue. A draft that is
+	// only part of the work leaves it false.
+	Closes bool `json:"closes,omitempty"`
+}
+
 type FactoryCreate struct {
 	RequestID string        `json:"requestId"`
 	Title     string        `json:"title"`
 	Plan      string        `json:"plan"`
 	Spec      string        `json:"spec"`
 	Config    FactoryConfig `json:"config"`
+	// Issue is the issue this draft was planned from.
+	Issue *FactoryIssueRef `json:"issue,omitempty"`
 	// EditSnapshot is the reviewed selection a planner handoff bound to this
 	// draft. It is optional and absent on every draft a Studio surface creates,
 	// so those journals keep their bytes. The field is a pointer because
@@ -549,6 +570,9 @@ type FactoryCreate struct {
 	// CrewChoice is which roles a person chose before the draft existed. The
 	// daemon sets it from a thread's card. It is never read from a request.
 	CrewChoice *FactoryCrewChoice `json:"-"`
+	// BriefAnswered are the ids of Brief's decisions a person answered. The
+	// daemon sets it from a thread's answers. It is never read from a request.
+	BriefAnswered []string `json:"-"`
 }
 
 type FactoryApproval struct {
@@ -2446,7 +2470,7 @@ type FactoryRefusalView struct {
 // Key is a submission's plan key, and is empty for a create or a replacement.
 // Config is the resolved configuration with the host's project root blanked,
 // and Sources names the layer each inheritable field came from: `request`,
-// `projectFactoryDefaults`, `projectAgentDefaults` or `unset`. Needs and
+// `projectFactoryDefaults`, `projectAgentDefaults`, `hostDefaults` or `unset`. Needs and
 // NotAlongside are the edges as they would be written: an item id, or
 // `key:<key>` for another plan of the same submission, which a dry run cannot
 // resolve to an id because nothing has been written.
@@ -2495,7 +2519,8 @@ type FactoryDryRunResult struct {
 // layer that filled it.
 //
 // Source is the vocabulary a dry run reports, so a client reads one set of
-// words from both: `projectFactoryDefaults`, `projectAgentDefaults` or `unset`.
+// words from both: `projectFactoryDefaults`, `projectAgentDefaults`,
+// `hostDefaults` or `unset`.
 // Value is absent when no layer states the field, which is exactly the case a
 // draft has to fill itself (FactoryRequiredField). A stored default that does
 // not validate is reported with Problem instead of a value: the sentence is the
@@ -2754,6 +2779,37 @@ type FactoryHostSettings struct {
 	// QuickDecisions names the model that answers small yes/no questions for
 	// the factory. Nil means none is chosen.
 	QuickDecisions *FactoryQuickDecisions `json:"quickDecisions,omitempty"`
+
+	// ModelGroups are the named models sold by several providers (model groups
+	// G1). Omitted when empty, so a host that never wrote one keeps its bytes.
+	ModelGroups []FactoryModelGroup `json:"modelGroups,omitempty"`
+	// DefaultImplementerPool and DefaultReviewerPool are who builds and who
+	// reviews in a project whose own defaults do not say (G5).
+	DefaultImplementerPool string `json:"defaultImplementerPool,omitempty"`
+	DefaultReviewerPool    string `json:"defaultReviewerPool,omitempty"`
+}
+
+// FactoryModelGroup is one model at several providers (model groups G1).
+type FactoryModelGroup struct {
+	Name   string              `json:"name"`
+	Models []FactoryGroupModel `json:"models"`
+	// InOrder keeps the providers in the order a pool lists them. Absent shares
+	// the work between them (model groups G18).
+	InOrder bool `json:"inOrder,omitempty"`
+}
+
+// FactoryGroupModel is one provider's model in a group. Build is what the
+// provider named when a person added it (G3), "" when it named nothing.
+type FactoryGroupModel struct {
+	Model string `json:"model"`
+	Build string `json:"build,omitempty"`
+}
+
+// FactoryPoolGroup is a group a pool draws its routes from, with the effort its
+// models run at. "" is each model's own default.
+type FactoryPoolGroup struct {
+	Name     string `json:"name"`
+	Thinking string `json:"thinking,omitempty"`
 }
 
 // FactoryQuickDecisions is a decision model and the one to try when it does
@@ -2797,6 +2853,9 @@ type FactoryProviderPool struct {
 	// with no order follows the pool's own order and its providers' Priorities
 	// (priority routing R15, R16).
 	Orders map[string][]string `json:"orders,omitempty"`
+	// Groups are the model groups this pool draws from, first to last. When it
+	// has any, Routes is written by the daemon and holds their models.
+	Groups []FactoryPoolGroup `json:"groups,omitempty"`
 }
 
 // FactoryProviderBudget caps one provider profile's factory work. Turns is the
@@ -3241,6 +3300,92 @@ type FactoryCompletion struct {
 	Records    []FactoryCompletionRecord `json:"records,omitempty"`
 	Batch      *FactoryMergeBatch        `json:"batch,omitempty"`
 	StopState  string                    `json:"stopState,omitempty"` // requested, stopped, failed, unknown
+	// Stack is the stack merge this item is part of, the newest one.
+	Stack *FactoryStackMerge `json:"stack,omitempty"`
+}
+
+// FactoryStackMerge is one person's approval to merge several items in order.
+// Every item it covers holds its own copy: ID, By, At, Strategy and Items are
+// the same in all of them, and the rest is about the item that holds it.
+type FactoryStackMerge struct {
+	ID       string                  `json:"id"`
+	By       string                  `json:"by"`
+	At       time.Time               `json:"at"`
+	Strategy string                  `json:"strategy"`
+	Items    []FactoryStackMergeItem `json:"items"` // the first merges first
+	// Revision is the approved revision the person saw.
+	Revision int `json:"revision"`
+	// AfterEffect is the item's newest step when the person pressed. Only
+	// mechanical steps may follow it.
+	AfterEffect string                 `json:"afterEffect,omitempty"`
+	State       FactoryStackMergeState `json:"state"`
+	// Reason says why a stopped one stopped, in one sentence.
+	Reason string `json:"reason,omitempty"`
+}
+
+// FactoryStackMergeItem names one item of the stack and its pull request.
+type FactoryStackMergeItem struct {
+	ItemID string `json:"itemId"`
+	Title  string `json:"title"`
+	Number int    `json:"number"`
+}
+
+// FactoryStackMergeState is where the approval stands for one item.
+type FactoryStackMergeState string
+
+const (
+	FactoryStackMergeWaiting FactoryStackMergeState = "waiting" // for the items before it, or its own rebase and checks
+	FactoryStackMergeMerging FactoryStackMergeState = "merging" // its merge batch was authorized
+	FactoryStackMergeMerged  FactoryStackMergeState = "merged"
+	FactoryStackMergeStopped FactoryStackMergeState = "stopped"
+)
+
+// FactoryStackPreview is GET /api/factory/items/{id}/merge-stack: what a press
+// on this item covers, in merge order.
+type FactoryStackPreview struct {
+	// Rows are the unmerged items it builds on, the item itself, and the ready
+	// items built on it.
+	Rows []FactoryStackPreviewRow `json:"rows"`
+	// Blocked says why nothing can be pressed, "" when it can. A stack of one
+	// item is blocked.
+	Blocked string `json:"blocked,omitempty"`
+}
+
+// FactoryStackPreviewRow is one item of the preview.
+type FactoryStackPreviewRow struct {
+	ItemID   string   `json:"itemId"`
+	Title    string   `json:"title"`
+	Version  uint64   `json:"version"`
+	Number   int      `json:"number"`
+	URL      string   `json:"url,omitempty"`
+	HeadSHA  string   `json:"headSha"`
+	Needs    []string `json:"needs,omitempty"` // rows that have to merge before it
+	Checks   string   `json:"checks"`          // passed, pending, failed or none
+	Findings int      `json:"findings"`        // open findings the review left
+	// Blocked says why this row cannot be part of the press, "" when it can.
+	Blocked string `json:"blocked,omitempty"`
+}
+
+// FactoryStackMergeRequest is POST /api/factory/merge-stack. Items are in merge
+// order and complete: an item whose need has not merged comes after that need.
+type FactoryStackMergeRequest struct {
+	RequestID string                   `json:"requestId"`
+	Strategy  string                   `json:"strategy"`
+	Items     []FactoryStackMergeEntry `json:"items"`
+}
+
+// FactoryStackMergeEntry is one item as the person saw it.
+type FactoryStackMergeEntry struct {
+	ItemID          string `json:"itemId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+	HeadSHA         string `json:"headSha"`
+}
+
+// FactoryStackMergeAnswer answers both routes that write: the items as they
+// are now, in merge order.
+type FactoryStackMergeAnswer struct {
+	ID    string        `json:"id"`
+	Items []FactoryItem `json:"items"`
 }
 
 // FactoryUsageWindow is the bounded time window a usage report covers.

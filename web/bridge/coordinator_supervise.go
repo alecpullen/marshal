@@ -191,6 +191,7 @@ func (s *Server) coordinatorSuperviseOnce(ctx context.Context) {
 		// still deliver their waiting messages.
 		s.threadPass(ctx)
 		s.threadFollowPass(ctx, s.coordinatorNow())
+		s.issuePlanPass(ctx)
 		return
 	}
 	// The primary conversation's agent is ensured first: at start-up, after the
@@ -202,6 +203,7 @@ func (s *Server) coordinatorSuperviseOnce(ctx context.Context) {
 	// hands the message over once.
 	s.threadPass(ctx)
 	s.threadFollowPass(ctx, s.coordinatorNow())
+	s.issuePlanPass(ctx)
 	// A decision whose facts have moved is settled here rather than left with
 	// buttons that no longer mean anything (D14): the pass re-reads the basis of
 	// every open one, which costs the factory a read and no model a turn.

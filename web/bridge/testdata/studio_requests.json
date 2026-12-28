@@ -102,6 +102,15 @@
     ]
   },
   {
+    "method": "answerThreadQuestions",
+    "http": "POST",
+    "path": "/api/threads/thread-1/questions/set-1/answers",
+    "query": [],
+    "body": [
+      "answers"
+    ]
+  },
+  {
     "method": "applySkillDraft",
     "http": "POST",
     "path": "/api/library/skills/drafts/apply",
@@ -765,6 +774,16 @@
     ]
   },
   {
+    "method": "dropIssuePlan",
+    "http": "POST",
+    "path": "/api/issue-plans/drop",
+    "query": [],
+    "body": [
+      "number",
+      "projectId"
+    ]
+  },
+  {
     "method": "dropMarshalCommitment",
     "http": "POST",
     "path": "/api/marshal/commitments/commitment-1/drop",
@@ -1085,6 +1104,13 @@
     "body": []
   },
   {
+    "method": "factoryStackPreview",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/merge-stack",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "factoryStatuses",
     "http": "GET",
     "path": "/api/factory/statuses",
@@ -1260,6 +1286,15 @@
     ]
   },
   {
+    "method": "issuePlans",
+    "http": "GET",
+    "path": "/api/issue-plans",
+    "query": [
+      "projectId"
+    ],
+    "body": []
+  },
+  {
     "method": "issueWebhookSecret",
     "http": "POST",
     "path": "/api/repos/repo-1/webhook-secret",
@@ -1338,6 +1373,17 @@
     "query": [],
     "body": [
       "commitMessage"
+    ]
+  },
+  {
+    "method": "mergeFactoryStack",
+    "http": "POST",
+    "path": "/api/factory/merge-stack",
+    "query": [],
+    "body": [
+      "items",
+      "requestId",
+      "strategy"
     ]
   },
   {
@@ -1504,6 +1550,16 @@
     "path": "/api/pending",
     "query": [],
     "body": []
+  },
+  {
+    "method": "planIssue",
+    "http": "POST",
+    "path": "/api/issue-plans",
+    "query": [],
+    "body": [
+      "number",
+      "projectId"
+    ]
   },
   {
     "method": "planSnapshot",
@@ -2495,6 +2551,15 @@
     ]
   },
   {
+    "method": "similarModels",
+    "http": "GET",
+    "path": "/api/models/similar",
+    "query": [
+      "model"
+    ],
+    "body": []
+  },
+  {
     "method": "skillDrafts",
     "http": "GET",
     "path": "/api/library/skills/drafts",
@@ -2617,6 +2682,13 @@
     "method": "stopCoordinatorTask",
     "http": "POST",
     "path": "/api/coordinator/tasks/task-1/stop",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "stopFactoryStack",
+    "http": "POST",
+    "path": "/api/factory/merge-stack/stack-1/stop",
     "query": [],
     "body": []
   },

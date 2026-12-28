@@ -218,6 +218,34 @@ func TestConfigGetIncludesSlotsOverridesAndDiscoveredCache(t *testing.T) {
 	}
 }
 
+// TestConfigGetServesAModelsBuild pins that a model's provider-supplied name
+// and build reach the bridge through config/get.
+func TestConfigGetServesAModelsBuild(t *testing.T) {
+	t.Setenv("MARSHAL_DATA_DIR", t.TempDir())
+	m := newConfigTestManager(t)
+	seedProvider(t, m)
+
+	pc := config.ProviderConfig{Type: "ollama", BaseURL: "http://localhost:11434"}
+	cache := modelcache.Load(config.DataDir(m.home))
+	cache.Providers["local"] = modelcache.Entry{
+		ConfigHash: modelcache.HashProvider(pc),
+		Models: []schema.ModelInfo{{
+			ID:    "deepseek-v4.1-flash-1214",
+			Name:  "DeepSeek V4.1 Flash 1214",
+			Build: "deepseek/deepseek-v4.1-flash-1214",
+		}},
+		FetchedAt: time.Now(),
+	}
+	if err := modelcache.Save(config.DataDir(m.home), cache); err != nil {
+		t.Fatalf("seed model cache: %v", err)
+	}
+
+	found := cfgGet(t, m).Discovered["local"]
+	if len(found) != 1 || found[0].Name != "DeepSeek V4.1 Flash 1214" || found[0].Build != "deepseek/deepseek-v4.1-flash-1214" {
+		t.Fatalf("discovered = %+v, want the model's name and build", found)
+	}
+}
+
 // TestConfigGetDiscoveredLevelsUseTheModelOverride pins that discovered
 // thinking levels come from the same resolver the daemon validates an effort
 // with, override included: a menu offering these levels must not offer a level

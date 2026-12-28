@@ -348,6 +348,18 @@ class FleetStore extends ChangeNotifier {
   /// still connecting: nothing has been heard from it yet.
   HostReach reach(String host) => _ownerOf(host)?.reach ?? HostReach.connecting;
 
+  /// Whether [host] answers now, for a conversation's status line: a host
+  /// that is live, still being found (connecting) or merely quiet (stale —
+  /// its connection stands) counts, as does a host whose proxy refused it
+  /// (signed out: a refusal is an answer, and its own screen says so) and one
+  /// the Studio has not listed yet. Only a host that has stopped answering —
+  /// unreachable — does not.
+  bool hostAnswers(String host) {
+    final view = hosts.where((each) => each.name == host).firstOrNull;
+    if (view != null) return view.answers;
+    return reach(host) != HostReach.unreachable;
+  }
+
   /// When [host] last said anything, or null when it never has.
   DateTime? lastContact(String host) => _ownerOf(host)?.lastContact;
 
@@ -727,6 +739,16 @@ class FleetStore extends ChangeNotifier {
       if (_disposed || !_isCurrentOwner(owner)) return;
       _followState(owner.name, stream.state.value);
     };
+    // A host's reach is part of what this store exposes to the pages that
+    // read it (a thread's status line, a watch's reconnecting words), so a
+    // reach transition is a change of what the store holds.
+    void reachChanged() {
+      if (_disposed || !_isCurrentOwner(owner)) return;
+      notifyListeners();
+    }
+
+    owner.addListener(reachChanged);
+    wiring.unlistenReach = () => owner.removeListener(reachChanged);
     _wiring[owner.name] = wiring;
     wiring.state.addListener(wiring.listen!);
     if (wiring.streamState != StreamState.connecting) {
@@ -1402,6 +1424,9 @@ class _HostWiring {
   /// The store's listener on [state], kept so it can be taken off again.
   VoidCallback? listen;
 
+  /// Takes the store's reach listener off its host again.
+  VoidCallback? unlistenReach;
+
   /// The stream's state as of the last notification.
   StreamState streamState;
 
@@ -1415,6 +1440,8 @@ class _HostWiring {
     bootstrap?.cancel();
     events.cancel();
     gaps.cancel();
+    unlistenReach?.call();
+    unlistenReach = null;
     final listen = this.listen;
     if (listen == null) return;
     state.removeListener(listen);
@@ -1534,6 +1561,11 @@ class HostView {
 
   /// Whether the host is answering now.
   bool get live => reach.name == 'live';
+
+  /// Whether the host answers now for a conversation's status line: live,
+  /// still being found (connecting), quiet (stale — its connection stands) or
+  /// signed out (unauthorized — it answered, with a refusal).
+  bool get answers => reach != HostReach.unreachable;
 
   /// Whether the operator's proxy refused the request for it. A refusal is not
   /// a silence: a screen names the host and says the page is signed out.

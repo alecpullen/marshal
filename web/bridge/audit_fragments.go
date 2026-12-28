@@ -119,6 +119,8 @@ var auditFragments = map[string]auditFragment{
 	"PUT /api/factory/working-drafts/{id}":          {Fragment: "edited a working draft"},
 	"DELETE /api/factory/working-drafts/{id}":       {Fragment: "removed a working draft"},
 	"POST /api/factory/working-drafts/{id}/convert": {Fragment: "started work from a working draft"},
+	"POST /api/factory/merge-stack":                 {Fragment: "merged a stack of work items"},
+	"POST /api/factory/merge-stack/{id}/stop":       {Fragment: "stopped a stack merge"},
 	"POST /api/factory/priority":                    {Fragment: "changed the priority of a work item"},
 	"PUT /api/factory/host-settings":                {Fragment: "changed the factory's host settings"},
 	"POST /api/factory/routes":                      {Fragment: "changed the model routes of work in flight"},
@@ -138,13 +140,14 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/daemon/update/yield":    {Fragment: "yielded a drain"},
 	"POST /api/prune":                  {Fragment: "pruned the disk"},
 	// Threads (threads.go, plan 1).
-	"POST /api/threads":               {Fragment: "started a thread"},
-	"POST /api/threads/{id}/messages": {Fragment: "sent a message to a thread"},
-	"POST /api/threads/{id}/resend":   {Fragment: "sent a thread's failed message again"},
-	"PATCH /api/threads/{id}":         {Fragment: "renamed a thread"},
-	"POST /api/threads/{id}/open":     {Fragment: "opened a thread"},
-	"POST /api/threads/{id}/close":    {Fragment: "closed a thread"},
-	"DELETE /api/threads/{id}":        {Fragment: "deleted a thread"},
+	"POST /api/threads":                              {Fragment: "started a thread"},
+	"POST /api/threads/{id}/messages":                {Fragment: "sent a message to a thread"},
+	"POST /api/threads/{id}/questions/{set}/answers": {Fragment: "answered a thread's questions"},
+	"POST /api/threads/{id}/resend":                  {Fragment: "sent a thread's failed message again"},
+	"PATCH /api/threads/{id}":                        {Fragment: "renamed a thread"},
+	"POST /api/threads/{id}/open":                    {Fragment: "opened a thread"},
+	"POST /api/threads/{id}/close":                   {Fragment: "closed a thread"},
+	"DELETE /api/threads/{id}":                       {Fragment: "deleted a thread"},
 	"POST /api/threads/{id}/ready/{card}/press": {
 		Fragment: "started a thread's plans",
 		ByKind: map[string]string{
@@ -154,6 +157,8 @@ var auditFragments = map[string]auditFragment{
 	},
 	"POST /api/threads/{id}/ready/{card}/crew":  {Fragment: "chose who works on a thread's plan"},
 	"POST /api/threads/{id}/ready/{card}/close": {Fragment: "closed a thread's card"},
+	"POST /api/issue-plans":                     {Fragment: "asked for a plan of an issue"},
+	"POST /api/issue-plans/drop":                {Fragment: "dropped an issue's plan"},
 	// The host forward route is one subtree pattern with no method: a
 	// forwarded request is recorded under the method it arrived with.
 	"POST /api/hosts/":   {Fragment: "forwarded a change to a host"},

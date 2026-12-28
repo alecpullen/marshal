@@ -106,6 +106,39 @@ void main() {
     });
   });
 
+  group('Arrive', () {
+    testWidgets('an arriving row has its full height at once', (tester) async {
+      await pumpKit(
+        tester,
+        const SizedBox(width: 200, child: Arrive(child: _box)),
+      );
+      expect(tester.getSize(find.byType(Arrive)).height, 40);
+      await tester.pump(Motion.base ~/ 2);
+      expect(tester.getSize(find.byType(Arrive)).height, 40);
+      expect(_opacity(tester, Arrive), inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(_opacity(tester, Arrive), 1);
+    });
+
+    testWidgets('under Reduce Motion an arriving row is at rest', (
+      tester,
+    ) async {
+      var done = 0;
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 200,
+          child: Arrive(onDone: () => done++, child: _box),
+        ),
+        reduceMotion: true,
+      );
+      await tester.pump();
+      expect(_opacity(tester, Arrive), 1);
+      expect(tester.hasRunningAnimations, isFalse);
+      expect(done, 1);
+    });
+  });
+
   testWidgets('Appear fades in, and takes a press from the first frame', (
     tester,
   ) async {

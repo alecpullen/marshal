@@ -209,6 +209,13 @@ var factoryReadSurfaces = map[string]factorySurface{
 		StudioOnly: "the background check's status reports the host setting and its suggestion counts; a client reads the review notes through factory_backlog_list with kind notes",
 	},
 
+	// What pressing Merge stack on an item covers, in merge order. A stack
+	// merge is a person's press; an agent merges one item at a time through
+	// factory_merge.
+	"GET /api/factory/items/{id}/merge-stack": {
+		StudioOnly: "a stack merge is a person's press; an agent merges one item at a time through factory_merge",
+	},
+
 	// One item's status is read out of the status tool's answer, which returns
 	// every item's status of the project: the same function derives both (fast
 	// statuses spec D1), so a client asking for one item reads the same set.

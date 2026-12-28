@@ -1230,6 +1230,7 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 		}
 		combinedFeedback += postFeedback
 	}
+
 	if len(result.FilesChanged) > 0 {
 		r.noteProgressChange()
 	}

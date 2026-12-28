@@ -350,6 +350,22 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 		}
 		ps.QuickChecks = &qc
 	}
+	if ps.IssuePlans != nil {
+		ip := *ps.IssuePlans
+		ip.Model = strings.TrimSpace(ip.Model)
+		ip.Thinking = strings.TrimSpace(ip.Thinking)
+		if ip.Model != "" {
+			if _, _, ok := parseBridgeModelRef(ip.Model); !ok {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: issuePlans.model must be a provider/model reference", errInvalidProjectSettings)
+			}
+		} else if ip.Thinking != "" {
+			return ProjectSettings{}, Repo{}, fmt.Errorf("%w: issuePlans.thinking needs issuePlans.model", errInvalidProjectSettings)
+		}
+		if ip.MaxDrafts < 0 || ip.MaxDrafts > 50 {
+			return ProjectSettings{}, Repo{}, fmt.Errorf("%w: issuePlans.maxDrafts must be between 0 and 50", errInvalidProjectSettings)
+		}
+		ps.IssuePlans = &ip
+	}
 	return ps, repo, nil
 }
 
@@ -641,6 +657,7 @@ func (s *Server) putProjectSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		noteRequestChanges(r, settingsChanges("PUT /api/projects/settings", prev, stored))
+		s.scheduleFactoryFollowAfterSettings(prev, stored)
 		writeSettings(w, http.StatusOK, stored)
 		return
 	}
@@ -654,7 +671,24 @@ func (s *Server) putProjectSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteRequestChanges(r, settingsChanges("PUT /api/projects/settings", prev, stored))
+	s.scheduleFactoryFollowAfterSettings(prev, stored)
 	writeSettings(w, http.StatusOK, stored)
+}
+
+// scheduleFactoryFollowAfterSettings starts a follow run when a project
+// settings save changed its factory defaults or its agent routing, so an item
+// whose role follows the default takes the change from its next turn.
+func (s *Server) scheduleFactoryFollowAfterSettings(prev, next ProjectSettings) {
+	if s == nil || s.factory == nil {
+		return
+	}
+	concrete, ok := s.factory.(*factoryAPI)
+	if !ok {
+		return
+	}
+	if factoryRelevantProjectChange(prev, next) {
+		concrete.scheduleFollow()
+	}
 }
 
 func (s *Server) getProjectHealth(w http.ResponseWriter, r *http.Request) {

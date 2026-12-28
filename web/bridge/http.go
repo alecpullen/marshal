@@ -200,6 +200,10 @@ type Server struct {
 	// over it (threads.go). It is nil on a server with no fleet state
 	// directory, and its routes then answer unavailable.
 	threads *threadService
+	// issuePlanMemo is the in-memory memory of the issue-planning pass: the
+	// reason a read of an issue failed and when it may be tried again, and the
+	// forge's issue lists as last read (issue_plans.go).
+	issuePlanMemo issuePlanMemo
 	// coordinatorPeers is the daemon-to-daemon assignment interface: the grants
 	// this daemon issued, the receipts it holds for assignments an origin owns,
 	// and the credentials it holds as an origin (coordinator_peer.go). Its routes
@@ -2060,6 +2064,9 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	if admission.dispatch != nil && !admission.replay {
 		s.marshalWatchPersonSpoke(sessionID, body.RequestID)
 	}
+	// Factory watch keeps its answer to the person's message, so the box shows
+	// it without reading the transcript.
+	admission.dispatch = s.marshalReplyDispatch(reg, sessionID, body.RequestID, admission.dispatch)
 	// A turn blocks until it ends, so the acknowledgement is the admission and
 	// the dispatch runs on its own goroutine.
 	s.answerSend(w, admission, contract.SendOperationPrompt, true)
@@ -2879,7 +2886,11 @@ func (s *Server) listRepoIssues(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, issues)
+	out := make([]contract.RepoIssue, 0, len(issues))
+	for _, issue := range issues {
+		out = append(out, repoIssueOf(issue))
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // spawnFromIssue turns one issue into a submission.

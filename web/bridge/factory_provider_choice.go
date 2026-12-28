@@ -114,7 +114,8 @@ func factoryPoolOrderFor(settings FactoryHostSettings, name, tier string) []stri
 
 // factoryPlanPoolRoutes is the order a turn of tier tries its approved routes
 // in (R2 to R6, R15 to R18). A route may appear twice: once at full speed, and
-// once as extra work. It never adds a route the approval did not freeze.
+// once as extra work. It never adds a route the approval did not freeze; a new
+// default reaches an item as a new route-only approval from factory_follow.go.
 //
 // When order applies, it replaces the priorities filter and the pool's own
 // order with the routes it names, in its order (R15 to R17). Otherwise the
@@ -230,6 +231,37 @@ func factoryPoolChoiceReason(tier, missed string, extra bool) string {
 		return tier + " priority, " + missed + " had no room"
 	}
 	return tier + " priority"
+}
+
+// factoryPoolShareReason is the reason of a turn sharing decided (G17): it
+// stayed with the provider it used, or took the one with the most of today's
+// share left.
+func factoryPoolShareReason(tier string, stayed bool) string {
+	if stayed {
+		return tier + " priority, stays with the provider it used"
+	}
+	return tier + " priority, most of today's share left"
+}
+
+// factoryPlannedRouteHasRoom reports whether the selector would take plan now:
+// its profile is not held, is not at its turn cap, and a full-speed route also
+// needs a full-speed lane free.
+func factoryPlannedRouteHasRoom(plan factoryPlannedRoute, capacity map[string]factoryPoolCapacity, now time.Time) bool {
+	profile := factoryPoolRouteProfile(plan.Route)
+	if profile == "" {
+		return false
+	}
+	c := capacity[profile]
+	if c.Held || now.Before(c.Until) {
+		return false
+	}
+	if c.Turns > 0 && c.Reserved >= c.Turns {
+		return false
+	}
+	if plan.FullSpeed && c.FullSpeed > 0 && c.Reserved >= c.FullSpeed {
+		return false
+	}
+	return true
 }
 
 // factoryMaySpill answers whether an ordinary turn may run on a metered

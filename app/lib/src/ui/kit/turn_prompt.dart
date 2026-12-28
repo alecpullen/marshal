@@ -1,11 +1,10 @@
-import 'dart:async';
-
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
 
 import 'cut_text.dart';
 import 'hairline.dart';
+import 'status_line.dart';
 
 /// Marks words a transcript row draws that are not part of what it copies, so a
 /// selection neither starts in them nor highlights them.
@@ -78,9 +77,11 @@ class TurnPrompt extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final speaker = this.speaker;
-    // Words drawn under a pending message are its own.
+    // Words drawn under a message are its own: it takes its bottom spacing
+    // from them instead.
     final followed =
-        context.dependOnInheritedWidgetOfExactType<_Followed>()?.words ?? false;
+        context.dependOnInheritedWidgetOfExactType<PromptFollowed>()?.words ??
+        false;
     if (speaker != null) {
       return Padding(
         padding: EdgeInsets.only(bottom: followed ? 0 : Space.s12),
@@ -144,14 +145,15 @@ class TurnPrompt extends StatelessWidget {
   }
 }
 
-/// Tells a [TurnPrompt] that words about it are drawn under it.
-class _Followed extends InheritedWidget {
-  const _Followed({required this.words, required super.child});
+/// Tells a [TurnPrompt] that words about it are drawn under it, so it takes
+/// its bottom spacing from them instead of adding its own.
+class PromptFollowed extends InheritedWidget {
+  const PromptFollowed({super.key, required this.words, required super.child});
 
   final bool words;
 
   @override
-  bool updateShouldNotify(_Followed old) => old.words != words;
+  bool updateShouldNotify(PromptFollowed old) => old.words != words;
 }
 
 /// What the agent said, in a chat: its bubble on the left, outlined on `card`
@@ -204,13 +206,13 @@ class AgentBubble extends StatelessWidget {
 /// [message] as it will be drawn, what is happening to it under it, and, when
 /// it [failed], a way to put it away. The one look for a message not yet
 /// sent or not sent, wherever it is shown (design-system.md §5).
-class PendingMessage extends StatefulWidget {
+class PendingMessage extends StatelessWidget {
   const PendingMessage({
     super.key,
     required this.message,
     this.bubble = true,
     this.status,
-    this.slow,
+    this.tick = false,
     this.failed = false,
     this.details = const [],
     this.actions = const [],
@@ -224,8 +226,8 @@ class PendingMessage extends StatefulWidget {
   /// What is happening, said at once.
   final String? status;
 
-  /// What is said only once it has taken more than a second.
-  final String? slow;
+  /// Whether the status carries the tick of a message that was taken.
+  final bool tick;
 
   final bool failed;
 
@@ -237,45 +239,17 @@ class PendingMessage extends StatefulWidget {
   final List<Widget> actions;
 
   @override
-  State<PendingMessage> createState() => _PendingMessageState();
-}
-
-class _PendingMessageState extends State<PendingMessage> {
-  Timer? _timer;
-  bool _late = false;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.slow == null) return;
-    _timer = Timer(const Duration(seconds: 1), () {
-      if (mounted) setState(() => _late = true);
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final e = Ember.of(context);
-    final status = widget.status ?? (_late ? widget.slow : null);
-    final side = widget.bubble
-        ? CrossAxisAlignment.end
-        : CrossAxisAlignment.start;
-    final words =
-        status != null ||
-        widget.details.isNotEmpty ||
-        widget.actions.isNotEmpty;
+    final status = this.status;
+    final side = bubble ? CrossAxisAlignment.end : CrossAxisAlignment.start;
+    final words = status != null || details.isNotEmpty || actions.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
           padding: const EdgeInsets.only(bottom: Space.s4),
-          child: _Followed(words: words, child: widget.message),
+          child: PromptFollowed(words: words, child: message),
         ),
         if (words)
           MetaData(
@@ -288,22 +262,20 @@ class _PendingMessageState extends State<PendingMessage> {
                   // The words and what can be done share a line where there
                   // is room, so a failed message takes little of a phone.
                   Wrap(
-                    alignment: widget.bubble
-                        ? WrapAlignment.end
-                        : WrapAlignment.start,
+                    alignment: bubble ? WrapAlignment.end : WrapAlignment.start,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     spacing: Space.s8,
                     runSpacing: Space.s4,
                     children: [
                       if (status != null)
-                        Text(
-                          status,
-                          style: e.small.tint(widget.failed ? e.err : e.muted),
-                        ),
-                      ...widget.actions,
+                        if (failed)
+                          Text(status, style: e.small.tint(e.err))
+                        else
+                          SentMark(status, tick: tick),
+                      ...actions,
                     ],
                   ),
-                  for (final line in widget.details)
+                  for (final line in details)
                     Text(line, style: e.small.tint(e.muted)),
                 ],
               ),

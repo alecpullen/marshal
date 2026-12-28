@@ -44,6 +44,11 @@ type HookDefinition struct {
 	Enabled     *bool
 	TimeoutMS   *int
 	Invalid     string
+
+	// unknown keeps the row's unrecognised settings (the reason an otherwise
+	// legacy-shaped row is invalid) so a save writes them back instead of
+	// dropping them and turning the rejected row into an active one on reload.
+	unknown map[string]any
 }
 
 func hookBoolPtr(v bool) *bool       { return &v }
@@ -86,14 +91,19 @@ func legacyProjectable(entry fileHookEntry, raw map[string]any) (HookConfig, boo
 	if entry.Matcher != nil {
 		matcher = *entry.Matcher
 	}
+	if event == "turn_end" && matcher != "" {
+		return HookConfig{}, false
+	}
 	if matcher != "" {
 		if err := validateToolMatcher(matcher); err != nil {
 			return HookConfig{}, false
 		}
 	}
+	// Older Marshal versions wrote timeout_ms = 0 for a default timeout; for
+	// an anonymous legacy row that is the same as omitting the key.
 	timeout := 0
 	if entry.TimeoutMS != nil {
-		if *entry.TimeoutMS <= 0 {
+		if *entry.TimeoutMS < 0 {
 			return HookConfig{}, false
 		}
 		timeout = *entry.TimeoutMS
@@ -170,13 +180,27 @@ func captureHookLayer(file configFile, source, filePath string) (HookLayer, bool
 	if re, ok := raw["entries"].([]any); ok {
 		rawEntries = re
 	}
+	if file.Hooks.Entries != nil {
+		// Keep authored presence: entries = [] is a replacement that shadows
+		// the other source's legacy entries, unlike an absent entries key.
+		layer.Entries = []HookDefinition{}
+	}
 	for i, entry := range file.Hooks.Entries {
 		def := hookDefinitionFromEntry(entry)
+		// Legacy anonymous rows may carry the default timeout written as 0 by
+		// older versions; treat it as unset so the row stays projectable.
+		if def.ID == "" && isLegacyShape(def) && def.TimeoutMS != nil && *def.TimeoutMS == 0 {
+			def.TimeoutMS = nil
+		}
 		var reasons []string
 		if i < len(rawEntries) {
 			if tbl, ok := rawEntries[i].(map[string]any); ok {
 				for _, key := range sortedRawKeys(tbl) {
 					if !hookEntryKeys[key] {
+						if def.unknown == nil {
+							def.unknown = map[string]any{}
+						}
+						def.unknown[key] = tbl[key]
 						reasons = append(reasons, fmt.Sprintf("unknown setting %q", key))
 					}
 				}
@@ -477,10 +501,19 @@ func encodeHookLayer(layer HookLayer) *fileHooks {
 		}
 		nonEmpty = true
 	}
-	if len(layer.Entries) > 0 {
+	if layer.Entries != nil {
 		out.Entries = make([]fileHookEntry, 0, len(layer.Entries))
+		out.entryUnknown = make([]map[string]any, 0, len(layer.Entries))
 		for _, def := range layer.Entries {
 			out.Entries = append(out.Entries, encodeHookDefinition(def))
+			var extra map[string]any
+			if len(def.unknown) > 0 {
+				extra = make(map[string]any, len(def.unknown))
+				for k, v := range def.unknown {
+					extra[k] = v
+				}
+			}
+			out.entryUnknown = append(out.entryUnknown, extra)
 		}
 		nonEmpty = true
 	}
@@ -488,6 +521,51 @@ func encodeHookLayer(layer HookLayer) *fileHooks {
 		return nil
 	}
 	return out
+}
+
+// marshalConfigFile marshals file, re-injecting any hook entry unknown
+// settings that entryUnknown carries so an invalid row keeps its rejection
+// cause across a save. Files without unknown hook entry keys marshal through
+// the typed mirror unchanged.
+func marshalConfigFile(file *configFile) ([]byte, error) {
+	data, err := toml.Marshal(file)
+	if err != nil {
+		return nil, err
+	}
+	if file.Hooks == nil || len(file.Hooks.entryUnknown) == 0 {
+		return data, nil
+	}
+	hasUnknown := false
+	for _, extra := range file.Hooks.entryUnknown {
+		if len(extra) > 0 {
+			hasUnknown = true
+			break
+		}
+	}
+	if !hasUnknown {
+		return data, nil
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	hooks, _ := doc["hooks"].(map[string]any)
+	entries, _ := hooks["entries"].([]any)
+	for i, extra := range file.Hooks.entryUnknown {
+		if len(extra) == 0 || i >= len(entries) {
+			continue
+		}
+		row, ok := entries[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		for key, val := range extra {
+			if _, exists := row[key]; !exists {
+				row[key] = val
+			}
+		}
+	}
+	return toml.Marshal(doc)
 }
 
 func encodeHookDefinition(def HookDefinition) fileHookEntry {
@@ -592,7 +670,7 @@ func SaveHooks(path string, layer HookLayer) error {
 
 	file.Hooks = encodeHookLayer(layer)
 
-	data, err := toml.Marshal(&file)
+	data, err := marshalConfigFile(&file)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
@@ -657,18 +735,260 @@ func atomicWriteConfig(path string, data []byte) error {
 	return nil
 }
 
-// applyHookLayerForSave writes the requested source's hooks layer into the
-// file mirror. When layers are present but this source has none, the file's
-// loaded hooks table is left untouched so absence and the other scope's
-// settings are preserved.
-func applyHookLayerForSave(file *configFile, layers []HookLayer, source string) {
-	if len(layers) == 0 {
-		return
+// legacyProjectableDefinition reports whether def is an anonymous old-style
+// row that belongs to the flattened HooksConfig.Entries projection.
+func legacyProjectableDefinition(def HookDefinition) (HookConfig, bool) {
+	if def.Invalid != "" || def.ID != "" || !isLegacyShape(def) {
+		return HookConfig{}, false
 	}
-	for _, layer := range layers {
-		if normalizeHookSource(layer.Source) == source {
-			file.Hooks = encodeHookLayer(layer)
-			return
+	if def.Command == "" || (def.Event != "pre_tool_use" && def.Event != "turn_end") {
+		return HookConfig{}, false
+	}
+	if def.Event == "turn_end" && def.Matcher != "" {
+		return HookConfig{}, false
+	}
+	if def.Matcher != "" {
+		if err := validateToolMatcher(def.Matcher); err != nil {
+			return HookConfig{}, false
 		}
 	}
+	timeout := 0
+	if def.TimeoutMS != nil {
+		if *def.TimeoutMS < 0 {
+			return HookConfig{}, false
+		}
+		timeout = *def.TimeoutMS
+	}
+	return HookConfig{Event: def.Event, Matcher: def.Matcher, Command: def.Command, TimeoutMS: timeout}, true
+}
+
+// hookDefinitionFromConfig converts a legacy projection row back to a
+// definition for writing to the file. An unset timeout (0) is omitted so the
+// row reloads as a legacy entry instead of an invalid one.
+func hookDefinitionFromConfig(h HookConfig) HookDefinition {
+	def := HookDefinition{Event: h.Event, Matcher: h.Matcher, Command: h.Command}
+	if h.TimeoutMS > 0 {
+		def.TimeoutMS = hookIntPtr(h.TimeoutMS)
+	}
+	return def
+}
+
+// hookLayerProjection recomputes the flattened legacy projection from
+// load-time layers, mirroring merge.go's [hooks] handling: global first, then
+// a project entries list replacing it.
+func hookLayerProjection(layers []HookLayer) (entries []HookConfig, failClosed bool) {
+	var global, project *HookLayer
+	for i := range layers {
+		l := layers[i]
+		switch normalizeHookSource(l.Source) {
+		case "global":
+			global = &l
+		case "project":
+			project = &l
+		}
+	}
+	if global != nil {
+		if global.FailClosed != nil {
+			failClosed = *global.FailClosed
+		}
+		if global.Entries != nil {
+			entries = hookLayerLegacyRows(*global)
+		}
+	}
+	if project != nil {
+		if project.FailClosed != nil {
+			failClosed = *project.FailClosed
+		}
+		if project.Entries != nil {
+			entries = hookLayerLegacyRows(*project)
+		}
+	}
+	return entries, failClosed
+}
+
+// hookLayerLegacyRows projects one layer's legacy-shaped rows into the
+// flattened legacy shape, skipping anything the projection cannot express.
+func hookLayerLegacyRows(l HookLayer) []HookConfig {
+	var out []HookConfig
+	for _, def := range l.Entries {
+		if hc, ok := legacyProjectableDefinition(def); ok {
+			out = append(out, hc)
+		}
+	}
+	return out
+}
+
+func hookConfigCounts(rows []HookConfig) map[HookConfig]int {
+	if len(rows) == 0 {
+		return nil
+	}
+	counts := make(map[HookConfig]int, len(rows))
+	for _, h := range rows {
+		counts[h]++
+	}
+	return counts
+}
+
+func hookConfigsEqual(a, b []HookConfig) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// hookRowDelta returns the rows removed from loaded to reach current and the
+// rows added, each as a multiset, so duplicate rows stay distinguishable.
+func hookRowDelta(loaded, current []HookConfig) (removed, added []HookConfig) {
+	unmatched := func(rows, other []HookConfig) []HookConfig {
+		counts := hookConfigCounts(other)
+		var out []HookConfig
+		for _, h := range rows {
+			if counts[h] > 0 {
+				counts[h]--
+				continue
+			}
+			out = append(out, h)
+		}
+		return out
+	}
+	removed = unmatched(loaded, current)
+	added = unmatched(current, loaded)
+	return removed, added
+}
+
+// reconcileHookEntries applies legacy-projection edits to a layer's existing
+// entries without disturbing identified, extended, disabled or invalid rows
+// that the projection cannot express. New rows are inserted at the position
+// of the legacy rows they replace, or appended when there are none.
+func reconcileHookEntries(existing []HookDefinition, removed, added []HookConfig, replaceAll bool) []HookDefinition {
+	removeCounts := hookConfigCounts(removed)
+	kept := make([]HookDefinition, 0, len(existing)+len(added))
+	insertAt := -1
+	for _, def := range existing {
+		hc, ok := legacyProjectableDefinition(def)
+		if ok {
+			if insertAt < 0 {
+				insertAt = len(kept)
+			}
+			if replaceAll {
+				continue
+			}
+			if removeCounts[hc] > 0 {
+				removeCounts[hc]--
+				continue
+			}
+		}
+		kept = append(kept, def)
+	}
+	if insertAt < 0 {
+		insertAt = len(kept)
+	}
+	newRows := make([]HookDefinition, 0, len(added))
+	for _, h := range added {
+		newRows = append(newRows, hookDefinitionFromConfig(h))
+	}
+	out := make([]HookDefinition, 0, len(kept)+len(newRows))
+	out = append(out, kept[:insertAt]...)
+	out = append(out, newRows...)
+	out = append(out, kept[insertAt:]...)
+	return out
+}
+
+// replaceLegacyRows rewrites a layer's legacy-projectable rows to match
+// desired in order, preserving identified, extended, disabled and invalid rows
+// in place. It always returns a non-nil slice so an authored empty list stays
+// distinguishable from an absent entries key.
+func replaceLegacyRows(existing []HookDefinition, desired []HookConfig) []HookDefinition {
+	newRows := make([]HookDefinition, 0, len(desired))
+	for _, h := range desired {
+		newRows = append(newRows, hookDefinitionFromConfig(h))
+	}
+	kept := make([]HookDefinition, 0, len(existing))
+	insertAt := -1
+	for _, def := range existing {
+		if _, ok := legacyProjectableDefinition(def); ok {
+			if insertAt < 0 {
+				insertAt = len(kept)
+			}
+			continue
+		}
+		kept = append(kept, def)
+	}
+	if insertAt < 0 {
+		insertAt = len(kept)
+	}
+	out := make([]HookDefinition, 0, len(kept)+len(newRows))
+	out = append(out, kept[:insertAt]...)
+	out = append(out, newRows...)
+	out = append(out, kept[insertAt:]...)
+	return out
+}
+
+// saveHookTable writes one source's hooks table into the file mirror,
+// preserving definitions and settings the flattened legacy projection cannot
+// express. fileLayer is the layer as read from the file being saved; snapshot
+// is the load-time layer list (falling back to cfg.Hooks.Layers). Legacy edits
+// in cfg.Hooks are reconciled onto the source layer; when no snapshot exists
+// they replace the source's legacy rows outright, matching the historical
+// behaviour of programmatic callers.
+func saveHookTable(file *configFile, fileLayer HookLayer, hasFileLayer bool, cfg Config, snapshot []HookLayer, source, path string) {
+	layer := HookLayer{Source: source, File: path}
+	if hasFileLayer && normalizeHookSource(fileLayer.Source) == source {
+		layer = fileLayer
+	}
+	layer.Source = source
+	layer.File = path
+	if len(snapshot) == 0 {
+		snapshot = cfg.Hooks.Layers
+	}
+	var project *HookLayer
+	for i := range snapshot {
+		l := snapshot[i]
+		if normalizeHookSource(l.Source) == "project" {
+			project = &l
+		}
+	}
+	// Project entries replace global entries whenever the project authors
+	// them, so a project save owns the effective legacy rows. A global save
+	// owns them only when the project authors nothing.
+	projectOwns := project != nil && project.Entries != nil
+	if len(snapshot) > 0 {
+		loadedEntries, loadedFailClosed := hookLayerProjection(snapshot)
+		if cfg.Hooks.FailClosed != loadedFailClosed {
+			layer.FailClosed = hookBoolPtr(cfg.Hooks.FailClosed)
+		}
+		if !hookConfigsEqual(cfg.Hooks.Entries, loadedEntries) {
+			switch source {
+			case "project":
+				// The project either already owns the effective rows or must
+				// shadow the user's rows with the full desired list (including
+				// the rows that came from the user, so they keep running, and
+				// an empty list when the caller removed them).
+				layer.Entries = replaceLegacyRows(layer.Entries, cfg.Hooks.Entries)
+			default:
+				if projectOwns {
+					// The effective rows come from the project and cannot be
+					// changed by a user save. Apply only the caller's added and
+					// removed rows to the user's own legacy rows so nothing of
+					// the user's is overwritten or copied from the project.
+					removed, added := hookRowDelta(loadedEntries, cfg.Hooks.Entries)
+					layer.Entries = reconcileHookEntries(layer.Entries, removed, added, false)
+				} else {
+					layer.Entries = replaceLegacyRows(layer.Entries, cfg.Hooks.Entries)
+				}
+			}
+		}
+	} else {
+		def := Default().Hooks
+		if cfg.Hooks.FailClosed != def.FailClosed || !hookConfigsEqual(cfg.Hooks.Entries, def.Entries) {
+			layer.FailClosed = hookBoolPtr(cfg.Hooks.FailClosed)
+			layer.Entries = replaceLegacyRows(layer.Entries, cfg.Hooks.Entries)
+		}
+	}
+	file.Hooks = encodeHookLayer(layer)
 }

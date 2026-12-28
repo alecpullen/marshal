@@ -35,6 +35,8 @@ type Thread struct {
 	// Pending is the request the thread's agent is waiting on while State is asking,
 	// so a list outside the thread can show the same ask and answer it.
 	Pending *PendingRequest `json:"pending,omitempty"`
+	// Questions is the set the person has not answered, absent when there is none.
+	Questions *ThreadQuestions `json:"questions,omitempty"`
 	// RestartedAt is when the agent's session was lost and a new one began, nil when
 	// it never was. A screen says so in the thread.
 	RestartedAt *time.Time `json:"restartedAt,omitempty"`
@@ -54,6 +56,8 @@ type Thread struct {
 	Items []ThreadItem `json:"items,omitempty"`
 	// Done is true when the thread made at least one item and every one has merged or closed.
 	Done bool `json:"done,omitempty"`
+	// Issue is the issue this thread plans, absent for a thread a person started.
+	Issue *FactoryIssueRef `json:"issue,omitempty"`
 }
 
 // How a thread's item ended.

@@ -453,6 +453,12 @@ func factoryExplainTriedPhrase(event contract.FactoryEvent) string {
 		return "adopted the pull request's head, which descends from the recorded one"
 	case "restack_refused_cleared":
 		return "the restack was refused before it changed anything"
+	case factoryEventStackApproved:
+		return "approved a stack merge"
+	case factoryEventStackGoesOn:
+		return "went on with the stack merge on the rebased head"
+	case factoryEventStackStopped:
+		return "the stack merge stopped"
 	}
 	return factoryClipUTF8(strings.TrimSpace(event.Message), factoryExplainTriedTextMax)
 }

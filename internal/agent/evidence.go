@@ -140,7 +140,7 @@ func (e *turnEvidence) observe(o Observation) {
 		}
 		if outcome == outcomePassed && key != "" && !inseparable {
 			for i := range e.view.Checks {
-				if i < len(e.keys) && e.keys[i] == key {
+				if i < len(e.keys) && e.keys[i] == key && e.view.Checks[i].Outstanding {
 					e.view.Checks[i].Outstanding = false
 					e.view.Checks[i].Superseded = true
 				}

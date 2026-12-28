@@ -1,6 +1,6 @@
 # Marshal hooks: programmable agent lifecycle and completion checks
 
-Status: design approved, written specification awaiting review. This describes the target release, not the current CLI.
+Status: approved for factory planning. This describes the target release, not the current CLI.
 
 ## 1. Scope and decisions
 

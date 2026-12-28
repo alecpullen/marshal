@@ -6,8 +6,14 @@ package schema
 // and are filled in from external limit tables when available. Zero values
 // mean "unknown"; callers should fall back to built-in defaults or user config.
 type ModelInfo struct {
-	ID              string
-	OwnedBy         string
+	ID      string
+	OwnedBy string
+	// Name is what the provider calls the model for a reader, "" when it says
+	// nothing beside the ID.
+	Name string
+	// Build is the provider's own name for the exact release the ID serves now,
+	// "deepseek/deepseek-v4.1-flash-1214". "" when it does not say.
+	Build           string
 	ContextWindow   int // 0 when unknown
 	MaxOutputTokens int // 0 when unknown
 	// ProviderReported marks ContextWindow/MaxOutputTokens as coming from the

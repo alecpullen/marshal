@@ -11122,6 +11122,8 @@ class FactoryConfig {
     this.earlyStart,
     this.touches,
     this.escalation,
+    this.implementerFollows,
+    this.reviewerFollows,
   });
 
   final String repoID;
@@ -11201,6 +11203,10 @@ class FactoryConfig {
   /// allowance stop reaches a person. It is optional and omitted when unset,
   /// so a configuration written before escalation existed keeps its bytes.
   final FactoryEscalation? escalation;
+  /// ImplementerFollows and ReviewerFollows say the role follows the default,
+  /// so a new default reaches it (G6). The daemon writes them.
+  final bool? implementerFollows;
+  final bool? reviewerFollows;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -11252,6 +11258,8 @@ class FactoryConfig {
         json['escalation'],
         FactoryEscalation.fromJson,
       ),
+      implementerFollows: json['implementerFollows'] as bool?,
+      reviewerFollows: json['reviewerFollows'] as bool?,
     );
   }
 
@@ -11309,6 +11317,12 @@ class FactoryConfig {
     }
     if (escalation != null) {
       json['escalation'] = escalation!.toJson();
+    }
+    if (implementerFollows != null) {
+      json['implementerFollows'] = implementerFollows;
+    }
+    if (reviewerFollows != null) {
+      json['reviewerFollows'] = reviewerFollows;
     }
     return json;
   }
@@ -17401,7 +17415,7 @@ class FactoryRefusalView {
 /// Key is a submission's plan key, and is empty for a create or a replacement.
 /// Config is the resolved configuration with the host's project root blanked,
 /// and Sources names the layer each inheritable field came from: `request`,
-/// `projectFactoryDefaults`, `projectAgentDefaults` or `unset`. Needs and
+/// `projectFactoryDefaults`, `projectAgentDefaults`, `hostDefaults` or `unset`. Needs and
 /// NotAlongside are the edges as they would be written: an item id, or
 /// `key:&lt;key&gt;` for another plan of the same submission, which a dry run cannot
 /// resolve to an id because nothing has been written.
@@ -17565,7 +17579,8 @@ class FactoryDryRunResult {
 /// layer that filled it.
 ///
 /// Source is the vocabulary a dry run reports, so a client reads one set of
-/// words from both: `projectFactoryDefaults`, `projectAgentDefaults` or `unset`.
+/// words from both: `projectFactoryDefaults`, `projectAgentDefaults`,
+/// `hostDefaults` or `unset`.
 /// Value is absent when no layer states the field, which is exactly the case a
 /// draft has to fill itself (FactoryRequiredField). A stored default that does
 /// not validate is reported with Problem instead of a value: the sentence is the
@@ -18113,6 +18128,9 @@ class FactoryHostSettings {
     this.waitForFullSpeed,
     this.backlogCheck,
     this.quickDecisions,
+    this.modelGroups,
+    this.defaultImplementerPool,
+    this.defaultReviewerPool,
   });
 
   final int lanes;
@@ -18215,6 +18233,13 @@ class FactoryHostSettings {
   /// QuickDecisions names the model that answers small yes/no questions for
   /// the factory. Nil means none is chosen.
   final FactoryQuickDecisions? quickDecisions;
+  /// ModelGroups are the named models sold by several providers (model groups
+  /// G1). Omitted when empty, so a host that never wrote one keeps its bytes.
+  final List<FactoryModelGroup>? modelGroups;
+  /// DefaultImplementerPool and DefaultReviewerPool are who builds and who
+  /// reviews in a project whose own defaults do not say (G5).
+  final String? defaultImplementerPool;
+  final String? defaultReviewerPool;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -18258,6 +18283,12 @@ class FactoryHostSettings {
         json['quickDecisions'],
         FactoryQuickDecisions.fromJson,
       ),
+      modelGroups: _listOrNull(
+        json['modelGroups'],
+        (value) => _object(value, FactoryModelGroup.fromJson),
+      ),
+      defaultImplementerPool: json['defaultImplementerPool'] as String?,
+      defaultReviewerPool: json['defaultReviewerPool'] as String?,
     );
   }
 
@@ -18328,6 +18359,103 @@ class FactoryHostSettings {
     }
     if (quickDecisions != null) {
       json['quickDecisions'] = quickDecisions!.toJson();
+    }
+    if (modelGroups != null) {
+      json['modelGroups'] = [
+        for (final value in modelGroups!) value.toJson(),
+      ];
+    }
+    if (defaultImplementerPool != null) {
+      json['defaultImplementerPool'] = defaultImplementerPool;
+    }
+    if (defaultReviewerPool != null) {
+      json['defaultReviewerPool'] = defaultReviewerPool;
+    }
+    return json;
+  }
+}
+
+/// FactoryModelGroup is one model at several providers (model groups G1).
+class FactoryModelGroup {
+  const FactoryModelGroup({
+    required this.name,
+    required this.models,
+  });
+
+  final String name;
+  final List<FactoryGroupModel> models;
+
+  factory FactoryModelGroup.fromJson(Map<String, dynamic> json) {
+    return FactoryModelGroup(
+      name: json['name'] as String,
+      models: _list(
+        json['models'],
+        (value) => _object(value, FactoryGroupModel.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['models'] = [
+      for (final value in models) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryGroupModel is one provider's model in a group. Build is what the
+/// provider named when a person added it (G3), "" when it named nothing.
+class FactoryGroupModel {
+  const FactoryGroupModel({
+    required this.model,
+    this.build,
+  });
+
+  final String model;
+  final String? build;
+
+  factory FactoryGroupModel.fromJson(Map<String, dynamic> json) {
+    return FactoryGroupModel(
+      model: json['model'] as String,
+      build: json['build'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (build != null) {
+      json['build'] = build;
+    }
+    return json;
+  }
+}
+
+/// FactoryPoolGroup is a group a pool draws its routes from, with the effort its
+/// models run at. "" is each model's own default.
+class FactoryPoolGroup {
+  const FactoryPoolGroup({
+    required this.name,
+    this.thinking,
+  });
+
+  final String name;
+  final String? thinking;
+
+  factory FactoryPoolGroup.fromJson(Map<String, dynamic> json) {
+    return FactoryPoolGroup(
+      name: json['name'] as String,
+      thinking: json['thinking'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    if (thinking != null) {
+      json['thinking'] = thinking;
     }
     return json;
   }
@@ -18443,6 +18571,7 @@ class FactoryProviderPool {
     required this.name,
     required this.routes,
     this.orders,
+    this.groups,
   });
 
   final String name;
@@ -18453,6 +18582,9 @@ class FactoryProviderPool {
   /// with no order follows the pool's own order and its providers' Priorities
   /// (priority routing R15, R16).
   final Map<String, List<String>>? orders;
+  /// Groups are the model groups this pool draws from, first to last. When it
+  /// has any, Routes is written by the daemon and holds their models.
+  final List<FactoryPoolGroup>? groups;
 
   factory FactoryProviderPool.fromJson(Map<String, dynamic> json) {
     return FactoryProviderPool(
@@ -18465,6 +18597,10 @@ class FactoryProviderPool {
         json['orders'],
         (value) => _list(value, (value) => value as String),
       ),
+      groups: _listOrNull(
+        json['groups'],
+        (value) => _object(value, FactoryPoolGroup.fromJson),
+      ),
     );
   }
 
@@ -18476,6 +18612,11 @@ class FactoryProviderPool {
     ];
     if (orders != null) {
       json['orders'] = orders!;
+    }
+    if (groups != null) {
+      json['groups'] = [
+        for (final value in groups!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -22101,17 +22242,25 @@ class FactoryRouteSet {
     this.implementer,
     this.reviewer,
     this.followUpReviewer,
+    this.implementerDefault,
+    this.reviewerDefault,
   });
 
   final Object? implementer;
   final Object? reviewer;
   final Object? followUpReviewer;
+  /// ImplementerDefault and ReviewerDefault give the role back to the default.
+  /// One of them beside a route for the same role is refused.
+  final bool? implementerDefault;
+  final bool? reviewerDefault;
 
   factory FactoryRouteSet.fromJson(Map<String, dynamic> json) {
     return FactoryRouteSet(
       implementer: json['implementer'],
       reviewer: json['reviewer'],
       followUpReviewer: json['followUpReviewer'],
+      implementerDefault: json['implementerDefault'] as bool?,
+      reviewerDefault: json['reviewerDefault'] as bool?,
     );
   }
 
@@ -22125,6 +22274,12 @@ class FactoryRouteSet {
     }
     if (followUpReviewer != null) {
       json['followUpReviewer'] = followUpReviewer;
+    }
+    if (implementerDefault != null) {
+      json['implementerDefault'] = implementerDefault;
+    }
+    if (reviewerDefault != null) {
+      json['reviewerDefault'] = reviewerDefault;
     }
     return json;
   }
@@ -29391,12 +29546,16 @@ class ModelSlots {
 class DiscoveredModel {
   const DiscoveredModel({
     required this.id,
+    this.name,
+    this.build,
     this.contextWindow,
     this.maxOutputTokens,
     this.thinkingLevels,
   });
 
   final String id;
+  final String? name;
+  final String? build;
   final int? contextWindow;
   final int? maxOutputTokens;
   final List<String>? thinkingLevels;
@@ -29404,6 +29563,8 @@ class DiscoveredModel {
   factory DiscoveredModel.fromJson(Map<String, dynamic> json) {
     return DiscoveredModel(
       id: json['id'] as String,
+      name: json['name'] as String?,
+      build: json['build'] as String?,
       contextWindow: (json['contextWindow'] as num?)?.toInt(),
       maxOutputTokens: (json['maxOutputTokens'] as num?)?.toInt(),
       thinkingLevels: _listOrNull(
@@ -29416,6 +29577,12 @@ class DiscoveredModel {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['id'] = id;
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (build != null) {
+      json['build'] = build;
+    }
     if (contextWindow != null) {
       json['contextWindow'] = contextWindow;
     }
@@ -29734,6 +29901,84 @@ class ProbeResult {
     if (error != null) {
       json['error'] = error;
     }
+    return json;
+  }
+}
+
+/// ModelMatch is one model of another provider that may be the same.
+class ModelMatch {
+  const ModelMatch({
+    required this.model,
+    this.name,
+    this.build,
+    required this.match,
+    this.differs,
+  });
+
+  /// "&lt;provider&gt;/&lt;model&gt;"
+  final String model;
+  final String? name;
+  final String? build;
+  final String match;
+  /// Differs are the parts of the name the two do not share: "fast", "1017".
+  final List<String>? differs;
+
+  factory ModelMatch.fromJson(Map<String, dynamic> json) {
+    return ModelMatch(
+      model: json['model'] as String,
+      name: json['name'] as String?,
+      build: json['build'] as String?,
+      match: json['match'] as String,
+      differs: _listOrNull(
+        json['differs'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (build != null) {
+      json['build'] = build;
+    }
+    json['match'] = match;
+    if (differs != null) {
+      json['differs'] = differs!;
+    }
+    return json;
+  }
+}
+
+/// ModelMatches is GET /api/models/similar?model=&lt;provider&gt;/&lt;model&gt;.
+class ModelMatches {
+  const ModelMatches({
+    required this.model,
+    required this.matches,
+  });
+
+  final String model;
+  final List<ModelMatch> matches;
+
+  factory ModelMatches.fromJson(Map<String, dynamic> json) {
+    return ModelMatches(
+      model: json['model'] as String,
+      matches: _list(
+        json['matches'],
+        (value) => _object(value, ModelMatch.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    json['matches'] = [
+      for (final value in matches) value.toJson(),
+    ];
     return json;
   }
 }

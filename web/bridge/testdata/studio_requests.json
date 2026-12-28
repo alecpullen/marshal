@@ -2522,6 +2522,15 @@
     ]
   },
   {
+    "method": "similarModels",
+    "http": "GET",
+    "path": "/api/models/similar",
+    "query": [
+      "model"
+    ],
+    "body": []
+  },
+  {
     "method": "skillDrafts",
     "http": "GET",
     "path": "/api/library/skills/drafts",

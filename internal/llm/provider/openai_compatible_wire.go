@@ -196,8 +196,21 @@ type chatCompletionResponse struct {
 
 type modelsResponseBody struct {
 	Data []struct {
-		ID       string                  `json:"id"`
-		OwnedBy  string                  `json:"owned_by"`
-		Thinking *schema.ThinkingOptions `json:"thinking_options"`
+		ID      string `json:"id"`
+		OwnedBy string `json:"owned_by"`
+		// Name and CanonicalID are raw so a value that is not a string is
+		// ignored rather than failing the whole list.
+		Name        json.RawMessage         `json:"name"`
+		CanonicalID json.RawMessage         `json:"canonical_id"`
+		Thinking    *schema.ThinkingOptions `json:"thinking_options"`
 	} `json:"data"`
+}
+
+// optionalString reads a JSON string from raw, returning "" for anything else.
+func optionalString(raw json.RawMessage) string {
+	var s string
+	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
 }

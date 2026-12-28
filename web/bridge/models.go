@@ -31,6 +31,32 @@ func (s *Server) modelsGet(w http.ResponseWriter, r *http.Request) {
 	writeRaw(w, raw)
 }
 
+// modelsSimilar answers GET /api/models/similar?model=<provider>/<model>: the
+// models of the other providers that may be the same one, best first. It reads
+// the same provider lists modelsGet serves.
+func (s *Server) modelsSimilar(w http.ResponseWriter, r *http.Request) {
+	model := r.URL.Query().Get("model")
+	if _, _, ok := parseBridgeModelRef(model); !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "model must be <provider>/<model>"})
+		return
+	}
+	raw, err := s.fleet.controlCall(r.Context(), "config/get", nil, false)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var cfg contract.ModelsConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		writeErr(w, fmt.Errorf("bridge: decode the models document: %w", err))
+		return
+	}
+	matches := similarModels(model, cfg.Discovered)
+	if matches == nil {
+		matches = []contract.ModelMatch{}
+	}
+	writeJSON(w, http.StatusOK, contract.ModelMatches{Model: model, Matches: matches})
+}
+
 // modelsMutation proxies one config/set_* method. The body is the
 // method's params verbatim: the engine owns validation, so the bridge does
 // not restate the schema.
@@ -181,6 +207,7 @@ func (s *Server) modelsProbe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) modelsRoutes() {
 	s.mux.HandleFunc("GET /api/models", s.modelsGet)
+	s.mux.HandleFunc("GET /api/models/similar", s.modelsSimilar)
 	s.mux.HandleFunc("POST /api/models/providers", s.modelsCreateProvider)
 	s.mux.HandleFunc("PUT /api/models/providers", s.modelsMutation(sectionProviders, "config/set_providers"))
 	s.mux.HandleFunc("PUT /api/models/providers/{name}/key", s.modelsProviderKey)

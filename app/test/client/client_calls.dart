@@ -340,6 +340,8 @@ const Map<String, String> clientCalls = {
       'requests only: merging needs a git worktree with a committed change '
       'and a clean finish',
   'models': 'live/settings_test.dart',
+  'similarModels':
+      'requests only: the fixture serves no other provider\'s model list',
   'networkAgents': 'live/settings_test.dart',
   'networkDecision':
       'requests only: a network decision answers a pending request the '

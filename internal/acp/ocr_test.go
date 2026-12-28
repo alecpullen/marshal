@@ -553,7 +553,7 @@ func TestOCRDriver(t *testing.T) {
 // child sharing the same private state directory waits for the slot, invokes
 // no runner, propagates cancellation, and runs as soon as the first releases.
 func TestTwoReviewsRunOneAfterTheOther(t *testing.T) {
-	probe, perr := ocr.AcquireLease(context.Background(), filepath.Join(t.TempDir(), "probe"))
+	probe, perr := ocr.AcquireLease(context.Background(), filepath.Join(t.TempDir(), "probe"), 1)
 	if perr != nil {
 		if ocr.CodeOf(perr) == ocr.CodeUnsupportedPlatform {
 			t.Skip("advisory file locks unsupported on this platform")

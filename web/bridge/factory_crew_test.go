@@ -519,3 +519,103 @@ func TestOverviewCrewAfterApproval(t *testing.T) {
 		t.Fatalf("overview made %d model configuration reads, want none", after-before)
 	}
 }
+
+func TestCrewMergeKeepsTheOtherRole(t *testing.T) {
+	reviewer := &FactoryCrewPick{Pool: "reviews"}
+	implementer := &FactoryCrewPick{Route: crewTestRouting()}
+	followUp := &FactoryCrewPick{Route: json.RawMessage(`{"model":"test/follow-up"}`)}
+	earlier := FactoryCrewCommand{Implementer: &FactoryCrewPick{Pool: "build"}, Reviewer: reviewer}
+	merged := factoryCrewMerge(earlier, FactoryCrewCommand{Implementer: implementer, FollowUpReviewer: followUp})
+	if merged.Implementer != implementer {
+		t.Fatalf("implementer = %+v, want the later pick", merged.Implementer)
+	}
+	if merged.Reviewer != reviewer {
+		t.Fatalf("reviewer = %+v, want the earlier pick kept", merged.Reviewer)
+	}
+	if merged.FollowUpReviewer != followUp {
+		t.Fatalf("follow-up = %+v, want the later pick", merged.FollowUpReviewer)
+	}
+	if earlier.Implementer == implementer {
+		t.Fatal("merging changed the earlier command")
+	}
+}
+
+func TestCrewChoiceOfDefaultsIsNil(t *testing.T) {
+	by := &contract.Actor{Kind: "person", Name: "alex"}
+	at := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	defaults := factoryCrewChoiceOf(FactoryCrewCommand{
+		Implementer: &FactoryCrewPick{Default: true},
+		Reviewer:    &FactoryCrewPick{Default: true},
+	}, by, at)
+	if defaults != nil {
+		t.Fatalf("choice = %+v, want nil when both roles are the project's defaults", defaults)
+	}
+	chosen := factoryCrewChoiceOf(FactoryCrewCommand{
+		Reviewer: &FactoryCrewPick{Pool: "reviews"},
+	}, by, at)
+	if chosen == nil || chosen.Implementer || !chosen.Reviewer || chosen.By != by || !chosen.At.Equal(at) {
+		t.Fatalf("choice = %+v, want the reviewer chosen by the person", chosen)
+	}
+}
+
+func TestSubmitKeepsTheCrewChoice(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatalf("open factory store: %v", err)
+	}
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	choice := &FactoryCrewChoice{
+		Implementer: true,
+		Reviewer:    true,
+		By:          &contract.Actor{Kind: "person", Name: "alex"},
+		At:          now,
+	}
+	plan := submittedPlan("alpha", "repo", nil, nil)
+	plan.Create.CrewChoice = choice
+	plan.Resolved = plan.Create
+	sub := submissionOf(plan)
+	sub.Principal = factoryPrincipal{ClientID: "client-1", ProjectID: "project-1", Action: "createDraft", RequestID: "req-1"}
+
+	items, err := s.Submit(sub, now)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if len(items) != 1 || items[0].CrewChoice == nil {
+		t.Fatalf("items = %+v, want one item with its crew choice", items)
+	}
+	first := items[0]
+	if !first.CrewChoice.Implementer || !first.CrewChoice.Reviewer || first.CrewChoice.By == nil || first.CrewChoice.By.Name != "alex" {
+		t.Fatalf("crew choice = %+v, want both roles chosen by alex", first.CrewChoice)
+	}
+	if first.Draft.CrewChoice != nil {
+		t.Fatalf("draft crew choice = %+v, want it kept off the draft", first.Draft.CrewChoice)
+	}
+
+	again, err := s.Submit(sub, now)
+	if err != nil {
+		t.Fatalf("repeat submit: %v", err)
+	}
+	if len(again) != 1 || again[0].ID != first.ID {
+		t.Fatalf("repeat gave %+v, want item %s", again, first.ID)
+	}
+	if again[0].CrewChoice == nil || !again[0].CrewChoice.Reviewer {
+		t.Fatalf("repeat crew choice = %+v, want the same choice", again[0].CrewChoice)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	reopened, err := OpenFactoryStore(dir)
+	if err != nil {
+		t.Fatalf("reopen factory store: %v", err)
+	}
+	defer reopened.Close()
+	got, err := reopened.Get(first.ID)
+	if err != nil {
+		t.Fatalf("get after reopen: %v", err)
+	}
+	if got.CrewChoice == nil || !got.CrewChoice.Implementer || !got.CrewChoice.Reviewer {
+		t.Fatalf("reopened crew choice = %+v, want both roles chosen", got.CrewChoice)
+	}
+}

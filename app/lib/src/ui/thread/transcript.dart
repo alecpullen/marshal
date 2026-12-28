@@ -2526,6 +2526,8 @@ class _TranscriptState extends State<Transcript> {
     switch (item.kind) {
       case ReadingKind.prompt || ReadingKind.node:
         return _node(item);
+      case ReadingKind.thoughts:
+        return const SizedBox.shrink();
       case ReadingKind.answer:
         final findings = _job?.findings;
         if (findings == null || !item.lastTurn) return _node(item);

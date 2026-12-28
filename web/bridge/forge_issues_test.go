@@ -154,9 +154,18 @@ func TestGiteaCommentsAreTheNewest(t *testing.T) {
 		if r.URL.Path != "/api/v1/repos/you/r/issues/5/comments" {
 			t.Errorf("path = %q", r.URL.Path)
 		}
-		var out []map[string]any
+		// Like the real server, answer at most 50 per page and paginate.
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > 50 {
+			limit = 50
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page < 1 {
+			page = 1
+		}
 		// Newest first from the server, to prove the client orders by created_at.
-		for i := 130; i >= 1; i-- {
+		var out []map[string]any
+		for i := 130 - (page-1)*limit; i >= 1 && i > 130-page*limit; i-- {
 			out = append(out, map[string]any{
 				"user":       map[string]any{"login": "bob"},
 				"body":       fmt.Sprintf("c%d", i),

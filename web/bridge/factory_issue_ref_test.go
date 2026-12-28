@@ -126,6 +126,9 @@ func TestIssueDigestIgnoresLineEndings(t *testing.T) {
 	if a == issueDigest("Another title", "first line\nsecond line") {
 		t.Fatal("digest ignored a changed title")
 	}
+	if issueDigest("A\r\ntitle", "body") != issueDigest("A\ntitle", "body") {
+		t.Fatal("digest differs across line endings in the title")
+	}
 }
 
 func TestPullRequestClosesItsIssue(t *testing.T) {

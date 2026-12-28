@@ -15,6 +15,8 @@ import (
 func issueDigest(title, body string) string {
 	title = strings.TrimSpace(title)
 	body = strings.TrimSpace(body)
+	title = strings.ReplaceAll(title, "\r\n", "\n")
+	title = strings.ReplaceAll(title, "\r", "\n")
 	body = strings.ReplaceAll(body, "\r\n", "\n")
 	body = strings.ReplaceAll(body, "\r", "\n")
 	sum := sha256.Sum256([]byte(title + "\x00" + body))

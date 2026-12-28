@@ -1680,6 +1680,15 @@
     ]
   },
   {
+    "method": "projectRemoval",
+    "http": "GET",
+    "path": "/api/projects/removal",
+    "query": [
+      "root"
+    ],
+    "body": []
+  },
+  {
     "method": "projectSettings",
     "http": "GET",
     "path": "/api/projects/settings",
@@ -1995,6 +2004,15 @@
       "scope"
     ],
     "body": []
+  },
+  {
+    "method": "removeProject",
+    "http": "DELETE",
+    "path": "/api/projects",
+    "query": [],
+    "body": [
+      "root"
+    ]
   },
   {
     "method": "removePushDevice",

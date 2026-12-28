@@ -909,6 +909,29 @@ jobs:
         with:
           name: studio-web-appjob
           path: share/marshal/studio
+      # On a server that is not GitHub the artifact actions refuse to run, so
+      # the Studio is built from the same commit here, the way app-build does.
+      - uses: subosito/flutter-action@v2
+        if: (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true') && github.server_url != 'https://github.com'
+        with:
+          channel: stable
+          flutter-version: '3.50.0'
+          cache: true
+      - name: Build the Studio for a server without artifacts
+        if: (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true') && github.server_url != 'https://github.com'
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+      # Both ways of getting the Studio meet one result here before the
+      # journey reads it.
+      - name: The Studio build has an index
+        if: needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true'
+        run: |
+          if [ ! -s share/marshal/studio/index.html ]; then
+            echo "share/marshal/studio/index.html is missing or empty, so this job has no Studio for the remote operator journey to serve." >&2
+            exit 1
+          fi
       # Plan 2.1's fixture boots a disposable unprivileged sshd; the runner
       # image carries the client and no server. A missing program fails here,
       # before the suite could skip.

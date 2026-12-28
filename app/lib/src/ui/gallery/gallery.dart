@@ -10,10 +10,59 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart' show ColoredBox;
+
 import '../../model/run_model.dart' show RunLane;
 import '../../model/section_model.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
+
+/// The file-name form of a gallery section's [name]: lower case, with every run
+/// of characters other than letters and digits as one hyphen, and none at
+/// either end. 'RowMotion, Announcer' is 'rowmotion-announcer'.
+String gallerySlug(String name) => name
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+    .replaceAll(RegExp(r'^-+|-+$'), '');
+
+/// One section of the gallery: its label and its specimens on the page's own
+/// background, in a boundary that is pictured by itself.
+class GallerySection extends StatelessWidget {
+  const GallerySection({
+    super.key,
+    required this.name,
+    required this.specimens,
+  });
+
+  final String name;
+  final List<Widget> specimens;
+
+  /// The key of the boundary a test pictures.
+  static Key pictureKey(String name) =>
+      ValueKey('gallery-section-${gallerySlug(name)}');
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return RepaintBoundary(
+      key: pictureKey(name),
+      child: ColoredBox(
+        color: e.bg,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Label(name),
+            const SizedBox(height: Space.s12),
+            for (final (i, specimen) in specimens.indexed) ...[
+              if (i > 0) const SizedBox(height: Space.s12),
+              specimen,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 /// The gallery. With [state] it draws that §7 state instead of its content,
 /// as every screen that shows data must be able to.
@@ -309,12 +358,7 @@ class _GalleryState extends State<Gallery> {
   ];
 
   List<Widget> _section(String name, List<Widget> specimens) => [
-    Label(name),
-    const SizedBox(height: Space.s12),
-    for (final (i, specimen) in specimens.indexed) ...[
-      if (i > 0) const SizedBox(height: Space.s12),
-      specimen,
-    ],
+    GallerySection(name: name, specimens: specimens),
     const SizedBox(height: Space.s32),
   ];
 

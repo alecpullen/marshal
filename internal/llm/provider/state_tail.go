@@ -58,3 +58,24 @@ func developerStateMessages(msgs []schema.ChatMessage) []schema.ChatMessage {
 		Volatile: true,
 	})
 }
+
+// codexInstructions is all the ChatGPT endpoint is sent as instructions. The
+// field may not be left out.
+const codexInstructions = "Follow the developer message."
+
+// codexCachedInstructions moves the harness prompt out of the instructions
+// field and into the first input item, a developer message. ChatGPT never
+// counts the instructions field as cached, although it is the same on every
+// request of a session; the same text as an input item is cached with the rest
+// of the prefix.
+func codexCachedInstructions(instructions string, input []responsesInputItem) (string, []responsesInputItem) {
+	if instructions == "" {
+		return instructions, input
+	}
+	first := responsesInputItem{
+		Type:    "message",
+		Role:    codexSystemRole,
+		Content: []any{responsesContentPart{Type: "input_text", Text: instructions}},
+	}
+	return codexInstructions, append([]responsesInputItem{first}, input...)
+}

@@ -327,8 +327,8 @@ func (p *OpenAICodex) post(ctx context.Context, req schema.ChatRequest, token st
 	} else {
 		req.PromptCacheKey = promptCacheKey(p.sessionID)
 	}
-	// Codex rejects system-role input items. Keep the leading harness prompt
-	// in instructions and send later runtime guidance as developer messages.
+	// Codex rejects system-role input items, so the harness prompt and later
+	// runtime guidance are both sent as developer messages.
 	body, err := buildResponsesRequestBodyWithSystemRole(ctx, req, p.reasoningSummary, []string{codexIncludeReasoning}, codexSystemRole)
 	if err != nil {
 		return nil, fmt.Errorf("provider %q: %w", p.name, err)

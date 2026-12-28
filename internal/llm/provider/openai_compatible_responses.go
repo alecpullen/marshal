@@ -379,6 +379,10 @@ func buildResponsesRequestBodyWithSystemRole(ctx context.Context, req schema.Cha
 		return nil, err
 	}
 
+	if systemRole == codexSystemRole {
+		instructions, input = codexCachedInstructions(instructions, input)
+	}
+
 	var tools []responsesTool
 	for _, tool := range req.Tools {
 		tools = append(tools, responsesTool{

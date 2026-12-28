@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,82 @@ func TestFactoryReviewPromptIsTheFactoryReviewProcedure(t *testing.T) {
 	}
 	if strings.Contains(implement, want) {
 		t.Fatalf("the implementer prompt carries the reviewer's scope sentence: %s", implement)
+	}
+}
+
+// TestFactoryReviewPromptNamesTheFactorysOwnFiles pins S1 to S3: a first
+// review is told the factory's own folder is in the diff, with the item's own
+// path, and how to treat it.
+func TestFactoryReviewPromptNamesTheFactorysOwnFiles(t *testing.T) {
+	i := loopItem()
+	review, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := factoryReviewerSeedFilesPrompt(i.ID)
+	if got := strings.Count(review, want); got != 1 {
+		t.Fatalf("the reviewer prompt carries the seed-files paragraph %d times, want 1:\n%s", got, review)
+	}
+	if !strings.Contains(review, "docs/marshal-factory/"+i.ID+"/") {
+		t.Fatalf("the reviewer prompt does not name the item's own folder:\n%s", review)
+	}
+}
+
+// TestFactoryRepairReviewPromptNamesTheFactorysOwnFiles: a repair review is
+// told the same thing as a first review (S4).
+func TestFactoryRepairReviewPromptNamesTheFactorysOwnFiles(t *testing.T) {
+	i := loopItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, HeadSHA: "head-1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Findings: []ReviewFinding{
+			{Severity: "should-fix", Title: "a defect", Path: "web/bridge/factory_gate.go", Line: 40},
+		}}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2"},
+	}
+	prompt, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 2, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "Repair review:") {
+		t.Fatalf("the fixture did not build a repair review:\n%s", prompt)
+	}
+	want := factoryReviewerSeedFilesPrompt(i.ID)
+	if got := strings.Count(prompt, want); got != 1 {
+		t.Fatalf("the repair review prompt carries the seed-files paragraph %d times, want 1:\n%s", got, prompt)
+	}
+}
+
+// TestExternalReviewPromptNamesTheFactorysOwnFiles: a reviewer on an external
+// agent is told too (S4).
+func TestExternalReviewPromptNamesTheFactorysOwnFiles(t *testing.T) {
+	i := factoryReviewPromptItem()
+	i.Approvals[0].Config.ReviewerRouting = json.RawMessage(`{"agent":"claude","options":{"model":"opus"}}`)
+	prompt, err := BuildFactoryPrompt(i, *factoryNext(&i, "review", "reviewer", 1, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := factoryReviewerSeedFilesPrompt(i.ID)
+	if got := strings.Count(prompt, want); got != 1 {
+		t.Fatalf("the external reviewer prompt carries the seed-files paragraph %d times, want 1:\n%s", got, prompt)
+	}
+}
+
+// TestFactoryBuilderPromptLeavesTheFactorysOwnFilesUnsaid: builders' prompts
+// are unchanged (S5).
+func TestFactoryBuilderPromptLeavesTheFactorysOwnFilesUnsaid(t *testing.T) {
+	i := factoryReviewPromptItem()
+	for _, tc := range []struct{ name, kind, role string }{
+		{"implement", "implement", "implementer"},
+		{"describe", "describe", "describe"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt, err := BuildFactoryPrompt(i, *factoryNext(&i, tc.kind, tc.role, 1, time.Now()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(prompt, factoryReviewerSeedFilesPrompt(i.ID)) || strings.Contains(prompt, "The factory's own first commit on this branch added") {
+				t.Fatalf("the %s prompt carries the reviewer's seed-files paragraph:\n%s", tc.name, prompt)
+			}
+		})
 	}
 }
 

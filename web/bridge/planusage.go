@@ -253,6 +253,18 @@ func (f *Fleet) askPlanUsage(ctx context.Context, agent string, ask func(context
 		return
 	}
 	f.planUsage.record(agent, answer)
+	f.observePlanDays(answer)
+}
+
+// observePlanDays records each reading's figures in the daily-share ledger.
+func (f *Fleet) observePlanDays(answer contract.ProviderUsageAnswer) {
+	if f.planDays == nil {
+		return
+	}
+	now := f.now()
+	for _, entry := range answer.Providers {
+		f.planDays.observe(entry, now)
+	}
 }
 
 // planUsageChild is one running project child and a session to ask it through.

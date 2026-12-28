@@ -106,6 +106,7 @@ until the work it names lands.
 | GET | `/api/factory/items/X` | factoryItem |  |
 | GET | `/api/factory/items/X/pictures` | factoryItemPictures | the approved pictures and the before and after screens a round left on the work item |
 | GET | `/api/factory/items/X/pictures/X` | factoryItemPicture | one picture's bytes, only for a digest the item names |
+| GET | `/api/factory/items/X/plan-check` | factoryPlanCheck | the names a plan uses that the code does not have; the review page is the only caller |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
 | POST | `/api/factory/discard` | factoryDiscard | several drafts ended in one all-or-nothing request |
 | POST | `/api/factory/priority` | factorySetPriority | several work items moved into one priority tier in one all-or-nothing request |

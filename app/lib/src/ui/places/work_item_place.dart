@@ -26,6 +26,7 @@ import '../../model/thread_view_state.dart';
 import '../../model/work_item_model.dart';
 import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
+import '../factory/item_model_sheet.dart';
 import '../factory/revision_sheet.dart';
 import '../factory/route_change_sheet.dart';
 import '../factory/work_item_screen.dart';
@@ -799,6 +800,8 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
                 shareRole,
               ),
             ),
+      onChangeModel: (role, follows) =>
+          unawaited(_changeModel(context, host, view, role, follows)),
       shareWindow: (shareDay?.window ?? '').toLowerCase(),
       shareUntil: shareReading == null || shareDay == null
           ? null
@@ -816,6 +819,83 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     final failure = await inference.chooseShare(host, provider, action);
     await widget.factory.refresh(host);
     return failure;
+  }
+
+  /// Opens who does [role] on one item, or gives it back to the default.
+  Future<void> _changeModel(
+    BuildContext context,
+    String host,
+    WorkItemView view,
+    RouteRole role,
+    bool follows,
+  ) async {
+    final item = widget.factory.byId(host, view.id);
+    if (item == null) return;
+    final config = item.approvals.isEmpty
+        ? item.draft.config
+        : item.approvals.last.config;
+    final spec = RouteSpec.of(
+      role == RouteRole.implementer
+          ? config.implementerRouting
+          : config.reviewerRouting,
+    );
+    final routing = StudioScope.maybeOf(context)?.attention.inference
+        ?.routingFor(host);
+    await showItemModelSheet(
+      context,
+      role: role,
+      follows: follows,
+      defaultWords: _defaultWordsFor(routing, role),
+      current: spec.model,
+      models: _models,
+      onDefault: () async {
+        final report = await widget.factory.followDefault(host, role, [
+          view.id,
+        ]);
+        if (report.refused > 0) {
+          throw Exception(
+            report.refusals.firstOrNull?.reason ?? 'The bridge refused it',
+          );
+        }
+        await widget.factory.refresh(host);
+      },
+      onModel: (model, thinking) async {
+        await widget.factory.repointItem(
+          host,
+          view.id,
+          roles: {role: RouteSpec(model: model, thinking: thinking)},
+        );
+        await widget.factory.refresh(host);
+      },
+    );
+  }
+
+  /// The host default for [role] in words, as the item sheet names it.
+  String _defaultWordsFor(InferenceRouting? routing, RouteRole role) {
+    final settings = routing?.settings?.settings;
+    if (settings == null) return 'Not set. Each project says who.';
+    final name =
+        ((role == RouteRole.implementer
+                    ? settings.defaultImplementerPool
+                    : settings.defaultReviewerPool) ??
+                '')
+            .trim();
+    if (name.isEmpty) return 'Not set. Each project says who.';
+    final pool = (settings.providerPools ?? const [])
+        .where((p) => p.name == name)
+        .firstOrNull;
+    if (pool == null) return name;
+    String effort(String? level) =>
+        level == null || level.isEmpty ? 'default effort' : '$level effort';
+    final groups = pool.groups ?? const [];
+    if (groups.length == 1) {
+      return '${groups.first.name}, ${effort(groups.first.thinking)}';
+    }
+    if (groups.isEmpty && pool.routes.length == 1) {
+      return '${modelDisplayName(modelName(pool.routes.first.model))}, '
+          '${effort(pool.routes.first.thinking)}';
+    }
+    return name;
   }
 
   Future<void> _changeShareModel(

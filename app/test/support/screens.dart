@@ -246,6 +246,7 @@ import 'package:marshal_app/src/ui/factory/recovery_form.dart'
     show RecoveryChoice;
 import 'package:marshal_app/src/ui/factory/route_change_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
+import 'package:marshal_app/src/ui/factory/item_model_sheet.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
@@ -270,6 +271,7 @@ import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 import '../model/support.dart'
     show
         agent,
+        factoryApproval,
         factoryCheck,
         factoryCI,
         factoryEffect,
@@ -6726,6 +6728,38 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  ScreenCase(
+    name: 'work item · who does the work · default',
+    ready: () => _itemModelScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _itemModelScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · who does the work · chosen model',
+    ready: () => _itemModelScreen(variant: 'chosen'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _itemModelScreen(state: kind, variant: 'chosen'),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · who does the work · review waits for its provider',
+    ready: () => _itemModelScreen(variant: 'review'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _itemModelScreen(state: kind, variant: 'review'),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · who does the work · sheet',
+    ready: () => _itemModelSheetScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _itemModelScreen(state: kind),
+    },
+  ),
   // The same order with nothing left for a person: no heading and nothing
   // counted, which is the page every item drew before the list existed.
   ScreenCase(
@@ -11741,6 +11775,94 @@ Widget _shareWaitScreen({StateKind? state}) => _workItemScreen(
       share: true,
     ),
   ),
+);
+
+Widget _itemModelScreen({StateKind? state, String variant = 'default'}) {
+  final raw = factoryItem(state: 'implementing').toJson();
+  final config = (raw['draft'] as Map)['config'] as Map;
+  if (variant == 'chosen') {
+    config['implementerFollows'] = false;
+    config['implementerRouting'] = {
+      'model': 'opencode-go/deepseek-v4.1-flash',
+      'thinking': 'low',
+    };
+  } else if (variant == 'review') {
+    config['reviewerFollows'] = true;
+    config['reviewerPool'] = 'reviews';
+    final approval = factoryApproval().toJson();
+    final approvalConfig = approval['config'] as Map;
+    approvalConfig['reviewerFollows'] = true;
+    approvalConfig['reviewerPool'] = 'reviews';
+    raw['approvals'] = [
+      {
+        ...approval,
+        'reviewerPoolRoutes': [
+          {'model': 'opencode-go/deepseek-v4.1-flash'},
+        ],
+      },
+    ];
+  } else {
+    config['implementerFollows'] = true;
+    config['implementerPool'] = 'builds';
+    raw['effects'] = [
+      factoryEffect(
+        'implement',
+        poolModel: 'opencode-go/deepseek-v4.1-flash',
+        poolReason: 'normal priority',
+      ).toJson(),
+    ];
+  }
+  final item = contract.FactoryItem.fromJson(raw);
+  return WorkItemScreen(
+    item: wmodel.WorkItemView.of('local', item),
+    state: state,
+    now: shellNow,
+    onChangeModel: (_, _) {},
+    models: const [
+      ModelChoice(
+        ref: 'opencode-go/deepseek-v4.1-flash',
+        provider: 'opencode-go',
+        model: 'deepseek-v4.1-flash',
+        thinkingLevels: ['low', 'high'],
+      ),
+      ModelChoice(
+        ref: 'ollama-cloud/deepseek-v4.1-flash:1214',
+        provider: 'ollama-cloud',
+        model: 'deepseek-v4.1-flash:1214',
+      ),
+    ],
+  );
+}
+
+Widget _itemModelSheetScreen() => Opened(
+  open: (context) {
+    unawaited(
+      showItemModelSheet(
+        context,
+        role: RouteRole.implementer,
+        follows: true,
+        defaultWords: 'DeepSeek V4.1 Flash, default effort',
+        current: 'opencode-go/deepseek-v4.1-flash',
+        models: const [
+          ModelChoice(
+            ref: 'opencode-go/deepseek-v4.1-flash',
+            provider: 'opencode-go',
+            model: 'deepseek-v4.1-flash',
+            thinkingLevels: ['low', 'high'],
+          ),
+          ModelChoice(
+            ref: 'ollama-cloud/deepseek-v4.1-flash:1214',
+            provider: 'ollama-cloud',
+            model: 'deepseek-v4.1-flash:1214',
+          ),
+        ],
+        onDefault: () async {},
+        onModel: (_, _) async {},
+      ),
+    );
+    return true;
+  },
+  child: _itemModelScreen(),
 );
 
 Widget _workItemScreen({

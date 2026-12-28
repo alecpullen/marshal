@@ -218,7 +218,8 @@ class _CrewRowsState extends State<CrewRows> {
         if (pool.problem(choices.providers) == null) pool,
     ];
     String label(String each) => switch (each) {
-      'pool' => usable.length == 1 ? usable.single.name : 'A list',
+      'pool' =>
+        usable.length == 1 ? _poolLabel(usable.single, usable) : 'A list',
       'model' => 'A model',
       _ => 'An agent',
     };
@@ -285,6 +286,19 @@ class _CrewRowsState extends State<CrewRows> {
     ],
   ];
 
+  /// One pool's name as a person reads it, with its own name in brackets
+  /// when two pools share the same words.
+  static String _poolLabel(CrewPool pool, List<CrewPool> runnable) {
+    final words = pool.words.trim().isEmpty ? pool.name : pool.words.trim();
+    final same = runnable.where((other) {
+      final label = other.words.trim().isEmpty
+          ? other.name
+          : other.words.trim();
+      return label == words;
+    }).length;
+    return same > 1 ? '$words (${pool.name})' : words;
+  }
+
   List<Widget> _pools(
     Ember e,
     _Role role,
@@ -299,7 +313,10 @@ class _CrewRowsState extends State<CrewRows> {
       OptionList(
         options: [
           for (final pool in runnable)
-            OptionItem(pool.name, description: pool.routes.join(', ')),
+            OptionItem(
+              _poolLabel(pool, runnable),
+              description: pool.routes.join(', '),
+            ),
         ],
         chosen: {
           for (final (i, pool) in runnable.indexed)

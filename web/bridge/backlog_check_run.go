@@ -111,9 +111,6 @@ func (f *Fleet) backlogCheckWaiting(settings FactoryHostSettings, bc *FactoryBac
 	if !ok {
 		return "The check's model is not configured."
 	}
-	if waiting := f.providerLaneWaiting(settings, provider, 0, false, now); waiting != "" {
-		return waiting
-	}
 	daily := bc.Daily
 	if daily == 0 {
 		daily = backlogCheckDailyDefault
@@ -128,6 +125,9 @@ func (f *Fleet) backlogCheckWaiting(settings FactoryHostSettings, bc *FactoryBac
 	}
 	if now.Before(retryAt) {
 		return "Waiting to try again."
+	}
+	if waiting := f.providerLaneWaiting(settings, provider, 0, false, now); waiting != "" {
+		return waiting
 	}
 	return ""
 }

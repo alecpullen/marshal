@@ -972,6 +972,50 @@ func TestIssuePlanAgain(t *testing.T) {
 	_ = body
 }
 
+func TestIssuePlanRequeueClosesTheFailedThread(t *testing.T) {
+	fx := newIssuePlanFixture(t)
+	fx.forge.issues[7] = Issue{Number: 7, Title: "Fix the bug", Body: "The body", Author: "alice"}
+	ref := FactoryIssueRef{RepoID: "repo-1", Number: 7, Title: "Fix the bug"}
+	tr, err := fx.threads().store.CreateForIssue(contract.ThreadCreateRequest{
+		ProjectID: fx.projectID,
+		Message:   contract.PromptRequest{RequestID: "failed-thread", Text: "Plan issue #7"},
+	}, nil, ref, "#7 Fix the bug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err = fx.threads().store.Update(tr.ID, func(r *threadRecord) bool {
+		r.Failure = "model refused"
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.threads().issuePlans.Update(fx.projectID, 7, func(r *issuePlanRecord) error {
+		r.Ref = ref
+		r.ThreadID = tr.ID
+		r.Attempt = 1
+		r.RequestedAt = fx.now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := fx.postPlan(t, "/api/issue-plans", contract.IssuePlanRequest{ProjectID: fx.projectID, Number: 7})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("requeue failed = %d %s", resp.Code, resp.Body.String())
+	}
+	if body["state"] != string(contract.IssuePlanQueued) {
+		t.Fatalf("row after requeue = %v, want queued", body)
+	}
+	old, _ := fx.threads().store.Get(tr.ID)
+	if !old.Closed {
+		t.Fatalf("old failed thread is still open: %+v", old)
+	}
+	rec := fx.record(t, 7)
+	if rec.Attempt != 2 || rec.ThreadID != "" {
+		t.Fatalf("record after requeue = %+v, want attempt 2 and no thread", rec)
+	}
+}
+
 func TestIssuePlanRepeatIsRefused(t *testing.T) {
 	fx := newIssuePlanFixture(t)
 	fx.forge.issues[7] = Issue{Number: 7, Title: "Fix the bug", Body: "The body"}

@@ -57,19 +57,24 @@ func issuePlanTitle(title string) string {
 }
 
 // cutIssueText cuts text to at most limit bytes, never inside a rune, and marks
-// the cut with "[cut]".
+// the cut with "[cut]". The marker counts towards the limit.
 func cutIssueText(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
-	cut := limit
+	const marker = "[cut]"
+	room := limit - len(marker)
+	if room < 0 {
+		room = 0
+	}
+	cut := room
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
 	if cut <= 0 {
-		return "[cut]"
+		return marker
 	}
-	return text[:cut] + "[cut]"
+	return text[:cut] + marker
 }
 
 // issuePlanCommentBlock renders one comment of the report block.
@@ -427,7 +432,7 @@ func (s *Server) issuePlanWaitLine(svc *threadService, projectID, root string, r
 		maxDrafts = ps.IssuePlans.MaxDrafts
 	}
 	if waiting := s.issuePlanWaitingDrafts(root); waiting >= maxDrafts {
-		return fmt.Sprintf("%d drafts wait for you. Planning goes on when you have looked at some.", maxDrafts)
+		return fmt.Sprintf("%d drafts wait for you. Planning goes on when you have looked at some.", waiting)
 	}
 	model, provider := issuePlanModelFor(ps, host)
 	_ = model
@@ -627,7 +632,7 @@ func (s *Server) issuePlanStartOne(ctx context.Context, svc *threadService, proj
 	}
 	created, err := svc.store.CreateForIssue(req, rec.RequestedBy, ref, title)
 	if err != nil {
-		s.issuePlanReadFailed(projectID, number, err, now)
+		s.issuePlanCreateFailed(projectID, number, err, now)
 		return false
 	}
 	if err := svc.issuePlans.Update(projectID, number, func(r *issuePlanRecord) error {
@@ -647,6 +652,10 @@ func (s *Server) issuePlanStartOne(ctx context.Context, svc *threadService, proj
 
 func (s *Server) issuePlanReadFailed(projectID string, number int, err error, now time.Time) {
 	s.setIssuePlanReadFailure(projectID, number, fmt.Sprintf("Reading the issue failed: %v", err), now.Add(issuePlanRetryAfter))
+}
+
+func (s *Server) issuePlanCreateFailed(projectID string, number int, err error, now time.Time) {
+	s.setIssuePlanReadFailure(projectID, number, fmt.Sprintf("Starting the plan failed: %v", err), now.Add(issuePlanRetryAfter))
 }
 
 // issuePlanRowOf works out where one issue stands. issue is nil when the forge's
@@ -988,6 +997,9 @@ func (s *Server) issuePlanList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		row := s.issuePlanRowOf(rec, nil)
+		// A ready issue's drafts wait for the person; a building issue's drafts
+		// are approved and in flight, and its row stays so the issue is not
+		// offered as new again.
 		if row.State == contract.IssuePlanReady || row.State == contract.IssuePlanBuilding {
 			closed = append(closed, rec)
 		}
@@ -1053,6 +1065,17 @@ func (s *Server) issuePlanStart(w http.ResponseWriter, r *http.Request) {
 	row := s.issuePlanRowOf(rec, nil)
 	switch row.State {
 	case contract.IssuePlanNone, contract.IssuePlanStopped, contract.IssuePlanFailed:
+		// A failed thread is still open and holds its pending message; close it
+		// before requeueing so it cannot plan the issue again beside the new
+		// attempt.
+		if rec.ThreadID != "" {
+			if tr, terr := svc.store.Get(rec.ThreadID); terr == nil && !tr.Closed {
+				if _, cerr := s.threadCloseNow(rec.ThreadID); cerr != nil {
+					writeThreadError(w, cerr)
+					return
+				}
+			}
+		}
 		queued, qerr := s.issuePlanQueue(svc, projectID, root, body.Number, actor, now, nil)
 		if qerr != nil {
 			writeThreadError(w, qerr)

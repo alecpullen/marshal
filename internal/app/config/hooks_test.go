@@ -1,0 +1,315 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"marshal/internal/trust"
+)
+
+func writeConfigFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func loadTrusted(t *testing.T, home, work string) (Config, Layers) {
+	t.Helper()
+	layers, err := LoadLayers(LoadOptions{
+		HomeDir:       home,
+		WorkingDir:    work,
+		TrustResolver: staticTrustResolver{decision: trust.DecisionTrustPermanent},
+	})
+	if err != nil {
+		t.Fatalf("LoadLayers: %v", err)
+	}
+	return layers.Merged, layers
+}
+
+func findHookLayer(layers []HookLayer, source string) *HookLayer {
+	for i := range layers {
+		if layers[i].Source == source {
+			return &layers[i]
+		}
+	}
+	return nil
+}
+
+func TestHookLegacyProjection(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	path := ProjectConfigPath(work)
+	writeConfigFile(t, path, `
+[[hooks.entries]]
+id = "fmt"
+name = "Format"
+event = "pre_tool_use"
+matcher = "file.edit"
+command = "echo formatted"
+
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo legacy"
+timeout_ms = 2500
+
+[[hooks.entries]]
+id = "post"
+event = "post_tool_use"
+command = "echo post"
+`)
+
+	cfg, layers := loadTrusted(t, home, work)
+	if len(cfg.Hooks.Entries) != 1 {
+		t.Fatalf("flattened entries = %+v, want only the anonymous legacy row", cfg.Hooks.Entries)
+	}
+	got := cfg.Hooks.Entries[0]
+	if got.Event != "pre_tool_use" || got.Matcher != "shell.run" || got.Command != "echo legacy" || got.TimeoutMS != 2500 {
+		t.Fatalf("flattened entry = %+v", got)
+	}
+	project := findHookLayer(cfg.Hooks.Layers, "project")
+	if project == nil || len(project.Entries) != 3 {
+		t.Fatalf("project layer = %+v, want all three rows retained", project)
+	}
+
+	// Saving the project must keep the identified row in the file's layer and
+	// still keep it out of the flattened runner projection on reload.
+	if err := SaveProjectConfig(path, cfg, layers); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "fmt") || !strings.Contains(string(raw), "echo formatted") {
+		t.Fatalf("saved project config lost the identified row:\n%s", raw)
+	}
+	reloaded, _ := loadTrusted(t, home, work)
+	if len(reloaded.Hooks.Entries) != 1 || reloaded.Hooks.Entries[0].Command != "echo legacy" {
+		t.Fatalf("reloaded flattened entries = %+v, want only the anonymous legacy row", reloaded.Hooks.Entries)
+	}
+	reloadedLayer := findHookLayer(reloaded.Hooks.Layers, "project")
+	if reloadedLayer == nil || len(reloadedLayer.Entries) != 3 {
+		t.Fatalf("reloaded project layer = %+v, want three rows", reloadedLayer)
+	}
+}
+
+func TestHookLayers(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	writeConfigFile(t, UserConfigPath(home), `
+[hooks]
+fail_closed = false
+`)
+	writeConfigFile(t, ProjectConfigPath(work), `
+[hooks]
+fail_closed = true
+`)
+
+	cfg, layers := loadTrusted(t, home, work)
+	if !cfg.Hooks.FailClosed {
+		t.Fatal("merged FailClosed = false, want project's true")
+	}
+	if len(cfg.Hooks.Layers) != 2 {
+		t.Fatalf("layers = %+v, want global and project", cfg.Hooks.Layers)
+	}
+	global := findHookLayer(cfg.Hooks.Layers, "global")
+	project := findHookLayer(cfg.Hooks.Layers, "project")
+	if global == nil || global.FailClosed == nil || *global.FailClosed {
+		t.Fatalf("global layer must keep explicit false: %+v", global)
+	}
+	if project == nil || project.FailClosed == nil || !*project.FailClosed {
+		t.Fatalf("project layer must keep true: %+v", project)
+	}
+	// The user snapshot carries only the user layer.
+	user := findHookLayer(layers.User.Hooks.Layers, "global")
+	if user == nil || user.FailClosed == nil || *user.FailClosed {
+		t.Fatalf("user snapshot global layer = %+v", user)
+	}
+	if len(layers.User.Hooks.Layers) != 1 {
+		t.Fatalf("user snapshot layers = %+v, want only global", layers.User.Hooks.Layers)
+	}
+}
+
+func TestHookSaveRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	userPath := UserConfigPath(home)
+	projectPath := ProjectConfigPath(work)
+	writeConfigFile(t, userPath, `
+[providers.ollama]
+base_url = "http://localhost:11434/v1"
+
+[providers.ollama.headers]
+X-Test = "keep"
+
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo global"
+timeout_ms = 1500
+`)
+	writeConfigFile(t, projectPath, `
+[[hooks.entries]]
+event = "turn_end"
+command = "echo project"
+`)
+
+	cfg, layers := loadTrusted(t, home, work)
+	if err := SaveProjectConfig(projectPath, cfg, layers); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	if err := SaveUserConfigSection(userPath, cfg); err != nil {
+		t.Fatalf("SaveUserConfigSection: %v", err)
+	}
+
+	// Providers and their unrelated headers survive the user save.
+	reloaded, _ := loadTrusted(t, home, work)
+	if p, ok := reloaded.Providers["ollama"]; !ok || p.BaseURL != "http://localhost:11434/v1" || p.Headers["X-Test"] != "keep" {
+		t.Fatalf("provider lost across save: %+v", reloaded.Providers["ollama"])
+	}
+
+	userLayer := findHookLayer(reloaded.Hooks.Layers, "global")
+	projectLayer := findHookLayer(reloaded.Hooks.Layers, "project")
+	if userLayer == nil || len(userLayer.Entries) != 1 || userLayer.Entries[0].Command != "echo global" {
+		t.Fatalf("global layer = %+v", userLayer)
+	}
+	if projectLayer == nil || len(projectLayer.Entries) != 1 || projectLayer.Entries[0].Command != "echo project" {
+		t.Fatalf("project layer = %+v, want only its own anonymous row", projectLayer)
+	}
+	// No cross-scope copying on disk: the project file must not carry the
+	// user's anonymous row, and vice versa.
+	rawProject, _ := os.ReadFile(projectPath)
+	if strings.Contains(string(rawProject), "echo global") {
+		t.Fatalf("project file copied the user's hook row:\n%s", rawProject)
+	}
+	rawUser, _ := os.ReadFile(userPath)
+	if strings.Contains(string(rawUser), "echo project") {
+		t.Fatalf("user file copied the project's hook row:\n%s", rawUser)
+	}
+}
+
+func TestHookInvalidSave(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	original := `[providers.ollama]
+base_url = "http://localhost:11434/v1"
+
+[[hooks.entries]]
+event = "pre_tool_use"
+command = "echo keep"
+`
+	writeConfigFile(t, path, original)
+
+	base := func(entries ...HookDefinition) HookLayer {
+		return HookLayer{Source: "global", Entries: entries}
+	}
+	validEntry := func() HookDefinition {
+		return HookDefinition{ID: "check", Event: "pre_tool_use", Command: "echo hi"}
+	}
+
+	cases := []struct {
+		name  string
+		layer HookLayer
+	}{
+		{
+			name: "bad path pattern",
+			layer: base(HookDefinition{
+				ID: "fmt", Event: "pre_tool_use", Command: "echo hi", Paths: []string{"../outside/*.go"},
+			}),
+		},
+		{
+			name: "bad matcher pattern",
+			layer: base(HookDefinition{
+				ID: "fmt", Event: "pre_tool_use", Command: "echo hi", Matcher: "[",
+			}),
+		},
+		{
+			name: "block on post event",
+			layer: base(HookDefinition{
+				ID: "fmt", Event: "post_tool_use", Command: "echo hi", OnError: "block",
+			}),
+		},
+		{
+			name: "invalid data access",
+			layer: base(HookDefinition{
+				ID: "fmt", Event: "pre_tool_use", Command: "echo hi", DataAccess: "everything",
+			}),
+		},
+		{
+			name: "invalid on error enum",
+			layer: base(HookDefinition{
+				ID: "fmt", Event: "pre_tool_use", Command: "echo hi", OnError: "explode",
+			}),
+		},
+		{
+			name:  "duplicate ids",
+			layer: base(func() HookDefinition { e := validEntry(); return e }(), func() HookDefinition { e := validEntry(); return e }()),
+		},
+		{
+			name:  "limit zero",
+			layer: HookLayer{Source: "global", MaxContinuations: hookIntPtr(0)},
+		},
+		{
+			name:  "limit six",
+			layer: HookLayer{Source: "global", MaxContinuations: hookIntPtr(6)},
+		},
+		{
+			name:  "new row without id",
+			layer: base(HookDefinition{Name: "New", Event: "pre_tool_use", Command: "echo hi"}),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := SaveHooks(path, tc.layer)
+			if err == nil {
+				t.Fatalf("SaveHooks succeeded, want validation error")
+			}
+			got, readErr := os.ReadFile(path)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if string(got) != original {
+				t.Fatalf("invalid save changed the file:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestHookSavePreservesAnonymousAndIdRequirement(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := SaveHooks(path, HookLayer{
+		Source: "project",
+		Entries: []HookDefinition{
+			{ID: "fmt", Event: "pre_tool_use", Command: "echo fmt"},
+		},
+	}); err != nil {
+		t.Fatalf("SaveHooks: %v", err)
+	}
+	file, err := loadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.Hooks == nil || len(file.Hooks.Entries) != 1 {
+		t.Fatalf("saved hooks = %+v", file.Hooks)
+	}
+	layer, ok := captureHookLayer(file, "project", path)
+	if !ok || len(layer.Entries) != 1 {
+		t.Fatalf("captured layer = %+v", layer)
+	}
+	if !reflect.DeepEqual(layer.Entries[0].Paths, []string(nil)) {
+		t.Fatalf("unexpected paths: %+v", layer.Entries[0].Paths)
+	}
+	if reasons := ValidateHooks(layer); len(reasons) != 0 {
+		t.Fatalf("ValidateHooks(round-tripped layer) = %v", reasons)
+	}
+}

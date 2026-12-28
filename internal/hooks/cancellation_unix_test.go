@@ -172,3 +172,34 @@ func TestHookCancelBeforeStartFailsOpen(t *testing.T) {
 		t.Fatal("hook ran despite a context cancelled before it started")
 	}
 }
+
+// TestHookStreamsDescendantTimeout proves the v1 executor bounds a timed-out
+// hook whose descendant inherits stdout: Run returns promptly and the whole
+// process tree is gone.
+func TestHookStreamsDescendantTimeout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("process-group test requires real process execution")
+	}
+	pidFile := fmt.Sprintf("%s/descendant.pid", t.TempDir())
+	script := writeHookScript(t, descendantHookScript(pidFile))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := runProcess(ctx, "", script, nil)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("runProcess succeeded, want timeout error")
+	}
+	if elapsed >= hookBound {
+		t.Fatalf("runProcess returned after %v, want < %v", elapsed, hookBound)
+	}
+	pid := readPidFile(t, pidFile)
+	deadline := time.Now().Add(2 * time.Second)
+	for !processGone(pid) {
+		if time.Now().After(deadline) {
+			t.Fatalf("descendant pid %d still alive after timeout", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

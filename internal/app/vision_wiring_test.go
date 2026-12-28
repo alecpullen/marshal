@@ -159,7 +159,7 @@ func TestBuildAgentRunnerWiresVisionIntoChildren(t *testing.T) {
 	cfg := nativeToolAgentConfig("test-provider")
 	store := visionTestStore(t)
 	state := session.New(cfg, t.TempDir(), time.Unix(100, 0), session.Persistence{})
-	runner, _, _, _, _, _, _, _, subagentFactory, _, _, _, err := buildAgentRunnerWithLock(ctx, cfg, state, nil, 0, nil, t.TempDir(), store, nil, nil, nil, nil, nil, "", &swarm.WriteLock{}, nil, nil, nil, nil)
+	runner, _, _, _, _, _, _, _, subagentFactory, _, _, _, err := buildAgentRunnerWithLock(ctx, cfg, state, nil, 0, nil, t.TempDir(), store, nil, nil, nil, nil, nil, "", &swarm.WriteLock{}, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("buildAgentRunnerWithLock: %v", err)
 	}

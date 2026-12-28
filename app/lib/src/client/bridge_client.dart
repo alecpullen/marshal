@@ -1548,6 +1548,14 @@ class BridgeClient {
   Future<ModelsConfig> models() =>
       _objectOf('/api/models', ModelsConfig.fromJson);
 
+  /// GET /api/models/similar?model=`<provider>/<model>`: the models of other
+  /// providers that may be the same one, best first.
+  Future<ModelMatches> similarModels(String model) => _objectOf(
+    '/api/models/similar',
+    ModelMatches.fromJson,
+    query: {'model': model},
+  );
+
   /// POST /api/models/providers: adds one provider profile, its key and its
   /// static request headers in a single write. A duplicate name is a conflict
   /// (409, `code: provider_exists`); the answer names the provider and its

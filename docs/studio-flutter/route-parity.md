@@ -205,6 +205,7 @@ until the work it names lands.
 | PUT | `/api/marshal/access/override` | putMarshalAccessOverride |  |
 | PUT | `/api/marshal/access/selection` | putMarshalSelection |  |
 | GET | `/api/models` | models |  |
+| GET | `/api/models/similar?model=…` | similarModels | models of other providers that may be the same one, best first |
 | PUT | `/api/models/overrides` | setModelOverrides |  |
 | POST | `/api/models/probe` | probeProvider |  |
 | POST | `/api/models/providers` | createProvider |  |

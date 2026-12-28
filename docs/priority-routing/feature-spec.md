@@ -37,7 +37,8 @@ quota kept for work that matters, and the rest to use what costs nothing, withou
 ## Defaults
 
 - **R12.** A project's factory defaults may name the implementer's pool and the reviewer's pool. A route or a pool chosen
-  on the item wins. An approved item keeps the routes it was approved with.
+  on the item wins. An approved item keeps the routes it was approved with. An item that follows a default, or whose
+  pool's routes changed, takes the new routes from its next turn (`docs/model-groups/feature-spec.md`, G7).
 
 ## Threads
 
@@ -55,7 +56,8 @@ quota kept for work that matters, and the rest to use what costs nothing, withou
   down it once, using an unlimited provider only while it has a full-speed lane free and a metered one only under the spill
   percentage. Then it tries the unlimited providers again as slower work, unless `waitForFullSpeed`.
 - **R18.** The order is read when a turn starts, so a change applies to work already approved. It can only reorder or leave
-  out the routes that the approval froze, never add one.
+  out the routes that the approval froze, never add one. An item that follows a default, or whose pool's routes changed,
+  takes the new routes from its next turn (`docs/model-groups/feature-spec.md`, G7).
 - **R19.** When a turn did not get the first provider in its order, the recorded reason names it: "normal priority,
   openscale.so had no room".
 

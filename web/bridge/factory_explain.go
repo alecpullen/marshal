@@ -85,6 +85,12 @@ func factoryExplain(i FactoryItem, actions []string, view factoryItemView) *cont
 		if admitted["adopt_head"] {
 			recommend = factoryExplainAction("adopt_head")
 		}
+	case factoryStalledKind:
+		// Nothing is moving the item and nothing explains it: check again
+		// reads it and lets the scheduler look for its next step.
+		if admitted["reconcile"] {
+			recommend = factoryExplainAction("reconcile")
+		}
 	case "need_conflict":
 		// A conflict with a need the factory still owns and has not merged
 		// is the factory's to wait for, not the person's to answer: the
@@ -264,6 +270,8 @@ func factoryExplainWhat(kind string) string {
 		return "The verification check failed."
 	case "nothing_to_repair":
 		return "There was nothing left to repair."
+	case factoryStalledKind:
+		return "Nothing is moving this item."
 	case "need_failed":
 		return "A need this item builds on failed."
 	case "invalid_result":
@@ -297,6 +305,8 @@ func factoryCauseOf(kind, reason string) string {
 		return "conflict"
 	case factoryUnreportableKind:
 		return "external"
+	case factoryStalledKind:
+		return "environment"
 	}
 	lower := strings.ToLower(reason)
 	for _, group := range factoryCausePhrases {

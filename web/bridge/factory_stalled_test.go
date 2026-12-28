@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -362,5 +363,94 @@ func TestReadyAndHeldItemsAreNeverStalled(t *testing.T) {
 				t.Fatalf("the %s item holds a decision: %+v", tc.name, got.Decision)
 			}
 		})
+	}
+}
+
+// raisedStalledItem builds the stall fixture and drives passes until the
+// stalled decision is raised, returning the item holding it and the clock.
+func raisedStalledItem(t *testing.T, s *FactoryStore, request string, now time.Time) (FactoryItem, time.Time) {
+	t.Helper()
+	item := stallCheckingItem(t, s, request, now, nil)
+	clock := now
+	c := stallController(t, s, &clock)
+	if got := stallPasses(t, c, s, item.ID, now, &clock, 5*time.Minute, factoryStallPatience(item)); got == nil {
+		t.Fatal("the fixture never raised a stalled decision")
+	}
+	item = getItem(t, s, item.ID)
+	if item.Decision == nil || item.Decision.Kind != factoryStalledKind {
+		t.Fatalf("decision = %+v, want %s", item.Decision, factoryStalledKind)
+	}
+	return item, clock
+}
+
+// TestCheckAgainClearsAStalledDecision: reconcile clears a stalled decision,
+// journals stalled_rechecked and leaves the item running.
+func TestCheckAgainClearsAStalledDecision(t *testing.T) {
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	s := openStallStore(t)
+	item, clock := raisedStalledItem(t, s, "recheck", now)
+
+	c := NewFactoryController(s, repairlessReconcileEffects{}, func() time.Time { return clock })
+	got, err := c.reconcile(context.Background(), item, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("check again left the decision in place: %+v", got.Decision)
+	}
+	if !factoryOwnsState(got.State) || got.State == "needs_input" {
+		t.Fatalf("state = %q, want the item running again", got.State)
+	}
+	if want := factoryStateAfterRecovery(got.Effects[len(got.Effects)-1]); got.State != want {
+		t.Fatalf("state = %q, want the state its last effect runs in, %q", got.State, want)
+	}
+	found := false
+	for _, ev := range got.History {
+		if ev.Kind != "stalled_rechecked" {
+			continue
+		}
+		found = true
+		if ev.Message != "check again cleared the stalled decision; the factory looks for the item's next step again" {
+			t.Fatalf("event message = %q", ev.Message)
+		}
+	}
+	if !found {
+		t.Fatalf("the reconcile journalled no stalled_rechecked event: %+v", got.History)
+	}
+}
+
+// TestStalledItemOffersItsWaysOut: a stalled item admits check again, retry and
+// pause.
+func TestStalledItemOffersItsWaysOut(t *testing.T) {
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	s := openStallStore(t)
+	item, clock := raisedStalledItem(t, s, "ways-out", now)
+	actions := factoryAdmittedActions(item, nil, nil, clock)
+	for _, kind := range []string{"reconcile", "retry", "stop"} {
+		if !factoryActionOffered(actions, kind) {
+			t.Fatalf("actions = %v, want %s among them", actions, kind)
+		}
+	}
+}
+
+// TestStalledItemIsExplained: the explanation says what happened and recommends
+// check again.
+func TestStalledItemIsExplained(t *testing.T) {
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	s := openStallStore(t)
+	item, clock := raisedStalledItem(t, s, "explained", now)
+	actions := factoryAdmittedActions(item, nil, nil, clock)
+	got := factoryExplain(item, actions, nil)
+	if got == nil {
+		t.Fatal("the stalled item has no explanation")
+	}
+	if got.What != "Nothing is moving this item." {
+		t.Fatalf("what = %q, want %q", got.What, "Nothing is moving this item.")
+	}
+	if got.Recommend == nil || got.Recommend.Kind != "reconcile" {
+		t.Fatalf("recommend = %+v, want reconcile", got.Recommend)
+	}
+	if got.Cause != "environment" {
+		t.Fatalf("cause = %q, want environment", got.Cause)
 	}
 }

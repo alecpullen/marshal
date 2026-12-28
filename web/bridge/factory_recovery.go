@@ -1790,21 +1790,30 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			return nil
 		})
 	}
-	if item.Decision != nil && item.Decision.Kind == "nothing_to_repair" && factoryNoEffectInFlight(item) {
+	if item.Decision != nil && (item.Decision.Kind == "nothing_to_repair" || item.Decision.Kind == factoryStalledKind) && factoryNoEffectInFlight(item) {
 		// "Check the item again" on an item stopped for nothing to repair
 		// clears the decision rather than bumping its version with nothing
 		// behind it (factory nothing-to-repair D3): the item returns to the
 		// state its last effect runs in, a re-derivation reads its pull
 		// request, checks and review again from the evidence it now carries,
 		// and the scheduler is woken so the next pass derives that step.
-		saved, err := c.internalUpdate(item, "nothing_to_repair_rechecked", func(dst *FactoryItem) error {
+		//
+		// A stalled item is cleared the same way: the scheduler looks for its
+		// next step again, and an item that is still stalled stops again after
+		// the same patience (factory-stalled-items R5).
+		tag, kind, message := "nothing_to_repair_rechecked", "nothing_to_repair_rechecked",
+			"check again cleared the nothing_to_repair decision; the item re-reads its pull request, checks and review"
+		if item.Decision.Kind == factoryStalledKind {
+			tag, kind, message = "stalled_rechecked", "stalled_rechecked",
+				"check again cleared the stalled decision; the factory looks for the item's next step again"
+		}
+		saved, err := c.internalUpdate(item, tag, func(dst *FactoryItem) error {
 			dst.Decision = nil
 			dst.State = "queued"
 			if last := factoryLastEffect(*dst); last != nil {
 				dst.State = factoryStateAfterRecovery(*last)
 			}
-			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "nothing_to_repair_rechecked",
-				Message: "check again cleared the nothing_to_repair decision; the item re-reads its pull request, checks and review"})
+			dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: kind, Message: message})
 			return nil
 		})
 		if err == nil {

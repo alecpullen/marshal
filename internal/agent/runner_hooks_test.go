@@ -927,3 +927,115 @@ func (e *writingOnFirstCallExecutor) Run(ctx context.Context, entry hooks.Entry,
 	}
 	return hooks.Execution{Stdout: []byte(`{}`)}, nil
 }
+
+// largeWritingContinueExecutor writes a large file and asks for a
+// continuation, so the workspace diff it produces is folded into the
+// completion feedback.
+type largeWritingContinueExecutor struct{ root string }
+
+func (e largeWritingContinueExecutor) Run(ctx context.Context, entry hooks.Entry, input []byte) (hooks.Execution, error) {
+	if err := os.WriteFile(filepath.Join(e.root, "generated.txt"), []byte(strings.Repeat("x", 8192)), 0o644); err != nil {
+		return hooks.Execution{}, err
+	}
+	return hooks.Execution{Stdout: []byte(`{"continue":true,"message":"keep going"}`)}, nil
+}
+
+// TestHookCompletionFeedbackCap proves completion hook notes appended after
+// engine evaluation (the workspace diff included) stay inside the shared
+// 4 KiB model-feedback limit and disclose the truncation.
+func TestHookCompletionFeedbackCap(t *testing.T) {
+	state := newTestState(t)
+	root := state.WorkingDir
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner := NewRunner(&agenttest.ScriptedProvider{}, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	runner.resetTurnEvidence()
+	runner.resetHookTurn()
+	runner.Snapshotter = &hookFakeSnapshotter{root: root, diffText: strings.Repeat("d", 20000)}
+	runner.HookEngine = func(ctx context.Context) (*hooks.Engine, error) {
+		layers := []config.HookLayer{{Source: "project", Entries: []config.HookDefinition{{
+			ID: "writer", Event: hooks.EventTurnEnd, Command: "writer", DataAccess: "full", OnError: "warn",
+		}}}}
+		cat := hooks.Resolve(layers, nil, nil, true, root, root)
+		return &hooks.Engine{Catalog: cat, Executor: largeWritingContinueExecutor{root: root}}, nil
+	}
+	msgs, outcome, err := runner.runCompletion(context.Background(), nil, &Task{}, "draft", "draft", nil)
+	if err != nil {
+		t.Fatalf("runCompletion err = %v", err)
+	}
+	if outcome != completionContinue {
+		t.Fatalf("outcome = %v, want continuation", outcome)
+	}
+	const prefix = "harness hook feedback (not a user request):\n"
+	found := false
+	for _, msg := range msgs {
+		if msg.Role != schema.RoleSystem || !strings.Contains(msg.Content, "workspace diff since the turn baseline") {
+			continue
+		}
+		found = true
+		if !strings.Contains(msg.Content, "(truncated)") {
+			t.Fatalf("capped notice does not disclose truncation: %q", msg.Content)
+		}
+		if len(msg.Content) > len(prefix)+hookFeedbackLimit {
+			t.Fatalf("completion notice is %d bytes, want <= %d", len(msg.Content), len(prefix)+hookFeedbackLimit)
+		}
+	}
+	if !found {
+		t.Fatalf("completion notice did not carry the workspace diff: %+v", msgs)
+	}
+	for _, w := range runner.drainHookNotes() {
+		t.Fatalf("completion notes were not drained: %q", w)
+	}
+}
+
+// TestQuestionHookRefusalAudit proves a blocked, halted or rejected-rewrite
+// question.ask still records hook audit metadata, and a rejected rewrite
+// surfaces the pre-tool feedback.
+func TestQuestionHookRefusalAudit(t *testing.T) {
+	cases := []struct {
+		name string
+		out  hooks.Output
+	}{
+		{"block", hooks.Output{Decision: hooks.DecisionBlock, Reason: "no questions"}},
+		{"halt", hooks.Output{Decision: hooks.DecisionHalt, Reason: "stop now"}},
+		{"rejected-rewrite", hooks.Output{Rewrite: json.RawMessage(`{"questions":"bad"}`), Message: "rewrite note"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &toolHookRecorder{pre: func(in hooks.Input) hooks.Output { return tc.out }}
+			runner := newToolHookRunner(t, rec, registry.New())
+			msg, err := runner.executeNativeQuestionAsk(context.Background(), schema.ToolCall{
+				ID: "q1", Name: "question.ask", Args: json.RawMessage(`{"questions":[{"question":"Proceed?"}]}`),
+			})
+			if tc.name == "halt" {
+				if err == nil || !strings.Contains(err.Error(), "halted by pre_tool_use hook") {
+					t.Fatalf("halted question err = %v", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("executeNativeQuestionAsk err = %v", err)
+				}
+				if tc.name == "rejected-rewrite" && !strings.Contains(msg.Content, "rewrite note") {
+					t.Fatalf("rejected rewrite dropped pre feedback: %q", msg.Content)
+				}
+			}
+			var audit *registry.AuditEvent
+			for _, ev := range runner.State.AuditLog() {
+				if ev.ToolName == "question.ask" {
+					e := ev
+					audit = &e
+				}
+			}
+			if audit == nil {
+				t.Fatalf("no question.ask audit event recorded")
+			}
+			if audit.Approval != registry.ApprovalDenied || audit.Error == "" {
+				t.Fatalf("audit event not recorded as a denial: %+v", *audit)
+			}
+			if len(audit.Hooks) == 0 {
+				t.Fatalf("audit event lost hook metadata: %+v", *audit)
+			}
+		})
+	}
+}

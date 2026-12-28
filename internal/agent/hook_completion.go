@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"marshal/internal/app/session"
 	"marshal/internal/hooks"
@@ -102,6 +103,26 @@ func harnessNotice(feedback string) string {
 	return "harness hook feedback (not a user request):\n" + strings.TrimSpace(feedback)
 }
 
+// hookFeedbackLimit bounds combined model feedback per event, matching the
+// engine's own 4 KiB cap. Notes appended after evaluation (workspace changes,
+// diffs, comparison warnings) are capped here so an automation that rewrites a
+// large file cannot inject unbounded text into the context window.
+const hookFeedbackLimit = 4096
+
+// capHookFeedback bounds s, marker included, to hookFeedbackLimit bytes on a
+// rune boundary and discloses the truncation.
+func capHookFeedback(s string) string {
+	const marker = "\n… (truncated)"
+	if len(s) <= hookFeedbackLimit {
+		return s
+	}
+	cut := hookFeedbackLimit - len(marker)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + marker
+}
+
 // runCompletion applies one completion decision for either protocol path.
 // Both the native and envelope answer sites call it before persisting a final
 // answer.
@@ -121,7 +142,7 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 		// and lets the completion be accepted instead of failing the turn.
 		warning := "warning: hook setup failed: " + redact.Secrets(err.Error())
 		if len(notes) > 0 {
-			warning = strings.Join(append([]string{warning}, notes...), "\n")
+			warning = capHookFeedback(strings.Join(append([]string{warning}, notes...), "\n"))
 		}
 		task.Warnings = append(task.Warnings, warning)
 		if r.State != nil {
@@ -139,6 +160,7 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 		} else {
 			p.Report.Feedback += "\n" + noteText
 		}
+		p.Report.Feedback = capHookFeedback(p.Report.Feedback)
 	}
 	changedDuringAssessment := r.hookWriteCount() != beforeWrites
 	if p.Report.Blocked {
@@ -159,6 +181,7 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 		} else {
 			p.Report.Feedback += "\n" + fresh
 		}
+		p.Report.Feedback = capHookFeedback(p.Report.Feedback)
 		r.hookMu.Lock()
 		limit := r.hookLimit
 		r.hookMu.Unlock()

@@ -1708,7 +1708,9 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 			questionFeedback = report.Feedback
 		}
 		if report.Decision == hooks.DecisionHalt {
-			return schema.ChatMessage{}, fmt.Errorf("halted by pre_tool_use hook: %s", firstFindingReason(report))
+			haltErr := fmt.Errorf("halted by pre_tool_use hook: %s", firstFindingReason(report))
+			r.emitQuestionAuditCause(call, time.Since(questionStart), questionReports, haltErr)
+			return schema.ChatMessage{}, haltErr
 		}
 		if report.Decision == hooks.DecisionBlock || report.Blocked {
 			reason := firstFindingReason(report)
@@ -1716,19 +1718,26 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 				reason = "blocked by pre_tool_use hook"
 			}
 			r.countToolCall(true, false)
+			r.emitQuestionAuditCause(call, time.Since(questionStart), questionReports, fmt.Errorf("blocked by pre_tool_use hook: %s", reason))
 			return BuildNativeToolErrorMessage(call.Name, "blocked by pre_tool_use hook: "+reason, call.ID), nil
 		}
 		if len(report.Rewrite) > 0 {
 			if err := native.ValidateQuestionAsk(report.Rewrite); err != nil {
 				r.countToolCall(true, false)
 				r.noteInvalidArgs()
-				return BuildNativeToolErrorMessage(call.Name, err.Error(), call.ID), nil
+				r.emitQuestionAuditCause(call, time.Since(questionStart), questionReports, fmt.Errorf("rewritten arguments rejected: %s", err.Error()))
+				msg := BuildNativeToolErrorMessage(call.Name, err.Error(), call.ID)
+				msg.Content = attachHookFeedback(msg.Content, questionFeedback)
+				return msg, nil
 			}
 			call.Args = append(json.RawMessage(nil), report.Rewrite...)
 			payload.Questions = nil
 			if err := json.Unmarshal(call.Args, &payload); err != nil {
 				r.countToolCall(true, false)
-				return BuildNativeToolErrorMessage(call.Name, "arguments are not valid JSON", call.ID), nil
+				r.emitQuestionAuditCause(call, time.Since(questionStart), questionReports, fmt.Errorf("rewritten arguments are not valid JSON"))
+				msg := BuildNativeToolErrorMessage(call.Name, "arguments are not valid JSON", call.ID)
+				msg.Content = attachHookFeedback(msg.Content, questionFeedback)
+				return msg, nil
 			}
 		}
 	}
@@ -1795,11 +1804,24 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 }
 
 func (r *Runner) emitQuestionAudit(call schema.ToolCall, duration time.Duration, reports []hooks.Report) {
+	r.emitQuestionAuditCause(call, duration, reports, nil)
+}
+
+// emitQuestionAuditCause records one question.ask audit event carrying the
+// hook activity and findings. A refused, halted or rejected-rewrite call passes
+// the cause so the event reads as a denial rather than a completed answer.
+func (r *Runner) emitQuestionAuditCause(call schema.ToolCall, duration time.Duration, reports []hooks.Report, cause error) {
 	meta := engineHookAudit(reports...)
 	if len(meta) == 0 {
 		return
 	}
-	event := registry.NewAuditEvent(r.Now(), registry.Tool{}, registry.ToolCall{ID: call.ID, Name: call.Name, Args: call.Args}, registry.ToolResult{Summary: "question.ask"}, registry.ApprovalNotRequired, nil)
+	approval := registry.ApprovalNotRequired
+	summary := "question.ask"
+	if cause != nil {
+		approval = registry.ApprovalDenied
+		summary = ""
+	}
+	event := registry.NewAuditEvent(r.Now(), registry.Tool{}, registry.ToolCall{ID: call.ID, Name: call.Name, Args: call.Args}, registry.ToolResult{Summary: summary}, approval, cause)
 	event.Hooks = meta
 	event.Duration = duration
 	r.logToolCall(call.ID, event)

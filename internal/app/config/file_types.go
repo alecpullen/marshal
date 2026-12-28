@@ -377,6 +377,11 @@ type fileHooks struct {
 	Visibility       *string                    `toml:"visibility"`
 	Builtin          map[string]fileHookBuiltin `toml:"builtin"`
 	Entries          []fileHookEntry            `toml:"entries"`
+	// entryUnknown holds each entry's unrecognised settings, aligned with
+	// Entries. It is unexported so the TOML mirror ignores it; marshalConfigFile
+	// re-injects the keys into the encoded row so a rejected row stays rejected
+	// instead of reloading as a valid legacy hook.
+	entryUnknown []map[string]any
 }
 
 type fileModels struct {

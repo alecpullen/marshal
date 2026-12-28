@@ -44,6 +44,11 @@ type HookDefinition struct {
 	Enabled     *bool
 	TimeoutMS   *int
 	Invalid     string
+
+	// unknown keeps the row's unrecognised settings (the reason an otherwise
+	// legacy-shaped row is invalid) so a save writes them back instead of
+	// dropping them and turning the rejected row into an active one on reload.
+	unknown map[string]any
 }
 
 func hookBoolPtr(v bool) *bool       { return &v }
@@ -192,6 +197,10 @@ func captureHookLayer(file configFile, source, filePath string) (HookLayer, bool
 			if tbl, ok := rawEntries[i].(map[string]any); ok {
 				for _, key := range sortedRawKeys(tbl) {
 					if !hookEntryKeys[key] {
+						if def.unknown == nil {
+							def.unknown = map[string]any{}
+						}
+						def.unknown[key] = tbl[key]
 						reasons = append(reasons, fmt.Sprintf("unknown setting %q", key))
 					}
 				}
@@ -494,8 +503,17 @@ func encodeHookLayer(layer HookLayer) *fileHooks {
 	}
 	if layer.Entries != nil {
 		out.Entries = make([]fileHookEntry, 0, len(layer.Entries))
+		out.entryUnknown = make([]map[string]any, 0, len(layer.Entries))
 		for _, def := range layer.Entries {
 			out.Entries = append(out.Entries, encodeHookDefinition(def))
+			var extra map[string]any
+			if len(def.unknown) > 0 {
+				extra = make(map[string]any, len(def.unknown))
+				for k, v := range def.unknown {
+					extra[k] = v
+				}
+			}
+			out.entryUnknown = append(out.entryUnknown, extra)
 		}
 		nonEmpty = true
 	}
@@ -503,6 +521,51 @@ func encodeHookLayer(layer HookLayer) *fileHooks {
 		return nil
 	}
 	return out
+}
+
+// marshalConfigFile marshals file, re-injecting any hook entry unknown
+// settings that entryUnknown carries so an invalid row keeps its rejection
+// cause across a save. Files without unknown hook entry keys marshal through
+// the typed mirror unchanged.
+func marshalConfigFile(file *configFile) ([]byte, error) {
+	data, err := toml.Marshal(file)
+	if err != nil {
+		return nil, err
+	}
+	if file.Hooks == nil || len(file.Hooks.entryUnknown) == 0 {
+		return data, nil
+	}
+	hasUnknown := false
+	for _, extra := range file.Hooks.entryUnknown {
+		if len(extra) > 0 {
+			hasUnknown = true
+			break
+		}
+	}
+	if !hasUnknown {
+		return data, nil
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	hooks, _ := doc["hooks"].(map[string]any)
+	entries, _ := hooks["entries"].([]any)
+	for i, extra := range file.Hooks.entryUnknown {
+		if len(extra) == 0 || i >= len(entries) {
+			continue
+		}
+		row, ok := entries[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		for key, val := range extra {
+			if _, exists := row[key]; !exists {
+				row[key] = val
+			}
+		}
+	}
+	return toml.Marshal(doc)
 }
 
 func encodeHookDefinition(def HookDefinition) fileHookEntry {
@@ -607,7 +670,7 @@ func SaveHooks(path string, layer HookLayer) error {
 
 	file.Hooks = encodeHookLayer(layer)
 
-	data, err := toml.Marshal(&file)
+	data, err := marshalConfigFile(&file)
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}

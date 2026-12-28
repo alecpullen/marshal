@@ -552,6 +552,16 @@ extra = 1
 	if project == nil || len(project.Entries) != 1 || project.Entries[0].Command != "echo odd" {
 		t.Fatalf("project layer after save = %+v, want the row retained", project)
 	}
+	if project.Entries[0].Invalid == "" {
+		t.Fatalf("invalid legacy row became valid after save: %+v", project.Entries[0])
+	}
+	if len(reloaded.Hooks.Entries) != 0 {
+		t.Fatalf("invalid legacy row projected after reload: %+v", reloaded.Hooks.Entries)
+	}
+	rawAfter, _ := os.ReadFile(path)
+	if !strings.Contains(string(rawAfter), "extra") {
+		t.Fatalf("unknown setting dropped from invalid legacy row:\n%s", rawAfter)
+	}
 }
 
 func TestHookSaveReordersLegacyHooks(t *testing.T) {

@@ -9,8 +9,6 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
-
 	"marshal/internal/interaction"
 	"marshal/internal/llm/routing"
 	"marshal/internal/strutil"
@@ -81,7 +79,7 @@ func SaveProjectConfig(path string, cfg Config, layers Layers) error {
 	// preserving what the file already carries and never the user's layer.
 	saveHookTable(&file, fileHookLayer, hasFileHookLayer, cfg, layers.Merged.Hooks.Layers, "project", path)
 
-	data, err := toml.Marshal(&file)
+	data, err := marshalConfigFile(&file)
 	if err != nil {
 		return fmt.Errorf("marshal project config: %w", err)
 	}
@@ -163,7 +161,7 @@ func SaveVerifyCommands(path, build, test string) error {
 	if err != nil {
 		return err
 	}
-	data, err := toml.Marshal(&canonical)
+	data, err := marshalConfigFile(&canonical)
 	if err != nil {
 		return fmt.Errorf("marshal project config: %w", err)
 	}
@@ -232,7 +230,7 @@ func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 	// is not written back, and nothing else carries it.
 	writeSlots := file.Profile == nil || file.Profile.ActivePreset == nil
 	writeGlobalSections(&file, cfg, writeSlots, baseline...)
-	data, err := toml.Marshal(&file)
+	data, err := marshalConfigFile(&file)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
 	}
@@ -1069,7 +1067,7 @@ func SaveUserConfigProviderAPIKey(path, providerName string, pc ProviderConfig) 
 	if err != nil {
 		return err
 	}
-	data, err := toml.Marshal(&canonical)
+	data, err := marshalConfigFile(&canonical)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
 	}
@@ -1337,7 +1335,7 @@ func writeUserConfig(path string, file *configFile) error {
 	if err != nil {
 		return err
 	}
-	data, err := toml.Marshal(&canonical)
+	data, err := marshalConfigFile(&canonical)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
 	}
@@ -1555,7 +1553,7 @@ func SaveUserConfigRule(path string, rule PermissionRule) error {
 		}
 	}
 	file.Permissions.Rules = append(file.Permissions.Rules, rule)
-	data, err := toml.Marshal(&file)
+	data, err := marshalConfigFile(&file)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
 	}

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
@@ -32,7 +34,7 @@ void main() {
       ShareWaitBlock(
         provider: 'Claude',
         window: 'week',
-        until: 'Monday',
+        until: 'the week resets',
         onMore: () => more++,
         onChangeModel: () => change++,
         onIgnore: () => ignore++,
@@ -48,7 +50,7 @@ void main() {
     );
     await tester.tap(find.text('Use more today'));
     await tester.tap(find.text('Change the model'));
-    await tester.tap(find.text('Ignore until Monday'));
+    await tester.tap(find.text('Ignore until the week resets'));
     expect((more, change, ignore), (1, 1, 1));
   });
 
@@ -61,7 +63,7 @@ void main() {
     );
     expect(find.text('Use more today'), findsOne);
     expect(find.text('Change the model'), findsNothing);
-    expect(find.text('Ignore until Monday'), findsNothing);
+    expect(find.text('Ignore until the week resets'), findsNothing);
   });
 
   testWidgets('a failure is said under the block', (tester) async {
@@ -113,7 +115,7 @@ void main() {
       WorkItemScreen(
         item: _view(_shareHold()),
         shareWindow: 'week',
-        shareUntil: 'Monday',
+        shareUntil: 'the week resets',
         onShareMore: () async => 'the host refused the choice',
         onChangeShareModel: () {},
         onShareIgnore: () async => null,
@@ -124,6 +126,78 @@ void main() {
     await tester.tap(find.text('Use more today'));
     await tester.pump();
     expect(find.text('the host refused the choice'), findsOne);
+  });
+
+  testWidgets('a refusal goes when the hold moves to another provider', (
+    tester,
+  ) async {
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: _view(_shareHold()),
+        shareWindow: 'week',
+        shareUntil: 'the week resets',
+        onShareMore: () async => 'the host refused the choice',
+      ),
+      width: 1000,
+      height: 1600,
+    );
+    await tester.tap(find.text('Use more today'));
+    await tester.pump();
+    expect(find.text('the host refused the choice'), findsOne);
+    final next = FactoryHold(
+      reason: 'provider_limit',
+      step: 'implement',
+      provider: 'ollama-cloud',
+      until: '2026-12-30T00:00:00Z',
+      share: true,
+    );
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: _view(next),
+        shareWindow: 'week',
+        shareUntil: 'the week resets',
+        onShareMore: () async => null,
+      ),
+      width: 1000,
+      height: 1600,
+    );
+    expect(find.text('the host refused the choice'), findsNothing);
+    expect(
+      find.text('Waiting for tomorrow\u2019s share of Ollama Cloud'),
+      findsWidgets,
+    );
+  });
+
+  testWidgets('a refusal is cleared while the next choice is sent', (
+    tester,
+  ) async {
+    Completer<String?>? pending;
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: _view(_shareHold()),
+        shareWindow: 'week',
+        shareUntil: 'the week resets',
+        onShareMore: () async => 'the host refused the choice',
+        onShareIgnore: () {
+          final next = Completer<String?>();
+          pending = next;
+          return next.future;
+        },
+      ),
+      width: 1000,
+      height: 1600,
+    );
+    await tester.tap(find.text('Use more today'));
+    await tester.pump();
+    expect(find.text('the host refused the choice'), findsOne);
+    await tester.tap(find.text('Ignore until the week resets'));
+    await tester.pump();
+    expect(find.text('the host refused the choice'), findsNothing);
+    pending!.complete(null);
+    await tester.pump();
   });
 
   testWidgets('the block goes when the hold does', (tester) async {

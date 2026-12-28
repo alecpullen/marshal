@@ -11752,7 +11752,7 @@ Widget _workItemScreen({
     orderOf: orderOf,
     onOrder: onOrder,
     shareWindow: 'week',
-    shareUntil: 'Monday',
+    shareUntil: 'the week resets',
     onShareMore: shareActions ? () async => null : null,
     onChangeShareModel: shareActions ? () {} : null,
     onShareIgnore: shareActions ? () async => null : null,

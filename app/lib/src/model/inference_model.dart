@@ -334,30 +334,22 @@ const _weekdays = [
 
 const _shortWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-/// The reset [day]'s window ends at, from today and the days it counts.
-DateTime _shareResetAt(ProviderDay day, DateTime now) {
-  final local = now.toLocal();
-  return DateTime(local.year, local.month, local.day + day.daysLeft);
-}
-
-/// The day of the reset without its preposition: "Monday", "26 Jan".
-String _untilWords(DateTime reset, DateTime now) {
-  final when = resetWhen(reset, now);
-  return when.startsWith('on ') ? when.substring(3) : when;
-}
-
-/// The day [day]'s window resets, worded without its preposition: "Monday".
+/// What [day]'s window resets into, without its preposition: "the week
+/// resets". The day of the reset is left unnamed on purpose: `daysLeft` counts
+/// today and the reset's own day alike, so today plus `daysLeft` is one day
+/// late whenever the reset falls six hours or more into its own day
+/// (web/bridge/plan_days.go's `planDaysLeft`), and the payload carries nothing
+/// that tells the two apart.
 String shareUntilWords(ProviderDay day, DateTime now) =>
-    _untilWords(_shareResetAt(day, now), now);
+    'the ${day.window.toLowerCase()} resets';
 
 /// The one sentence under a provider with a share, "" when it is off.
 String shareWords(InferenceProvider provider, DateTime now) {
   final day = provider.day;
   if (day == null || !day.on) return '';
   final window = day.window.toLowerCase();
-  final reset = _shareResetAt(day, now);
   if (day.ignored ?? false) {
-    return 'No daily share until the $window resets ${resetWhen(reset, now)}';
+    return 'No daily share until the $window resets';
   }
   if (day.daysLeft <= 1) {
     return 'Last day before the reset, so all that is left can be used';
@@ -372,8 +364,8 @@ String shareWords(InferenceProvider provider, DateTime now) {
     final days = added == 1
         ? 'One more day\u2019s share'
         : '$added more days\u2019 shares';
-    return '$days added. That leaves about $pct% a day until '
-        '${_untilWords(reset, now)}.';
+    return '$days added. That leaves about $pct% a day until the $window '
+        'resets.';
   }
   final pct = (day.share.clamp(0.0, 1.0) * 100).round();
   return 'Today\u2019s share is $pct% of the $window. What you do not use moves '

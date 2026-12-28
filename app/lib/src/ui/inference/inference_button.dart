@@ -155,7 +155,7 @@ class _InferenceButtonState extends State<InferenceButton> {
   final _panel = FocusScopeNode(debugLabel: 'Inference');
   final _share = ValueNotifier<int>(0);
   final _shareFailures = <String, String>{};
-  String? _sendingShare;
+  final _sendingShares = <String>{};
 
   @override
   void dispose() {
@@ -168,8 +168,9 @@ class _InferenceButtonState extends State<InferenceButton> {
 
   Future<void> _chooseShare(InferenceProvider provider, String action) async {
     final key = _keyOf(provider);
+    if (_sendingShares.contains(key)) return;
     setState(() {
-      _sendingShare = key;
+      _sendingShares.add(key);
       _shareFailures.remove(key);
     });
     _share.value++;
@@ -180,8 +181,12 @@ class _InferenceButtonState extends State<InferenceButton> {
     );
     if (!mounted) return;
     setState(() {
-      _sendingShare = null;
-      if (failure != null) _shareFailures[key] = failure;
+      _sendingShares.remove(key);
+      if (failure != null) {
+        _shareFailures[key] = failure;
+      } else {
+        _shareFailures.remove(key);
+      }
     });
     _share.value++;
   }
@@ -216,7 +221,7 @@ class _InferenceButtonState extends State<InferenceButton> {
             actions: shareActions(
               p,
               model.now,
-              enabled: _sendingShare != _keyOf(p),
+              enabled: !_sendingShares.contains(_keyOf(p)),
               onChoose: (action) => unawaited(_chooseShare(p, action)),
             ),
             failure: _shareFailures[_keyOf(p)],
@@ -243,6 +248,12 @@ class _InferenceButtonState extends State<InferenceButton> {
   }
 
   void _open(BuildContext context) {
+    // A refusal belongs to the attempt that produced it: opening the panel
+    // again starts from what the host says now.
+    if (_shareFailures.isNotEmpty) {
+      _shareFailures.clear();
+      _share.value++;
+    }
     unawaited(widget.model.open());
     if (MediaQuery.sizeOf(context).width < Layout.narrow) {
       unawaited(

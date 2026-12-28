@@ -4301,6 +4301,73 @@ void main() {
     expect(body['reviewerRouting'], isNull);
     expect(body['followUpReviewerRouting'], isNull);
   });
+  test('repointItem throws a refusal rather than leaving it on the item', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1', state: 'queued')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    fixture.bridges['local']!
+      ..reply(
+        'POST',
+        '/api/factory/items/item-1/commands',
+        FakeReply(
+          409,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({
+            'error': 'factory conflict: it moved',
+            'code': 'conflict',
+            'reason': 'it moved',
+            'itemId': 'item-1',
+            'currentVersion': 2,
+          }),
+        ),
+      )
+      ..reply(
+        'GET',
+        '/api/factory/items/item-1',
+        FakeReply(
+          200,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode(
+            factoryItem(id: 'item-1', state: 'queued', version: 2).toJson(),
+          ),
+        ),
+      );
+    await expectLater(
+      factory.repointItem(
+        'local',
+        'item-1',
+        roles: const {RouteRole.implementer: RouteSpec(model: 'local/single')},
+      ),
+      throwsA(isA<BridgeFailure>()),
+    );
+    expect(factory.conflictOf('local', 'item-1'), isNull);
+  });
+
+  test('repointItem names nothing to send with an empty role map', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1', state: 'queued')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    await expectLater(
+      factory.repointItem('local', 'item-1', roles: const {}),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(fixture.requests('local').where((r) => r.method == 'POST'), isEmpty);
+  });
+
   test('pausedItems names only pause holds, in the bridge words', () async {
     final fixture = await ModelFixture.start([
       FixtureHost(

@@ -3,6 +3,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 
@@ -2811,6 +2812,52 @@ void main() {
     expect(
       heldWords(hold),
       'Waiting for tomorrow\u2019s share of Ollama Cloud',
+    );
+  });
+
+  test('a share hold names the role its waiting effect runs as', () {
+    FactoryHold shareHold(String step) => FactoryHold(
+      reason: 'provider_limit',
+      step: step,
+      provider: 'ollama-cloud',
+      until: '2026-12-30T00:00:00Z',
+      share: true,
+    );
+    FactoryEffect effect({String kind = 'spawn', String role = 'reviewer'}) =>
+        FactoryEffect(
+          id: 'e-1',
+          kind: kind,
+          status: 'prepared',
+          workerRole: role,
+          round: 1,
+          approvalRevision: 1,
+          expectedHead: '',
+          expectedBase: '',
+          createdAt: '2026-12-29T09:00:00Z',
+        );
+    FactoryItem itemWith(FactoryEffect? effect) {
+      final base = factoryItem(state: 'queued');
+      return FactoryItem.fromJson({
+        ...base.toJson(),
+        if (effect != null) 'effects': [effect.toJson()],
+      });
+    }
+
+    // A reviewer's held spawn carries the reviewer's provider, though the step
+    // kind alone would read as the implementer's.
+    expect(shareHoldRole(itemWith(effect()), shareHold('spawn')), RouteRole.reviewer);
+    expect(
+      shareHoldRole(
+        itemWith(effect(kind: 'resume', role: 'follow-up reviewer')),
+        shareHold('resume'),
+      ),
+      RouteRole.followUpReviewer,
+    );
+    // A review step with no effect of its own still reads as the reviewer's.
+    expect(shareHoldRole(itemWith(null), shareHold('review')), RouteRole.reviewer);
+    expect(
+      shareHoldRole(itemWith(effect(role: 'implementer')), shareHold('spawn')),
+      RouteRole.implementer,
     );
   });
 

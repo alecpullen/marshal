@@ -559,9 +559,17 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   String? _shareFailure;
 
   Future<void> _chooseShare(Future<String?> Function() choice) async {
+    if (mounted && _shareFailure != null) {
+      setState(() => _shareFailure = null);
+    }
     final failure = await choice();
     if (!mounted) return;
     setState(() => _shareFailure = failure);
+  }
+
+  static String _shareHoldKey(WorkItemView item) {
+    final hold = item.shareHold;
+    return hold == null ? '' : '${hold.provider}/${hold.step}';
   }
 
   void _setReviewSending(bool sending) {
@@ -644,6 +652,12 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     // The item's round moved: its pictures are read again (pictures P5).
     if (widget.item.roundCount != old.item.roundCount) {
       widget.pictures?.read();
+    }
+    // A refusal belongs to the hold it was said about: it goes when the hold
+    // moves to another provider or clears.
+    if (_shareFailure != null &&
+        _shareHoldKey(widget.item) != _shareHoldKey(old.item)) {
+      _shareFailure = null;
     }
   }
 

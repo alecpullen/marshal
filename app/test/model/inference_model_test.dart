@@ -139,7 +139,7 @@ void main() {
       expect(
         shareWords(providerWith(dayOf(added: 1, daysLeft: 6)), tuesday),
         'One more day\u2019s share added. That leaves about 11% a day until '
-        'Monday.',
+        'the week resets.',
       );
       expect(
         shareWords(
@@ -147,25 +147,25 @@ void main() {
           tuesday,
         ),
         '2 more days\u2019 shares added. That leaves about 9% a day until '
-        'Monday.',
+        'the week resets.',
       );
     });
 
     test('ignored', () {
       expect(
         shareWords(providerWith(dayOf(ignored: true, daysLeft: 6)), tuesday),
-        'No daily share until the week resets on Monday',
+        'No daily share until the week resets',
       );
     });
 
-    test('ignored in a month words the reset with its date', () {
+    test('ignored in a month words the reset with its window', () {
       final december = DateTime(2026, 12, 28, 12);
       expect(
         shareWords(
           providerWith(dayOf(window: 'month', ignored: true, daysLeft: 29)),
           december,
         ),
-        'No daily share until the month resets on 26 Jan',
+        'No daily share until the month resets',
       );
     });
 

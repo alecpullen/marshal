@@ -2931,7 +2931,7 @@ class _GalleryState extends State<Gallery> {
           'later days.',
     ],
     days: _shareRoomDays,
-    actions: [StateAction('Ignore until Monday', onTap: _nothing)],
+    actions: [StateAction('Ignore until the week resets', onTap: _nothing)],
   );
 
   static const _shareUsed = ProviderReading(
@@ -2954,7 +2954,7 @@ class _GalleryState extends State<Gallery> {
     days: _shareUsedDays,
     actions: [
       StateAction('Use more today', onTap: _nothing),
-      StateAction('Ignore until Monday', onTap: _nothing),
+      StateAction('Ignore until the week resets', onTap: _nothing),
     ],
   );
 
@@ -2967,12 +2967,12 @@ class _GalleryState extends State<Gallery> {
     ],
     notes: [
       'One more day\u2019s share added. That leaves about 11% a day until '
-          'Monday.',
+          'the week resets.',
     ],
     days: _shareAddedDays,
     actions: [
       StateAction('Use more today', onTap: _nothing),
-      StateAction('Ignore until Monday', onTap: _nothing),
+      StateAction('Ignore until the week resets', onTap: _nothing),
     ],
   );
 

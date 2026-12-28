@@ -2420,24 +2420,38 @@ class FactoryStore extends ChangeNotifier {
     return RouteChangeReport.of(result);
   }
 
-  /// Changes the models of one item. A role left out keeps its own.
+  /// Changes the models of one item. A role left out keeps its own. An empty
+  /// [roles] names nothing that moved and sends nothing.
+  ///
+  /// A refusal — a moved version's conflict included — is thrown, as it is for
+  /// the other single-item commands: the sheet that asked says why in its own
+  /// words beside the fields, rather than reporting a change that never
+  /// happened.
   Future<FactoryItem> repointItem(
     String host,
     String id, {
     required Map<RouteRole, RouteSpec> roles,
-  }) => command(
-    host,
-    id,
-    _command({
-      'kind': 'set_route',
-      if (roles[RouteRole.implementer] case final route?)
-        'implementerRouting': route.toJson(),
-      if (roles[RouteRole.reviewer] case final route?)
-        'reviewerRouting': route.toJson(),
-      if (roles[RouteRole.followUpReviewer] case final route?)
-        'followUpReviewerRouting': route.toJson(),
-    }),
-  );
+  }) {
+    if (roles.isEmpty) {
+      return Future.error(
+        ArgumentError.value(roles, 'roles', 'names no role that moved'),
+      );
+    }
+    return command(
+      host,
+      id,
+      _command({
+        'kind': 'set_route',
+        if (roles[RouteRole.implementer] case final route?)
+          'implementerRouting': route.toJson(),
+        if (roles[RouteRole.reviewer] case final route?)
+          'reviewerRouting': route.toJson(),
+        if (roles[RouteRole.followUpReviewer] case final route?)
+          'followUpReviewerRouting': route.toJson(),
+      }),
+      rethrowConflict: true,
+    );
+  }
 
   /// Accepts the known findings the item stopped on (design C4, C5): it
   /// answers the decision it stopped on and marks the reviewed head ready.

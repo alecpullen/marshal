@@ -216,6 +216,38 @@ String heldWords(FactoryHold? hold) {
   return "Waiting for $provider's limit to reset$when";
 }
 
+/// The role whose route a share [hold] on [item] waits on: the worker role of
+/// the prepared effect the hold waits on — the daemon's `hold.step` is that
+/// effect's kind (web/bridge/factory_provider_usage.go) — else the role the
+/// step kind names. A reviewer's held spawn or resume carries the reviewer's
+/// provider, and its step kind alone would read as the implementer's.
+RouteRole shareHoldRole(FactoryItem item, FactoryHold hold) {
+  final step = hold.step.trim().toLowerCase();
+  for (final effect in item.effects.reversed) {
+    if (effect.kind != step) continue;
+    if (effect.status != 'prepared' && effect.workerRole.isNotEmpty) continue;
+    final role = _shareRoleOf(effect.workerRole);
+    if (role != null) return role;
+    if (effect.status == 'prepared') break;
+  }
+  return step == 'review' ? RouteRole.reviewer : RouteRole.implementer;
+}
+
+/// The route role [workerRole] names, or null for a role with no route of its
+/// own: the planner's, an empty one, or one this build does not know.
+RouteRole? _shareRoleOf(String workerRole) {
+  switch (workerRole.trim().toLowerCase()) {
+    case 'implementer':
+      return RouteRole.implementer;
+    case 'reviewer':
+      return RouteRole.reviewer;
+    case 'follow-up reviewer':
+    case 'followupreviewer':
+      return RouteRole.followUpReviewer;
+  }
+  return null;
+}
+
 /// A time of day as a person reads it in their own zone: "14:00".
 String _clockTime(DateTime at) {
   String two(int value) => value.toString().padLeft(2, '0');

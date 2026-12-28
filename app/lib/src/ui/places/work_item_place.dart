@@ -503,12 +503,9 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
         ?.day;
     final shareClientAvailable = shareInference?.clientFor?.call(host) != null;
     final shareModelAvailable = widget.factory.clientFor(host) != null;
-    final shareStep = (shareHold?.step ?? '').toLowerCase();
-    final shareRole = shareStep == 'review'
-        ? RouteRole.reviewer
-        : shareStep.contains('follow')
-        ? RouteRole.followUpReviewer
-        : RouteRole.implementer;
+    final shareRole = shareHold == null
+        ? RouteRole.implementer
+        : shareHoldRole(item, shareHold);
     return WorkItemScreen(
       orderOf: orderOf,
       onOrder: orderOf == null ? null : widget.onOpenOrder,

@@ -19,8 +19,9 @@ class ShareWaitBlock extends StatelessWidget {
   /// "week" or "month".
   final String window;
 
-  /// The day of the reset, worded for the ignore button ("Monday", "26 Jan").
-  /// Null falls back to the window's own name.
+  /// What the ignore button says after "until", as the host worded the reset
+  /// ("the week resets"). Null names the window itself, so a week resets and a
+  /// month resets are never labelled with a day the host did not confirm.
   final String? until;
 
   final VoidCallback? onMore;
@@ -31,7 +32,6 @@ class ShareWaitBlock extends StatelessWidget {
   String get _ignoreLabel {
     final reset = (until ?? '').trim();
     if (reset.isNotEmpty) return 'Ignore until $reset';
-    if (window == 'week') return 'Ignore until Monday';
     return 'Ignore until the $window resets';
   }
 

@@ -1106,7 +1106,7 @@ func buildAgentRunner(ctx context.Context, cfg config.Config, state *session.Sta
 	// runtime's too: the wrapper wires the tools to an empty one and returns
 	// it.
 	lspHandle := lsp.NewHandle(nil, nil, state.Logger())
-	runner, reg, swarmRunner, mcpMgr, snapSvc, commandService, _, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(ctx, cfg, state, database, projectID, skillIndex, dataDir, nil, additionalDirs, jobBroker, nil, nil, configReloader, homeDir, &swarm.WriteLock{}, nil, lspHandle, nil, nil, auth...)
+	runner, reg, swarmRunner, mcpMgr, snapSvc, commandService, _, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(ctx, cfg, state, database, projectID, skillIndex, dataDir, nil, additionalDirs, jobBroker, nil, nil, configReloader, homeDir, &swarm.WriteLock{}, nil, lspHandle, nil, nil, nil, auth...)
 	var jobMgr *native.JobManager
 	if commandService != nil {
 		jobMgr = commandService.manager
@@ -1169,7 +1169,7 @@ func subagentDefaultsFor(cfg config.Config, route routing.Route) session.Subagen
 // and the diagnostics checker are wired to. The build never creates or
 // starts a language server: the runtime points the handle at the project
 // host's pooled servers (Runtime.bindLSP). A nil handle wires no LSP.
-func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *session.State, database *db.DB, projectID int64, skillIndex *skills.Index, dataDir string, images *imagepayload.Store, additionalDirs []string, jobBroker *pubsub.Broker[native.JobEvent], watchBroker *pubsub.Broker[watch.Event], watchResumeCell *WatchResumeHook, configReloader func(config.Config) error, homeDir string, writeLock *swarm.WriteLock, service *conversationCommandService, lspHandle *lsp.Handle, studio *marshalStudioCredential, preferenceProvider agent.PreferenceProvider, auth ...provider.AuthResolver) (*agent.Runner, *registry.Registry, *swarm.Orchestrator, *mcp.Manager, *snapshot.Rooted, *conversationCommandService, *watch.Manager, func(), agent.SubagentRunnerFactory, func(planPath string, overrides map[routing.AgentRole]string) PipelineRunner, sddauthor.Factory, SwarmOverrideFactory, error) {
+func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *session.State, database *db.DB, projectID int64, skillIndex *skills.Index, dataDir string, images *imagepayload.Store, additionalDirs []string, jobBroker *pubsub.Broker[native.JobEvent], watchBroker *pubsub.Broker[watch.Event], watchResumeCell *WatchResumeHook, configReloader func(config.Config) error, homeDir string, writeLock *swarm.WriteLock, service *conversationCommandService, lspHandle *lsp.Handle, studio *marshalStudioCredential, preferenceProvider agent.PreferenceProvider, gate *HookGate, auth ...provider.AuthResolver) (*agent.Runner, *registry.Registry, *swarm.Orchestrator, *mcp.Manager, *snapshot.Rooted, *conversationCommandService, *watch.Manager, func(), agent.SubagentRunnerFactory, func(planPath string, overrides map[routing.AgentRole]string) PipelineRunner, sddauthor.Factory, SwarmOverrideFactory, error) {
 	authResolver := effectiveAuthResolver(firstAuthResolver(auth))
 	resolver := newRoutedProviderResolver(cfg, dataDir, authResolver).withSessionID(state.SessionID()).withTurnRole(state.TurnRole())
 	modelProbe := modelProbeFunc(cfg, dataDir)
@@ -1279,6 +1279,21 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 	pol.WithRegistry(reg)
 	pol.SetConfigSource(state.PolicySnapshot)
 	rootAuthorizer := policy.NewAuthorizer(pol, state.InteractionAuthority())
+	// Populate the caller's fresh hook gate beside the root authorizer. The
+	// caller publishes it on the Runtime only after this build succeeds.
+	if gate != nil {
+		root := trust.Canonicalize(state.WorkingDir)
+		gate.Root = root
+		gate.RequiredBackend = hookBackendName(cfg)
+		gate.Store = trust.NewStore(dataDir)
+		gate.State = state
+		gate.Backend = commandRunner
+		gate.Authorizer = rootAuthorizer
+		home := homeDir
+		gate.Current = func(native []hooks.Native) (hooks.Catalog, error) {
+			return currentHookCatalog(gate, home, native)
+		}
+	}
 
 	// Milestone W: construct the watch manager from the sandboxed command
 	// runner and the job broker. Command samples run through the same
@@ -2158,6 +2173,7 @@ func (s roleRunnerSpec) newRunner(role agent.AgentRole, scope swarm.RegistryScop
 	pol := s.pol
 	if s.childSession {
 		runnerState = session.New(s.state.Config, s.state.WorkingDir, time.Now(), session.Persistence{}, session.WithDepth(s.state.SubagentDepth()+1), session.WithSubagentMaxConcurrency(s.state.Config.Agent.MaxConcurrentSubagents), session.WithInteractionOwner(s.state, pipelineRoleCeiling(scope, route.CustomAgent)))
+		runnerState.ShareHookSession(s.state)
 		// Pipeline children share the owner's live policy config and rules, but
 		// their authority is the bounded actor view above. No forced Auto: an
 		// owner who is not in Act/Auto simply cannot run the dispatch.
@@ -2457,6 +2473,7 @@ func buildPlanAuthorFactory(cfg config.Config, state *session.State, reg *regist
 		// the parent transcript. Depth is parent+1 so any nested subagent
 		// attempt is rejected by the child's own depth guard.
 		childState := session.New(cfg, state.WorkingDir, time.Now(), session.Persistence{}, session.WithDepth(state.SubagentDepth()+1), session.WithSubagentMaxConcurrency(cfg.Agent.MaxConcurrentSubagents), session.WithInteractionOwner(state, interaction.Ceiling{Act: true}))
+		childState.ShareHookSession(state)
 		childPol := pol.Clone()
 		childPol.SetConfigSource(childState.PolicySnapshot)
 
@@ -2872,6 +2889,7 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 			}
 		}
 		childState := session.New(parentState.Config, parentState.WorkingDir, time.Now(), session.Persistence{}, session.WithDepth(parentState.SubagentDepth()+1), session.WithSubagentMaxConcurrency(parentState.Config.Agent.MaxConcurrentSubagents), session.WithInteractionOwner(parentState, childCeiling))
+		childState.ShareHookSession(parentState)
 		// Seed the child with the parent's session context. Layer-aware
 		// project saves (config.SaveProjectConfig) compare against
 		// state.Layers(): a child without the snapshot silently regresses to
@@ -3413,7 +3431,8 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	// The build uses effectiveCfg, not cfg: a session mode override must
 	// survive the reload, so the rebuilt policy engine has to agree with what
 	// the session reports.
-	newRunner, newReg, newSwarmRunner, newMCP, newSnap, newJobMgr, newWatchMgr, newDesktopCloser, newSubagentFactory, newPipelineFactory, newPlanAuthorFactory, newSwarmOverrideFactory, err := buildAgentRunnerWithLock(rt.workCtx, effectiveCfg, rt.State, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, service, rt.LSPManager, rt.marshalStudio, preferenceProviderFor(rt.preferencesLedger), rt.AuthResolver)
+	newHookGate := &HookGate{}
+	newRunner, newReg, newSwarmRunner, newMCP, newSnap, newJobMgr, newWatchMgr, newDesktopCloser, newSubagentFactory, newPipelineFactory, newPlanAuthorFactory, newSwarmOverrideFactory, err := buildAgentRunnerWithLock(rt.workCtx, effectiveCfg, rt.State, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, service, rt.LSPManager, rt.marshalStudio, preferenceProviderFor(rt.preferencesLedger), newHookGate, rt.AuthResolver)
 	if err == nil {
 		newReg, err = composeConversation(rt.conversation, planningProjects(rt.additionalDirs), effectiveCfg, newRunner, newReg)
 		if err != nil {
@@ -3476,6 +3495,8 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	// Runtime.Config stays the configured baseline, never the effective mode:
 	// it is what a later reload and a new session start from.
 	rt.Config = cfg
+	// Publish the freshly built hook gate only after the reload succeeded.
+	rt.HookGate = newHookGate
 	oldMCP := rt.MCPManager
 	oldWatchMgr := rt.WatchManager
 	oldDesktopCloser := rt.DesktopCloser

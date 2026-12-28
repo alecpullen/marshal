@@ -344,6 +344,27 @@ func TestRunControlsUseTheirOwnAuthority(t *testing.T) {
 	}
 }
 
+// TestFactoryActSaysWhereARetryReasonGoes pins design D4: the tool the built-in
+// Marshal session is offered says that a retry's reason is shown to the worker
+// that continues the item.
+func TestFactoryActSaysWhereARetryReasonGoes(t *testing.T) {
+	for _, definition := range factoryMCPToolDefinitions() {
+		if definition["name"] != factoryToolAct {
+			continue
+		}
+		description, _ := definition["description"].(string)
+		schema, _ := definition["inputSchema"].(map[string]any)
+		properties, _ := schema["properties"].(map[string]any)
+		reason, _ := properties["reason"].(map[string]any)
+		reasonText, _ := reason["description"].(string)
+		if !strings.Contains(description+reasonText, "shown to the worker that continues the item") {
+			t.Fatalf("factory_act does not say where a retry's reason goes: description %q reason %q", description, reasonText)
+		}
+		return
+	}
+	t.Fatal("tools/list does not name factory_act")
+}
+
 // TestFactoryActIsAdvertised proves the tool a client has to call is in the
 // list a client reads, naming the run controls and the capability it needs.
 func TestFactoryActIsAdvertised(t *testing.T) {

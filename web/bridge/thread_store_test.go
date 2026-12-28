@@ -433,3 +433,65 @@ func TestAnUpdateIsNotKeptAsUnsent(t *testing.T) {
 		t.Fatalf("Unsent = (%+v, %v, %v), want no update kept", msg, ok, err)
 	}
 }
+
+// TestThreadForAnIssue pins that a thread made for an issue keeps the title it
+// was given, and that a repeat of the same create request finds the same
+// thread.
+func TestThreadForAnIssue(t *testing.T) {
+	store, dir, now := newThreadStoreFixture(t)
+	req := contract.ThreadCreateRequest{
+		ProjectID: "project-a",
+		Message:   contract.PromptRequest{RequestID: "issue-plan-project-a-7-1", Text: "Plan issue #7"},
+	}
+	issue := FactoryIssueRef{RepoID: "repo-a", Number: 7, Title: "Fix the bug", URL: "https://example.test/issues/7"}
+	rec, err := store.CreateForIssue(req, &contract.Actor{Kind: contract.ActorOwner}, issue, "#7 Fix the bug")
+	if err != nil {
+		t.Fatalf("CreateForIssue: %v", err)
+	}
+	if rec.Title != "#7 Fix the bug" || !rec.TitleByUser {
+		t.Fatalf("title = %q byUser=%v, want the issue's title owned by the caller", rec.Title, rec.TitleByUser)
+	}
+	if rec.Issue == nil || rec.Issue.Number != 7 || rec.Issue.RepoID != "repo-a" {
+		t.Fatalf("issue = %+v", rec.Issue)
+	}
+	// A generated title never replaces the issue's own.
+	svc := &threadService{store: store, now: now}
+	svc.store.Update(rec.ID, func(r *threadRecord) bool {
+		if r.TitleByUser {
+			return false
+		}
+		r.Title = "generated"
+		return true
+	})
+	if got, _ := store.Get(rec.ID); got.Title != "#7 Fix the bug" {
+		t.Fatalf("title changed to %q", got.Title)
+	}
+	// A repeat of the request finds the same thread.
+	again, err := store.CreateForIssue(req, nil, issue, "#7 Fix the bug")
+	if err != nil || again.ID != rec.ID {
+		t.Fatalf("repeat = (%+v, %v), want %q", again, err, rec.ID)
+	}
+	if found, ok := store.ByRequest(req.Message.RequestID); !ok || found.ID != rec.ID {
+		t.Fatalf("ByRequest = (%+v, %v), want %q", found, ok, rec.ID)
+	}
+	// Update preserves the issue reference.
+	updated, err := store.Update(rec.ID, func(r *threadRecord) bool {
+		r.Title = "Renamed"
+		return true
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if updated.Issue == nil || updated.Issue.Number != 7 {
+		t.Fatalf("issue lost on update: %+v", updated.Issue)
+	}
+	// It survives a restart.
+	reopened, err := openThreadStore(dir, now)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	restarted, err := reopened.Get(rec.ID)
+	if err != nil || restarted.Issue == nil || restarted.Issue.Number != 7 {
+		t.Fatalf("reopened thread = (%+v, %v)", restarted, err)
+	}
+}

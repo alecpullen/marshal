@@ -70,7 +70,11 @@ type threadService struct {
 	fleet   *Fleet
 	store   *threadStore
 	openErr error
-	now     func() time.Time
+	// issuePlans is the issue-planning records (issue_plan_store.go), opened
+	// beside the thread store. issuePlansErr is why it could not be opened.
+	issuePlans    *issuePlanStore
+	issuePlansErr error
+	now           func() time.Time
 	// onChange announces on the fleet stream that the threads changed.
 	onChange func()
 	// onTurnEnd is told a thread's session changed in a way that may have
@@ -269,6 +273,11 @@ func (s *Server) threadSetup(fleet *Fleet) {
 		return
 	}
 	svc := newThreadService(fleet, fleet.stateDir, fleet.now)
+	if plans, err := openIssuePlanStore(fleet.stateDir); err != nil {
+		svc.issuePlansErr = err
+	} else {
+		svc.issuePlans = plans
+	}
 	svc.onChange = func() {
 		if s.fleet != nil {
 			s.fleet.emit(contract.ThreadsDelta{Kind: contract.DeltaThreads})
@@ -400,16 +409,22 @@ func (s *Server) applyThreadOptions(ctx context.Context, reg *Registry, rec thre
 		return keys[i] < keys[j]
 	})
 	failure := rec.Failure
+	refused := false
 	for _, key := range keys {
 		value := rec.Options[key]
 		if _, err := reg.SetAgentOption(ctx, rec.SessionID, key, value); err != nil {
 			failure = fmt.Sprintf("%s is not available: %s", value, err.Error())
+			refused = true
 			break
 		}
 	}
 	updated, uerr := svc.store.Update(rec.ID, func(r *threadRecord) bool {
 		changed := false
-		if len(r.Options) > 0 {
+		// An issue's thread must never fall back to another model than the one
+		// chosen: keep the options the agent refused beside the failure it
+		// records, so the thread stays waiting instead of sending the message
+		// on a default model.
+		if len(r.Options) > 0 && !(r.Issue != nil && refused) {
 			r.Options = nil
 			changed = true
 		}
@@ -655,6 +670,14 @@ func (s *Server) threadDeliver(ctx context.Context, id string) {
 				svc.reset(id)
 			}
 		}
+		s.threadUpdated()
+		return
+	}
+	if current.Issue != nil && len(current.Options) > 0 {
+		// The agent refused the issue thread's chosen model, so the message
+		// stays waiting rather than being sent to another model. The failure
+		// is already on the thread.
+		svc.failed(id, now)
 		s.threadUpdated()
 		return
 	}
@@ -1083,6 +1106,7 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 		ActiveAt:    rec.ActiveAt,
 		ItemIDs:     append([]string(nil), rec.ItemIDs...),
 	}
+	view.Issue = factoryCloneIssue(rec.Issue)
 	if view.ProjectIDs == nil {
 		view.ProjectIDs = []string{}
 	}
@@ -1254,6 +1278,9 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/press", s.threadReadyPressRoute)
 	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/crew", s.threadReadyCrewRoute)
 	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/close", s.threadReadyCloseRoute)
+	s.mux.HandleFunc("GET /api/issue-plans", s.issuePlanList)
+	s.mux.HandleFunc("POST /api/issue-plans", s.issuePlanStart)
+	s.mux.HandleFunc("POST /api/issue-plans/drop", s.issuePlanDrop)
 }
 
 // threadRunnerRefusal refuses a thread's runner with the reason in words.
@@ -1688,18 +1715,26 @@ func (s *Server) threadOpen(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) threadClose(w http.ResponseWriter, r *http.Request) {
-	svc, err := s.threadAvailable()
+	rec, err := s.threadCloseNow(r.PathValue("id"))
 	if err != nil {
 		writeThreadError(w, err)
 		return
 	}
-	id := r.PathValue("id")
+	writeJSON(w, http.StatusOK, s.threadView(rec))
+}
+
+// threadCloseNow closes an open thread for good, with its card and its access.
+// The caller does not hold the thread's lock.
+func (s *Server) threadCloseNow(id string) (threadRecord, error) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return threadRecord{}, err
+	}
 	release := svc.lockThread(id)
 	defer release()
 	rec, err := svc.store.Get(id)
 	if err != nil {
-		writeThreadError(w, err)
-		return
+		return threadRecord{}, err
 	}
 	if !rec.Closed {
 		updated, uerr := svc.store.Update(id, func(rec *threadRecord) bool {
@@ -1711,8 +1746,7 @@ func (s *Server) threadClose(w http.ResponseWriter, r *http.Request) {
 			return true
 		})
 		if uerr != nil {
-			writeThreadError(w, uerr)
-			return
+			return threadRecord{}, uerr
 		}
 		rec = updated
 		s.threadUpdated()
@@ -1725,7 +1759,7 @@ func (s *Server) threadClose(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.revokeThreadAccess(id)
-	writeJSON(w, http.StatusOK, s.threadView(rec))
+	return rec, nil
 }
 
 // threadCancelAndClose cancels a running turn and closes the thread's session

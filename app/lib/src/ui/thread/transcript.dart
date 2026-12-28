@@ -271,13 +271,19 @@ bool revealNode(StackStore store, ThreadViewState view, String nodeId) {
     final node = store.node(nodeId);
     if (node != null) {
       if (node.kind == 'thinking') {
-        final live = (node.live ?? false) || nodeId == 'think:live';
-        view.revealOpen(live ? liveThoughtKey : thoughtsKey(nodeId));
-      } else if (node.kind == 'step' &&
-          (node.step?.thoughts ?? const []).any(
-            (thought) => thought.text.trim().isNotEmpty,
-          )) {
-        view.revealOpen(thoughtsKey(nodeId));
+        view.revealOpen(
+          isLiveThinking(node) ? liveThoughtKey : thoughtsKey(nodeId),
+        );
+      } else if (node.kind == 'step') {
+        final needle = view.findQuery.trim().toLowerCase();
+        if (needle.isNotEmpty &&
+            (node.step?.thoughts ?? const []).any(
+              (thought) =>
+                  thought.text.trim().isNotEmpty &&
+                  thought.text.toLowerCase().contains(needle),
+            )) {
+          view.revealOpen(thoughtsKey(nodeId));
+        }
       }
     }
   }
@@ -814,7 +820,7 @@ class _TranscriptState extends State<Transcript> {
 
   /// The latest lines of the thinking going on, under the status line's words.
   Widget? _liveThinkingPeek() {
-    final text = widget.store.node('think:live')?.thinking?.text ?? '';
+    final text = widget.store.node(liveThinkingNodeId)?.thinking?.text ?? '';
     if (text.trim().isEmpty) return null;
     final open = widget.view.openChoice(liveThoughtKey) ?? false;
     return ThinkingPeek(
@@ -1954,18 +1960,23 @@ class _TranscriptState extends State<Transcript> {
   /// The asks pinned after one row: those whose step is this row, and — after
   /// the last row — those whose request named no step, or a step this tree
   /// does not hold (a folded or pruned row cannot strand a pending ask).
-  List<model.Ask> _asksFor(List<String> rowIds, bool last) {
+  List<model.Ask> _asksFor(ReadingEntry item, bool last) {
     final now = widget.now ?? DateTime.now();
     final held = <String>{};
     for (final id in _entries.expand((item) => item.ids)) {
       final at = id.lastIndexOf('step:');
       if (at >= 0) held.add(id.substring(at + 'step:'.length));
     }
+    // The thoughts line shares its source steps' ids, but it is not the row
+    // for a step: the ask stays on the step's own row, once.
+    bool holds(String step) =>
+        item.id.endsWith('step:$step') ||
+        (item.kind != ReadingKind.thoughts &&
+            item.ids.any((id) => id.endsWith('step:$step')));
     return [
       for (final ask in widget.asks)
         if (ask.kind != model.AskKind.budgetPaused &&
-            ((ask.step != null &&
-                    rowIds.any((id) => id.endsWith('step:${ask.step}'))) ||
+            ((ask.step != null && holds(ask.step!)) ||
                 (last && (ask.step == null || !held.contains(ask.step)))))
           ask,
     ].where((ask) => ask.since.isBefore(now)).toList();
@@ -2132,10 +2143,7 @@ class _TranscriptState extends State<Transcript> {
                                 Widget row(BuildContext context, int index) {
                                   final item = items[index];
                                   final last = index == items.length - 1;
-                                  final pinned = _asksFor([
-                                    item.id,
-                                    ...item.ids,
-                                  ], last);
+                                  final pinned = _asksFor(item, last);
                                   // A message whose spoken mark is under it (or
                                   // was, where its height is kept) takes its
                                   // bottom spacing from that block.
@@ -2404,15 +2412,14 @@ class _TranscriptState extends State<Transcript> {
     }
     _selection
       ..drawn = order
-      ..shown = widget.view.density == Density.full
-          ? null
-          : (id) => _shownText(id, entries[id]);
+      ..shown = (id) => _shownText(id, entries[id]);
     return order;
   }
 
   String _shownText(String id, ReadingEntry? item) {
     final node = widget.store.node(id);
     final whole = widget.store.plainText(id);
+    final full = widget.view.density == Density.full;
     String lines(Iterable<String?> parts) => [
       for (final part in parts)
         if (part != null && part.trim().isNotEmpty) part.trim(),
@@ -2429,23 +2436,36 @@ class _TranscriptState extends State<Transcript> {
     if (node.kind == 'thinking') {
       final thinking = node.thinking;
       if (thinking == null) return whole;
-      final live = (node.live ?? false) || id == 'think:live';
+      final live = isLiveThinking(node);
       final open =
           widget.view.openChoice(live ? liveThoughtKey : thoughtsKey(id)) ??
           false;
-      return lines([live ? 'Thinking' : 'Thought', if (open) thinking.text]);
+      final words = live
+          ? 'Thinking'
+          : thoughtWords([
+              (
+                text: thinking.text.trim(),
+                durationMs: thinking.durationMs ?? 0,
+              ),
+            ]);
+      return lines([words, if (open) thinking.text]);
     }
     final step = node.step;
     if (step != null && item != null) {
       final current = item.kind == ReadingKind.current;
-      final full = widget.view.density == Density.full;
+      final thoughts = <Thought>[
+        for (final thought in step.thoughts ?? const [])
+          if (thought.text.trim().isNotEmpty)
+            (text: thought.text.trim(), durationMs: thought.durationMs ?? 0),
+      ];
       final thoughtsOpen =
           full && (widget.view.openChoice(thoughtsKey(id)) ?? false);
       return lines([
         stepTitle(step),
         if (current || item.open) step.rest,
+        if (full && thoughts.isNotEmpty) thoughtWords(thoughts),
         if (thoughtsOpen)
-          for (final thought in step.thoughts ?? const []) thought.text,
+          for (final thought in thoughts) thought.text,
       ]);
     }
     final tool = node.tool;
@@ -2458,7 +2478,8 @@ class _TranscriptState extends State<Transcript> {
             in (tool.calls ?? const <WireCall>[]).indexed) ...[
           call.target ?? call.summaryLine ?? call.summary,
           if (call.target != null) call.summaryLine,
-          if (widget.view.openChoice(_callKey(id, call, index)) == true ||
+          if (full ||
+              widget.view.openChoice(_callKey(id, call, index)) == true ||
               (needle.isNotEmpty &&
                   _callOutput(call).toLowerCase().contains(needle)))
             _callOutput(call),
@@ -2553,9 +2574,7 @@ class _TranscriptState extends State<Transcript> {
   bool _runningBelowFor(String nodeId) {
     if (_namesThinking) {
       final node = widget.store.node(nodeId);
-      if (node != null &&
-          node.kind == 'thinking' &&
-          ((node.live ?? false) || nodeId == 'think:live')) {
+      if (node != null && node.kind == 'thinking' && isLiveThinking(node)) {
         return true;
       }
     }
@@ -2614,7 +2633,7 @@ class _TranscriptState extends State<Transcript> {
               for (final thought in thoughts)
                 (
                   text: thought.text,
-                  time: thoughts.length > 1 && thought.durationMs > 0
+                  time: thoughts.length > 1 && thought.durationMs >= 1000
                       ? spanOf(Duration(milliseconds: thought.durationMs))
                       : null,
                 ),
@@ -3506,7 +3525,7 @@ class _Row extends StatelessWidget {
       case 'thinking':
         final thinking = node.thinking;
         if (thinking == null) return const SizedBox.shrink();
-        final live = (node.live ?? false) || nodeId == 'think:live';
+        final live = isLiveThinking(node);
         if (live) {
           if (hideRunning) return const SizedBox.shrink();
           final open = view.openChoice(liveThoughtKey) ?? false;
@@ -3594,7 +3613,7 @@ class _Row extends StatelessWidget {
         for (final thought in thoughts)
           (
             text: thought.text,
-            time: thoughts.length > 1 && thought.durationMs > 0
+            time: thoughts.length > 1 && thought.durationMs >= 1000
                 ? spanOf(Duration(milliseconds: thought.durationMs))
                 : null,
           ),

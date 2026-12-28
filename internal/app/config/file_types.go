@@ -352,15 +352,36 @@ type fileDiagnostics struct {
 }
 
 type fileHookEntry struct {
-	Event     *string `toml:"event"`
-	Matcher   *string `toml:"matcher"`
-	Command   *string `toml:"command"`
-	TimeoutMS *int    `toml:"timeout_ms"`
+	ID          *string   `toml:"id"`
+	Name        *string   `toml:"name"`
+	Description *string   `toml:"description"`
+	Event       *string   `toml:"event"`
+	Matcher     *string   `toml:"matcher"`
+	Paths       *[]string `toml:"paths"`
+	Exclude     *[]string `toml:"exclude"`
+	Command     *string   `toml:"command"`
+	DataAccess  *string   `toml:"data_access"`
+	TimeoutMS   *int      `toml:"timeout_ms"`
+	Enabled     *bool     `toml:"enabled"`
+	OnError     *string   `toml:"on_error"`
+}
+
+type fileHookBuiltin struct {
+	Enabled *bool `toml:"enabled"`
 }
 
 type fileHooks struct {
-	FailClosed *bool           `toml:"fail_closed"`
-	Entries    []fileHookEntry `toml:"entries"`
+	Enabled          *bool                      `toml:"enabled"`
+	FailClosed       *bool                      `toml:"fail_closed"`
+	MaxContinuations *int                       `toml:"max_continuations"`
+	Visibility       *string                    `toml:"visibility"`
+	Builtin          map[string]fileHookBuiltin `toml:"builtin"`
+	Entries          []fileHookEntry            `toml:"entries"`
+	// entryUnknown holds each entry's unrecognised settings, aligned with
+	// Entries. It is unexported so the TOML mirror ignores it; marshalConfigFile
+	// re-injects the keys into the encoded row so a rejected row stays rejected
+	// instead of reloading as a valid legacy hook.
+	entryUnknown []map[string]any
 }
 
 type fileModels struct {
@@ -477,6 +498,11 @@ type configFile struct {
 	// [external_agents]: LoadLayers strips it from a project file before the
 	// merge so a repository cannot approve a command on the user's machine.
 	Verification *fileVerification `toml:"verification"`
+
+	// hooksRaw is the decoded [hooks] table, kept unexported so it is never
+	// serialized. It lets captureHookLayer see unknown keys that the typed
+	// mirror drops, and keep them for diagnostics.
+	hooksRaw map[string]any
 }
 
 type fileCredentials struct {

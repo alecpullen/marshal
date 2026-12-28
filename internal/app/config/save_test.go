@@ -651,7 +651,7 @@ func fullEditedConfig() Config {
 	cfg.Watch = WatchConfig{ResumeEnabled: false}
 	cfg.Permissions.Rules = []PermissionRule{{Permission: "shell", Pattern: "go *", Action: "allow"}}
 	cfg.Diagnostics.Commands = map[string]string{"go": "go vet ./...", "py": "ruff check"}
-	cfg.Hooks = HooksConfig{FailClosed: true, Entries: []HookConfig{{Event: "pre_tool", Matcher: "shell.*", Command: "echo hi", TimeoutMS: 500}}}
+	cfg.Hooks = HooksConfig{FailClosed: true, Entries: []HookConfig{{Event: "pre_tool_use", Matcher: "shell.*", Command: "echo hi", TimeoutMS: 500}}}
 	cfg.Providers = map[string]ProviderConfig{"ollama": {Type: "openai_compatible", BaseURL: "http://localhost:11434/v1", APIKey: "real-key", APIKeyEnv: "OLLAMA_KEY", ToolCalling: true}}
 	cfg.Models.Default = "ollama/qwen3"
 	cfg.Models.Overrides = map[string]routing.ModelOverride{
@@ -709,8 +709,12 @@ func TestSaveProjectConfigFullSurfaceRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(loaded.Diagnostics.Commands, cfg.Diagnostics.Commands) {
 		t.Errorf("diagnostics: got %+v want %+v", loaded.Diagnostics.Commands, cfg.Diagnostics.Commands)
 	}
-	if !reflect.DeepEqual(loaded.Hooks, cfg.Hooks) {
-		t.Errorf("hooks: got %+v want %+v", loaded.Hooks, cfg.Hooks)
+	// Layers are load-time provenance snapshots, never serialized, so they are
+	// not part of the round trip of the writable config shape.
+	loadedHooks := loaded.Hooks
+	loadedHooks.Layers = nil
+	if !reflect.DeepEqual(loadedHooks, cfg.Hooks) {
+		t.Errorf("hooks: got %+v want %+v", loadedHooks, cfg.Hooks)
 	}
 	// [providers] and [models.presets] are user-global only: the project save
 	// must not emit them, so credentials can never land in the shared file.

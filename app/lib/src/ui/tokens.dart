@@ -580,6 +580,9 @@ abstract final class Sizes {
   /// an ellipsis at `small` — before the row gives up and wraps its picks
   /// instead.
   static const double pickLabel = 32;
+
+  /// The bar area of a `ShareWeek`: half of `Chart.height`.
+  static const double shareWeek = Space.s32 * 2;
 }
 
 /// §4 — the layout widths.

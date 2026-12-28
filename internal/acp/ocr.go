@@ -47,8 +47,10 @@ type ocrHost struct {
 	// unsupported for OCR initially (D1).
 	containerized bool
 	// leaseDir is the private per-user state directory holding the host's
-	// one-active-run lock, shared by every ACP child of the user (D3).
+	// run-slot locks, shared by every ACP child of the user (D3).
 	leaseDir string
+	// leaseSlots is how many of the host's slots a review may claim.
+	leaseSlots int
 
 	mu       sync.Mutex
 	bindings map[string]acpwire.OCRWorkerBinding
@@ -67,6 +69,7 @@ func newOCRHost(cfg runConfig, manager *SessionManager) *ocrHost {
 	}
 	if h.dataDir != "" {
 		h.leaseDir = filepath.Join(h.dataDir, "ocr")
+		h.leaseSlots = ocr.MaxHostRuns
 	}
 	h.load = func() (config.Config, error) {
 		if home == "" {
@@ -312,13 +315,13 @@ func (h *ocrHost) Review(ctx context.Context, params json.RawMessage) (any, erro
 		return nil, serverErrorf("ocr review: profile %q is not usable: %s", p.Profile, ocr.CodeOf(err))
 	}
 
-	// One active OCR run per host across every ACP child of the user (D3).
-	// A second review waits its turn up to MaxLeaseWait, under the request's
-	// own context so a pause or stop ends the wait promptly (C1). The lease is
-	// released automatically if this process exits abruptly; it is held here
-	// through the runner's process cleanup, which finishes before h.run
-	// returns.
-	lease, lerr := ocr.WaitLease(runCtx, h.leaseDir, ocr.MaxLeaseWait)
+	// Up to MaxHostRuns OCR runs per host across every ACP child of the user
+	// (D3). A review beyond them waits its turn up to MaxLeaseWait, under the
+	// request's own context so a pause or stop ends the wait promptly (C1). The
+	// lease is released automatically if this process exits abruptly; it is
+	// held here through the runner's process cleanup, which finishes before
+	// h.run returns.
+	lease, lerr := ocr.WaitLease(runCtx, h.leaseDir, h.leaseSlots, ocr.MaxLeaseWait)
 	if lerr != nil {
 		code := ocr.CodeOf(lerr)
 		switch code {

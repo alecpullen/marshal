@@ -485,12 +485,29 @@ type FactoryNitSecondLook struct {
 	Raised  bool    `json:"raised"`
 }
 
+// FactoryIssueRef is the forge issue a draft was planned from.
+type FactoryIssueRef struct {
+	RepoID string `json:"repoId"`
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	URL    string `json:"url,omitempty"`
+	// Digest is a SHA-256 of the title and the body as they were planned.
+	Digest string `json:"digest,omitempty"`
+	// Comments is how many comments there were.
+	Comments int `json:"comments,omitempty"`
+	// Closes says this draft's pull request closes the issue. A draft that is
+	// only part of the work leaves it false.
+	Closes bool `json:"closes,omitempty"`
+}
+
 type FactoryCreate struct {
 	RequestID string        `json:"requestId"`
 	Title     string        `json:"title"`
 	Plan      string        `json:"plan"`
 	Spec      string        `json:"spec"`
 	Config    FactoryConfig `json:"config"`
+	// Issue is the issue this draft was planned from.
+	Issue *FactoryIssueRef `json:"issue,omitempty"`
 	// EditSnapshot is the reviewed selection a planner handoff bound to this
 	// draft. It is optional and absent on every draft a Studio surface creates,
 	// so those journals keep their bytes. The field is a pointer because
@@ -844,9 +861,10 @@ type FactoryChoice struct {
 // FindingAnswer is a repeat review's answer about one blocking or should-fix
 // finding of the review before it: whether the repair fixed it (design D5). ID
 // is the id the repair review prompt gave that finding. Verdict is accepted or
-// rejected when the implementer disputed or deferred the finding, and Reason is
-// the reviewer's wording for it; both are optional and appended after Fixed,
-// so an answer written before they existed replays unchanged.
+// rejected when the implementer disputed or deferred the finding, or
+// "unanswered" when the reviewer did not mention it (Fixed is false with it),
+// and Reason is the reviewer's wording for it; both are optional and appended
+// after Fixed, so an answer written before they existed replays unchanged.
 type FindingAnswer struct {
 	ID      string `json:"id"`
 	Fixed   bool   `json:"fixed"`
@@ -2776,6 +2794,9 @@ type FactoryHostSettings struct {
 type FactoryModelGroup struct {
 	Name   string              `json:"name"`
 	Models []FactoryGroupModel `json:"models"`
+	// InOrder keeps the providers in the order a pool lists them. Absent shares
+	// the work between them (model groups G18).
+	InOrder bool `json:"inOrder,omitempty"`
 }
 
 // FactoryGroupModel is one provider's model in a group. Build is what the

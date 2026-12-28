@@ -622,6 +622,9 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			}
 			o.BaseAdvance, o.BaseUnproven = f.baseAdvance(ctx, item, p, o.RemoteHead)
 			o.HeadAdvance = f.headAdvance(ctx, item, p, o.RemoteHead)
+			if advance := o.HeadAdvance; advance != nil {
+				o.HeadMergedTarget = f.headMergedTarget(ctx, item, advance.From, advance.To)
+			}
 		}
 	} else if item.Branch != "" {
 		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)

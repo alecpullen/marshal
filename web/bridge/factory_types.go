@@ -527,6 +527,11 @@ type FactoryObservation struct {
 	// stops the item as it always did. It is bridge-internal and never
 	// serialized.
 	HeadAdvance *FactoryBaseAdvance `json:"-"`
+	// HeadMergedTarget is set with HeadAdvance when git also proved the new head
+	// is only a clean merge of the target branch into the recorded one, so the
+	// review of the recorded head describes it. It is bridge-internal and never
+	// serialized.
+	HeadMergedTarget bool `json:"-"`
 	// Branch is the branch the implementer's checkout has checked out, empty
 	// when HEAD is detached (a rebase detaches it) or the read failed.
 	// InProgress says the checkout is in the middle of a rebase or a merge.

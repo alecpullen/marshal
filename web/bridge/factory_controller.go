@@ -2416,7 +2416,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 		// falls to the check below as it always has.
 		if factoryPRHeadAdvanced(i, observed) {
 			ready := i.State == "ready"
+			var before FactoryRound
+			if len(i.Rounds) > 0 {
+				before = i.Rounds[len(i.Rounds)-1]
+			}
 			factoryAdoptForwardHead(&i, *observed.PR, now)
+			if observed.HeadMergedTarget && len(i.Rounds) > 0 {
+				factoryRoundCarryReview(i, &i.Rounds[len(i.Rounds)-1], before)
+			}
 			p = i.PRs[len(i.PRs)-1]
 			if ready {
 				// A ready pull request is never rewritten under its checks: the adopted

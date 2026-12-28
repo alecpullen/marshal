@@ -149,6 +149,19 @@ func (s *Server) threadReadyCrewRoute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.threadView(rec))
 }
 
+// threadReadyCrewChoiceOf answers the record a card's stored choice leaves on a
+// draft or a view: a role the person named, and a role they gave back to the
+// project's default. factoryCrewChoiceOf drops the all-defaults choice, and on a
+// card that choice must still be kept when the card or the draft is rewritten.
+func threadReadyCrewChoiceOf(chosen threadReadyCrew) *FactoryCrewChoice {
+	implementer := chosen.Crew.Implementer != nil
+	reviewer := chosen.Crew.Reviewer != nil || chosen.Crew.FollowUpReviewer != nil
+	if !implementer && !reviewer {
+		return nil
+	}
+	return &FactoryCrewChoice{Implementer: implementer, Reviewer: reviewer, By: chosen.By, At: chosen.At}
+}
+
 // threadReadyCrewView answers who builds and reviews one plan, nil when the
 // factory cannot say. It reads the host's pools and calls no model or agent.
 func (s *Server) threadReadyCrewView(plan contract.ThreadReadyPlan, chosen threadReadyCrew, open bool) *contract.FactoryOverviewCrew {
@@ -160,7 +173,7 @@ func (s *Server) threadReadyCrewView(plan contract.ThreadReadyPlan, chosen threa
 	if open {
 		item.State = "draft"
 	}
-	if choice := factoryCrewChoiceOf(chosen.Crew, chosen.By, chosen.At); choice != nil {
+	if choice := threadReadyCrewChoiceOf(chosen); choice != nil {
 		item.CrewChoice = choice
 	}
 	var pools []FactoryProviderPool

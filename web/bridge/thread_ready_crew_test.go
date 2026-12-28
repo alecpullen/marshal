@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -292,6 +293,72 @@ func TestThreadCrewSurvivesANewCard(t *testing.T) {
 	}
 	if _, held := stored.Crew["two"]; !held {
 		t.Fatalf("stored crew = %+v, want the choice for plan two kept", stored.Crew)
+	}
+}
+
+func TestThreadCrewDefaultsChoiceSurvivesANewCard(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	threadCrewPools(t, fx)
+	if err := fx.fleet.ws.PutProjectSettings(fx.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		TargetBranch:       "main",
+		HostID:             "local",
+		ImplementerRouting: json.RawMessage(`{"model":"test/model"}`),
+		ReviewerRouting:    json.RawMessage(`{"model":"test/default-review"}`),
+	}}); err != nil {
+		t.Fatalf("seed project defaults: %v", err)
+	}
+	planConfig := func() map[string]any {
+		return threadReadyPlanConfig()
+	}
+	withConfig := func(doc, key string, config map[string]any) map[string]any {
+		plan := readyPlan(doc, key, nil)
+		plan["config"] = config
+		return plan
+	}
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+	result := fx.makeReadyCard(t, token, "Crew", withConfig(plan1, "one", planConfig()), withConfig(plan2, "two", planConfig()))
+	card, _ := result["card"].(map[string]any)
+	cardID, _ := card["id"].(string)
+	fingerprint, _ := card["fingerprint"].(string)
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/crew",
+		contract.ThreadCrewRequest{
+			Key:         "two",
+			Fingerprint: fingerprint,
+			Crew:        contract.FactoryCrewCommand{Reviewer: &contract.FactoryCrewPick{Default: true}},
+		}, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("crew = %d %s", resp.Code, resp.Body.String())
+	}
+	var chosen contract.Thread
+	decodeBody(t, resp, &chosen)
+	if chosen.Ready == nil || chosen.Ready.Plans[1].Crew == nil || !chosen.Ready.Plans[1].Crew.Reviewer.ChosenByPerson {
+		t.Fatalf("second plan crew = %+v, want the reviewer marked as the person's choice", chosen.Ready)
+	}
+	if got := string(chosen.Ready.Plans[1].Config.ReviewerRouting); got != `{"model":"test/default-review"}` {
+		t.Fatalf("second plan reviewer routing = %s, want the project default", got)
+	}
+
+	// The agent rewrites the plan, stating its own reviewer route again, and calls thread_ready again.
+	if _, err := fx.threads().store.SaveDocument(rec.ID, plan2, contract.ThreadPlan, "Plan 2", "changed", 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	again := fx.makeReadyCard(t, token, "Crew again", withConfig(plan1, "one", planConfig()), withConfig(plan2, "two", planConfig()))
+	againCard, _ := again["card"].(map[string]any)
+	plans, _ := againCard["plans"].([]any)
+	second, _ := plans[1].(map[string]any)
+	config, _ := second["config"].(map[string]any)
+	if routing, _ := config["reviewerRouting"].(string); routing != "" && !strings.Contains(routing, "test/default-review") {
+		t.Fatalf("remade card plan two config = %v, want the person's project default kept over the agent's route", config)
+	}
+	stored, ok, err := fx.threads().store.Ready(rec.ID)
+	if err != nil || !ok {
+		t.Fatalf("stored card = (%v, %v)", ok, err)
+	}
+	if _, held := stored.Crew["two"]; !held {
+		t.Fatalf("stored crew = %+v, want the default choice for plan two kept", stored.Crew)
 	}
 }
 

@@ -205,7 +205,7 @@ func isBrokenToolMarkup(text string) bool {
 	matches := brokenToolMarkupTagRe.FindAllStringSubmatchIndex(text, -1)
 	tags := make([]tagInfo, 0, len(matches))
 	for _, m := range matches {
-		t := tagInfo{start: m[0], end: m[1], closing: m[2] > m[3]}
+		t := tagInfo{start: m[0], end: m[1], closing: m[2] >= 0 && m[3] > m[2]}
 		if m[4] >= 0 {
 			t.dsml = true
 			rest := strings.TrimSpace(text[m[8]:m[9]])

@@ -216,6 +216,23 @@ func TestAnAnswerIsNotBrokenToolMarkup(t *testing.T) {
 				closeTag("｜DSML｜ calls") + "\n```",
 		},
 		{"HTML answer with no marker", "<div class=\"note\">Everything checks out.</div>"},
+		{
+			"answer after a closed function_calls block",
+			"<function_calls>\n" + closeTag("function_calls") + "\nThe fix is in runner.go.",
+		},
+		{
+			"answer after a closed tool_call block",
+			"<tool_call>x" + closeTag("tool_call") + " and then the answer is 42.",
+		},
+		{
+			"prose before markup",
+			"Here is my note.\n<function_calls>\n" + closeTag("function_calls"),
+		},
+		{
+			"prose after a closed DSML block",
+			"<｜DSML｜ invoke name=\"read\">/home/user/x" + closeTag("｜DSML｜ invoke") +
+				" the fix is in runner.go",
+		},
 		{"empty string", ""},
 	}
 	for _, tc := range cases {

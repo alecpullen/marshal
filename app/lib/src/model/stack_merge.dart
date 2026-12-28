@@ -13,6 +13,13 @@ import 'factory_store.dart' show FactoryStore;
 import 'fleet_store.dart' show describeFailure;
 import 'merge_phase.dart' show itemIsMerged;
 import 'merge_order.dart' show shortItemID;
+import 'merge_target.dart'
+    show
+        MergeTarget,
+        mergeRunStop,
+        mergeTargetOf,
+        noMergeTargetNote,
+        runActiveOfItem;
 import 'request_id.dart';
 
 export '../client/contract.g.dart'
@@ -28,9 +35,18 @@ export '../client/contract.g.dart'
         FactoryStackPreviewRow;
 
 /// The checks of [item]'s newest round: how many passed and how many ran.
+///
+/// Only checks reported for the round's own head count: a round restacked
+/// onto a new head still carries the old head's CI, and the bridge reads that
+/// as no checks reported for the new head (factoryStackRowChecks).
 ({int passed, int total}) stackChecksOf(FactoryItem item) {
   if (item.rounds.isEmpty) return (passed: 0, total: 0);
-  final checks = item.rounds.last.ci?.checks ?? const <FactoryCheck>[];
+  final round = item.rounds.last;
+  final ci = round.ci;
+  if (ci == null || round.headSHA.isEmpty || ci.headSHA != round.headSHA) {
+    return (passed: 0, total: 0);
+  }
+  final checks = ci.checks;
   var passed = 0;
   for (final check in checks) {
     final conclusion = check.conclusion.trim().toLowerCase();
@@ -251,6 +267,7 @@ class StackProgress {
         if (line.startsWith('Rebasing')) {
           return 'Rebasing #${next.number}. It then merges by itself.';
         }
+        if (line == 'Waiting.') return 'Waiting on #${next.number}.';
         return 'Merging #${next.number}.';
     }
   }
@@ -308,11 +325,16 @@ StackProgress? stackProgressOf(
   final stopped = states.values.any(
     (state) => state == FactoryStackMergeState.factoryStackMergeStopped,
   );
-  final running = states.values.any(
-    (state) =>
-        state == FactoryStackMergeState.factoryStackMergeWaiting ||
-        state == FactoryStackMergeState.factoryStackMergeMerging,
-  );
+  // An unknown state is not finished, and neither is a stack that names no
+  // items: both stay open rather than claiming every item has merged.
+  final running =
+      states.isEmpty ||
+      states.values.any(
+        (state) =>
+            state == FactoryStackMergeState.factoryStackMergeWaiting ||
+            state == FactoryStackMergeState.factoryStackMergeMerging ||
+            state == FactoryStackMergeState.unknown,
+      );
   final progressState = stopped
       ? StackProgressState.stopped
       : running
@@ -488,6 +510,8 @@ String _progressLine({
           ? 'Waiting for checks on #${next.number}.'
           : next.line.startsWith('Rebasing')
           ? 'Rebasing #${next.number}.'
+          : next.line == 'Waiting.'
+          ? 'Waiting on #${next.number}.'
           : 'Merging #${next.number}.';
       return 'Merged $merged of $total. $phrase';
   }
@@ -666,6 +690,11 @@ class StackMergeModel extends ChangeNotifier {
       _failure = null;
       _notify();
       return true;
+    } on _StackPressCancelled {
+      if (_disposed) return false;
+      _sending = false;
+      _notify();
+      return false;
     } on BridgeFailure catch (error) {
       if (_disposed) return false;
       _sending = false;
@@ -710,8 +739,9 @@ class StackMergeModel extends ChangeNotifier {
 StackMergeModel stackMergeModelFor(
   FactoryStore factory,
   String host,
-  String itemID,
-) => StackMergeModel(
+  String itemID, {
+  Future<String> Function(MergeTarget target)? runChoiceOf,
+}) => StackMergeModel(
   itemID: itemID,
   preview: (id) async {
     final client = factory.clientFor(host);
@@ -724,10 +754,37 @@ StackMergeModel stackMergeModelFor(
     final FactoryStackMergeAnswer answer;
     if (request.items.length == 1) {
       final entry = request.items.single;
+      final current = factory.byId(host, entry.itemID);
+      if (current == null) {
+        throw StateError('The work item is no longer listed.');
+      }
+      final target = mergeTargetOf(current);
+      if (target == null) throw StateError(noMergeTargetNote);
+      // The ordinary merge names the item's own reviewed identity, so the
+      // sheet's guards have to hold at press time: a version or head that
+      // moved since the preview is refused rather than merged unseen (M5).
+      if (current.version != entry.expectedVersion ||
+          target.headSHA != entry.headSHA) {
+        throw BridgeFailure(
+          409,
+          'The pull request changed after the sheet was read.',
+        );
+      }
+      var runChoice = '';
+      if (runActiveOfItem(current)) {
+        // A run still in a turn needs the person's answer before the merge is
+        // sent, exactly as the item page's own merge asks (factory
+        // reliability, finding 3).
+        runChoice = runChoiceOf == null
+            ? mergeRunStop
+            : await runChoiceOf(target);
+        if (runChoice.isEmpty) throw const _StackPressCancelled();
+      }
       final item = await factory.mergeAndComplete(
         host,
         entry.itemID,
         strategy: request.strategy,
+        runChoice: runChoice,
       );
       answer = FactoryStackMergeAnswer(id: request.requestID, items: [item]);
     } else {
@@ -737,6 +794,12 @@ StackMergeModel stackMergeModelFor(
     return answer;
   },
 );
+
+/// The person closed the run-choice sheet without choosing: the press sends
+/// nothing and the stack sheet stays open.
+class _StackPressCancelled implements Exception {
+  const _StackPressCancelled();
+}
 
 /// What the sheet says on a host whose daemon has no stack-merge route.
 const noStackMergeRoute = 'Update Marshal on this host to merge a stack.';

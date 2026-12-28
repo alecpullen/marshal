@@ -142,6 +142,14 @@ ItemAsks nowItemAsks(
     onStopWorker: () => store.stopWorker(host, id, view.decisionID),
     onDeliveryChoice: (choice, brief) =>
         store.deliveryChoice(host, id, view.decisionID, choice, brief: brief),
+    // The completion ask offers *Merge stack* on an item built on others (M11),
+    // so Now's pane and rows open the same sheet the item page does.
+    stackMergeFor: (itemID) => stackMergeModelFor(
+      store,
+      host,
+      itemID,
+      runChoiceOf: (target) => askMergeRunChoice(context, target),
+    ),
   );
 }
 
@@ -1389,16 +1397,21 @@ class ItemAskController extends ChangeNotifier {
   /// Whether this host can take an action labelled [label]: an adoption and
   /// the three delivery choices are sent through callbacks the host may not
   /// have wired, and every other action is the card's own.
-  bool _hostCanTake(String label) => switch (label) {
-    adoptHeadLabel => _w.onAdoptHead != null,
-    stopWorkerLabel => _w.onStopWorker != null,
-    resumeLabel => _w.onResume != null,
-    closeLabel => _w.onClose != null,
-    finishHereLabel ||
-    newPullRequestLabel ||
-    handOverLabel => _w.onDeliveryChoice != null,
-    _ => true,
-  };
+  bool _hostCanTake(String label) {
+    // *Merge stack (N)* opens a sheet the host may not have wired: a card that
+    // cannot open it draws no action that would do nothing (§7).
+    if (label.startsWith('Merge stack (')) return _w.stackMergeFor != null;
+    return switch (label) {
+      adoptHeadLabel => _w.onAdoptHead != null,
+      stopWorkerLabel => _w.onStopWorker != null,
+      resumeLabel => _w.onResume != null,
+      closeLabel => _w.onClose != null,
+      finishHereLabel ||
+      newPullRequestLabel ||
+      handOverLabel => _w.onDeliveryChoice != null,
+      _ => true,
+    };
+  }
 
   /// Whether this host can open another item. A card on a host that cannot
   /// navigate draws no action that opens one, rather than one that would do

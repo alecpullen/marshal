@@ -27,6 +27,7 @@ import '../../model/thread_view_state.dart';
 import '../../model/work_item_model.dart';
 import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
+import '../factory/merge_run_sheet.dart' show askMergeRunChoice;
 import '../factory/revision_sheet.dart';
 import '../factory/work_item_screen.dart';
 import '../floor/worker_page.dart';
@@ -843,8 +844,12 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
   /// preview from the host, sends the press, and sends an ordinary merge when
   /// one row is left. Every settled write rereads the host's list so the item
   /// pages show where the stack stands at once.
-  StackMergeModel _stackMergeModel(String itemID) =>
-      stackMergeModelFor(widget.factory, widget.thread.host, itemID);
+  StackMergeModel _stackMergeModel(String itemID) => stackMergeModelFor(
+    widget.factory,
+    widget.thread.host,
+    itemID,
+    runChoiceOf: (target) => askMergeRunChoice(context, target),
+  );
 
   /// Merges the reviewed pull request and completes the item. The identity is
   /// the item's own record of the reviewed pull request, resolved inside the

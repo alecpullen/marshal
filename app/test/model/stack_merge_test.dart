@@ -593,4 +593,86 @@ void main() {
       expect(model.sending, isFalse);
     });
   });
+
+  group('checks, unknown and empty stacks', () {
+    test('checks reported for an older head do not count', () {
+      final items = [
+        FactoryStackMergeItem(itemID: _a, title: 'Base', number: 16),
+        FactoryStackMergeItem(itemID: _b, title: 'Top', number: 17),
+      ];
+      final shared = _merge(items: items);
+      final a = _stacked(
+        _a,
+        stack: shared,
+        state: FactoryStackMergeState.factoryStackMergeMerged,
+      );
+      final checks = [
+        for (var i = 0; i < 3; i++)
+          factoryCheck(
+            name: 'check-$i',
+            conclusion: 'success',
+            status: 'completed',
+          ),
+      ];
+      // The round's head is head-1; its CI belongs to the head it was rebased
+      // from, so the bridge would call the new head unchecked.
+      final b = _stacked(
+        _b,
+        stack: shared,
+        rounds: [
+          factoryRound(
+            number: 1,
+            ci: factoryCI(headSHA: 'old-head', checks: checks),
+          ),
+        ],
+      );
+      final progress = stackProgressOf(
+        b,
+        items: [a, b],
+        status: (id) => id == _b
+            ? FactoryItemStatus(
+                itemID: _b,
+                retryNeedsRounds: false,
+                unpushed: 0,
+                unpushedKnown: false,
+                observedAt: '',
+                waitingOn: 'checks',
+                waitingSince: DateTime.utc(1).toIso8601String(),
+              )
+            : null,
+      )!;
+      expect(progress.rows.last.line, isNot(contains('checks passed')));
+      expect(progress.rows.last.line, 'Waiting for checks.');
+      expect(progress.line, 'Merged 1 of 2. Waiting for checks on #17.');
+    });
+
+    test('an unknown stack state is not reported as finished', () {
+      final items = [
+        FactoryStackMergeItem(itemID: _a, title: 'Base', number: 16),
+        FactoryStackMergeItem(itemID: _b, title: 'Top', number: 17),
+      ];
+      final shared = _merge(
+        items: items,
+        state: FactoryStackMergeState.unknown,
+      );
+      final b = _stacked(
+        _b,
+        stack: shared,
+        state: FactoryStackMergeState.unknown,
+      );
+      final progress = stackProgressOf(b, items: [b])!;
+      expect(progress.state, StackProgressState.running);
+      expect(progress.heading, 'Merged 0 of 2');
+      expect(progress.line, isNot('Both are merged.'));
+    });
+
+    test('a stack naming no items is not reported as finished', () {
+      final shared = _merge(items: const []);
+      final a = _stacked(_a, stack: shared);
+      final progress = stackProgressOf(a, items: [a])!;
+      expect(progress.state, StackProgressState.running);
+      expect(progress.total, 0);
+      expect(progress.line, isNot(contains('All 0 are merged')));
+    });
+  });
 }

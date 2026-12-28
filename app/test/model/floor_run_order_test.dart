@@ -189,6 +189,60 @@ void main() {
     expect(rows.map((row) => row.queue?.number), [1, 2]);
   });
 
+  test('a queued stack keeps its box on the rebuilt rows', () {
+    const mergeItems = [
+      FactoryStackMergeItem(itemID: 'base', title: 'The base', number: 16),
+      FactoryStackMergeItem(itemID: 'top', title: 'The top', number: 17),
+    ];
+    FactoryCompletion stackOn() => FactoryCompletion.fromJson({
+      'status': 'open',
+      'stack': {
+        'id': 'stack-1',
+        'by': 'alice',
+        'at': '2026-12-12T10:00:00Z',
+        'strategy': 'squash',
+        'items': [for (final each in mergeItems) each.toJson()],
+        'revision': 1,
+        'state': 'merging',
+      },
+    });
+    final base = factoryItem(
+      id: 'base',
+      title: 'The base',
+      state: 'queued',
+      completion: stackOn(),
+      prs: [factoryPR(number: 16)],
+    );
+    final top = factoryItem(
+      id: 'top',
+      title: 'The top',
+      state: 'queued',
+      needs: ['base'],
+      completion: stackOn(),
+      prs: [factoryPR(number: 17)],
+    );
+    final items = [(host: 'strix', item: base), (host: 'strix', item: top)];
+    final model = modelOf(
+      items: items,
+      statuses: {
+        ('strix', 'base'): statusOf('base', waitingOn: 'lane'),
+        ('strix', 'top'): statusOf('top', waitingOn: 'lane'),
+      },
+      queueRows: [
+        queueRow('base', rank: 'a1'),
+        queueRow('top', rank: 'a2'),
+      ],
+      queueNext: [nextOf('base'), nextOf('top')],
+    );
+
+    final queued = queuedOf(runOrder(model));
+    final stack = queued.stacks.single;
+    expect(stack.map((row) => row.order.item.id), ['base', 'top']);
+    // The stack points at the rebuilt rows the group actually lists.
+    expect(identical(stack[0], queued.rows[0]), isTrue);
+    expect(identical(stack[1], queued.rows[1]), isTrue);
+  });
+
   test(
     'rows that wait for something else follow, unnumbered, in rank order',
     () {

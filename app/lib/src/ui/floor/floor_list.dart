@@ -943,21 +943,24 @@ class _FloorListView extends StatelessWidget {
     // A turn running long says what the item is doing, so it stands in place
     // of the line that would.
     final longTurn = warning?.usual != null;
-    final sentence =
-        sentenceOverride ??
-        [
-          if (!longTurn) row.nowLine,
-          if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
-          // The narrow row has no where column, and two daemons can hold work that
-          // reads the same: the sentence names the host instead (F06, F13). A
-          // phone's row names it beside the project.
-          if (narrow && !phone && showHosts && order.host.isNotEmpty)
-            order.host,
-          if (placed.isNotEmpty) 'on $placed',
-          if (lost) hostLossWords(loss),
-          if (unreachable)
-            'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
-        ].where((part) => part.trim().isNotEmpty).join(' \u00B7 ');
+    final sentence = [
+      // A stack row's line (what it merges with, or what the stack is doing)
+      // stands in place of the row's own line only: the warnings, host and
+      // placement that follow still belong to it.
+      if (sentenceOverride != null)
+        sentenceOverride
+      else if (!longTurn)
+        row.nowLine,
+      if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
+      // The narrow row has no where column, and two daemons can hold work that
+      // reads the same: the sentence names the host instead (F06, F13). A
+      // phone's row names it beside the project.
+      if (narrow && !phone && showHosts && order.host.isNotEmpty) order.host,
+      if (placed.isNotEmpty) 'on $placed',
+      if (lost) hostLossWords(loss),
+      if (unreachable)
+        'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
+    ].where((part) => part.trim().isNotEmpty).join(' \u00B7 ');
     final submission = order.item.submission;
     final set = submission == null
         ? null

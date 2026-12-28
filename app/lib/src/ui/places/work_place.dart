@@ -23,6 +23,7 @@ import '../../model/tui_command.dart';
 import '../../model/work_item_model.dart';
 import '../../model/worker_follow.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
+import '../factory/merge_run_sheet.dart' show askMergeRunChoice;
 import '../factory/hold_sheets.dart';
 import '../floor/floor_screen.dart';
 import '../floor/followed_worker.dart';
@@ -473,7 +474,13 @@ class WorkPlace extends StatelessWidget {
           outlines: services.factory.outline,
           stackMergeFor: factory == null
               ? null
-              : (host, itemID) => stackMergeModelFor(factory, host, itemID),
+              : (host, itemID) => stackMergeModelFor(
+                  factory,
+                  host,
+                  itemID,
+                  runChoiceOf: (target) =>
+                      askMergeRunChoice(deskContext, target),
+                ),
           stackProgressFor: (row) => stackProgressOf(
             row.order.item,
             items: [for (final order in floorModel.allOrders) order.item],

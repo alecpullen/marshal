@@ -163,6 +163,10 @@ FloorListGroup _queuedInRunOrder(FloorListGroup group, FloorModel model) {
   final byId = {for (final row in onHost) row.order.item.id: row};
   final taken = <FloorListRow>{};
   final ordered = <FloorListRow>[];
+  // A queued row is rebuilt, so the group's stacks have to point at the
+  // rebuilt row rather than the old one: identity keys would miss them, and
+  // the box would vanish.
+  final rebuilt = Map<FloorListRow, FloorListRow>.identity();
   var number = 0;
   for (final entry in next) {
     final row = byId[entry.itemID];
@@ -177,18 +181,18 @@ FloorListGroup _queuedInRunOrder(FloorListGroup group, FloorModel model) {
         : number == 1
         ? 'Starts next, when a lane frees'
         : 'Waits for a free lane';
-    ordered.add(
-      row.inQueue(
-        FloorQueuePlace(
-          number: number,
-          tier:
-              queueRow[entry.itemID]?.priority.effective ??
-              entry.priority.effective,
-          waitsOn: blockedWaits[entry.itemID] ?? const [],
-        ),
-        nowLine: line,
+    final queued = row.inQueue(
+      FloorQueuePlace(
+        number: number,
+        tier:
+            queueRow[entry.itemID]?.priority.effective ??
+            entry.priority.effective,
+        waitsOn: blockedWaits[entry.itemID] ?? const [],
       ),
+      nowLine: line,
     );
+    rebuilt[row] = queued;
+    ordered.add(queued);
   }
   final rest =
       [
@@ -200,17 +204,17 @@ FloorListGroup _queuedInRunOrder(FloorListGroup group, FloorModel model) {
         return a.order.item.id.compareTo(b.order.item.id);
       });
   for (final row in rest) {
-    ordered.add(
-      row.inQueue(
-        FloorQueuePlace(
-          number: null,
-          tier:
-              queueRow[row.order.item.id]?.priority.effective ??
-              row.priority.effective,
-          waitsOn: blockedWaits[row.order.item.id] ?? const [],
-        ),
+    final queued = row.inQueue(
+      FloorQueuePlace(
+        number: null,
+        tier:
+            queueRow[row.order.item.id]?.priority.effective ??
+            row.priority.effective,
+        waitsOn: blockedWaits[row.order.item.id] ?? const [],
       ),
     );
+    rebuilt[row] = queued;
+    ordered.add(queued);
   }
   ordered.addAll(others);
   return FloorListGroup(
@@ -221,7 +225,12 @@ FloorListGroup _queuedInRunOrder(FloorListGroup group, FloorModel model) {
     blockerLine: group.blockerLine,
     progress: group.progress,
     mergedLine: group.mergedLine,
-    stacks: group.stacks,
+    stacks: List.unmodifiable([
+      for (final stack in group.stacks)
+        List<FloorListRow>.unmodifiable([
+          for (final row in stack) rebuilt[row] ?? row,
+        ]),
+    ]),
   );
 }
 

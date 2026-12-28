@@ -2432,7 +2432,17 @@ class FactoryStore extends ChangeNotifier {
     String id, {
     required Map<RouteRole, RouteSpec> roles,
   }) {
-    if (roles.isEmpty) {
+    final moved = <String, Object>{
+      for (final entry in roles.entries)
+        if (!entry.value.isEmpty)
+          switch (entry.key) {
+            RouteRole.implementer => 'implementerRouting',
+            RouteRole.reviewer => 'reviewerRouting',
+            RouteRole.followUpReviewer => 'followUpReviewerRouting',
+          }: entry.value
+              .toJson(),
+    };
+    if (moved.isEmpty) {
       return Future.error(
         ArgumentError.value(roles, 'roles', 'names no role that moved'),
       );
@@ -2440,15 +2450,7 @@ class FactoryStore extends ChangeNotifier {
     return command(
       host,
       id,
-      _command({
-        'kind': 'set_route',
-        if (roles[RouteRole.implementer] case final route?)
-          'implementerRouting': route.toJson(),
-        if (roles[RouteRole.reviewer] case final route?)
-          'reviewerRouting': route.toJson(),
-        if (roles[RouteRole.followUpReviewer] case final route?)
-          'followUpReviewerRouting': route.toJson(),
-      }),
+      _command({'kind': 'set_route', ...moved}),
       rethrowConflict: true,
     );
   }

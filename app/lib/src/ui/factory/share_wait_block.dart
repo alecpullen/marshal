@@ -58,7 +58,11 @@ class ShareWaitBlock extends StatelessWidget {
           reason: sending ? 'Sending\u2026' : null,
         ),
       if (onChangeModel != null)
-        Btn('Change the model', onTap: sending ? null : onChangeModel),
+        Btn(
+          'Change the model',
+          onTap: sending ? null : onChangeModel,
+          reason: sending ? 'Sending\u2026' : null,
+        ),
       if (onIgnore != null)
         Btn(
           _ignoreLabel,

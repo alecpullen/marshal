@@ -2866,6 +2866,8 @@ void main() {
       String implementer = 'ollama-cloud/qwen',
       String reviewer = 'anthropic/claude-x',
       String followUp = '',
+      List<FactoryProviderPoolRoute>? implementerPool,
+      List<FactoryProviderPoolRoute>? reviewerPool,
     }) => FactoryApproval.fromJson({
       ...factoryApproval().toJson(),
       'config': {
@@ -2876,6 +2878,14 @@ void main() {
             ? null
             : {'model': followUp},
       },
+      if (implementerPool != null)
+        'implementerPoolRoutes': [
+          for (final route in implementerPool) route.toJson(),
+        ],
+      if (reviewerPool != null)
+        'reviewerPoolRoutes': [
+          for (final route in reviewerPool) route.toJson(),
+        ],
     });
     final routed = itemWith(effect(), approvals: [approval()]);
 
@@ -2912,6 +2922,62 @@ void main() {
           approvals: [approval()],
         ),
         holdFor('implement', 'ollama-cloud'),
+      ),
+      RouteRole.implementer,
+    );
+    // Both routes on one subscription: the provider cannot separate the two
+    // roles, so the prepared spawn's own workerRole decides.
+    final sameProvider = approval(
+      implementer: 'anthropic/claude-sonnet',
+      reviewer: 'anthropic/claude-opus',
+    );
+    expect(
+      shareHoldRole(
+        itemWith(effect(role: 'reviewer'), approvals: [sameProvider]),
+        holdFor('spawn', 'anthropic'),
+      ),
+      RouteRole.reviewer,
+    );
+    expect(
+      shareHoldRole(
+        itemWith(effect(role: 'implementer'), approvals: [sameProvider]),
+        holdFor('spawn', 'anthropic'),
+      ),
+      RouteRole.implementer,
+    );
+    // A same-provider prepared park hands the item to the other worker's step.
+    expect(
+      shareHoldRole(
+        itemWith(
+          effect(kind: 'park', role: 'implementer', resumeTo: 'spawn'),
+          approvals: [sameProvider],
+        ),
+        holdFor('spawn', 'anthropic'),
+      ),
+      RouteRole.reviewer,
+    );
+    // A pooled role holds on a provider of its frozen pool routes, not only
+    // its pinned route.
+    final pooled = approval(
+      implementerPool: const [
+        FactoryProviderPoolRoute(model: 'ollama-cloud/qwen'),
+      ],
+      reviewerPool: const [
+        FactoryProviderPoolRoute(model: 'anthropic/claude-x'),
+        FactoryProviderPoolRoute(model: 'ollama-cloud/kimi-k3'),
+      ],
+    );
+    expect(
+      shareHoldRole(
+        itemWith(effect(role: 'reviewer'), approvals: [pooled]),
+        holdFor('spawn', 'ollama-cloud'),
+      ),
+      RouteRole.reviewer,
+    );
+    expect(
+      shareHoldRole(
+        itemWith(effect(role: 'implementer'), approvals: [pooled]),
+        holdFor('spawn', 'ollama-cloud'),
       ),
       RouteRole.implementer,
     );

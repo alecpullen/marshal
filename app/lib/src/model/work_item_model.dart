@@ -219,29 +219,93 @@ String heldWords(FactoryHold? hold) {
 /// The role whose route a share [hold] on [item] waits on.
 ///
 /// The daemon's `hold.step` is the turn step the item waits for
-/// (web/bridge/factory_provider_usage.go's `factoryNextWorkerTurn`), and it is
-/// never a guess at the worker: a review step runs as the reviewer, an
-/// implement or describe step as the implementer, and a spawn or resume names
-/// no role of its own. What the daemon holds on is the provider of the role's
-/// approved route (`factoryRouteProvider`: the reviewer's route for the
-/// reviewer, the implementer's for the implementer — never the follow-up
-/// reviewer's, which only a dispatched review reads), so a spawn or resume
-/// hold is the role whose latest approval route runs on the hold's provider.
+/// (web/bridge/factory_provider_usage.go's `factoryNextWorkerTurn`): a review
+/// runs as the reviewer, an implement or describe step as the implementer, and
+/// a spawn or resume names no role of its own. The hold's provider is the
+/// provider of the role's approved route (`factoryRouteProvider`), or, when
+/// the role is pooled, a provider of the approval's frozen pool routes
+/// (`poolProviderHeld`); never the follow-up reviewer's, which only a
+/// dispatched review reads. A spawn or resume is therefore the role whose
+/// route or pool alone names the hold's provider.
+///
+/// When the two roles name the same provider — the ordinary single-subscription
+/// setup — the routes cannot separate them, and the prepared effect's own
+/// `workerRole` is the daemon's answer: a prepared spawn or resume carries the
+/// role it runs as. A prepared park hands off to the other worker's step, so
+/// its parked role is read as the destination's, as the daemon's own comment
+/// on `factoryNextWorkerTurn` says.
 RouteRole shareHoldRole(FactoryItem item, FactoryHold hold) {
   final step = hold.step.trim().toLowerCase();
   if (step == 'review') return RouteRole.reviewer;
   if (step != 'spawn' && step != 'resume') return RouteRole.implementer;
   final provider = (hold.provider ?? '').trim();
-  if (provider.isEmpty || item.approvals.isEmpty) {
-    return RouteRole.implementer;
-  }
-  final config = item.approvals.last.config;
-  final implementer = _shareRouteProvider(config.implementerRouting);
-  final reviewer = _shareRouteProvider(config.reviewerRouting);
-  if (provider == reviewer && provider != implementer) {
-    return RouteRole.reviewer;
+  final byRoute = _shareHoldRouteRole(item, provider);
+  if (byRoute != null) return byRoute;
+  if (provider.isNotEmpty && item.approvals.isNotEmpty) {
+    final byEffect = _shareHoldEffectRole(item, step);
+    if (byEffect != null) return byEffect;
   }
   return RouteRole.implementer;
+}
+
+/// The role whose approved route or pool names [provider], or null when the
+/// two roles cannot be told apart (the same provider on both, a provider named
+/// by neither, or no approval at all).
+RouteRole? _shareHoldRouteRole(FactoryItem item, String provider) {
+  if (provider.isEmpty || item.approvals.isEmpty) return null;
+  final approval = item.approvals.last;
+  final reviewers = _shareRoleProviders(
+    approval.config.reviewerRouting,
+    approval.reviewerPoolRoutes,
+  );
+  final implementers = _shareRoleProviders(
+    approval.config.implementerRouting,
+    approval.implementerPoolRoutes,
+  );
+  final isReviewer = reviewers.contains(provider);
+  final isImplementer = implementers.contains(provider);
+  if (isReviewer && !isImplementer) return RouteRole.reviewer;
+  if (isImplementer && !isReviewer) return RouteRole.implementer;
+  return null;
+}
+
+/// The providers one role's approved work runs on: its pinned route and its
+/// frozen pool routes, when the approval selected a pool.
+Set<String> _shareRoleProviders(
+  Object? routing,
+  List<FactoryProviderPoolRoute>? pool,
+) {
+  final out = <String>{};
+  final pinned = _shareRouteProvider(routing);
+  if (pinned.isNotEmpty) out.add(pinned);
+  for (final route in pool ?? const <FactoryProviderPoolRoute>[]) {
+    final provider = _shareRouteProvider(route.model);
+    if (provider.isNotEmpty) out.add(provider);
+  }
+  return out;
+}
+
+/// The role the prepared effect for [step] names, or null when the journal
+/// does not carry one.
+RouteRole? _shareHoldEffectRole(FactoryItem item, String step) {
+  if (item.effects.isEmpty) return null;
+  final last = item.effects.last;
+  if (last.status != 'prepared') return null;
+  final kind = last.kind.trim().toLowerCase();
+  final role = last.workerRole.trim().toLowerCase();
+  if (kind == step) {
+    if (role == 'reviewer') return RouteRole.reviewer;
+    if (role == 'implementer') return RouteRole.implementer;
+    return null;
+  }
+  if (kind == 'park' && (last.resumeTo ?? '').trim().toLowerCase() == step) {
+    // A park hands the item to the other worker's step (an implementer's park
+    // after a publish resumes into the reviewer's spawn, and a reviewer's park
+    // into the implementer's repair).
+    if (role == 'implementer') return RouteRole.reviewer;
+    if (role == 'reviewer') return RouteRole.implementer;
+  }
+  return null;
 }
 
 /// The provider an approved route names, as the daemon reads it from the
@@ -4708,8 +4772,13 @@ class WorkItemView {
   final FactoryHold? shareHold;
 
   /// The provider's name for a share wait, as a person reads it.
-  String get shareProviderName =>
-      inferenceProviderName((shareHold?.provider ?? '').trim(), null);
+  String get shareProviderName {
+    final name = inferenceProviderName(
+      (shareHold?.provider ?? '').trim(),
+      null,
+    );
+    return name.isEmpty ? 'the next provider' : name;
+  }
 
   /// Whether the bridge offers *Hold…* on it now.
   final bool canHold;

@@ -162,6 +162,24 @@ void main() {
     expect(line.height, closeTo(Space.s2, 0.01));
   });
 
+  testWidgets('a zero limit draws no mark', (tester) async {
+    await pumpKit(
+      tester,
+      const ShareWeek(
+        days: [
+          ShareDay(
+            label: 'Today',
+            value: 0.30,
+            tip: 'Today',
+            today: true,
+            limit: 0,
+          ),
+        ],
+      ),
+    );
+    expect(find.byKey(const ValueKey('share-limit-Today')), findsNothing);
+  });
+
   testWidgets('at 320 wide with text twice the size nothing overflows', (
     tester,
   ) async {

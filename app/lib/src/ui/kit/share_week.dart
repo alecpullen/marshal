@@ -128,7 +128,7 @@ class ShareWeek extends StatelessWidget {
         : Sizes.shareWeek *
               (day.value / max).clamp(day.value > 0 ? 0.02 : 0.0, 1.0);
     final limit = day.limit;
-    final limitHeight = limit == null || max == 0
+    final limitHeight = limit == null || limit <= 0 || max == 0
         ? null
         : Sizes.shareWeek * (limit / max).clamp(0.0, 1.0);
     return Stack(

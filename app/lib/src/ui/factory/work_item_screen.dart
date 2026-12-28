@@ -564,15 +564,24 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
 
   Future<void> _chooseShare(Future<String?> Function() choice) async {
     if (_shareSending) return;
+    final holdKey = _shareHoldKey(widget.item);
     setState(() {
       _shareSending = true;
       _shareFailure = null;
     });
-    final failure = await choice();
+    String? failure;
+    try {
+      failure = await choice();
+    } catch (_) {
+      failure = 'Could not send the choice';
+    }
     if (!mounted) return;
     setState(() {
       _shareSending = false;
-      _shareFailure = failure;
+      // A refusal belongs to the hold that was held when it was sent; a hold
+      // that has since moved to another provider or reset shows no failure of
+      // its own.
+      if (_shareHoldKey(widget.item) == holdKey) _shareFailure = failure;
     });
   }
 

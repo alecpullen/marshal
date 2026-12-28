@@ -629,10 +629,16 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		return contract.ThreadReady{}, threadReadyInvalid("The card needs a title.")
 	}
 	// A card that was pressed and is not done cannot be replaced.
-	if stored, ok, rerr := svc.store.Ready(rec.ID); rerr == nil && ok && !stored.Closed {
-		view := s.threadReadyCardView(rec, stored)
-		if view.State == contract.ThreadReadyPartial {
-			return contract.ThreadReady{}, threadReadyInvalid("The person's last press is not finished. They can finish it, or put the rest away, on the card.")
+	var keptCrew map[string]threadReadyCrew
+	if stored, ok, rerr := svc.store.Ready(rec.ID); rerr == nil && ok {
+		if !stored.Closed {
+			view := s.threadReadyCardView(rec, stored)
+			if view.State == contract.ThreadReadyPartial {
+				return contract.ThreadReady{}, threadReadyInvalid("The person's last press is not finished. They can finish it, or put the rest away, on the card.")
+			}
+		}
+		if stored.Card.Press == "" {
+			keptCrew = stored.Crew
 		}
 	}
 
@@ -919,6 +925,21 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(err)))
 			continue
 		}
+		if chosen, held := keptCrew[p.key]; held {
+			if factoryCrewChoiceOf(chosen.Crew, chosen.By, chosen.At) != nil {
+				api, ok := s.factory.(*factoryAPI)
+				if !ok || api == nil {
+					problems = append(problems, fmt.Sprintf("Plan %q: the factory is unavailable.", p.key))
+					continue
+				}
+				crewConf, cerr := api.factoryCrewConfig(ctx, prepared.Config, &chosen.Crew, chosen.By)
+				if cerr != nil {
+					problems = append(problems, fmt.Sprintf("Plan %q: the person chose who works on it, and that cannot run now: %s Ask them.", p.key, threadReadyProblemText(cerr)))
+					continue
+				}
+				prepared.Config = *crewConf
+			}
+		}
 		resolved[at] = prepared
 		checked[at].config = prepared.Config
 	}
@@ -1017,6 +1038,17 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		storedArgs[at] = p.args
 	}
 	record := threadReadyRecord{Version: 1, Card: card, Args: storedArgs, Settings: settings}
+	if len(keptCrew) > 0 {
+		crew := map[string]threadReadyCrew{}
+		for _, p := range checked {
+			if chosen, ok := keptCrew[p.key]; ok {
+				crew[p.key] = chosen
+			}
+		}
+		if len(crew) > 0 {
+			record.Crew = crew
+		}
+	}
 	digestPlans := threadReadyDigestSubmissions(record)
 	digests := map[string]string{}
 	for _, projectID := range groupOrder {

@@ -3,6 +3,7 @@ package bridge
 import (
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"marshal/web/bridge/contract"
@@ -249,5 +250,127 @@ func TestThreadCrewRefusesWhatCannotRun(t *testing.T) {
 	}
 	if string(after) != string(before) {
 		t.Fatalf("stored card changed on a refused choice:\n before %s\n after  %s", before, after)
+	}
+}
+
+func TestThreadCrewSurvivesANewCard(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	threadCrewPools(t, fx)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+	result := fx.makeReadyCard(t, token, "Crew", readyPlan(plan1, "one", nil), readyPlan(plan2, "two", nil))
+	card, _ := result["card"].(map[string]any)
+	cardID, _ := card["id"].(string)
+	fingerprint, _ := card["fingerprint"].(string)
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/crew",
+		contract.ThreadCrewRequest{
+			Key:         "two",
+			Fingerprint: fingerprint,
+			Crew:        contract.FactoryCrewCommand{Reviewer: &contract.FactoryCrewPick{Pool: "reviews"}},
+		}, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("crew = %d %s", resp.Code, resp.Body.String())
+	}
+
+	// The agent rewrites the plan and calls thread_ready again.
+	if _, err := fx.threads().store.SaveDocument(rec.ID, plan2, contract.ThreadPlan, "Plan 2", "changed", 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	again := fx.makeReadyCard(t, token, "Crew again", readyPlan(plan1, "one", nil), readyPlan(plan2, "two", nil))
+	againCard, _ := again["card"].(map[string]any)
+	plans, _ := againCard["plans"].([]any)
+	second, _ := plans[1].(map[string]any)
+	config, _ := second["config"].(map[string]any)
+	if config["reviewerPool"] != "reviews" {
+		t.Fatalf("remade card plan two config = %v, want the reviews pool kept", config)
+	}
+	stored, ok, err := fx.threads().store.Ready(rec.ID)
+	if err != nil || !ok {
+		t.Fatalf("stored card = (%v, %v)", ok, err)
+	}
+	if _, held := stored.Crew["two"]; !held {
+		t.Fatalf("stored crew = %+v, want the choice for plan two kept", stored.Crew)
+	}
+}
+
+func TestThreadCrewIsDroppedWithItsPlan(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	threadCrewPools(t, fx)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+	result := fx.makeReadyCard(t, token, "Crew", readyPlan(plan1, "one", nil), readyPlan(plan2, "two", nil))
+	card, _ := result["card"].(map[string]any)
+	cardID, _ := card["id"].(string)
+	fingerprint, _ := card["fingerprint"].(string)
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/crew",
+		contract.ThreadCrewRequest{
+			Key:         "two",
+			Fingerprint: fingerprint,
+			Crew:        contract.FactoryCrewCommand{Reviewer: &contract.FactoryCrewPick{Pool: "reviews"}},
+		}, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("crew = %d %s", resp.Code, resp.Body.String())
+	}
+
+	// The new card leaves plan two off: its choice is not kept for a later one.
+	fx.makeReadyCard(t, token, "Only one", readyPlan(plan1, "one", nil))
+	stored, ok, err := fx.threads().store.Ready(rec.ID)
+	if err != nil || !ok {
+		t.Fatalf("stored card = (%v, %v)", ok, err)
+	}
+	if _, held := stored.Crew["two"]; held {
+		t.Fatalf("stored crew = %+v, want the dropped plan's choice gone", stored.Crew)
+	}
+
+	// A later card that names the key again gets no choice.
+	third := fx.makeReadyCard(t, token, "Two again", readyPlan(plan2, "two", nil))
+	thirdCard, _ := third["card"].(map[string]any)
+	plans, _ := thirdCard["plans"].([]any)
+	only, _ := plans[0].(map[string]any)
+	config, _ := only["config"].(map[string]any)
+	if config["reviewerPool"] == "reviews" {
+		t.Fatalf("later card plan two config = %v, want no kept choice", config)
+	}
+}
+
+func TestThreadCrewThatCannotRunIsAsked(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	threadCrewPools(t, fx)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+	result := fx.makeReadyCard(t, token, "Crew", readyPlan(plan1, "one", nil), readyPlan(plan2, "two", nil))
+	card, _ := result["card"].(map[string]any)
+	cardID, _ := card["id"].(string)
+	fingerprint, _ := card["fingerprint"].(string)
+	resp := doReq(t, fx.srv, http.MethodPost, "/api/threads/"+rec.ID+"/ready/"+cardID+"/crew",
+		contract.ThreadCrewRequest{
+			Key:         "two",
+			Fingerprint: fingerprint,
+			Crew:        contract.FactoryCrewCommand{Reviewer: &contract.FactoryCrewPick{Pool: "reviews"}},
+		}, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("crew = %d %s", resp.Code, resp.Body.String())
+	}
+
+	// The host's pool is removed before the agent makes the card again.
+	if _, _, err := fx.store.PutHostSettings(FactoryHostSettings{
+		Lanes:         4,
+		ProviderPools: []FactoryProviderPool{{Name: "build", Routes: []FactoryProviderPoolRoute{{Model: "test/model"}}}},
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	failure := threadReadyFailureText(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "Crew again",
+		"plans": []map[string]any{readyPlan(plan1, "one", nil), readyPlan(plan2, "two", nil)},
+	})
+	want := `Plan "two": the person chose who works on it, and that cannot run now: unknown reviewer pool Ask them.`
+	if !strings.Contains(failure, want) {
+		t.Fatalf("failure = %q, want %q", failure, want)
 	}
 }

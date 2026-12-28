@@ -411,6 +411,35 @@ func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec t
 			}
 			return true
 		}
+		if rec.Issue != nil {
+			// An issue's plans need no press: the card's drafts are made here,
+			// low priority and tied to the issue. Nothing approves them.
+			release := svc.lockThread(rec.ID)
+			pressed, perr := s.threadReadyPress(context.Background(), rec, card.ID, contract.ThreadPressRequest{
+				Press:       contract.ThreadPressDrafts,
+				Fingerprint: card.Fingerprint,
+			}, rec.StartedBy)
+			release()
+			if perr != nil {
+				var refusal threadReadyRefusal
+				if errors.As(perr, &refusal) {
+					writeFactoryToolFailure(w, id, refusal.failure)
+				} else {
+					writeFactoryToolFailure(w, id, factoryFailureOf(perr))
+				}
+				return true
+			}
+			if problem := threadReadyFirstProblem(pressed); problem != "" {
+				writeFactoryToolFailure(w, id, factoryToolFailure{Code: factoryCodeInvalidInput, Message: problem})
+				return true
+			}
+			writeFactoryToolResult(w, id, map[string]any{
+				"card":    pressed,
+				"plans":   pressed.Plans,
+				"message": "The plans are saved as drafts for the person. Say in one line what they hold, and stop.",
+			})
+			return true
+		}
 		writeFactoryToolResult(w, id, map[string]any{
 			"card":    card,
 			"plans":   card.Plans,

@@ -240,3 +240,97 @@ func TestIssueThreadMakesNoLooseDrafts(t *testing.T) {
 		t.Fatalf("ordinary thread create refused: %v", err)
 	}
 }
+
+func TestIssuePlansBecomeDrafts(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	_, token := issueThreadForTest(t, fx, 7)
+	fx.saveReadyDoc(t, token, "spec", "Spec", "the specification", 0)
+	plan1 := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	plan2 := fx.saveReadyDoc(t, token, "plan", "Plan 2", "do the second thing", 2)
+	result := fx.makeReadyCard(t, token, "The work",
+		readyPlan(plan1, "one", nil),
+		readyPlan(plan2, "two", map[string]any{"needs": []string{"key:one"}}),
+	)
+	if msg, _ := result["message"].(string); msg != "The plans are saved as drafts for the person. Say in one line what they hold, and stop." {
+		t.Fatalf("message = %q", msg)
+	}
+	items := fx.store.List()
+	if len(items) != 2 {
+		t.Fatalf("items = %d, want 2", len(items))
+	}
+	first := fx.itemByPlan(t, "do the first thing")
+	second := fx.itemByPlan(t, "do the second thing")
+	for _, item := range []FactoryItem{first, second} {
+		if item.State != "draft" {
+			t.Fatalf("item %s state = %q, want draft", item.ID, item.State)
+		}
+		if len(item.Approvals) != 0 {
+			t.Fatalf("item %s was approved without a person", item.ID)
+		}
+		if item.Priority != contract.FactoryPriorityLow || item.Draft.Priority != contract.FactoryPriorityLow {
+			t.Fatalf("item %s priority = %q / %q, want low", item.ID, item.Priority, item.Draft.Priority)
+		}
+		if item.Draft.Issue == nil || item.Draft.Issue.Number != 7 || item.Draft.Issue.RepoID != "repo-1" {
+			t.Fatalf("item %s issue = %+v, want issue 7 of repo-1", item.ID, item.Draft.Issue)
+		}
+	}
+	if first.Draft.Issue.Closes {
+		t.Fatal("the first plan closes the issue; only the last plan should")
+	}
+	if !second.Draft.Issue.Closes {
+		t.Fatal("the last plan of the issue's repository does not close the issue")
+	}
+}
+
+func TestIssuePlansPressFailureIsTold(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec, token := issueThreadForTest(t, fx, 8)
+	plan := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	flaky := &flakyFactory{FactoryAPI: fx.srv.factory, failSubmitAt: 1}
+	fx.srv.factory = flaky
+
+	reply, value := runFactoryTool(t, fx.srv, token, threadToolReady, map[string]any{
+		"title": "The work",
+		"plans": []map[string]any{readyPlan(plan, "one", nil)},
+	})
+	if !reply.IsError {
+		t.Fatalf("thread_ready succeeded despite a failed press: %v", value)
+	}
+	message, _ := value["message"].(string)
+	if !strings.Contains(message, "the store failed") {
+		t.Fatalf("failure message = %q, want the press problem", message)
+	}
+	if items := fx.store.List(); len(items) != 0 {
+		t.Fatalf("items = %d, want none after a failed press", len(items))
+	}
+	// The card stays, with the problem on its plan, so the person can press it.
+	stored, ok, err := fx.threads().store.Ready(rec.ID)
+	if err != nil || !ok {
+		t.Fatalf("card after a failed press = (%v, %v)", ok, err)
+	}
+	if len(stored.Card.Plans) != 1 || stored.Card.Plans[0].Problem == "" {
+		t.Fatalf("card after a failed press = %+v", stored.Card.Plans)
+	}
+}
+
+func TestOrdinaryCardIsNotPressed(t *testing.T) {
+	fx := newThreadReadyFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	fx.saveReadyDoc(t, token, "spec", "Spec", "the specification", 0)
+	plan := fx.saveReadyDoc(t, token, "plan", "Plan 1", "do the first thing", 1)
+	result := fx.makeReadyCard(t, token, "The work", readyPlan(plan, "one", nil))
+	if msg, _ := result["message"].(string); msg != "The card is shown. Say in one line what it holds, and stop." {
+		t.Fatalf("message = %q", msg)
+	}
+	if items := fx.store.List(); len(items) != 0 {
+		t.Fatalf("an ordinary card made %d drafts", len(items))
+	}
+	stored, ok, err := fx.threads().store.Ready(rec.ID)
+	if err != nil || !ok {
+		t.Fatalf("ready = (%v, %v)", ok, err)
+	}
+	if stored.Card.Press != "" {
+		t.Fatalf("an ordinary card was pressed: %q", stored.Card.Press)
+	}
+}

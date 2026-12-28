@@ -4426,4 +4426,43 @@ void main() {
     });
     expect(factory.isHeld('local', 'item-2'), isTrue);
   });
+
+  test('the reach leaves out projects of their own', () async {
+    FactoryItem item(
+      String id,
+      String state,
+      String project, {
+      bool follows = true,
+    }) {
+      final raw = factoryItem(id: id, state: state, project: project).toJson();
+      final config = (raw['draft'] as Map)['config'] as Map;
+      config['implementerFollows'] = follows;
+      config['implementerPool'] = 'builds';
+      return FactoryItem.fromJson(raw);
+    }
+
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha'), project('/home/u/beta')],
+        factoryItems: [
+          item('working-one', 'implementing', '/home/u/alpha'),
+          item('waiting-one', 'queued', '/home/u/alpha'),
+          item('own-one', 'implementing', '/home/u/alpha', follows: false),
+          item('beta-one', 'implementing', '/home/u/beta'),
+        ],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    expect(
+      factory.defaultReach(
+        'local',
+        RouteRole.implementer,
+        except: {'/home/u/beta'},
+      ),
+      (working: 1, waiting: 1, own: 1),
+    );
+  });
 }

@@ -15,6 +15,7 @@ import 'merge_order.dart';
 import 'merge_phase.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
+import 'model_words.dart';
 import 'plan_progress.dart' show PlanTaskStep, planTaskStepsOf;
 import 'provider_words.dart';
 import 'revision_model.dart' show PlanChangeView;
@@ -2859,7 +2860,13 @@ DateTime? workerStartOf(FactoryItem item, FactoryWorker worker) {
 /// Who does one side of a work item's turns.
 @immutable
 class WorkItemTurn {
-  const WorkItemTurn(this.label, this.value, {this.reason = ''});
+  const WorkItemTurn(
+    this.label,
+    this.value, {
+    this.reason = '',
+    this.role = RouteRole.implementer,
+    this.follows = true,
+  });
 
   /// "Building" or "Reviewing".
   final String label;
@@ -2869,33 +2876,103 @@ class WorkItemTurn {
 
   /// Why the host chose it, when a pool did.
   final String reason;
+
+  /// The role whose route this is.
+  final RouteRole role;
+
+  /// Whether it follows the default (G6).
+  final bool follows;
+}
+
+String _turnEffort(String thinking) =>
+    thinking.trim().isEmpty ? 'default effort' : '${thinking.trim()} effort';
+
+String _turnValue(String reference, String thinking) {
+  final provider = providerOfModel(reference);
+  final name = modelDisplayName(modelName(reference));
+  final effort = _turnEffort(thinking);
+  if (provider.isEmpty) return '$name, $effort';
+  return '$name on ${providerDisplayName(provider)}, $effort';
 }
 
 /// Who builds and who reviews [item]: the newest turn a pool admitted, with
 /// the reason recorded for it, else the approved routing. A side with neither
 /// is left out.
 List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
-  WorkItemTurn? side(String label, String kind, Object? routing) {
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  WorkItemTurn? side(
+    String label,
+    String kind,
+    Object? routing,
+    RouteRole role,
+    String poolName,
+    bool? followsField,
+    List<FactoryProviderPoolRoute>? poolRoutes,
+  ) {
     final found = newestPoolRouteOf(item, kind);
-    if (found != null) {
-      final reason = found.reason;
-      return WorkItemTurn(
-        label,
-        _modelAndProvider(found.route.model),
-        reason: reason.isEmpty
-            ? ''
-            : '${reason[0].toUpperCase()}${reason.substring(1)}',
-      );
-    }
     final spec = RouteSpec.of(routing);
-    if (spec.agent.isNotEmpty) return WorkItemTurn(label, spec.label);
-    if (spec.model.isEmpty) return null;
-    return WorkItemTurn(label, _modelAndProvider(spec.model));
+    final String value;
+    var reason = '';
+    if (found != null) {
+      final said = found.reason.trim();
+      reason = said.isEmpty
+          ? ''
+          : '${said[0].toUpperCase()}${said.substring(1)}';
+      value = _turnValue(found.route.model, found.route.thinking ?? '');
+    } else if (spec.agent.isNotEmpty) {
+      value = spec.label;
+    } else if (spec.model.isNotEmpty) {
+      value = _turnValue(spec.model, spec.thinking);
+    } else if (poolName.isNotEmpty) {
+      final first = poolRoutes?.firstOrNull;
+      value = first == null
+          ? poolName
+          : '${modelDisplayName(modelName(first.model))}, '
+                '${_turnEffort(first.thinking ?? '')}';
+    } else {
+      return null;
+    }
+    final follows = followsField ?? true;
+    if (followsField != null) {
+      if (!follows) {
+        reason = 'Chosen for this item. A new default does not change it.';
+      } else if (found == null && kind == 'review' && poolName.isNotEmpty) {
+        reason =
+            'Project default. The provider is chosen when the review starts.';
+      } else if (reason.isEmpty) {
+        reason = 'Project default.';
+      } else {
+        reason = 'Project default. $reason';
+      }
+    }
+    return WorkItemTurn(
+      label,
+      value,
+      reason: reason,
+      role: role,
+      follows: follows,
+    );
   }
 
   return [
-    ?side('Building', 'implement', config.implementerRouting),
-    ?side('Reviewing', 'review', config.reviewerRouting),
+    ?side(
+      'Building',
+      'implement',
+      config.implementerRouting,
+      RouteRole.implementer,
+      (config.implementerPool ?? '').trim(),
+      config.implementerFollows,
+      approval?.implementerPoolRoutes,
+    ),
+    ?side(
+      'Reviewing',
+      'review',
+      config.reviewerRouting,
+      RouteRole.reviewer,
+      (config.reviewerPool ?? '').trim(),
+      config.reviewerFollows,
+      approval?.reviewerPoolRoutes,
+    ),
   ];
 }
 
@@ -2914,13 +2991,6 @@ List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
     return (route: route, reason: effect.poolReason ?? '');
   }
   return null;
-}
-
-String _modelAndProvider(String reference) {
-  final provider = providerOfModel(reference);
-  return provider.isEmpty
-      ? reference
-      : '${modelName(reference)} \u00B7 ${providerDisplayName(provider)}';
 }
 
 /// The model [role]'s turns run on: the agent the worker's own record names

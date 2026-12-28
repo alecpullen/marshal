@@ -24,6 +24,9 @@ import 'merge_target.dart';
 import 'plan_progress.dart';
 import 'work_item_model.dart' show WorkItemSourceRefresh, commandOutcomeOf;
 
+/// How many live items follow a default, and what a new one does to them.
+typedef DefaultReach = ({int working, int waiting, int own});
+
 /// The reads a refresh asks of one host.
 ///
 /// They are separate flights: a slow derivation must not hold the item list,
@@ -530,6 +533,84 @@ class FactoryStore extends ChangeNotifier {
       for (final item in all)
         if (item.projectRoot == projectRoot) item,
     ]);
+  }
+
+  /// Counts [host]'s items for one role, over the projects not in [except].
+  DefaultReach defaultReach(
+    String host,
+    RouteRole role, {
+    Set<String> except = const {},
+  }) {
+    var working = 0;
+    var waiting = 0;
+    var own = 0;
+    final statuses = _statuses[host] ?? const <String, FactoryItemStatus>{};
+    const ended = {'draft', 'discarded', 'closed'};
+    const atWork = {
+      'preparing',
+      'implementing',
+      'repairing',
+      'reviewing',
+      'checking',
+      'recovering',
+    };
+    for (final item in _items[host] ?? const <FactoryItem>[]) {
+      if (ended.contains(item.state)) continue;
+      if (except.contains(item.projectRoot)) continue;
+      final config = item.approvals.isEmpty
+          ? item.draft.config
+          : item.approvals.last.config;
+      final flag = role == RouteRole.implementer
+          ? config.implementerFollows
+          : config.reviewerFollows;
+      final spec = RouteSpec.of(
+        role == RouteRole.implementer
+            ? config.implementerRouting
+            : config.reviewerRouting,
+      );
+      final pool = ((role == RouteRole.implementer
+                  ? config.implementerPool
+                  : config.reviewerPool) ??
+              '')
+          .trim();
+      final follows =
+          flag ??
+          (spec.model.isEmpty &&
+              spec.agent.isEmpty &&
+              pool.isNotEmpty);
+      if (!follows) {
+        own++;
+        continue;
+      }
+      final status = statuses[item.id];
+      final paused = status?.held?.reason == 'paused';
+      if (!paused && atWork.contains(item.state)) {
+        working++;
+      } else {
+        waiting++;
+      }
+    }
+    return (working: working, waiting: waiting, own: own);
+  }
+
+  /// Gives a role of [ids] back to the default.
+  Future<RouteChangeReport> followDefault(
+    String host,
+    RouteRole role,
+    List<String> ids,
+  ) async {
+    final result = await changeRoutes(
+      host,
+      FactoryRouteChangeRequest(
+        requestID: _requestID(),
+        routes: FactoryRouteSet(
+          implementerDefault: role == RouteRole.implementer ? true : null,
+          reviewerDefault: role == RouteRole.implementer ? null : true,
+        ),
+        itemIDs: ids,
+      ),
+    );
+    return RouteChangeReport.of(result);
   }
 
   /// The early warnings the bridge served on one item.

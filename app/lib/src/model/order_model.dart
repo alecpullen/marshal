@@ -9,6 +9,7 @@ import 'agent_accounts.dart' show callerPerson;
 import 'fleet_store.dart' show describeFailure;
 import 'inference_model.dart';
 import 'model_choices.dart';
+import 'model_group_model.dart';
 import 'model_words.dart';
 import 'provider_words.dart';
 
@@ -149,15 +150,40 @@ Map<String, FactoryProviderPool> _byName(List<FactoryProviderPool> pools) => {
   for (final pool in pools) pool.name: pool,
 };
 
+/// [pool]'s name as a person reads it; the method of the same name on
+/// [OrderModel] is the host's sentence, not this.
+String _poolNameWords(FactoryProviderPool pool) => poolWords(pool);
+
+/// "A", "A and B", "A, B and C".
+String _joinNames(List<String> names) {
+  if (names.isEmpty) return '';
+  if (names.length == 1) return names.first;
+  if (names.length == 2) return '${names.first} and ${names.last}';
+  return '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
+}
+
+/// The directory's own name, as the project is called.
+String _projectLabel(String root) {
+  var clean = root.trim();
+  while (clean.length > 1 && clean.endsWith('/')) {
+    clean = clean.substring(0, clean.length - 1);
+  }
+  final cut = clean.lastIndexOf('/');
+  final label = cut >= 0 ? clean.substring(cut + 1) : clean;
+  return label.isEmpty ? root : label;
+}
+
 /// [pool] with [orders] for its own, and none at all when there are none.
 FactoryProviderPool _pool(
   FactoryProviderPool pool, {
   List<FactoryProviderPoolRoute>? routes,
   required Map<String, List<String>> orders,
+  List<FactoryPoolGroup>? groups,
 }) => FactoryProviderPool(
   name: pool.name,
   routes: routes ?? pool.routes,
   orders: orders.isEmpty ? null : orders,
+  groups: groups ?? pool.groups,
 );
 
 /// Which pools one host's Order tab writes.
@@ -194,9 +220,16 @@ class OrderPools {
         routing.settings?.settings.providerPools ??
         const <FactoryProviderPool>[];
     final byName = _byName(pools);
-    List<FactoryProviderPool> named(String field) => [
-      for (final name in routing.namedPools(field)) ?byName[name],
-    ];
+    List<FactoryProviderPool> named(String field) {
+      final names = [...routing.namedPools(field)];
+      final held = routing.settings?.settings;
+      final fallback = field == 'implementerPool'
+          ? held?.defaultImplementerPool
+          : held?.defaultReviewerPool;
+      final value = (fallback ?? '').trim();
+      if (value.isNotEmpty && !names.contains(value)) names.add(value);
+      return [for (final name in names) ?byName[name]];
+    }
     var implementer = named('implementerPool');
     final reviewer = named('reviewerPool');
     var choices = const <String>[];
@@ -394,6 +427,483 @@ class OrderModel extends ChangeNotifier {
     _chosen = name;
     _notify();
   }
+
+  /// The host's model groups, in the order it keeps them.
+  List<FactoryModelGroup> get groups =>
+      settings?.modelGroups ?? const <FactoryModelGroup>[];
+
+  /// One group's providers, as the page shows them: what is left of today's
+  /// share, lanes, running work, the next turn and a build that moved.
+  List<GroupMember> members(FactoryModelGroup group, InferenceModel usage) {
+    final pool = pools.shown;
+    final health = usage.healthFor(host);
+    final choices = health?.poolChoices ?? const <FactoryPoolChoice>[];
+    final choice = pool == null
+        ? null
+        : choices
+            .where((c) => c.pool == pool.name && c.tier == 'normal')
+            .firstOrNull;
+    final byModel = {
+      for (final row in choice?.rows ?? const <FactoryPoolChoiceRow>[])
+        row.model: row,
+    };
+    final providers = {
+      for (final p in usage.providersOn(host)) p.id: p,
+    };
+    final discovered = models?.discovered ?? const {};
+    return [
+      for (final stored in group.models)
+        () {
+          final ref = stored.model.trim();
+          final id = providerOfModel(ref);
+          final row = byModel[ref];
+          final provider = providers[id];
+          final current =
+              discovered[id]
+                  ?.where((d) => d.id == modelName(ref))
+                  .map((d) => (d.build ?? '').trim())
+                  .firstOrNull ??
+              '';
+          final made = (stored.build ?? '').trim();
+          final moved = current.isNotEmpty && made.isNotEmpty && current != made;
+          return GroupMember(
+            model: ref,
+            provider: inferenceProviderName(id, models),
+            left: row?.left,
+            unlimited: budgets[id]?.kind == 'unlimited',
+            lanes: provider?.lanes ?? 0,
+            busy: provider?.working ?? 0,
+            next: row?.next ?? false,
+            movedTo: moved ? current : '',
+            madeWith: moved ? made : '',
+          );
+        }(),
+    ];
+  }
+
+  /// Writes [group] in place of the one called [was], "" for a new one. A new
+  /// name is changed in every pool that names the group, in the same save.
+  Future<void> saveGroup(FactoryModelGroup group, {String was = ''}) =>
+      _save((held) {
+        final old = was.trim();
+        final current = held.modelGroups ?? const <FactoryModelGroup>[];
+        final next = <FactoryModelGroup>[];
+        var placed = false;
+        for (final heldGroup in current) {
+          final hit = old.isNotEmpty
+              ? heldGroup.name == old
+              : heldGroup.name == group.name;
+          if (hit) {
+            if (!placed) {
+              next.add(group);
+              placed = true;
+            }
+            continue;
+          }
+          if (heldGroup.name == group.name) continue;
+          next.add(heldGroup);
+        }
+        if (!placed) next.add(group);
+        final out = <String, Object?>{
+          'modelGroups': [for (final each in next) each.toJson()],
+        };
+        if (old.isNotEmpty && old != group.name) {
+          final pools = held.providerPools ?? const <FactoryProviderPool>[];
+          out['providerPools'] = [
+            for (final pool in pools)
+              if ((pool.groups ?? const <FactoryPoolGroup>[]).any(
+                (g) => g.name == old,
+              ))
+                FactoryProviderPool(
+                  name: pool.name,
+                  routes: pool.routes,
+                  orders: pool.orders,
+                  groups: [
+                    for (final g in pool.groups!)
+                      g.name == old
+                          ? FactoryPoolGroup(
+                              name: group.name,
+                              thinking: g.thinking,
+                            )
+                          : g,
+                  ],
+                ).toJson()
+              else
+                pool.toJson(),
+          ];
+        }
+        return out;
+      });
+
+  /// The pools that draw from [name] alone, so removing the group removes
+  /// them too.
+  Iterable<FactoryProviderPool> _solePoolsFor(String name) => [
+    for (final pool
+        in settings?.providerPools ?? const <FactoryProviderPool>[])
+      if ((pool.groups ?? const <FactoryPoolGroup>[]).length == 1 &&
+          pool.groups!.first.name == name)
+        pool,
+  ];
+
+  /// Why [name] cannot be deleted, or null.
+  String? deleteBlocked(String name) {
+    final sole = _solePoolsFor(name);
+    if (sole.isEmpty) return null;
+    final names = {for (final pool in sole) pool.name};
+    if (names.contains((settings?.defaultImplementerPool ?? '').trim())) {
+      return 'Builds use it by default';
+    }
+    if (names.contains((settings?.defaultReviewerPool ?? '').trim())) {
+      return 'Reviews use it by default';
+    }
+    for (final entry in (_routing?.defaults ?? const {}).entries) {
+      for (final field in const ['implementerPool', 'reviewerPool']) {
+        final value = entry.value.fields[field]?.value;
+        if (value is String && names.contains(value.trim())) {
+          return '${_projectLabel(entry.key)} uses it';
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Deletes the group, and the pools that draw from it alone.
+  Future<void> deleteGroup(String name) => _save((held) {
+    final groups = [
+      for (final group in held.modelGroups ?? const <FactoryModelGroup>[])
+        if (group.name != name) group,
+    ];
+    final pools = <FactoryProviderPool>[];
+    final removed = <String>{};
+    for (final pool in held.providerPools ?? const <FactoryProviderPool>[]) {
+      final poolGroups = pool.groups ?? const <FactoryPoolGroup>[];
+      if (!poolGroups.any((g) => g.name == name)) {
+        pools.add(pool);
+        continue;
+      }
+      if (poolGroups.length == 1) {
+        removed.add(pool.name);
+        continue;
+      }
+      pools.add(
+        _pool(
+          pool,
+          groups: [
+            for (final g in poolGroups)
+              if (g.name != name) g,
+          ],
+          orders: {...?pool.orders},
+        ),
+      );
+    }
+    final out = <String, Object?>{
+      'modelGroups': [for (final group in groups) group.toJson()],
+      'providerPools': [for (final pool in pools) pool.toJson()],
+    };
+    if (removed.contains((held.defaultImplementerPool ?? '').trim())) {
+      out['defaultImplementerPool'] = null;
+    }
+    if (removed.contains((held.defaultReviewerPool ?? '').trim())) {
+      out['defaultReviewerPool'] = null;
+    }
+    return out;
+  });
+
+  /// Takes the build the provider serves now as the group's own.
+  Future<void> acceptBuild(String group, String model) => _save((held) {
+    final discovered = models?.discovered ?? const {};
+    final id = providerOfModel(model);
+    final current =
+        discovered[id]
+            ?.where((d) => d.id == modelName(model))
+            .map((d) => (d.build ?? '').trim())
+            .firstOrNull ??
+        '';
+    if (current.isEmpty) {
+      return const <String, Object?>{};
+    }
+    return {
+      'modelGroups': [
+        for (final each in held.modelGroups ?? const <FactoryModelGroup>[])
+          if (each.name == group)
+            FactoryModelGroup(
+              name: each.name,
+              inOrder: each.inOrder,
+              models: [
+                for (final m in each.models)
+                  m.model == model
+                      ? FactoryGroupModel(model: m.model, build: current)
+                      : m,
+              ],
+            ).toJson()
+          else
+            each.toJson(),
+      ],
+    };
+  });
+
+  /// Who does [side] by default, from the host's default pool.
+  DefaultRole defaultFor(OrderSide side) {
+    final name = (side == OrderSide.builds
+            ? settings?.defaultImplementerPool
+            : settings?.defaultReviewerPool) ??
+        '';
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return const DefaultRole();
+    final pool = (settings?.providerPools ?? const <FactoryProviderPool>[])
+        .where((p) => p.name == trimmed)
+        .firstOrNull;
+    if (pool == null) return DefaultRole(pool: trimmed);
+    final groups = pool.groups ?? const <FactoryPoolGroup>[];
+    if (groups.length == 1) {
+      return DefaultRole(
+        pool: trimmed,
+        group: groups.first.name,
+        thinking: groups.first.thinking ?? '',
+      );
+    }
+    if (groups.isEmpty && pool.routes.length == 1) {
+      return DefaultRole(
+        pool: trimmed,
+        model: pool.routes.first.model,
+        thinking: pool.routes.first.thinking ?? '',
+      );
+    }
+    return DefaultRole(pool: trimmed);
+  }
+
+  /// Makes [group], or one [model], do the role. One of the two is "".
+  Future<void> setDefault(
+    OrderSide side, {
+    String group = '',
+    String model = '',
+    String thinking = '',
+  }) {
+    final field = side == OrderSide.builds
+        ? 'defaultImplementerPool'
+        : 'defaultReviewerPool';
+    return _save((held) {
+      final wantedGroup = group.trim();
+      final wantedModel = model.trim();
+      final effort = thinking.trim();
+      final List<String> refs;
+      if (wantedGroup.isNotEmpty) {
+        final found = (held.modelGroups ?? const <FactoryModelGroup>[])
+            .where((g) => g.name == wantedGroup)
+            .firstOrNull;
+        if (found == null) return const <String, Object?>{};
+        refs = [for (final m in found.models) m.model];
+      } else if (wantedModel.isNotEmpty) {
+        refs = [wantedModel];
+      } else {
+        return {field: null};
+      }
+      if (refs.isEmpty) return const <String, Object?>{};
+      final pools = [...?held.providerPools];
+      FactoryProviderPool? existing;
+      for (final pool in pools) {
+        final groups = pool.groups ?? const <FactoryPoolGroup>[];
+        if (wantedGroup.isNotEmpty) {
+          if (groups.length == 1 &&
+              groups.first.name == wantedGroup &&
+              (groups.first.thinking ?? '') == effort) {
+            existing = pool;
+            break;
+          }
+        } else {
+          if (groups.isEmpty &&
+              pool.routes.length == 1 &&
+              pool.routes.first.model == wantedModel &&
+              (pool.routes.first.thinking ?? '') == effort) {
+            existing = pool;
+            break;
+          }
+        }
+      }
+      if (existing != null) return {field: existing.name};
+      final base =
+          '${wantedGroup.isNotEmpty ? wantedGroup : wantedModel}, '
+          '${effort.isEmpty ? 'default effort' : '$effort effort'}';
+      final names = {for (final pool in pools) pool.name};
+      var poolName = base;
+      var copy = 2;
+      while (names.contains(poolName)) {
+        poolName = '$base ${copy++}';
+      }
+      final presentName = (side == OrderSide.builds
+              ? held.defaultImplementerPool
+              : held.defaultReviewerPool) ??
+          '';
+      final present = pools
+          .where((p) => p.name == presentName.trim())
+          .firstOrNull;
+      Map<String, List<String>>? orders;
+      if (present != null && (present.orders?.isNotEmpty ?? false)) {
+        final copied = <String, List<String>>{};
+        for (final entry in present.orders!.entries) {
+          if (entry.value.every(refs.contains)) {
+            copied[entry.key] = [...entry.value];
+          }
+        }
+        if (copied.isNotEmpty) orders = copied;
+      }
+      final pool = FactoryProviderPool(
+        name: poolName,
+        routes: [
+          for (final ref in refs)
+            FactoryProviderPoolRoute(
+              model: ref,
+              thinking: effort.isEmpty ? null : effort,
+            ),
+        ],
+        orders: orders,
+        groups: wantedGroup.isNotEmpty
+            ? [
+                FactoryPoolGroup(
+                  name: wantedGroup,
+                  thinking: effort.isEmpty ? null : effort,
+                ),
+              ]
+            : null,
+      );
+      return {
+        'providerPools': [
+          for (final each in [...pools, pool]) each.toJson(),
+        ],
+        field: poolName,
+      };
+    });
+  }
+
+  /// The projects whose own defaults decide, each with its words.
+  List<({String root, String words})> get ownDefaults {
+    final out = <({String root, String words})>[];
+    final pools = {
+      for (final pool
+          in settings?.providerPools ?? const <FactoryProviderPool>[])
+        pool.name: pool,
+    };
+    for (final entry in (_routing?.defaults ?? const {}).entries) {
+      final fields = entry.value.fields;
+      final parts = <String>[];
+      for (final (role, poolField, routeField) in const [
+        ('builds', 'implementerPool', 'implementerRouting'),
+        ('reviews', 'reviewerPool', 'reviewerRouting'),
+      ]) {
+        final poolValue = fields[poolField]?.value;
+        final poolName = poolValue is String ? poolValue.trim() : '';
+        if (poolName.isNotEmpty) {
+          final pool = pools[poolName];
+          final label = pool == null ? poolName : _poolNameWords(pool);
+          parts.add('$label $role');
+          continue;
+        }
+        final spec = RouteSpec.of(fields[routeField]?.value);
+        if (spec.agent.isNotEmpty) {
+          parts.add('${providerDisplayName('agent:${spec.agent}')} $role');
+        } else if (spec.model.isNotEmpty) {
+          parts.add('${modelDisplayName(modelName(spec.model))} $role');
+        }
+      }
+      if (parts.isEmpty) continue;
+      out.add((root: entry.key, words: parts.join(', ')));
+    }
+    out.sort((a, b) {
+      final by = _projectLabel(
+        a.root,
+      ).toLowerCase().compareTo(_projectLabel(b.root).toLowerCase());
+      return by != 0 ? by : a.root.compareTo(b.root);
+    });
+    return out;
+  }
+
+  /// [tier]'s order in words, one entry for each step.
+  List<({String words, bool shared})> steps(String tier) {
+    final pool = pools.shown;
+    if (pool == null) return const [];
+    final order = effectiveOrder(pool, budgets, tier);
+    if (order.isEmpty) return const [];
+    final sharing = <String, String>{};
+    for (final group in groups) {
+      if (group.inOrder == true) continue;
+      for (final model in group.models) {
+        sharing[model.model.trim()] = group.name;
+      }
+    }
+    String nameOf(String model) =>
+        inferenceProviderName(providerOfModel(model), models);
+    bool unlimited(String model) =>
+        budgets[providerOfModel(model)]?.kind == 'unlimited';
+    int lanes(String model) {
+      final id = providerOfModel(model);
+      final budget = budgets[id];
+      final full = budget?.fullSpeedTurns ?? 0;
+      return full > 0 ? full : (budget?.turns ?? 0);
+    }
+
+    String? sharedGroup(String model) {
+      if (unlimited(model)) return null;
+      return sharing[model.trim()];
+    }
+
+    final out = <({String words, bool shared})>[];
+    final slower = <String>[];
+    final split = tier == 'normal' || tier == 'low';
+    var i = 0;
+    while (i < order.length) {
+      final model = order[i];
+      final unlimitedHere = unlimited(model);
+      final laneCount = lanes(model);
+      if (split && unlimitedHere && laneCount > 0) {
+        out.add((
+          words: '${nameOf(model)}\u2019s full-speed lanes',
+          shared: false,
+        ));
+        if (!waitForFullSpeed && !slower.contains(nameOf(model))) {
+          slower.add(nameOf(model));
+        }
+        i++;
+        continue;
+      }
+      final group = sharedGroup(model);
+      if (group != null) {
+        var j = i + 1;
+        while (j < order.length && sharedGroup(order[j]) == group) {
+          j++;
+        }
+        if (j - i >= 2) {
+          final names = [
+            for (var n = i; n < j; n++)
+              if (!unlimited(order[n])) nameOf(order[n]),
+          ];
+          out.add((
+            words: '${_joinNames(names)}, shared',
+            shared: true,
+          ));
+          i = j;
+          continue;
+        }
+      }
+      out.add((words: nameOf(model), shared: false));
+      i++;
+    }
+    for (final name in slower) {
+      out.add((words: '$name, slower', shared: false));
+    }
+    return out;
+  }
+
+  /// The models of other providers that may be the same as [model].
+  Future<ModelMatches> matches(String model) async {
+    final client = _client;
+    if (client == null) {
+      return _fixtureMatches[model] ?? ModelMatches(model: model, matches: const []);
+    }
+    return client.similarModels(model);
+  }
+
+  Map<String, ModelMatches> get _fixtureMatches =>
+      _routing?.fixtureMatches ?? const {};
 
   void _notify() {
     if (!_disposed) notifyListeners();

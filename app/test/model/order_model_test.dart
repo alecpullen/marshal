@@ -6,6 +6,7 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/inference_model.dart';
+import 'package:marshal_app/src/model/model_group_model.dart';
 import 'package:marshal_app/src/model/order_model.dart';
 
 import '../support/inference.dart';
@@ -617,5 +618,233 @@ void main() {
     await model.setQuickDecisions('', '');
     expect(bridge.settings.containsKey('quickDecisions'), isFalse);
     expect(model.quickDecisions, isNull);
+  });
+
+  test('moving a row keeps the pool\'s groups', () async {
+    bridge.settings['providerPools'] = [
+      {
+        'name': 'factory',
+        'routes': [
+          {'model': _ollama},
+          {'model': _openscale},
+        ],
+        'groups': [
+          {'name': 'DeepSeek V4.1 Flash'},
+        ],
+      },
+      {
+        'name': 'reviews',
+        'routes': [
+          {'model': _ollama},
+          {'model': _openscale},
+        ],
+      },
+    ];
+    bridge.named = {'implementerPool': 'factory', 'reviewerPool': 'reviews'};
+    await model.load();
+    await model.move('high', 1, 0);
+    final factory = bridge.pool('factory');
+    expect(factory.groups?.map((g) => g.name), ['DeepSeek V4.1 Flash']);
+    expect(factory.orders!['high'], [_openscale, _ollama]);
+  });
+
+  test('a default that exists is used and not copied', () async {
+    bridge.settings
+      ..['modelGroups'] = [
+        {
+          'name': 'DeepSeek V4.1 Flash',
+          'models': [
+            {'model': _ollama},
+            {'model': _openscale},
+          ],
+        },
+      ]
+      ..['providerPools'] = [
+        {
+          'name': 'factory',
+          'routes': [
+            {'model': _ollama},
+            {'model': _openscale},
+          ],
+          'orders': {
+            'high': [_ollama, _openscale],
+          },
+          'groups': [
+            {'name': 'DeepSeek V4.1 Flash', 'thinking': 'low'},
+          ],
+        },
+      ]
+      ..['defaultImplementerPool'] = 'factory';
+    await model.load();
+    await model.setDefault(
+      OrderSide.builds,
+      group: 'DeepSeek V4.1 Flash',
+      thinking: 'low',
+    );
+    expect(bridge.stored.defaultImplementerPool, 'factory');
+    expect(bridge.stored.providerPools!.length, 1);
+    expect(bridge.pool('factory').orders!['high'], [_ollama, _openscale]);
+    expect(model.defaultFor(OrderSide.builds).group, 'DeepSeek V4.1 Flash');
+  });
+
+  test('a new effort keeps the order', () async {
+    bridge.settings
+      ..['modelGroups'] = [
+        {
+          'name': 'DeepSeek V4.1 Flash',
+          'models': [
+            {'model': _ollama},
+            {'model': _openscale},
+          ],
+        },
+      ]
+      ..['providerPools'] = [
+        {
+          'name': 'factory',
+          'routes': [
+            {'model': _ollama},
+            {'model': _openscale},
+          ],
+          'orders': {
+            'high': [_ollama, _openscale],
+          },
+          'groups': [
+            {'name': 'DeepSeek V4.1 Flash'},
+          ],
+        },
+      ]
+      ..['defaultImplementerPool'] = 'factory';
+    await model.load();
+    await model.setDefault(
+      OrderSide.builds,
+      group: 'DeepSeek V4.1 Flash',
+      thinking: 'low',
+    );
+    final made = bridge.stored.providerPools!.last;
+    expect(made.name, 'DeepSeek V4.1 Flash, low effort');
+    expect(made.groups!.single.thinking, 'low');
+    expect(made.orders!['high'], [_ollama, _openscale]);
+    expect(bridge.stored.defaultImplementerPool, made.name);
+  });
+
+  test('a renamed group is renamed in its pools', () async {
+    bridge.settings
+      ..['modelGroups'] = [
+        {
+          'name': 'Old name',
+          'models': [
+            {'model': _ollama},
+          ],
+        },
+      ]
+      ..['providerPools'] = [
+        {
+          'name': 'factory',
+          'routes': [
+            {'model': _ollama},
+          ],
+          'groups': [
+            {'name': 'Old name'},
+          ],
+        },
+      ];
+    await model.load();
+    await model.saveGroup(
+      const FactoryModelGroup(
+        name: 'New name',
+        models: [FactoryGroupModel(model: _ollama)],
+      ),
+      was: 'Old name',
+    );
+    expect(bridge.stored.modelGroups!.single.name, 'New name');
+    expect(bridge.pool('factory').groups!.single.name, 'New name');
+  });
+
+  test('a group a default uses cannot be deleted', () async {
+    bridge.settings
+      ..['modelGroups'] = [
+        {
+          'name': 'DeepSeek V4.1 Flash',
+          'models': [
+            {'model': _ollama},
+          ],
+        },
+      ]
+      ..['providerPools'] = [
+        {
+          'name': 'factory',
+          'routes': [
+            {'model': _ollama},
+          ],
+          'groups': [
+            {'name': 'DeepSeek V4.1 Flash'},
+          ],
+        },
+      ]
+      ..['defaultImplementerPool'] = 'factory';
+    await model.load();
+    expect(
+      model.deleteBlocked('DeepSeek V4.1 Flash'),
+      'Builds use it by default',
+    );
+    await model.deleteGroup('DeepSeek V4.1 Flash');
+    expect(bridge.stored.modelGroups, isEmpty);
+    expect(bridge.stored.providerPools, isEmpty);
+    expect(bridge.stored.defaultImplementerPool, isNull);
+  });
+
+  test('steps say what is shared', () async {
+    bridge.settings
+      ..['modelGroups'] = [
+        {
+          'name': 'DeepSeek V4.1 Flash',
+          'models': [
+            {'model': _ollama},
+            {'model': 'opencode-go/deepseek-v4.1-flash'},
+          ],
+        },
+      ]
+      ..['providerPools'] = [
+        {
+          'name': 'factory',
+          'routes': [
+            {'model': _ollama},
+            {'model': 'opencode-go/deepseek-v4.1-flash'},
+            {'model': _openscale},
+          ],
+        },
+        {
+          'name': 'reviews',
+          'routes': [
+            {'model': _ollama},
+          ],
+        },
+      ];
+    bridge.named = {'implementerPool': 'factory', 'reviewerPool': 'reviews'};
+    await model.load();
+    expect(model.steps('normal').map((s) => s.words), [
+      'Openscale\u2019s full-speed lanes',
+      'Ollama Cloud and Opencode Go, shared',
+      'Openscale, slower',
+    ]);
+    expect(model.steps('normal').map((s) => s.shared), [false, true, false]);
+    expect(model.steps('high').map((s) => s.words), [
+      'Ollama Cloud and Opencode Go, shared',
+      'Openscale',
+    ]);
+    await model.setWaitForFullSpeed(true);
+    expect(model.steps('normal').map((s) => s.words), [
+      'Openscale\u2019s full-speed lanes',
+      'Ollama Cloud and Opencode Go, shared',
+    ]);
+  });
+
+  test('the host\'s defaults name the pools', () async {
+    bridge
+      ..named = {}
+      ..settings['defaultImplementerPool'] = 'factory';
+    await model.load();
+    expect(model.pools.implementer.map((p) => p.name), ['factory']);
+    expect(model.pools.shown?.name, 'factory');
   });
 }

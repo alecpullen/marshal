@@ -146,7 +146,12 @@ class _CrewRowsState extends State<CrewRows> {
                             text: '${role.label}  ',
                             style: e.body.tint(e.muted),
                           ),
-                          TextSpan(text: crewRoleName(_roleOf(role))),
+                          TextSpan(
+                            text: crewRoleName(
+                              _roleOf(role),
+                              pools: _choices?.pools ?? const [],
+                            ),
+                          ),
                         ],
                       ),
                       style: e.body,

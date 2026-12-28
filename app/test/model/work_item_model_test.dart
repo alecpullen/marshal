@@ -3352,8 +3352,33 @@ void main() {
     );
     final turns = workItemTurnsOf(item, item.draft.config);
     expect(turns.first.label, 'Building');
-    expect(turns.first.value, 'deepseek-v4.1-flash \u00B7 Openscale');
+    expect(
+      turns.first.value,
+      'DeepSeek V4.1 Flash on Openscale, default effort',
+    );
     expect(turns.first.reason, 'Normal priority');
+  });
+
+  test('an item with a chosen model does not follow', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    config['implementerFollows'] = false;
+    config['implementerRouting'] = {
+      'model': 'openscale.so/deepseek-v4.1-flash',
+      'thinking': 'low',
+    };
+    final item = FactoryItem.fromJson(raw);
+    final turns = workItemTurnsOf(item, item.draft.config);
+    expect(turns.single.role, RouteRole.implementer);
+    expect(turns.single.follows, isFalse);
+    expect(
+      turns.single.value,
+      'DeepSeek V4.1 Flash on Openscale, low effort',
+    );
+    expect(
+      turns.single.reason,
+      'Chosen for this item. A new default does not change it.',
+    );
   });
 }
 

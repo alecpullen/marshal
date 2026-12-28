@@ -1127,7 +1127,8 @@ class ComposerModel extends ChangeNotifier {
     final request = _requestFor(message);
     // Drawn and taken out of the field before anything is waited for.
     final out = Outgoing(text: message, steer: _running, at: DateTime.now())
-      ..line = clearLine;
+      ..line = clearLine
+      ..request = request;
     out.again = () => _sendAgain(out, request);
     _onMessage = null;
     view.addOutgoing(out);
@@ -1715,6 +1716,17 @@ class ComposerModel extends ChangeNotifier {
     }
     if (_disposed) return;
     notifyListeners();
+  }
+
+  /// Makes this composer the one that sends the view's unsettled messages
+  /// again, in place of the closed composer that first sent them. A message
+  /// with no [Outgoing.request] is left as it is.
+  void takeOver() {
+    for (final out in view.outgoing) {
+      final request = out.request;
+      if (request == null) continue;
+      out.again = () => _sendAgain(out, request);
+    }
   }
 
   /// Whether [dispose] has run: a read this model started may still land.

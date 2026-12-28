@@ -390,6 +390,87 @@ void main() {
     expect(desk.viewFor('local', 't-1', 's-2').draft, 'half a thought');
   });
 
+  test('sending again from a new box repeats the request ID', () async {
+    final thread = _asking();
+    final (fixture, bridge) = await start([thread]);
+    bridge
+      ..replyOnce(
+        'POST',
+        '/api/threads/${thread.id}/messages',
+        const FakeReply(500, body: '{"error":"dropped"}'),
+      )
+      ..reply(
+        'POST',
+        '/api/threads/${thread.id}/messages',
+        FakeReply(200, body: jsonEncode(thread.toJson())),
+      );
+    final desk = TalkDesk(store: fixture.store, clientFor: fixture.clientFor);
+    addTearDown(desk.dispose);
+    final view = desk.viewFor('local', thread.id, 's-1');
+    final first = desk.composerFor('local', thread, view);
+    view.draft = 'hello';
+    await first.send('hello');
+    await settle();
+    final failed = view.outgoing.single;
+    expect(failed.failed, isTrue);
+    first.dispose();
+
+    final second = desk.composerFor('local', thread, view);
+    await failed.again!();
+    await settle();
+
+    final posts = [
+      for (final request in bridge.requests)
+        if (request.method == 'POST' &&
+            request.uri == '/api/threads/${thread.id}/messages')
+          request,
+    ];
+    expect(posts, hasLength(2));
+    final ids = [
+      for (final request in posts)
+        (jsonDecode(request.body) as Map<String, dynamic>)['requestId'],
+    ];
+    expect(ids.first, isNotEmpty);
+    expect(ids.last, ids.first);
+    second.dispose();
+  });
+
+  test(
+    'a message accepted after its box closed clears the kept text',
+    () async {
+      final thread = _asking();
+      final (fixture, bridge) = await start([thread]);
+      bridge.reply(
+        'POST',
+        '/api/threads/${thread.id}/messages',
+        FakeReply(
+          200,
+          body: jsonEncode(thread.toJson()),
+          delay: const Duration(milliseconds: 100),
+        ),
+      );
+      final kept = <String, String>{};
+      final desk = TalkDesk(
+        store: fixture.store,
+        clientFor: fixture.clientFor,
+        readPreference: (key) => kept[key],
+        writePreference: (key, value) => kept[key] = value,
+      );
+      addTearDown(desk.dispose);
+      final view = desk.viewFor('local', thread.id, 's-1');
+      final composer = desk.composerFor('local', thread, view);
+      view.draft = 'hello';
+      expect(desk.drafts.of('local', thread.id), 'hello');
+
+      final sending = composer.send('hello');
+      composer.dispose();
+      await sending;
+      await settle();
+
+      expect(desk.drafts.of('local', thread.id), isEmpty);
+    },
+  );
+
   test('the first message creates the thread and says so', () async {
     final (fixture, bridge) = await start([]);
     bridge.reply(

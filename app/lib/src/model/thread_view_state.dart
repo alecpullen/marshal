@@ -612,6 +612,9 @@ class Outgoing {
   /// Sends it once more, where the composer that sent it still can.
   Future<void> Function()? again;
 
+  /// The whole request it was sent as, for a composer that takes it over.
+  PromptRequest? request;
+
   /// The recorded send it was posted as, as the daemon last answered for it.
   PendingSend? pending;
 

@@ -342,12 +342,15 @@ class TalkDesk extends ChangeNotifier {
   ({Outgoing message, String typed})? takeFirst(String host, String id) =>
       _first.remove('$host $id');
 
+  /// The request IDs of unsettled sends, by content, for each host and thread.
+  final _requestIds = <String, Map<String, String>>{};
+
   /// The box of a thread that has started.
   ComposerModel composerFor(String host, Thread thread, ThreadViewState view) {
     final sessionId = thread.sessionID ?? '';
     final client = _clientFor(host);
     final permission = permissionFor(host, thread.id);
-    return _composer(
+    final composer = _composer(
       view: view,
       send: (message) => threads.send(host, thread.id, message),
       guard: (run) => permission.guard(host, run),
@@ -360,7 +363,10 @@ class TalkDesk extends ChangeNotifier {
         thread.runner ?? '',
         () => store.identity(host),
       ),
+      requestIds: _requestIds['$host/${thread.id}'] ??= <String, String>{},
     );
+    composer.takeOver();
+    return composer;
   }
 
   ComposerModel _composer({
@@ -372,10 +378,11 @@ class TalkDesk extends ChangeNotifier {
     bool running = false,
     String host = '',
     Future<String?> Function()? limitedTo,
+    Map<String, String>? requestIds,
   }) {
     // One request ID for one message, so a retry after a lost answer is the
     // same send rather than a second one, whatever was sent in between.
-    final pending = <String, String>{};
+    final pending = requestIds ?? <String, String>{};
     Future<void> post(PromptRequest message) async {
       final content = message.toJson().toString();
       final request = PromptRequest(

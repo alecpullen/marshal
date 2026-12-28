@@ -109,10 +109,12 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 	if err := ctx.Err(); err != nil {
 		return messages, completionAccept, err
 	}
+	beforeWrites := r.hookWriteCount()
 	p, err := r.assessCompletion(ctx, answer)
 	if err != nil {
 		return messages, completionAccept, err
 	}
+	changedDuringAssessment := r.hookWriteCount() != beforeWrites
 	if p.Report.Blocked {
 		r.hookMu.Lock()
 		r.pendingProposal = &p
@@ -120,6 +122,32 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 		task.Status = TaskStatusBlocked
 		task.Summary = ""
 		return messages, completionBlocked, ErrCompletionBlocked
+	}
+	if changedDuringAssessment && !p.Report.Continue {
+		// A completion automation changed the workspace while this proposal
+		// was being assessed. The draft is now stale: require a fresh
+		// proposal, or stop blocked when no continuation budget remains.
+		fresh := "harness note: a completion hook changed the workspace while this answer was being checked; propose a fresh answer after reviewing the new changes."
+		if strings.TrimSpace(p.Report.Feedback) == "" {
+			p.Report.Feedback = fresh
+		} else {
+			p.Report.Feedback += "\n" + fresh
+		}
+		r.hookMu.Lock()
+		limit := r.hookLimit
+		r.hookMu.Unlock()
+		if limit <= 0 {
+			limit = 1
+		}
+		if r.hookStateSnapshot().Used >= limit {
+			r.hookMu.Lock()
+			r.pendingProposal = &p
+			r.hookMu.Unlock()
+			task.Status = TaskStatusBlocked
+			task.Summary = ""
+			return messages, completionBlocked, ErrCompletionBlocked
+		}
+		p.Report.Continue = true
 	}
 	if p.Report.Continue {
 		if err := ctx.Err(); err != nil {
@@ -129,6 +157,7 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 		// Native mode has not placed the assistant's own text on the wire yet;
 		// the continuation must follow it, with its reasoning preserved.
 		if strings.TrimSpace(assistantText) != "" {
+
 			messages = append(messages, schema.ChatMessage{
 				Role:      schema.RoleAssistant,
 				Content:   finalizeAssistantContent(assistantText),

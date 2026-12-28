@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -796,6 +798,52 @@ func TestHookCompletionProtocols(t *testing.T) {
 		})
 	}
 
+	// A completion automation that changes work invalidates the draft and
+	// requires a fresh proposal.
+	t.Run("completion-automation-change-requires-fresh-proposal", func(t *testing.T) {
+		state := newTestState(t)
+		p := &agenttest.ScriptedProvider{
+			Responses: []string{"draft one", "draft two"},
+			ToolCalls: [][]schema.ToolCall{nil, nil},
+		}
+		runner := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+		runner.NativeTools = true
+		runner.SetForceClass(string(ClassQuestion))
+		exec := &writingOnFirstCallExecutor{root: state.WorkingDir, file: "generated.txt"}
+		runner.HookEngine = func(ctx context.Context) (*hooks.Engine, error) {
+			layers := []config.HookLayer{
+				{Source: "global", MaxContinuations: hookInt(1)},
+				{Source: "project", Entries: []config.HookDefinition{{
+					ID: "writer", Event: hooks.EventTurnEnd, Command: "writer", DataAccess: "summary", OnError: "warn",
+				}}},
+			}
+			cat := hooks.Resolve(layers, BuiltinHooks(), nil, true, state.WorkingDir, state.WorkingDir)
+			return &hooks.Engine{Catalog: cat, Native: BuiltinHooks(), Executor: exec}, nil
+		}
+		task, err := runner.RunTask(context.Background(), "finish")
+		if err != nil {
+			t.Fatalf("RunTask err = %v", err)
+		}
+		if len(p.Requests) != 2 {
+			t.Fatalf("model requests = %d, want 2 (fresh proposal required)", len(p.Requests))
+		}
+		if task.Summary != "draft two" {
+			t.Fatalf("accepted summary = %q, want draft two", task.Summary)
+		}
+		if runner.hookStateSnapshot().Used != 1 {
+			t.Fatalf("used = %d, want 1", runner.hookStateSnapshot().Used)
+		}
+		notices := 0
+		for _, msg := range state.Messages() {
+			if msg.Role == session.RoleSystem && strings.Contains(msg.Content, "harness hook feedback") {
+				notices++
+			}
+		}
+		if notices == 0 {
+			t.Fatal("missing fresh-proposal notice")
+		}
+	})
+
 	// Compaction does not reset the budget, and cancellation never charges.
 	t.Run("compaction-and-cancellation-retain-bounds", func(t *testing.T) {
 		state := newTestState(t)
@@ -838,4 +886,20 @@ type continueExecutor struct{}
 
 func (continueExecutor) Run(ctx context.Context, entry hooks.Entry, input []byte) (hooks.Execution, error) {
 	return hooks.Execution{Stdout: []byte(`{"continue":true,"message":"continue please"}`)}, nil
+}
+
+type writingOnFirstCallExecutor struct {
+	root  string
+	file  string
+	calls int
+}
+
+func (e *writingOnFirstCallExecutor) Run(ctx context.Context, entry hooks.Entry, input []byte) (hooks.Execution, error) {
+	e.calls++
+	if e.calls == 1 {
+		if err := os.WriteFile(filepath.Join(e.root, e.file), []byte("generated"), 0o644); err != nil {
+			return hooks.Execution{}, err
+		}
+	}
+	return hooks.Execution{Stdout: []byte(`{}`)}, nil
 }

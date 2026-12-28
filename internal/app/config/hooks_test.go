@@ -592,3 +592,73 @@ command = "echo b"
 		t.Fatalf("after reorder flattened entries = %+v, want b then a", reloaded.Hooks.Entries)
 	}
 }
+
+func TestHookSaveUserValuePreservesInvalidLegacyRow(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	path := UserConfigPath(home)
+	writeConfigFile(t, path, `
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo odd"
+extra = 1
+`)
+	if err := SaveUserConfigValue(path, "skills.autoload", []string{"foo"}); err != nil {
+		t.Fatalf("SaveUserConfigValue: %v", err)
+	}
+	raw, _ := os.ReadFile(path)
+	if !strings.Contains(string(raw), "extra") {
+		t.Fatalf("unknown setting dropped from invalid legacy row:\n%s", raw)
+	}
+	cfg, layers := loadTrusted(t, home, work)
+	if len(cfg.Hooks.Entries) != 0 {
+		t.Fatalf("invalid legacy row projected after user save: %+v", cfg.Hooks.Entries)
+	}
+	user := findHookLayer(layers.User.Hooks.Layers, "global")
+	if user == nil || len(user.Entries) != 1 || user.Entries[0].Invalid == "" {
+		t.Fatalf("global layer after SaveUserConfigValue = %+v, want row retained invalid", user)
+	}
+}
+
+func TestHookHoistPreservesInvalidLegacyRow(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	userPath := UserConfigPath(home)
+	projectPath := ProjectConfigPath(work)
+	writeConfigFile(t, userPath, `
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo user"
+extra = 1
+`)
+	writeConfigFile(t, projectPath, `
+[providers.ollama]
+base_url = "http://localhost:11434"
+
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo odd"
+extra = 1
+`)
+	cfg, _ := loadTrusted(t, home, work)
+	if len(cfg.Hooks.Entries) != 0 {
+		t.Fatalf("invalid legacy rows projected: %+v", cfg.Hooks.Entries)
+	}
+	for _, p := range []string{userPath, projectPath} {
+		raw, _ := os.ReadFile(p)
+		if !strings.Contains(string(raw), "extra") {
+			t.Fatalf("hoist dropped unknown setting from %s:\n%s", p, raw)
+		}
+	}
+	reloaded, _ := loadTrusted(t, home, work)
+	if len(reloaded.Hooks.Entries) != 0 {
+		t.Fatalf("invalid legacy row projected after hoist and reload: %+v", reloaded.Hooks.Entries)
+	}
+	project := findHookLayer(reloaded.Hooks.Layers, "project")
+	if project == nil || len(project.Entries) != 1 || project.Entries[0].Invalid == "" {
+		t.Fatalf("project layer after hoist = %+v, want row retained invalid", project)
+	}
+}

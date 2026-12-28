@@ -11797,6 +11797,7 @@ class FactoryCreate {
     this.acceptanceCriteria,
     this.pictureUploads,
     this.pictures,
+    this.brief,
   });
 
   final String requestID;
@@ -11858,6 +11859,11 @@ class FactoryCreate {
   /// changed draft. Optional, so every draft before pictures existed keeps
   /// its bytes.
   final List<FactoryPicture>? pictures;
+  /// Brief is the draft in plain words, with the decisions behind it. An update
+  /// that leaves it out keeps the draft's own, unless a person has answered or
+  /// changed one of its decisions: then the rewrite must send the brief with
+  /// that decision, or it is refused as a conflict.
+  final FactoryBrief? brief;
 
   factory FactoryCreate.fromJson(Map<String, dynamic> json) {
     return FactoryCreate(
@@ -11912,6 +11918,10 @@ class FactoryCreate {
       pictures: _listOrNull(
         json['pictures'],
         (value) => _object(value, FactoryPicture.fromJson),
+      ),
+      brief: _objectOrNull(
+        json['brief'],
+        FactoryBrief.fromJson,
       ),
     );
   }
@@ -11970,6 +11980,9 @@ class FactoryCreate {
       json['pictures'] = [
         for (final value in pictures!) value.toJson(),
       ];
+    }
+    if (brief != null) {
+      json['brief'] = brief!.toJson();
     }
     return json;
   }
@@ -16158,7 +16171,8 @@ class FactoryReviewStats {
 ///     two hundred.
 ///   - Proposals, and every free-text body (spec, plan, narration, finding
 ///     bodies, log tails), are left out. CrewChoice is left out too: only the
-///     item's page reads it. Everything else is the item's own.
+///     item's page reads it. A draft's `brief` is left out as well. Everything
+///     else is the item's own.
 ///
 /// Which field is here is decided by who reads it. The audit of
 /// app/lib/src/model/, in the order a reader appears:
@@ -16648,6 +16662,7 @@ class FactoryCommand {
     this.move,
     this.review,
     this.crew,
+    this.decisionChange,
   });
 
   final String requestID;
@@ -16725,6 +16740,8 @@ class FactoryCommand {
   /// Crew is the structured payload of the `set_crew` command: who builds and
   /// who reviews a draft. Every other kind leaves it nil.
   final FactoryCrewCommand? crew;
+  /// DecisionChange is the payload of the `change_decision` command.
+  final FactoryDecisionChange? decisionChange;
 
   factory FactoryCommand.fromJson(Map<String, dynamic> json) {
     return FactoryCommand(
@@ -16782,6 +16799,10 @@ class FactoryCommand {
         json['crew'],
         FactoryCrewCommand.fromJson,
       ),
+      decisionChange: _objectOrNull(
+        json['decisionChange'],
+        FactoryDecisionChange.fromJson,
+      ),
     );
   }
 
@@ -16836,6 +16857,9 @@ class FactoryCommand {
     }
     if (crew != null) {
       json['crew'] = crew!.toJson();
+    }
+    if (decisionChange != null) {
+      json['decisionChange'] = decisionChange!.toJson();
     }
     return json;
   }
@@ -17398,6 +17422,7 @@ class FactoryDryRunItem {
     this.approvalRefusal,
     this.priority,
     this.acceptanceCriteria,
+    this.brief,
   });
 
   final String? key;
@@ -17422,6 +17447,11 @@ class FactoryDryRunItem {
   /// each criterion with its profile descriptor digest, workspace capability
   /// and whether it can run. It is absent for a prose-only plan.
   final List<FactoryDryRunAcceptanceCriterion>? acceptanceCriteria;
+  /// Brief is the draft's brief as it would be stored: trimmed, with its
+  /// decisions assumed, and for a replacement with the decisions a person made
+  /// carried over as answered. It is absent when the item would be stored
+  /// without one.
+  final FactoryBrief? brief;
 
   factory FactoryDryRunItem.fromJson(Map<String, dynamic> json) {
     return FactoryDryRunItem(
@@ -17460,6 +17490,10 @@ class FactoryDryRunItem {
         json['acceptanceCriteria'],
         (value) => _object(value, FactoryDryRunAcceptanceCriterion.fromJson),
       ),
+      brief: _objectOrNull(
+        json['brief'],
+        FactoryBrief.fromJson,
+      ),
     );
   }
 
@@ -17491,6 +17525,9 @@ class FactoryDryRunItem {
       json['acceptanceCriteria'] = [
         for (final value in acceptanceCriteria!) value.toJson(),
       ];
+    }
+    if (brief != null) {
+      json['brief'] = brief!.toJson();
     }
     return json;
   }
@@ -18071,6 +18108,7 @@ class FactoryHostSettings {
     this.pausedBy,
     this.pausedReason,
     this.providerSpillPercent,
+    this.urgentKeepsShare,
     this.workerEnv,
     this.waitForFullSpeed,
     this.backlogCheck,
@@ -18159,6 +18197,9 @@ class FactoryHostSettings {
   /// Absent (0) is the default of 50 (background lanes D3). It is omitted
   /// when zero, so a host that never wrote it keeps the bytes it had.
   final int? providerSpillPercent;
+  /// UrgentKeepsShare holds urgent work to the daily share too. Absent (false)
+  /// lets it go over.
+  final bool? urgentKeepsShare;
   /// WorkerEnv is the environment this host adds to its factory workers'
   /// host processes. The values are stored as plain text: put no secret here.
   /// Names the factory owns are refused (factory shared build cache D1-D3),
@@ -18203,6 +18244,7 @@ class FactoryHostSettings {
       pausedBy: json['pausedBy'] as String?,
       pausedReason: json['pausedReason'] as String?,
       providerSpillPercent: (json['providerSpillPercent'] as num?)?.toInt(),
+      urgentKeepsShare: json['urgentKeepsShare'] as bool?,
       workerEnv: _mapOrNull(
         json['workerEnv'],
         (value) => value as String,
@@ -18271,6 +18313,9 @@ class FactoryHostSettings {
     }
     if (providerSpillPercent != null) {
       json['providerSpillPercent'] = providerSpillPercent;
+    }
+    if (urgentKeepsShare != null) {
+      json['urgentKeepsShare'] = urgentKeepsShare;
     }
     if (workerEnv != null) {
       json['workerEnv'] = workerEnv!;
@@ -18459,6 +18504,7 @@ class FactoryProviderBudget {
     this.fullSpeedTurns,
     this.priorities,
     this.people,
+    this.dailyShare,
   });
 
   final int? turns;
@@ -18480,6 +18526,9 @@ class FactoryProviderBudget {
   /// People are the logins whose approved work this provider takes. Empty is
   /// everyone's.
   final List<String>? people;
+  /// DailyShare holds the factory to a day's share of this provider's week or
+  /// month.
+  final bool? dailyShare;
 
   factory FactoryProviderBudget.fromJson(Map<String, dynamic> json) {
     return FactoryProviderBudget(
@@ -18500,6 +18549,7 @@ class FactoryProviderBudget {
         json['people'],
         (value) => value as String,
       ),
+      dailyShare: json['dailyShare'] as bool?,
     );
   }
 
@@ -18528,6 +18578,9 @@ class FactoryProviderBudget {
     }
     if (people != null) {
       json['people'] = people!;
+    }
+    if (dailyShare != null) {
+      json['dailyShare'] = dailyShare;
     }
     return json;
   }
@@ -20417,6 +20470,200 @@ class FactoryUsageReport {
   }
 }
 
+/// FactoryBrief is a draft in plain words, for the person who approves it. Every
+/// field may be empty.
+class FactoryBrief {
+  const FactoryBrief({
+    this.problem,
+    this.changes,
+    this.notice,
+    this.leftOut,
+    this.risk,
+    this.decisions,
+  });
+
+  /// Problem is what is wrong or missing now.
+  final String? problem;
+  /// Changes is what will be different, one entry each.
+  final List<String>? changes;
+  /// Notice is what a person using the product will see or notice.
+  final String? notice;
+  /// LeftOut is what the work does not do, one entry each.
+  final List<String>? leftOut;
+  /// Risk is the main thing that could go wrong.
+  final String? risk;
+  final List<FactoryBriefDecision>? decisions;
+
+  factory FactoryBrief.fromJson(Map<String, dynamic> json) {
+    return FactoryBrief(
+      problem: json['problem'] as String?,
+      changes: _listOrNull(
+        json['changes'],
+        (value) => value as String,
+      ),
+      notice: json['notice'] as String?,
+      leftOut: _listOrNull(
+        json['leftOut'],
+        (value) => value as String,
+      ),
+      risk: json['risk'] as String?,
+      decisions: _listOrNull(
+        json['decisions'],
+        (value) => _object(value, FactoryBriefDecision.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (problem != null) {
+      json['problem'] = problem;
+    }
+    if (changes != null) {
+      json['changes'] = changes!;
+    }
+    if (notice != null) {
+      json['notice'] = notice;
+    }
+    if (leftOut != null) {
+      json['leftOut'] = leftOut!;
+    }
+    if (risk != null) {
+      json['risk'] = risk;
+    }
+    if (decisions != null) {
+      json['decisions'] = [
+        for (final value in decisions!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// FactoryBriefDecision is one choice the plan rests on.
+class FactoryBriefDecision {
+  const FactoryBriefDecision({
+    required this.id,
+    required this.question,
+    required this.answer,
+    this.why,
+    this.options,
+    this.source,
+    this.change,
+  });
+
+  /// ID is short and stays the same when the draft is rewritten.
+  final String id;
+  final String question;
+  final String answer;
+  /// Why is the reason for the answer.
+  final String? why;
+  /// Options are other answers that would work, without Answer.
+  final List<String>? options;
+  /// Source is assumed or answered. The daemon sets it; a request's own value
+  /// is ignored.
+  final String? source;
+  /// Change is a person's new answer that the plan does not follow yet.
+  final FactoryBriefChange? change;
+
+  factory FactoryBriefDecision.fromJson(Map<String, dynamic> json) {
+    return FactoryBriefDecision(
+      id: json['id'] as String,
+      question: json['question'] as String,
+      answer: json['answer'] as String,
+      why: json['why'] as String?,
+      options: _listOrNull(
+        json['options'],
+        (value) => value as String,
+      ),
+      source: json['source'] as String?,
+      change: _objectOrNull(
+        json['change'],
+        FactoryBriefChange.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['question'] = question;
+    json['answer'] = answer;
+    if (why != null) {
+      json['why'] = why;
+    }
+    if (options != null) {
+      json['options'] = options!;
+    }
+    if (source != null) {
+      json['source'] = source;
+    }
+    if (change != null) {
+      json['change'] = change!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryBriefChange is a person's new answer to a decision.
+class FactoryBriefChange {
+  const FactoryBriefChange({
+    required this.answer,
+    this.by,
+    required this.at,
+  });
+
+  final String answer;
+  final Actor? by;
+  final String at;
+
+  factory FactoryBriefChange.fromJson(Map<String, dynamic> json) {
+    return FactoryBriefChange(
+      answer: json['answer'] as String,
+      by: _objectOrNull(
+        json['by'],
+        Actor.fromJson,
+      ),
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['answer'] = answer;
+    if (by != null) {
+      json['by'] = by!.toJson();
+    }
+    json['at'] = at;
+    return json;
+  }
+}
+
+/// FactoryDecisionChange is the payload of a person's `change_decision` command.
+class FactoryDecisionChange {
+  const FactoryDecisionChange({
+    required this.id,
+    required this.answer,
+  });
+
+  final String id;
+  final String answer;
+
+  factory FactoryDecisionChange.fromJson(Map<String, dynamic> json) {
+    return FactoryDecisionChange(
+      id: json['id'] as String,
+      answer: json['answer'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['answer'] = answer;
+    return json;
+  }
+}
+
 /// FactoryCrewPick is who one role of a draft is given to. Exactly one of its
 /// fields is set.
 class FactoryCrewPick {
@@ -20832,6 +21079,7 @@ class FactoryItemOverview {
     required this.workers,
     this.review,
     this.crew,
+    required this.decisionsChange,
   });
 
   final String itemID;
@@ -20847,6 +21095,9 @@ class FactoryItemOverview {
   final FactoryOverviewReview? review;
   /// Crew is who builds and who reviews. It is absent once the item is over.
   final FactoryOverviewCrew? crew;
+  /// DecisionsChange says a person can change this draft's decisions: its
+  /// thread is there to update the plan. It has no omitempty.
+  final bool decisionsChange;
 
   factory FactoryItemOverview.fromJson(Map<String, dynamic> json) {
     return FactoryItemOverview(
@@ -20880,6 +21131,7 @@ class FactoryItemOverview {
         json['crew'],
         FactoryOverviewCrew.fromJson,
       ),
+      decisionsChange: json['decisionsChange'] as bool,
     );
   }
 
@@ -20908,6 +21160,7 @@ class FactoryItemOverview {
     if (crew != null) {
       json['crew'] = crew!.toJson();
     }
+    json['decisionsChange'] = decisionsChange;
     return json;
   }
 }
@@ -22312,6 +22565,7 @@ class FactoryHold {
     this.drainID,
     this.provider,
     required this.until,
+    this.share,
   });
 
   /// Reason is a closed vocabulary: FactoryHoldDaemonUpdate,
@@ -22331,6 +22585,8 @@ class FactoryHold {
   /// Until is when the hold lifts: the reset of the window that is full for
   /// FactoryHoldProviderLimit, and zero for a reason that names no time.
   final String until;
+  /// Share says a provider_limit hold is today's share, not a full window.
+  final bool? share;
 
   factory FactoryHold.fromJson(Map<String, dynamic> json) {
     return FactoryHold(
@@ -22340,6 +22596,7 @@ class FactoryHold {
       drainID: json['drainId'] as String?,
       provider: json['provider'] as String?,
       until: json['until'] as String,
+      share: json['share'] as bool?,
     );
   }
 
@@ -22357,6 +22614,9 @@ class FactoryHold {
       json['provider'] = provider;
     }
     json['until'] = until;
+    if (share != null) {
+      json['share'] = share;
+    }
     return json;
   }
 }
@@ -32284,6 +32544,7 @@ class ProviderUsage {
     this.observedAt,
     this.source,
     this.error,
+    this.day,
   });
 
   final String provider;
@@ -32293,6 +32554,9 @@ class ProviderUsage {
   final String? observedAt;
   final String? source;
   final String? error;
+  /// Day is how the plan's week or month is spread over its days. The bridge
+  /// sets it. It is absent for a provider that reports neither.
+  final ProviderDay? day;
 
   factory ProviderUsage.fromJson(Map<String, dynamic> json) {
     return ProviderUsage(
@@ -32309,6 +32573,10 @@ class ProviderUsage {
       observedAt: json['observedAt'] as String?,
       source: json['source'] as String?,
       error: json['error'] as String?,
+      day: _objectOrNull(
+        json['day'],
+        ProviderDay.fromJson,
+      ),
     );
   }
 
@@ -32337,6 +32605,151 @@ class ProviderUsage {
     if (error != null) {
       json['error'] = error;
     }
+    if (day != null) {
+      json['day'] = day!.toJson();
+    }
+    return json;
+  }
+}
+
+/// ProviderDay is one plan window spread over its days. Every amount is a
+/// fraction of the window, 0 to 1.
+class ProviderDay {
+  const ProviderDay({
+    required this.window,
+    required this.on,
+    required this.share,
+    required this.room,
+    required this.today,
+    required this.later,
+    required this.daysLeft,
+    this.past,
+    this.added,
+    this.ignored,
+    required this.used,
+    required this.until,
+  });
+
+  /// Window is the window's own label, "week" or "month".
+  final String window;
+  /// On says the host holds the factory to the share.
+  final bool on;
+  /// Share is one day's share, Room what may be used today with what a person
+  /// added, and Today what was used so far.
+  final double share;
+  final double room;
+  final double today;
+  /// Later is about what each later day has when today's room is all used, 0 on
+  /// the last day.
+  final double later;
+  /// DaysLeft counts today.
+  final int daysLeft;
+  /// Past is what each earlier day of this window used, the oldest first.
+  final List<ProviderDayUse>? past;
+  /// Added is how many more days' shares a person added for today.
+  final int? added;
+  /// Ignored says a person dropped the share until the reset.
+  final bool? ignored;
+  /// Used says today's room is used, so ordinary factory work does not start
+  /// here. It is false when On is.
+  final bool used;
+  /// Until is when Used ends by itself: the next midnight, or the reset when
+  /// that is sooner.
+  final String until;
+
+  factory ProviderDay.fromJson(Map<String, dynamic> json) {
+    return ProviderDay(
+      window: json['window'] as String,
+      on: json['on'] as bool,
+      share: (json['share'] as num).toDouble(),
+      room: (json['room'] as num).toDouble(),
+      today: (json['today'] as num).toDouble(),
+      later: (json['later'] as num).toDouble(),
+      daysLeft: (json['daysLeft'] as num).toInt(),
+      past: _listOrNull(
+        json['past'],
+        (value) => _object(value, ProviderDayUse.fromJson),
+      ),
+      added: (json['added'] as num?)?.toInt(),
+      ignored: json['ignored'] as bool?,
+      used: json['used'] as bool,
+      until: json['until'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['window'] = window;
+    json['on'] = on;
+    json['share'] = share;
+    json['room'] = room;
+    json['today'] = today;
+    json['later'] = later;
+    json['daysLeft'] = daysLeft;
+    if (past != null) {
+      json['past'] = [
+        for (final value in past!) value.toJson(),
+      ];
+    }
+    if (added != null) {
+      json['added'] = added;
+    }
+    if (ignored != null) {
+      json['ignored'] = ignored;
+    }
+    json['used'] = used;
+    json['until'] = until;
+    return json;
+  }
+}
+
+/// ProviderDayUse is what one day used of a window.
+class ProviderDayUse {
+  const ProviderDayUse({
+    required this.date,
+    required this.used,
+  });
+
+  /// 2026-12-29, in the host's own time
+  final String date;
+  final double used;
+
+  factory ProviderDayUse.fromJson(Map<String, dynamic> json) {
+    return ProviderDayUse(
+      date: json['date'] as String,
+      used: (json['used'] as num).toDouble(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['date'] = date;
+    json['used'] = used;
+    return json;
+  }
+}
+
+/// ProviderShareRequest is POST /api/models/usage/share.
+class ProviderShareRequest {
+  const ProviderShareRequest({
+    required this.provider,
+    required this.action,
+  });
+
+  final String provider;
+  final String action;
+
+  factory ProviderShareRequest.fromJson(Map<String, dynamic> json) {
+    return ProviderShareRequest(
+      provider: json['provider'] as String,
+      action: json['action'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['provider'] = provider;
+    json['action'] = action;
     return json;
   }
 }
@@ -38628,6 +39041,7 @@ class ThreadReadyPlan {
     required this.projectID,
     required this.config,
     this.crew,
+    this.brief,
     this.needs,
     this.notAlongside,
     this.missing,
@@ -38648,6 +39062,8 @@ class ThreadReadyPlan {
   final FactoryConfig config;
   /// Crew is who builds and reviews this plan, worked out when the card is read.
   final FactoryOverviewCrew? crew;
+  /// Brief is the plan in plain words, with the decisions behind it.
+  final FactoryBrief? brief;
   /// Needs are the earlier plans ("key:&lt;key&gt;") and items it waits for.
   final List<String>? needs;
   final List<String>? notAlongside;
@@ -38677,6 +39093,10 @@ class ThreadReadyPlan {
       crew: _objectOrNull(
         json['crew'],
         FactoryOverviewCrew.fromJson,
+      ),
+      brief: _objectOrNull(
+        json['brief'],
+        FactoryBrief.fromJson,
       ),
       needs: _listOrNull(
         json['needs'],
@@ -38708,6 +39128,9 @@ class ThreadReadyPlan {
     json['config'] = config.toJson();
     if (crew != null) {
       json['crew'] = crew!.toJson();
+    }
+    if (brief != null) {
+      json['brief'] = brief!.toJson();
     }
     if (needs != null) {
       json['needs'] = needs!;

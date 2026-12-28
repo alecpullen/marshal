@@ -47,6 +47,9 @@ func factoryStoredDraft(c FactoryCreate) FactoryCreate {
 	// journal never carries a picture's bytes (pictures P1).
 	c.PictureUploads = nil
 	c.Pictures = factoryClonePictures(c.Pictures)
+	// The brief is the draft's own, copied so a journal record and an answer
+	// never share a value.
+	c.Brief = factoryCloneBrief(c.Brief)
 	// The submission a draft joins is kept as the item's own ref, which is what
 	// every reader uses; the request's field is not journalled beside it, so a
 	// stale id can never contradict the ref (spec 4 D5).

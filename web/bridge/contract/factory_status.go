@@ -306,6 +306,8 @@ type FactoryHold struct {
 	// Until is when the hold lifts: the reset of the window that is full for
 	// FactoryHoldProviderLimit, and zero for a reason that names no time.
 	Until time.Time `json:"until"`
+	// Share says a provider_limit hold is today's share, not a full window.
+	Share bool `json:"share,omitempty"`
 }
 
 // FactoryPendingPlanChange names the plan change waiting for the person: the
@@ -505,6 +507,7 @@ const (
 	FactoryPoolOpen   = "open"   // a turn would start on it now
 	FactoryPoolSlower = "slower" // it would start beyond its full-speed lanes
 	FactoryPoolKept   = "kept"   // its plan is past the share kept for high priority
+	FactoryPoolShare  = "share"  // today's share of its plan is used
 	FactoryPoolFull   = "full"   // it has no lane free
 	FactoryPoolPaused = "paused" // it is limited, or its plan is at the host's threshold
 )

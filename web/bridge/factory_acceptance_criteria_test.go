@@ -343,7 +343,7 @@ func TestFactoryAcceptanceCriteriaDraft(t *testing.T) {
 		dry.AcceptanceCriteria = []FactoryAcceptanceCriterion{
 			testCriterion("build", "marshal-prepush", "prepublish-case", "observe"),
 		}
-		result, err := fx.api.(*factoryAPI).DryRunDraft(dry, "criteria-dry-redaction", nil)
+		result, err := fx.api.(*factoryAPI).DryRunDraft(dry, "criteria-dry-redaction", nil, nil)
 		if err != nil {
 			t.Fatalf("dry run: %v", err)
 		}

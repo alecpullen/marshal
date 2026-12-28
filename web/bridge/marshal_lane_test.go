@@ -47,7 +47,7 @@ func TestAMarshalTurnTakesOneLane(t *testing.T) {
 
 	c := NewFactoryController(nil, nil, func() time.Time { return now })
 	c.SetMarshalTurn(func() string { return "beta" })
-	capacity := c.factoryPoolCapacityFor(routes, items, settings, now)
+	capacity := c.factoryPoolCapacityFor(routes, items, settings, normalTier(), now)
 	if got := capacity["beta"].Reserved; got != 2 {
 		t.Fatalf("beta's reserved turns with a Marshal turn = %d, want 2 (one factory, one Marshal)", got)
 	}
@@ -60,7 +60,7 @@ func TestAMarshalTurnTakesOneLane(t *testing.T) {
 
 	// With no Marshal turn, the same factory turn leaves a full-speed lane free.
 	c.SetMarshalTurn(func() string { return "" })
-	capacity = c.factoryPoolCapacityFor(routes, items, settings, now)
+	capacity = c.factoryPoolCapacityFor(routes, items, settings, normalTier(), now)
 	route, extra, ok = factorySelectPoolRoute(planned, capacity, now)
 	if !ok || route.Model != "beta/model" || extra {
 		t.Fatalf("selected %+v extra=%v ok=%v, want beta/model at full speed", route, extra, ok)
@@ -78,7 +78,7 @@ func TestAMarshalTurnOnAnotherProviderTakesNone(t *testing.T) {
 
 	c := NewFactoryController(nil, nil, func() time.Time { return now })
 	c.SetMarshalTurn(func() string { return "alpha" })
-	capacity := c.factoryPoolCapacityFor(routes, items, settings, now)
+	capacity := c.factoryPoolCapacityFor(routes, items, settings, normalTier(), now)
 	if got := capacity["beta"].Reserved; got != 1 {
 		t.Fatalf("beta's reserved turns with a Marshal turn on alpha = %d, want 1", got)
 	}
@@ -120,11 +120,11 @@ func TestTheMarshalLaneIsFreedWhenItsTurnEnds(t *testing.T) {
 	c := NewFactoryController(nil, nil, func() time.Time { return now })
 	provider := "beta"
 	c.SetMarshalTurn(func() string { return provider })
-	if got := c.factoryPoolCapacityFor(routes, items, settings, now)["beta"].Reserved; got != 2 {
+	if got := c.factoryPoolCapacityFor(routes, items, settings, normalTier(), now)["beta"].Reserved; got != 2 {
 		t.Fatalf("beta's reserved turns while the Marshal turn runs = %d, want 2", got)
 	}
 	provider = ""
-	capacity := c.factoryPoolCapacityFor(routes, items, settings, now)
+	capacity := c.factoryPoolCapacityFor(routes, items, settings, normalTier(), now)
 	if got := capacity["beta"].Reserved; got != 1 {
 		t.Fatalf("beta's reserved turns after the Marshal turn ended = %d, want 1", got)
 	}
@@ -190,7 +190,7 @@ func TestAnUnknownMarshalProviderTakesNone(t *testing.T) {
 			if tc.fn != nil {
 				c.SetMarshalTurn(tc.fn)
 			}
-			capacity := c.factoryPoolCapacityFor(routes, items, settings, now)
+			capacity := c.factoryPoolCapacityFor(routes, items, settings, normalTier(), now)
 			if got := capacity["beta"].Reserved; got != 1 {
 				t.Fatalf("beta's reserved turns = %d, want 1", got)
 			}

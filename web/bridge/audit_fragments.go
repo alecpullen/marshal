@@ -57,6 +57,7 @@ var auditFragments = map[string]auditFragment{
 			"rank":                       "reordered",
 			"set_priority":               "changed the priority of",
 			"set_review":                 "changed the review choice of",
+			"change_decision":            "changed a decision of",
 			"set_crew":                   "changed who works on",
 			"set_edges":                  "changed the dependencies of",
 			"link_pr":                    "linked a pull request to",
@@ -123,6 +124,9 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/factory/routes":                      {Fragment: "changed the model routes of work in flight"},
 	"POST /api/factory/pause":                       {Fragment: "paused the factory"},
 	"POST /api/factory/resume":                      {Fragment: "resumed the factory"},
+
+	// Models: a person's choice about today's share of a provider's plan.
+	"POST /api/models/usage/share": {Fragment: "changed today's share of a provider"},
 
 	// Hosts and the daemon.
 	"POST /api/hosts":                  {Fragment: "added a host"},

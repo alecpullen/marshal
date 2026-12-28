@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // The dry-run surface: what a create, replacement or submission would store,
@@ -38,7 +39,7 @@ type factoryDryRunReplace struct {
 // and answers a dry run with unavailable rather than a guess.
 type factoryDryRunAPI interface {
 	// DryRunDraft answers what a create or replacement would store.
-	DryRunDraft(req FactoryCreate, journalRequestID string, replace *factoryDryRunReplace) (FactoryDryRunResult, error)
+	DryRunDraft(req FactoryCreate, journalRequestID string, replace *factoryDryRunReplace, p *factoryPrincipal) (FactoryDryRunResult, error)
 	// PrepareDraftWithSources is PrepareDraft with, per field, the layer that
 	// filled it.
 	PrepareDraftWithSources(req FactoryCreate) (FactoryCreate, map[string]string, error)
@@ -54,8 +55,9 @@ type factoryDryRunAPI interface {
 // caller's own id on the HTTP surface, the principal-scoped id on MCP — so a
 // dry run whose id already produced an item says so instead of answering a
 // value the real call would not store. replace is nil for a create and names
-// the draft, with the version the caller read, for a replacement.
-func (a *factoryAPI) DryRunDraft(req FactoryCreate, journalRequestID string, replace *factoryDryRunReplace) (FactoryDryRunResult, error) {
+// the draft, with the version the caller read, for a replacement; p is the
+// caller a replacement would be journalled under, which the hold gate asks.
+func (a *factoryAPI) DryRunDraft(req FactoryCreate, journalRequestID string, replace *factoryDryRunReplace, p *factoryPrincipal) (FactoryDryRunResult, error) {
 	if a.store == nil {
 		return FactoryDryRunResult{}, ErrFactoryUnavailable
 	}
@@ -70,8 +72,21 @@ func (a *factoryAPI) DryRunDraft(req FactoryCreate, journalRequestID string, rep
 		return FactoryDryRunResult{}, err
 	}
 	if replace != nil {
-		if err := a.dryRunReplaceCheck(*replace, resolved); err != nil {
+		item, err := a.dryRunReplaceCheck(*replace, resolved, p, time.Now().UTC())
+		if err != nil {
 			return FactoryDryRunResult{}, err
+		}
+		// A replacement carries the decisions a person made, exactly as the
+		// store does before it writes anything.
+		brief, err := factoryBriefCarried(item.Draft.Brief, resolved.Brief)
+		if err != nil {
+			return FactoryDryRunResult{}, err
+		}
+		resolved.Brief = brief
+		// A replacement keeps the crew a person chose for the draft, as the
+		// store does, so the dry run answers the configuration it would store.
+		if item.CrewChoice != nil {
+			resolved.Config = factoryCrewCopy(resolved.Config, item.Draft.Config, item.CrewChoice.Implementer, item.CrewChoice.Reviewer)
 		}
 	}
 	if err := a.dryRunCheckEdges(FactoryItem{ID: replaceItemID(replace), RepoID: resolved.Config.RepoID}, resolved.Needs, resolved.NotAlongside); err != nil {
@@ -111,24 +126,30 @@ func replaceItemID(replace *factoryDryRunReplace) string {
 // where the store's checks live: a dry run that green-lit a stale or approved
 // item would be worse than no dry run, and a second copy of the rules in a
 // handler would drift from both.
-func (a *factoryAPI) dryRunReplaceCheck(replace factoryDryRunReplace, candidate FactoryCreate) error {
+func (a *factoryAPI) dryRunReplaceCheck(replace factoryDryRunReplace, candidate FactoryCreate, p *factoryPrincipal, now time.Time) (FactoryItem, error) {
 	item, err := a.store.Get(replace.ItemID)
 	if err != nil {
-		return err
+		return FactoryItem{}, err
 	}
 	if item.State != "draft" {
-		return fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, item.State)
+		return FactoryItem{}, fmt.Errorf("%w: the item is %s, and only a draft can be edited", ErrFactoryConflict, item.State)
 	}
 	if item.Version != replace.ExpectedVersion {
-		return &factoryStaleError{current: item.Version, expected: replace.ExpectedVersion}
+		return FactoryItem{}, &factoryStaleError{current: item.Version, expected: replace.ExpectedVersion}
+	}
+	// A held draft is edited by its owner alone, as the store checks before its
+	// append: a dry run that passed an edit the store refuses would green-light
+	// a call that fails.
+	if err := factoryHoldAdmits(item, FactoryCommand{Kind: "edit_draft"}, p, now); err != nil {
+		return FactoryItem{}, err
 	}
 	// The candidate is resolved and normalised, so its host is the one the
 	// store would compare: normalize fills "local" for a handoff that states
 	// none.
 	if candidate.Config.RepoID != item.RepoID || candidate.Config.ProjectRoot != item.ProjectRoot || factoryLegacyHostID(candidate.Config.HostID) != item.HostID {
-		return fmt.Errorf("%w: an edit cannot move a draft to another host, project or repository", ErrFactoryConflict)
+		return FactoryItem{}, fmt.Errorf("%w: an edit cannot move a draft to another host, project or repository", ErrFactoryConflict)
 	}
-	return nil
+	return item, nil
 }
 
 // dryRunCheckEdges checks a draft's edges against the journal as it stands,
@@ -199,6 +220,7 @@ func factoryDryRunItem(key string, c FactoryCreate, sources map[string]string, k
 		// The resolved tier rather than the sparse stored one: a dry run says
 		// what the item would be, and "" is not a tier a client can render.
 		Priority: factoryPriorityTier(c.Priority),
+		Brief:    factoryCloneBrief(c.Brief),
 	}
 	// The draft is a legal draft either way; what cannot be taken is its
 	// approval when the draft states no expected checks and acknowledges none
@@ -239,13 +261,13 @@ func factoryDryRunAsked(r *http.Request) bool {
 // A service that cannot answer one — every fake that stands in for FactoryAPI
 // keeps implementing that interface unchanged — answers unavailable rather than
 // a guess. The answer is 200, not the 201 a create takes: nothing was created.
-func factoryWriteDryRun(w http.ResponseWriter, api FactoryAPI, req FactoryCreate, journalRequestID string, replace *factoryDryRunReplace) {
+func factoryWriteDryRun(w http.ResponseWriter, api FactoryAPI, req FactoryCreate, journalRequestID string, replace *factoryDryRunReplace, p *factoryPrincipal) {
 	dry, ok := api.(factoryDryRunAPI)
 	if !ok {
 		factoryWriteError(w, fmt.Errorf("%w: dry runs are not available", ErrFactoryUnavailable), "", 0)
 		return
 	}
-	result, err := dry.DryRunDraft(req, journalRequestID, replace)
+	result, err := dry.DryRunDraft(req, journalRequestID, replace, p)
 	if err != nil {
 		factoryWriteError(w, err, "", 0)
 		return

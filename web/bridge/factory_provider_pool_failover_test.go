@@ -23,7 +23,7 @@ func TestPoolRouteSkipsTimedPausedProvider(t *testing.T) {
 	c.pauseProvider("other", &FactoryProviderLimitedError{Provider: "alpha", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
 
 	routes := schedulePoolRoutes()
-	capacity := c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), clock.now())
+	capacity := c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), normalTier(), clock.now())
 	if until := capacity["alpha"].Until; until.IsZero() {
 		t.Fatalf("alpha's capacity after a timed pause is %+v, want its pause until", capacity["alpha"])
 	}
@@ -34,7 +34,7 @@ func TestPoolRouteSkipsTimedPausedProvider(t *testing.T) {
 
 	// Once the pause lifts the primary is eligible again.
 	clock.advance(2*time.Minute + time.Second)
-	capacity = c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), clock.now())
+	capacity = c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), normalTier(), clock.now())
 	route, _, ok = factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
 	if !ok || route.Model != "alpha/model" {
 		t.Fatalf("after the pause lifted selected %+v/%v, want the primary alpha/model", route, ok)
@@ -52,7 +52,7 @@ func TestPoolRouteSkipsPlanUsageHeldProvider(t *testing.T) {
 	routes := schedulePoolRoutes()
 
 	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
-	capacity := c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), clock.now())
+	capacity := c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), normalTier(), clock.now())
 	if !capacity["alpha"].Held {
 		t.Fatalf("alpha's capacity at 98%% is %+v, want it held", capacity["alpha"])
 	}
@@ -66,7 +66,7 @@ func TestPoolRouteSkipsPlanUsageHeldProvider(t *testing.T) {
 		Provider: "alpha",
 		Windows:  []contract.UsageWindow{{Label: "week", Used: 0.98}},
 	})
-	capacity = c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), clock.now())
+	capacity = c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), normalTier(), clock.now())
 	if !capacity["alpha"].Held {
 		t.Fatalf("alpha's capacity with no reset is %+v, want it held", capacity["alpha"])
 	}
@@ -78,7 +78,7 @@ func TestPoolRouteSkipsPlanUsageHeldProvider(t *testing.T) {
 	// When every route is held no route is selected.
 	usage.set(reading("alpha", "week", 0.98, 40*time.Minute, clock.at))
 	usage.set(reading("beta", "week", 0.98, 40*time.Minute, clock.at))
-	capacity = c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), clock.now())
+	capacity = c.factoryPoolCapacityFor(routes, nil, schedulePoolSettings(), normalTier(), clock.now())
 	if _, _, ok := factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now()); ok {
 		t.Fatal("a route was selected while every route of the pool is held")
 	}

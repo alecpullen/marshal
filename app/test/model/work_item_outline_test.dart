@@ -75,6 +75,7 @@ FactoryItemOverview _overview({
   'steps': steps,
   'rounds': rounds,
   'workers': <Object?>[],
+  'decisionsChange': false,
 });
 
 Map<String, Object?> _step(int number, String title, String state) => {

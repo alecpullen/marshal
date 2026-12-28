@@ -216,6 +216,7 @@ until the work it names lands.
 | PUT | `/api/models/routing` | setRouting |  |
 | GET | `/api/models/templates` | providerTemplates | the agent's provider catalog, read on the control session; a method-not-found answers an empty list |
 | GET | `/api/models/usage` | planUsage |  |
+| POST | `/api/models/usage/share` | chooseProviderShare | a person's choice about today's share of a provider's plan (provider-daily-share) |
 | GET | `/api/network` | networkHosts |  |
 | POST | `/api/network/decisions` | networkDecision |  |
 | GET | `/api/network/pending` | networkPending |  |

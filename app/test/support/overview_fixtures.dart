@@ -100,6 +100,7 @@ FactoryItemOverview overviewAnswer(
   );
   return FactoryItemOverview.fromJson({
     'itemId': 'wo-overview',
+    'decisionsChange': false,
     if (review != null) 'review': review.toJson(),
     'goal': overviewGoal,
     'now': switch (stage) {

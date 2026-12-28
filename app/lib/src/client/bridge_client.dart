@@ -1626,6 +1626,17 @@ class BridgeClient {
   Future<ProviderUsageAnswer> planUsage() =>
       _objectOf('/api/models/usage', ProviderUsageAnswer.fromJson);
 
+  /// POST /api/models/usage/share: a person's choice about today's share of a
+  /// provider's plan. The answer is the held readings with their days.
+  Future<ProviderUsageAnswer> chooseProviderShare(
+    ProviderShareRequest request,
+  ) => _objectOf(
+    '/api/models/usage/share',
+    ProviderUsageAnswer.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
   /// PUT /api/budgets: writes the caps to the user's global config and
   /// answers the report the engine stored, which may clamp what was sent.
   Future<BudgetReport> saveBudgets(Budgets budgets) => _objectOf(

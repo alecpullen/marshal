@@ -236,6 +236,16 @@
     "body": []
   },
   {
+    "method": "chooseProviderShare",
+    "http": "POST",
+    "path": "/api/models/usage/share",
+    "query": [],
+    "body": [
+      "action",
+      "provider"
+    ]
+  },
+  {
     "method": "chooseThreadCrew",
     "http": "POST",
     "path": "/api/threads/thread-1/ready/card-1/crew",

@@ -141,6 +141,9 @@ func factoryValidateProviderBudgets(budgets map[string]FactoryProviderBudget) er
 		if budget.Kind == contract.FactoryProviderUnlimited && budget.Turns == 0 {
 			return fmt.Errorf("host settings provider budget %q is unlimited and needs a turn limit: its lane count", name)
 		}
+		if budget.DailyShare && budget.Kind == contract.FactoryProviderUnlimited {
+			return fmt.Errorf("host settings provider budget %q has a daily share and no usage limit", name)
+		}
 		if budget.Namespace != "" {
 			if strings.TrimSpace(budget.Namespace) != budget.Namespace {
 				return fmt.Errorf("host settings provider budget %q namespace has surrounding whitespace", name)

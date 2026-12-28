@@ -204,20 +204,22 @@ func TestCodexChatRequestShape(t *testing.T) {
 	}
 
 	// Body: store=false, stream=true, and the required include list.
-	if got := gotBody["instructions"]; got != "Marshal harness capabilities\n\nRepository instructions" {
-		t.Errorf("instructions = %v, want complete harness prompt", got)
+	// The harness prompt is the first input item, not the instructions field:
+	// ChatGPT never counts that field as cached.
+	if got := gotBody["instructions"]; got != codexInstructions {
+		t.Errorf("instructions = %v, want %q", got, codexInstructions)
 	}
 	input, ok := gotBody["input"].([]any)
-	if !ok || len(input) != 4 {
-		t.Fatalf("input = %v, want four conversation messages", gotBody["input"])
+	if !ok || len(input) != 5 {
+		t.Fatalf("input = %v, want the harness prompt and four conversation messages", gotBody["input"])
 	}
-	for i, role := range []string{"user", "developer", "assistant", "developer"} {
+	for i, role := range []string{"developer", "user", "developer", "assistant", "developer"} {
 		item := input[i].(map[string]any)
 		if item["role"] != role {
 			t.Errorf("input[%d].role = %v, want %s", i, item["role"], role)
 		}
 	}
-	for i, text := range []string{"hi", "Runtime guidance", "working", "Follow-up guidance"} {
+	for i, text := range []string{"Marshal harness capabilities\n\nRepository instructions", "hi", "Runtime guidance", "working", "Follow-up guidance"} {
 		item := input[i].(map[string]any)
 		parts := item["content"].([]any)
 		if parts[0].(map[string]any)["text"] != text {

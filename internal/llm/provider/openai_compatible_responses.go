@@ -268,7 +268,11 @@ func buildResponsesInput(ctx context.Context, msgs []schema.ChatMessage) (instru
 func buildResponsesInputWithSystemRole(ctx context.Context, src schema.ImageSource, msgs []schema.ChatMessage, systemRole string) (instructions string, items []responsesInputItem, err error) {
 	var sysParts []string
 	leading := true
-	for _, m := range wireMessages(msgs) {
+	wire := wireMessages(msgs)
+	if systemRole == codexSystemRole {
+		wire = developerStateMessages(msgs)
+	}
+	for _, m := range wire {
 		if leading && m.Role == schema.RoleSystem {
 			if m.Content != "" {
 				sysParts = append(sysParts, m.Content)
@@ -373,6 +377,10 @@ func buildResponsesRequestBodyWithSystemRole(ctx context.Context, req schema.Cha
 	instructions, input, err := buildResponsesInputWithSystemRole(ctx, req.ImageSource, req.Messages, systemRole)
 	if err != nil {
 		return nil, err
+	}
+
+	if systemRole == codexSystemRole {
+		instructions, input = codexCachedInstructions(instructions, input)
 	}
 
 	var tools []responsesTool

@@ -7,8 +7,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
-
 	"marshal/internal/llm/routing"
 )
 
@@ -193,11 +191,11 @@ func hoistProjectGlobals(userPath, projectPath string, userFile, projectFile *co
 		return res, nil
 	}
 
-	userData, err := toml.Marshal(userFile)
+	userData, err := marshalConfigFile(userFile)
 	if err != nil {
 		return res, fmt.Errorf("marshal user config: %w", err)
 	}
-	projectData, err := toml.Marshal(projectFile)
+	projectData, err := marshalConfigFile(projectFile)
 	if err != nil {
 		return res, fmt.Errorf("marshal project config: %w", err)
 	}

@@ -3989,12 +3989,51 @@ ProviderUsageModel _edgePlans({bool stale = true}) =>
       now: () => shellNow,
     );
 
+/// Today's share used: the panel offers the two ways on.
+contract.ProviderDay _shareUsedDay() => shareDayFixture(
+  used: true,
+  today: .15,
+  room: .15,
+  share: .15,
+  later: .12,
+  daysLeft: 5,
+);
+
+/// A share added: today has twice its share, and about 11% a day is left.
+contract.ProviderDay _shareAddedDay() => shareDayFixture(
+  used: false,
+  today: .15,
+  room: .30,
+  share: .15,
+  added: 1,
+  later: .11,
+  daysLeft: 6,
+);
+
+/// The last day before the reset: no share at all, and nothing to ignore.
+contract.ProviderDay _shareLastDay() => shareDayFixture(
+  used: false,
+  today: .10,
+  room: .10,
+  share: .10,
+  later: 0,
+  daysLeft: 1,
+);
+
 /// The *Inference* panel on its own, with the readings a case holds.
-Widget _inferencePanel({StateKind? state}) {
-  final model = inferenceFixture(shellNow);
+Widget _inferencePanel({StateKind? state, contract.ProviderDay? day}) {
+  final model = inferenceFixture(
+    shellNow,
+    plans: day == null ? null : inferencePlans(shellNow, day: day),
+  );
   final providers = [
     for (final p in model.providers)
-      if (p.inUse) providerReading(p, shellNow),
+      if (p.inUse)
+        providerReading(
+          p,
+          shellNow,
+          actions: shareActions(p, shellNow, onChoose: (_) {}),
+        ),
   ];
   final panel = switch (state) {
     StateKind.loading => const InferencePanel(loading: true),
@@ -5507,6 +5546,29 @@ final screens = <ScreenCase>[
         kind: () => _inferencePanel(state: kind),
     },
   ),
+  for (final (name, day) in [
+    ('share used', _shareUsedDay()),
+    ('share added', _shareAddedDay()),
+    ('last day', _shareLastDay()),
+  ]) ...[
+    ScreenCase(
+      name: 'inference · panel · $name',
+      ready: () => _inferencePanel(day: day),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _inferencePanel(state: kind),
+      },
+    ),
+    ScreenCase(
+      name: 'settings · inference · usage · $name',
+      ready: () =>
+          _settings(section: 4, plans: inferencePlans(shellNow, day: day)),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _settings(section: 4, state: kind),
+      },
+    ),
+  ],
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
   // hours on one axis, grouped by programme, at a desk and at 390.
   ScreenCase(
@@ -6295,6 +6357,16 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _optionalCheckScreen(state: kind),
+    },
+  ),
+  // An item waiting for a provider's daily share (spec S20): the block says
+  // why it waits and offers the three ways on.
+  ScreenCase(
+    name: 'work item · waiting for a share',
+    ready: () => _shareWaitScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shareWaitScreen(state: kind),
     },
   ),
   // The work item's Pictures part (pictures P5): the approved picture, then the
@@ -8515,6 +8587,14 @@ final screens = <ScreenCase>[
           ),
       },
     ),
+  ScreenCase(
+    name: 'Inference order · spread the week out',
+    ready: () => _inferenceOrder(day: _shareUsedDay()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _inferenceOrder(day: _shareUsedDay(), state: kind),
+    },
+  ),
   ScreenCase(
     name: 'Inference order · quick decisions',
     ready: () => _inferenceOrder(quick: true),
@@ -11595,6 +11675,30 @@ Widget _optionalCheckScreen({StateKind? state}) => _workItemScreen(
   ),
 );
 
+/// An item waiting on today's share of a provider, with the three ways on.
+Widget _shareWaitScreen({StateKind? state}) => _workItemScreen(
+  state: state,
+  itemState: 'queued',
+  decisionKind: null,
+  shareActions: true,
+  status: contract.FactoryItemStatus(
+    itemID: 'item-8',
+    retryNeedsRounds: false,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '',
+    waitingOn: 'provider',
+    waitingSince: '2026-12-12T09:00:00Z',
+    held: contract.FactoryHold(
+      reason: 'provider_limit',
+      step: 'implement',
+      provider: 'claude',
+      until: shellNow.add(const Duration(hours: 12)).toUtc().toIso8601String(),
+      share: true,
+    ),
+  ),
+);
+
 Widget _workItemScreen({
   StateKind? state,
   String id = 'item-8',
@@ -11647,138 +11751,149 @@ Widget _workItemScreen({
   int tab = 0,
   String Function(FactoryPriority tier)? orderOf,
   VoidCallback? onOrder,
-}) => WorkItemScreen(
-  holds: holds,
-  pictures: pictures,
-  initialTab: tab,
-  orderOf: orderOf,
-  onOrder: onOrder,
-  item: wmodel.WorkItemView.of(
-    'local',
-    _withHold(
-      hold,
-      history,
-      decisionText,
-      _workItem(
-        id: id,
-        title: title,
-        itemState: paused ? 'stopped' : itemState,
-        // The bridge clears the decision when it stops the item (factory pause
-        // and close D4): a paused item has none to answer, only Resume and
-        // Close, which the status admits.
-        decisionKind: paused ? null : decisionKind,
-        pull: pull || adoptHead || activeRun,
-        pullForgeID: pullForgeID,
-        pullBaseRef: pullBaseRef,
-        pullState: pullState,
-        stack: stack,
-        needs: needs,
-        legible: legible,
-        activeRun: activeRun,
-        uncertainStep: uncertainStep,
-        deliveryMerged: deliveryMerged,
-        delivery: delivery,
-        planFrom: planFrom,
-        specFrom: specFrom,
-        discardedReason: discardedReason,
-        leftForPerson: leftForPerson,
-        named: named,
-        resumedWorker: resumedWorker,
-        proposals: proposals,
-        failedStop: failedStop,
+  bool shareActions = false,
+}) {
+  final resolvedStatus =
+      status ??
+      (paused
+          ? _pausedStatus()
+          : progressed
+          ? contract.FactoryItemStatus(
+              itemID: id,
+              cause: cause,
+              retryNeedsRounds: false,
+              unpushed: 0,
+              unpushedKnown: false,
+              observedAt: '',
+              waitingSince: DateTime.utc(1).toIso8601String(),
+              route: const contract.FactoryProviderPoolRoute(
+                model: 'claude-sonnet-5-5',
+              ),
+            )
+          : factoryStatusOf(
+              id,
+              priority: 'normal',
+              effectivePriority: 'urgent',
+              inheritedFrom: 'wo-donor',
+            ));
+  return WorkItemScreen(
+    holds: holds,
+    pictures: pictures,
+    initialTab: tab,
+    orderOf: orderOf,
+    onOrder: onOrder,
+    shareWindow: 'week',
+    shareUntil: 'the week resets',
+    onShareMore: shareActions ? () async => null : null,
+    onChangeShareModel: shareActions ? () {} : null,
+    onShareIgnore: shareActions ? () async => null : null,
+    item: wmodel.WorkItemView.of(
+      'local',
+      _withHold(
+        hold,
+        history,
+        decisionText,
+        _workItem(
+          id: id,
+          title: title,
+          itemState: paused ? 'stopped' : itemState,
+          // The bridge clears the decision when it stops the item (factory pause
+          // and close D4): a paused item has none to answer, only Resume and
+          // Close, which the status admits.
+          decisionKind: paused ? null : decisionKind,
+          pull: pull || adoptHead || activeRun,
+          pullForgeID: pullForgeID,
+          pullBaseRef: pullBaseRef,
+          pullState: pullState,
+          stack: stack,
+          needs: needs,
+          legible: legible,
+          activeRun: activeRun,
+          uncertainStep: uncertainStep,
+          deliveryMerged: deliveryMerged,
+          delivery: delivery,
+          planFrom: planFrom,
+          specFrom: specFrom,
+          discardedReason: discardedReason,
+          leftForPerson: leftForPerson,
+          named: named,
+          resumedWorker: resumedWorker,
+          proposals: proposals,
+          failedStop: failedStop,
+        ),
       ),
+      caller: caller,
+      callerState: caller == null ? CallerState.loading : CallerState.known,
+      held: resolvedStatus.held != null,
+      hold: resolvedStatus.held,
+      items: items.isNotEmpty
+          ? items
+          : [
+              factoryItem(
+                id: 'wo-donor',
+                title: 'Urgent fix',
+                state: 'queued',
+                project: '/home/u/alpha',
+                repo: 'repo-1',
+              ),
+            ],
+      status: resolvedStatus,
+      progress: progressed
+          ? contract.FactoryWorkerProgress(
+              itemID: id,
+              known: true,
+              tasksDone: const [1],
+            )
+          : null,
     ),
-    caller: caller,
-    callerState: caller == null ? CallerState.loading : CallerState.known,
-    items: items.isNotEmpty
-        ? items
-        : [
-            factoryItem(
-              id: 'wo-donor',
-              title: 'Urgent fix',
-              state: 'queued',
-              project: '/home/u/alpha',
-              repo: 'repo-1',
-            ),
-          ],
-    status:
-        status ??
-        (paused
-            ? _pausedStatus()
-            : progressed
-            ? contract.FactoryItemStatus(
-                itemID: id,
-                cause: cause,
-                retryNeedsRounds: false,
-                unpushed: 0,
-                unpushedKnown: false,
-                observedAt: '',
-                waitingSince: DateTime.utc(1).toIso8601String(),
-                route: const contract.FactoryProviderPoolRoute(
-                  model: 'claude-sonnet-5-5',
-                ),
-              )
-            : factoryStatusOf(
-                id,
-                priority: 'normal',
-                effectivePriority: 'urgent',
-                inheritedFrom: 'wo-donor',
-              )),
-    progress: progressed
-        ? contract.FactoryWorkerProgress(
-            itemID: id,
-            known: true,
-            tasksDone: const [1],
-          )
+    state: state,
+    now: shellNow,
+    pulls: progressed
+        ? [pullView(number: 108, draft: true, factoryItem: id)]
+        : const [],
+    changedFiles: progressed ? 12 : null,
+    // The drafts a discard would carry with it, and the action itself: a host
+    // that wired none gets a page that only reads (factory-authoring 1 §4.3).
+    dependents: dependents,
+    onDiscard: discardable ? (_, _) async {} : null,
+    // The host's navigation: a card whose finish waits on another merge opens
+    // that item, and a host that cannot navigate draws no such action.
+    onOpenItem: openItem ? (_) {} : null,
+    onSetPriority: (_) {},
+    // What changed about this item, read from the audit log (who-did-what D5,
+    // plan 3 task 3).
+    onOpenAudit: () {},
+    onRefreshSources: specFrom == null && planFrom == null
+        ? null
+        : () async => const <wmodel.WorkItemSourceRefresh>[],
+    // The models a retry may route the implementer to, as its host serves
+    // them (factory decision 7).
+    models: [
+      ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+      ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+    ],
+    onAdoptHead: adoptHead ? (_) async {} : null,
+    onStopWorker: stopWorker ? () async {} : null,
+    onResume: paused ? () async {} : null,
+    onClose: paused ? (reason, closePR) async {} : null,
+    onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
+    // The workers parked on a request for the person, as the item page draws
+    // them (factory reliability finding 7).
+    workerAsks: workerAsk,
+    // The plan change waiting for the person, and the three commands a host
+    // sends from its card (plan change review plan, tasks 2 and 3).
+    onAuthorizePlanChange: planChangeActions
+        ? (routing, strategy) async {}
         : null,
-  ),
-  state: state,
-  now: shellNow,
-  pulls: progressed
-      ? [pullView(number: 108, draft: true, factoryItem: id)]
-      : const [],
-  changedFiles: progressed ? 12 : null,
-  // The drafts a discard would carry with it, and the action itself: a host
-  // that wired none gets a page that only reads (factory-authoring 1 §4.3).
-  dependents: dependents,
-  onDiscard: discardable ? (_, _) async {} : null,
-  // The host's navigation: a card whose finish waits on another merge opens
-  // that item, and a host that cannot navigate draws no such action.
-  onOpenItem: openItem ? (_) {} : null,
-  onSetPriority: (_) {},
-  // What changed about this item, read from the audit log (who-did-what D5,
-  // plan 3 task 3).
-  onOpenAudit: () {},
-  onRefreshSources: specFrom == null && planFrom == null
-      ? null
-      : () async => const <wmodel.WorkItemSourceRefresh>[],
-  // The models a retry may route the implementer to, as its host serves
-  // them (factory decision 7).
-  models: [
-    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
-    ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
-  ],
-  onAdoptHead: adoptHead ? (_) async {} : null,
-  onStopWorker: stopWorker ? () async {} : null,
-  onResume: paused ? () async {} : null,
-  onClose: paused ? (reason, closePR) async {} : null,
-  onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
-  // The workers parked on a request for the person, as the item page draws
-  // them (factory reliability finding 7).
-  workerAsks: workerAsk,
-  // The plan change waiting for the person, and the three commands a host
-  // sends from its card (plan change review plan, tasks 2 and 3).
-  onAuthorizePlanChange: planChangeActions
-      ? (routing, strategy) async {}
-      : null,
-  onRejectPlanChange: planChangeActions ? () async {} : null,
-  onWithdrawPlanChange: planChangeActions ? () async {} : null,
-  onReproposePlanChange: planChangeActions ? () async {} : null,
-  onAnswerWorkerAsk: workerAsk.isEmpty
-      ? null
-      : (ask, action, {reply, answers}) async {},
-  onDoNotWait: () async {},
-);
+    onRejectPlanChange: planChangeActions ? () async {} : null,
+    onWithdrawPlanChange: planChangeActions ? () async {} : null,
+    onReproposePlanChange: planChangeActions ? () async {} : null,
+    onAnswerWorkerAsk: workerAsk.isEmpty
+        ? null
+        : (ask, action, {reply, answers}) async {},
+    onDoNotWait: () async {},
+  );
+}
 
 /// [item] with a hold on it, the events of that hold, or other words for its
 /// decision.
@@ -13482,6 +13597,7 @@ Widget _inferenceOrder({
   bool quick = false,
   bool quickNone = false,
   bool quickNoModels = false,
+  contract.ProviderDay? day,
 }) {
   // The reviews side has no model on this machine (picture 2); its pool is
   // named 'reviews' in the fixture, and 'factory' when the two share a pool.
@@ -13522,6 +13638,7 @@ Widget _inferenceOrder({
     state: state,
     side: side,
     choices: choices,
+    plans: day == null ? null : inferencePlans(shellNow, day: day),
     externalAgents: agent ? {'claude': claudeAgent} : const {},
     routing: quick || quickNone || quickNoModels
         ? _quickRouting(chosen: quick, withModels: !quickNoModels)

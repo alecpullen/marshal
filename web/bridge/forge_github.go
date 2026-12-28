@@ -187,6 +187,35 @@ func (g *githubForge) CreatePR(ctx context.Context, repo Repo, req PRRequest, cr
 	return PR{Number: resp.Number, URL: resp.HTMLURL}, nil
 }
 
+type githubIssue struct {
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
+	HTMLURL string `json:"html_url"`
+	User    struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Comments    int       `json:"comments"`
+	State       string    `json:"state"`
+	PullRequest *struct{} `json:"pull_request"`
+	Labels      []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+}
+
+func (r githubIssue) issue() Issue {
+	i := Issue{
+		Number: r.Number, Title: r.Title, Body: r.Body, URL: r.HTMLURL,
+		Author: r.User.Login, UpdatedAt: r.UpdatedAt, Comments: r.Comments,
+		Closed: r.State == "closed",
+	}
+	for _, l := range r.Labels {
+		i.Labels = append(i.Labels, l.Name)
+	}
+	return i
+}
+
 func (g *githubForge) GetIssue(ctx context.Context, repo Repo, number int, cred Credential) (Issue, error) {
 	owner, name, err := parseOwnerRepo(repo.URL)
 	if err != nil {
@@ -198,23 +227,11 @@ func (g *githubForge) GetIssue(ctx context.Context, repo Repo, number int, cred 
 	}
 	httpReq.Header.Set("Authorization", g.authHeader(cred))
 	httpReq.Header.Set("Accept", "application/vnd.github+json")
-	var resp struct {
-		Number  int    `json:"number"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		HTMLURL string `json:"html_url"`
-		Labels  []struct {
-			Name string `json:"name"`
-		} `json:"labels"`
-	}
+	var resp githubIssue
 	if err := doJSON(ctx, g.client, httpReq, &resp); err != nil {
 		return Issue{}, err
 	}
-	i := Issue{Number: resp.Number, Title: resp.Title, Body: resp.Body, URL: resp.HTMLURL}
-	for _, l := range resp.Labels {
-		i.Labels = append(i.Labels, l.Name)
-	}
-	return i, nil
+	return resp.issue(), nil
 }
 
 func (g *githubForge) ListIssues(ctx context.Context, repo Repo, q IssueQuery, cred Credential) ([]Issue, error) {
@@ -222,40 +239,86 @@ func (g *githubForge) ListIssues(ctx context.Context, repo Repo, q IssueQuery, c
 	if err != nil {
 		return nil, err
 	}
-	u := g.apiBase(repo) + "/repos/" + owner + "/" + name + "/issues?state=open&per_page=100"
-	if q.Label != "" {
-		u += "&labels=" + url.QueryEscape(q.Label)
+	var issues []Issue
+	for page := 1; page <= 5; page++ {
+		u := g.apiBase(repo) + "/repos/" + owner + "/" + name + "/issues?state=open&per_page=100&page=" + strconv.Itoa(page)
+		if q.Label != "" {
+			u += "&labels=" + url.QueryEscape(q.Label)
+		}
+		if !q.Since.IsZero() {
+			u += "&since=" + q.Since.UTC().Format("2006-01-02T15:04:05Z")
+		}
+		httpReq, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Authorization", g.authHeader(cred))
+		httpReq.Header.Set("Accept", "application/vnd.github+json")
+		var resp []githubIssue
+		if err := doJSON(ctx, g.client, httpReq, &resp); err != nil {
+			return nil, err
+		}
+		// GitHub's issue list also returns pull requests; a labelled pull
+		// request is not an issue for the poller, so it is left out.
+		for _, r := range resp {
+			if r.PullRequest != nil {
+				continue
+			}
+			issues = append(issues, r.issue())
+		}
+		if len(resp) < 100 {
+			break
+		}
 	}
-	if !q.Since.IsZero() {
-		u += "&since=" + q.Since.UTC().Format("2006-01-02T15:04:05Z")
+	return issues, nil
+}
+
+// ListIssueComments returns the newest limit comments of an issue, oldest
+// first. GitHub serves them oldest first, so the last page is worked out from
+// the issue's comment count and read backwards.
+func (g *githubForge) ListIssueComments(ctx context.Context, repo Repo, issue Issue, limit int, cred Credential) ([]IssueComment, error) {
+	if limit <= 0 || issue.Comments <= 0 {
+		return nil, nil
 	}
-	httpReq, err := http.NewRequest("GET", u, nil)
+	owner, name, err := parseOwnerRepo(repo.URL)
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Authorization", g.authHeader(cred))
-	httpReq.Header.Set("Accept", "application/vnd.github+json")
-	var resp []struct {
-		Number  int    `json:"number"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		HTMLURL string `json:"html_url"`
-		Labels  []struct {
-			Name string `json:"name"`
-		} `json:"labels"`
+	const perPage = 100
+	lastPage := (issue.Comments + perPage - 1) / perPage
+	if lastPage < 1 {
+		lastPage = 1
 	}
-	if err := doJSON(ctx, g.client, httpReq, &resp); err != nil {
-		return nil, err
-	}
-	issues := make([]Issue, 0, len(resp))
-	for _, r := range resp {
-		i := Issue{Number: r.Number, Title: r.Title, Body: r.Body, URL: r.HTMLURL}
-		for _, l := range r.Labels {
-			i.Labels = append(i.Labels, l.Name)
+	var comments []IssueComment
+	for page := lastPage; page >= 1 && len(comments) < limit; page-- {
+		u := fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments?per_page=%d&page=%d",
+			g.apiBase(repo), owner, name, issue.Number, perPage, page)
+		httpReq, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			return nil, err
 		}
-		issues = append(issues, i)
+		httpReq.Header.Set("Authorization", g.authHeader(cred))
+		httpReq.Header.Set("Accept", "application/vnd.github+json")
+		var resp []struct {
+			User struct {
+				Login string `json:"login"`
+			} `json:"user"`
+			Body      string    `json:"body"`
+			CreatedAt time.Time `json:"created_at"`
+		}
+		if err := doJSON(ctx, g.client, httpReq, &resp); err != nil {
+			return nil, err
+		}
+		batch := make([]IssueComment, 0, len(resp))
+		for _, r := range resp {
+			batch = append(batch, IssueComment{Author: r.User.Login, Body: r.Body, CreatedAt: r.CreatedAt})
+		}
+		comments = append(batch, comments...)
 	}
-	return issues, nil
+	if len(comments) > limit {
+		comments = comments[len(comments)-limit:]
+	}
+	return comments, nil
 }
 
 func (g *githubForge) CommentIssue(ctx context.Context, repo Repo, number int, body string, cred Credential) error {

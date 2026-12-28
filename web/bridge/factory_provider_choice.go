@@ -233,6 +233,37 @@ func factoryPoolChoiceReason(tier, missed string, extra bool) string {
 	return tier + " priority"
 }
 
+// factoryPoolShareReason is the reason of a turn sharing decided (G17): it
+// stayed with the provider it used, or took the one with the most of today's
+// share left.
+func factoryPoolShareReason(tier string, stayed bool) string {
+	if stayed {
+		return tier + " priority, stays with the provider it used"
+	}
+	return tier + " priority, most of today's share left"
+}
+
+// factoryPlannedRouteHasRoom reports whether the selector would take plan now:
+// its profile is not held, is not at its turn cap, and a full-speed route also
+// needs a full-speed lane free.
+func factoryPlannedRouteHasRoom(plan factoryPlannedRoute, capacity map[string]factoryPoolCapacity, now time.Time) bool {
+	profile := factoryPoolRouteProfile(plan.Route)
+	if profile == "" {
+		return false
+	}
+	c := capacity[profile]
+	if c.Held || now.Before(c.Until) {
+		return false
+	}
+	if c.Turns > 0 && c.Reserved >= c.Turns {
+		return false
+	}
+	if plan.FullSpeed && c.FullSpeed > 0 && c.Reserved >= c.FullSpeed {
+		return false
+	}
+	return true
+}
+
 // factoryMaySpill answers whether an ordinary turn may run on a metered
 // provider now: its plan has a fresh reading and every window is under the
 // host's spill percentage. An unknown plan is not spent on ordinary work (D3).

@@ -56,6 +56,32 @@ void main() {
     expect(find.textContaining('latest line'), findsOneWidget);
   });
 
+  testWidgets('the fade covers the three visible lines', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 400,
+        child: ThinkingPeek(
+          'The first line.\nThe second line.\nThe third line.\n'
+          'The fourth line.\nThe fifth line.\nThe sixth line.',
+          open: false,
+          onToggle: _noop,
+        ),
+      ),
+    );
+    final peek = tester.getSize(find.byType(ThinkingPeek)).height;
+    final mask = tester
+        .getSize(
+          find.descendant(
+            of: find.byType(ThinkingPeek),
+            matching: find.byType(ShaderMask),
+          ),
+        )
+        .height;
+    // The mask's bounds are the visible box, not the whole thought behind it.
+    expect(mask, closeTo(peek, 0.5));
+  });
+
   testWidgets('opening shows all of it', (tester) async {
     const text =
         'The first line.\nThe second line.\nThe third line.\n'

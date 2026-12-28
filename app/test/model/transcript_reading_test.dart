@@ -725,6 +725,24 @@ void main() {
       );
     });
 
+    test('a sub-second thought names no time of zero', () {
+      expect(
+        thoughtWords(const [(text: 'Quick.', durationMs: 400)]),
+        'Thought',
+      );
+      expect(
+        thoughtWords(const [
+          (text: 'a', durationMs: 400),
+          (text: 'b', durationMs: 300),
+        ]),
+        'Thought 2 times',
+      );
+      expect(
+        thoughtWords(const [(text: 'A second.', durationMs: 1100)]),
+        'Thought for 1s',
+      );
+    });
+
     test('blank thoughts are left out', () {
       final store = readingStore(
         snapshot(

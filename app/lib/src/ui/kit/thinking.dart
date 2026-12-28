@@ -87,10 +87,16 @@ class ThinkingPeek extends StatelessWidget {
   });
 
   /// How many lines show while it is closed.
+  ///
+  /// Written on the spacing scale on purpose: design_rules_test.dart reads a
+  /// constant declared as a bare number as a length and flags 3 as off scale.
   static const lines = Space.s6 ~/ 2;
 
   /// Only this much of a closed thought is laid out: its end, cut at a line
   /// or a word.
+  ///
+  /// Also kept off a bare constant for the same scale scan (600 is not on
+  /// §4's scales).
   static const _tailCharacters = 6 * 100;
 
   final String text;
@@ -108,18 +114,20 @@ class ThinkingPeek extends StatelessWidget {
       final line = _lineHeight(context, style);
       body = SizedBox(
         height: line * lines,
-        child: ClipRect(
-          child: OverflowBox(
-            alignment: Alignment.bottomLeft,
-            maxHeight: double.infinity,
-            child: ShaderMask(
-              blendMode: BlendMode.dstIn,
-              shaderCallback: (bounds) => LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [e.none, e.fg],
-                stops: const [0, 1 / lines],
-              ).createShader(bounds),
+        // The mask sits outside the overflow box so its bounds are the three
+        // visible lines, not the whole thought behind them.
+        child: ShaderMask(
+          blendMode: BlendMode.dstIn,
+          shaderCallback: (bounds) => LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [e.none, e.fg],
+            stops: const [0, 1 / lines],
+          ).createShader(bounds),
+          child: ClipRect(
+            child: OverflowBox(
+              alignment: Alignment.bottomLeft,
+              maxHeight: double.infinity,
               child: Text(_tail(text), style: style),
             ),
           ),

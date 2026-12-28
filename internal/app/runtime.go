@@ -127,7 +127,10 @@ type Runtime struct {
 	Config config.Config
 	Layers config.Layers
 	State  *session.State
-	Runner *agent.Runner
+	// HookGate is the dormant executable-hook gate built for this session's
+	// current configuration, published only after a successful build.
+	HookGate *HookGate
+	Runner   *agent.Runner
 	// External is the engine that runs the session's turns on an external
 	// agent, or nil when they run on Marshal's own runner. It is guarded by
 	// mu, like Runner: a new session installs a fresh engine with the swap.
@@ -2665,7 +2668,8 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	externalStudio := externalAgent != "" && !runOpts.threadRole
 	marshalStudio := newMarshalStudioCredential(homeDir, workingDir, sessionID, externalStudio)
 	marshalStudio.enroll()
-	runner, toolReg, swarmRunner, mcpMgr, snapSvc, commandService, watchMgr, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(workCtx, cfg, state, database, projectID, skillIndex, dataDir, images, runOpts.additionalDirs, jobBroker, watchBroker, watchResumeCell, runOpts.configReloader, homeDir, writeLock, nil, lspHandle, marshalStudio, preferenceProviderFor(preferencesLedger), authResolver)
+	hookGate := &HookGate{}
+	runner, toolReg, swarmRunner, mcpMgr, snapSvc, commandService, watchMgr, desktopCloser, subagentFactory, pipelineFactory, planAuthorFactory, swarmOverrideFactory, err := buildAgentRunnerWithLock(workCtx, cfg, state, database, projectID, skillIndex, dataDir, images, runOpts.additionalDirs, jobBroker, watchBroker, watchResumeCell, runOpts.configReloader, homeDir, writeLock, nil, lspHandle, marshalStudio, preferenceProviderFor(preferencesLedger), hookGate, authResolver)
 	// A non-project conversation is composed after the standard build rather
 	// than inside it: the role replaces what the session may do, so it is
 	// applied once, at the one place every runtime passes through. Nothing in
@@ -2756,6 +2760,10 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 		workCancel:           workCancel,
 		externalDial:         runOpts.externalDial,
 		externalAgentProject: externalAgentProject,
+	}
+	// Publish the hook gate only after the runner build succeeded.
+	if err == nil {
+		rt.HookGate = hookGate
 	}
 	// The runtime owns the ledger from here on: its Close closes it with
 	// the project database, so the startup failure defer must not.
@@ -3496,8 +3504,9 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	if lock == nil {
 		lock = &swarm.WriteLock{}
 	}
+	newHookGate := &HookGate{}
 	newRunner, newReg, newSwarmRunner, newMCP, newSnap, newJobMgr, newWatchMgr, newDesktopCloser, newSubagentFactory, newPipelineFactory, newPlanAuthorFactory, newSwarmOverrideFactory, err := buildAgentRunnerWithLock(
-		rt.workCtx, rt.Config, newState, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, nil, rt.LSPManager, rt.marshalStudio, preferenceProviderFor(rt.preferencesLedger), rt.AuthResolver,
+		rt.workCtx, rt.Config, newState, db, rt.ProjectID, rt.SkillIndex, rt.DataDir, rt.Images, rt.additionalDirs, jb, must[*pubsub.Broker[watch.Event]](rt.WatchBroker), rt.WatchResume, rt.ConfigReloader, rt.HomeDir, lock, nil, rt.LSPManager, rt.marshalStudio, preferenceProviderFor(rt.preferencesLedger), newHookGate, rt.AuthResolver,
 	)
 	if err == nil {
 		newReg, err = composeConversation(rt.conversation, planningProjects(rt.additionalDirs), rt.Config, newRunner, newReg)
@@ -3540,6 +3549,7 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	// session's own locks and publish events.
 	rt.mu.Lock()
 	oldState := rt.State
+	rt.HookGate = newHookGate
 	rt.mu.Unlock()
 	if oldState != nil {
 		oldState.BeginQuiesce()

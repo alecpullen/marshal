@@ -17,7 +17,7 @@ Future<RouteChangeReport?> showRouteChangeSheet(
   RouteChangeSheet sheet,
 ) => Sheet.show<RouteChangeReport>(
   context,
-  Sheet(title: RouteChangeSheet.title, child: sheet),
+  Sheet(title: sheet.title ?? RouteChangeSheet.defaultTitle, child: sheet),
 );
 
 /// What one bulk model change asks for and answers (factory-model-routes): a
@@ -38,11 +38,18 @@ class RouteChangeSheet extends StatefulWidget {
     this.state,
     this.report,
     this.initialRole = RouteRole.reviewer,
+    this.title,
   });
 
   /// The sheet's title, named once so the screen, its fixtures and its test
   /// agree.
-  static const String title = 'Change models';
+  static const String defaultTitle = 'Change models';
+
+  /// The title for one item, worded for its own page.
+  static const String itemTitle = 'Change this item\u2019s models';
+
+  /// A title of its own, for one item's sheet; null is [title].
+  final String? title;
 
   /// The route each role is on now, as the item the floor has selected holds
   /// it. A role whose typed model matches this is left out of the request, so
@@ -278,7 +285,7 @@ class _RouteChangeSheetState extends State<RouteChangeSheet> {
     final send = widget.onSubmit;
     final count = widget.itemCount;
     final label = count == 1
-        ? 'Change 1 work item'
+        ? (widget.title == null ? 'Change 1 work item' : 'Change this item')
         : count > 1
         ? 'Change $count work items'
         : 'Change the models';
@@ -336,7 +343,7 @@ class _RouteChangeSheetState extends State<RouteChangeSheet> {
       ),
       StateKind.unauthorized => const StateMessage.unauthorized(),
       StateKind.planned => StateMessage.planned(
-        name: RouteChangeSheet.title,
+        name: widget.title ?? RouteChangeSheet.defaultTitle,
         note: 'Not built yet',
       ),
     };

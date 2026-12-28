@@ -531,4 +531,10 @@ type FactoryPoolChoiceRow struct {
 	Next bool `json:"next,omitempty"`
 	// Until is when a paused row opens again, or absent when that is not known.
 	Until *time.Time `json:"until,omitempty"`
+	// Shared names the group whose providers this row shares its work with, ""
+	// when it stands alone.
+	Shared string `json:"shared,omitempty"`
+	// Left is how much of today's share is left there, 0 to 1. It is absent for
+	// a provider that reports no figure.
+	Left *float64 `json:"left,omitempty"`
 }

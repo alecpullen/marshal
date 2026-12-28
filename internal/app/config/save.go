@@ -9,8 +9,6 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
-
 	"marshal/internal/interaction"
 	"marshal/internal/llm/routing"
 	"marshal/internal/strutil"
@@ -38,6 +36,10 @@ func SaveProjectConfig(path string, cfg Config, layers Layers) error {
 	if err != nil {
 		return fmt.Errorf("load existing project config: %w", err)
 	}
+	// Read this source's authored hooks layer before writeSections runs: the
+	// legacy projection cannot express identified or extended definitions, so
+	// the save reconciles cfg's legacy edits onto what the file already holds.
+	fileHookLayer, hasFileHookLayer := captureHookLayer(file, "project", path)
 
 	for name, p := range cfg.Providers {
 		if err := validateProviderBaseURL(p.BaseURL); err != nil {
@@ -73,8 +75,11 @@ func SaveProjectConfig(path string, cfg Config, layers Layers) error {
 	// so it is never emitted into the project file.
 	stripProjectDaemonSecret(&file, cfg)
 	applyProjectLayer(&file, cfg, layers)
+	// Hooks are per-source: a project save writes only the project layer,
+	// preserving what the file already carries and never the user's layer.
+	saveHookTable(&file, fileHookLayer, hasFileHookLayer, cfg, layers.Merged.Hooks.Layers, "project", path)
 
-	data, err := toml.Marshal(&file)
+	data, err := marshalConfigFile(&file)
 	if err != nil {
 		return fmt.Errorf("marshal project config: %w", err)
 	}
@@ -156,7 +161,7 @@ func SaveVerifyCommands(path, build, test string) error {
 	if err != nil {
 		return err
 	}
-	data, err := toml.Marshal(&canonical)
+	data, err := marshalConfigFile(&canonical)
 	if err != nil {
 		return fmt.Errorf("marshal project config: %w", err)
 	}
@@ -194,6 +199,9 @@ func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 	if err != nil {
 		return fmt.Errorf("load existing user config: %w", err)
 	}
+	// Read the user's authored hooks layer before writeSections runs; the save
+	// reconciles cfg's legacy edits onto it.
+	fileHookLayer, hasFileHookLayer := captureHookLayer(file, "global", path)
 	for name, p := range cfg.Providers {
 		if err := validateProviderBaseURL(p.BaseURL); err != nil {
 			return fmt.Errorf("provider %q: %w", name, err)
@@ -203,6 +211,13 @@ func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 		}
 	}
 	writeSections(&file, cfg, Default())
+	// Hooks are per-source: a user save writes only the user's layer, never a
+	// project layer carried in the merged config.
+	snapshot := cfg.Hooks.Layers
+	if len(snapshot) == 0 && len(baseline) > 0 {
+		snapshot = baseline[0].Hooks.Layers
+	}
+	saveHookTable(&file, fileHookLayer, hasFileHookLayer, cfg, snapshot, "global", path)
 	// [providers] and the [models] tables are user-global only —
 	// SaveProjectConfig deliberately never calls writeGlobalSections.
 	//
@@ -215,7 +230,7 @@ func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 	// is not written back, and nothing else carries it.
 	writeSlots := file.Profile == nil || file.Profile.ActivePreset == nil
 	writeGlobalSections(&file, cfg, writeSlots, baseline...)
-	data, err := toml.Marshal(&file)
+	data, err := marshalConfigFile(&file)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
 	}
@@ -567,13 +582,9 @@ func writeSections(file *configFile, cfg Config, def Config) {
 	if !reflect.DeepEqual(cfg.Diagnostics, def.Diagnostics) {
 		file.Diagnostics = &fileDiagnostics{Commands: cfg.Diagnostics.Commands}
 	}
-	if !reflect.DeepEqual(cfg.Hooks, def.Hooks) {
-		entries := make([]fileHookEntry, 0, len(cfg.Hooks.Entries))
-		for _, h := range cfg.Hooks.Entries {
-			entries = append(entries, fileHookEntry{Event: strutil.Ptr(h.Event), Matcher: strutil.Ptr(h.Matcher), Command: strutil.Ptr(h.Command), TimeoutMS: strutil.Ptr(h.TimeoutMS)})
-		}
-		file.Hooks = &fileHooks{FailClosed: strutil.Ptr(cfg.Hooks.FailClosed), Entries: entries}
-	}
+	// [hooks] is written per source by saveHookTable, never from the flattened
+	// projection here, so identified or extended definitions in the file are
+	// preserved and the timeout-absent vs timeout=0 distinction survives.
 	if file.CustomAgents != nil || len(cfg.CustomAgents) > 0 {
 		file.CustomAgents = map[string]fileCustomAgent{}
 		for name, a := range cfg.CustomAgents {
@@ -1056,7 +1067,7 @@ func SaveUserConfigProviderAPIKey(path, providerName string, pc ProviderConfig) 
 	if err != nil {
 		return err
 	}
-	data, err := toml.Marshal(&canonical)
+	data, err := marshalConfigFile(&canonical)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
 	}
@@ -1324,7 +1335,7 @@ func writeUserConfig(path string, file *configFile) error {
 	if err != nil {
 		return err
 	}
-	data, err := toml.Marshal(&canonical)
+	data, err := marshalConfigFile(&canonical)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
 	}
@@ -1542,7 +1553,7 @@ func SaveUserConfigRule(path string, rule PermissionRule) error {
 		}
 	}
 	file.Permissions.Rules = append(file.Permissions.Rules, rule)
-	data, err := toml.Marshal(&file)
+	data, err := marshalConfigFile(&file)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
 	}

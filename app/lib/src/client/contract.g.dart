@@ -19903,6 +19903,7 @@ class FactoryCompletion {
     this.records,
     this.batch,
     this.stopState,
+    this.stack,
   });
 
   /// open or complete; empty means open
@@ -19913,6 +19914,8 @@ class FactoryCompletion {
   final FactoryMergeBatch? batch;
   /// requested, stopped, failed, unknown
   final String? stopState;
+  /// Stack is the stack merge this item is part of, the newest one.
+  final FactoryStackMerge? stack;
 
   factory FactoryCompletion.fromJson(Map<String, dynamic> json) {
     return FactoryCompletion(
@@ -19934,6 +19937,10 @@ class FactoryCompletion {
         FactoryMergeBatch.fromJson,
       ),
       stopState: json['stopState'] as String?,
+      stack: _objectOrNull(
+        json['stack'],
+        FactoryStackMerge.fromJson,
+      ),
     );
   }
 
@@ -19959,6 +19966,346 @@ class FactoryCompletion {
     if (stopState != null) {
       json['stopState'] = stopState;
     }
+    if (stack != null) {
+      json['stack'] = stack!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryStackMerge is one person's approval to merge several items in order.
+/// Every item it covers holds its own copy: ID, By, At, Strategy and Items are
+/// the same in all of them, and the rest is about the item that holds it.
+class FactoryStackMerge {
+  const FactoryStackMerge({
+    required this.id,
+    required this.by,
+    required this.at,
+    required this.strategy,
+    required this.items,
+    required this.revision,
+    this.afterEffect,
+    required this.state,
+    this.reason,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  final String by;
+  final String at;
+  final String strategy;
+  /// the first merges first
+  final List<FactoryStackMergeItem> items;
+  /// Revision is the approved revision the person saw.
+  final int revision;
+  /// AfterEffect is the item's newest step when the person pressed. Only
+  /// mechanical steps may follow it.
+  final String? afterEffect;
+  final FactoryStackMergeState state;
+  /// Reason says why a stopped one stopped, in one sentence.
+  final String? reason;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory FactoryStackMerge.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = FactoryStackMergeState.fromWire(stateWire);
+    if (state == FactoryStackMergeState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return FactoryStackMerge(
+      id: json['id'] as String,
+      by: json['by'] as String,
+      at: json['at'] as String,
+      strategy: json['strategy'] as String,
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryStackMergeItem.fromJson),
+      ),
+      revision: (json['revision'] as num).toInt(),
+      afterEffect: json['afterEffect'] as String?,
+      state: state,
+      reason: json['reason'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['by'] = by;
+    json['at'] = at;
+    json['strategy'] = strategy;
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    json['revision'] = revision;
+    if (afterEffect != null) {
+      json['afterEffect'] = afterEffect;
+    }
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// FactoryStackMergeItem names one item of the stack and its pull request.
+class FactoryStackMergeItem {
+  const FactoryStackMergeItem({
+    required this.itemID,
+    required this.title,
+    required this.number,
+  });
+
+  final String itemID;
+  final String title;
+  final int number;
+
+  factory FactoryStackMergeItem.fromJson(Map<String, dynamic> json) {
+    return FactoryStackMergeItem(
+      itemID: json['itemId'] as String,
+      title: json['title'] as String,
+      number: (json['number'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['title'] = title;
+    json['number'] = number;
+    return json;
+  }
+}
+
+/// FactoryStackMergeState is where the approval stands for one item.
+enum FactoryStackMergeState {
+  factoryStackMergeWaiting('waiting'),
+  factoryStackMergeMerging('merging'),
+  factoryStackMergeMerged('merged'),
+  factoryStackMergeStopped('stopped'),
+  unknown('unknown');
+
+  const FactoryStackMergeState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static FactoryStackMergeState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// FactoryStackPreview is GET /api/factory/items/{id}/merge-stack: what a press
+/// on this item covers, in merge order.
+class FactoryStackPreview {
+  const FactoryStackPreview({
+    required this.rows,
+    this.blocked,
+  });
+
+  /// Rows are the unmerged items it builds on, the item itself, and the ready
+  /// items built on it.
+  final List<FactoryStackPreviewRow> rows;
+  /// Blocked says why nothing can be pressed, "" when it can. A stack of one
+  /// item is blocked.
+  final String? blocked;
+
+  factory FactoryStackPreview.fromJson(Map<String, dynamic> json) {
+    return FactoryStackPreview(
+      rows: _list(
+        json['rows'],
+        (value) => _object(value, FactoryStackPreviewRow.fromJson),
+      ),
+      blocked: json['blocked'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['rows'] = [
+      for (final value in rows) value.toJson(),
+    ];
+    if (blocked != null) {
+      json['blocked'] = blocked;
+    }
+    return json;
+  }
+}
+
+/// FactoryStackPreviewRow is one item of the preview.
+class FactoryStackPreviewRow {
+  const FactoryStackPreviewRow({
+    required this.itemID,
+    required this.title,
+    required this.version,
+    required this.number,
+    this.url,
+    required this.headSHA,
+    this.needs,
+    required this.checks,
+    required this.findings,
+    this.blocked,
+  });
+
+  final String itemID;
+  final String title;
+  final int version;
+  final int number;
+  final String? url;
+  final String headSHA;
+  /// rows that have to merge before it
+  final List<String>? needs;
+  /// passed, pending, failed or none
+  final String checks;
+  /// open findings the review left
+  final int findings;
+  /// Blocked says why this row cannot be part of the press, "" when it can.
+  final String? blocked;
+
+  factory FactoryStackPreviewRow.fromJson(Map<String, dynamic> json) {
+    return FactoryStackPreviewRow(
+      itemID: json['itemId'] as String,
+      title: json['title'] as String,
+      version: (json['version'] as num).toInt(),
+      number: (json['number'] as num).toInt(),
+      url: json['url'] as String?,
+      headSHA: json['headSha'] as String,
+      needs: _listOrNull(
+        json['needs'],
+        (value) => value as String,
+      ),
+      checks: json['checks'] as String,
+      findings: (json['findings'] as num).toInt(),
+      blocked: json['blocked'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['title'] = title;
+    json['version'] = version;
+    json['number'] = number;
+    if (url != null) {
+      json['url'] = url;
+    }
+    json['headSha'] = headSHA;
+    if (needs != null) {
+      json['needs'] = needs!;
+    }
+    json['checks'] = checks;
+    json['findings'] = findings;
+    if (blocked != null) {
+      json['blocked'] = blocked;
+    }
+    return json;
+  }
+}
+
+/// FactoryStackMergeRequest is POST /api/factory/merge-stack. Items are in merge
+/// order and complete: an item whose need has not merged comes after that need.
+class FactoryStackMergeRequest {
+  const FactoryStackMergeRequest({
+    required this.requestID,
+    required this.strategy,
+    required this.items,
+  });
+
+  final String requestID;
+  final String strategy;
+  final List<FactoryStackMergeEntry> items;
+
+  factory FactoryStackMergeRequest.fromJson(Map<String, dynamic> json) {
+    return FactoryStackMergeRequest(
+      requestID: json['requestId'] as String,
+      strategy: json['strategy'] as String,
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryStackMergeEntry.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['strategy'] = strategy;
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryStackMergeEntry is one item as the person saw it.
+class FactoryStackMergeEntry {
+  const FactoryStackMergeEntry({
+    required this.itemID,
+    required this.expectedVersion,
+    required this.headSHA,
+  });
+
+  final String itemID;
+  final int expectedVersion;
+  final String headSHA;
+
+  factory FactoryStackMergeEntry.fromJson(Map<String, dynamic> json) {
+    return FactoryStackMergeEntry(
+      itemID: json['itemId'] as String,
+      expectedVersion: (json['expectedVersion'] as num).toInt(),
+      headSHA: json['headSha'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['expectedVersion'] = expectedVersion;
+    json['headSha'] = headSHA;
+    return json;
+  }
+}
+
+/// FactoryStackMergeAnswer answers both routes that write: the items as they
+/// are now, in merge order.
+class FactoryStackMergeAnswer {
+  const FactoryStackMergeAnswer({
+    required this.id,
+    required this.items,
+  });
+
+  final String id;
+  final List<FactoryItem> items;
+
+  factory FactoryStackMergeAnswer.fromJson(Map<String, dynamic> json) {
+    return FactoryStackMergeAnswer(
+      id: json['id'] as String,
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryItem.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
     return json;
   }
 }

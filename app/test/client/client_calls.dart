@@ -251,6 +251,12 @@ const Map<String, String> clientCalls = {
   'factoryRoutes':
       'requests only: a bulk route change re-points in-flight items the '
       'fixture does not hold',
+  'factoryStackPreview':
+      'requests only: a merge stack needs work items the fixture never builds',
+  'mergeFactoryStack':
+      'requests only: a merge stack needs work items the fixture never builds',
+  'stopFactoryStack':
+      'requests only: a merge stack needs work items the fixture never builds',
   'factorySetPriority':
       'requests only: no screen sets priority until the Studio surfaces land',
   'factoryReviewStats':

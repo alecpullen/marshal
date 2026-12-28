@@ -108,6 +108,9 @@ until the work it names lands.
 | GET | `/api/factory/items/X/pictures/X` | factoryItemPicture | one picture's bytes, only for a digest the item names |
 | GET | `/api/factory/items/X/plan-check` | factoryPlanCheck | the names a plan uses that the code does not have; the review page is the only caller |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
+| GET | `/api/factory/items/X/merge-stack` | factoryStackPreview | what pressing *Merge stack* on an item covers, in merge order |
+| POST | `/api/factory/merge-stack` | mergeFactoryStack | one approval to merge a stack of items in order |
+| POST | `/api/factory/merge-stack/X/stop` | stopFactoryStack | ends a stack merge for every item whose merge has not been sent |
 | POST | `/api/factory/discard` | factoryDiscard | several drafts ended in one all-or-nothing request |
 | POST | `/api/factory/priority` | factorySetPriority | several work items moved into one priority tier in one all-or-nothing request |
 | POST | `/api/factory/items/X/sources/refresh` | factoryRefreshSources | a draft's recorded sources re-read at the refs it recorded; the Studio's Plan tab is the only caller |

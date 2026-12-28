@@ -513,6 +513,24 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
 
   await r.call('factoryClosedItems', () => c.factoryClosedItems(limit: 5));
+  await r.call('factoryStackPreview', () => c.factoryStackPreview('item-1'));
+  await r.call(
+    'mergeFactoryStack',
+    () => c.mergeFactoryStack(
+      const FactoryStackMergeRequest(
+        requestID: 'request-1',
+        strategy: 'squash',
+        items: [
+          FactoryStackMergeEntry(
+            itemID: 'item-1',
+            expectedVersion: 1,
+            headSHA: 'head-1',
+          ),
+        ],
+      ),
+    ),
+  );
+  await r.call('stopFactoryStack', () => c.stopFactoryStack('stack-1'));
   await r.call(
     'factorySetPriority',
     () => c.factorySetPriority(

@@ -3241,6 +3241,92 @@ type FactoryCompletion struct {
 	Records    []FactoryCompletionRecord `json:"records,omitempty"`
 	Batch      *FactoryMergeBatch        `json:"batch,omitempty"`
 	StopState  string                    `json:"stopState,omitempty"` // requested, stopped, failed, unknown
+	// Stack is the stack merge this item is part of, the newest one.
+	Stack *FactoryStackMerge `json:"stack,omitempty"`
+}
+
+// FactoryStackMerge is one person's approval to merge several items in order.
+// Every item it covers holds its own copy: ID, By, At, Strategy and Items are
+// the same in all of them, and the rest is about the item that holds it.
+type FactoryStackMerge struct {
+	ID       string                  `json:"id"`
+	By       string                  `json:"by"`
+	At       time.Time               `json:"at"`
+	Strategy string                  `json:"strategy"`
+	Items    []FactoryStackMergeItem `json:"items"` // the first merges first
+	// Revision is the approved revision the person saw.
+	Revision int `json:"revision"`
+	// AfterEffect is the item's newest step when the person pressed. Only
+	// mechanical steps may follow it.
+	AfterEffect string                 `json:"afterEffect,omitempty"`
+	State       FactoryStackMergeState `json:"state"`
+	// Reason says why a stopped one stopped, in one sentence.
+	Reason string `json:"reason,omitempty"`
+}
+
+// FactoryStackMergeItem names one item of the stack and its pull request.
+type FactoryStackMergeItem struct {
+	ItemID string `json:"itemId"`
+	Title  string `json:"title"`
+	Number int    `json:"number"`
+}
+
+// FactoryStackMergeState is where the approval stands for one item.
+type FactoryStackMergeState string
+
+const (
+	FactoryStackMergeWaiting FactoryStackMergeState = "waiting" // for the items before it, or its own rebase and checks
+	FactoryStackMergeMerging FactoryStackMergeState = "merging" // its merge batch was authorized
+	FactoryStackMergeMerged  FactoryStackMergeState = "merged"
+	FactoryStackMergeStopped FactoryStackMergeState = "stopped"
+)
+
+// FactoryStackPreview is GET /api/factory/items/{id}/merge-stack: what a press
+// on this item covers, in merge order.
+type FactoryStackPreview struct {
+	// Rows are the unmerged items it builds on, the item itself, and the ready
+	// items built on it.
+	Rows []FactoryStackPreviewRow `json:"rows"`
+	// Blocked says why nothing can be pressed, "" when it can. A stack of one
+	// item is blocked.
+	Blocked string `json:"blocked,omitempty"`
+}
+
+// FactoryStackPreviewRow is one item of the preview.
+type FactoryStackPreviewRow struct {
+	ItemID   string   `json:"itemId"`
+	Title    string   `json:"title"`
+	Version  uint64   `json:"version"`
+	Number   int      `json:"number"`
+	URL      string   `json:"url,omitempty"`
+	HeadSHA  string   `json:"headSha"`
+	Needs    []string `json:"needs,omitempty"` // rows that have to merge before it
+	Checks   string   `json:"checks"`          // passed, pending, failed or none
+	Findings int      `json:"findings"`        // open findings the review left
+	// Blocked says why this row cannot be part of the press, "" when it can.
+	Blocked string `json:"blocked,omitempty"`
+}
+
+// FactoryStackMergeRequest is POST /api/factory/merge-stack. Items are in merge
+// order and complete: an item whose need has not merged comes after that need.
+type FactoryStackMergeRequest struct {
+	RequestID string                   `json:"requestId"`
+	Strategy  string                   `json:"strategy"`
+	Items     []FactoryStackMergeEntry `json:"items"`
+}
+
+// FactoryStackMergeEntry is one item as the person saw it.
+type FactoryStackMergeEntry struct {
+	ItemID          string `json:"itemId"`
+	ExpectedVersion uint64 `json:"expectedVersion"`
+	HeadSHA         string `json:"headSha"`
+}
+
+// FactoryStackMergeAnswer answers both routes that write: the items as they
+// are now, in merge order.
+type FactoryStackMergeAnswer struct {
+	ID    string        `json:"id"`
+	Items []FactoryItem `json:"items"`
 }
 
 // FactoryUsageWindow is the bounded time window a usage report covers.

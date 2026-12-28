@@ -119,6 +119,8 @@ var auditFragments = map[string]auditFragment{
 	"PUT /api/factory/working-drafts/{id}":          {Fragment: "edited a working draft"},
 	"DELETE /api/factory/working-drafts/{id}":       {Fragment: "removed a working draft"},
 	"POST /api/factory/working-drafts/{id}/convert": {Fragment: "started work from a working draft"},
+	"POST /api/factory/merge-stack":                 {Fragment: "merged a stack of work items"},
+	"POST /api/factory/merge-stack/{id}/stop":       {Fragment: "stopped a stack merge"},
 	"POST /api/factory/priority":                    {Fragment: "changed the priority of a work item"},
 	"PUT /api/factory/host-settings":                {Fragment: "changed the factory's host settings"},
 	"POST /api/factory/routes":                      {Fragment: "changed the model routes of work in flight"},

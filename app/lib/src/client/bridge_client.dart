@@ -3130,6 +3130,33 @@ class BridgeClient {
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
 
+  /// GET /api/factory/items/{id}/merge-stack: what pressing *Merge stack* on
+  /// this item covers, in merge order, and what blocks it.
+  Future<FactoryStackPreview> factoryStackPreview(String id) => _objectOf(
+    '/api/factory/items/${Uri.encodeComponent(id)}/merge-stack',
+    FactoryStackPreview.fromJson,
+  );
+
+  /// POST /api/factory/merge-stack: one approval to merge the named items in
+  /// order. The answer carries the items as the approval left them.
+  Future<FactoryStackMergeAnswer> mergeFactoryStack(
+    FactoryStackMergeRequest request,
+  ) => _objectOf(
+    '/api/factory/merge-stack',
+    FactoryStackMergeAnswer.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// POST /api/factory/merge-stack/{id}/stop: ends the approval for every item
+  /// whose merge has not been sent. The answer carries the items as they are
+  /// now.
+  Future<FactoryStackMergeAnswer> stopFactoryStack(String id) => _objectOf(
+    '/api/factory/merge-stack/${Uri.encodeComponent(id)}/stop',
+    FactoryStackMergeAnswer.fromJson,
+    method: 'POST',
+  );
+
   /// POST /api/factory/discard: ends a set of drafts in one all-or-nothing
   /// request (factory-authoring 1 §4.1). The answer carries the items in the
   /// state the discard left them, in the request's order.

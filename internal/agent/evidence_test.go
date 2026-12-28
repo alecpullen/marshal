@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -259,5 +260,194 @@ func TestEvidenceOutcomes(t *testing.T) {
 	}
 	if sv.Checks[0].Command == "" || strings.Contains(sv.Checks[0].Command, secret) {
 		t.Fatalf("safe command label missing or unsafe: %q", sv.Checks[0].Command)
+	}
+}
+
+func shellCheckObs(step int, command string, exit *int, success bool) Observation {
+	return Observation{
+		Step:         step,
+		Tool:         "shell.run",
+		Dir:          "/work/repo",
+		Workspace:    "/work/repo",
+		Args:         json.RawMessage(`{"command":"` + command + `"}`),
+		Started:      true,
+		Completed:    true,
+		Success:      success,
+		ContextKnown: true,
+		Exit:         exit,
+	}
+}
+
+func editObs(step int, path string) Observation {
+	return Observation{
+		Step:         step,
+		Tool:         "file.edit",
+		Dir:          "/work/repo",
+		Workspace:    "/work/repo",
+		Args:         json.RawMessage(`{"path":"` + path + `"}`),
+		Paths:        []string{path},
+		Started:      true,
+		Completed:    true,
+		Success:      true,
+		ContextKnown: true,
+	}
+}
+
+func TestEvidenceHistory(t *testing.T) {
+	one := 1
+	zero := 0
+
+	e := &turnEvidence{}
+	// Two distinct failures remain outstanding.
+	e.observe(shellCheckObs(2, "go test ./pkg/a", &one, false))
+	e.observe(shellCheckObs(3, "go test ./pkg/b", &one, false))
+	v := e.snapshot()
+	if v.Status != statusFailed || len(v.Checks) != 2 {
+		t.Fatalf("two failures: %+v", v)
+	}
+	// Unrelated vet cannot clear them.
+	e.observe(shellCheckObs(4, "go vet ./...", &zero, true))
+	v = e.snapshot()
+	if v.Status != statusFailed {
+		t.Fatalf("vet cleared failures: %+v", v)
+	}
+	for _, c := range v.Checks[:2] {
+		if !c.Outstanding {
+			t.Fatalf("vet cleared %q: %+v", c.Command, v.Checks)
+		}
+	}
+	// A broader test command cannot clear them either.
+	e.observe(shellCheckObs(5, "go test ./...", &zero, true))
+	v = e.snapshot()
+	if v.Status != statusFailed {
+		t.Fatalf("broader tests cleared failures: %+v", v)
+	}
+	// One matching pass clears only the matching failure.
+	e.observe(shellCheckObs(6, "go test ./pkg/a", &zero, true))
+	v = e.snapshot()
+	if v.Status != statusFailed {
+		t.Fatalf("one pass should leave the other failure: %+v", v)
+	}
+	if len(v.Checks) != 5 {
+		t.Fatalf("history rows = %d, want 5 (superseded rows retained)", len(v.Checks))
+	}
+	if v.Checks[0].Outstanding {
+		t.Fatalf("matching pass did not clear pkg/a: %+v", v.Checks[0])
+	}
+	if !v.Checks[1].Outstanding {
+		t.Fatalf("matching pass wrongly cleared pkg/b: %+v", v.Checks[1])
+	}
+	// A second matching pass clears the remaining failure.
+	e.observe(shellCheckObs(7, "go test ./pkg/b", &zero, true))
+	v = e.snapshot()
+	if v.Status != statusPassed || v.Checks[1].Outstanding {
+		t.Fatalf("second matching pass: %+v", v)
+	}
+
+	// A failure before edits stays evidence; freshness is judged separately.
+	pre := &turnEvidence{}
+	pre.observe(shellCheckObs(1, "go test ./pkg/a", &one, false))
+	pre.observe(editObs(2, "a.go"))
+	v = pre.snapshot()
+	if v.Status != statusFailed {
+		t.Fatalf("pre-edit failure dropped: %+v", v)
+	}
+	if v.AfterLastEdit == nil || *v.AfterLastEdit {
+		t.Fatalf("after_last_edit = %v, want false", v.AfterLastEdit)
+	}
+	// A fresh pass clears it and becomes fresh.
+	pre.observe(shellCheckObs(3, "go test ./pkg/a", &zero, true))
+	v = pre.snapshot()
+	if v.Status != statusPassed {
+		t.Fatalf("fresh pass after edit: %+v", v)
+	}
+	if v.AfterLastEdit == nil || !*v.AfterLastEdit {
+		t.Fatalf("after_last_edit = %v, want true", v.AfterLastEdit)
+	}
+
+	// A same-step check cannot certify a concurrent write.
+	stale := &turnEvidence{}
+	stale.observe(editObs(4, "b.go"))
+	stale.observe(shellCheckObs(4, "go test ./...", &zero, true))
+	v = stale.snapshot()
+	if v.Status != statusUnverified {
+		t.Fatalf("same-step check certified the write: %+v", v)
+	}
+
+	// History beyond any rolling window keeps outstanding failures.
+	long := &turnEvidence{}
+	long.observe(shellCheckObs(1, "go test ./pkg/old", &one, false))
+	for i := 0; i < 400; i++ {
+		long.observe(shellCheckObs(2+i, "go vet ./...", &zero, true))
+	}
+	v = long.snapshot()
+	if len(v.Checks) != 401 {
+		t.Fatalf("history rows = %d, want 401", len(v.Checks))
+	}
+	if v.Status != statusFailed || !v.Checks[0].Outstanding {
+		t.Fatalf("old failure lost after long history: status=%s first=%+v", v.Status, v.Checks[0])
+	}
+}
+
+func TestEvidenceSnapshotIsolation(t *testing.T) {
+	one := 1
+	dur := 20 * time.Millisecond
+	e := &turnEvidence{}
+	obs := shellCheckObs(2, "go test ./pkg/a", &one, false)
+	obs.Duration = &dur
+	e.observe(editObs(1, "a.go"))
+	e.observe(obs)
+
+	first := e.snapshot()
+	if len(first.Changes) == 0 || len(first.Checks) == 0 || first.AfterLastEdit == nil {
+		t.Fatalf("expected populated snapshot: %+v", first)
+	}
+	// Mutating the returned view must not change stored facts.
+	originalFresh := *first.AfterLastEdit
+	first.Changes[0].Paths[0] = "mutated.go"
+	*first.Checks[0].Exit = 99
+	*first.Checks[0].Duration = time.Second
+	first.Checks[0].Outstanding = false
+	*first.AfterLastEdit = !originalFresh
+
+	second := e.snapshot()
+	if second.Changes[0].Paths[0] != "a.go" {
+		t.Fatalf("stored change mutated: %+v", second.Changes[0])
+	}
+	if second.Checks[0].Exit == nil || *second.Checks[0].Exit != 1 {
+		t.Fatalf("stored exit mutated: %+v", second.Checks[0].Exit)
+	}
+	if second.Checks[0].Duration == nil || *second.Checks[0].Duration != dur {
+		t.Fatalf("stored duration mutated: %+v", second.Checks[0].Duration)
+	}
+	if !second.Checks[0].Outstanding {
+		t.Fatalf("stored outstanding mutated: %+v", second.Checks[0])
+	}
+	if second.AfterLastEdit == nil || *second.AfterLastEdit != originalFresh {
+		t.Fatalf("stored freshness mutated: %v", second.AfterLastEdit)
+	}
+
+	// Concurrent appends and snapshots do not race or alias.
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				e.observe(editObs(10+g*100+i, "b.go"))
+				snap := e.snapshot()
+				if len(snap.Changes) > 0 {
+					snap.Changes[0].Paths[0] = "scribble.go"
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	final := e.snapshot()
+	if final.Changes[0].Paths[0] != "a.go" {
+		t.Fatalf("concurrent snapshot mutation leaked into stored facts: %+v", final.Changes[0])
+	}
+	if len(final.Changes) != 1+4*50 {
+		t.Fatalf("changes = %d, want %d", len(final.Changes), 1+4*50)
 	}
 }

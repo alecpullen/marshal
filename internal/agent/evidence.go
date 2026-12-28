@@ -2,9 +2,11 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"marshal/internal/redact"
+	"marshal/internal/tools/registry"
 )
 
 // Observation describes one settled invocation. Nil pointers mean unknown.
@@ -154,11 +157,14 @@ func (e *turnEvidence) observe(o Observation) {
 // snapshot returns a deep copy, never aliasing mutable slices or pointers.
 func (e *turnEvidence) snapshot() Evidence {
 	if e == nil {
-		return Evidence{}
+		return Evidence{Status: statusNotApplicable}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := Evidence{Status: e.view.Status}
+	if out.Status == "" {
+		out.Status = statusNotApplicable
+	}
 	if e.view.AfterLastEdit != nil {
 		b := *e.view.AfterLastEdit
 		out.AfterLastEdit = &b
@@ -414,4 +420,99 @@ func copyDuration(p *time.Duration) *time.Duration {
 	}
 	v := *p
 	return &v
+}
+
+// resetTurnEvidence starts an empty ledger for a new user turn.
+func (r *Runner) resetTurnEvidence() {
+	r.evidenceMu.Lock()
+	r.evidence = &turnEvidence{view: Evidence{Status: statusNotApplicable}}
+	r.evidenceMu.Unlock()
+}
+
+// observeEvidence records one settled invocation in the current turn's ledger.
+func (r *Runner) observeEvidence(o Observation) {
+	r.evidenceMu.Lock()
+	e := r.evidence
+	r.evidenceMu.Unlock()
+	if e != nil {
+		e.observe(o)
+	}
+}
+
+// evidenceSnapshot returns an isolated copy of the current turn's evidence.
+func (r *Runner) evidenceSnapshot() Evidence {
+	r.evidenceMu.Lock()
+	e := r.evidence
+	r.evidenceMu.Unlock()
+	return e.snapshot()
+}
+
+// observationFor builds the settled observation for one executed tool call.
+func (r *Runner) observationFor(ctx context.Context, toolName string, args json.RawMessage, argsMap map[string]interface{}, result registry.ToolResult, execErr error, started time.Time) Observation {
+	dir, workspace := "", ""
+	if r.State != nil {
+		dir = r.State.WorkingDir
+		workspace = r.State.EnsureWorkspaceRoot().ActiveRoot
+		if workspace == "" {
+			workspace = dir
+		}
+	}
+	contextKnown := dir != "" && filepath.IsAbs(dir) && workspace != "" && filepath.IsAbs(workspace)
+	duration := time.Since(started)
+	return Observation{
+		Step:         int(r.curStep),
+		Tool:         toolName,
+		Dir:          dir,
+		Workspace:    workspace,
+		Args:         append(json.RawMessage(nil), args...),
+		Env:          observationEnv(argsMap),
+		Paths:        append([]string(nil), result.FilesChanged...),
+		Started:      true,
+		Completed:    observationCompleted(ctx, execErr),
+		Success:      execErr == nil && result.Error == "",
+		ContextKnown: contextKnown,
+		Exit:         copyInt(result.CommandExitCode),
+		Duration:     &duration,
+	}
+}
+
+// observationCompleted reports whether a handler invocation ran to settlement.
+// Cancellation (including steering) leaves a check incomplete rather than a
+// failed attempt; an ordinary command failure still completed.
+func observationCompleted(ctx context.Context, execErr error) bool {
+	if execErr == nil {
+		return true
+	}
+	if steeringStopped(ctx, execErr) ||
+		errors.Is(execErr, context.Canceled) ||
+		errors.Is(execErr, context.DeadlineExceeded) ||
+		ctx.Err() != nil {
+		return false
+	}
+	return true
+}
+
+// observationEnv extracts explicit environment overrides from tool arguments.
+func observationEnv(argsMap map[string]interface{}) map[string]string {
+	raw, ok := argsMap["env"]
+	if !ok {
+		return nil
+	}
+	m, ok := raw.(map[string]interface{})
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if s, ok := v.(string); ok {
+			out[k] = s
+			continue
+		}
+		if encoded, err := json.Marshal(v); err == nil {
+			out[k] = string(encoded)
+		} else {
+			out[k] = fmt.Sprint(v)
+		}
+	}
+	return out
 }

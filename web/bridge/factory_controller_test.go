@@ -4037,6 +4037,142 @@ func TestAdvanceFactoryRetriesFailedReviewInsteadOfImplementing(t *testing.T) {
 	}
 }
 
+// unansweredReviewItem is an item whose newest round's completed review left an
+// earlier required finding unanswered: round 1's review reported a should-fix
+// finding, and round 2's review answered it with verdict unanswered and no
+// finding of its own. answers is what the review's findingAnswers say, and the
+// last effect is the completed review of round 2.
+func unansweredReviewItem(answers []FindingAnswer, effects ...FactoryEffect) FactoryItem {
+	now := time.Date(2026, 11, 11, 0, 1, 0, 0, time.UTC)
+	review := &FactoryReport{
+		OperationID: "op-review", Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-2",
+		Findings: []ReviewFinding{}, FindingAnswers: answers,
+	}
+	i := loopItem()
+	i.State = "reviewing"
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, ImplementEffectID: "op-impl-1", BaseSHA: "base", HeadSHA: "head-1", TreeSHA: "tree-1",
+			FinishedAt:     now.Add(-2 * time.Minute),
+			Implementation: &FactoryReport{OperationID: "op-impl-1", Outcome: "complete", Summary: "first round"},
+			Review: &FactoryReport{
+				OperationID: "op-review-1", Outcome: "complete", InputsAccessible: true, BaseSHA: "base", HeadSHA: "head-1",
+				Findings: []ReviewFinding{{Severity: "should-fix", Title: "the gate lets it through", Path: "web/gate.go", Line: 4, Body: "narrow the check"}},
+			}},
+		{Number: 2, ApprovalRevision: 1, ImplementEffectID: "op-impl-2", BaseSHA: "base", HeadSHA: "head-2", TreeSHA: "tree-2",
+			FinishedAt:     now.Add(-time.Minute),
+			Implementation: &FactoryReport{OperationID: "op-impl-2", Outcome: "complete", Summary: "repaired"},
+			Review:         review},
+	}
+	if len(effects) == 0 {
+		effects = []FactoryEffect{{ID: "op-review", Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 2, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head-2",
+			Outcome: &FactoryOutcome{EffectID: "op-review", Confirmed: true, HeadSHA: "head-2", Report: review}}}
+	}
+	i.Effects = effects
+	return i
+}
+
+// TestAnUnansweredFindingIsAskedAgain pins D3: a complete review that says
+// nothing about an earlier finding it was asked about derives the review again
+// on the same head, and no round is opened.
+func TestAnUnansweredFindingIsAskedAgain(t *testing.T) {
+	i := unansweredReviewItem([]FindingAnswer{{ID: "1/0", Fixed: false, Verdict: factoryVerdictUnanswered}})
+	now := time.Date(2026, 11, 11, 0, 2, 0, 0, time.UTC)
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "review" || e.WorkerRole != "reviewer" {
+		t.Fatalf("derived %+v, want the reviewer asked again", e)
+	}
+	if e.ExpectedHead != "head-2" {
+		t.Fatalf("the second review expects %q, want the same head head-2", e.ExpectedHead)
+	}
+	if len(got.Rounds) != 2 {
+		t.Fatalf("the second review opened a round: %d rounds", len(got.Rounds))
+	}
+}
+
+// TestAFindingUnansweredTwiceGoesBack pins D4: a second review that leaves the
+// finding unanswered too parks the reviewer, and the item goes to the
+// implementer rather than to set_ready.
+func TestAFindingUnansweredTwiceGoesBack(t *testing.T) {
+	answers := []FindingAnswer{{ID: "1/0", Fixed: false, Verdict: factoryVerdictUnanswered}}
+	i := unansweredReviewItem(answers)
+	i.Effects = []FactoryEffect{
+		{ID: "op-review-1", Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 2, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head-2"},
+		{ID: "op-review-2", Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 2, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head-2",
+			Outcome: &FactoryOutcome{EffectID: "op-review-2", Confirmed: true, HeadSHA: "head-2", Report: i.Rounds[1].Review}},
+	}
+	now := time.Date(2026, 11, 11, 0, 2, 0, 0, time.UTC)
+	got, e, err := AdvanceFactory(i, FactoryObservation{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "park" || e.WorkerRole != "reviewer" {
+		t.Fatalf("a second unanswered review derived %+v, want the reviewer parked", e)
+	}
+	// The park completes and the item is repaired: the review still sends back,
+	// so the next step is the implementer's, never set_ready.
+	parked := got
+	if len(parked.Effects) == 0 || parked.Effects[len(parked.Effects)-1].Kind != "park" {
+		t.Fatalf("the derived park is not on the item: %+v", parked.Effects)
+	}
+	parked.Effects[len(parked.Effects)-1].Status = "completed"
+	parked.Rounds[len(parked.Rounds)-1].CI = &FactoryCI{HeadSHA: "head-2", Complete: true}
+	next, e2, err := AdvanceFactory(parked, FactoryObservation{CI: parked.Rounds[len(parked.Rounds)-1].CI}, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2 == nil || e2.Kind == "set_ready" || e2.Kind == "review" {
+		t.Fatalf("a finding unanswered twice derived %+v (state %q, decision %+v), want the implementer's repair", e2, next.State, next.Decision)
+	}
+	if e2.WorkerRole != "implementer" && e2.Kind != "spawn" {
+		t.Fatalf("the step after the parked reviewer is %+v, want the implementer", e2)
+	}
+	if len(next.Rounds) != 2 {
+		t.Fatalf("the repair opened a round before the implementer ran: %d rounds", len(next.Rounds))
+	}
+}
+
+// TestAnUnansweredFindingAnsweredFixedIsReady pins D4's positive: when the
+// second review answers the finding fixed and the checks pass, the item goes to
+// set_ready without spending another round.
+func TestAnUnansweredFindingAnsweredFixedIsReady(t *testing.T) {
+	fixed := []FindingAnswer{{ID: "1/0", Fixed: true}}
+	i := unansweredReviewItem(fixed)
+	i.Effects = []FactoryEffect{
+		{ID: "op-review-1", Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 2, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head-2"},
+		{ID: "op-review-2", Kind: "review", Status: "completed", WorkerRole: "reviewer", Round: 2, ApprovalRevision: 1, ExpectedBase: "base", ExpectedHead: "head-2",
+			Outcome: &FactoryOutcome{EffectID: "op-review-2", Confirmed: true, HeadSHA: "head-2", Report: i.Rounds[1].Review}},
+	}
+	i.Rounds[1].CI = &FactoryCI{HeadSHA: "head-2", Complete: true}
+	now := time.Date(2026, 11, 11, 0, 2, 0, 0, time.UTC)
+	got, e, err := AdvanceFactory(i, FactoryObservation{CI: i.Rounds[1].CI}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e == nil || e.Kind != "park" || e.WorkerRole != "reviewer" {
+		t.Fatalf("the answered review derived %+v, want the reviewer parked", e)
+	}
+	parked := got
+	if len(parked.Effects) == 0 || parked.Effects[len(parked.Effects)-1].Kind != "park" {
+		t.Fatalf("the derived park is not on the item: %+v", parked.Effects)
+	}
+	parked.Effects[len(parked.Effects)-1].Status = "completed"
+	pr := FactoryPR{Number: 1, HeadRef: parked.Branch, BaseRef: "main", State: "open", Draft: true, HeadSHA: "head-2", BaseSHA: "base"}
+	parked.PRs = []FactoryPR{pr}
+	next, e2, err := AdvanceFactory(parked, FactoryObservation{PR: &pr, CI: parked.Rounds[1].CI}, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e2 == nil || e2.Kind != "set_ready" {
+		t.Fatalf("the fixed answer derived %+v (decision %+v), want set_ready", e2, next.Decision)
+	}
+	if len(next.Rounds) != 2 {
+		t.Fatalf("the second review spent a round: %d rounds", len(next.Rounds))
+	}
+}
+
 // TestFactoryParkedStaleReviewerSpawnsFreshReviewer pins #577's preflight beside
 // the stale-review settlement: a parked reviewer whose spawn head differs from
 // the round's head still derives a fresh reviewer at the round's head, without

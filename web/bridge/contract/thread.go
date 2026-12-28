@@ -56,6 +56,8 @@ type Thread struct {
 	Items []ThreadItem `json:"items,omitempty"`
 	// Done is true when the thread made at least one item and every one has merged or closed.
 	Done bool `json:"done,omitempty"`
+	// Issue is the issue this thread plans, absent for a thread a person started.
+	Issue *FactoryIssueRef `json:"issue,omitempty"`
 }
 
 // How a thread's item ended.

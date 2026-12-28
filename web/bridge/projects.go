@@ -350,6 +350,22 @@ func (f *Fleet) validateProjectSettings(root string, ps ProjectSettings) (Projec
 		}
 		ps.QuickChecks = &qc
 	}
+	if ps.IssuePlans != nil {
+		ip := *ps.IssuePlans
+		ip.Model = strings.TrimSpace(ip.Model)
+		ip.Thinking = strings.TrimSpace(ip.Thinking)
+		if ip.Model != "" {
+			if _, _, ok := parseBridgeModelRef(ip.Model); !ok {
+				return ProjectSettings{}, Repo{}, fmt.Errorf("%w: issuePlans.model must be a provider/model reference", errInvalidProjectSettings)
+			}
+		} else if ip.Thinking != "" {
+			return ProjectSettings{}, Repo{}, fmt.Errorf("%w: issuePlans.thinking needs issuePlans.model", errInvalidProjectSettings)
+		}
+		if ip.MaxDrafts < 0 || ip.MaxDrafts > 50 {
+			return ProjectSettings{}, Repo{}, fmt.Errorf("%w: issuePlans.maxDrafts must be between 0 and 50", errInvalidProjectSettings)
+		}
+		ps.IssuePlans = &ip
+	}
 	return ps, repo, nil
 }
 

@@ -7,6 +7,7 @@ import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/factory_store.dart';
 import 'package:marshal_app/src/model/merge_target.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/stack_merge.dart';
 import 'package:marshal_app/src/model/revision_model.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
@@ -2544,5 +2545,50 @@ void main() {
       tester.widget<EditableText>(find.byType(EditableText)).controller.text,
       'Superseded',
     );
+  });
+
+  testWidgets('a running stack draws its progress card in place of the '
+      'completion ask', (tester) async {
+    const progress = StackProgress(
+      id: 'stack-1',
+      rows: [
+        (
+          itemID: 'item-base',
+          title: 'The base',
+          number: 16,
+          state: FactoryStackMergeState.factoryStackMergeMerged,
+          line: 'Merged.',
+        ),
+        (
+          itemID: 'item-top',
+          title: 'The top',
+          number: 17,
+          state: FactoryStackMergeState.factoryStackMergeMerging,
+          line: 'Waiting for checks on #17.',
+        ),
+      ],
+      merged: 1,
+      state: StackProgressState.running,
+      line: 'Merged 1 of 2. Waiting for checks on #17.',
+    );
+    await pumpKit(
+      tester,
+      ItemAsks(
+        item: WorkItemView.of('local', item(state: 'ready')),
+        now: now,
+        stackProgress: progress,
+        onOpenItem: (_) {},
+        onStopStack: (_) async {},
+      ),
+      width: 900,
+      height: 1600,
+    );
+
+    // The card speaks for the completion ask (M9): the ask's own title is not
+    // drawn beside it, and the running stack offers *Stop after this one*.
+    expect(find.text(progress.heading), findsOneWidget);
+    expect(find.text(progress.sentence), findsOneWidget);
+    expect(find.text('Stop after this one'), findsOneWidget);
+    expect(find.text('The work is ready to finish'), findsNothing);
   });
 }

@@ -7,6 +7,7 @@ import '../../model/age.dart';
 import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart' show RouteChangeReport;
 import '../../model/floor_list_model.dart';
+import '../../model/stack_merge.dart';
 import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/floor_model.dart';
 import '../../model/floor_seen_model.dart';
@@ -123,7 +124,16 @@ class FloorScreen extends StatefulWidget {
     this.onOpenFullPage,
     this.planChangeThreadTitle,
     this.onOpenPlanChangeThread,
+    this.stackMergeFor,
+    this.stackProgressFor,
   });
+
+  /// Builds the stack sheet's model for a host and item, so the Work list's
+  /// stack box opens the same sheet as the item's page.
+  final StackMergeModel? Function(String host, String itemID)? stackMergeFor;
+
+  /// Where a running stack stands for a row's item, from the host's statuses.
+  final StackProgress? Function(FloorListRow row)? stackProgressFor;
 
   /// The title of a thread that proposed a plan change, by its id, for the
   /// item's plan-change card. Null leaves the card naming it "a thread".
@@ -2930,6 +2940,8 @@ class _FloorScreenState extends State<FloorScreen> {
       picked: _picked,
       onPick: _togglePick,
       pickFailure: (row) => _pickFailures[(row.order.host, row.order.item.id)],
+      stackMergeFor: widget.stackMergeFor,
+      stackProgressFor: widget.stackProgressFor,
       selectionBar: _selecting ? _selectionBar(groups) : null,
       motionScope: (model.projectFilter, model.hosts.join(','), widget.state),
       still: widget.state == StateKind.stale,

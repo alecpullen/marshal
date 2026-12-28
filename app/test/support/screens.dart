@@ -135,7 +135,10 @@ import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/session_access_model.dart';
 import 'package:marshal_app/src/model/factory_job.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
+import 'package:marshal_app/src/model/stack_merge.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/ui/factory/stack_merge_sheet.dart';
+import 'package:marshal_app/src/ui/factory/stack_progress_card.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/transcript_reading.dart' show stepKey;
@@ -1944,6 +1947,114 @@ Widget _nowPlanChange({StateKind? state}) => NowPlace(
   modelFor: (_) => 'claude-sonnet-5-5',
   spendFor: (_) => null,
 );
+
+/// Now with a running stack selected: the pane draws its progress card in
+/// place of the completion ask, as the item's page does (factory-merge-stack
+/// M9).
+Widget _nowStack({StateKind? state}) {
+  const baseID = 'wo-base';
+  const topID = 'wo-top';
+  final items = [
+    contract.FactoryStackMergeItem(
+      itemID: baseID,
+      title: 'Search remembers its filters',
+      number: 16,
+    ),
+    contract.FactoryStackMergeItem(
+      itemID: topID,
+      title: 'Filters can be shared',
+      number: 17,
+    ),
+  ];
+  contract.FactoryCompletion completion(String stackState) =>
+      contract.FactoryCompletion.fromJson({
+        'status': 'open',
+        'stack': {
+          'id': 'stack-1',
+          'by': 'alice',
+          'at': shellNow.toIso8601String(),
+          'strategy': 'squash',
+          'items': [for (final each in items) each.toJson()],
+          'revision': 1,
+          'state': stackState,
+        },
+      });
+  final checks = [
+    for (var i = 0; i < 13; i++)
+      factoryCheck(
+        name: 'check-$i',
+        conclusion: i < 11 ? 'success' : 'pending',
+        status: i < 11 ? 'completed' : 'in_progress',
+      ),
+  ];
+  final base = factoryItem(
+    id: baseID,
+    title: 'Search remembers its filters',
+    state: 'closed',
+    prs: [factoryPR(number: 16, headSHA: 'head-a', state: 'merged')],
+    rounds: [factoryRound(number: 1, ci: factoryCI(checks: checks))],
+    completion: completion('merged'),
+    updatedAt: shellNow.subtract(const Duration(hours: 2)),
+  );
+  final top = factoryItem(
+    id: topID,
+    title: 'Filters can be shared',
+    state: 'ready',
+    needs: [baseID],
+    stack: _stackOf([baseID]),
+    prs: [
+      factoryPR(
+        number: 17,
+        headSHA: 'head-b',
+        baseRef: 'marshal/factory/8daf8119',
+      ),
+    ],
+    rounds: [factoryRound(number: 1, ci: factoryCI(checks: checks))],
+    completion: completion('waiting'),
+    updatedAt: shellNow.subtract(const Duration(hours: 1)),
+  );
+  final statuses = {
+    ('local', baseID): _nowStatus(baseID, waitingOn: 'none'),
+    ('local', topID): _nowStatus(topID, waitingOn: 'checks'),
+  };
+  final floor = buildFloorModel(
+    items: [(host: 'local', item: base), (host: 'local', item: top)],
+    independentAgents: const [],
+    hosts: const [],
+    needsYouCount: 0,
+    readyPullCount: 1,
+    statuses: statuses,
+    now: shellNow,
+  );
+  return NowPlace(
+    asks: const [],
+    orders: floor.allOrders,
+    statuses: statuses,
+    now: shellNow,
+    host: 'local',
+    id: topID,
+    spendToday: '\$4.20 today',
+    state: state,
+    onSelect: (_) {},
+    onAnswer: (_, _, {reply, answers}) async {},
+    itemAsksFor: (view, {required command, error}) => ItemAsks(
+      item: view,
+      now: shellNow,
+      conflict: error,
+      stackProgress: view.stackProgress,
+      onOpenItem: (_) {},
+      onStopStack: (_) async {},
+      onRetryWork: (_) async {},
+      onReconcile: ({bool stopped = false}) async {},
+    ),
+    onNewWork: () {},
+    onRetry: () {},
+    onOpenFullPage: (_) {},
+    onOpenActivity: (_) {},
+    modelFor: (_) => 'claude-sonnet-5-5',
+    spendFor: (_) => '\$0.62',
+  );
+}
 
 /// The schedules the Automations fixture lists: one that ran on a project, one
 /// paused on a registered repo, and one the bridge cannot run.
@@ -3988,12 +4099,51 @@ ProviderUsageModel _edgePlans({bool stale = true}) =>
       now: () => shellNow,
     );
 
+/// Today's share used: the panel offers the two ways on.
+contract.ProviderDay _shareUsedDay() => shareDayFixture(
+  used: true,
+  today: .15,
+  room: .15,
+  share: .15,
+  later: .12,
+  daysLeft: 5,
+);
+
+/// A share added: today has twice its share, and about 11% a day is left.
+contract.ProviderDay _shareAddedDay() => shareDayFixture(
+  used: false,
+  today: .15,
+  room: .30,
+  share: .15,
+  added: 1,
+  later: .11,
+  daysLeft: 6,
+);
+
+/// The last day before the reset: no share at all, and nothing to ignore.
+contract.ProviderDay _shareLastDay() => shareDayFixture(
+  used: false,
+  today: .10,
+  room: .10,
+  share: .10,
+  later: 0,
+  daysLeft: 1,
+);
+
 /// The *Inference* panel on its own, with the readings a case holds.
-Widget _inferencePanel({StateKind? state}) {
-  final model = inferenceFixture(shellNow);
+Widget _inferencePanel({StateKind? state, contract.ProviderDay? day}) {
+  final model = inferenceFixture(
+    shellNow,
+    plans: day == null ? null : inferencePlans(shellNow, day: day),
+  );
   final providers = [
     for (final p in model.providers)
-      if (p.inUse) providerReading(p, shellNow),
+      if (p.inUse)
+        providerReading(
+          p,
+          shellNow,
+          actions: shareActions(p, shellNow, onChoose: (_) {}),
+        ),
   ];
   final panel = switch (state) {
     StateKind.loading => const InferencePanel(loading: true),
@@ -5235,6 +5385,15 @@ final screens = <ScreenCase>[
         kind: () => _nowPlanChange(state: kind),
     },
   ),
+  // Now with a running stack selected: the progress card stands in place of
+  // the completion ask on the pane, the work pane and the palette too (M9).
+  ScreenCase(
+    name: 'now · a running stack',
+    ready: () => _nowStack(),
+    states: {
+      for (final kind in requiredStates) kind: () => _nowStack(state: kind),
+    },
+  ),
   // Work (D14): the whole shell with an item selected, and the plain list in
   // its groups. Timeline and the queue keep the Floor's own cases
   // ('floor · timeline', 'factory floor queue').
@@ -5445,6 +5604,15 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
     },
   ),
+  // Ready items that build on each other stand together with one *Merge stack*
+  // button in the Work list (factory-merge-stack M13).
+  ScreenCase(
+    name: 'floor · a ready stack',
+    ready: () => _floorStack(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorStack(state: kind),
+    },
+  ),
   // A Floor row with one signal, and one with three (the third folded into
   // "+2"), and the header with a host signal and with none.
   ScreenCase(
@@ -5523,6 +5691,29 @@ final screens = <ScreenCase>[
         kind: () => _inferencePanel(state: kind),
     },
   ),
+  for (final (name, day) in [
+    ('share used', _shareUsedDay()),
+    ('share added', _shareAddedDay()),
+    ('last day', _shareLastDay()),
+  ]) ...[
+    ScreenCase(
+      name: 'inference · panel · $name',
+      ready: () => _inferencePanel(day: day),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _inferencePanel(state: kind),
+      },
+    ),
+    ScreenCase(
+      name: 'settings · inference · usage · $name',
+      ready: () =>
+          _settings(section: 4, plans: inferencePlans(shellNow, day: day)),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _settings(section: 4, state: kind),
+      },
+    ),
+  ],
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
   // hours on one axis, grouped by programme, at a desk and at 390.
   ScreenCase(
@@ -6283,6 +6474,16 @@ final screens = <ScreenCase>[
         kind: () => _optionalCheckScreen(state: kind),
     },
   ),
+  // An item waiting for a provider's daily share (spec S20): the block says
+  // why it waits and offers the three ways on.
+  ScreenCase(
+    name: 'work item · waiting for a share',
+    ready: () => _shareWaitScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _shareWaitScreen(state: kind),
+    },
+  ),
   // The work item's Pictures part (pictures P5): the approved picture, then the
   // ready state at 390 and 1440 in the theme in force.
   ScreenCase(
@@ -6783,6 +6984,75 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _needWithDependents(state: kind),
+    },
+  ),
+  // A ready stack on the item built on another, and on the item at the bottom
+  // (factory-merge-stack M11, M12).
+  ScreenCase(
+    name: 'work item · a ready stack',
+    ready: () => _stackItemScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackItemScreen(screenState: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · the bottom of a stack',
+    ready: () => _stackItemScreen(state: 'bottom'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackItemScreen(state: 'bottom', screenState: kind),
+    },
+  ),
+  // Where a running and a stopped stack stand on every item it covers (M9).
+  ScreenCase(
+    name: 'work item · a running stack',
+    ready: () => _stackItemScreen(state: 'running'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackItemScreen(state: 'running', screenState: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · a stopped stack',
+    ready: () => _stackItemScreen(state: 'stopped'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackItemScreen(state: 'stopped', screenState: kind),
+    },
+  ),
+  // The confirmation sheet for a ready stack, its blocked variant, and the
+  // progress card in each state (M3, M9–M10).
+  ScreenCase(
+    name: 'factory · stack merge sheet',
+    ready: () => _stackMergeSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackMergeSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory · stack merge sheet · blocked',
+    ready: () => _stackMergeSheet(blocked: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackMergeSheet(state: kind, blocked: true),
+    },
+  ),
+  ScreenCase(
+    name: 'factory · stack progress card',
+    ready: () => _stackProgressCard(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackProgressCard(state: kind.name),
+    },
+  ),
+  ScreenCase(
+    name: 'factory · stack progress card · stopped',
+    ready: () => _stackProgressCard(state: 'stopped'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackProgressCard(state: kind.name),
     },
   ),
   // A worker parked on a request for the person (factory reliability finding
@@ -8502,6 +8772,14 @@ final screens = <ScreenCase>[
           ),
       },
     ),
+  ScreenCase(
+    name: 'Inference order · spread the week out',
+    ready: () => _inferenceOrder(day: _shareUsedDay()),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _inferenceOrder(day: _shareUsedDay(), state: kind),
+    },
+  ),
   ScreenCase(
     name: 'Inference order · quick decisions',
     ready: () => _inferenceOrder(quick: true),
@@ -11582,6 +11860,30 @@ Widget _optionalCheckScreen({StateKind? state}) => _workItemScreen(
   ),
 );
 
+/// An item waiting on today's share of a provider, with the three ways on.
+Widget _shareWaitScreen({StateKind? state}) => _workItemScreen(
+  state: state,
+  itemState: 'queued',
+  decisionKind: null,
+  shareActions: true,
+  status: contract.FactoryItemStatus(
+    itemID: 'item-8',
+    retryNeedsRounds: false,
+    unpushed: 0,
+    unpushedKnown: false,
+    observedAt: '',
+    waitingOn: 'provider',
+    waitingSince: '2026-12-12T09:00:00Z',
+    held: contract.FactoryHold(
+      reason: 'provider_limit',
+      step: 'implement',
+      provider: 'claude',
+      until: shellNow.add(const Duration(hours: 12)).toUtc().toIso8601String(),
+      share: true,
+    ),
+  ),
+);
+
 Widget _workItemScreen({
   StateKind? state,
   String id = 'item-8',
@@ -11634,138 +11936,149 @@ Widget _workItemScreen({
   int tab = 0,
   String Function(FactoryPriority tier)? orderOf,
   VoidCallback? onOrder,
-}) => WorkItemScreen(
-  holds: holds,
-  pictures: pictures,
-  initialTab: tab,
-  orderOf: orderOf,
-  onOrder: onOrder,
-  item: wmodel.WorkItemView.of(
-    'local',
-    _withHold(
-      hold,
-      history,
-      decisionText,
-      _workItem(
-        id: id,
-        title: title,
-        itemState: paused ? 'stopped' : itemState,
-        // The bridge clears the decision when it stops the item (factory pause
-        // and close D4): a paused item has none to answer, only Resume and
-        // Close, which the status admits.
-        decisionKind: paused ? null : decisionKind,
-        pull: pull || adoptHead || activeRun,
-        pullForgeID: pullForgeID,
-        pullBaseRef: pullBaseRef,
-        pullState: pullState,
-        stack: stack,
-        needs: needs,
-        legible: legible,
-        activeRun: activeRun,
-        uncertainStep: uncertainStep,
-        deliveryMerged: deliveryMerged,
-        delivery: delivery,
-        planFrom: planFrom,
-        specFrom: specFrom,
-        discardedReason: discardedReason,
-        leftForPerson: leftForPerson,
-        named: named,
-        resumedWorker: resumedWorker,
-        proposals: proposals,
-        failedStop: failedStop,
+  bool shareActions = false,
+}) {
+  final resolvedStatus =
+      status ??
+      (paused
+          ? _pausedStatus()
+          : progressed
+          ? contract.FactoryItemStatus(
+              itemID: id,
+              cause: cause,
+              retryNeedsRounds: false,
+              unpushed: 0,
+              unpushedKnown: false,
+              observedAt: '',
+              waitingSince: DateTime.utc(1).toIso8601String(),
+              route: const contract.FactoryProviderPoolRoute(
+                model: 'claude-sonnet-5-5',
+              ),
+            )
+          : factoryStatusOf(
+              id,
+              priority: 'normal',
+              effectivePriority: 'urgent',
+              inheritedFrom: 'wo-donor',
+            ));
+  return WorkItemScreen(
+    holds: holds,
+    pictures: pictures,
+    initialTab: tab,
+    orderOf: orderOf,
+    onOrder: onOrder,
+    shareWindow: 'week',
+    shareUntil: 'the week resets',
+    onShareMore: shareActions ? () async => null : null,
+    onChangeShareModel: shareActions ? () {} : null,
+    onShareIgnore: shareActions ? () async => null : null,
+    item: wmodel.WorkItemView.of(
+      'local',
+      _withHold(
+        hold,
+        history,
+        decisionText,
+        _workItem(
+          id: id,
+          title: title,
+          itemState: paused ? 'stopped' : itemState,
+          // The bridge clears the decision when it stops the item (factory pause
+          // and close D4): a paused item has none to answer, only Resume and
+          // Close, which the status admits.
+          decisionKind: paused ? null : decisionKind,
+          pull: pull || adoptHead || activeRun,
+          pullForgeID: pullForgeID,
+          pullBaseRef: pullBaseRef,
+          pullState: pullState,
+          stack: stack,
+          needs: needs,
+          legible: legible,
+          activeRun: activeRun,
+          uncertainStep: uncertainStep,
+          deliveryMerged: deliveryMerged,
+          delivery: delivery,
+          planFrom: planFrom,
+          specFrom: specFrom,
+          discardedReason: discardedReason,
+          leftForPerson: leftForPerson,
+          named: named,
+          resumedWorker: resumedWorker,
+          proposals: proposals,
+          failedStop: failedStop,
+        ),
       ),
+      caller: caller,
+      callerState: caller == null ? CallerState.loading : CallerState.known,
+      held: resolvedStatus.held != null,
+      hold: resolvedStatus.held,
+      items: items.isNotEmpty
+          ? items
+          : [
+              factoryItem(
+                id: 'wo-donor',
+                title: 'Urgent fix',
+                state: 'queued',
+                project: '/home/u/alpha',
+                repo: 'repo-1',
+              ),
+            ],
+      status: resolvedStatus,
+      progress: progressed
+          ? contract.FactoryWorkerProgress(
+              itemID: id,
+              known: true,
+              tasksDone: const [1],
+            )
+          : null,
     ),
-    caller: caller,
-    callerState: caller == null ? CallerState.loading : CallerState.known,
-    items: items.isNotEmpty
-        ? items
-        : [
-            factoryItem(
-              id: 'wo-donor',
-              title: 'Urgent fix',
-              state: 'queued',
-              project: '/home/u/alpha',
-              repo: 'repo-1',
-            ),
-          ],
-    status:
-        status ??
-        (paused
-            ? _pausedStatus()
-            : progressed
-            ? contract.FactoryItemStatus(
-                itemID: id,
-                cause: cause,
-                retryNeedsRounds: false,
-                unpushed: 0,
-                unpushedKnown: false,
-                observedAt: '',
-                waitingSince: DateTime.utc(1).toIso8601String(),
-                route: const contract.FactoryProviderPoolRoute(
-                  model: 'claude-sonnet-5-5',
-                ),
-              )
-            : factoryStatusOf(
-                id,
-                priority: 'normal',
-                effectivePriority: 'urgent',
-                inheritedFrom: 'wo-donor',
-              )),
-    progress: progressed
-        ? contract.FactoryWorkerProgress(
-            itemID: id,
-            known: true,
-            tasksDone: const [1],
-          )
+    state: state,
+    now: shellNow,
+    pulls: progressed
+        ? [pullView(number: 108, draft: true, factoryItem: id)]
+        : const [],
+    changedFiles: progressed ? 12 : null,
+    // The drafts a discard would carry with it, and the action itself: a host
+    // that wired none gets a page that only reads (factory-authoring 1 §4.3).
+    dependents: dependents,
+    onDiscard: discardable ? (_, _) async {} : null,
+    // The host's navigation: a card whose finish waits on another merge opens
+    // that item, and a host that cannot navigate draws no such action.
+    onOpenItem: openItem ? (_) {} : null,
+    onSetPriority: (_) {},
+    // What changed about this item, read from the audit log (who-did-what D5,
+    // plan 3 task 3).
+    onOpenAudit: () {},
+    onRefreshSources: specFrom == null && planFrom == null
+        ? null
+        : () async => const <wmodel.WorkItemSourceRefresh>[],
+    // The models a retry may route the implementer to, as its host serves
+    // them (factory decision 7).
+    models: [
+      ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
+      ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
+    ],
+    onAdoptHead: adoptHead ? (_) async {} : null,
+    onStopWorker: stopWorker ? () async {} : null,
+    onResume: paused ? () async {} : null,
+    onClose: paused ? (reason, closePR) async {} : null,
+    onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
+    // The workers parked on a request for the person, as the item page draws
+    // them (factory reliability finding 7).
+    workerAsks: workerAsk,
+    // The plan change waiting for the person, and the three commands a host
+    // sends from its card (plan change review plan, tasks 2 and 3).
+    onAuthorizePlanChange: planChangeActions
+        ? (routing, strategy) async {}
         : null,
-  ),
-  state: state,
-  now: shellNow,
-  pulls: progressed
-      ? [pullView(number: 108, draft: true, factoryItem: id)]
-      : const [],
-  changedFiles: progressed ? 12 : null,
-  // The drafts a discard would carry with it, and the action itself: a host
-  // that wired none gets a page that only reads (factory-authoring 1 §4.3).
-  dependents: dependents,
-  onDiscard: discardable ? (_, _) async {} : null,
-  // The host's navigation: a card whose finish waits on another merge opens
-  // that item, and a host that cannot navigate draws no such action.
-  onOpenItem: openItem ? (_) {} : null,
-  onSetPriority: (_) {},
-  // What changed about this item, read from the audit log (who-did-what D5,
-  // plan 3 task 3).
-  onOpenAudit: () {},
-  onRefreshSources: specFrom == null && planFrom == null
-      ? null
-      : () async => const <wmodel.WorkItemSourceRefresh>[],
-  // The models a retry may route the implementer to, as its host serves
-  // them (factory decision 7).
-  models: [
-    ModelChoice(ref: 'local/single', provider: 'local', model: 'single'),
-    ModelChoice(ref: 'local/deep', provider: 'local', model: 'deep'),
-  ],
-  onAdoptHead: adoptHead ? (_) async {} : null,
-  onStopWorker: stopWorker ? () async {} : null,
-  onResume: paused ? () async {} : null,
-  onClose: paused ? (reason, closePR) async {} : null,
-  onDeliveryChoice: deliveryChoice ? (choice, brief) async {} : null,
-  // The workers parked on a request for the person, as the item page draws
-  // them (factory reliability finding 7).
-  workerAsks: workerAsk,
-  // The plan change waiting for the person, and the three commands a host
-  // sends from its card (plan change review plan, tasks 2 and 3).
-  onAuthorizePlanChange: planChangeActions
-      ? (routing, strategy) async {}
-      : null,
-  onRejectPlanChange: planChangeActions ? () async {} : null,
-  onWithdrawPlanChange: planChangeActions ? () async {} : null,
-  onReproposePlanChange: planChangeActions ? () async {} : null,
-  onAnswerWorkerAsk: workerAsk.isEmpty
-      ? null
-      : (ask, action, {reply, answers}) async {},
-  onDoNotWait: () async {},
-);
+    onRejectPlanChange: planChangeActions ? () async {} : null,
+    onWithdrawPlanChange: planChangeActions ? () async {} : null,
+    onReproposePlanChange: planChangeActions ? () async {} : null,
+    onAnswerWorkerAsk: workerAsk.isEmpty
+        ? null
+        : (ask, action, {reply, answers}) async {},
+    onDoNotWait: () async {},
+  );
+}
 
 /// [item] with a hold on it, the events of that hold, or other words for its
 /// decision.
@@ -12021,6 +12334,303 @@ Widget _stackedFinish({StateKind? state, bool retargeting = false}) =>
       items: [_needItem(state: retargeting ? 'closed' : 'ready')],
       openItem: true,
     );
+
+/// A ready stack's two rows for the sheet and the card fixtures.
+contract.FactoryStackPreviewRow _stackPreviewRow(
+  String id, {
+  required String title,
+  required int number,
+  List<String>? needs,
+  String? blocked,
+  int findings = 0,
+}) => contract.FactoryStackPreviewRow(
+  itemID: id,
+  title: title,
+  version: 1,
+  number: number,
+  headSHA: 'head-$id',
+  needs: needs,
+  checks: 'passed',
+  findings: findings,
+  blocked: blocked,
+);
+
+contract.FactoryStackPreview _stackPreview({bool blocked = false}) =>
+    contract.FactoryStackPreview(
+      rows: [
+        _stackPreviewRow(
+          'wo-base',
+          title: 'Search remembers its filters',
+          number: 16,
+        ),
+        _stackPreviewRow(
+          'wo-top',
+          title: 'Filters can be shared',
+          number: 17,
+          needs: ['wo-base'],
+          findings: 1,
+          blocked: blocked ? 'Its checks failed.' : null,
+        ),
+      ],
+    );
+
+Widget _stackMergeSheet({StateKind? state, bool blocked = false}) {
+  final available = switch (state) {
+    StateKind.loading ||
+    StateKind.stale ||
+    StateKind.error ||
+    StateKind.unavailable ||
+    StateKind.unauthorized ||
+    StateKind.empty => state,
+    _ => null,
+  };
+  final Widget body;
+  if (available != null) {
+    body = switch (available) {
+      StateKind.loading => StackMergeSheet(
+        model: StackMergeModel(
+          itemID: 'wo-top',
+          initialLoading: true,
+          preview: (_) async => _stackPreview(blocked: blocked),
+          merge: (_) async =>
+              const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
+        ),
+      ),
+      StateKind.stale => const Padding(
+        padding: EdgeInsets.all(Space.s16),
+        child: StateMessage.stale(age: '4m'),
+      ),
+      StateKind.error => StackMergeSheet(
+        model: StackMergeModel(
+          itemID: 'wo-top',
+          initialFailure: 'The stack preview could not be read.',
+          preview: (_) async => _stackPreview(blocked: blocked),
+          merge: (_) async =>
+              const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
+        ),
+      ),
+      StateKind.unavailable => const Padding(
+        padding: EdgeInsets.all(Space.s16),
+        child: StateMessage.unavailable(host: 'studio-box', lastSeen: '4m'),
+      ),
+      StateKind.unauthorized => const Padding(
+        padding: EdgeInsets.all(Space.s16),
+        child: StateMessage.unauthorized(host: 'studio-box'),
+      ),
+      StateKind.empty || StateKind.planned => Padding(
+        padding: const EdgeInsets.all(Space.s16),
+        child: StateMessage.empty(message: noStackMergeRoute),
+      ),
+    };
+  } else {
+    final model = StackMergeModel(
+      itemID: 'wo-top',
+      initialPreview: _stackPreview(blocked: blocked),
+      preview: (_) async => _stackPreview(blocked: blocked),
+      merge: (_) async =>
+          const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
+    );
+    body = StackMergeSheet(model: model);
+  }
+  return Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(
+        maxWidth: Layout.reading,
+        maxHeight: 760,
+      ),
+      child: Surface(
+        level: SurfaceLevel.card,
+        radius: Radii.panel,
+        padding: EdgeInsets.zero,
+        child: body,
+      ),
+    ),
+  );
+}
+
+void _noop() {}
+
+StackProgress _stackProgress({String state = 'running', String? reason}) {
+  final stopped = state == 'stopped';
+  final done = state == 'done';
+  return StackProgress(
+    id: 'stack-1',
+    rows: [
+      (
+        itemID: 'wo-base',
+        title: 'Search remembers its filters',
+        number: 16,
+        state: contract.FactoryStackMergeState.factoryStackMergeMerged,
+        line: 'Merged',
+      ),
+      (
+        itemID: 'wo-top',
+        title: 'Filters can be shared',
+        number: 17,
+        state: stopped
+            ? contract.FactoryStackMergeState.factoryStackMergeStopped
+            : done
+            ? contract.FactoryStackMergeState.factoryStackMergeMerged
+            : contract.FactoryStackMergeState.factoryStackMergeWaiting,
+        line: stopped
+            ? (reason ?? 'The rebase met a conflict in filters.dart.')
+            : done
+            ? 'Merged'
+            : 'Rebased without changes. 11 of 13 checks passed.',
+      ),
+    ],
+    merged: done ? 2 : 1,
+    state: stopped
+        ? StackProgressState.stopped
+        : done
+        ? StackProgressState.done
+        : StackProgressState.running,
+    line: stopped
+        ? 'The stack stopped after 1 of 2. #17 is reviewed again after the repair.'
+        : done
+        ? 'Both are merged.'
+        : 'Merged 1 of 2. Waiting for checks on #17.',
+    reason: reason ?? '',
+  );
+}
+
+Widget _stackProgressCard({String state = 'running'}) {
+  if (state == 'loading' ||
+      state == 'stale' ||
+      state == 'error' ||
+      state == 'unavailable' ||
+      state == 'unauthorized' ||
+      state == 'empty') {
+    return Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: switch (state) {
+        'loading' => const StateMessage.loading(shape: LoadingShape.lines),
+        'stale' => const StateMessage.stale(age: '4m'),
+        'error' => StateMessage.error(
+          message: 'The stack could not be read.',
+          retry: StateAction('Try again', onTap: _noop),
+        ),
+        'unavailable' => const StateMessage.unavailable(
+          host: 'studio-box',
+          lastSeen: '4m',
+        ),
+        'unauthorized' => const StateMessage.unauthorized(host: 'studio-box'),
+        _ => StateMessage.empty(
+          message: 'Nothing is part of a stack merge.',
+          action: StateAction('Read it again', onTap: _noop),
+        ),
+      },
+    );
+  }
+  return SingleChildScrollView(
+    padding: const EdgeInsets.all(Space.s16),
+    child: StackProgressCard(
+      progress: _stackProgress(
+        state: state == 'stopped'
+            ? 'stopped'
+            : state == 'done'
+            ? 'done'
+            : 'running',
+      ),
+      onOpenItem: (_) {},
+      onStop: state == 'running' ? _noop : null,
+    ),
+  );
+}
+
+Widget _stackItemScreen({String state = 'ready', StateKind? screenState}) {
+  const baseID = 'wo-base';
+  const topID = 'wo-top';
+  final items = [
+    contract.FactoryStackMergeItem(
+      itemID: baseID,
+      title: 'Search remembers its filters',
+      number: 16,
+    ),
+    contract.FactoryStackMergeItem(
+      itemID: topID,
+      title: 'Filters can be shared',
+      number: 17,
+    ),
+  ];
+  contract.FactoryCompletion completion(String stackState, {String? reason}) =>
+      contract.FactoryCompletion.fromJson({
+        'status': 'open',
+        'stack': {
+          'id': 'stack-1',
+          'by': 'alice',
+          'at': shellNow.toIso8601String(),
+          'strategy': 'squash',
+          'items': [for (final each in items) each.toJson()],
+          'revision': 1,
+          'state': stackState,
+          'reason': ?reason,
+        },
+      });
+  final checks = [
+    for (var i = 0; i < 13; i++)
+      factoryCheck(
+        name: 'check-$i',
+        conclusion: i < 11 ? 'success' : 'pending',
+        status: i < 11 ? 'completed' : 'in_progress',
+      ),
+  ];
+  final bottom = state == 'ready' || state == 'bottom';
+  final base = factoryItem(
+    id: baseID,
+    title: 'Search remembers its filters',
+    state: bottom ? 'ready' : 'closed',
+    prs: [factoryPR(number: 16, headSHA: 'head-a')],
+    rounds: [factoryRound(number: 1, ci: factoryCI(checks: checks))],
+    completion: bottom ? null : completion('merged'),
+  );
+  final top = factoryItem(
+    id: topID,
+    title: 'Filters can be shared',
+    state: 'ready',
+    needs: [baseID],
+    stack: _stackOf([baseID]),
+    prs: [
+      factoryPR(
+        number: 17,
+        headSHA: 'head-b',
+        baseRef: 'marshal/factory/8daf8119',
+      ),
+    ],
+    rounds: [factoryRound(number: 1, ci: factoryCI(checks: checks))],
+    completion: switch (state) {
+      'running' => completion('waiting'),
+      'stopped' => completion(
+        'stopped',
+        reason: 'The rebase met a conflict in filters.dart.',
+      ),
+      _ => null,
+    },
+  );
+  final all = [base, top];
+  final view = wmodel.WorkItemView.of(
+    'local',
+    state == 'bottom' ? base : top,
+    items: all,
+    status: state == 'running'
+        ? factoryStatusOf(topID, waitingOn: 'checks')
+        : null,
+  );
+  return WorkItemScreen(
+    item: view,
+    state: screenState,
+    now: shellNow,
+    onOpenItem: (_) {},
+    stackMergeFor: (id) => StackMergeModel(
+      itemID: id,
+      initialPreview: _stackPreview(),
+      preview: (_) async => _stackPreview(),
+      merge: (_) async =>
+          const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
+    ),
+    onStopStack: (_) async {},
+  );
+}
 
 /// The need itself, whose own finish names the work its merge unblocks.
 Widget _needWithDependents({StateKind? state}) => _workItemScreen(
@@ -13469,6 +14079,7 @@ Widget _inferenceOrder({
   bool quick = false,
   bool quickNone = false,
   bool quickNoModels = false,
+  contract.ProviderDay? day,
 }) {
   // The reviews side has no model on this machine (picture 2); its pool is
   // named 'reviews' in the fixture, and 'factory' when the two share a pool.
@@ -13509,6 +14120,7 @@ Widget _inferenceOrder({
     state: state,
     side: side,
     choices: choices,
+    plans: day == null ? null : inferencePlans(shellNow, day: day),
     externalAgents: agent ? {'claude': claudeAgent} : const {},
     routing: quick || quickNone || quickNoModels
         ? _quickRouting(chosen: quick, withModels: !quickNoModels)
@@ -15076,6 +15688,76 @@ Widget _workerAskPanel({required bool question}) {
 Widget _floorScreen({StateKind? state}) =>
     _floorWith(_floorModel(), state: state);
 
+/// A Work list whose Ready group holds one ready stack, in its box with the
+/// one *Merge stack* button (factory-merge-stack M13).
+Widget _floorStack({StateKind? state}) {
+  final base = factoryItem(
+    id: 'wo-base',
+    title: 'Search remembers its filters',
+    state: 'ready',
+    project: '/home/u/marshal',
+    prs: [factoryPR(number: 16, headSHA: 'head-a')],
+    updatedAt: shellNow.subtract(const Duration(hours: 2)),
+  );
+  final top = factoryItem(
+    id: 'wo-top',
+    title: 'Filters can be shared',
+    state: 'ready',
+    project: '/home/u/marshal',
+    needs: const ['wo-base'],
+    stack: _stackOf(['wo-base']),
+    prs: [
+      factoryPR(
+        number: 17,
+        headSHA: 'head-b',
+        baseRef: 'marshal/factory/8daf8119',
+      ),
+    ],
+    updatedAt: shellNow.subtract(const Duration(hours: 1)),
+  );
+  final statuses = {
+    ('strix', base.id): factoryStatusOf(
+      base.id,
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 2)),
+    ),
+    ('strix', top.id): factoryStatusOf(
+      top.id,
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 1)),
+    ),
+  };
+  final model = buildFloorModel(
+    items: [(host: 'strix', item: base), (host: 'strix', item: top)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    queueHost: 'strix',
+    statuses: statuses,
+    now: shellNow,
+  );
+  return _floorWith(
+    model,
+    state: state,
+    statuses: statuses,
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 0,
+      lanes: 3,
+      lostRecent: Duration.zero,
+    ),
+    stackMergeFor: (host, id) => StackMergeModel(
+      itemID: id,
+      initialPreview: _stackPreview(),
+      preview: (_) async => _stackPreview(),
+      merge: (_) async =>
+          const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
+    ),
+  );
+}
+
 /// A Floor row carrying [count] signals, for the signal-chip fixtures.
 Widget _floorSignals({int count = 1, FloorHealthLine? health}) {
   final item = factoryItem(
@@ -15361,12 +16043,14 @@ Widget _floorWith(
   FloorRange timelineRange = FloorRange.twelveHours,
   VoidCallback? onRetryTimeline,
   String? chainItem,
+  StackMergeModel? Function(String host, String itemID)? stackMergeFor,
 }) => FloorScreen(
   model: model,
   now: shellNow,
   seen: seen,
   inference: inference,
   groups: groups ?? floorGroupsOf(model, shellNow, statuses: statuses),
+  stackMergeFor: stackMergeFor,
   onApproveTogether: onApproveTogether,
   foldOverrides: foldOverrides,
   health:

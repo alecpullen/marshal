@@ -1625,6 +1625,183 @@ void main() {
       expect(row.nowLine, 'Ship it?');
     });
   });
+
+  test('ready items that build on each other stand together in one stack', () {
+    final base = factoryItem(
+      id: 'item-base',
+      title: 'The base',
+      state: 'ready',
+      updatedAt: now.subtract(const Duration(hours: 5)),
+    );
+    final top = factoryItem(
+      id: 'item-top',
+      title: 'The top',
+      state: 'ready',
+      needs: ['item-base'],
+      stack: FactoryStack.fromJson({
+        'baseBranch': 'factory/item-base',
+        'kind': 'need',
+        'state': 'stacked',
+        'needs': [
+          {'itemId': 'item-base', 'headSha': 'head', 'merged': false},
+        ],
+      }),
+      updatedAt: now.subtract(const Duration(hours: 3)),
+    );
+    final other = factoryItem(
+      id: 'item-other',
+      title: 'Another',
+      state: 'ready',
+      updatedAt: now.subtract(const Duration(hours: 4)),
+    );
+    final orders = ordersOf([
+      (host: 'strix', item: top),
+      (host: 'strix', item: other),
+      (host: 'strix', item: base),
+    ]);
+    final statuses = {
+      for (final order in orders)
+        ('strix', order.item.id): statusOf(
+          id: order.item.id,
+          waitingOn: 'person',
+          waitingSince: now
+              .subtract(const Duration(hours: 1))
+              .toIso8601String(),
+        ),
+    };
+    final group = floorListGroups(
+      orders,
+      statuses,
+      FloorGrouping.waitingOn,
+      now,
+    ).singleWhere((group) => group.key == floorReadyGroupKey);
+
+    expect(group.rows.map((row) => row.order.item.id), [
+      'item-base',
+      'item-top',
+      'item-other',
+    ]);
+    expect(group.stacks, hasLength(1));
+    expect(group.stacks.single.map((row) => row.order.item.id), [
+      'item-base',
+      'item-top',
+    ]);
+  });
+
+  test('a running stack stands together wherever its rows are listed', () {
+    const mergeItems = [
+      FactoryStackMergeItem(itemID: 'item-base', title: 'The base', number: 16),
+      FactoryStackMergeItem(itemID: 'item-top', title: 'The top', number: 17),
+    ];
+    FactoryCompletion stackOn(String state, {String status = 'open'}) =>
+        FactoryCompletion.fromJson({
+          'status': status,
+          'stack': {
+            'id': 'stack-1',
+            'by': 'alice',
+            'at': '2026-12-12T10:00:00Z',
+            'strategy': 'squash',
+            'items': [for (final each in mergeItems) each.toJson()],
+            'revision': 1,
+            'state': state,
+          },
+        });
+    final base = factoryItem(
+      id: 'item-base',
+      title: 'The base',
+      state: 'merged',
+      completion: stackOn('merged', status: 'complete'),
+      prs: [factoryPR(number: 16, state: 'merged')],
+      updatedAt: now.subtract(const Duration(hours: 5)),
+    );
+    final top = factoryItem(
+      id: 'item-top',
+      title: 'The top',
+      state: 'ready',
+      needs: ['item-base'],
+      completion: stackOn('merging'),
+      prs: [factoryPR(number: 17)],
+      updatedAt: now.subtract(const Duration(hours: 3)),
+    );
+    final orders = ordersOf([
+      (host: 'strix', item: base),
+      (host: 'strix', item: top),
+    ]);
+    final statuses = {
+      ('strix', 'item-base'): statusOf(id: 'item-base', waitingOn: 'none'),
+      ('strix', 'item-top'): statusOf(id: 'item-top', waitingOn: 'checks'),
+    };
+    final groups = floorListGroups(
+      orders,
+      statuses,
+      FloorGrouping.waitingOn,
+      now,
+    );
+    final stacked = groups.where((group) => group.stacks.isNotEmpty).single;
+    expect(stacked.key, floorChecksGroupKey);
+    expect(stacked.stacks.single.map((row) => row.order.item.id), [
+      'item-base',
+      'item-top',
+    ]);
+    expect(stacked.rows.map((row) => row.order.item.id), [
+      'item-base',
+      'item-top',
+    ]);
+    // The group counts and colours by its own rows: the merged base the box
+    // brought in is neither counted in the heading nor colours it.
+    expect(stacked.ownRows.map((row) => row.order.item.id), ['item-top']);
+    expect(stacked.count, 1);
+    // The phone's column grouping keeps the same box, and puts it under the
+    // item that has not merged, not inside the folded *Merged today* group.
+    final column = floorColumnGroups(groups)
+        .where((group) => group.stacks.isNotEmpty)
+        .single;
+    expect(column.key, floorWorkingGroupKey);
+    expect(column.stacks.single.map((row) => row.order.item.id), [
+      'item-base',
+      'item-top',
+    ]);
+    expect(column.ownRows.map((row) => row.order.item.id), ['item-top']);
+    expect(column.count, 1);
+  });
+
+  test('a stack across two submissions stays in each programme', () {
+    FactoryItem ready(String id, String title, {String? needs}) => factoryItem(
+      id: id,
+      title: title,
+      state: 'ready',
+      needs: needs == null ? const [] : [needs],
+      submission: FactorySubmissionRef(
+        id: id == 'item-base' ? 'sub-base' : 'sub-top',
+        title: id == 'item-base' ? 'The base' : 'The top',
+        position: 1,
+        size: 1,
+      ),
+    );
+    final base = ready('item-base', 'The base');
+    final top = ready('item-top', 'The top', needs: 'item-base');
+    final orders = ordersOf([
+      (host: 'strix', item: base),
+      (host: 'strix', item: top),
+    ]);
+    final statuses = {
+      ('strix', 'item-base'): statusOf(id: 'item-base', waitingOn: 'person'),
+      ('strix', 'item-top'): statusOf(id: 'item-top', waitingOn: 'person'),
+    };
+    final groups = floorListGroups(
+      orders,
+      statuses,
+      FloorGrouping.programme,
+      now,
+    );
+    expect(groups.map((group) => group.key), [
+      'programme:sub-base',
+      'programme:sub-top',
+    ]);
+    expect(groups.first.rows.single.order.item.id, 'item-base');
+    expect(groups.last.rows.single.order.item.id, 'item-top');
+    expect(groups.every((group) => group.stacks.isEmpty), isTrue);
+  });
 }
 
 /// The `waitingOn` word an item of these fixtures would be served, from what

@@ -46,10 +46,13 @@ enum LoadingShape {
 /// The one action a state offers: "Try again", "Start an agent".
 @immutable
 class StateAction {
-  const StateAction(this.label, {required this.onTap});
+  const StateAction(this.label, {required this.onTap, this.enabled = true});
 
   final String label;
   final VoidCallback onTap;
+
+  /// Whether the action can be taken right now; false draws it disabled.
+  final bool enabled;
 }
 
 /// The only way loading, empty, stale, error, unavailable and planned are

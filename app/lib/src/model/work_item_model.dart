@@ -1961,6 +1961,7 @@ List<Ask> asksOf(
   FactoryItemStatus? status,
   DateTime? now,
   MergePhase? merge,
+  FactoryItemStatus? Function(String itemID)? statusOf,
 }) {
   final asks = <Ask>[];
   final thread = threadOfItem(host, item, held: held);
@@ -2262,12 +2263,12 @@ List<Ask> asksOf(
       items: items,
       ready: (each) => each.id == item.id
           ? isListedReady(item, status)
-          : isListedReady(each, null),
+          : isListedReady(each, statusOf?.call(each.id)),
     );
     final progress = stackProgressOf(
       item,
       items: items,
-      status: (id) => id == item.id ? status : null,
+      status: statusOf ?? (id) => id == item.id ? status : null,
     );
     final stackRunning = progress?.state == StackProgressState.running;
     final stackCount = stack.length;
@@ -4816,6 +4817,7 @@ class WorkItemView {
     CallerState callerState = CallerState.loading,
     MergePhase? merge,
     FactorySecondLook? secondLook,
+    FactoryItemStatus? Function(String itemID)? statusOf,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -4972,6 +4974,7 @@ class WorkItemView {
         held: held,
         status: status,
         merge: merge,
+        statusOf: statusOf,
       ),
       // The requests this item's workers are parked on, as the bridge's
       // derived status reports them. The page answers one where the item is
@@ -4989,7 +4992,7 @@ class WorkItemView {
       stackProgress: stackProgressOf(
         item,
         items: items,
-        status: (id) => id == item.id ? status : null,
+        status: statusOf ?? (id) => id == item.id ? status : null,
       ),
       runActive: runActiveOfItem(item),
       activeMerge: activeMergeOf(item),

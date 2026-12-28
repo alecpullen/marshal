@@ -714,31 +714,33 @@ class _FloorListView extends StatelessWidget {
     final rows = <Widget>[];
     for (final (index, row) in stack.indexed) {
       final number = _prNumber(row);
+      final progressLine = running && progress != null
+          ? progress.rows
+                .where((each) => each.itemID == row.order.item.id)
+                .firstOrNull
+                ?.line
+          : null;
       final String stackSentence;
-      if (running && progress != null && index < progress.rows.length) {
-        stackSentence = '${progress.rows[index].line} \u00B7 #$number';
+      if (progressLine != null) {
+        stackSentence = '$progressLine \u00B7 #$number';
       } else if (index == 0) {
         stackSentence = 'Merges first \u00B7 #$number';
       } else {
         stackSentence = 'Built on the one above \u00B7 #$number';
       }
-      final inner = _decorateRow(
-        context,
-        row,
-        _row(
-          context,
-          row,
-          narrow: narrow,
-          sentenceOverride: stackSentence,
-          hideActions: true,
-        ),
-      );
+      // The row's own decoration is drawn by `_row` already; only its identity
+      // stays a plain widget key here, because the GlobalKeys live on the
+      // box's live wrapper (`wrap`), never inside a box that may be leaving.
       rows.add(
         KeyedSubtree(
-          key:
-              rowKey?.call(row) ??
-              ValueKey((row.order.host, row.order.item.id)),
-          child: KeyedSubtree(key: scrollKey?.call(row), child: inner),
+          key: ValueKey((row.order.host, row.order.item.id)),
+          child: _row(
+            context,
+            row,
+            narrow: narrow,
+            sentenceOverride: stackSentence,
+            hideActions: true,
+          ),
         ),
       );
       if (index < stack.length - 1) {
@@ -782,6 +784,14 @@ class _FloorListView extends StatelessWidget {
             foot,
           ],
         ),
+      ),
+      // The box's live copy alone carries the first row's GlobalKeys, so a
+      // box that dissolves never keeps them beside the plain rows it becomes.
+      wrap: (child) => KeyedSubtree(
+        key:
+            rowKey?.call(stack.first) ??
+            ValueKey((stack.first.order.host, stack.first.order.item.id)),
+        child: KeyedSubtree(key: scrollKey?.call(stack.first), child: child),
       ),
     );
   }

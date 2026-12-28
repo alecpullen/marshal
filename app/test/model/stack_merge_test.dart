@@ -143,6 +143,18 @@ void main() {
       final b = _ready(_b, needs: [_a], repo: 'repo-2');
       expect(readyStackOf(a, items: [a, b], ready: _isReady), isEmpty);
     });
+
+    test('a dependent that is not ready leaves the ready part intact', () {
+      final a = _ready(_a);
+      final b = _ready(_b, needs: [_a]);
+      final c = _ready(_c, needs: [_b]);
+      final stack = readyStackOf(
+        a,
+        items: [a, b, c],
+        ready: (each) => each.id != _c && _isReady(each),
+      );
+      expect(stack.map((each) => each.id), [_a, _b]);
+    });
   });
 
   group('stackProgressOf', () {
@@ -275,6 +287,73 @@ void main() {
         progress.rows.first.state,
         FactoryStackMergeState.factoryStackMergeWaiting,
       );
+    });
+
+    test('the next item names its wait from another item\'s page', () {
+      final checks = [
+        for (var i = 0; i < 13; i++)
+          factoryCheck(
+            name: 'check-$i',
+            conclusion: i < 11 ? 'success' : 'pending',
+            status: i < 11 ? 'completed' : 'in_progress',
+          ),
+      ];
+      final a = _stacked(
+        _a,
+        stack: shared,
+        state: FactoryStackMergeState.factoryStackMergeMerged,
+      );
+      final b = _stacked(
+        _b,
+        stack: shared,
+        rounds: [factoryRound(number: 1, ci: factoryCI(checks: checks))],
+      );
+      // The merged item's page holds only its own status.
+      final progress = stackProgressOf(
+        a,
+        items: [a, b],
+        status: (id) => id == _a
+            ? FactoryItemStatus(
+                itemID: _a,
+                retryNeedsRounds: false,
+                unpushed: 0,
+                unpushedKnown: false,
+                observedAt: '',
+                waitingOn: 'none',
+                waitingSince: DateTime.utc(1).toIso8601String(),
+              )
+            : null,
+      )!;
+      expect(progress.line, 'Merged 1 of 2. Waiting for checks on #17.');
+      expect(progress.sentence, contains('Waiting for checks on #17'));
+    });
+
+    test('no checks reported yet is a checks wait, not a rebase', () {
+      final a = _stacked(
+        _a,
+        stack: shared,
+        state: FactoryStackMergeState.factoryStackMergeMerged,
+      );
+      final b = _stacked(_b, stack: shared);
+      final progress = stackProgressOf(
+        b,
+        items: [a, b],
+        status: (id) => id == _b
+            ? FactoryItemStatus(
+                itemID: _b,
+                retryNeedsRounds: false,
+                unpushed: 0,
+                unpushedKnown: false,
+                observedAt: '',
+                waitingOn: 'checks',
+                waitingSince: DateTime.utc(1).toIso8601String(),
+              )
+            : null,
+      )!;
+      expect(progress.rows.last.line, 'Waiting for checks.');
+      expect(progress.line, 'Merged 1 of 2. Waiting for checks on #17.');
+      expect(progress.sentence, contains('Waiting for checks on #17'));
+      expect(progress.sentence, isNot(contains('Rebasing')));
     });
   });
 

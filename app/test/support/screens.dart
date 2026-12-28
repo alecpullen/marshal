@@ -5437,7 +5437,7 @@ final screens = <ScreenCase>[
     name: 'floor · a ready stack',
     ready: () => _floorStack(),
     states: {
-      for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+      for (final kind in requiredStates) kind: () => _floorStack(state: kind),
     },
   ),
   // A Floor row with one signal, and one with three (the third folded into
@@ -12134,38 +12134,54 @@ Widget _stackMergeSheet({StateKind? state, bool blocked = false}) {
     StateKind.empty => state,
     _ => null,
   };
+  final Widget body;
   if (available != null) {
-    return Padding(
-      padding: const EdgeInsets.all(Space.s16),
-      child: switch (available) {
-        StateKind.loading => const StateMessage.loading(
-          shape: LoadingShape.rows,
-          lines: 2,
+    body = switch (available) {
+      StateKind.loading => StackMergeSheet(
+        model: StackMergeModel(
+          itemID: 'wo-top',
+          initialLoading: true,
+          preview: (_) async => _stackPreview(blocked: blocked),
+          merge: (_) async =>
+              const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
         ),
-        StateKind.stale => const StateMessage.stale(age: '4m'),
-        StateKind.error => StateMessage.error(
-          message: 'The stack preview could not be read.',
-          retry: StateAction('Try again', onTap: _noop),
+      ),
+      StateKind.stale => const Padding(
+        padding: EdgeInsets.all(Space.s16),
+        child: StateMessage.stale(age: '4m'),
+      ),
+      StateKind.error => StackMergeSheet(
+        model: StackMergeModel(
+          itemID: 'wo-top',
+          initialFailure: 'The stack preview could not be read.',
+          preview: (_) async => _stackPreview(blocked: blocked),
+          merge: (_) async =>
+              const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
         ),
-        StateKind.unavailable => const StateMessage.unavailable(
-          host: 'studio-box',
-          lastSeen: '4m',
-        ),
-        StateKind.unauthorized => const StateMessage.unauthorized(
-          host: 'studio-box',
-        ),
-        StateKind.empty ||
-        StateKind.planned => StateMessage.empty(message: noStackMergeRoute),
-      },
+      ),
+      StateKind.unavailable => const Padding(
+        padding: EdgeInsets.all(Space.s16),
+        child: StateMessage.unavailable(host: 'studio-box', lastSeen: '4m'),
+      ),
+      StateKind.unauthorized => const Padding(
+        padding: EdgeInsets.all(Space.s16),
+        child: StateMessage.unauthorized(host: 'studio-box'),
+      ),
+      StateKind.empty || StateKind.planned => Padding(
+        padding: const EdgeInsets.all(Space.s16),
+        child: StateMessage.empty(message: noStackMergeRoute),
+      ),
+    };
+  } else {
+    final model = StackMergeModel(
+      itemID: 'wo-top',
+      initialPreview: _stackPreview(blocked: blocked),
+      preview: (_) async => _stackPreview(blocked: blocked),
+      merge: (_) async =>
+          const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
     );
+    body = StackMergeSheet(model: model);
   }
-  final model = StackMergeModel(
-    itemID: 'wo-top',
-    initialPreview: _stackPreview(blocked: blocked),
-    preview: (_) async => _stackPreview(blocked: blocked),
-    merge: (_) async =>
-        const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
-  );
   return Center(
     child: ConstrainedBox(
       constraints: const BoxConstraints(
@@ -12176,7 +12192,7 @@ Widget _stackMergeSheet({StateKind? state, bool blocked = false}) {
         level: SurfaceLevel.card,
         radius: Radii.panel,
         padding: EdgeInsets.zero,
-        child: StackMergeSheet(model: model),
+        child: body,
       ),
     ),
   );
@@ -15422,7 +15438,7 @@ Widget _floorScreen({StateKind? state}) =>
 
 /// A Work list whose Ready group holds one ready stack, in its box with the
 /// one *Merge stack* button (factory-merge-stack M13).
-Widget _floorStack() {
+Widget _floorStack({StateKind? state}) {
   final base = factoryItem(
     id: 'wo-base',
     title: 'Search remembers its filters',
@@ -15469,14 +15485,16 @@ Widget _floorStack() {
     statuses: statuses,
     now: shellNow,
   );
-  return FloorScreen(
-    model: model,
-    now: shellNow,
-    groups: floorListGroups(
-      model.allOrders,
-      statuses,
-      FloorGrouping.waitingOn,
-      shellNow,
+  return _floorWith(
+    model,
+    state: state,
+    statuses: statuses,
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 0,
+      lanes: 3,
+      lostRecent: Duration.zero,
     ),
     stackMergeFor: (host, id) => StackMergeModel(
       itemID: id,
@@ -15485,20 +15503,6 @@ Widget _floorStack() {
       merge: (_) async =>
           const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
     ),
-    health: const FloorHealthLine(
-      scheduler: 'running',
-      lostNow: 0,
-      lanesBusy: 0,
-      lanes: 3,
-      lostRecent: Duration.zero,
-    ),
-    onRetry: () {},
-    onNewWorkOrder: () {},
-    onSelectOrder: (_, _) {},
-    onSelectProject: (_) {},
-    onSelectHost: (_) {},
-    onAttachTui: (_) {},
-    onOpenTranscript: (_, _) {},
   );
 }
 
@@ -15787,12 +15791,14 @@ Widget _floorWith(
   FloorRange timelineRange = FloorRange.twelveHours,
   VoidCallback? onRetryTimeline,
   String? chainItem,
+  StackMergeModel? Function(String host, String itemID)? stackMergeFor,
 }) => FloorScreen(
   model: model,
   now: shellNow,
   seen: seen,
   inference: inference,
   groups: groups ?? floorGroupsOf(model, shellNow, statuses: statuses),
+  stackMergeFor: stackMergeFor,
   onApproveTogether: onApproveTogether,
   foldOverrides: foldOverrides,
   health:

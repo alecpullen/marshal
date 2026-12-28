@@ -229,6 +229,7 @@ class NowAskDesk {
       status: status,
       now: _now,
       merge: order.merge,
+      statusOf: (id) => _statuses[(order.host, id)],
     );
   }
 

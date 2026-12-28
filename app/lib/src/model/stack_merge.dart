@@ -3,10 +3,13 @@
 // running stack stands are all read from the items and their statuses here, so
 // the screens draw facts instead of inventing them.
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../client/contract.g.dart';
 import '../client/transport.dart' show BridgeFailure;
+import 'factory_store.dart' show FactoryStore;
 import 'fleet_store.dart' show describeFailure;
 import 'merge_phase.dart' show itemIsMerged;
 import 'merge_order.dart' show shortItemID;
@@ -89,13 +92,17 @@ List<FactoryItem> readyStackOf(
       if (inStack.add(needID)) down.add(needID);
     }
   }
-  // Up: ready items built on any row whose every unmerged need is a row.
+  // Up: ready items built on any row whose every unmerged need is a row. A
+  // dependent that is not ready is left out rather than emptying those below
+  // it: the stack of what is ready can still be merged.
   var changed = true;
   while (changed) {
     changed = false;
     for (final other in items) {
       if (inStack.contains(other.id)) continue;
-      if (other.state != 'ready' || !sameRepo(other)) continue;
+      if (other.state != 'ready' || !sameRepo(other) || !ready(other)) {
+        continue;
+      }
       final needs = unmergedNeedsOf(other, items: items);
       if (needs.isEmpty) continue;
       var builtOnRow = false;
@@ -241,7 +248,7 @@ class StackProgress {
           return 'Waiting for checks on #${next.number}. It then merges by '
               'itself.';
         }
-        if (line.startsWith('Rebasing') || line.startsWith('Rebased')) {
+        if (line.startsWith('Rebasing')) {
           return 'Rebasing #${next.number}. It then merges by itself.';
         }
         return 'Merging #${next.number}.';
@@ -329,9 +336,12 @@ StackProgress? stackProgressOf(
     final passedChecks = each == null
         ? (passed: 0, total: 0)
         : stackChecksOf(each);
-    final waitingOn = (status?.call(entry.itemID)?.waitingOn ?? '')
-        .trim()
-        .toLowerCase();
+    final waitingOn = _waitingOnOf(
+      each,
+      (status?.call(entry.itemID)?.waitingOn ?? '').trim().toLowerCase(),
+      index: index,
+      firstUnmerged: firstUnmerged,
+    );
     String line;
     switch (state) {
       case FactoryStackMergeState.factoryStackMergeMerged:
@@ -346,11 +356,7 @@ StackProgress? stackProgressOf(
             : (reason.isNotEmpty ? reason : 'Stopped with the stack.');
       case FactoryStackMergeState.factoryStackMergeMerging:
         final checks = waitingOn == 'checks' || waitingOn == 'forge';
-        final rebasing =
-            waitingOn == 'worker' &&
-            (each?.effects.isNotEmpty ?? false) &&
-            (each?.effects.last.kind == 'restack' ||
-                each?.effects.last.kind == 'update');
+        final rebasing = waitingOn == 'worker';
         if (checks) {
           line = _checksLine(passedChecks, index > 0);
         } else if (rebasing) {
@@ -365,12 +371,8 @@ StackProgress? stackProgressOf(
           line = 'Waiting for its turn.';
         } else if (waitingOn == 'checks' || waitingOn == 'forge') {
           line = _checksLine(passedChecks, index > 0);
-        } else if (waitingOn == 'worker' && index > 0) {
+        } else if (waitingOn == 'worker') {
           line = 'Rebasing onto the target branch. Its checks come next.';
-        } else if (index > 0) {
-          final previous = stack.items[index - 1];
-          line =
-              'Waits for ${previous.title.trim().isEmpty ? '#${previous.number}' : '\u201C${previous.title.trim()}\u201D'} to merge.';
         } else {
           line = 'Merging.';
         }
@@ -407,9 +409,31 @@ StackProgress? stackProgressOf(
   );
 }
 
+/// What an unmerged row waits for: the bridge's word when it served one, else
+/// read from the item itself so a page that holds only its own status still
+/// names the wait instead of guessing.
+String _waitingOnOf(
+  FactoryItem? each,
+  String waitingOn, {
+  required int index,
+  required bool firstUnmerged,
+}) {
+  if (waitingOn.isNotEmpty) return waitingOn;
+  if (each == null) return '';
+  if (each.effects.isNotEmpty) {
+    final kind = each.effects.last.kind;
+    if (kind == 'restack' || kind == 'update') return 'worker';
+  }
+  final checks = stackChecksOf(each);
+  if (checks.total > 0 && checks.passed < checks.total) return 'checks';
+  if (checks.total > 0) return 'merge';
+  if (firstUnmerged && index > 0) return 'checks';
+  return '';
+}
+
 String _checksLine(({int passed, int total}) checks, bool rebased) {
   final rebase = rebased ? 'Rebased without changes. ' : '';
-  if (checks.total <= 0) return '${rebase}Waiting for checks.';
+  if (checks.total <= 0) return 'Waiting for checks.';
   return '$rebase${checks.passed} of ${checks.total} checks passed.';
 }
 
@@ -460,7 +484,7 @@ String _progressLine({
           next.line.startsWith('Waiting for checks') ||
               next.line.contains('checks passed')
           ? 'Waiting for checks on #${next.number}.'
-          : next.line.startsWith('Rebasing') || next.line.startsWith('Rebased')
+          : next.line.startsWith('Rebasing')
           ? 'Rebasing #${next.number}.'
           : 'Merging #${next.number}.';
       return 'Merged $merged of $total. $phrase';
@@ -676,6 +700,41 @@ class StackMergeModel extends ChangeNotifier {
     super.dispose();
   }
 }
+
+/// Builds the sheet's model for an item's stack on [host]: it reads the
+/// preview from the host, sends the press, and sends an ordinary merge when
+/// one row is left. Every settled write refreshes the host's list so the item
+/// pages and the Work list follow the stack.
+StackMergeModel stackMergeModelFor(
+  FactoryStore factory,
+  String host,
+  String itemID,
+) => StackMergeModel(
+  itemID: itemID,
+  preview: (id) async {
+    final client = factory.clientFor(host);
+    if (client == null) throw StateError('The host is not reachable.');
+    return client.factoryStackPreview(id);
+  },
+  merge: (request) async {
+    final client = factory.clientFor(host);
+    if (client == null) throw StateError('The host is not reachable.');
+    final FactoryStackMergeAnswer answer;
+    if (request.items.length == 1) {
+      final entry = request.items.single;
+      final item = await factory.mergeAndComplete(
+        host,
+        entry.itemID,
+        strategy: request.strategy,
+      );
+      answer = FactoryStackMergeAnswer(id: request.requestID, items: [item]);
+    } else {
+      answer = await client.mergeFactoryStack(request);
+    }
+    unawaited(factory.refresh(host));
+    return answer;
+  },
+);
 
 /// What the sheet says on a host whose daemon has no stack-merge route.
 const noStackMergeRoute = 'Update Marshal on this host to merge a stack.';

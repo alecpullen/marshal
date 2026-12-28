@@ -1687,6 +1687,74 @@ void main() {
       'item-top',
     ]);
   });
+
+  test('a running stack stands together wherever its rows are listed', () {
+    const mergeItems = [
+      FactoryStackMergeItem(itemID: 'item-base', title: 'The base', number: 16),
+      FactoryStackMergeItem(itemID: 'item-top', title: 'The top', number: 17),
+    ];
+    FactoryCompletion stackOn(String state, {String status = 'open'}) =>
+        FactoryCompletion.fromJson({
+          'status': status,
+          'stack': {
+            'id': 'stack-1',
+            'by': 'alice',
+            'at': '2026-12-12T10:00:00Z',
+            'strategy': 'squash',
+            'items': [for (final each in mergeItems) each.toJson()],
+            'revision': 1,
+            'state': state,
+          },
+        });
+    final base = factoryItem(
+      id: 'item-base',
+      title: 'The base',
+      state: 'merged',
+      completion: stackOn('merged', status: 'complete'),
+      prs: [factoryPR(number: 16, state: 'merged')],
+      updatedAt: now.subtract(const Duration(hours: 5)),
+    );
+    final top = factoryItem(
+      id: 'item-top',
+      title: 'The top',
+      state: 'ready',
+      needs: ['item-base'],
+      completion: stackOn('merging'),
+      prs: [factoryPR(number: 17)],
+      updatedAt: now.subtract(const Duration(hours: 3)),
+    );
+    final orders = ordersOf([
+      (host: 'strix', item: base),
+      (host: 'strix', item: top),
+    ]);
+    final statuses = {
+      ('strix', 'item-base'): statusOf(id: 'item-base', waitingOn: 'none'),
+      ('strix', 'item-top'): statusOf(id: 'item-top', waitingOn: 'checks'),
+    };
+    final groups = floorListGroups(
+      orders,
+      statuses,
+      FloorGrouping.waitingOn,
+      now,
+    );
+    final stacked = groups.where((group) => group.stacks.isNotEmpty).single;
+    expect(stacked.stacks.single.map((row) => row.order.item.id), [
+      'item-base',
+      'item-top',
+    ]);
+    expect(stacked.rows.map((row) => row.order.item.id), [
+      'item-base',
+      'item-top',
+    ]);
+    // The phone's column grouping keeps the same box.
+    final column = floorColumnGroups(groups)
+        .where((group) => group.stacks.isNotEmpty)
+        .single;
+    expect(column.stacks.single.map((row) => row.order.item.id), [
+      'item-base',
+      'item-top',
+    ]);
+  });
 }
 
 /// The `waitingOn` word an item of these fixtures would be served, from what

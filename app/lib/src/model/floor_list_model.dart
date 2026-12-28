@@ -251,7 +251,7 @@ FloorListGroup? _setGroup(FloorListGroup group, FloorSet set) {
     mergedLine: group.mergedLine,
     stacks: [
       for (final stack in group.stacks)
-        if (stack.every(kept.contains)) stack,
+        if (stack.any(kept.contains)) stack,
     ],
   );
 }
@@ -418,7 +418,7 @@ class FloorListGroup {
       mergedLine: mergedLine,
       stacks: [
         for (final stack in stacks)
-          if (stack.every(kept.contains)) stack,
+          if (stack.any(kept.contains)) stack,
       ],
     );
   }
@@ -604,113 +604,121 @@ List<FloorListGroup> floorListGroups(
 }
 
 /// Fills each group's [FloorListGroup.stacks] and moves the rows of one stack
-/// next to each other at the place of the first: ready items that build on
-/// each other, and the items of a running stack wherever they are listed.
+/// next to each other at the place of the first listed row, across groups: a
+/// running stack's merged item and the next one stand together in the group
+/// that holds the first listed row, and ready items that build on each other
+/// stand together in *Ready to merge*.
 List<FloorListGroup> _withStacks(
   List<FloorListGroup> groups,
   List<FloorOrderSummary> orders,
   Map<(String, String), FactoryItemStatus> statuses,
 ) {
   final allItems = [for (final order in orders) order.item];
-  return [
-    for (final group in groups) _groupWithStacks(group, allItems, statuses),
-  ];
-}
-
-FloorListGroup _groupWithStacks(
-  FloorListGroup group,
-  List<FactoryItem> allItems,
-  Map<(String, String), FactoryItemStatus> statuses,
-) {
-  if (group.rows.length < 2) return group;
+  final runningIds = <String>{
+    for (final item in allItems)
+      if (_runningStackOf(item) case final running?) running.id,
+  };
   final keyOf = <FloorListRow, String>{};
   final orderOf = <String, List<String>>{};
-  final runningIds = {
-    for (final row in group.rows)
-      if (_runningStackOf(row.order.item) case final running?) running.id,
-  };
-  for (final row in group.rows) {
-    final item = row.order.item;
-    final own = item.completion?.stack;
-    final running = own != null && runningIds.contains(own.id)
-        ? own
-        : _runningStackOf(item);
-    if (running != null) {
-      final key = 'run:${running.id}';
-      keyOf[row] = key;
-      final ids = [for (final each in running.items) each.itemID];
-      orderOf.putIfAbsent(key, () => ids);
-      continue;
-    }
-    if (row.group == FloorWaitGroup.ready) {
-      final stack = readyStackOf(
-        item,
-        items: allItems,
-        ready: (each) =>
-            isListedReady(each, statuses[(row.order.host, each.id)]),
-      );
-      if (stack.length >= 2 && stack.any((each) => each.id == item.id)) {
-        final key = 'ready:${stack.map((each) => each.id).join(',')}';
+  for (final group in groups) {
+    for (final row in group.rows) {
+      final item = row.order.item;
+      final own = item.completion?.stack;
+      if (own != null && runningIds.contains(own.id)) {
+        final key = 'run:${own.id}';
         keyOf[row] = key;
-        orderOf.putIfAbsent(key, () => [for (final each in stack) each.id]);
+        orderOf.putIfAbsent(
+          key,
+          () => [for (final each in own.items) each.itemID],
+        );
+        continue;
+      }
+      if (row.group == FloorWaitGroup.ready) {
+        final stack = readyStackOf(
+          item,
+          items: allItems,
+          ready: (each) =>
+              isListedReady(each, statuses[(row.order.host, each.id)]),
+        );
+        if (stack.length >= 2 && stack.any((each) => each.id == item.id)) {
+          final key = 'ready:${stack.map((each) => each.id).join(',')}';
+          keyOf[row] = key;
+          orderOf.putIfAbsent(key, () => [for (final each in stack) each.id]);
+        }
       }
     }
   }
-  if (keyOf.isEmpty) return group;
-  final originalIndex = {
-    for (final (index, row) in group.rows.indexed) row: index,
-  };
-  final clusters = <String, List<FloorListRow>>{};
-  for (final row in group.rows) {
+  final originalIndex = <FloorListRow, int>{};
+  var at = 0;
+  for (final group in groups) {
+    for (final row in group.rows) {
+      originalIndex[row] = at++;
+    }
+  }
+  final clusterOf = <String, List<FloorListRow>>{};
+  for (final row in originalIndex.keys) {
     final key = keyOf[row];
     if (key == null) continue;
-    clusters.putIfAbsent(key, () => []).add(row);
-  }
-  final ordered = <FloorListRow>[];
-  final placed = <String>{};
-  for (final row in group.rows) {
-    final key = keyOf[row];
-    if (key == null) {
-      ordered.add(row);
-      continue;
-    }
-    if (!placed.add(key)) continue;
-    final cluster = [...clusters[key]!];
-    final ranks = orderOf[key] ?? const <String>[];
-    cluster.sort((a, b) {
-      final ai = ranks.indexOf(a.order.item.id);
-      final bi = ranks.indexOf(b.order.item.id);
-      if (ai >= 0 && bi >= 0 && ai != bi) return ai.compareTo(bi);
-      if (ai >= 0 && bi < 0) return -1;
-      if (ai < 0 && bi >= 0) return 1;
-      return originalIndex[a]!.compareTo(originalIndex[b]!);
-    });
-    ordered.addAll(cluster);
+    clusterOf.putIfAbsent(key, () => []).add(row);
   }
   // A cluster of one is no stack: keep the row where it was.
-  final stacks = [
-    for (final cluster in clusters.values)
-      if (cluster.length >= 2)
-        List<FloorListRow>.unmodifiable(
-          [...cluster]..sort((a, b) {
-            final ranks = orderOf[keyOf[a]!] ?? const <String>[];
-            final ai = ranks.indexOf(a.order.item.id);
-            final bi = ranks.indexOf(b.order.item.id);
-            if (ai >= 0 && bi >= 0 && ai != bi) return ai.compareTo(bi);
-            return originalIndex[a]!.compareTo(originalIndex[b]!);
-          }),
-        ),
-  ];
-  return FloorListGroup(
-    key: group.key,
-    title: group.title,
-    rows: List.unmodifiable(ordered),
-    unreadable: group.unreadable,
-    blockerLine: group.blockerLine,
-    progress: group.progress,
-    mergedLine: group.mergedLine,
-    stacks: List.unmodifiable(stacks),
-  );
+  final clusters = <String, List<FloorListRow>>{};
+  for (final entry in clusterOf.entries) {
+    if (entry.value.length < 2) continue;
+    final ranks = orderOf[entry.key] ?? const <String>[];
+    clusters[entry.key] = [...entry.value]
+      ..sort((a, b) {
+        final ai = ranks.indexOf(a.order.item.id);
+        final bi = ranks.indexOf(b.order.item.id);
+        if (ai >= 0 && bi >= 0 && ai != bi) return ai.compareTo(bi);
+        if (ai >= 0 && bi < 0) return -1;
+        if (ai < 0 && bi >= 0) return 1;
+        return originalIndex[a]!.compareTo(originalIndex[b]!);
+      });
+  }
+  if (clusters.isEmpty) return groups;
+  final targetGroup = <String, int>{};
+  for (final (index, group) in groups.indexed) {
+    for (final row in group.rows) {
+      final key = keyOf[row];
+      if (key != null && clusters.containsKey(key)) {
+        targetGroup.putIfAbsent(key, () => index);
+      }
+    }
+  }
+  final out = <FloorListGroup>[];
+  for (final (index, group) in groups.indexed) {
+    final rows = <FloorListRow>[];
+    final emitted = <String>{};
+    final stacks = <List<FloorListRow>>[];
+    for (final row in group.rows) {
+      final key = keyOf[row];
+      if (key == null || !clusters.containsKey(key)) {
+        rows.add(row);
+        continue;
+      }
+      if (targetGroup[key] != index || !emitted.add(key)) continue;
+      final cluster = clusters[key]!;
+      rows.addAll(cluster);
+      stacks.add(List<FloorListRow>.unmodifiable(cluster));
+    }
+    if (rows.isEmpty && group.unreadable.isEmpty && group.rows.isNotEmpty) {
+      continue;
+    }
+    out.add(
+      FloorListGroup(
+        key: group.key,
+        title: group.title,
+        rows: List.unmodifiable(rows),
+        unreadable: group.unreadable,
+        blockerLine: group.blockerLine,
+        progress: group.progress,
+        mergedLine: group.mergedLine,
+        stacks: List.unmodifiable(stacks),
+      ),
+    );
+  }
+  return out;
 }
 
 FactoryStackMerge? _runningStackOf(FactoryItem item) {
@@ -1400,75 +1408,83 @@ List<FloorListGroup> _byWaitingOn(
 /// The Waiting on groups as the list column draws them (studio-work-layout
 /// W3): Needs you, Stopped, Running, Ready to merge and Queued, then the
 /// folded ones. It takes [floorListGroups]' groups and only re-cuts them, so
-/// each row keeps the order it was given.
+/// each row keeps the order it was given and each stack stays one box.
 List<FloorListGroup> floorColumnGroups(List<FloorListGroup> groups) {
   final rows = [for (final group in groups) ...group.rows];
   final unreadable = [for (final group in groups) ...group.unreadable];
+  String cutOfRow(FloorListRow row) => switch (row.group) {
+    FloorWaitGroup.you => row.stopped ? floorStoppedGroupKey : floorYouGroupKey,
+    FloorWaitGroup.working || FloorWaitGroup.checks => floorWorkingGroupKey,
+    FloorWaitGroup.ready => floorReadyGroupKey,
+    FloorWaitGroup.queued => floorQueuedGroupKey,
+    FloorWaitGroup.held => floorHeldGroupKey,
+    FloorWaitGroup.paused => floorPausedGroupKey,
+    FloorWaitGroup.merged => floorMergedGroupKey,
+  };
+  final cutOf = <FloorListRow, String>{};
+  final stackOf = <FloorListRow, List<FloorListRow>>{};
+  for (final group in groups) {
+    for (final stack in group.stacks) {
+      if (stack.isEmpty) continue;
+      for (final row in stack) {
+        stackOf[row] = stack;
+        cutOf[row] = cutOfRow(row);
+      }
+      // A stack stands whole where its first listed row's cut is, so a
+      // running stack whose merged row names another group keeps its box.
+      final first = stack
+          .where((row) => rows.contains(row))
+          .fold<FloorListRow?>(null, (held, row) => held ?? row);
+      if (first != null) {
+        for (final row in stack) {
+          cutOf[row] = cutOfRow(first);
+        }
+      }
+    }
+  }
+  for (final row in rows) {
+    cutOf.putIfAbsent(row, () => cutOfRow(row));
+  }
   List<FloorListGroup> cut(
     String key,
-    String title,
-    bool Function(FloorListRow row) holds, {
+    String title, {
     List<FloorUnreadableRow> unreadable = const [],
   }) {
-    final held = [
-      for (final row in rows)
-        if (holds(row)) row,
-    ];
+    final held = <FloorListRow>[];
+    final stacks = <List<FloorListRow>>[];
+    final emitted = <List<FloorListRow>>{};
+    for (final row in rows) {
+      if (cutOf[row] != key) continue;
+      final stack = stackOf[row];
+      if (stack != null) {
+        if (!emitted.add(stack)) continue;
+        held.addAll(stack.where(rows.contains));
+        stacks.add(stack);
+      } else {
+        held.add(row);
+      }
+    }
     if (held.isEmpty && unreadable.isEmpty) return const [];
     return [
       FloorListGroup(
         key: key,
         title: title,
-        rows: held,
+        rows: List.unmodifiable(held),
         unreadable: unreadable,
+        stacks: List.unmodifiable(stacks),
       ),
     ];
   }
 
   return [
-    ...cut(
-      floorYouGroupKey,
-      'Needs you',
-      (row) => row.group == FloorWaitGroup.you && !row.stopped,
-      unreadable: unreadable,
-    ),
-    ...cut(
-      floorStoppedGroupKey,
-      'Stopped',
-      (row) => row.group == FloorWaitGroup.you && row.stopped,
-    ),
-    ...cut(
-      floorWorkingGroupKey,
-      'Running',
-      (row) =>
-          row.group == FloorWaitGroup.working ||
-          row.group == FloorWaitGroup.checks,
-    ),
-    ...cut(
-      floorReadyGroupKey,
-      'Ready to merge',
-      (row) => row.group == FloorWaitGroup.ready,
-    ),
-    ...cut(
-      floorQueuedGroupKey,
-      'Queued',
-      (row) => row.group == FloorWaitGroup.queued,
-    ),
-    ...cut(
-      floorHeldGroupKey,
-      heldGroupTitle,
-      (row) => row.group == FloorWaitGroup.held,
-    ),
-    ...cut(
-      floorPausedGroupKey,
-      'Paused',
-      (row) => row.group == FloorWaitGroup.paused,
-    ),
-    ...cut(
-      floorMergedGroupKey,
-      'Merged today',
-      (row) => row.group == FloorWaitGroup.merged,
-    ),
+    ...cut(floorYouGroupKey, 'Needs you', unreadable: unreadable),
+    ...cut(floorStoppedGroupKey, 'Stopped'),
+    ...cut(floorWorkingGroupKey, 'Running'),
+    ...cut(floorReadyGroupKey, 'Ready to merge'),
+    ...cut(floorQueuedGroupKey, 'Queued'),
+    ...cut(floorHeldGroupKey, heldGroupTitle),
+    ...cut(floorPausedGroupKey, 'Paused'),
+    ...cut(floorMergedGroupKey, 'Merged today'),
   ];
 }
 

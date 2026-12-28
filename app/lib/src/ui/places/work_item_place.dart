@@ -452,6 +452,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store.statusOf(host, item.id),
+      statusOf: (id) => store.statusOf(host, id),
       progress: store.progressOf(host, item.id),
       caller: store.callerOf(host),
       callerState: store.callerStateOf(host),
@@ -842,39 +843,8 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
   /// preview from the host, sends the press, and sends an ordinary merge when
   /// one row is left. Every settled write rereads the host's list so the item
   /// pages show where the stack stands at once.
-  StackMergeModel _stackMergeModel(String itemID) {
-    final host = widget.thread.host;
-    final store = widget.factory;
-    return StackMergeModel(
-      itemID: itemID,
-      preview: (id) async {
-        final client = store.clientFor(host);
-        if (client == null) throw StateError('The host is not reachable.');
-        return client.factoryStackPreview(id);
-      },
-      merge: (request) async {
-        final client = store.clientFor(host);
-        if (client == null) throw StateError('The host is not reachable.');
-        final FactoryStackMergeAnswer answer;
-        if (request.items.length == 1) {
-          final entry = request.items.single;
-          final item = await store.mergeAndComplete(
-            host,
-            entry.itemID,
-            strategy: request.strategy,
-          );
-          answer = FactoryStackMergeAnswer(
-            id: request.requestID,
-            items: [item],
-          );
-        } else {
-          answer = await client.mergeFactoryStack(request);
-        }
-        unawaited(store.refresh(host));
-        return answer;
-      },
-    );
-  }
+  StackMergeModel _stackMergeModel(String itemID) =>
+      stackMergeModelFor(widget.factory, widget.thread.host, itemID);
 
   /// Merges the reviewed pull request and completes the item. The identity is
   /// the item's own record of the reviewed pull request, resolved inside the

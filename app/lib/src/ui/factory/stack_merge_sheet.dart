@@ -196,7 +196,7 @@ class StackMergeSheet extends StatelessWidget {
                   ] else if (needers.isNotEmpty) ...[
                     const SizedBox(height: Space.s4),
                     Text(_goesFirst(needers), style: e.small.tint(e.muted)),
-                  ] else if (!off || model.canLeaveOff(row.itemID)) ...[
+                  ] else if (model.canLeaveOff(row.itemID)) ...[
                     const SizedBox(height: Space.s6),
                     Press(
                       onTap: () => model.toggle(row.itemID),

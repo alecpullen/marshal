@@ -147,40 +147,6 @@ StateKind queueFailureState({
 ///
 /// Everything the place reads from the Studio is a constructor argument; the
 /// services come from [StudioScope.of] (architecture.md §1, §6).
-/// The Work list's stack box sheet: it reads the preview from [host], sends
-/// the press, and sends an ordinary merge when one row is left. Every settled
-/// write refreshes the host's list so the box follows the stack.
-StackMergeModel _stackMergeModel(
-  FactoryStore factory,
-  String host,
-  String itemID,
-) => StackMergeModel(
-  itemID: itemID,
-  preview: (id) async {
-    final client = factory.clientFor(host);
-    if (client == null) throw StateError('The host is not reachable.');
-    return client.factoryStackPreview(id);
-  },
-  merge: (request) async {
-    final client = factory.clientFor(host);
-    if (client == null) throw StateError('The host is not reachable.');
-    final FactoryStackMergeAnswer answer;
-    if (request.items.length == 1) {
-      final entry = request.items.single;
-      final item = await factory.mergeAndComplete(
-        host,
-        entry.itemID,
-        strategy: request.strategy,
-      );
-      answer = FactoryStackMergeAnswer(id: request.requestID, items: [item]);
-    } else {
-      answer = await client.mergeFactoryStack(request);
-    }
-    unawaited(factory.refresh(host));
-    return answer;
-  },
-);
-
 class WorkPlace extends StatelessWidget {
   const WorkPlace({
     super.key,
@@ -507,7 +473,7 @@ class WorkPlace extends StatelessWidget {
           outlines: services.factory.outline,
           stackMergeFor: factory == null
               ? null
-              : (host, itemID) => _stackMergeModel(factory, host, itemID),
+              : (host, itemID) => stackMergeModelFor(factory, host, itemID),
           stackProgressFor: (row) => stackProgressOf(
             row.order.item,
             items: [for (final order in floorModel.allOrders) order.item],

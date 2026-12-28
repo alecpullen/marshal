@@ -1611,6 +1611,100 @@ void main() {
       expect(find.text('Merge stack (2)'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('a dissolving box does not duplicate a row key', (
+      tester,
+    ) async {
+      final items = [baseItem(), topItem()];
+      final model = floor(items, statuses: statuses(items));
+      final groups = floorGroupsOf(
+        model,
+        now,
+        statuses: {
+          for (final item in items)
+            ('strix', item.id): factoryStatusOf(item.id, waitingOn: 'person'),
+        },
+      );
+      await pumpKit(
+        tester,
+        FloorList(
+          groups: groups,
+          folded: const {},
+          onOpen: (_) {},
+          onAct: (_) {},
+          onToggleGroup: (_) {},
+          stackMergeFor: (_, _) => sheetModel(),
+        ),
+        width: 800,
+        height: 900,
+      );
+      expect(find.text('Built on each other'), findsOneWidget);
+      final plain = [
+        for (final group in groups)
+          FloorListGroup(key: group.key, title: group.title, rows: group.rows),
+      ];
+      await pumpKit(
+        tester,
+        FloorList(
+          groups: plain,
+          folded: const {},
+          onOpen: (_) {},
+          onAct: (_) {},
+          onToggleGroup: (_) {},
+          stackMergeFor: (_, _) => sheetModel(),
+        ),
+        width: 800,
+        height: 900,
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.takeException(), isNull);
+      expect(find.text('Built on each other'), findsNothing);
+    });
+
+    testWidgets('the keyboard moves through a box in row order', (
+      tester,
+    ) async {
+      final items = [baseItem(), topItem()];
+      final model = floor(items, statuses: statuses(items));
+      final groups = floorGroupsOf(
+        model,
+        now,
+        statuses: {
+          for (final item in items)
+            ('strix', item.id): factoryStatusOf(item.id, waitingOn: 'person'),
+        },
+      );
+      final opened = <String>[];
+      var selected = (host: 'strix', id: 'wo-base');
+      await pumpKit(
+        tester,
+        StatefulBuilder(
+          builder: (context, setState) => FloorList(
+            groups: groups,
+            folded: const {},
+            selected: selected,
+            onOpen: (row) {
+              final id = row.order.item.id;
+              opened.add(id);
+              setState(() => selected = (host: 'strix', id: id));
+            },
+            onAct: (_) {},
+            onToggleGroup: (_) {},
+            stackMergeFor: (_, _) => sheetModel(),
+          ),
+        ),
+        width: 800,
+        height: 900,
+      );
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+      await tester.pump();
+      expect(opened, ['wo-top']);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.pump();
+      expect(opened, ['wo-top', 'wo-base']);
+    });
   });
 }
 

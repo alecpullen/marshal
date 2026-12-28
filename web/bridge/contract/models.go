@@ -127,6 +127,8 @@ type ModelSlots struct {
 // the model's controls.
 type DiscoveredModel struct {
 	ID              string   `json:"id"`
+	Name            string   `json:"name,omitempty"`
+	Build           string   `json:"build,omitempty"`
 	ContextWindow   int      `json:"contextWindow,omitempty"`
 	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
 	ThinkingLevels  []string `json:"thinkingLevels,omitempty"`

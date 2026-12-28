@@ -1369,6 +1369,11 @@ func (s *Server) threadList(w http.ResponseWriter, _ *http.Request) {
 	recs := svc.store.List()
 	out := contract.ThreadList{Threads: make([]contract.Thread, 0, len(recs)), Host: s.coordinatorHost(), Watch: s.watchAsk()}
 	for _, rec := range recs {
+		// A thread of unlisted projects is not shown; a Factory watch thread
+		// names no project and is always listed (remove-project R4).
+		if !s.threadListed(rec) {
+			continue
+		}
 		out.Threads = append(out.Threads, s.threadView(rec))
 	}
 	sort.SliceStable(out.Threads, func(i, j int) bool {
@@ -1761,9 +1766,21 @@ func (s *Server) threadDelete(w http.ResponseWriter, r *http.Request) {
 		writeThreadError(w, err)
 		return
 	}
-	if len(rec.ItemIDs) > 0 {
-		writeThreadError(w, errThreadSubmitted)
-		return
+	// A thread is refused deletion only while an item it submitted is still
+	// open: once every one is closed or discarded it can go (remove-project
+	// R10).
+	for _, itemID := range rec.ItemIDs {
+		if s.factory == nil {
+			continue
+		}
+		item, ierr := s.factory.Get(itemID)
+		if ierr != nil {
+			continue
+		}
+		if item.State != "closed" && item.State != "discarded" {
+			writeThreadError(w, errThreadSubmitted)
+			return
+		}
 	}
 	if stored, ok, rerr := svc.store.Ready(id); rerr == nil && ok && stored.Card.Press != "" {
 		writeThreadError(w, errThreadSubmitted)

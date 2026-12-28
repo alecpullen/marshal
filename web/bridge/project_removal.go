@@ -161,6 +161,50 @@ func (s *Server) listedRoot(root string) bool {
 	return false
 }
 
+// filterListedItems drops the items whose project is not listed, keeping any
+// unlisted item a listed one needs so the edge still resolves.
+func (s *Server) filterListedItems(items []FactoryItem) []FactoryItem {
+	if len(items) == 0 {
+		return items
+	}
+	all := make(map[string]FactoryItem, len(items))
+	keep := make(map[string]bool, len(items))
+	for _, item := range items {
+		all[item.ID] = item
+		if s.itemListed(item) {
+			keep[item.ID] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for id := range keep {
+			for _, need := range all[id].Needs {
+				if _, exists := all[need]; exists && !keep[need] {
+					keep[need] = true
+					changed = true
+				}
+			}
+		}
+	}
+	out := make([]FactoryItem, 0, len(keep))
+	for _, item := range items {
+		if keep[item.ID] {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// projectListsChanged tells clients to read the project-scoped lists again
+// after a project is removed or added back: the threads and the factory
+// list, which show and hide work with it.
+func (s *Server) projectListsChanged() {
+	s.threadUpdated()
+	if s.fleet != nil {
+		s.fleet.emit(contract.FactoryItemDelta{Kind: contract.DeltaFactoryItem, Resync: true})
+	}
+}
+
 // itemListed reports whether a list shows the item: it is unfinished, it
 // belongs to another host, or its project is listed here (remove-project R4).
 func (s *Server) itemListed(item FactoryItem) bool {
@@ -170,7 +214,7 @@ func (s *Server) itemListed(item FactoryItem) bool {
 	if !itemOnLocalHost(item) {
 		return true
 	}
-	if item.ProjectRoot == "" {
+	if item.ProjectRoot == "" || s.fleet == nil {
 		return true
 	}
 	return s.listedRoot(item.ProjectRoot)

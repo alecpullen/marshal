@@ -1246,6 +1246,8 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.projectListsChanged()
+	s.fleet.emit(contract.ProjectAddedDelta{Kind: contract.DeltaProjectAdded, Project: body.Root})
 	writeJSON(w, http.StatusOK, s.fleet.ProjectStatus())
 }
 
@@ -1305,6 +1307,7 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 	if body.Disconnect {
 		s.projectDisconnectAfterRemoval(removal)
 	}
+	s.projectListsChanged()
 	s.fleet.emit(contract.ProjectRemovedDelta{Kind: contract.DeltaProjectRemoved, Project: body.Root})
 	writeJSON(w, http.StatusOK, s.fleet.ProjectStatus())
 }

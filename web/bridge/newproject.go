@@ -306,6 +306,7 @@ func (s *Server) registerNewProject(root string) error {
 	if err := s.fleet.ws.AddProject(root); err != nil {
 		return err
 	}
+	s.projectListsChanged()
 	s.fleet.emit(contract.ProjectAddedDelta{Kind: contract.DeltaProjectAdded, Project: root})
 	return nil
 }

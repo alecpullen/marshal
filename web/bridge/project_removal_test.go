@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -317,4 +319,238 @@ func containsJSON(body, want string) bool {
 		}
 	}
 	return false
+}
+
+// closedItemIn creates a closed item and moves it to root (and host, when
+// given), so a test can place finished work under a project that is not listed
+// here.
+func closedItemIn(t *testing.T, f *factoryDefaultsFixture, requestID, root, host string) FactoryItem {
+	t.Helper()
+	item := f.created(t, f.handoff(requestID, f.root))
+	got, err := f.store.Update(item.ID, "close-"+requestID, item.Version, json.RawMessage(`{"kind":"hot"}`), func(i *FactoryItem) error {
+		i.State = "closed"
+		if root != "" {
+			i.ProjectRoot = root
+		}
+		if host != "" {
+			i.HostID = host
+		}
+		return nil
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("close %s: %v", item.ID, err)
+	}
+	return got
+}
+
+func listItemIDs(t *testing.T, f *factoryDefaultsFixture, path string) map[string]bool {
+	t.Helper()
+	rec := doReq(t, f.srv, http.MethodGet, path, nil, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d, body %s", path, rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Items []FactoryItem `json:"items"`
+	}
+	decodeBody(t, rec, &body)
+	out := make(map[string]bool, len(body.Items))
+	for _, it := range body.Items {
+		out[it.ID] = true
+	}
+	return out
+}
+
+func listSummaryIDs(t *testing.T, f *factoryDefaultsFixture, path string) map[string]bool {
+	t.Helper()
+	rec := doReq(t, f.srv, http.MethodGet, path, nil, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d, body %s", path, rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Items []FactoryItemSummary `json:"items"`
+	}
+	decodeBody(t, rec, &body)
+	out := make(map[string]bool, len(body.Items))
+	for _, it := range body.Items {
+		out[it.ID] = true
+	}
+	return out
+}
+
+func TestItemsOfAnUnlistedProjectAreNotListed(t *testing.T) {
+	f := discardHTTPFixture(t)
+	// A project removed through the API (recorded as removed).
+	removedRoot := t.TempDir()
+	if err := f.fleet.ws.AddProject(removedRoot); err != nil {
+		t.Fatal(err)
+	}
+	// A project never listed and never recorded as removed.
+	neverListed := "/unlisted/never-recorded"
+
+	listed := f.created(t, f.handoff("listed-open", f.root))
+	listedClosed := closedItemIn(t, f, "listed-closed", f.root, "")
+	removedItem := closedItemIn(t, f, "removed-closed", removedRoot, "")
+	neverItem := closedItemIn(t, f, "never-closed", neverListed, "")
+	if err := f.fleet.ws.RemoveProject(removedRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default list: the open listed item is there, the unlisted finished ones
+	// are not.
+	defaultIDs := listItemIDs(t, f, "/api/factory/items")
+	if !defaultIDs[listed.ID] {
+		t.Fatalf("default list = %v, want the listed open item %s", defaultIDs, listed.ID)
+	}
+	if defaultIDs[removedItem.ID] || defaultIDs[neverItem.ID] {
+		t.Fatalf("default list shows an unlisted project's finished item: %v", defaultIDs)
+	}
+
+	// include=closed.
+	closedIDs := listItemIDs(t, f, "/api/factory/items?include=closed")
+	if !closedIDs[listedClosed.ID] {
+		t.Fatalf("include=closed = %v, want the listed closed item %s", closedIDs, listedClosed.ID)
+	}
+	if closedIDs[removedItem.ID] {
+		t.Fatalf("include=closed shows a removed project's item %s", removedItem.ID)
+	}
+	if closedIDs[neverItem.ID] {
+		t.Fatalf("include=closed shows a never-listed project's item %s", neverItem.ID)
+	}
+
+	// view=summary&state=closed.
+	summaryIDs := listSummaryIDs(t, f, "/api/factory/items?view=summary&state=closed")
+	if !summaryIDs[listedClosed.ID] {
+		t.Fatalf("state=closed summary = %v, want the listed closed item %s", summaryIDs, listedClosed.ID)
+	}
+	if summaryIDs[removedItem.ID] {
+		t.Fatalf("state=closed summary shows a removed project's item %s", removedItem.ID)
+	}
+	if summaryIDs[neverItem.ID] {
+		t.Fatalf("state=closed summary shows a never-listed project's item %s", neverItem.ID)
+	}
+}
+
+func TestAPeersItemsAreListedWithoutTheirProjectHere(t *testing.T) {
+	f := discardHTTPFixture(t)
+	peer := closedItemIn(t, f, "peer-closed", "/peer/project", "peer-host")
+
+	closedIDs := listItemIDs(t, f, "/api/factory/items?include=closed")
+	if !closedIDs[peer.ID] {
+		t.Fatalf("include=closed = %v, want the peer's item %s", closedIDs, peer.ID)
+	}
+	summaryIDs := listSummaryIDs(t, f, "/api/factory/items?view=summary&state=closed")
+	if !summaryIDs[peer.ID] {
+		t.Fatalf("state=closed summary = %v, want the peer's item %s", summaryIDs, peer.ID)
+	}
+}
+
+func TestAnUnlistedItemStillOpensByItsID(t *testing.T) {
+	f := discardHTTPFixture(t)
+	removedRoot := t.TempDir()
+	if err := f.fleet.ws.AddProject(removedRoot); err != nil {
+		t.Fatal(err)
+	}
+	item := closedItemIn(t, f, "removed-closed", removedRoot, "")
+	if err := f.fleet.ws.RemoveProject(removedRoot); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, f.srv, http.MethodGet, "/api/factory/items/"+item.ID, nil, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/factory/items/%s = %d, body %s", item.ID, rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Item FactoryItem `json:"item"`
+	}
+	decodeBody(t, rec, &body)
+	if body.Item.ID != item.ID {
+		t.Fatalf("item by id = %+v, want %s", body.Item, item.ID)
+	}
+}
+
+func threadIDs(t *testing.T, f *factoryDefaultsFixture) map[string]bool {
+	t.Helper()
+	rec := doReq(t, f.srv, http.MethodGet, "/api/threads", nil, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/threads = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body contract.ThreadList
+	decodeBody(t, rec, &body)
+	out := make(map[string]bool, len(body.Threads))
+	for _, th := range body.Threads {
+		out[th.ID] = true
+	}
+	return out
+}
+
+func TestThreadsOfAnUnlistedProjectAreNotListed(t *testing.T) {
+	f := discardHTTPFixture(t)
+	projectID, _ := f.fleet.ws.ProjectID(f.root)
+	removedRoot := t.TempDir()
+	if err := f.fleet.ws.AddProject(removedRoot); err != nil {
+		t.Fatal(err)
+	}
+	removedID, _ := f.fleet.ws.ProjectID(removedRoot)
+
+	onlyRemoved := removalThread(t, f, removedID, "thread-removed")
+	shared := removalThread(t, f, removedID, "thread-shared")
+	svc, err := f.srv.threadAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.Update(shared.ID, func(rec *threadRecord) bool {
+		rec.ProjectIDs = []string{removedID, projectID}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	noProject := removalThread(t, f, "", "thread-any")
+
+	if err := f.fleet.ws.RemoveProject(removedRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := threadIDs(t, f)
+	if ids[onlyRemoved.ID] {
+		t.Fatalf("GET /api/threads lists a thread of the removed project only: %v", ids)
+	}
+	if !ids[shared.ID] {
+		t.Fatalf("GET /api/threads hid a thread that also names a listed project: %v", ids)
+	}
+	if !ids[noProject.ID] {
+		t.Fatalf("GET /api/threads hid a thread that names no project (Factory watch): %v", ids)
+	}
+}
+
+func TestAddingAProjectBackListsItsWorkAgain(t *testing.T) {
+	f := discardHTTPFixture(t)
+	projectID, _ := f.fleet.ws.ProjectID(f.root)
+	// A git checkout marker, so the project can be added back through the
+	// route the Studio uses.
+	if err := os.MkdirAll(filepath.Join(f.root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	item := closedItemIn(t, f, "closed-item", f.root, "")
+	thread := removalThread(t, f, projectID, "thread-back")
+
+	del := doReq(t, f.srv, http.MethodDelete, "/api/projects", contract.RemoveProjectRequest{Root: f.root}, nil)
+	if del.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/projects = %d, body %s", del.Code, del.Body.String())
+	}
+	if ids := listItemIDs(t, f, "/api/factory/items?include=closed"); ids[item.ID] {
+		t.Fatalf("removed project's item is still listed: %v", ids)
+	}
+	if ids := threadIDs(t, f); ids[thread.ID] {
+		t.Fatalf("removed project's thread is still listed: %v", ids)
+	}
+
+	add := doReq(t, f.srv, http.MethodPost, "/api/projects", map[string]string{"root": f.root}, nil)
+	if add.Code != http.StatusOK {
+		t.Fatalf("POST /api/projects = %d, body %s", add.Code, add.Body.String())
+	}
+	if ids := listItemIDs(t, f, "/api/factory/items?include=closed"); !ids[item.ID] {
+		t.Fatalf("added-back project's item is not listed: %v", ids)
+	}
+	if ids := threadIDs(t, f); !ids[thread.ID] {
+		t.Fatalf("added-back project's thread is not listed: %v", ids)
+	}
 }

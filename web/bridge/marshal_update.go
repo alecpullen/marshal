@@ -13,6 +13,7 @@ package bridge
 // do with all this is the bridge's own instruction and is outside the fence.
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -299,8 +300,17 @@ func (s *Server) marshalSendUpdate(svc *coordinatorService, store *marshalWatchS
 		slog.Default().Warn("webbridge: the update was admitted but not recorded", "request", id, "err", err)
 	}
 	// The turn runs on its own, exactly as a person's acknowledged prompt does.
+	// Once it has ended, what Marshal said about it is kept beside the update.
 	if admission.dispatch != nil {
-		go admission.dispatch()
+		go func() {
+			before, ok := marshalTurnBefore(context.Background(), conversation.Reg, conversation.Session)
+			admission.dispatch()
+			if !ok {
+				return
+			}
+			text := marshalTurnText(context.Background(), conversation.Reg, conversation.Session, before)
+			s.marshalKeepUpdateText(store, id, text)
+		}()
 	}
 }
 

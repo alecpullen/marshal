@@ -2,14 +2,17 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../../client/contract.g.dart' show FactoryItem, FactoryStackMergeState;
 import '../../model/floor_list_model.dart';
 import '../../model/merge_phase.dart';
 import '../../model/now_model.dart' show stageWordOf;
 import '../../model/factory_priority.dart';
 import '../../model/floor_model.dart' show FloorUnreadableRow, hostLossWords;
 import '../../model/floor_seen_model.dart' show MovedMark;
+import '../../model/stack_merge.dart';
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../../model/work_item_outline.dart';
+import '../factory/stack_merge_sheet.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';
 import '../shared/phone_row.dart';
@@ -69,7 +72,18 @@ class FloorList extends StatefulWidget {
     this.selectionBar,
     this.motionScope,
     this.still = false,
+    this.stackMergeFor,
+    this.stackProgressFor,
   });
+
+  /// Builds the stack sheet's model for a host and item, so the box's
+  /// *Merge stack* opens the same sheet as the item's page. Null draws no
+  /// button.
+  final StackMergeModel? Function(String host, String itemID)? stackMergeFor;
+
+  /// Where a running stack stands for [row]'s item, when the screen has the
+  /// host's statuses. Null derives it from the items the list holds.
+  final StackProgress? Function(FloorListRow row)? stackProgressFor;
 
   /// What the list is narrowed to, how it is grouped and which hosts it
   /// reads: a change of it redraws the list at once, with nothing moving.
@@ -400,6 +414,8 @@ class _FloorListState extends State<FloorList> {
             picked: widget.picked,
             onPick: widget.onPick,
             pickFailure: widget.pickFailure,
+            stackMergeFor: widget.stackMergeFor,
+            stackProgressFor: widget.stackProgressFor,
           ),
         ],
       ),
@@ -437,7 +453,12 @@ class _FloorListView extends StatelessWidget {
     this.picked = const {},
     this.onPick,
     this.pickFailure,
+    this.stackMergeFor,
+    this.stackProgressFor,
   });
+
+  final StackMergeModel? Function(String host, String itemID)? stackMergeFor;
+  final StackProgress? Function(FloorListRow row)? stackProgressFor;
 
   final RowChanges changes;
   final Object motionScope;
@@ -603,23 +624,209 @@ class _FloorListView extends StatelessWidget {
         ],
       ),
       items: [
-        for (final row in group.rows)
-          MotionRow(
-            (row.order.host, row.order.item.id),
-            move: rowMoveOf(row.merge),
-            _row(context, row, narrow: narrow),
-            // The screen's and the list's keys are the live row's alone.
-            wrap: (child) => KeyedSubtree(
-              key:
-                  rowKey?.call(row) ??
-                  ValueKey((row.order.host, row.order.item.id)),
-              child: KeyedSubtree(key: scrollKey?.call(row), child: child),
-            ),
-          ),
+        ..._groupItems(context, group, narrow: narrow),
         for (final (index, row) in group.unreadable.indexed)
           MotionRow(('unreadable', index), _unreadableRow(context, row)),
       ],
     );
+  }
+
+  /// The group's rows as motion items: each stack of [group.stacks] as one
+  /// box around its rows, at the place of its first, and every other row on
+  /// its own. A stack missing a row (a filtered list) keeps only the rows the
+  /// filter holds and draws no button.
+  List<MotionItem> _groupItems(
+    BuildContext context,
+    FloorListGroup group, {
+    required bool narrow,
+  }) {
+    final present = {for (final row in group.rows) row};
+    final stacks = [
+      for (final stack in group.stacks)
+        if (stack.length >= 2) stack,
+    ];
+    final visibleOf = <int, List<FloorListRow>>{};
+    final missingOf = <int, bool>{};
+    final stackOf = <FloorListRow, int>{};
+    for (final (index, stack) in stacks.indexed) {
+      final visible = stack.where(present.contains).toList();
+      visibleOf[index] = visible;
+      missingOf[index] = visible.length < stack.length;
+      for (final row in visible) {
+        stackOf[row] = index;
+      }
+    }
+    final emitted = <int>{};
+    final items = <MotionItem>[];
+    for (final row in group.rows) {
+      final index = stackOf[row];
+      if (index == null) {
+        items.add(_rowMotion(context, row, narrow: narrow));
+        continue;
+      }
+      if (!emitted.add(index)) continue;
+      final visible = visibleOf[index]!;
+      if (visible.length == 1) {
+        items.add(_rowMotion(context, visible.single, narrow: narrow));
+      } else {
+        items.add(
+          _stackMotion(
+            context,
+            visible,
+            narrow: narrow,
+            missing: missingOf[index]!,
+          ),
+        );
+      }
+    }
+    return items;
+  }
+
+  MotionRow _rowMotion(
+    BuildContext context,
+    FloorListRow row, {
+    required bool narrow,
+    String? sentenceOverride,
+  }) => MotionRow(
+    (row.order.host, row.order.item.id),
+    move: rowMoveOf(row.merge),
+    _row(context, row, narrow: narrow, sentenceOverride: sentenceOverride),
+    // The screen's and the list's keys are the live row's alone.
+    wrap: (child) => KeyedSubtree(
+      key: rowKey?.call(row) ?? ValueKey((row.order.host, row.order.item.id)),
+      child: KeyedSubtree(key: scrollKey?.call(row), child: child),
+    ),
+  );
+
+  /// One box around a stack's rows: the rows in merge order with their own
+  /// line, and the foot that says they are built on each other with the one
+  /// *Merge stack* button (or, while it runs, the progress line).
+  MotionRow _stackMotion(
+    BuildContext context,
+    List<FloorListRow> stack, {
+    required bool narrow,
+    required bool missing,
+  }) {
+    final e = Ember.of(context);
+    final running = stack.any((row) => _runningStackId(row.order.item) != null);
+    final progress = running
+        ? (stackProgressFor?.call(stack.first) ?? _derivedStackProgress(stack))
+        : null;
+    final rows = <Widget>[];
+    for (final (index, row) in stack.indexed) {
+      final number = _prNumber(row);
+      final String stackSentence;
+      if (running && progress != null && index < progress.rows.length) {
+        stackSentence = '${progress.rows[index].line} \u00B7 #$number';
+      } else if (index == 0) {
+        stackSentence = 'Merges first \u00B7 #$number';
+      } else {
+        stackSentence = 'Built on the one above \u00B7 #$number';
+      }
+      final inner = _decorateRow(
+        context,
+        row,
+        _row(
+          context,
+          row,
+          narrow: narrow,
+          sentenceOverride: stackSentence,
+          hideActions: true,
+        ),
+      );
+      rows.add(
+        KeyedSubtree(
+          key:
+              rowKey?.call(row) ??
+              ValueKey((row.order.host, row.order.item.id)),
+          child: KeyedSubtree(key: scrollKey?.call(row), child: inner),
+        ),
+      );
+      if (index < stack.length - 1) {
+        rows.add(const Hairline());
+      }
+    }
+    final top = stack.last;
+    Widget? button;
+    if (!running && !missing && stackMergeFor != null) {
+      button = Btn(
+        'Merge stack (${stack.length})',
+        onTap: () =>
+            _openStackMerge(context, top.order.host, top.order.item.id),
+      );
+    }
+    final foot = running && progress != null
+        ? Text(progress.line, style: e.small.tint(e.muted))
+        : Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Built on each other',
+                  style: e.small.tint(e.muted),
+                ),
+              ),
+              if (button != null) ...[const SizedBox(width: Space.s8), button],
+            ],
+          );
+    return MotionRow(
+      ('stack', stack.first.order.host, stack.first.order.item.id),
+      move: rowMoveOf(stack.first.merge),
+      Box(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ...rows,
+            const SizedBox(height: Space.s8),
+            const Hairline(),
+            const SizedBox(height: Space.s8),
+            foot,
+          ],
+        ),
+      ),
+    );
+  }
+
+  String? _runningStackId(FactoryItem item) {
+    final stack = item.completion?.stack;
+    if (stack == null) return null;
+    if (stack.state == FactoryStackMergeState.factoryStackMergeWaiting ||
+        stack.state == FactoryStackMergeState.factoryStackMergeMerging) {
+      return stack.id;
+    }
+    return null;
+  }
+
+  StackProgress? _derivedStackProgress(List<FloorListRow> stack) {
+    final allItems = [
+      for (final each in groups)
+        for (final row in each.rows) row.order.item,
+    ];
+    for (final row in stack) {
+      final progress = stackProgressOf(row.order.item, items: allItems);
+      if (progress != null) return progress;
+    }
+    return null;
+  }
+
+  int _prNumber(FloorListRow row) {
+    final prs = row.order.item.pRs;
+    if (prs.isEmpty) return 0;
+    return prs.last.number;
+  }
+
+  Future<void> _openStackMerge(
+    BuildContext context,
+    String host,
+    String itemID,
+  ) async {
+    final model = stackMergeFor?.call(host, itemID);
+    if (model == null) return;
+    try {
+      await showStackMergeSheet(context, model);
+    } finally {
+      model.dispose();
+    }
   }
 
   /// A group's heading: its label in the group's status colour, and how many
@@ -699,7 +906,13 @@ class _FloorListView extends StatelessWidget {
 
   /// One [WorkRow] (D6): the dot, the title, the bridge's sentence, the stage
   /// marker, the age and — for an item waiting on a person — its actions.
-  Widget _row(BuildContext context, FloorListRow row, {required bool narrow}) {
+  Widget _row(
+    BuildContext context,
+    FloorListRow row, {
+    required bool narrow,
+    String? sentenceOverride,
+    bool hideActions = false,
+  }) {
     final order = row.order;
     final mark = moved?.call(row);
     final title = order.item.title.trim().isEmpty
@@ -721,18 +934,21 @@ class _FloorListView extends StatelessWidget {
     // A turn running long says what the item is doing, so it stands in place
     // of the line that would.
     final longTurn = warning?.usual != null;
-    final sentence = [
-      if (!longTurn) row.nowLine,
-      if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
-      // The narrow row has no where column, and two daemons can hold work that
-      // reads the same: the sentence names the host instead (F06, F13). A
-      // phone's row names it beside the project.
-      if (narrow && !phone && showHosts && order.host.isNotEmpty) order.host,
-      if (placed.isNotEmpty) 'on $placed',
-      if (lost) hostLossWords(loss),
-      if (unreachable)
-        'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
-    ].where((part) => part.trim().isNotEmpty).join(' \u00B7 ');
+    final sentence =
+        sentenceOverride ??
+        [
+          if (!longTurn) row.nowLine,
+          if (row.blockingQueuedLabel.isNotEmpty) row.blockingQueuedLabel,
+          // The narrow row has no where column, and two daemons can hold work that
+          // reads the same: the sentence names the host instead (F06, F13). A
+          // phone's row names it beside the project.
+          if (narrow && !phone && showHosts && order.host.isNotEmpty)
+            order.host,
+          if (placed.isNotEmpty) 'on $placed',
+          if (lost) hostLossWords(loss),
+          if (unreachable)
+            'unreachable since ${exactTimeLabel(order.unreachableSince!)}',
+        ].where((part) => part.trim().isNotEmpty).join(' \u00B7 ');
     final submission = order.item.submission;
     final set = submission == null
         ? null
@@ -756,12 +972,17 @@ class _FloorListView extends StatelessWidget {
               onTap: onSet == null ? null : () => onSet!(set),
             ),
     );
-    final actions =
-        actionsFor?.call(context, row) ??
-        [
-          if (row.action != null)
-            AskAction(row.action!, primary: true, onTap: () => onAct(row)),
-        ];
+    final actions = hideActions
+        ? const <AskAction>[]
+        : actionsFor?.call(context, row) ??
+              [
+                if (row.action != null)
+                  AskAction(
+                    row.action!,
+                    primary: true,
+                    onTap: () => onAct(row),
+                  ),
+              ];
     final stage = order.stage.index;
     final isSelected =
         selected != null &&
@@ -799,6 +1020,7 @@ class _FloorListView extends StatelessWidget {
           // An ask's choices, and a paused item's two, are drawn under it; the
           // rest is a swipe away.
           pills:
+              !hideActions &&
               !selecting &&
               ((row.group == FloorWaitGroup.you && !row.stopped) ||
                   row.group == FloorWaitGroup.ready ||

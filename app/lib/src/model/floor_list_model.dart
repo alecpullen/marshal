@@ -625,9 +625,16 @@ FloorListGroup _groupWithStacks(
   if (group.rows.length < 2) return group;
   final keyOf = <FloorListRow, String>{};
   final orderOf = <String, List<String>>{};
+  final runningIds = {
+    for (final row in group.rows)
+      if (_runningStackOf(row.order.item) case final running?) running.id,
+  };
   for (final row in group.rows) {
     final item = row.order.item;
-    final running = _runningStackOf(item);
+    final own = item.completion?.stack;
+    final running = own != null && runningIds.contains(own.id)
+        ? own
+        : _runningStackOf(item);
     if (running != null) {
       final key = 'run:${running.id}';
       keyOf[row] = key;

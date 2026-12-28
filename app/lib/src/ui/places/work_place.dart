@@ -14,7 +14,9 @@ import '../../model/parked_transcript_store.dart';
 import '../../model/place.dart';
 import '../../model/plan_progress.dart';
 import '../../model/queue_model.dart';
+import '../../client/contract.g.dart' show FactoryStackMergeAnswer;
 import '../../model/session_overview.dart';
+import '../../model/stack_merge.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
@@ -146,6 +148,40 @@ StateKind queueFailureState({
 ///
 /// Everything the place reads from the Studio is a constructor argument; the
 /// services come from [StudioScope.of] (architecture.md §1, §6).
+/// The Work list's stack box sheet: it reads the preview from [host], sends
+/// the press, and sends an ordinary merge when one row is left. Every settled
+/// write refreshes the host's list so the box follows the stack.
+StackMergeModel _stackMergeModel(
+  FactoryStore factory,
+  String host,
+  String itemID,
+) => StackMergeModel(
+  itemID: itemID,
+  preview: (id) async {
+    final client = factory.clientFor(host);
+    if (client == null) throw StateError('The host is not reachable.');
+    return client.factoryStackPreview(id);
+  },
+  merge: (request) async {
+    final client = factory.clientFor(host);
+    if (client == null) throw StateError('The host is not reachable.');
+    final FactoryStackMergeAnswer answer;
+    if (request.items.length == 1) {
+      final entry = request.items.single;
+      final item = await factory.mergeAndComplete(
+        host,
+        entry.itemID,
+        strategy: request.strategy,
+      );
+      answer = FactoryStackMergeAnswer(id: request.requestID, items: [item]);
+    } else {
+      answer = await client.mergeFactoryStack(request);
+    }
+    unawaited(factory.refresh(host));
+    return answer;
+  },
+);
+
 class WorkPlace extends StatelessWidget {
   const WorkPlace({
     super.key,
@@ -470,6 +506,14 @@ class WorkPlace extends StatelessWidget {
         },
         builder: (deskContext, tools) => FloorScreen(
           outlines: services.factory.outline,
+          stackMergeFor: factory == null
+              ? null
+              : (host, itemID) => _stackMergeModel(factory, host, itemID),
+          stackProgressFor: (row) => stackProgressOf(
+            row.order.item,
+            items: [for (final order in floorModel.allOrders) order.item],
+            status: (id) => statuses[(row.order.host, id)],
+          ),
           rowActions: tools.rowActions,
           allActions: tools.allActions,
           rowMenu: tools.menu,

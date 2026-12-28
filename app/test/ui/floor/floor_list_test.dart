@@ -9,6 +9,7 @@ import 'package:marshal_app/src/model/floor_list_model.dart';
 import 'package:marshal_app/src/model/floor_model.dart';
 import 'package:marshal_app/src/model/floor_seen_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart';
+import 'package:marshal_app/src/model/stack_merge.dart';
 import 'package:marshal_app/src/model/work_item_outline.dart';
 import 'package:marshal_app/src/ui/floor/floor_list.dart';
 import 'package:marshal_app/src/ui/floor/floor_screen.dart';
@@ -1292,6 +1293,323 @@ void main() {
       await tester.tap(title.first);
       await tester.pump();
       expect(opened, ['wo-outline']);
+    });
+  });
+
+  group('a stack in the Work list', () {
+    FactoryItem baseItem({String state = 'ready'}) => factoryItem(
+      id: 'wo-base',
+      title: 'Search remembers its filters',
+      state: state,
+      project: '/home/u/marshal',
+      prs: [factoryPR(number: 16, headSHA: 'head-a')],
+    );
+    FactoryItem topItem({
+      String state = 'ready',
+      FactoryCompletion? completion,
+    }) => factoryItem(
+      id: 'wo-top',
+      title: 'Filters can be shared',
+      state: state,
+      project: '/home/u/marshal',
+      needs: const ['wo-base'],
+      stack: FactoryStack.fromJson({
+        'baseBranch': 'factory/wo-base',
+        'kind': 'need',
+        'state': 'stacked',
+        'needs': [
+          {'itemId': 'wo-base', 'headSha': 'head-a', 'merged': false},
+        ],
+      }),
+      prs: [
+        factoryPR(number: 17, headSHA: 'head-b', baseRef: 'factory/wo-base'),
+      ],
+      completion: completion,
+    );
+    Map<(String, String), FactoryItemStatus> statuses(
+      List<FactoryItem> items,
+    ) => {
+      for (final item in items)
+        ('strix', item.id): factoryStatusOf(
+          item.id,
+          waitingOn: 'person',
+          since: DateTime.utc(2026, 12, 12, 8),
+        ),
+    };
+    StackMergeModel sheetModel() => StackMergeModel(
+      itemID: 'wo-top',
+      initialPreview: const FactoryStackPreview(
+        rows: [
+          FactoryStackPreviewRow(
+            itemID: 'wo-base',
+            title: 'Search remembers its filters',
+            version: 1,
+            number: 16,
+            headSHA: 'head-a',
+            checks: 'passed',
+            findings: 0,
+          ),
+          FactoryStackPreviewRow(
+            itemID: 'wo-top',
+            title: 'Filters can be shared',
+            version: 1,
+            number: 17,
+            headSHA: 'head-b',
+            needs: ['wo-base'],
+            checks: 'passed',
+            findings: 0,
+          ),
+        ],
+      ),
+      preview: (_) async => const FactoryStackPreview(rows: []),
+      merge: (_) async =>
+          const FactoryStackMergeAnswer(id: 'stack-1', items: []),
+    );
+
+    testWidgets('the box holds both rows in order with one button', (
+      tester,
+    ) async {
+      final items = [baseItem(), topItem()];
+      final model = floor(items, statuses: statuses(items));
+      await pumpKit(
+        tester,
+        FloorList(
+          groups: floorGroupsOf(
+            model,
+            now,
+            statuses: {
+              for (final item in items)
+                ('strix', item.id): factoryStatusOf(
+                  item.id,
+                  waitingOn: 'person',
+                ),
+            },
+          ),
+          folded: const {},
+          onOpen: (_) {},
+          onAct: (_) {},
+          onToggleGroup: (_) {},
+          stackMergeFor: (_, _) => sheetModel(),
+        ),
+        width: 800,
+        height: 900,
+      );
+
+      expect(find.text('Merges first \u00B7 #16'), findsOneWidget);
+      expect(find.text('Built on the one above \u00B7 #17'), findsOneWidget);
+      expect(find.text('Built on each other'), findsOneWidget);
+      expect(find.text('Merge stack (2)'), findsOneWidget);
+      final baseY = tester
+          .getTopLeft(find.text('Search remembers its filters'))
+          .dy;
+      final topY = tester.getTopLeft(find.text('Filters can be shared')).dy;
+      expect(baseY, lessThan(topY));
+    });
+
+    testWidgets('the button opens the same sheet for the top item', (
+      tester,
+    ) async {
+      final items = [baseItem(), topItem()];
+      final model = floor(items, statuses: statuses(items));
+      String? asked;
+      await pumpKit(
+        tester,
+        FloorList(
+          groups: floorGroupsOf(
+            model,
+            now,
+            statuses: {
+              for (final item in items)
+                ('strix', item.id): factoryStatusOf(
+                  item.id,
+                  waitingOn: 'person',
+                ),
+            },
+          ),
+          folded: const {},
+          onOpen: (_) {},
+          onAct: (_) {},
+          onToggleGroup: (_) {},
+          stackMergeFor: (_, id) {
+            asked = id;
+            return sheetModel();
+          },
+        ),
+        width: 800,
+        height: 900,
+      );
+
+      await tester.tap(find.text('Merge stack (2)'));
+      await tester.pumpAndSettle();
+      expect(asked, 'wo-top');
+      expect(find.text('Merge 2 pull requests in order'), findsOneWidget);
+    });
+
+    testWidgets('a running stack shows the progress line and no button', (
+      tester,
+    ) async {
+      const mergeItems = [
+        FactoryStackMergeItem(itemID: 'wo-base', title: 'Base', number: 16),
+        FactoryStackMergeItem(itemID: 'wo-top', title: 'Top', number: 17),
+      ];
+      FactoryCompletion stackOn(String state) => FactoryCompletion.fromJson({
+        'status': 'open',
+        'stack': {
+          'id': 'stack-1',
+          'by': 'alice',
+          'at': '2026-12-12T10:00:00Z',
+          'strategy': 'squash',
+          'items': [for (final each in mergeItems) each.toJson()],
+          'revision': 1,
+          'state': state,
+        },
+      });
+      final items = [baseItem(), topItem(completion: stackOn('merging'))];
+      final withStack = [
+        factoryItem(
+          id: 'wo-base',
+          title: 'Search remembers its filters',
+          state: 'ready',
+          project: '/home/u/marshal',
+          prs: [factoryPR(number: 16, headSHA: 'head-a')],
+          completion: FactoryCompletion.fromJson({
+            'status': 'open',
+            'stack': {
+              'id': 'stack-1',
+              'by': 'alice',
+              'at': '2026-12-12T10:00:00Z',
+              'strategy': 'squash',
+              'items': [for (final each in mergeItems) each.toJson()],
+              'revision': 1,
+              'state': 'merged',
+            },
+          }),
+        ),
+        items.last,
+      ];
+      final model = floor(withStack, statuses: statuses(withStack));
+      await pumpKit(
+        tester,
+        FloorList(
+          groups: floorGroupsOf(
+            model,
+            now,
+            statuses: {
+              for (final item in withStack)
+                ('strix', item.id): factoryStatusOf(
+                  item.id,
+                  waitingOn: 'person',
+                ),
+            },
+          ),
+          folded: const {},
+          onOpen: (_) {},
+          onAct: (_) {},
+          onToggleGroup: (_) {},
+          stackMergeFor: (_, _) => sheetModel(),
+          stackProgressFor: (_) => const StackProgress(
+            id: 'stack-1',
+            rows: [
+              (
+                itemID: 'wo-base',
+                title: 'Search remembers its filters',
+                number: 16,
+                state: FactoryStackMergeState.factoryStackMergeMerged,
+                line: 'Merged',
+              ),
+              (
+                itemID: 'wo-top',
+                title: 'Filters can be shared',
+                number: 17,
+                state: FactoryStackMergeState.factoryStackMergeWaiting,
+                line: 'Rebased without changes. 11 of 13 checks passed.',
+              ),
+            ],
+            merged: 1,
+            state: StackProgressState.running,
+            line: 'Merged 1 of 2. Waiting for checks on #17.',
+          ),
+        ),
+        width: 800,
+        height: 900,
+      );
+
+      expect(
+        find.text('Merged 1 of 2. Waiting for checks on #17.'),
+        findsOneWidget,
+      );
+      expect(find.text('Merge stack (2)'), findsNothing);
+    });
+
+    testWidgets(
+      'a filtered list keeps the rows it holds and hides the button',
+      (tester) async {
+        final items = [baseItem(), topItem()];
+        final model = floor(items, statuses: statuses(items));
+        final group = floorGroupsOf(
+          model,
+          now,
+          statuses: {
+            for (final item in items)
+              ('strix', item.id): factoryStatusOf(item.id, waitingOn: 'person'),
+          },
+        ).single;
+        final filtered = FloorListGroup(
+          key: group.key,
+          title: group.title,
+          rows: [group.rows.last],
+          stacks: group.stacks,
+        );
+        await pumpKit(
+          tester,
+          FloorList(
+            groups: [filtered],
+            folded: const {},
+            onOpen: (_) {},
+            onAct: (_) {},
+            onToggleGroup: (_) {},
+            stackMergeFor: (_, _) => sheetModel(),
+          ),
+          width: 800,
+          height: 900,
+        );
+
+        expect(find.text('Filters can be shared'), findsOneWidget);
+        expect(find.text('Search remembers its filters'), findsNothing);
+        expect(find.text('Merge stack (2)'), findsNothing);
+      },
+    );
+
+    testWidgets('the box fits a phone width without overflow', (tester) async {
+      final items = [baseItem(), topItem()];
+      final model = floor(items, statuses: statuses(items));
+      await pumpKit(
+        tester,
+        FloorList(
+          phone: true,
+          groups: floorGroupsOf(
+            model,
+            now,
+            statuses: {
+              for (final item in items)
+                ('strix', item.id): factoryStatusOf(
+                  item.id,
+                  waitingOn: 'person',
+                ),
+            },
+          ),
+          folded: const {},
+          onOpen: (_) {},
+          onAct: (_) {},
+          onToggleGroup: (_) {},
+          stackMergeFor: (_, _) => sheetModel(),
+        ),
+        width: 390,
+        height: 900,
+      );
+
+      expect(find.text('Merge stack (2)'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

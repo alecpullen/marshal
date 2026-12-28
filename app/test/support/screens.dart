@@ -5431,6 +5431,15 @@ final screens = <ScreenCase>[
       for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
     },
   ),
+  // Ready items that build on each other stand together with one *Merge stack*
+  // button in the Work list (factory-merge-stack M13).
+  ScreenCase(
+    name: 'floor · a ready stack',
+    ready: () => _floorStack(),
+    states: {
+      for (final kind in requiredStates) kind: () => _floorScreen(state: kind),
+    },
+  ),
   // A Floor row with one signal, and one with three (the third folded into
   // "+2"), and the header with a host signal and with none.
   ScreenCase(
@@ -15410,6 +15419,88 @@ Widget _workerAskPanel({required bool question}) {
 
 Widget _floorScreen({StateKind? state}) =>
     _floorWith(_floorModel(), state: state);
+
+/// A Work list whose Ready group holds one ready stack, in its box with the
+/// one *Merge stack* button (factory-merge-stack M13).
+Widget _floorStack() {
+  final base = factoryItem(
+    id: 'wo-base',
+    title: 'Search remembers its filters',
+    state: 'ready',
+    project: '/home/u/marshal',
+    prs: [factoryPR(number: 16, headSHA: 'head-a')],
+    updatedAt: shellNow.subtract(const Duration(hours: 2)),
+  );
+  final top = factoryItem(
+    id: 'wo-top',
+    title: 'Filters can be shared',
+    state: 'ready',
+    project: '/home/u/marshal',
+    needs: const ['wo-base'],
+    stack: _stackOf(['wo-base']),
+    prs: [
+      factoryPR(
+        number: 17,
+        headSHA: 'head-b',
+        baseRef: 'marshal/factory/8daf8119',
+      ),
+    ],
+    updatedAt: shellNow.subtract(const Duration(hours: 1)),
+  );
+  final statuses = {
+    ('strix', base.id): factoryStatusOf(
+      base.id,
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 2)),
+    ),
+    ('strix', top.id): factoryStatusOf(
+      top.id,
+      waitingOn: 'person',
+      since: shellNow.subtract(const Duration(hours: 1)),
+    ),
+  };
+  final model = buildFloorModel(
+    items: [(host: 'strix', item: base), (host: 'strix', item: top)],
+    independentAgents: const [],
+    hosts: const <HostCapacity>[],
+    needsYouCount: 0,
+    readyPullCount: 0,
+    queueHost: 'strix',
+    statuses: statuses,
+    now: shellNow,
+  );
+  return FloorScreen(
+    model: model,
+    now: shellNow,
+    groups: floorListGroups(
+      model.allOrders,
+      statuses,
+      FloorGrouping.waitingOn,
+      shellNow,
+    ),
+    stackMergeFor: (host, id) => StackMergeModel(
+      itemID: id,
+      initialPreview: _stackPreview(),
+      preview: (_) async => _stackPreview(),
+      merge: (_) async =>
+          const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
+    ),
+    health: const FloorHealthLine(
+      scheduler: 'running',
+      lostNow: 0,
+      lanesBusy: 0,
+      lanes: 3,
+      lostRecent: Duration.zero,
+    ),
+    onRetry: () {},
+    onNewWorkOrder: () {},
+    onSelectOrder: (_, _) {},
+    onSelectProject: (_) {},
+    onSelectHost: (_) {},
+    onAttachTui: (_) {},
+    onOpenTranscript: (_, _) {},
+  );
+}
 
 /// A Floor row carrying [count] signals, for the signal-chip fixtures.
 Widget _floorSignals({int count = 1, FloorHealthLine? health}) {

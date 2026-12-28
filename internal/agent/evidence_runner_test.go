@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"marshal/internal/agent/agenttest"
 	"marshal/internal/llm/schema"
@@ -239,6 +240,152 @@ func TestEvidenceTurnIsolation(t *testing.T) {
 			if v.Checks[0].Command != commands[i] {
 				t.Fatalf("runner %d saw another session's check: %q, want %q", i, v.Checks[0].Command, commands[i])
 			}
+		}
+	})
+
+	t.Run("command settlement", func(t *testing.T) {
+		one := 1
+		settled := func(outcome string, exit *int) registry.ToolResult {
+			return registry.ToolResult{
+				Summary: "command finished",
+				Content: "output",
+				Notice: registry.NewCommandExecutionNotice(registry.CommandExecution{
+					ExecutionID: "e1",
+					DisplayID:   "job-1",
+					State:       "completed",
+					Outcome:     outcome,
+					ExitCode:    exit,
+					StartedAt:   time.Now(),
+					EndedAt:     time.Now(),
+				}),
+			}
+		}
+		stillRunning := func() registry.ToolResult {
+			return registry.ToolResult{
+				Summary: "command is still running in the background",
+				Content: "job_id: job-1",
+				Notice: registry.NewCommandExecutionNotice(registry.CommandExecution{
+					ExecutionID: "e1",
+					DisplayID:   "job-1",
+					State:       "running",
+					Attachment:  registry.ExecutionAttachmentBackground,
+					StartedAt:   time.Now(),
+				}),
+			}
+		}
+		neverStarted := func(_ context.Context, _ registry.ToolCall) (registry.ToolResult, error) {
+			return registry.ToolResult{}, errors.New("command did not start")
+		}
+		returning := func(result registry.ToolResult) registry.ToolHandler {
+			return func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+				return result, nil
+			}
+		}
+
+		cases := []struct {
+			name      string
+			handler   registry.ToolHandler
+			status    string
+			outcome   string
+			failed    bool
+			exitCheck func(*testing.T, *int)
+		}{
+			{
+				name:    "background launch is incomplete",
+				handler: returning(stillRunning()),
+				status:  statusUnverified,
+				outcome: outcomeIncomplete,
+			},
+			{
+				name:    "startup failure never started",
+				handler: neverStarted,
+				status:  statusUnverified,
+				outcome: outcomeIncomplete,
+			},
+			{
+				name:    "settled pass",
+				handler: returning(settled("completed", nil)),
+				status:  statusPassed,
+				outcome: outcomePassed,
+			},
+			{
+				name:    "settled failure",
+				handler: returning(settled("nonzero_exit", &one)),
+				status:  statusFailed,
+				outcome: outcomeFailed,
+				failed:  true,
+				exitCheck: func(t *testing.T, exit *int) {
+					if exit == nil || *exit != 1 {
+						t.Fatalf("exit = %v, want 1", exit)
+					}
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				p := &agenttest.ScriptedProvider{
+					Responses: []string{"", "", "Done."},
+					ToolCalls: [][]schema.ToolCall{
+						{editCall("c1", "a.go")},
+						{shellCall("c2", "go test ./internal/agent")},
+						nil,
+					},
+				}
+				r := evidenceNewRunner(t, p, evidenceRegistry(evidenceEditSuccess, evidenceExit(0, false), tc.handler))
+				if _, err := r.RunTask(context.Background(), "edit and test"); err != nil {
+					t.Fatalf("RunTask: %v", err)
+				}
+				v := r.evidenceSnapshot()
+				if len(v.Checks) != 1 {
+					t.Fatalf("checks = %+v", v.Checks)
+				}
+				c := v.Checks[0]
+				if c.Outcome != tc.outcome {
+					t.Fatalf("outcome = %q, want %q", c.Outcome, tc.outcome)
+				}
+				if c.Outstanding != tc.failed {
+					t.Fatalf("outstanding = %v, want %v", c.Outstanding, tc.failed)
+				}
+				if v.Status != tc.status {
+					t.Fatalf("status = %q, want %q", v.Status, tc.status)
+				}
+				if tc.exitCheck != nil {
+					tc.exitCheck(t, c.Exit)
+				}
+				if c.Outcome == outcomeIncomplete && c.Duration != nil {
+					t.Fatalf("incomplete check carries a settled duration: %v", c.Duration)
+				}
+			})
+		}
+
+		// A backgrounded rerun cannot clear an earlier failure.
+		seq := 0
+		mixed := func(context.Context, registry.ToolCall) (registry.ToolResult, error) {
+			seq++
+			if seq == 1 {
+				return settled("nonzero_exit", &one), nil
+			}
+			return stillRunning(), nil
+		}
+		p := &agenttest.ScriptedProvider{
+			Responses: []string{"", "", "", "Done."},
+			ToolCalls: [][]schema.ToolCall{
+				{editCall("c1", "a.go")},
+				{shellCall("c2", "go test ./internal/agent")},
+				{shellCall("c3", "go test ./internal/agent")},
+				nil,
+			},
+		}
+		r := evidenceNewRunner(t, p, evidenceRegistry(evidenceEditSuccess, evidenceExit(0, false), mixed))
+		if _, err := r.RunTask(context.Background(), "fail then background"); err != nil {
+			t.Fatalf("RunTask: %v", err)
+		}
+		v := r.evidenceSnapshot()
+		if len(v.Checks) != 2 || v.Checks[1].Outcome != outcomeIncomplete {
+			t.Fatalf("checks = %+v", v.Checks)
+		}
+		if !v.Checks[0].Outstanding || v.Status != statusFailed {
+			t.Fatalf("background rerun cleared the failure: %+v", v)
 		}
 	})
 

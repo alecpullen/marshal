@@ -389,6 +389,45 @@ func TestEvidenceHistory(t *testing.T) {
 	}
 }
 
+func TestEvidenceInseparableCheckAndChange(t *testing.T) {
+	one, zero := 1, 0
+
+	// An inseparable check+mutation is stale for its own attempt and cannot
+	// clear an earlier failure, but it must not suppress a later clean pass.
+	e := &turnEvidence{}
+	e.observe(shellCheckObs(1, "go test ./pkg/a", &one, false))
+	both := shellCheckObs(2, "go test ./pkg/a", &zero, true)
+	both.Paths = []string{"a.go"}
+	e.observe(both)
+	v := e.snapshot()
+	if len(v.Changes) != 1 || len(v.Checks) != 2 {
+		t.Fatalf("inseparable observation not recorded: %+v", v)
+	}
+	if v.AfterLastEdit == nil || *v.AfterLastEdit {
+		t.Fatalf("after_last_edit = %v, want false for a check+mutation", v.AfterLastEdit)
+	}
+	if !v.Checks[0].Outstanding {
+		t.Fatalf("inseparable pass cleared the earlier failure: %+v", v.Checks)
+	}
+	if v.Status != statusFailed {
+		t.Fatalf("status = %q, want failed", v.Status)
+	}
+
+	// A later edit then a clean pass restores passed.
+	e.observe(editObs(3, "a.go"))
+	e.observe(shellCheckObs(4, "go test ./pkg/a", &zero, true))
+	v = e.snapshot()
+	if v.Status != statusPassed {
+		t.Fatalf("clean pass after check+mutation: status = %q, want passed (%+v)", v.Status, v)
+	}
+	if v.AfterLastEdit == nil || !*v.AfterLastEdit {
+		t.Fatalf("after_last_edit = %v, want true", v.AfterLastEdit)
+	}
+	if v.Checks[0].Outstanding {
+		t.Fatalf("clean pass did not clear the failure: %+v", v.Checks[0])
+	}
+}
+
 func TestEvidenceSnapshotIsolation(t *testing.T) {
 	one := 1
 	dur := 20 * time.Millisecond

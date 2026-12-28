@@ -80,10 +80,9 @@ const (
 
 // turnEvidence owns one ordered ledger under a mutex. Zero value starts empty.
 type turnEvidence struct {
-	mu        sync.Mutex
-	view      Evidence
-	keys      []string // checkIdentity per Checks row; private, never displayed
-	uncertain bool
+	mu   sync.Mutex
+	view Evidence
+	keys []string // checkIdentity per Checks row; private, never displayed
 
 	seq             int // monotonic observation sequence under mu
 	lastChangeSeq   int
@@ -110,10 +109,11 @@ func (e *turnEvidence) observe(o Observation) {
 	}
 	isChange, paths := observationChange(o)
 
-	// An inseparable check+mutation cannot certify the write it made.
-	if isCheck && isChange {
-		e.uncertain = true
-	}
+	// An inseparable check+mutation cannot certify the write it made: it is
+	// recorded as stale for this attempt (its own change shares the step and
+	// sequence, so it never advances freshness) and it cannot clear an earlier
+	// failure. A later clean pass is unaffected.
+	inseparable := isCheck && isChange
 	if isChange {
 		e.view.Changes = append(e.view.Changes, Change{
 			Step:  o.Step,
@@ -134,7 +134,7 @@ func (e *turnEvidence) observe(o Observation) {
 			Duration: copyDuration(o.Duration),
 			Exit:     copyInt(o.Exit),
 		}
-		if outcome == outcomePassed && key != "" {
+		if outcome == outcomePassed && key != "" && !inseparable {
 			for i := range e.view.Checks {
 				if i < len(e.keys) && e.keys[i] == key && e.view.Checks[i].Outstanding {
 					e.view.Checks[i].Outstanding = false
@@ -207,9 +207,6 @@ func (e *turnEvidence) recomputeLocked() {
 	// step as a change may have begun before the write, so it does not count
 	// as fresh either.
 	fresh := e.lastAttemptSeq > e.lastChangeSeq && e.lastAttemptStep > e.lastChangeStep
-	if e.uncertain {
-		fresh = false
-	}
 	hasChanges := len(e.view.Changes) > 0
 	hasCompleted := e.lastAttemptSeq > 0
 
@@ -224,12 +221,8 @@ func (e *turnEvidence) recomputeLocked() {
 		e.view.Status = statusNotApplicable
 	}
 
-	if e.uncertain {
-		e.view.AfterLastEdit = nil
-	} else {
-		b := fresh
-		e.view.AfterLastEdit = &b
-	}
+	b := fresh
+	e.view.AfterLastEdit = &b
 }
 
 // observationOutcome classifies one settled invocation. Nonzero exit fails
@@ -458,7 +451,12 @@ func (r *Runner) observationFor(ctx context.Context, toolName string, args json.
 		}
 	}
 	contextKnown := dir != "" && filepath.IsAbs(dir) && workspace != "" && filepath.IsAbs(workspace)
-	duration := time.Since(started)
+	didStart, completed, exit := observationSettlement(toolName, result, execErr, ctx)
+	var duration *time.Duration
+	if completed {
+		d := time.Since(started)
+		duration = &d
+	}
 	return Observation{
 		Step:         int(r.curStep),
 		Tool:         toolName,
@@ -467,13 +465,84 @@ func (r *Runner) observationFor(ctx context.Context, toolName string, args json.
 		Args:         append(json.RawMessage(nil), args...),
 		Env:          observationEnv(argsMap),
 		Paths:        append([]string(nil), result.FilesChanged...),
-		Started:      true,
-		Completed:    observationCompleted(ctx, execErr),
+		Started:      didStart,
+		Completed:    completed,
 		Success:      execErr == nil && result.Error == "",
 		ContextKnown: contextKnown,
-		Exit:         copyInt(result.CommandExitCode),
-		Duration:     &duration,
+		Exit:         exit,
+		Duration:     duration,
 	}
+}
+
+// observationSettlement decides whether one invocation started and ran to a
+// settled outcome. A managed command's ToolResult carries its execution
+// record: a command still running in the background (an explicit background
+// launch or an expired foreground wait) is incomplete, a startup failure
+// never started, and a stopped or cancelled command did not settle. A
+// shell-capable handler that failed without producing any result never got as
+// far as launching its command.
+func observationSettlement(toolName string, result registry.ToolResult, execErr error, ctx context.Context) (started, completed bool, exit *int) {
+	started = true
+	completed = observationCompleted(ctx, execErr)
+	exit = copyInt(result.CommandExitCode)
+
+	if ex, ok := commandExecutionOf(result); ok {
+		switch {
+		case ex.Outcome == "startup_failure":
+			started, completed = false, false
+		case ex.Outcome == "stopped" || ex.Outcome == "shutdown":
+			// A stopped or cancelled command never reached its own outcome.
+			completed = false
+		case !terminalCommandState(ex.State):
+			// Still running (or stopping) when the call returned.
+			completed = false
+		}
+		if exit == nil {
+			exit = copyInt(ex.ExitCode)
+		}
+		return started, completed, exit
+	}
+
+	if isShellTool(toolName) && execErr != nil && emptyToolResult(result) {
+		// Argument validation, a rejected wait and a launch that failed before
+		// the process started all return an empty result with an error.
+		started, completed = false, false
+	}
+	return started, completed, exit
+}
+
+// commandExecutionOf reads the structured command-execution record a managed
+// command tool attaches to its result. Absent or undecodable notices are not a
+// managed command record.
+func commandExecutionOf(result registry.ToolResult) (registry.CommandExecution, bool) {
+	if result.Notice == nil {
+		return registry.CommandExecution{}, false
+	}
+	return registry.DecodeCommandExecution(result.Notice)
+}
+
+// terminalCommandState reports whether a managed command's recorded state is a
+// settled lifecycle state ("completed", "failed", "timed_out", "killed").
+func terminalCommandState(state string) bool {
+	switch state {
+	case "completed", "failed", "timed_out", "killed":
+		return true
+	}
+	return false
+}
+
+// emptyToolResult reports whether a handler returned nothing at all: no
+// output, no exit, no changed paths and no notice. The managed command tools
+// return this shape only when nothing was launched.
+func emptyToolResult(result registry.ToolResult) bool {
+	return result.Summary == "" &&
+		result.Content == "" &&
+		result.Error == "" &&
+		len(result.FilesChanged) == 0 &&
+		result.CommandExitCode == nil &&
+		result.Notice == nil &&
+		len(result.Symbols) == 0 &&
+		len(result.Images) == 0
 }
 
 // observationCompleted reports whether a handler invocation ran to settlement.

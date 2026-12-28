@@ -170,6 +170,34 @@ func reorderShareRun(run []factoryPlannedRoute, room func(provider string) facto
 	return stayed
 }
 
+// factoryShareRunGroups names, for each model in a run of two or more
+// neighbouring metered routes of one sharing group, that group's name. A route
+// outside any run stands alone and is absent.
+func factoryShareRunGroups(planned []factoryPlannedRoute, settings FactoryHostSettings) map[string]string {
+	out := map[string]string{}
+	groupOf := factoryShareGroupOf(settings)
+	for i := 0; i < len(planned); {
+		group := factoryShareRouteGroup(planned[i].Route, settings, groupOf)
+		if group == "" {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(planned) && factoryShareRouteGroup(planned[j].Route, settings, groupOf) == group {
+			j++
+		}
+		if j-i >= 2 {
+			for n := i; n < j; n++ {
+				if model := strings.TrimSpace(planned[n].Route.Model); model != "" {
+					out[model] = group
+				}
+			}
+		}
+		i = j
+	}
+	return out
+}
+
 // factoryProviderRoom reads what a provider has left today, given the settings,
 // the items whose running turns count against it, and the clock. The returned
 // function reads each provider at most once, so a health answer that asks about

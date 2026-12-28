@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -529,7 +530,10 @@ func (s *Server) issuePlanPass(ctx context.Context) {
 // did.
 func (s *Server) issuePlanStartOne(ctx context.Context, svc *threadService, projectID, root string, rec issuePlanRecord, now time.Time, host FactoryHostSettings) bool {
 	number := rec.Ref.Number
-	attempt := rec.Attempt + 1
+	attempt := rec.Attempt
+	if attempt < 1 {
+		attempt = 1
+	}
 	requestID := fmt.Sprintf("issue-plan-%s-%d-%d", projectID, number, attempt)
 	// A thread the create already made, before a crash, is the one to use.
 	if existing, ok := svc.store.ByRequest(requestID); ok {
@@ -752,4 +756,474 @@ func (s *Server) issuePlanRowOf(rec issuePlanRecord, issue *Issue) contract.Issu
 		row.State = contract.IssuePlanAsking
 	}
 	return row
+}
+
+// issuePlanStore answers the thread service whose issue-plan records are open,
+// or why they cannot be read: the routes then answer 503 and nothing starts.
+func (s *Server) issuePlanStore() (*threadService, error) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return nil, err
+	}
+	if svc.issuePlansErr != nil {
+		return nil, svc.issuePlansErr
+	}
+	if svc.issuePlans == nil {
+		return nil, ErrCoordinatorUnavailable
+	}
+	return svc, nil
+}
+
+func issuePlanRecordOf(recs []issuePlanRecord, number int) (issuePlanRecord, bool) {
+	for _, rec := range recs {
+		if rec.Ref.Number == number {
+			return rec, true
+		}
+	}
+	return issuePlanRecord{}, false
+}
+
+func issuePlanRefOf(repoID string, issue Issue) FactoryIssueRef {
+	return FactoryIssueRef{
+		RepoID:   repoID,
+		Number:   issue.Number,
+		Title:    issue.Title,
+		URL:      issue.URL,
+		Digest:   issueDigest(issue.Title, issue.Body),
+		Comments: issue.Comments,
+	}
+}
+
+// issuePlanQueue records a request to plan an issue, with the next attempt,
+// and clears its thread's ID.
+func (s *Server) issuePlanQueue(svc *threadService, projectID, root string, number int, by *contract.Actor, now time.Time, ref *FactoryIssueRef) (issuePlanRecord, error) {
+	repoID := s.fleet.projectRepoID(root)
+	if err := svc.issuePlans.Update(projectID, number, func(r *issuePlanRecord) error {
+		if ref != nil {
+			r.Ref = *ref
+		}
+		if r.Ref.RepoID == "" || repoID != "" {
+			r.Ref.RepoID = repoID
+		}
+		r.Ref.Number = number
+		r.Attempt++
+		r.ThreadID = ""
+		r.SkipKind = ""
+		r.SkipWords = ""
+		r.RequestedBy = by
+		r.RequestedAt = now
+		return nil
+	}); err != nil {
+		return issuePlanRecord{}, err
+	}
+	rec, ok := issuePlanRecordOf(svc.issuePlans.Project(projectID), number)
+	if !ok {
+		return issuePlanRecord{}, errThreadNotFound
+	}
+	return rec, nil
+}
+
+// issuePlanSkipRecord records a skip on one record, keeping the rest of it.
+func (s *Server) issuePlanSkipRecord(svc *threadService, projectID, repoID string, number int, kind, words string) (issuePlanRecord, error) {
+	if err := svc.issuePlans.Update(projectID, number, func(r *issuePlanRecord) error {
+		if r.Ref.RepoID == "" {
+			r.Ref.RepoID = repoID
+		}
+		r.Ref.Number = number
+		r.SkipKind = kind
+		r.SkipWords = words
+		return nil
+	}); err != nil {
+		return issuePlanRecord{}, err
+	}
+	rec, ok := issuePlanRecordOf(svc.issuePlans.Project(projectID), number)
+	if !ok {
+		return issuePlanRecord{}, errThreadNotFound
+	}
+	return rec, nil
+}
+
+// issuePlanReadAgain reads one issue and its comments for an again message.
+func (s *Server) issuePlanReadAgain(ctx context.Context, root string, number int, ps ProjectSettings) (Issue, []IssueComment, int, string, error) {
+	repoID := s.fleet.projectRepoID(root)
+	if repoID == "" {
+		return Issue{}, nil, 0, "", fmt.Errorf("connect the project to its repository first")
+	}
+	repo, ok := s.fleet.ws.Repo(repoID)
+	if !ok {
+		return Issue{}, nil, 0, "", fmt.Errorf("connect the project to its repository first")
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	forge, cred, err := s.fleet.forgeFor(readCtx, repo)
+	if err != nil {
+		return Issue{}, nil, 0, "", err
+	}
+	issue, err := forge.GetIssue(readCtx, repo, number, cred)
+	if err != nil {
+		return Issue{}, nil, 0, "", err
+	}
+	var comments []IssueComment
+	if ps.IssuePlans == nil || !ps.IssuePlans.NoComments {
+		comments, err = forge.ListIssueComments(readCtx, repo, issue, issuePlanCommentLimit, cred)
+		if err != nil {
+			return Issue{}, nil, 0, "", err
+		}
+	}
+	more := issue.Comments - len(comments)
+	if more < 0 {
+		more = 0
+	}
+	return issue, comments, more, repoID, nil
+}
+
+// issuePlanListIssues answers a project's open issues from its forge, keeping
+// the answer for issuePlanListFor and answering the problem when it cannot be
+// read.
+func (s *Server) issuePlanListIssues(ctx context.Context, projectID, root string, now time.Time) ([]Issue, string) {
+	memo := &s.issuePlanMemo
+	memo.mu.Lock()
+	if entry, ok := memo.lists[projectID]; ok && now.Sub(entry.at) < issuePlanListFor {
+		issues := append([]Issue(nil), entry.issues...)
+		problem := entry.problem
+		memo.mu.Unlock()
+		return issues, problem
+	}
+	memo.mu.Unlock()
+	var issues []Issue
+	problem := ""
+	repoID := s.fleet.projectRepoID(root)
+	if repoID == "" {
+		problem = "Connect the project to its repository first."
+	} else if repo, ok := s.fleet.ws.Repo(repoID); !ok {
+		problem = "Connect the project to its repository first."
+	} else {
+		readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		forge, cred, err := s.fleet.forgeFor(readCtx, repo)
+		if err != nil {
+			problem = err.Error()
+		} else if listed, lerr := forge.ListIssues(readCtx, repo, IssueQuery{}, cred); lerr != nil {
+			problem = lerr.Error()
+		} else {
+			issues = listed
+		}
+		cancel()
+	}
+	memo.mu.Lock()
+	if memo.lists == nil {
+		memo.lists = map[string]issuePlanListMemo{}
+	}
+	memo.lists[projectID] = issuePlanListMemo{at: now, issues: append([]Issue(nil), issues...), problem: problem}
+	memo.mu.Unlock()
+	return issues, problem
+}
+
+// issuePlanList is GET /api/issue-plans?projectId=.
+func (s *Server) issuePlanList(w http.ResponseWriter, r *http.Request) {
+	if s == nil || s.fleet == nil || s.fleet.ws == nil {
+		writeThreadError(w, ErrCoordinatorUnavailable)
+		return
+	}
+	projectID := strings.TrimSpace(r.URL.Query().Get("projectId"))
+	root, ok := s.fleet.ws.ProjectRootByID(projectID)
+	if projectID == "" || !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown_project"})
+		return
+	}
+	svc, err := s.issuePlanStore()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	now := svc.now()
+	ps := s.fleet.ws.ProjectSettingsFor(root)
+	model, _ := issuePlanModelFor(ps, s.issuePlanHostSettings())
+	maxDrafts := issuePlanMaxDrafts
+	if ps.IssuePlans != nil && ps.IssuePlans.MaxDrafts > 0 {
+		maxDrafts = ps.IssuePlans.MaxDrafts
+	}
+	waiting := s.issuePlanWaitingDrafts(root)
+	issues, problem := s.issuePlanListIssues(r.Context(), projectID, root, now)
+	recs := svc.issuePlans.Project(projectID)
+	byNumber := make(map[int]issuePlanRecord, len(recs))
+	for _, rec := range recs {
+		byNumber[rec.Ref.Number] = rec
+	}
+	rows := make([]contract.IssuePlanRow, 0, len(issues)+len(recs))
+	if problem != "" {
+		// Only the issues Marshal has a record of can be listed.
+		ordered := append([]issuePlanRecord(nil), recs...)
+		sort.SliceStable(ordered, func(i, j int) bool {
+			if !ordered[i].RequestedAt.Equal(ordered[j].RequestedAt) {
+				return ordered[i].RequestedAt.After(ordered[j].RequestedAt)
+			}
+			return ordered[i].Ref.Number > ordered[j].Ref.Number
+		})
+		for _, rec := range ordered {
+			rows = append(rows, s.issuePlanRowOf(rec, nil))
+		}
+		writeJSON(w, http.StatusOK, contract.IssuePlanList{
+			ProjectID: projectID, Rows: rows, Model: model, Waiting: waiting, MaxDrafts: maxDrafts, Problem: problem,
+		})
+		return
+	}
+	sort.SliceStable(issues, func(i, j int) bool {
+		if !issues[i].UpdatedAt.Equal(issues[j].UpdatedAt) {
+			return issues[i].UpdatedAt.After(issues[j].UpdatedAt)
+		}
+		return issues[i].Number > issues[j].Number
+	})
+	seen := map[int]bool{}
+	for _, issue := range issues {
+		seen[issue.Number] = true
+		if rec, ok := byNumber[issue.Number]; ok {
+			rows = append(rows, s.issuePlanRowOf(rec, &issue))
+			continue
+		}
+		rows = append(rows, contract.IssuePlanRow{Issue: repoIssueOf(issue), State: contract.IssuePlanNone})
+	}
+	var closed []issuePlanRecord
+	for _, rec := range recs {
+		if seen[rec.Ref.Number] {
+			continue
+		}
+		row := s.issuePlanRowOf(rec, nil)
+		if row.State == contract.IssuePlanReady || row.State == contract.IssuePlanBuilding {
+			closed = append(closed, rec)
+		}
+	}
+	sort.SliceStable(closed, func(i, j int) bool {
+		if !closed[i].RequestedAt.Equal(closed[j].RequestedAt) {
+			return closed[i].RequestedAt.After(closed[j].RequestedAt)
+		}
+		return closed[i].Ref.Number > closed[j].Ref.Number
+	})
+	for _, rec := range closed {
+		rows = append(rows, s.issuePlanRowOf(rec, nil))
+	}
+	writeJSON(w, http.StatusOK, contract.IssuePlanList{
+		ProjectID: projectID, Rows: rows, Model: model, Waiting: waiting, MaxDrafts: maxDrafts,
+	})
+}
+
+// issuePlanStart is POST /api/issue-plans: asks Marshal to plan an issue, or
+// to plan it again.
+func (s *Server) issuePlanStart(w http.ResponseWriter, r *http.Request) {
+	if s.threadReadyRefusesAgent(w, r) {
+		return
+	}
+	if s == nil || s.fleet == nil || s.fleet.ws == nil {
+		writeThreadError(w, ErrCoordinatorUnavailable)
+		return
+	}
+	var body contract.IssuePlanRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	projectID := strings.TrimSpace(body.ProjectID)
+	root, ok := s.fleet.ws.ProjectRootByID(projectID)
+	if projectID == "" || !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown_project"})
+		return
+	}
+	if body.Number <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_input"})
+		return
+	}
+	svc, err := s.issuePlanStore()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	now := svc.now()
+	actor := requestActor(r.Context())
+	ps := s.fleet.ws.ProjectSettingsFor(root)
+	rec, has := issuePlanRecordOf(svc.issuePlans.Project(projectID), body.Number)
+	if !has {
+		queued, qerr := s.issuePlanQueue(svc, projectID, root, body.Number, actor, now, nil)
+		if qerr != nil {
+			writeThreadError(w, qerr)
+			return
+		}
+		s.threadUpdated()
+		s.threadWake()
+		writeJSON(w, http.StatusOK, s.issuePlanRowOf(queued, nil))
+		return
+	}
+	row := s.issuePlanRowOf(rec, nil)
+	switch row.State {
+	case contract.IssuePlanNone, contract.IssuePlanStopped, contract.IssuePlanFailed:
+		queued, qerr := s.issuePlanQueue(svc, projectID, root, body.Number, actor, now, nil)
+		if qerr != nil {
+			writeThreadError(w, qerr)
+			return
+		}
+		s.threadUpdated()
+		s.threadWake()
+		writeJSON(w, http.StatusOK, s.issuePlanRowOf(queued, nil))
+		return
+	case contract.IssuePlanSkipped:
+		issue, comments, more, repoID, rerr := s.issuePlanReadAgain(r.Context(), root, body.Number, ps)
+		if rerr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "issue_unavailable", "message": rerr.Error()})
+			return
+		}
+		ref := issuePlanRefOf(repoID, issue)
+		open := false
+		if rec.ThreadID != "" {
+			if tr, terr := svc.store.Get(rec.ThreadID); terr == nil && !tr.Closed {
+				open = true
+			}
+		}
+		if !open {
+			queued, qerr := s.issuePlanQueue(svc, projectID, root, body.Number, actor, now, &ref)
+			if qerr != nil {
+				writeThreadError(w, qerr)
+				return
+			}
+			s.threadUpdated()
+			s.threadWake()
+			writeJSON(w, http.StatusOK, s.issuePlanRowOf(queued, &issue))
+			return
+		}
+		requestID, idErr := coordinatorRandomID()
+		if idErr != nil {
+			writeThreadError(w, idErr)
+			return
+		}
+		release := svc.lockThread(rec.ThreadID)
+		perr := svc.store.PutPending(rec.ThreadID, contract.PromptRequest{
+			RequestID: "issue-plan-again-" + requestID,
+			Text:      issuePlanAgainMessage(issue, comments, more, issuePlanFence(), true),
+		})
+		if perr == nil {
+			perr = svc.issuePlans.Update(projectID, body.Number, func(r *issuePlanRecord) error {
+				r.SkipKind = ""
+				r.SkipWords = ""
+				r.Ref = ref
+				return nil
+			})
+			if perr == nil {
+				_, perr = svc.store.Update(rec.ThreadID, func(r *threadRecord) bool {
+					r.Issue = factoryCloneIssue(&ref)
+					return true
+				})
+			}
+		}
+		release()
+		if perr != nil {
+			writeThreadError(w, perr)
+			return
+		}
+		s.clearIssuePlanReadFailure(projectID, body.Number)
+		updated, _ := issuePlanRecordOf(svc.issuePlans.Project(projectID), body.Number)
+		svc.reset(rec.ThreadID)
+		s.threadUpdated()
+		s.threadWake()
+		writeJSON(w, http.StatusOK, s.issuePlanRowOf(updated, &issue))
+		return
+	case contract.IssuePlanReady:
+		issue, comments, more, repoID, rerr := s.issuePlanReadAgain(r.Context(), root, body.Number, ps)
+		if rerr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "issue_unavailable", "message": rerr.Error()})
+			return
+		}
+		withIssue := s.issuePlanRowOf(rec, &issue)
+		if !withIssue.Changed {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "already_planned"})
+			return
+		}
+		ref := issuePlanRefOf(repoID, issue)
+		requestID, idErr := coordinatorRandomID()
+		if idErr != nil {
+			writeThreadError(w, idErr)
+			return
+		}
+		release := svc.lockThread(rec.ThreadID)
+		perr := svc.store.PutPending(rec.ThreadID, contract.PromptRequest{
+			RequestID: "issue-plan-again-" + requestID,
+			Text:      issuePlanAgainMessage(issue, comments, more, issuePlanFence(), false),
+		})
+		if perr == nil {
+			perr = svc.issuePlans.Update(projectID, body.Number, func(r *issuePlanRecord) error {
+				r.Ref = ref
+				return nil
+			})
+			if perr == nil {
+				_, perr = svc.store.Update(rec.ThreadID, func(r *threadRecord) bool {
+					r.Issue = factoryCloneIssue(&ref)
+					return true
+				})
+			}
+		}
+		release()
+		if perr != nil {
+			writeThreadError(w, perr)
+			return
+		}
+		s.clearIssuePlanReadFailure(projectID, body.Number)
+		updated, _ := issuePlanRecordOf(svc.issuePlans.Project(projectID), body.Number)
+		svc.reset(rec.ThreadID)
+		s.threadUpdated()
+		s.threadWake()
+		writeJSON(w, http.StatusOK, s.issuePlanRowOf(updated, &issue))
+		return
+	default:
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "already_planned"})
+		return
+	}
+}
+
+// issuePlanDrop is POST /api/issue-plans/drop: drops an issue's plan.
+func (s *Server) issuePlanDrop(w http.ResponseWriter, r *http.Request) {
+	if s.threadReadyRefusesAgent(w, r) {
+		return
+	}
+	if s == nil || s.fleet == nil || s.fleet.ws == nil {
+		writeThreadError(w, ErrCoordinatorUnavailable)
+		return
+	}
+	var body contract.IssuePlanRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	projectID := strings.TrimSpace(body.ProjectID)
+	root, ok := s.fleet.ws.ProjectRootByID(projectID)
+	if projectID == "" || !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown_project"})
+		return
+	}
+	if body.Number <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_input"})
+		return
+	}
+	svc, err := s.issuePlanStore()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	rec, has := issuePlanRecordOf(svc.issuePlans.Project(projectID), body.Number)
+	if has {
+		row := s.issuePlanRowOf(rec, nil)
+		if len(row.ItemIDs) > 0 || len(s.threadItemsFor(rec.ThreadID)) > 0 {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "has_items"})
+			return
+		}
+		if rec.ThreadID != "" {
+			if tr, terr := svc.store.Get(rec.ThreadID); terr == nil && !tr.Closed {
+				if _, cerr := s.threadCloseNow(rec.ThreadID); cerr != nil {
+					writeThreadError(w, cerr)
+					return
+				}
+			}
+		}
+	}
+	repoID := s.fleet.projectRepoID(root)
+	updated, err := s.issuePlanSkipRecord(svc, projectID, repoID, body.Number, contract.IssueSkipDropped, "You dropped it.")
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	s.threadUpdated()
+	writeJSON(w, http.StatusOK, s.issuePlanRowOf(updated, nil))
 }

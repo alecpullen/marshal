@@ -1278,6 +1278,9 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/press", s.threadReadyPressRoute)
 	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/crew", s.threadReadyCrewRoute)
 	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/close", s.threadReadyCloseRoute)
+	s.mux.HandleFunc("GET /api/issue-plans", s.issuePlanList)
+	s.mux.HandleFunc("POST /api/issue-plans", s.issuePlanStart)
+	s.mux.HandleFunc("POST /api/issue-plans/drop", s.issuePlanDrop)
 }
 
 // threadRunnerRefusal refuses a thread's runner with the reason in words.
@@ -1712,18 +1715,26 @@ func (s *Server) threadOpen(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) threadClose(w http.ResponseWriter, r *http.Request) {
-	svc, err := s.threadAvailable()
+	rec, err := s.threadCloseNow(r.PathValue("id"))
 	if err != nil {
 		writeThreadError(w, err)
 		return
 	}
-	id := r.PathValue("id")
+	writeJSON(w, http.StatusOK, s.threadView(rec))
+}
+
+// threadCloseNow closes an open thread for good, with its card and its access.
+// The caller does not hold the thread's lock.
+func (s *Server) threadCloseNow(id string) (threadRecord, error) {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return threadRecord{}, err
+	}
 	release := svc.lockThread(id)
 	defer release()
 	rec, err := svc.store.Get(id)
 	if err != nil {
-		writeThreadError(w, err)
-		return
+		return threadRecord{}, err
 	}
 	if !rec.Closed {
 		updated, uerr := svc.store.Update(id, func(rec *threadRecord) bool {
@@ -1735,8 +1746,7 @@ func (s *Server) threadClose(w http.ResponseWriter, r *http.Request) {
 			return true
 		})
 		if uerr != nil {
-			writeThreadError(w, uerr)
-			return
+			return threadRecord{}, uerr
 		}
 		rec = updated
 		s.threadUpdated()
@@ -1749,7 +1759,7 @@ func (s *Server) threadClose(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.revokeThreadAccess(id)
-	writeJSON(w, http.StatusOK, s.threadView(rec))
+	return rec, nil
 }
 
 // threadCancelAndClose cancels a running turn and closes the thread's session

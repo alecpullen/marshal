@@ -2,8 +2,10 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -392,6 +394,10 @@ func newIssuePlanFixture(t *testing.T) *issuePlanFixture {
 	if api, ok := fx.srv.factory.(*factoryAPI); ok && api.controller != nil {
 		fx.fleet.factory = api.controller
 	}
+	// A pass-by-pass server, so the worker does not start queued issues beside
+	// the assertions.
+	fx.srv = NewServer(fx.fleet, noCoordinatorWorker{}, fx.api)
+	fx.srv.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
 	ps := fx.fleet.ws.ProjectSettingsFor(fx.root)
 	ps.Intake = ProjectIntake{RepoID: "repo-1"}
 	if err := fx.fleet.ws.PutProjectSettings(fx.root, ps); err != nil {
@@ -852,5 +858,250 @@ func TestIssuePlanRowStates(t *testing.T) {
 	_ = doneItem
 	if row := fx.srv.issuePlanRowOf(doneRec, &Issue{Number: 16, Title: "Done"}); row.State != contract.IssuePlanDone {
 		t.Fatalf("done row = %+v", row)
+	}
+}
+
+// planIssuePost calls one issue-plan post route as a person.
+func (fx *issuePlanFixture) postPlan(t *testing.T, path string, body contract.IssuePlanRequest) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	resp := doReq(t, fx.srv, http.MethodPost, path, body, nil)
+	var out map[string]any
+	_ = json.Unmarshal(resp.Body.Bytes(), &out)
+	return resp, out
+}
+
+func TestIssuePlanAnyway(t *testing.T) {
+	fx := newIssuePlanFixture(t)
+	fx.forge.issues[7] = Issue{Number: 7, Title: "Fix the bug", Body: "The body", Author: "alice"}
+	ref := FactoryIssueRef{RepoID: "repo-1", Number: 7, Title: "Fix the bug"}
+	tr, err := fx.threads().store.CreateForIssue(contract.ThreadCreateRequest{
+		ProjectID: fx.projectID,
+		Message:   contract.PromptRequest{RequestID: "anyway-thread", Text: "Plan issue #7"},
+	}, nil, ref, "#7 Fix the bug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.threads().store.ClearPending(tr.ID, "anyway-thread"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.threads().issuePlans.Update(fx.projectID, 7, func(r *issuePlanRecord) error {
+		r.Ref = ref
+		r.ThreadID = tr.ID
+		r.Attempt = 1
+		r.SkipKind = contract.IssueSkipVague
+		r.SkipWords = "too vague"
+		r.RequestedAt = fx.now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := fx.postPlan(t, "/api/issue-plans", contract.IssuePlanRequest{ProjectID: fx.projectID, Number: 7})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("plan anyway = %d %s", resp.Code, resp.Body.String())
+	}
+	if got, _ := body["state"].(string); got == string(contract.IssuePlanSkipped) {
+		t.Fatalf("row after planning anyway = %v", body)
+	}
+	rec := fx.record(t, 7)
+	if rec.SkipKind != "" || rec.SkipWords != "" {
+		t.Fatalf("skip not cleared: %+v", rec)
+	}
+	msg, ok, err := fx.threads().store.Pending(tr.ID)
+	if err != nil || !ok {
+		t.Fatalf("pending = (%v, %v)", ok, err)
+	}
+	if !strings.Contains(msg.Text, "The person wants issue #7 planned anyway.") {
+		t.Fatalf("again message = %q", msg.Text)
+	}
+	thread, _ := fx.threads().store.Get(tr.ID)
+	if thread.Issue == nil || thread.Issue.Number != 7 {
+		t.Fatalf("thread ref = %+v", thread.Issue)
+	}
+}
+
+func TestIssuePlanAgain(t *testing.T) {
+	fx := newIssuePlanFixture(t)
+	fx.forge.issues[7] = Issue{Number: 7, Title: "Fix the bug", Body: "The body", Author: "alice"}
+	ref := FactoryIssueRef{RepoID: "repo-1", Number: 7, Title: "Fix the bug", Digest: issueDigest("Old", "old")}
+	tr, err := fx.threads().store.CreateForIssue(contract.ThreadCreateRequest{
+		ProjectID: fx.projectID,
+		Message:   contract.PromptRequest{RequestID: "again-thread", Text: "Plan issue #7"},
+	}, nil, ref, "#7 Fix the bug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.threads().store.ClearPending(tr.ID, "again-thread"); err != nil {
+		t.Fatal(err)
+	}
+	item := fx.seedWorkItem(t, tr.ID, "Draft", "draft", fx.now, func(dst *FactoryItem) {
+		dst.Draft.Issue = &FactoryIssueRef{RepoID: "repo", Number: 7}
+	})
+	if err := fx.threads().issuePlans.Update(fx.projectID, 7, func(r *issuePlanRecord) error {
+		r.Ref = ref
+		r.ThreadID = tr.ID
+		r.Attempt = 1
+		r.RequestedAt = fx.now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := fx.postPlan(t, "/api/issue-plans", contract.IssuePlanRequest{ProjectID: fx.projectID, Number: 7})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("plan again = %d %s", resp.Code, resp.Body.String())
+	}
+	_ = item
+	rec := fx.record(t, 7)
+	if rec.Ref.Digest != issueDigest("Fix the bug", "The body") {
+		t.Fatalf("record ref = %+v, want the fresh digest", rec.Ref)
+	}
+	thread, _ := fx.threads().store.Get(tr.ID)
+	if thread.Issue == nil || thread.Issue.Digest != issueDigest("Fix the bug", "The body") {
+		t.Fatalf("thread ref = %+v, want the fresh digest", thread.Issue)
+	}
+	msg, ok, err := fx.threads().store.Pending(tr.ID)
+	if err != nil || !ok {
+		t.Fatalf("pending = (%v, %v)", ok, err)
+	}
+	if !strings.Contains(msg.Text, "Issue #7 changed after you planned it.") {
+		t.Fatalf("changed message = %q", msg.Text)
+	}
+	changedIssue := fx.forge.issues[7]
+	if row := fx.srv.issuePlanRowOf(rec, &changedIssue); row.Changed {
+		t.Fatalf("row is still marked changed after planning again: %+v", row)
+	}
+	_ = body
+}
+
+func TestIssuePlanRepeatIsRefused(t *testing.T) {
+	fx := newIssuePlanFixture(t)
+	fx.forge.issues[7] = Issue{Number: 7, Title: "Fix the bug", Body: "The body"}
+	fx.queue(t, 7, fx.now)
+	resp, body := fx.postPlan(t, "/api/issue-plans", contract.IssuePlanRequest{ProjectID: fx.projectID, Number: 7})
+	if resp.Code != http.StatusConflict || body["error"] != "already_planned" {
+		t.Fatalf("repeat queued = %d %v, want 409 already_planned", resp.Code, body)
+	}
+	// A ready card whose issue has not changed is also refused.
+	ref := FactoryIssueRef{RepoID: "repo-1", Number: 8, Title: "Fix the bug", Digest: issueDigest("Fix the bug", "The body")}
+	tr, err := fx.threads().store.CreateForIssue(contract.ThreadCreateRequest{
+		ProjectID: fx.projectID,
+		Message:   contract.PromptRequest{RequestID: "repeat-thread", Text: "Plan issue #8"},
+	}, nil, ref, "#8 Fix the bug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.threads().store.ClearPending(tr.ID, "repeat-thread"); err != nil {
+		t.Fatal(err)
+	}
+	fx.forge.issues[8] = Issue{Number: 8, Title: "Fix the bug", Body: "The body"}
+	fx.seedWorkItem(t, tr.ID, "Draft", "draft", fx.now, func(dst *FactoryItem) {
+		dst.Draft.Issue = &FactoryIssueRef{RepoID: "repo", Number: 8}
+	})
+	if err := fx.threads().issuePlans.Update(fx.projectID, 8, func(r *issuePlanRecord) error {
+		r.Ref = ref
+		r.ThreadID = tr.ID
+		r.Attempt = 1
+		r.RequestedAt = fx.now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = fx.postPlan(t, "/api/issue-plans", contract.IssuePlanRequest{ProjectID: fx.projectID, Number: 8})
+	if resp.Code != http.StatusConflict || body["error"] != "already_planned" {
+		t.Fatalf("repeat ready = %d %v, want 409 already_planned", resp.Code, body)
+	}
+}
+
+func TestIssuePlanDrop(t *testing.T) {
+	fx := newIssuePlanFixture(t)
+	tr, err := fx.threads().store.CreateForIssue(contract.ThreadCreateRequest{
+		ProjectID: fx.projectID,
+		Message:   contract.PromptRequest{RequestID: "drop-thread", Text: "Plan issue #7"},
+	}, nil, FactoryIssueRef{RepoID: "repo-1", Number: 7, Title: "Fix the bug"}, "#7 Fix the bug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.threads().issuePlans.Update(fx.projectID, 7, func(r *issuePlanRecord) error {
+		r.Ref = FactoryIssueRef{RepoID: "repo-1", Number: 7, Title: "Fix the bug"}
+		r.ThreadID = tr.ID
+		r.Attempt = 1
+		r.RequestedAt = fx.now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := fx.postPlan(t, "/api/issue-plans/drop", contract.IssuePlanRequest{ProjectID: fx.projectID, Number: 7})
+	if resp.Code != http.StatusOK {
+		t.Fatalf("drop = %d %s", resp.Code, resp.Body.String())
+	}
+	if body["state"] != string(contract.IssuePlanSkipped) || body["skipKind"] != contract.IssueSkipDropped || body["line"] != "You dropped it." {
+		t.Fatalf("drop row = %v", body)
+	}
+	rec := fx.record(t, 7)
+	if rec.SkipKind != contract.IssueSkipDropped || rec.SkipWords != "You dropped it." {
+		t.Fatalf("record after drop = %+v", rec)
+	}
+	thread, _ := fx.threads().store.Get(tr.ID)
+	if !thread.Closed {
+		t.Fatalf("thread after drop is not closed: %+v", thread)
+	}
+
+	// Once drafts exist it is refused.
+	fx.seedWorkItem(t, tr.ID, "Draft", "draft", fx.now, func(dst *FactoryItem) {
+		dst.Draft.Issue = &FactoryIssueRef{RepoID: "repo", Number: 9}
+	})
+	if err := fx.threads().issuePlans.Update(fx.projectID, 9, func(r *issuePlanRecord) error {
+		r.Ref = FactoryIssueRef{RepoID: "repo-1", Number: 9, Title: "Other"}
+		r.ThreadID = tr.ID
+		r.RequestedAt = fx.now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = fx.postPlan(t, "/api/issue-plans/drop", contract.IssuePlanRequest{ProjectID: fx.projectID, Number: 9})
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("drop with items = %d %s, want 409", resp.Code, resp.Body.String())
+	}
+}
+
+func TestIssuePlanRoutesRefuseAnAgent(t *testing.T) {
+	fx := newIssuePlanFixture(t)
+	rec := fx.newThread(fx.projectID)
+	token := fx.enroll(t, rec)
+	for _, path := range []string{"/api/issue-plans", "/api/issue-plans/drop"} {
+		resp := doReq(t, fx.srv, http.MethodPost, path,
+			contract.IssuePlanRequest{ProjectID: fx.projectID, Number: 7},
+			map[string]string{"Authorization": "Bearer " + token})
+		if resp.Code != http.StatusForbidden {
+			t.Fatalf("%s with an agent credential = %d %s, want 403", path, resp.Code, resp.Body.String())
+		}
+		var body map[string]any
+		decodeBody(t, resp, &body)
+		if body["error"] != "not_allowed" {
+			t.Fatalf("%s error = %v, want not_allowed", path, body["error"])
+		}
+	}
+	if recs := fx.threads().issuePlans.Project(fx.projectID); len(recs) != 0 {
+		t.Fatalf("an agent credential made issue-plan records: %+v", recs)
+	}
+}
+
+func TestIssuePlanListWithoutTheForge(t *testing.T) {
+	fx := newIssuePlanFixture(t)
+	fx.forge.err = fmt.Errorf("forge down")
+	fx.queue(t, 7, fx.now)
+	resp := doReq(t, fx.srv, http.MethodGet, "/api/issue-plans?projectId="+fx.projectID, nil, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("list without the forge = %d %s", resp.Code, resp.Body.String())
+	}
+	var list contract.IssuePlanList
+	decodeBody(t, resp, &list)
+	if !strings.Contains(list.Problem, "forge down") {
+		t.Fatalf("problem = %q, want the forge's error", list.Problem)
+	}
+	if len(list.Rows) != 1 || list.Rows[0].Issue.Number != 7 {
+		t.Fatalf("rows = %+v, want the one record", list.Rows)
+	}
+	if list.Rows[0].State != contract.IssuePlanQueued {
+		t.Fatalf("row state = %q, want queued", list.Rows[0].State)
 	}
 }

@@ -919,6 +919,45 @@ func freshCommitFixture(t *testing.T) (*factoryGit, FactoryItem, string, string,
 	return g, item, head, work, bare
 }
 
+func testMergedTarget(t *testing.T, mode string, want bool) {
+	t.Helper()
+	g, item, old, work, _ := freshCommitFixture(t)
+	target := "main"
+	source := target
+	if mode == "other" {
+		source = "other"
+		gitText(t, work, "switch", "-c", source, target)
+	} else if mode != "push" {
+		gitText(t, work, "switch", target)
+	}
+	if err := os.WriteFile(filepath.Join(work, "target.txt"), []byte("change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitText(t, work, "add", "target.txt")
+	gitText(t, work, "commit", "-m", "another change")
+	if mode != "push" {
+		gitText(t, work, "push", "origin", source)
+		gitText(t, work, "switch", item.Branch)
+		gitText(t, work, "merge", "--no-ff", "--no-edit", source)
+	}
+	if mode == "edited" {
+		if err := os.WriteFile(filepath.Join(work, "work.txt"), []byte("work\nextra edit\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitText(t, work, "commit", "-a", "--amend", "--no-edit")
+	}
+	gitText(t, work, "push", "origin", item.Branch)
+	newHead := gitText(t, work, "rev-parse", "HEAD")
+	if got := g.MergedTarget(context.Background(), item, old, newHead, target); got != want {
+		t.Fatalf("MergedTarget = %v, want %v", got, want)
+	}
+}
+
+func TestMergedTargetAcceptsACleanMerge(t *testing.T)   { testMergedTarget(t, "clean", true) }
+func TestMergedTargetRefusesAnEditedMerge(t *testing.T) { testMergedTarget(t, "edited", false) }
+func TestMergedTargetRefusesAPushedCommit(t *testing.T) { testMergedTarget(t, "push", false) }
+func TestMergedTargetRefusesAnotherBranch(t *testing.T) { testMergedTarget(t, "other", false) }
+
 func TestFreshCommitMovesTheBranchWithTheSameTree(t *testing.T) {
 	g, item, head, _, bare := freshCommitFixture(t)
 	oldTree := gitText(t, bare, "rev-parse", head+"^{tree}")

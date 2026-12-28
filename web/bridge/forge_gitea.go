@@ -125,6 +125,34 @@ func (g *giteaForge) CreatePR(ctx context.Context, repo Repo, req PRRequest, cre
 	return PR{Number: resp.Index, URL: resp.HTMLURL}, nil
 }
 
+type giteaIssue struct {
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
+	HTMLURL string `json:"html_url"`
+	User    struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Comments  int       `json:"comments"`
+	State     string    `json:"state"`
+	Labels    []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+}
+
+func (r giteaIssue) issue() Issue {
+	i := Issue{
+		Number: r.Number, Title: r.Title, Body: r.Body, URL: r.HTMLURL,
+		Author: r.User.Login, UpdatedAt: r.UpdatedAt, Comments: r.Comments,
+		Closed: r.State == "closed",
+	}
+	for _, l := range r.Labels {
+		i.Labels = append(i.Labels, l.Name)
+	}
+	return i
+}
+
 func (g *giteaForge) GetIssue(ctx context.Context, repo Repo, number int, cred Credential) (Issue, error) {
 	owner, name, err := parseOwnerRepo(repo.URL)
 	if err != nil {
@@ -135,23 +163,11 @@ func (g *giteaForge) GetIssue(ctx context.Context, repo Repo, number int, cred C
 		return Issue{}, err
 	}
 	httpReq.Header.Set("Authorization", g.authHeader(cred))
-	var resp struct {
-		Number  int    `json:"number"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		HTMLURL string `json:"html_url"`
-		Labels  []struct {
-			Name string `json:"name"`
-		} `json:"labels"`
-	}
+	var resp giteaIssue
 	if err := doJSON(ctx, g.client, httpReq, &resp); err != nil {
 		return Issue{}, err
 	}
-	i := Issue{Number: resp.Number, Title: resp.Title, Body: resp.Body, URL: resp.HTMLURL}
-	for _, l := range resp.Labels {
-		i.Labels = append(i.Labels, l.Name)
-	}
-	return i, nil
+	return resp.issue(), nil
 }
 
 func (g *giteaForge) ListIssues(ctx context.Context, repo Repo, q IssueQuery, cred Credential) ([]Issue, error) {
@@ -159,39 +175,71 @@ func (g *giteaForge) ListIssues(ctx context.Context, repo Repo, q IssueQuery, cr
 	if err != nil {
 		return nil, err
 	}
-	u := g.apiBase(repo) + "/repos/" + owner + "/" + name + "/issues?state=open&type=issues&per_page=100"
-	if q.Label != "" {
-		u += "&labels=" + url.QueryEscape(q.Label)
+	var issues []Issue
+	// Gitea names the page size limit and may cap it below what is asked, so a
+	// short page is no sign of the end: read until an empty one, ten at most.
+	for page := 1; page <= 10; page++ {
+		u := g.apiBase(repo) + "/repos/" + owner + "/" + name + "/issues?state=open&type=issues&limit=50&page=" + strconv.Itoa(page)
+		if q.Label != "" {
+			u += "&labels=" + url.QueryEscape(q.Label)
+		}
+		if !q.Since.IsZero() {
+			u += "&since=" + q.Since.UTC().Format("2006-01-02T15:04:05Z")
+		}
+		httpReq, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Authorization", g.authHeader(cred))
+		var resp []giteaIssue
+		if err := doJSON(ctx, g.client, httpReq, &resp); err != nil {
+			return nil, err
+		}
+		if len(resp) == 0 {
+			break
+		}
+		for _, r := range resp {
+			issues = append(issues, r.issue())
+		}
 	}
-	if !q.Since.IsZero() {
-		u += "&since=" + q.Since.UTC().Format("2006-01-02T15:04:05Z")
+	return issues, nil
+}
+
+// ListIssueComments returns the newest limit comments of an issue, oldest
+// first. Gitea answers every comment on the issue in one read.
+func (g *giteaForge) ListIssueComments(ctx context.Context, repo Repo, issue Issue, limit int, cred Credential) ([]IssueComment, error) {
+	if limit <= 0 {
+		return nil, nil
 	}
+	owner, name, err := parseOwnerRepo(repo.URL)
+	if err != nil {
+		return nil, err
+	}
+	u := fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments", g.apiBase(repo), owner, name, issue.Number)
 	httpReq, err := http.NewRequest("GET", u, nil)
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Authorization", g.authHeader(cred))
 	var resp []struct {
-		Number  int    `json:"number"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		HTMLURL string `json:"html_url"`
-		Labels  []struct {
-			Name string `json:"name"`
-		} `json:"labels"`
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Body      string    `json:"body"`
+		CreatedAt time.Time `json:"created_at"`
 	}
 	if err := doJSON(ctx, g.client, httpReq, &resp); err != nil {
 		return nil, err
 	}
-	issues := make([]Issue, 0, len(resp))
+	comments := make([]IssueComment, 0, len(resp))
 	for _, r := range resp {
-		i := Issue{Number: r.Number, Title: r.Title, Body: r.Body, URL: r.HTMLURL}
-		for _, l := range r.Labels {
-			i.Labels = append(i.Labels, l.Name)
-		}
-		issues = append(issues, i)
+		comments = append(comments, IssueComment{Author: r.User.Login, Body: r.Body, CreatedAt: r.CreatedAt})
 	}
-	return issues, nil
+	sort.SliceStable(comments, func(i, j int) bool { return comments[i].CreatedAt.Before(comments[j].CreatedAt) })
+	if len(comments) > limit {
+		comments = comments[len(comments)-limit:]
+	}
+	return comments, nil
 }
 
 func (g *giteaForge) CommentIssue(ctx context.Context, repo Repo, number int, body string, cred Credential) error {

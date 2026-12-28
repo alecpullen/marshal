@@ -3,6 +3,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart';
 import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/inbox_model.dart';
+import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 
@@ -2798,6 +2799,228 @@ void main() {
       until: '0001-01-01T00:00:00Z',
     );
     expect(heldWords(hold), "Waiting for ollama-cloud's limit to reset");
+  });
+
+  test('a share hold waits for tomorrow\'s share of the provider', () {
+    final hold = FactoryHold(
+      reason: 'provider_limit',
+      step: 'spawn',
+      provider: 'ollama-cloud',
+      until: '2026-12-30T00:00:00Z',
+      share: true,
+    );
+    expect(
+      heldWords(hold),
+      'Waiting for tomorrow\u2019s share of Ollama Cloud',
+    );
+  });
+
+  test('a share hold names the role its waiting effect runs as', () {
+    FactoryHold shareHold(String step) => FactoryHold(
+      reason: 'provider_limit',
+      step: step,
+      provider: 'ollama-cloud',
+      until: '2026-12-30T00:00:00Z',
+      share: true,
+    );
+    FactoryEffect effect({
+      String kind = 'spawn',
+      String role = 'reviewer',
+      String? resumeTo,
+    }) => FactoryEffect.fromJson({
+      ...FactoryEffect(
+        id: 'e-1',
+        kind: kind,
+        status: 'prepared',
+        workerRole: role,
+        round: 1,
+        approvalRevision: 1,
+        expectedHead: '',
+        expectedBase: '',
+        createdAt: '2026-12-29T09:00:00Z',
+      ).toJson(),
+      'resumeTo': ?resumeTo,
+    });
+    FactoryItem itemWith(
+      FactoryEffect? effect, {
+      List<FactoryApproval> approvals = const [],
+      List<FactoryRound> rounds = const [],
+    }) {
+      final base = factoryItem(state: 'queued');
+      return FactoryItem.fromJson({
+        ...base.toJson(),
+        'approvals': [for (final a in approvals) a.toJson()],
+        if (effect != null) 'effects': [effect.toJson()],
+        if (rounds.isNotEmpty) 'rounds': [for (final r in rounds) r.toJson()],
+      });
+    }
+
+    FactoryHold holdFor(String step, String provider) => FactoryHold(
+      reason: 'provider_limit',
+      step: step,
+      provider: provider,
+      until: '2026-12-30T00:00:00Z',
+      share: true,
+    );
+    FactoryApproval approval({
+      String implementer = 'ollama-cloud/qwen',
+      String reviewer = 'anthropic/claude-x',
+      String followUp = '',
+      List<FactoryProviderPoolRoute>? implementerPool,
+      List<FactoryProviderPoolRoute>? reviewerPool,
+    }) => FactoryApproval.fromJson({
+      ...factoryApproval().toJson(),
+      'config': {
+        ...factoryApproval().config.toJson(),
+        'implementerRouting': {'model': implementer},
+        'reviewerRouting': {'model': reviewer},
+        'followUpReviewerRouting': followUp.isEmpty
+            ? null
+            : {'model': followUp},
+      },
+      if (implementerPool != null)
+        'implementerPoolRoutes': [
+          for (final route in implementerPool) route.toJson(),
+        ],
+      if (reviewerPool != null)
+        'reviewerPoolRoutes': [
+          for (final route in reviewerPool) route.toJson(),
+        ],
+    });
+    final routed = itemWith(effect(), approvals: [approval()]);
+
+    // The daemon holds a reviewer's spawn on the reviewer's route provider,
+    // and an implementer's spawn on the implementer's.
+    expect(
+      shareHoldRole(routed, holdFor('spawn', 'anthropic')),
+      RouteRole.reviewer,
+    );
+    expect(
+      shareHoldRole(routed, holdFor('spawn', 'ollama-cloud')),
+      RouteRole.implementer,
+    );
+    expect(
+      shareHoldRole(routed, holdFor('resume', 'anthropic')),
+      RouteRole.reviewer,
+    );
+    // A prepared park is read through the destination step's provider too: a
+    // reviewer provider is the reviewer's turn, whatever the park's own role.
+    expect(
+      shareHoldRole(
+        itemWith(
+          effect(kind: 'park', role: 'implementer', resumeTo: 'spawn'),
+          approvals: [approval()],
+        ),
+        holdFor('spawn', 'anthropic'),
+      ),
+      RouteRole.reviewer,
+    );
+    expect(
+      shareHoldRole(
+        itemWith(
+          effect(kind: 'park', role: 'reviewer', resumeTo: 'implement'),
+          approvals: [approval()],
+        ),
+        holdFor('implement', 'ollama-cloud'),
+      ),
+      RouteRole.implementer,
+    );
+    // Both routes on one subscription: the provider cannot separate the two
+    // roles, so the prepared spawn's own workerRole decides.
+    final sameProvider = approval(
+      implementer: 'anthropic/claude-sonnet',
+      reviewer: 'anthropic/claude-opus',
+    );
+    expect(
+      shareHoldRole(
+        itemWith(effect(role: 'reviewer'), approvals: [sameProvider]),
+        holdFor('spawn', 'anthropic'),
+      ),
+      RouteRole.reviewer,
+    );
+    expect(
+      shareHoldRole(
+        itemWith(effect(role: 'implementer'), approvals: [sameProvider]),
+        holdFor('spawn', 'anthropic'),
+      ),
+      RouteRole.implementer,
+    );
+    // A same-provider prepared park hands the item to the other worker's step.
+    expect(
+      shareHoldRole(
+        itemWith(
+          effect(kind: 'park', role: 'implementer', resumeTo: 'spawn'),
+          approvals: [sameProvider],
+        ),
+        holdFor('spawn', 'anthropic'),
+      ),
+      RouteRole.reviewer,
+    );
+    // A pooled role holds on a provider of its frozen pool routes, not only
+    // its pinned route.
+    final pooled = approval(
+      implementerPool: const [
+        FactoryProviderPoolRoute(model: 'ollama-cloud/qwen'),
+      ],
+      reviewerPool: const [
+        FactoryProviderPoolRoute(model: 'anthropic/claude-x'),
+        FactoryProviderPoolRoute(model: 'ollama-cloud/kimi-k3'),
+      ],
+    );
+    expect(
+      shareHoldRole(
+        itemWith(effect(role: 'reviewer'), approvals: [pooled]),
+        holdFor('spawn', 'ollama-cloud'),
+      ),
+      RouteRole.reviewer,
+    );
+    expect(
+      shareHoldRole(
+        itemWith(effect(role: 'implementer'), approvals: [pooled]),
+        holdFor('spawn', 'ollama-cloud'),
+      ),
+      RouteRole.implementer,
+    );
+    // A review step with no effect of its own still reads as the reviewer's.
+    expect(
+      shareHoldRole(itemWith(null), shareHold('review')),
+      RouteRole.reviewer,
+    );
+    // No approval to match against leaves the step's own worker: implementer.
+    expect(
+      shareHoldRole(itemWith(effect()), holdFor('spawn', 'anthropic')),
+      RouteRole.implementer,
+    );
+    // The hold is on the reviewer's route even after a completed review with a
+    // follow-up route configured: the daemon only reads the follow-up route
+    // when it dispatches a review, never when it computes the hold.
+    final reviewed = FactoryRound.fromJson({
+      ...factoryRound().toJson(),
+      'number': 1,
+      'approvalRevision': 1,
+      'review': {
+        'operationId': 'op-1',
+        'outcome': 'complete',
+        'summary': 'Reviewed.',
+        'question': '',
+        'reason': '',
+        'baseSha': 'base-1',
+        'headSha': 'head-1',
+        'inputsAccessible': true,
+        'findings': [],
+      },
+    });
+    expect(
+      shareHoldRole(
+        itemWith(
+          null,
+          approvals: [approval(followUp: 'ollama-cloud/kimi-k3')],
+          rounds: [reviewed],
+        ),
+        shareHold('review'),
+      ),
+      RouteRole.reviewer,
+    );
   });
 
   test('a daemon update keeps its own words, and no hold says nothing', () {

@@ -12703,9 +12703,10 @@ class FactoryChoice {
 /// FindingAnswer is a repeat review's answer about one blocking or should-fix
 /// finding of the review before it: whether the repair fixed it (design D5). ID
 /// is the id the repair review prompt gave that finding. Verdict is accepted or
-/// rejected when the implementer disputed or deferred the finding, and Reason is
-/// the reviewer's wording for it; both are optional and appended after Fixed,
-/// so an answer written before they existed replays unchanged.
+/// rejected when the implementer disputed or deferred the finding, or
+/// "unanswered" when the reviewer did not mention it (Fixed is false with it),
+/// and Reason is the reviewer's wording for it; both are optional and appended
+/// after Fixed, so an answer written before they existed replays unchanged.
 class FindingAnswer {
   const FindingAnswer({
     required this.id,

@@ -2052,6 +2052,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	toolCallCountThisTurn := 0
 	groundingNudgeSent := false
 	intentNudgeSent := false
+	brokenMarkupNudges := 0
 	verificationNudgeSent := false
 	gateOn := r.verificationGateOn(route)
 	progress := r.startProgressNudge()
@@ -2453,6 +2454,22 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 					if finalized != nil {
 						return finalized, err
 					}
+					continue
+				}
+				// A message that is nothing but damaged tool-call markup is
+				// not an answer: the provider sent the call as text and it
+				// was too broken to salvage. Ask for it again, bounded, and
+				// never guess the call from the damage.
+				if isBrokenToolMarkup(res.Text) && !isLengthFinish(res.FinishReason) && brokenMarkupNudges < maxBrokenToolMarkupNudges {
+					brokenMarkupNudges++
+					budget.overhead++
+					countIterations()
+					r.State.Logger().Warn("model sent damaged tool-call markup as text; asking for the call again",
+						"raw", truncateForLog(res.Text))
+					r.State.AddMessage(session.RoleSystem, brokenToolMarkupMessage, session.ContentTypePlain)
+					r.noteReplayedReasoning(res.Reasoning)
+					messages = append(messages, schema.ChatMessage{Role: schema.RoleAssistant, Content: res.Text, Reasoning: res.Reasoning})
+					messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: brokenToolMarkupMessage})
 					continue
 				}
 				if toolCallCountThisTurn == 0 && task.Class != ClassQuestion && !groundingNudgeSent {

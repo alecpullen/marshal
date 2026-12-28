@@ -27,9 +27,9 @@ type Runner struct {
 	StderrLimit int
 }
 
-// activeOCRRun enforces the pilot's one active OCR run per host, reporting
-// busy without queuing. It is process-wide.
-var activeOCRRun atomic.Bool
+// activeOCRRuns counts this process's OCR runs, at most MaxHostRuns. Beyond
+// that it reports busy without queuing. It is process-wide.
+var activeOCRRuns atomic.Int32
 
 // effectiveDeadline is the hard wall deadline for one run: the runner's own
 // Deadline when set, otherwise the request profile's resolved Timeout.
@@ -47,10 +47,11 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 	if !platformSupported() {
 		return errorResult(CodeUnsupportedPlatform)
 	}
-	if !activeOCRRun.CompareAndSwap(false, true) {
+	if activeOCRRuns.Add(1) > MaxHostRuns {
+		activeOCRRuns.Add(-1)
 		return errorResult(CodeBusy)
 	}
-	defer activeOCRRun.Store(false)
+	defer activeOCRRuns.Add(-1)
 	if ctx.Err() != nil {
 		return errorResult(CodeCancelled)
 	}

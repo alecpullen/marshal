@@ -1,18 +1,35 @@
 import 'package:flutter/widgets.dart';
 
 import '../tokens.dart';
+import 'btn.dart';
 import 'cut_text.dart';
+import 'press.dart';
+import 'share_week.dart';
+import 'state_message.dart';
 import 'vocabulary.dart';
 
 /// One plan window of a provider: its name, how full it is from 0 to 1, and —
 /// when it is nearly or wholly full — the status that says so.
 @immutable
 class ProviderBar {
-  const ProviderBar({required this.label, required this.fraction, this.tone});
+  const ProviderBar({
+    required this.label,
+    required this.fraction,
+    this.tone,
+    this.value,
+    this.mark,
+  });
 
   final String label;
   final double fraction;
   final Status? tone;
+
+  /// What stands at the right in place of the percentage: "15/30%".
+  final String? value;
+
+  /// Where on the bar a small upright mark stands, from 0 to 1; null draws
+  /// none.
+  final double? mark;
 }
 
 /// What a [ProviderBlock] draws of one provider.
@@ -24,7 +41,11 @@ class ProviderReading {
     this.bars = const [],
     this.lanesBusy = 0,
     this.lanes = 0,
+    this.days = const [],
     this.notes = const [],
+    this.warnNote = false,
+    this.actions = const [],
+    this.failure,
     this.problem,
   });
 
@@ -39,8 +60,22 @@ class ProviderReading {
   final int lanes;
   final int lanesBusy;
 
+  /// The plan's days, drawn when the block is given room for them.
+  final List<ShareDay> days;
+
   /// Quiet lines under the bars: when the windows reset, a balance.
   final List<String> notes;
+
+  /// Whether the first note is drawn in `warn`.
+  final bool warnNote;
+
+  /// What can be done about today's share, under the notes. The first is a
+  /// plain button and the rest are quiet.
+  final List<StateAction> actions;
+
+  /// Why the last choice about today's share was refused, in `err` under the
+  /// actions.
+  final String? failure;
 
   /// Why the newest read failed, beside the last good reading.
   final String? problem;
@@ -49,9 +84,12 @@ class ProviderReading {
 /// One provider's plan in the *Inference* panel and page (design-system.md
 /// §5): its name, a line for each window or for its lanes, and when it resets.
 class ProviderBlock extends StatelessWidget {
-  const ProviderBlock(this.reading, {super.key});
+  const ProviderBlock(this.reading, {super.key, this.showDays = false});
 
   final ProviderReading reading;
+
+  /// Whether to draw [ProviderReading.days].
+  final bool showDays;
 
   @override
   Widget build(BuildContext context) {
@@ -87,8 +125,9 @@ class ProviderBlock extends StatelessWidget {
             _Track(
               fraction: bar.fraction,
               colour: bar.tone?.color(e) ?? e.muted,
+              mark: bar.mark,
             ),
-            '${(bar.fraction.clamp(0.0, 1.0) * 100).round()}%',
+            bar.value ?? '${(bar.fraction.clamp(0.0, 1.0) * 100).round()}%',
           ),
         ],
         if (reading.lanes > 0) ...[
@@ -100,9 +139,37 @@ class ProviderBlock extends StatelessWidget {
             '${reading.lanesBusy.clamp(0, reading.lanes)}/${reading.lanes}',
           ),
         ],
-        for (final note in reading.notes) ...[
+        if (showDays && reading.days.isNotEmpty) ...[
+          const SizedBox(height: Space.s12),
+          ShareWeek(days: reading.days),
+        ],
+        for (final (i, note) in reading.notes.indexed) ...[
           const SizedBox(height: Space.s8),
-          Text(note, style: e.small.tint(e.faint)),
+          Text(
+            note,
+            style: e.small.tint(reading.warnNote && i == 0 ? e.warn : e.faint),
+          ),
+        ],
+        if (reading.actions.isNotEmpty) ...[
+          const SizedBox(height: Space.s12),
+          Wrap(
+            spacing: Space.s8,
+            runSpacing: Space.s8,
+            children: [
+              for (final (i, action) in reading.actions.indexed)
+                i == 0
+                    ? Btn(
+                        action.label,
+                        onTap: action.enabled ? action.onTap : null,
+                        reason: action.enabled ? null : 'Sending\u2026',
+                      )
+                    : _QuietAction(action),
+            ],
+          ),
+        ],
+        if (reading.failure case final failure? when failure.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text(failure, style: e.small.tint(e.err)),
         ],
         if (problem != null && problem.isNotEmpty) ...[
           const SizedBox(height: Space.s8),
@@ -142,29 +209,78 @@ class ProviderBlock extends StatelessWidget {
   }
 }
 
+/// A quiet action: the muted words alone, with a hover fill, like the quiet
+/// way out of a card.
+class _QuietAction extends StatelessWidget {
+  const _QuietAction(this.action);
+
+  final StateAction action;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return Press(
+      onTap: action.enabled ? action.onTap : null,
+      builder: (context, state) => Container(
+        constraints: const BoxConstraints(minHeight: Sizes.control),
+        padding: const EdgeInsets.symmetric(horizontal: Space.s12),
+        decoration: BoxDecoration(
+          color: state.hovered ? e.hover : null,
+          borderRadius: BorderRadius.circular(Radii.control),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                action.label,
+                style: e.body.tint(action.enabled ? e.muted : e.faint),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _Track extends StatelessWidget {
-  const _Track({required this.fraction, required this.colour});
+  const _Track({required this.fraction, required this.colour, this.mark});
 
   final double fraction;
   final Color colour;
+  final double? mark;
 
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(Radii.bar),
-    child: SizedBox(
-      height: Space.s4,
-      child: Stack(
-        children: [
-          Positioned.fill(child: ColoredBox(color: Ember.of(context).border)),
-          FractionallySizedBox(
-            widthFactor: fraction.clamp(0.0, 1.0),
-            heightFactor: 1,
-            child: ColoredBox(color: colour),
-          ),
-        ],
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final at = mark;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(Radii.bar),
+      child: SizedBox(
+        height: Space.s4,
+        child: Stack(
+          children: [
+            Positioned.fill(child: ColoredBox(color: e.border)),
+            FractionallySizedBox(
+              widthFactor: fraction.clamp(0.0, 1.0),
+              heightFactor: 1,
+              child: ColoredBox(color: colour),
+            ),
+            if (at != null)
+              Align(
+                alignment: Alignment(at.clamp(0.0, 1.0) * 2 - 1, 0),
+                child: SizedBox(
+                  width: Space.s2,
+                  height: Space.s4,
+                  child: ColoredBox(color: e.fg),
+                ),
+              ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// One chip for each full-speed lane: the busy ones `active`.

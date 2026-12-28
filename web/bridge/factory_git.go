@@ -1563,6 +1563,41 @@ func factoryGitAbortCtx(ctx context.Context) (context.Context, context.CancelFun
 	return context.WithTimeout(context.WithoutCancel(ctx), factoryGitAbortTimeout)
 }
 
+// factoryGitAbortRetry is how long an abort waits before it tries again while
+// another git command holds the index lock.
+const factoryGitAbortRetry = 200 * time.Millisecond
+
+// factoryIndexLocked reports whether git's output says the index lock is held.
+func factoryIndexLocked(out []byte) bool {
+	return bytes.Contains(out, []byte("index.lock")) && bytes.Contains(out, []byte("File exists"))
+}
+
+// abort runs `git <operation> --abort` in dir, trying again while the index
+// lock is held and until ctx ends. It logs an abort that did not happen.
+// Operation is "rebase" or "merge".
+func (g *factoryGit) abort(ctx context.Context, dir, operation string) {
+	var out []byte
+	var err error
+retry:
+	for {
+		out, err = g.raw(ctx, dir, operation, "--abort")
+		if err == nil {
+			return
+		}
+		if !factoryIndexLocked(out) || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			break retry
+		case <-time.After(factoryGitAbortRetry):
+		}
+	}
+	slog.Default().Warn("webbridge: factory git abort failed",
+		"dir", filepath.Base(dir), "operation", operation,
+		"output", factoryMaskError(string(out)), "err", err)
+}
+
 // isGitExit reports whether err is git exiting with the given status, as
 // opposed to failing to run, being cancelled or timing out.
 func isGitExit(err error, code int) bool {
@@ -1677,7 +1712,7 @@ func (g *factoryGit) Restack(ctx context.Context, item FactoryItem, worker Facto
 		// reported whole and the implementer is told the file it must resolve.
 		abortCtx, cancel := factoryGitAbortCtx(ctx)
 		unmerged, _ := g.raw(abortCtx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
-		_, _ = g.git(abortCtx, a.Project, "rebase", "--abort")
+		g.abort(abortCtx, a.Project, "rebase")
 		cancel()
 		if ctx.Err() != nil {
 			return "", "", nil, &factoryRestackRebaseFailed{Err: err}
@@ -1868,7 +1903,7 @@ func (g *factoryGit) MergeTarget(ctx context.Context, item FactoryItem, worker F
 	if _, err := g.git(ctx, a.Project, factoryGitArgs("merge", "--no-ff", "--no-edit", "-m", message, target)...); err != nil {
 		abortCtx, cancel := factoryGitAbortCtx(ctx)
 		unmerged, _ := g.raw(abortCtx, a.Project, "diff", "--name-only", "-z", "--diff-filter=U")
-		_, _ = g.git(abortCtx, a.Project, "merge", "--abort")
+		g.abort(abortCtx, a.Project, "merge")
 		cancel()
 		if ctx.Err() != nil {
 			return "", "", nil, err
@@ -2181,7 +2216,7 @@ func (g *factoryGit) MakeIntegrationBase(ctx context.Context, item FactoryItem, 
 		if _, err := g.git(ctx, dir, factoryGitArgs("merge", "--no-ff", "-m", "Integrate factory needs for "+item.ID, head)...); err != nil {
 			abortCtx, cancel := factoryGitAbortCtx(ctx)
 			unmerged, _ := g.raw(abortCtx, dir, "diff", "--name-only", "-z", "--diff-filter=U")
-			_, _ = g.git(abortCtx, dir, "merge", "--abort")
+			g.abort(abortCtx, dir, "merge")
 			cancel()
 			if ctx.Err() != nil {
 				return "", nil, err

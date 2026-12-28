@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -311,5 +312,159 @@ func TestHookSavePreservesAnonymousAndIdRequirement(t *testing.T) {
 	}
 	if reasons := ValidateHooks(layer); len(reasons) != 0 {
 		t.Fatalf("ValidateHooks(round-tripped layer) = %v", reasons)
+	}
+}
+
+func TestHookLegacyNoTimeoutSurvivesSave(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	path := ProjectConfigPath(work)
+	writeConfigFile(t, path, `
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo legacy"
+`)
+	cfg, layers := loadTrusted(t, home, work)
+	if len(cfg.Hooks.Entries) != 1 {
+		t.Fatalf("initial flattened entries = %+v", cfg.Hooks.Entries)
+	}
+	// The ACP client seam serializes cfg as JSON, which drops Layers.
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire Config
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Hooks.Layers != nil {
+		t.Fatalf("wire config kept layers: %+v", wire.Hooks.Layers)
+	}
+	if err := SaveProjectConfig(path, wire, layers); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "timeout_ms = 0") {
+		t.Fatalf("save wrote timeout_ms = 0 for an absent timeout:\n%s", raw)
+	}
+	reloaded, _ := loadTrusted(t, home, work)
+	if len(reloaded.Hooks.Entries) != 1 || reloaded.Hooks.Entries[0].Command != "echo legacy" {
+		t.Fatalf("reloaded flattened entries = %+v, want the legacy row", reloaded.Hooks.Entries)
+	}
+}
+
+func TestHookLegacyZeroTimeoutStillLoads(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	path := ProjectConfigPath(work)
+	// Older Marshal versions wrote timeout_ms = 0 for a default timeout.
+	writeConfigFile(t, path, `
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo old"
+timeout_ms = 0
+`)
+	cfg, layers := loadTrusted(t, home, work)
+	if len(cfg.Hooks.Entries) != 1 || cfg.Hooks.Entries[0].Command != "echo old" {
+		t.Fatalf("flattened entries = %+v, want the legacy row with timeout 0", cfg.Hooks.Entries)
+	}
+	project := findHookLayer(cfg.Hooks.Layers, "project")
+	if project == nil || len(project.Entries) != 1 || project.Entries[0].Invalid != "" {
+		t.Fatalf("project layer = %+v, want a valid legacy row", project)
+	}
+	if err := SaveProjectConfig(path, cfg, layers); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	reloaded, _ := loadTrusted(t, home, work)
+	if len(reloaded.Hooks.Entries) != 1 {
+		t.Fatalf("reloaded flattened entries = %+v", reloaded.Hooks.Entries)
+	}
+}
+
+func TestHookSaveOverWirePreservesIdentifiedRows(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	path := ProjectConfigPath(work)
+	writeConfigFile(t, path, `
+[[hooks.entries]]
+id = "fmt"
+event = "pre_tool_use"
+command = "echo fmt"
+
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo legacy"
+`)
+	cfg, layers := loadTrusted(t, home, work)
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire Config
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveProjectConfig(path, wire, layers); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	reloaded, _ := loadTrusted(t, home, work)
+	project := findHookLayer(reloaded.Hooks.Layers, "project")
+	if project == nil || len(project.Entries) != 2 {
+		t.Fatalf("project layer after wire save = %+v, want both rows", project)
+	}
+	if len(reloaded.Hooks.Entries) != 1 || reloaded.Hooks.Entries[0].Command != "echo legacy" {
+		t.Fatalf("flattened entries = %+v", reloaded.Hooks.Entries)
+	}
+}
+
+func TestHookSaveReconcilesLegacyEdits(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	userPath := UserConfigPath(home)
+	projectPath := ProjectConfigPath(work)
+	writeConfigFile(t, userPath, `
+[[hooks.entries]]
+event = "pre_tool_use"
+matcher = "shell.run"
+command = "echo global"
+`)
+	cfg, layers := loadTrusted(t, home, work)
+
+	// In-process edit of the flattened projection: the stale captured layer
+	// in cfg must not win over the edit.
+	cfg.Hooks.Entries = []HookConfig{{Event: "pre_tool_use", Matcher: "shell.run", Command: "echo edited"}}
+	if err := SaveProjectConfig(projectPath, cfg, layers); err != nil {
+		t.Fatalf("SaveProjectConfig: %v", err)
+	}
+	reloaded, _ := loadTrusted(t, home, work)
+	if len(reloaded.Hooks.Entries) != 1 || reloaded.Hooks.Entries[0].Command != "echo edited" {
+		t.Fatalf("flattened entries = %+v, want the edited project row", reloaded.Hooks.Entries)
+	}
+	rawProject, _ := os.ReadFile(projectPath)
+	if strings.Contains(string(rawProject), "echo global") {
+		t.Fatalf("project file copied the user's hook row:\n%s", rawProject)
+	}
+
+	// Adding a row when the user config already has hooks writes the added
+	// row into the project without copying the user's row.
+	cfg2, layers2 := loadTrusted(t, home, work)
+	cfg2.Hooks.Entries = append(append([]HookConfig{}, cfg2.Hooks.Entries...),
+		HookConfig{Event: "turn_end", Command: "echo added"})
+	if err := SaveProjectConfig(projectPath, cfg2, layers2); err != nil {
+		t.Fatalf("SaveProjectConfig add: %v", err)
+	}
+	reloaded, _ = loadTrusted(t, home, work)
+	rawProject, _ = os.ReadFile(projectPath)
+	if !strings.Contains(string(rawProject), "echo added") {
+		t.Fatalf("project file missing the added hook:\n%s", rawProject)
+	}
+	if strings.Contains(string(rawProject), "echo global") {
+		t.Fatalf("project file copied the user's hook row:\n%s", rawProject)
+	}
+	if len(reloaded.Hooks.Entries) != 2 {
+		t.Fatalf("flattened entries = %+v, want project rows", reloaded.Hooks.Entries)
 	}
 }

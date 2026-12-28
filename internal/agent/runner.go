@@ -527,6 +527,17 @@ type Runner struct {
 	// nil disables hook execution.
 	HookRunner HookRunner
 
+	// HookEngine, when set, builds a fresh authority-bound registry engine for
+	// each lifecycle evaluation. When it fails, the legacy HookRunner is never
+	// used as a fallback. Nil keeps the legacy path.
+	HookEngine HookEngine
+	// hookState is the per-turn continuation budget state. hookMu guards it,
+	// the recorded activity and the resolved continuation limit.
+	hookMu       sync.Mutex
+	hookState    hooks.State
+	hookActivity []hooks.Activity
+	hookLimit    int
+
 	// TitleManager, when set, is invoked at the start of every user turn to
 	// generate the initial title or re-title when the user explicitly starts
 	// a new task. The call is armed at turn start and issued once the main
@@ -1088,6 +1099,7 @@ func (r *Runner) copyReloadable(other *Runner) {
 	// these, reloads keep stale TitleManager/Classifier closures bound to
 	// the old route.
 	r.HookRunner = other.HookRunner
+	r.HookEngine = other.HookEngine
 	r.TitleManager = other.TitleManager
 	r.Classifier = other.Classifier
 
@@ -1724,6 +1736,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	// The evidence ledger is per user turn: a fresh goal starts a fresh
 	// ordered record. Compaction and retry loops never reach this line.
 	r.resetTurnEvidence()
+	r.resetHookTurn()
 
 	// The stale-todo clock starts with the turn, so a list carried in from an
 	// earlier session is judged from now rather than from when it was written.

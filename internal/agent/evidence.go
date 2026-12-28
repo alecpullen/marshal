@@ -45,6 +45,7 @@ type Check struct {
 	Duration    *time.Duration
 	Exit        *int
 	Outstanding bool
+	Superseded  bool
 }
 
 // Change records a mutation, including those with unknown paths.
@@ -136,8 +137,9 @@ func (e *turnEvidence) observe(o Observation) {
 		}
 		if outcome == outcomePassed && key != "" && !inseparable {
 			for i := range e.view.Checks {
-				if i < len(e.keys) && e.keys[i] == key && e.view.Checks[i].Outstanding {
+				if i < len(e.keys) && e.keys[i] == key {
 					e.view.Checks[i].Outstanding = false
+					e.view.Checks[i].Superseded = true
 				}
 			}
 		}
@@ -187,6 +189,7 @@ func (e *turnEvidence) snapshot() Evidence {
 				Duration:    copyDuration(c.Duration),
 				Exit:        copyInt(c.Exit),
 				Outstanding: c.Outstanding,
+				Superseded:  c.Superseded,
 			}
 		}
 	}

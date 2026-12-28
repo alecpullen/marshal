@@ -169,6 +169,27 @@ func TestMigrations(t *testing.T) {
 		t.Fatalf("migration version 1 not recorded: %v", err)
 	}
 
+	// Every registered migration is recorded, the latest being the hook turn
+	// table appended after migrateProjectSuggestions.
+	var recorded int
+	if err := db.sqlDB.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&recorded); err != nil {
+		t.Fatalf("count migrations: %v", err)
+	}
+	if recorded != len(migrations) {
+		t.Fatalf("recorded %d migrations, want %d", recorded, len(migrations))
+	}
+	var hookVersion int
+	if err := db.sqlDB.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&hookVersion); err != nil {
+		t.Fatalf("max migration version: %v", err)
+	}
+	if hookVersion != len(migrations) {
+		t.Fatalf("max version = %d, want %d", hookVersion, len(migrations))
+	}
+	var hookTable string
+	if err := db.sqlDB.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='hook_turns'").Scan(&hookTable); err != nil {
+		t.Fatalf("hook_turns table not created: %v", err)
+	}
+
 	// Idempotency: running Migrate again should succeed and be a no-op.
 	if err := db.Migrate(); err != nil {
 		t.Fatalf("second Migrate failed: %v", err)

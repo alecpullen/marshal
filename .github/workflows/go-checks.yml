@@ -50,6 +50,16 @@ jobs:
       # that never ran.
       - name: Test the app shard selector
         run: sh scripts/ci/app_test_shard_test.sh
+      # The rules of docs/home-gitea/feature-spec.md on the workflow files, so
+      # a later change cannot quietly make a job fail only on the home server.
+      # The image carries python3-yaml; a runner that does not is given it.
+      - name: Test the workflow rules
+        run: |
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+          sh scripts/ci/workflows_test.sh
       - name: Fetch the pull request's base
         if: github.event_name == 'pull_request'
         # The branch name arrives through the environment, never spliced into

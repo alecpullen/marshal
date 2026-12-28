@@ -20,12 +20,14 @@ import '../../model/place.dart';
 import '../../model/pulls_model.dart';
 import '../../model/revision_model.dart';
 import '../../model/row_signals.dart';
+import '../../model/stack_merge.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
 import '../../model/work_item_model.dart';
 import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
+import '../factory/merge_run_sheet.dart' show askMergeRunChoice;
 import '../factory/revision_sheet.dart';
 import '../factory/route_change_sheet.dart';
 import '../factory/work_item_screen.dart';
@@ -452,6 +454,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       // The bridge's derived status is what a stop card explains itself from
       // (factory-legibility D1, D3).
       status: store.statusOf(host, item.id),
+      statusOf: (id) => store.statusOf(host, id),
       progress: store.progressOf(host, item.id),
       caller: store.callerOf(host),
       callerState: store.callerStateOf(host),
@@ -678,6 +681,14 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       onRetryUsage: () async => store.rereadUsage(host, item.id),
       onRetry: widget.onRetry,
       onOpenItem: widget.onOpenItem,
+      stackMergeFor: _stackMergeModel,
+      onStopStack: (stackID) => _command(() async {
+        final client = store.clientFor(host);
+        if (client == null) return null;
+        await client.stopFactoryStack(stackID);
+        unawaited(store.refresh(host));
+        return null;
+      }),
       onSetPriority: (priority) => _command(() async {
         await store.setPriority(host, item.id, priority);
         widget.onPriorityChanged?.call();
@@ -913,6 +924,17 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       if (mounted) setState(() => _error = describeFailure(error));
     }
   }
+
+  /// The confirmation sheet's model for an item's ready stack: it reads the
+  /// preview from the host, sends the press, and sends an ordinary merge when
+  /// one row is left. Every settled write rereads the host's list so the item
+  /// pages show where the stack stands at once.
+  StackMergeModel _stackMergeModel(String itemID) => stackMergeModelFor(
+    widget.factory,
+    widget.thread.host,
+    itemID,
+    runChoiceOf: (target) => askMergeRunChoice(context, target),
+  );
 
   /// Merges the reviewed pull request and completes the item. The identity is
   /// the item's own record of the reviewed pull request, resolved inside the

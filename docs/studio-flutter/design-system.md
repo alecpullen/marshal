@@ -407,7 +407,17 @@ Queued, Held, Paused and Merged today — and *Queued* is the queue. The rows of
 wait on something else follow, unnumbered, and a row's menu opens what it
 waits for. The row menu also carries the tiers, *Move up*, *Move down*, *Move to
 top* and *Move to bottom*. A refused move, or a queue read that failed, is said
-on a line under the *Queued* heading (`FloorList.queueNotice`). The bar carries
+on a line under the *Queued* heading (`FloorList.queueNotice`). Ready items
+that build on each other, and the items of a running stack, stand together in
+one `Box` at the place of the first listed row, their rows in merge order: the
+first says `Merges first · #16`, the next `Built on the one above · #17`. The
+box's foot says `Built on each other` and carries one `Merge stack (N)`
+button, which opens the same confirmation sheet as the item's page; a running
+stack's foot carries the progress line instead and no button, and its rows say
+what the stack is doing. A folded group folds its boxes too. A filtered list
+keeps the rows the filter holds, draws a stack as its box with only the rows
+kept, and shows no button when one of its rows is missing. Rows inside a box
+keep their keys, selection, menu and keyboard order. The bar carries
 the name, the count, *New*, a `Btn('Factory view', selected:)` that opens the
 factory as one page, and *Factory controls*; the factory view writes
 `/work?view=factory` and its path is *Work / Factory view*, where *Work* or the

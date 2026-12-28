@@ -1,4 +1,5 @@
-import '../../model/merge_target.dart' show mergeRunContinue, mergeRunStop;
+import '../../model/merge_target.dart'
+    show MergeTarget, mergeRunContinue, mergeRunStop;
 import '../kit/kit.dart';
 
 /// The question the merge asks when the item's own run is still in a turn:
@@ -70,3 +71,22 @@ String mergeRunChoiceOf(bool? stop) => switch (stop) {
   false => mergeRunContinue,
   null => '',
 };
+
+/// Asks what happens to [target]'s active run before a merge is sent, in
+/// [mergeRunSheet], and answers the choice in the bridge's words or empty when
+/// the person closed it without choosing.
+Future<String> askMergeRunChoice(
+  BuildContext context,
+  MergeTarget target,
+) async {
+  final stop = await Sheet.show<bool>(
+    context,
+    mergeRunSheet(
+      number: target.number,
+      base: target.baseRef,
+      onStop: () => Navigator.maybePop(context, true),
+      onKeepGoing: () => Navigator.maybePop(context, false),
+    ),
+  );
+  return mergeRunChoiceOf(stop);
+}

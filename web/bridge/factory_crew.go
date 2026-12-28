@@ -118,13 +118,17 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 		}
 	}
 	if p := c.FollowUpReviewer; p != nil {
-		// The follow-up route is its own route: picking it or giving it back
-		// to the default never changes whether the reviewer role follows the
-		// default (G10).
 		if p.Default {
+			// Giving only the follow-up route back to the default does not
+			// give a chosen reviewer back, and does not convert one into a
+			// following reviewer: the role's own flag is left as it is.
 			conf.FollowUpReviewerRouting = nil
 		} else {
+			// A chosen follow-up route is an exact choice (G10): the review
+			// role stops following the default so a later default change
+			// leaves the chosen follow-up route alone.
 			conf.FollowUpReviewerRouting = factoryUnsetRoute(p.Route)
+			conf.ReviewerFollows = false
 		}
 	}
 	return conf
@@ -383,8 +387,10 @@ func factoryOverviewCrew(item FactoryItem, conf FactoryConfig, defaults *Factory
 				factoryCrewRoutesEqual(conf.ReviewerRouting, defaults.ReviewerRouting) &&
 				factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting))
 		if out.FollowUpReviewer != nil {
-			out.FollowUpReviewer.ProjectDefault = conf.ReviewerFollows ||
-				factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting)
+			// The follow-up route is its own route: whether it is the project
+			// default depends on the route alone, not on the reviewer role
+			// following the default.
+			out.FollowUpReviewer.ProjectDefault = factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting)
 		}
 	}
 	if item.CrewChoice != nil {

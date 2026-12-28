@@ -116,6 +116,44 @@ func TestAGroupsNewModelReachesApprovedItems(t *testing.T) {
 	}
 }
 
+func TestAChosenFollowUpRouteIsLeftAlone(t *testing.T) {
+	f, api := newFollowFixture(t, followPinnedDefaults(`{"model":"test/model"}`, `{"model":"test/model"}`))
+	item := followDraft(t, f, "create-follow-up", nil)
+	if !item.Draft.Config.ReviewerFollows {
+		t.Fatal("the draft's reviewer did not follow the default")
+	}
+	chosen, err := api.Command(context.Background(), item.ID, FactoryCommand{
+		RequestID: "crew-follow-up", Kind: "set_crew", ExpectedVersion: item.Version,
+		Crew: &FactoryCrewCommand{FollowUpReviewer: &FactoryCrewPick{Route: json.RawMessage(`{"model":"test/model"}`)}},
+	})
+	if err != nil {
+		t.Fatalf("set_crew follow-up: %v", err)
+	}
+	if chosen.Draft.Config.ReviewerFollows {
+		t.Fatal("choosing a follow-up route left the reviewer role following the default")
+	}
+	if err := f.fleet.ws.PutProjectSettings(f.root, ProjectSettings{FactoryDefaults: followPinnedDefaults(`{"model":"test/later"}`, `{"model":"test/later"}`)}); err != nil {
+		t.Fatalf("change defaults: %v", err)
+	}
+	changed, waiting, err := api.followDefaults(context.Background())
+	if err != nil {
+		t.Fatalf("followDefaults: %v", err)
+	}
+	if changed != 1 || waiting != 0 {
+		t.Fatalf("follow = changed %d waiting %d, want only the following implementer changed", changed, waiting)
+	}
+	got, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got.Draft.Config.FollowUpReviewerRouting) != `{"model":"test/model"}` {
+		t.Fatalf("follow-up route = %s, want the chosen route kept", got.Draft.Config.FollowUpReviewerRouting)
+	}
+	if string(got.Draft.Config.ReviewerRouting) != `{"model":"test/model"}` {
+		t.Fatalf("reviewer route = %s, want the chosen reviewer kept", got.Draft.Config.ReviewerRouting)
+	}
+}
+
 func TestAChosenModelIsLeftAlone(t *testing.T) {
 	f, api := newFollowFixture(t, followPinnedDefaults(`{"model":"test/model"}`, `{"model":"test/model"}`))
 	item := followDraft(t, f, "create-chosen", func(req *FactoryCreate) {

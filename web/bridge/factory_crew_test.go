@@ -409,20 +409,35 @@ func TestCrewFollowUpDefaultLeavesReviewerFollowAlone(t *testing.T) {
 		t.Fatalf("reviewer = pool %q route %s, want the chosen reviewer kept", out.ReviewerPool, out.ReviewerRouting)
 	}
 
-	// A reviewer that follows the default keeps following when a follow-up
-	// route is chosen for it.
+	// A reviewer that follows the default stops following when a follow-up
+	// route is chosen for it: the chosen follow-up route is an exact choice
+	// and the follow pass must leave it alone (G10).
 	following := FactoryConfig{ReviewerPool: "pilot", ReviewerRouting: route, ReviewerFollows: true}
 	out = factoryCrewApply(following, defaults, FactoryCrewCommand{
 		FollowUpReviewer: &FactoryCrewPick{Route: followUp},
 	})
-	if !out.ReviewerFollows {
-		t.Fatal("choosing a follow-up route cleared the reviewer role's follow flag")
+	if out.ReviewerFollows {
+		t.Fatal("choosing a follow-up route kept the reviewer role following the default")
 	}
 	if string(out.FollowUpReviewerRouting) != string(followUp) {
 		t.Fatalf("follow-up route = %s, want %s", out.FollowUpReviewerRouting, followUp)
 	}
 	if out.ReviewerPool != "pilot" || string(out.ReviewerRouting) != string(route) {
-		t.Fatalf("reviewer = pool %q route %s, want the default reviewer kept", out.ReviewerPool, out.ReviewerRouting)
+		t.Fatalf("reviewer = pool %q route %s, want the reviewer kept", out.ReviewerPool, out.ReviewerRouting)
+	}
+
+	// The overview reports the chosen follow-up route as the person's choice,
+	// not as the project default.
+	item := FactoryItem{State: "draft", CrewChoice: &FactoryCrewChoice{Reviewer: true}}
+	overview := factoryOverviewCrew(item, FactoryConfig{ReviewerRouting: route, FollowUpReviewerRouting: followUp}, &defaults, nil)
+	if overview == nil || overview.FollowUpReviewer == nil {
+		t.Fatalf("overview = %+v, want a follow-up reviewer role", overview)
+	}
+	if overview.FollowUpReviewer.ProjectDefault {
+		t.Fatal("the overview reported the chosen follow-up route as the project default")
+	}
+	if !overview.FollowUpReviewer.ChosenByPerson {
+		t.Fatal("the overview did not report the chosen follow-up route as the person's choice")
 	}
 }
 

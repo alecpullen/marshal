@@ -11790,6 +11790,63 @@ class FactoryNitSecondLook {
   }
 }
 
+/// FactoryIssueRef is the forge issue a draft was planned from.
+class FactoryIssueRef {
+  const FactoryIssueRef({
+    required this.repoID,
+    required this.number,
+    required this.title,
+    this.url,
+    this.digest,
+    this.comments,
+    this.closes,
+  });
+
+  final String repoID;
+  final int number;
+  final String title;
+  final String? url;
+  /// Digest is a SHA-256 of the title and the body as they were planned.
+  final String? digest;
+  /// Comments is how many comments there were.
+  final int? comments;
+  /// Closes says this draft's pull request closes the issue. A draft that is
+  /// only part of the work leaves it false.
+  final bool? closes;
+
+  factory FactoryIssueRef.fromJson(Map<String, dynamic> json) {
+    return FactoryIssueRef(
+      repoID: json['repoId'] as String,
+      number: (json['number'] as num).toInt(),
+      title: json['title'] as String,
+      url: json['url'] as String?,
+      digest: json['digest'] as String?,
+      comments: (json['comments'] as num?)?.toInt(),
+      closes: json['closes'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['repoId'] = repoID;
+    json['number'] = number;
+    json['title'] = title;
+    if (url != null) {
+      json['url'] = url;
+    }
+    if (digest != null) {
+      json['digest'] = digest;
+    }
+    if (comments != null) {
+      json['comments'] = comments;
+    }
+    if (closes != null) {
+      json['closes'] = closes;
+    }
+    return json;
+  }
+}
+
 class FactoryCreate {
   const FactoryCreate({
     required this.requestID,
@@ -11797,6 +11854,7 @@ class FactoryCreate {
     required this.plan,
     required this.spec,
     required this.config,
+    this.issue,
     this.editSnapshot,
     this.needs,
     this.notAlongside,
@@ -11819,6 +11877,8 @@ class FactoryCreate {
   final String plan;
   final String spec;
   final FactoryConfig config;
+  /// Issue is the issue this draft was planned from.
+  final FactoryIssueRef? issue;
   /// EditSnapshot is the reviewed selection a planner handoff bound to this
   /// draft. It is optional and absent on every draft a Studio surface creates,
   /// so those journals keep their bytes. The field is a pointer because
@@ -11889,6 +11949,10 @@ class FactoryCreate {
         json['config'],
         FactoryConfig.fromJson,
       ),
+      issue: _objectOrNull(
+        json['issue'],
+        FactoryIssueRef.fromJson,
+      ),
       editSnapshot: _objectOrNull(
         json['editSnapshot'],
         EditSnapshot.fromJson,
@@ -11947,6 +12011,9 @@ class FactoryCreate {
     json['plan'] = plan;
     json['spec'] = spec;
     json['config'] = config.toJson();
+    if (issue != null) {
+      json['issue'] = issue!.toJson();
+    }
     if (editSnapshot != null) {
       json['editSnapshot'] = editSnapshot!.toJson();
     }
@@ -26380,6 +26447,10 @@ class RepoIssue {
     required this.body,
     required this.url,
     this.labels,
+    this.author,
+    this.updatedAt,
+    this.comments,
+    this.closed,
   });
 
   final int number;
@@ -26387,6 +26458,10 @@ class RepoIssue {
   final String body;
   final String url;
   final List<String>? labels;
+  final String? author;
+  final String? updatedAt;
+  final int? comments;
+  final bool? closed;
 
   factory RepoIssue.fromJson(Map<String, dynamic> json) {
     return RepoIssue(
@@ -26398,6 +26473,10 @@ class RepoIssue {
         json['Labels'],
         (value) => value as String,
       ),
+      author: json['Author'] as String?,
+      updatedAt: json['UpdatedAt'] as String?,
+      comments: (json['Comments'] as num?)?.toInt(),
+      closed: json['Closed'] as bool?,
     );
   }
 
@@ -26409,6 +26488,18 @@ class RepoIssue {
     json['URL'] = url;
     if (labels != null) {
       json['Labels'] = labels!;
+    }
+    if (author != null) {
+      json['Author'] = author;
+    }
+    if (updatedAt != null) {
+      json['UpdatedAt'] = updatedAt;
+    }
+    if (comments != null) {
+      json['Comments'] = comments;
+    }
+    if (closed != null) {
+      json['Closed'] = closed;
     }
     return json;
   }

@@ -9132,6 +9132,11 @@ final views = <ScreenCase>[
       ready: () => _removeProjectSheet(model: model),
       states: const {},
     ),
+  ScreenCase(
+    name: 'project · removed elsewhere',
+    ready: () => _projectScreen(removed: true),
+    states: const {},
+  ),
 ];
 
 /// One model per state of the removal confirmation, for the screen registry.
@@ -14146,10 +14151,15 @@ Widget _projectScreen({
   int tab = 0,
   StateKind? state,
   MarshalAccessModel? access,
+  bool removed = false,
 }) => ProjectPage(
   model: _projectModel(),
   backlog: _backlogModel(),
   access: access ?? MarshalAccessModel.fixture(),
+  removeProjectFor: () => RemoveProjectModel.fixture(),
+  onRemoved: (_) {},
+  onOpenWork: () {},
+  removed: removed,
   items: [
     for (final item in [
       factoryItem(id: 'item-1', title: 'Draft the intake', state: 'queued'),

@@ -60,6 +60,7 @@ import 'src/model/network_model.dart';
 import 'src/model/queue_model.dart';
 import 'src/model/notifications_model.dart';
 import 'src/model/new_project_model.dart';
+import 'src/model/remove_project_model.dart';
 import 'src/model/new_work_model.dart';
 import 'src/model/parked_transcript_store.dart';
 import 'src/model/per_host.dart';
@@ -807,6 +808,10 @@ Future<void> main([List<String> args = const []]) async {
         clients: {for (final owner in hosts.hosts) owner.name: owner.client},
         host: host,
       ),
+      // Removing a project (docs/remove-project/feature-spec.md): one model
+      // for the host that holds it, over that host's own client.
+      removeProjectFor: (host, root) =>
+          RemoveProjectModel.forClient(_clientFor(hosts, host), root: root),
     ),
     marshal: MarshalServices(
       // Marshal's destination (agent-first Studio, task 5): one model per

@@ -559,6 +559,51 @@ func TestADeniedCommandIsRejected(t *testing.T) {
 	}
 }
 
+// TestADeniedCommandLineIsRefused: Antigravity names the command CommandLine,
+// and a configured deny refuses it without asking.
+func TestADeniedCommandLineIsRefused(t *testing.T) {
+	cfg := config.Default()
+	cfg.Tools.Shell.Deny.Patterns = []string{"touch b.txt"}
+	f := newPermitFixture(t, cfg)
+	f.auto(t)
+
+	call := map[string]any{
+		"toolCallId": "c1",
+		"kind":       "execute",
+		"title":      "Run touch b.txt",
+		"rawInput": map[string]any{
+			"CommandLine":       "touch b.txt",
+			"WaitMsBeforeAsync": 5000,
+			"toolSummary":       "Run a command",
+		},
+	}
+	answer := f.permission(t, permissionParams(t, call))
+	if got := selected(t, answer); got != optionID("reject_once") {
+		t.Fatalf("a denied CommandLine answered %q, want the reject option", got)
+	}
+	if !hasSystemMessage(f.state, "Marshal's rules refused:") {
+		t.Fatalf("no refusal was recorded: %+v", f.state.Messages())
+	}
+}
+
+// TestACallWithNoCommandStillAsks: an execute command the engine cannot read
+// raises an approval rather than running unasked.
+func TestACallWithNoCommandStillAsks(t *testing.T) {
+	f := newPermitFixture(t, config.Default())
+	done := f.goPermission(permissionParams(t, map[string]any{
+		"toolCallId": "c1",
+		"kind":       "execute",
+		"title":      "Run something",
+		"rawInput":   map[string]any{"WaitMsBeforeAsync": 5000},
+	}))
+
+	pending := f.awaitApproval(t)
+	pending.Respond(session.UserApprovalDecision{Approved: true})
+	if got := selected(t, waitResult(t, done)); got != optionID("allow_once") {
+		t.Fatalf("approved answer = %q, want allow_once", got)
+	}
+}
+
 // TestTheStrictestLocationWins: a request with several locations is judged
 // once for each, and the strictest decision is the answer.
 func TestTheStrictestLocationWins(t *testing.T) {

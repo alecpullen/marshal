@@ -357,6 +357,31 @@ func TestRawInputIsNotCopied(t *testing.T) {
 	}
 }
 
+// TestRawInputCommandReadsCommandLine: Antigravity names the command
+// CommandLine, and the engine reads it as it reads any other.
+func TestRawInputCommandReadsCommandLine(t *testing.T) {
+	// The exact rawInput the trial saw.
+	antigravity := `{"CommandLine": "touch b.txt", "WaitMsBeforeAsync": 5000, "toolSummary": "Run a command"}`
+	if got := rawInputCommand(json.RawMessage(antigravity)); got != "touch b.txt" {
+		t.Fatalf("rawInputCommand(antigravity) = %q, want touch b.txt", got)
+	}
+	if got := rawInputCommand(json.RawMessage(`{"command": "go test ./..."}`)); got != "go test ./..." {
+		t.Fatalf("rawInputCommand(command) = %q, want go test ./...", got)
+	}
+	// A value that is not a string counts as absent.
+	if got := rawInputCommand(json.RawMessage(`{"CommandLine": 5}`)); got != "" {
+		t.Fatalf("rawInputCommand(number) = %q, want empty", got)
+	}
+	// Two that disagree answer nothing, so a person is asked.
+	if got := rawInputCommand(json.RawMessage(`{"command": "ls", "CommandLine": "rm -rf ."}`)); got != "" {
+		t.Fatalf("rawInputCommand(disagreeing) = %q, want empty", got)
+	}
+	// Two that agree are the command.
+	if got := rawInputCommand(json.RawMessage(`{"command": "ls", "CommandLine": "ls"}`)); got != "ls" {
+		t.Fatalf("rawInputCommand(agreeing) = %q, want ls", got)
+	}
+}
+
 // TestAPlanBecomesTodos: the agent's plan is the session's task list.
 func TestAPlanBecomesTodos(t *testing.T) {
 	f := newFixture(t)

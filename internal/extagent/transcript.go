@@ -506,7 +506,9 @@ func (c *callState) merge(u toolCallUpdate) {
 	}
 }
 
-// rawInputCommand is rawInput's "command", when it is a string.
+// rawInputCommand is rawInput's "command", and its "CommandLine" when the
+// adapter names it so (Antigravity). A value that is not a string counts as
+// absent; two that disagree answer nothing, so a person is asked.
 func rawInputCommand(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
@@ -515,8 +517,20 @@ func rawInputCommand(raw json.RawMessage) string {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return ""
 	}
-	command, _ := m["command"].(string)
-	return command
+	command, hasCommand := m["command"].(string)
+	commandLine, hasCommandLine := m["CommandLine"].(string)
+	switch {
+	case hasCommand && hasCommandLine:
+		if command != commandLine {
+			return ""
+		}
+		return command
+	case hasCommand:
+		return command
+	case hasCommandLine:
+		return commandLine
+	}
+	return ""
 }
 
 // path is the call's first location.

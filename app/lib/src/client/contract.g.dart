@@ -17420,6 +17420,7 @@ class FactoryDryRunItem {
     this.approvalRefusal,
     this.priority,
     this.acceptanceCriteria,
+    this.brief,
   });
 
   final String? key;
@@ -17444,6 +17445,9 @@ class FactoryDryRunItem {
   /// each criterion with its profile descriptor digest, workspace capability
   /// and whether it can run. It is absent for a prose-only plan.
   final List<FactoryDryRunAcceptanceCriterion>? acceptanceCriteria;
+  /// Brief is the draft's brief as it would be stored, trimmed and with its
+  /// decisions assumed. It is absent when the request sent none.
+  final FactoryBrief? brief;
 
   factory FactoryDryRunItem.fromJson(Map<String, dynamic> json) {
     return FactoryDryRunItem(
@@ -17482,6 +17486,10 @@ class FactoryDryRunItem {
         json['acceptanceCriteria'],
         (value) => _object(value, FactoryDryRunAcceptanceCriterion.fromJson),
       ),
+      brief: _objectOrNull(
+        json['brief'],
+        FactoryBrief.fromJson,
+      ),
     );
   }
 
@@ -17513,6 +17521,9 @@ class FactoryDryRunItem {
       json['acceptanceCriteria'] = [
         for (final value in acceptanceCriteria!) value.toJson(),
       ];
+    }
+    if (brief != null) {
+      json['brief'] = brief!.toJson();
     }
     return json;
   }

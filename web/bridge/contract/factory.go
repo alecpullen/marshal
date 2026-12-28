@@ -2475,6 +2475,9 @@ type FactoryDryRunItem struct {
 	// each criterion with its profile descriptor digest, workspace capability
 	// and whether it can run. It is absent for a prose-only plan.
 	AcceptanceCriteria []FactoryDryRunAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	// Brief is the draft's brief as it would be stored, trimmed and with its
+	// decisions assumed. It is absent when the request sent none.
+	Brief *FactoryBrief `json:"brief,omitempty"`
 }
 
 // FactoryDryRunResult is what a dry run answers: what each item would be

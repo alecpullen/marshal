@@ -199,6 +199,7 @@ func factoryDryRunItem(key string, c FactoryCreate, sources map[string]string, k
 		// The resolved tier rather than the sparse stored one: a dry run says
 		// what the item would be, and "" is not a tier a client can render.
 		Priority: factoryPriorityTier(c.Priority),
+		Brief:    factoryCloneBrief(c.Brief),
 	}
 	// The draft is a legal draft either way; what cannot be taken is its
 	// approval when the draft states no expected checks and acknowledges none

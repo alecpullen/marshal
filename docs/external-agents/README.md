@@ -109,10 +109,10 @@ and **Allowed projects**, D5's permissions.
 Adding a found agent is two presses: its row, which opens it as the catalog
 describes it, then **Add**. That fills a name, the command and the modes the
 catalog knows. **Custom agent** is the same sheet with the fields empty, for a
-command of your own. The catalog holds four agents — Claude Agent, Codex, Gemini
-CLI and OpenCode — and offers all four pending the live check: a row belongs
-there only when rows 3 and 5 of [live-check.md](live-check.md) pass for it, and
-that check has not been run.
+command of your own. The catalog holds five agents — Claude Agent, Antigravity,
+Codex, Gemini CLI and OpenCode — and offers all of them pending the live check:
+a row belongs there only when rows 3 and 5 of [live-check.md](live-check.md)
+pass for it, and that check has not been run.
 
 **Test** starts the agent, opens one session and sends no prompt
 (`POST /api/external-agents/probe`, bounded at 60 seconds, one test at a time).
@@ -368,6 +368,43 @@ act_mode = "build"
 OpenCode `1.18.18` offers no `modes`; it offers `build` and `plan` as a config
 option named `mode`, and `session/set_config_option` changes it. `plan` is the
 mode it asks in and `build` the one it acts in.
+
+## Antigravity
+
+```toml
+[external_agents.antigravity]
+label = "Antigravity"
+command = "agy"
+args = ["acp"]
+ask_mode = "default"
+act_mode = "default"
+dir = "/home/you/.local/share/marshal/agent-accounts/antigravity/main"
+```
+
+`agy` speaks ACP v1 itself. Marshal runs it from a folder of its own (G1),
+`<data dir>/agent-accounts/antigravity/main`, never from the person's folder,
+so none of their rules, skills, servers or settings reach it. Adding it in
+Settings › External agents gives it that folder; sign in once with `marshal
+agents login antigravity`, which prepares the folder and runs
+`agy acp --login --gemini-dir <dir>/.gemini`. An account of it uses its own
+folder the same way, and cannot be named `main`.
+
+Before every start Marshal writes the folder's strict settings (G2), keeping any
+other key: `"toolPermission": "strict"`, `"allowNonWorkspaceAccess": false` and
+an empty `"permissions"` (a saved `allow` is removed). Marshal never runs it in
+`auto` or with `--dangerously-skip-permissions`, and refuses an entry whose args
+set `--gemini-dir`, `--app-data-dir` or that flag. Its tool calls are judged by
+Marshal's rules: the command is read from `CommandLine`, its steps become the
+session's plan, and its MCP calls are told apart from another server's. Marshal
+gives it its tool server under a name of its own (`marshal-` and eight random
+hexadecimal digits), because Antigravity renames the client's server when a
+project or the person already has one called `marshal`.
+
+It is not fenced: servers in a project's own `.agents/mcp_config.json` start
+with the session, whatever the settings say. Allow it only in a project whose
+files are trusted (G7).
+
+`dir` is set by Marshal; a value a client sends is ignored.
 
 ## Accounts
 

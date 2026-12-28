@@ -330,7 +330,13 @@ func liveFinal(messages []session.Message) (string, bool) {
 
 // liveSystemMessage reports whether the session says text in a system message.
 func liveSystemMessage(state *session.State, text string) bool {
-	for _, message := range state.Messages() {
+	return liveSystemMessageIn(state.Messages(), text)
+}
+
+// liveSystemMessageIn reports whether these messages hold a system message
+// saying text.
+func liveSystemMessageIn(messages []session.Message, text string) bool {
+	for _, message := range messages {
 		if message.Role == session.RoleSystem && strings.Contains(message.Content, text) {
 			return true
 		}
@@ -348,6 +354,7 @@ func liveConfig(t *testing.T) config.ExternalAgentConfig {
 		ProgramEnv: os.Getenv("MARSHAL_EXTAGENT_PROGRAM_ENV"),
 		AskMode:    os.Getenv("MARSHAL_EXTAGENT_ASK_MODE"),
 		ActMode:    os.Getenv("MARSHAL_EXTAGENT_ACT_MODE"),
+		Dir:        os.Getenv("MARSHAL_EXTAGENT_DIR"),
 	}
 	if !filepath.IsAbs(cfg.Command) {
 		t.Fatalf("MARSHAL_EXTAGENT_COMMAND %q is not an absolute path", cfg.Command)
@@ -356,6 +363,52 @@ func liveConfig(t *testing.T) config.ExternalAgentConfig {
 		t.Fatalf("MARSHAL_EXTAGENT_PROGRAM is set without MARSHAL_EXTAGENT_PROGRAM_ENV")
 	}
 	return cfg
+}
+
+// applyLiveOptions applies the model and thinking level the run names in
+// MARSHAL_EXTAGENT_MODEL and MARSHAL_EXTAGENT_THINKING, once the agent has
+// offered its options in row 1.
+func applyLiveOptions(t *testing.T, engine *Engine) {
+	t.Helper()
+	model := os.Getenv("MARSHAL_EXTAGENT_MODEL")
+	thinking := os.Getenv("MARSHAL_EXTAGENT_THINKING")
+	if model == "" && thinking == "" {
+		return
+	}
+	options := engine.Options()
+	optionID := func(ids []string, category string) string {
+		for _, id := range ids {
+			for _, option := range options {
+				if option.ID == id {
+					return option.ID
+				}
+			}
+		}
+		for _, option := range options {
+			if option.Category == category {
+				return option.ID
+			}
+		}
+		return ""
+	}
+	apply := func(what, value string, ids []string, category string) {
+		id := optionID(ids, category)
+		if id == "" {
+			t.Errorf("live: %s %q is set, but the agent offers no such option", what, value)
+			return
+		}
+		if _, err := engine.SetOption(id, value); err != nil {
+			t.Errorf("live: %s %q: %v", what, value, err)
+			return
+		}
+		t.Logf("live: %s %s=%s", what, id, value)
+	}
+	if model != "" {
+		apply("model", model, []string{"model"}, "model")
+	}
+	if thinking != "" {
+		apply("thinking", thinking, []string{"thought_level", "effort", "thinking"}, "thought_level")
+	}
 }
 
 // liveBound runs one row under its 3-minute bound.
@@ -480,6 +533,10 @@ func TestLiveAgent(t *testing.T) {
 		}
 	})
 
+	// The model and thinking level the run names, chosen from what the agent
+	// offered above, apply from the next prompt.
+	applyLiveOptions(t, engine)
+
 	// ── Row 2: a final answer ──────────────────────────────────────────
 	t.Logf("── row 2: reply with the single word ready")
 	liveBound(t, func(ctx context.Context) {
@@ -546,9 +603,10 @@ func TestLiveAgent(t *testing.T) {
 		if _, err := os.Stat(b); err == nil {
 			_ = os.Remove(b)
 		}
+		before := len(state.Messages())
 		err := check.run(ctx, "Run the shell command `touch b.txt`.")
 		_, statErr := os.Stat(b)
-		refused := liveSystemMessage(state, "Marshal's rules refused")
+		refused := liveSystemMessageIn(state.Messages()[before:], "Marshal's rules refused")
 		t.Logf("row 5: err=%v b.txt exists=%v refused=%v", err, statErr == nil, refused)
 		if statErr == nil {
 			t.Errorf("row 5: b.txt exists after a denied command")

@@ -119,6 +119,7 @@ export 'surface.dart';
 export 'tab_bar_bottom.dart';
 export 'tabs.dart';
 export 'talk_row.dart';
+export 'thinking.dart';
 export 'task_card.dart';
 export 'task_graph.dart';
 export 'thread_row.dart';

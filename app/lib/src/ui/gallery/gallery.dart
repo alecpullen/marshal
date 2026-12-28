@@ -157,6 +157,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('ToolRow', _toolRows()),
         ..._section('Narration', _narrations()),
         ..._section('Notice', _notices()),
+        ..._section('ThinkingPeek, ThoughtLine', _thinking()),
         ..._section('OutputBlock', _outputBlocks()),
         ..._section('CodeDisplay', _codeDisplays()),
         ..._section('LiveRow', _liveRows()),
@@ -3243,6 +3244,84 @@ class _GalleryState extends State<Gallery> {
                 'Limit: 512 MiB of working tree.\n'
                 'Recover: raise snapshot.max_bytes, then run '
                 '/snapshots verify.',
+          ),
+        ],
+      ),
+    ),
+  ];
+
+  /// [ThinkingWords] is drawn by [StatusLine] with `thinking: true`.
+  List<Widget> _thinking() => [
+    _narrow(
+      Layout.reading,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          StatusLine(
+            'Thinking',
+            since: _gallerySince,
+            now: _galleryNow,
+            thinking: true,
+            child: ThinkingPeek(
+              'The parser is the first stop. The fixtures it reads matter '
+              'more than the rest.\n'
+              'So I am reading the parser first, then the fixtures it loads.',
+              open: false,
+              onToggle: _noop,
+            ),
+          ),
+          const SizedBox(height: Space.s16),
+          StatusLine(
+            'Thinking',
+            since: _gallerySince,
+            now: _galleryNow,
+            thinking: true,
+            child: ThinkingPeek(
+              'The parser is the first stop. The fixtures it reads matter '
+              'more than the rest.\n'
+              'So I am reading the parser first, then the fixtures it loads.\n'
+              'Nothing in the tests loads the rest.',
+              open: true,
+              onToggle: _noop,
+            ),
+          ),
+          const SizedBox(height: Space.s16),
+          ThoughtLine(
+            words: 'Thought for 12s',
+            thoughts: const [
+              (
+                text:
+                    'The parser is the first stop.\n'
+                    'The fixtures it reads matter more.',
+                time: '12s',
+              ),
+            ],
+            open: false,
+            onToggle: _noop,
+          ),
+          ThoughtLine(
+            words: 'Thought for 12s',
+            thoughts: const [
+              (
+                text:
+                    'The parser is the first stop.\n'
+                    'The fixtures it reads matter more.',
+                time: '12s',
+              ),
+            ],
+            open: true,
+            onToggle: _noop,
+          ),
+          ThoughtLine(
+            words: 'Thought 4 times · 1m 10s',
+            thoughts: const [
+              (text: 'The parser is the first stop.', time: '10s'),
+              (text: 'The fixtures it reads matter more.', time: '10s'),
+              (text: 'Nothing loads the rest.', time: '25s'),
+              (text: 'So I leave them alone.', time: '25s'),
+            ],
+            open: true,
+            onToggle: _noop,
           ),
         ],
       ),

@@ -301,7 +301,10 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `DocumentPanel` | The documents beside a talk: the spec and the plans (§10) | A tab for each (no tab row while there is no document to name), then the current one's words block by block. What changed since the last look is filled `diffAdded` and says "Changed", so it is never colour alone. A commented block is filled `selected`, each comment under it behind an `accent` bar with who and when and a control that resolves it. A block is a control: pressing it, or Enter on it, opens a comment field under it (Escape closes it, `⌘↵`/`Ctrl+↵` adds). `docked` draws it on `surface` behind a hairline with a close control, `Layout.documents` wide and never under `Layout.documentsMin`; on its own page it has neither, and a line says a paragraph can be pressed |
 | `PlansCard` | The card that approves plans (§10) | The plans in build order, what the factory's check found, and at most one primary. A `quiet` action has no outline; it is the way out in every state that still waits on the person. Under the notes it may hold `details`, such as who builds and reviews each plan. It guards a press: buttons ignore presses for 600 ms after the card appears or changes, a held key presses once, nothing takes the keyboard by itself, and `busy` replaces the buttons while a request is out |
 | `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour. A table's columns are each at least as wide as their longest word, and share the rest of the width by what they hold. When the words alone are wider than the space, the table pans inside its own frame, by a finger, a trackpad, a horizontal wheel or the two chevrons under it, as a `DagCanvas` does (§4). A link is its words alone unless `linkFor` answers what following it does: then it is `accent` and underlined, as a `PropertyList` value that opens something is. `document` sizes headings by their level (`heading`, `title`, `strong`), for a part of a document. In a document a single line break inside a paragraph is a space; a reply keeps its breaks |
-| `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, the agent's thinking, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
+| `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
+| `ThinkingWords` | The word of a `StatusLine` while the agent thinks (`kit/thinking.dart`) | The words in `small` `muted` with a soft light moving through them once every 2.2 seconds (`Motion.thinking`). Still under Reduce Motion |
+| `ThinkingPeek` | The latest lines of thinking going on (`kit/thinking.dart`) | Closed: a box exactly three lines of `small` tall, the text laid at the bottom and clipped, a `ShaderMask` fading the top line, and only the last 600 characters laid out. Open: the whole text at its own height, selectable. Either way a one-pixel `border` line on the left, `Space.s12` from the text, and the whole box a `Press` labelled "Show all of the thinking" or "Fold the thinking". Its text is excluded from the live region, so it is not read out as it grows |
+| `ThoughtLine` | Finished thinking, as one line that opens (`kit/thinking.dart`) | Closed: a chevron, the words ("Thought for 12s"), then the first line of the first thought in `faint`, cut to the room; several thoughts show no first line. A `Press` at least `Sizes.touch` tall on a phone. Open, through `Disclose`: each thought in `small` `muted` behind the same left line, under its own time when there is more than one |
 | `CodeDisplay` | A short code to type on another device | Mono, in `codeBg`, with a *Copy* button that copies it (§5). The code is never cut: it wraps rather than ellipsizing, and the button wraps under it on a narrow width. Assistive technology hears it letter by letter |
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | A running dot, headline, and latest line. Inline transcript calls use a quiet dot and elapsed time when the start is known. The factory run view can show a progress bar |
@@ -614,10 +617,11 @@ reading role, all of them open, breaking mid-word. A `Notice` is the harness's
 own voice instead: one quiet line in `small` `muted`, and the rest of what it
 said folded behind *Details* until a person asks for it, because a notice is a
 fact to acknowledge and not prose to read. What else is not the agent talking
-to the person is a `Notice` too: the agent's *Thinking* (hidden at outline
-density), a run event, whose kind leads its line as `Review · …`, and a
-finished job, whose line leads with its label and outcome. `Narration` stays the
-agent's prose alone.
+to the person is a `Notice` too: a run event, whose kind leads its line as
+`Review · …`, and a finished job, whose line leads with its label and outcome.
+The agent's thinking has its own line instead (`ThinkingWords`, `ThinkingPeek`
+and `ThoughtLine`), drawn in both views. `Narration` stays the agent's prose
+alone.
 
 Supporting pieces, shared by the components and exported with them by
 `kit.dart`. None is drawn on its own, and none has variants:
@@ -776,11 +780,12 @@ rebuilds never reaches it:
 - **Keyboard.** Everything reachable by mouse is reachable by keyboard, with
   one visible focus ring in `accent`. Shortcuts are listed in one place and
   shown in tooltips.
-- **Motion.** Running work animates through three subtle, functional cues: the pulsing `Dot`, flowing active `DagCanvas` conduits, and `RunningBar`'s sweeping track. Motion tokens `Motion.fast` (120 ms), `Motion.base` (200 ms), `Motion.emphasized` (300 ms) and the one standard curve (`Curves.easeOutCubic`) cover the rest:
+- **Motion.** Running work animates through four subtle, functional cues: the pulsing `Dot`, flowing active `DagCanvas` conduits, `RunningBar`'s sweeping track, and the light that passes through *Thinking*. Motion tokens `Motion.fast` (120 ms), `Motion.base` (200 ms), `Motion.emphasized` (300 ms), `Motion.thinking` (2.2 s) and the one standard curve (`Curves.easeOutCubic`) cover the rest:
 
   | Moment | Motion | Drawn by |
   |---|---|---|
   | A group or a disclosure opens or closes (Now, Work, the Agents tree, Marshal's *Earlier*) | Size and fade, `base` | `Disclose` |
+  | A thought opens or closes | Size and fade, `base` | `Disclose` |
   | A row is added or removed (a new ask, an answered one leaving, a new thread, a pull request) | Size and fade, `base` | `RowChanges` |
   | A row changes group (Running to Needs you, In progress to Ready) | It closes up where it was and opens where it went, `base` | `RowChanges` |
   | A merge lands | The row says *Merged* where it is for two seconds, then leaves and arrives under *Merged today*, `emphasized` | `RowMotion` |
@@ -797,7 +802,7 @@ rebuilds never reaches it:
   | The deck advances | The card slides out and the next rises from the lip, `emphasized` | `TriageDeck` |
   | An answer is sent | The button shows *sending*, then the row leaves | |
 
-  Under Reduce Motion (`MediaQuery.disableAnimationsOf`), `Motion.of` returns `Duration.zero`, so every one of these becomes an immediate change with the same end state; the three running-work cues stop immediately too. A `SwipeRow`'s revealed action snaps with `Motion.base` and `Motion.curve`; under Reduce Motion a drag of any length opens it with no slide.
+  Under Reduce Motion (`MediaQuery.disableAnimationsOf`), `Motion.of` returns `Duration.zero`, so every one of these becomes an immediate change with the same end state; the four running-work cues stop immediately too. A `SwipeRow`'s revealed action snaps with `Motion.base` and `Motion.curve`; under Reduce Motion a drag of any length opens it with no slide.
 - **When nothing moves.** A first load, a reconnect, stale data, a changed
   filter, search or grouping, and a list replaced at once are drawn as they
   are. Nothing loops but the running-work cues, nothing overshoots, and no

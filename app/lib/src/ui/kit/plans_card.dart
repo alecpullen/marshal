@@ -41,6 +41,7 @@ class PlansCard extends StatefulWidget {
     this.quiet,
     this.busy,
     this.attention = true,
+    this.details = const [],
   });
 
   /// How long a card that just changed ignores its buttons.
@@ -64,6 +65,10 @@ class PlansCard extends StatefulWidget {
 
   /// Whether it waits on the person.
   final bool attention;
+
+  /// What a person may look at or set before pressing, drawn under the notes:
+  /// who builds and reviews each plan.
+  final List<Widget> details;
 
   @override
   State<PlansCard> createState() => _PlansCardState();
@@ -169,6 +174,7 @@ class _PlansCardState extends State<PlansCard> {
                   ],
                 ),
               ],
+              ...widget.details,
               if (widget.busy case final busy?) ...[
                 const SizedBox(height: Space.s12),
                 Text(busy, style: e.body.tint(e.muted)),

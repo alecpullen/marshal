@@ -63,6 +63,7 @@ func factorySummarize(item FactoryItem) FactoryItemSummary {
 	draft := item.Draft
 	draft.Plan, draft.Spec = "", ""
 	draft.PlanFrom, draft.SpecFrom, draft.EditSnapshot = nil, nil, nil
+	draft.Brief = nil
 	draft.Config = factorySummaryConfig(draft.Config)
 
 	approvals := []FactoryApproval{}

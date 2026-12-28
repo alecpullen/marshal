@@ -249,7 +249,21 @@ func (c *FactoryController) factoryMaySpill(settings FactoryHostSettings, now ti
 		if !fresh {
 			return false
 		}
-		_, over := factoryProviderWindow(usage, profile, float64(percent)/100, now)
+		filtered := usage
+		if budget, ok := settings.ProviderBudgets[profile]; ok && budget.DailyShare && seam.day != nil {
+			if day, ok := seam.day(profile); ok && !day.Ignored {
+				skip := strings.ToLower(strings.TrimSpace(day.Window))
+				windows := make([]contract.UsageWindow, 0, len(usage.Windows))
+				for _, w := range usage.Windows {
+					if strings.ToLower(strings.TrimSpace(w.Label)) == skip {
+						continue
+					}
+					windows = append(windows, w)
+				}
+				filtered.Windows = windows
+			}
+		}
+		_, over := factoryProviderWindow(filtered, profile, float64(percent)/100, now)
 		return !over
 	}
 }

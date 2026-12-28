@@ -44,6 +44,7 @@ type threadReadyPlanArgs struct {
 	Needs              []string                     `json:"needs,omitempty"`
 	NotAlongside       []string                     `json:"notAlongside,omitempty"`
 	AcceptanceCriteria []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	Brief              *FactoryBrief                `json:"brief,omitempty"`
 }
 
 // threadReadyRecord is what ready.json holds: the card as it was made, the
@@ -170,6 +171,7 @@ type threadReadyFingerprintPlan struct {
 	Needs        []string                     `json:"needs,omitempty"`
 	NotAlongside []string                     `json:"notAlongside,omitempty"`
 	Criteria     []FactoryAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	Brief        *FactoryBrief                `json:"brief,omitempty"`
 }
 
 // threadReadyFingerprint covers the title, the spec's and each plan's
@@ -195,7 +197,7 @@ func threadReadyFingerprint(rec threadReadyRecord) string {
 		plans = append(plans, threadReadyFingerprintPlan{
 			Key: p.Key, DocumentID: p.DocumentID, Version: p.Version, SHA256: p.SHA256,
 			ProjectID: p.ProjectID, Config: config, Needs: p.Needs, NotAlongside: p.NotAlongside,
-			Criteria: criteria,
+			Criteria: criteria, Brief: factoryCloneBrief(p.Brief),
 		})
 	}
 	payload, _ := json.Marshal(struct {
@@ -258,6 +260,7 @@ func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecor
 			Needs:              append([]string(nil), plan.Needs...),
 			NotAlongside:       append([]string(nil), plan.NotAlongside...),
 			AcceptanceCriteria: criteria,
+			Brief:              factoryCloneBrief(plan.Brief),
 			CrewChoice:         threadReadyCrewChoiceOf(chosen),
 		}
 		group := groups[plan.ProjectID]
@@ -727,6 +730,12 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 			problems = append(problems, fmt.Sprintf("%s names a project this thread does not have.", label))
 			continue
 		}
+		brief, berr := factoryNormalizeBrief(a.Brief)
+		if berr != nil {
+			problems = append(problems, fmt.Sprintf("%s: %s", label, threadReadyProblemText(berr)))
+			continue
+		}
+		a.Brief = brief
 		checked = append(checked, threadReadyCheckedPlan{args: a, doc: doc, text: text, projectID: projectID, title: doc.Title, key: key})
 	}
 
@@ -1032,6 +1041,7 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 			Config:       p.config,
 			Needs:        append([]string(nil), p.args.Needs...),
 			NotAlongside: append([]string(nil), p.args.NotAlongside...),
+			Brief:        factoryCloneBrief(p.args.Brief),
 			Missing:      missingByPlan[at],
 			Unchecked:    uncheckedByPlan[at],
 		})
@@ -1673,6 +1683,7 @@ func threadReadyToolDefinitions() []map[string]any {
 							"key":          map[string]any{"type": "string", "description": "A short name for this plan: a-z, 0-9 and -"},
 							"projectId":    map[string]any{"type": "string", "description": "The project; may be left out with one project"},
 							"config":       map[string]any{"type": "object", "description": "As factory_create_draft takes it"},
+							"brief":        factoryBriefToolSchema(),
 							"needs":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys of plans on this card, listed earlier, or work item ids, that must finish first"},
 							"notAlongside": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Keys of plans on this card, or work item ids, that must not run at the same time"},
 							"acceptanceCriteria": map[string]any{

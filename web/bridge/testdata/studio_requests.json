@@ -236,6 +236,16 @@
     "body": []
   },
   {
+    "method": "chooseProviderShare",
+    "http": "POST",
+    "path": "/api/models/usage/share",
+    "query": [],
+    "body": [
+      "action",
+      "provider"
+    ]
+  },
+  {
     "method": "chooseThreadCrew",
     "http": "POST",
     "path": "/api/threads/thread-1/ready/card-1/crew",
@@ -1000,6 +1010,13 @@
     "method": "factoryItems",
     "http": "GET",
     "path": "/api/factory/items",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "factoryPlanCheck",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/plan-check",
     "query": [],
     "body": []
   },

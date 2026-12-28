@@ -281,6 +281,9 @@ const Map<String, String> clientCalls = {
       'seed',
   'factoryItemOverview':
       'requests only: an overview needs a journal the fixture does not seed',
+  'factoryPlanCheck':
+      'requests only: a plan check needs a repository the fixture does not '
+      'clone',
   'factoryWorkerProgress':
       'requests only: progress needs a factory worker the fixture never '
       'starts',
@@ -418,6 +421,9 @@ const Map<String, String> clientCalls = {
       'requests only: signing out reaches the subscription store the fixture '
       'does not hold',
   'planUsage':
+      'requests only: no screen reads it yet, and a reading needs a provider '
+      'with a usage reader the fixture does not configure',
+  'chooseProviderShare':
       'requests only: no screen reads it yet, and a reading needs a provider '
       'with a usage reader the fixture does not configure',
   'prune':

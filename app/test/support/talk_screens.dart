@@ -223,6 +223,7 @@ ThreadReady talkCard(
   String fingerprint = 'f-1',
   String id = 'card-1',
   List<String>? changed,
+  FactoryOverviewCrew? crew,
 }) {
   final pressed =
       state == ThreadReadyState.threadReadyPartial ||
@@ -238,6 +239,7 @@ ThreadReady talkCard(
         title: title,
         projectID: 'p-marshal',
         config: _config,
+        crew: crew,
         needs: i == 0 ? null : ['key:k${i - 1}'],
         unchecked: i == 1 ? true : null,
         itemID:

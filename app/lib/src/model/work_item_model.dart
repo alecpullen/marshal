@@ -1985,10 +1985,7 @@ List<Ask> asksOf(
         thread: thread,
         title: 'Approve the plan',
         body: planSummary(item.draft.plan),
-        actions: const [
-          AskAction('Approve and start', primary: true),
-          AskAction('Propose a change', kind: AskActionKind.reply),
-        ],
+        actions: const [AskAction('Review', primary: true)],
         since: created,
         source: AskSource.factory,
         project: item.projectRoot,

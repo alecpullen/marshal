@@ -16,6 +16,7 @@ import '../../model/item_pictures_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/model_words.dart';
 import '../../model/parked_transcript_store.dart';
+import '../../model/place.dart';
 import '../../model/pulls_model.dart';
 import '../../model/revision_model.dart';
 import '../../model/row_signals.dart';
@@ -31,6 +32,7 @@ import '../floor/worker_page.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../scope/studio_scope.dart';
+import '../thread/link_scope.dart';
 import '../now/now_asks.dart' show NowAskDesk;
 import '../pulls/fix_control.dart' show pullCardActions;
 import 'work_place.dart' show TranscriptModalBody;
@@ -665,7 +667,10 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       }),
       onDropNeed: (needID) =>
           _command(() => store.dropNeed(host, item.id, needID)),
-      onApprove: () => _command(() => store.approve(host, item.id)),
+      onReview: switch (LinkScope.maybeOf(context)) {
+        null => null,
+        final links => () => links.open(Place.review(host: host, id: item.id)),
+      },
       onSetReview: (skipIfClean) async {
         try {
           await store.setReview(host, item.id, skipIfClean: skipIfClean);

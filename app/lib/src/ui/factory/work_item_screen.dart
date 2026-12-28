@@ -175,7 +175,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onRetry,
     this.conflict,
     this.outcome,
-    this.onApprove,
+    this.onReview,
     this.onSetReview,
     this.onAnswer,
     this.onRetryWork,
@@ -317,7 +317,7 @@ class WorkItemScreen extends StatefulWidget {
   final String? outcome;
 
   /// Approves a draft and starts it.
-  final Future<void> Function()? onApprove;
+  final VoidCallback? onReview;
 
   /// Chooses whether the review is skipped when everything passes.
   final Future<void> Function(bool skipIfClean)? onSetReview;
@@ -1049,7 +1049,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       now: _now,
       conflict: widget.conflict,
       outcome: widget.outcome,
-      onApprove: widget.onApprove,
+      onReview: widget.onReview,
       overviewReview: _overviewed ? widget.overview?.data?.review : null,
       onSetReview: widget.onSetReview,
       reviewSending: _reviewSending,

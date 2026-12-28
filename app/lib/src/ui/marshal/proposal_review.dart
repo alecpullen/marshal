@@ -438,8 +438,8 @@ class _ProposalReviewState extends State<ProposalReview> {
             if (_changed.isEmpty)
               Btn.primary(
                 chosen == 0
-                    ? 'Approve the reviewed drafts'
-                    : 'Approve the $chosen reviewed '
+                    ? 'Review the drafts'
+                    : 'Review the $chosen reviewed '
                           '${chosen == 1 ? 'draft' : 'drafts'}',
                 onTap: _canApprove ? _approve : null,
               ),

@@ -48,7 +48,51 @@
       }
     ],
     "observedAt": "2026-12-13T10:00:00Z",
-    "source": "response"
+    "source": "response",
+    "day": {
+      "window": "week",
+      "on": true,
+      "share": 0.15,
+      "room": 0.15,
+      "today": 0.1,
+      "later": 0.14,
+      "daysLeft": 5,
+      "past": [
+        {
+          "date": "2026-12-12",
+          "used": 0.05
+        }
+      ],
+      "added": 1,
+      "used": false,
+      "until": "2026-12-14T00:00:00Z"
+    }
+  },
+  "ProviderDay": {
+    "window": "week",
+    "on": true,
+    "share": 0.15,
+    "room": 0.3,
+    "today": 0.1,
+    "later": 0.14,
+    "daysLeft": 5,
+    "past": [
+      {
+        "date": "2026-12-12",
+        "used": 0.05
+      }
+    ],
+    "added": 1,
+    "used": false,
+    "until": "2026-12-14T00:00:00Z"
+  },
+  "ProviderDayUse": {
+    "date": "2026-12-12",
+    "used": 0.05
+  },
+  "ProviderShareRequest": {
+    "provider": "codex",
+    "action": "more"
   },
   "UsageWindow": {
     "label": "5 hours",

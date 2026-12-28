@@ -11017,6 +11017,9 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		if i.State != "draft" {
 			return fmt.Errorf("%w: the item is %s, and only a draft can be approved", ErrFactoryConflict, i.State)
 		}
+		if pending := factoryBriefPending(i.Draft.Brief); len(pending) > 0 {
+			return fmt.Errorf("%w: the plan does not follow your answer to \"%s\" yet", ErrFactoryConflict, pending[0].Question)
+		}
 		if len(i.Draft.AcceptanceCriteria) > 0 && len(c.AcceptanceCriteriaFreeze) == 0 {
 			return fmt.Errorf("%w: acceptance criteria must be resolved against the profile catalog before approval", ErrFactoryConflict)
 		}
@@ -11170,6 +11173,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 		return factoryApplySetPriority(i, c, p, items, now)
 	case "set_review":
 		return factoryApplySetReview(i, c, p, now)
+	case "change_decision":
+		return factoryApplyDecisionChange(i, c, p, now)
 	case "set_crew":
 		return factoryApplySetCrew(i, c, p, now)
 	case "set_edges":

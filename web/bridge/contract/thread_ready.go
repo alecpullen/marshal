@@ -32,6 +32,8 @@ type ThreadReadyPlan struct {
 	Config     FactoryConfig `json:"config"` // as it was resolved for the card
 	// Crew is who builds and reviews this plan, worked out when the card is read.
 	Crew *FactoryOverviewCrew `json:"crew,omitempty"`
+	// Brief is the plan in plain words, with the decisions behind it.
+	Brief *FactoryBrief `json:"brief,omitempty"`
 	// Needs are the earlier plans ("key:<key>") and items it waits for.
 	Needs        []string `json:"needs,omitempty"`
 	NotAlongside []string `json:"notAlongside,omitempty"`

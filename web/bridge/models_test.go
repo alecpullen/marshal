@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"marshal/web/bridge/contract"
 )
@@ -236,6 +237,55 @@ func TestModelsUsageProxiesToConfigProviderUsage(t *testing.T) {
 		t.Fatalf("config/provider_usage sent %d times, want once", len(got))
 	} else if !strings.Contains(got[0], `"sessionId":"s-1"`) {
 		t.Errorf("params = %s, want the control session's id", got[0])
+	}
+}
+
+// TestModelsUsageCarriesTheDay pins that the usage route records the reading,
+// feeds the daily-share ledger, and answers each provider with its day: On
+// from the host's settings and Used from the ordinary-turn rule.
+func TestModelsUsageCarriesTheDay(t *testing.T) {
+	s, _, agent, r := newShareServer(t)
+	reset := r.clock.now().Add(6 * 24 * time.Hour)
+	r.observe("codex", "week", 0, reset)
+	r.observe("codex", "week", 0.5, reset)
+	agent.results["config/provider_usage"] = map[string]any{
+		"providers": []map[string]any{{
+			"provider":   "codex",
+			"windows":    []map[string]any{{"label": "week", "used": 0.5, "resetsAt": reset.UTC().Format(time.RFC3339)}},
+			"observedAt": r.clock.now().UTC().Format(time.RFC3339),
+		}},
+	}
+
+	rec := doReq(t, s, http.MethodGet, "/api/models/usage", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("usage: %d %s", rec.Code, rec.Body.String())
+	}
+	var got contract.ProviderUsageAnswer
+	decodeBody(t, rec, &got)
+	if len(got.Providers) != 1 || got.Providers[0].Day == nil {
+		t.Fatalf("answer = %s, want codex with a day", rec.Body.String())
+	}
+	day := got.Providers[0].Day
+	if day.Window != "week" || !day.On || !day.Used {
+		t.Fatalf("day = %+v, want the week's share on and used", day)
+	}
+	if day.DaysLeft <= 1 {
+		t.Fatalf("DaysLeft = %d, want more than one day", day.DaysLeft)
+	}
+}
+
+// TestModelsUsageRelaysWhatItCannotRead pins that an answer the bridge cannot
+// decode is relayed as it is today rather than turned into an error.
+func TestModelsUsageRelaysWhatItCannotRead(t *testing.T) {
+	s, _, agent, _ := newShareServer(t)
+	agent.results["config/provider_usage"] = []any{}
+
+	rec := doReq(t, s, http.MethodGet, "/api/models/usage", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("usage: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != "[]" {
+		t.Fatalf("body = %q, want the agent's answer relayed as it is", got)
 	}
 }
 

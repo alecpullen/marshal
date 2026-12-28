@@ -106,6 +106,7 @@ until the work it names lands.
 | GET | `/api/factory/items/X` | factoryItem |  |
 | GET | `/api/factory/items/X/pictures` | factoryItemPictures | the approved pictures and the before and after screens a round left on the work item |
 | GET | `/api/factory/items/X/pictures/X` | factoryItemPicture | one picture's bytes, only for a digest the item names |
+| GET | `/api/factory/items/X/plan-check` | factoryPlanCheck | the names a plan uses that the code does not have; the review page is the only caller |
 | POST | `/api/factory/items/X/commands` | factoryCommand |  |
 | GET | `/api/factory/items/X/merge-stack` | factoryStackPreview | what pressing *Merge stack* on an item covers, in merge order |
 | POST | `/api/factory/merge-stack` | mergeFactoryStack | one approval to merge a stack of items in order |
@@ -219,6 +220,7 @@ until the work it names lands.
 | PUT | `/api/models/routing` | setRouting |  |
 | GET | `/api/models/templates` | providerTemplates | the agent's provider catalog, read on the control session; a method-not-found answers an empty list |
 | GET | `/api/models/usage` | planUsage |  |
+| POST | `/api/models/usage/share` | chooseProviderShare | a person's choice about today's share of a provider's plan (provider-daily-share) |
 | GET | `/api/network` | networkHosts |  |
 | POST | `/api/network/decisions` | networkDecision |  |
 | GET | `/api/network/pending` | networkPending |  |

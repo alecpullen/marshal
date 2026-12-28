@@ -62,6 +62,7 @@ import '../../model/worker_follow.dart';
 import '../../model/work_item_model.dart'
     show WorkItemView, isHistoricalItem, retryModelChoices, threadOfItem;
 import '../floor/floor_screen.dart';
+import '../marshal/talk_page.dart';
 import '../floor/worker_page.dart';
 import '../factory/approve_together_sheet.dart';
 import '../factory/edges_sheet.dart';
@@ -77,6 +78,7 @@ import '../pulls/fix_control.dart';
 import '../pulls/pulls_place.dart';
 export '../places/work_place.dart'
     show fleetStateKind, floorStateKind, queueFailureState;
+import '../places/review_place.dart';
 import '../places/marshal_place.dart';
 import '../places/more_place.dart';
 import '../places/place_content.dart';
@@ -1982,6 +1984,151 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     );
   }
 
+  /// The set a Marshal review approved, on its way to the review page: the
+  /// only drafts that may be approved together there, at the versions read.
+  ({String host, String? submission, MarshalReviewedSet set})? _reviewed;
+
+  /// Opens the review page on the first draft of a submission, or of a
+  /// reviewed set: what every list that offers approval opens (issue drafts
+  /// I1).
+  Future<void> _reviewDrafts(
+    String host,
+    String? submissionID, {
+    MarshalReviewedSet? reviewed,
+    // The sheet reads the set again itself before anything is sent.
+    Future<List<String>> Function()? recheck,
+  }) async {
+    final factory = widget.services.factory.factory;
+    if (factory == null) return;
+    if (reviewed != null) {
+      final notice = reviewedSetOnHost(reviewed, host);
+      if (notice != null) {
+        setState(() => _notice = notice);
+        return;
+      }
+    }
+    final waiting = [
+      for (final item in factory.items(host: host))
+        if (item.state == 'draft') item,
+    ];
+    final named = reviewed != null
+        ? [
+            for (final id in reviewed.orderedIds)
+              ...waiting.where((item) => item.id == id),
+          ]
+        : [
+            for (final item in waiting)
+              if (submissionID == null || item.submission?.id == submissionID)
+                item,
+          ];
+    if (reviewed != null && named.isEmpty) {
+      setState(() {
+        _notice = 'The drafts you reviewed are no longer waiting approval.';
+      });
+      return;
+    }
+    _reviewed = reviewed == null
+        ? null
+        : (host: host, submission: submissionID, set: reviewed);
+    final first = named.firstOrNull;
+    _go(
+      first == null
+          ? const Place.review()
+          : Place.review(host: host, id: first.id),
+    );
+  }
+
+  /// The review page (issue drafts I1 to I7) over the shell's own stores.
+  Widget _reviewPlace(Place place, NavModel nav, PlaceNavigation navigation) {
+    final factory = widget.services.factory.factory;
+    if (factory == null) return plannedPlace(place, nav);
+    final talks = widget.services.talks;
+    return ReviewPlace(
+      factory: factory,
+      host: place.host,
+      id: place.id,
+      now: widget.services.fleet.store.now,
+      onOpen: (draft) =>
+          navigation.go(Place.review(host: draft.host, id: draft.id)),
+      onDone: () => navigation.go(const Place.review()),
+      onBack: () => navigation.go(const Place.now()),
+      approveBlocked: (host) =>
+          (_queueFor(host)?.paused ?? false) ? pauseActionNote : null,
+      reach: (host, {required held}) {
+        final reach = widget.services.fleet.store.hosts
+            .where((each) => each.name == host)
+            .firstOrNull
+            ?.reach
+            .name;
+        return switch (reach) {
+          'unauthorized' => StateKind.unauthorized,
+          _ when held => StateKind.stale,
+          'unreachable' => StateKind.unavailable,
+          _ => StateKind.error,
+        };
+      },
+      askForChange: _askMarshalFor,
+      conversationFor: talks == null
+          ? null
+          : (host, threadID) =>
+                (context) => PageBarScope.muted(
+                  child: TopBarScope(
+                    bar: ({
+                      required title,
+                      parentLabel,
+                      onParent,
+                      views,
+                      subtitle,
+                      extras = const [],
+                      facts = const [],
+                      actions = const [],
+                    }) => const SizedBox.shrink(),
+                    child: TalkPage(
+                      key: ValueKey('review-talk/$host/$threadID'),
+                      desk: talks,
+                      host: host,
+                      id: threadID,
+                      work: _talkWork(navigation),
+                      onOpen: navigation.go,
+                      asks: widget.services.attention.inbox.asks,
+                      onAnswer: widget.services.attention.inbox.answer,
+                      now: widget.services.fleet.store.now,
+                    ),
+                  ),
+                ),
+      togetherLabel: (host, waiting) {
+        if (_queueFor(host) == null) return null;
+        final reviewed = _reviewed;
+        if (reviewed != null && reviewed.host == host) {
+          final count = reviewed.set.orderedIds
+              .where((id) => factory.byId(host, id)?.state == 'draft')
+              .length;
+          if (count > 0) {
+            return 'Approve the $count reviewed '
+                '${count == 1 ? 'draft' : 'drafts'} together';
+          }
+        }
+        return waiting > 1 ? 'Approve $waiting drafts together' : null;
+      },
+      onTogether: (host, submissionID) async {
+        final reviewed = _reviewed;
+        final set = reviewed != null && reviewed.host == host ? reviewed : null;
+        await _openApproveTogether(
+          host,
+          set == null ? submissionID : set.submission,
+          reviewed: set?.set,
+        );
+        final id = place.id;
+        if (mounted &&
+            id != null &&
+            _place == place &&
+            factory.byId(host, id)?.state != 'draft') {
+          navigation.go(const Place.review());
+        }
+      },
+    );
+  }
+
   Future<void> _openApproveTogether(
     String host,
     String? submissionID, {
@@ -3214,6 +3361,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         _go(Place.talk(host: host, id: threadID));
       },
       insideThreadID: inside.isEmpty ? null : inside,
+      onReview: () => _go(Place.review(host: view.host, id: view.id)),
     );
   }
 
@@ -3338,7 +3486,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         reread: _reread,
         copyTui: _copyTuiCommand,
         openApproveTogether: (host, submissionID) =>
-            unawaited(_openApproveTogether(host, submissionID)),
+            unawaited(_reviewDrafts(host, submissionID)),
         onNewWorkOrder: (floorModel) => unawaited(
           _openNewWorkItemSheet(navigation, selected: floorModel.selectedOrder),
         ),
@@ -3371,7 +3519,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         nav: nav,
         navigation: navigation,
         asks: _marshalAsks,
-        openApproveTogether: _openApproveTogether,
+        openApproveTogether: _reviewDrafts,
         queueFor: _queueFor,
         canonicalProjectId: _canonicalProjectId,
         canonicalProjectIdForRepo: _canonicalProjectIdForRepo,
@@ -3630,6 +3778,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             : (draft) =>
                   unawaited(_openDraftReview(navigation, host, root, draft)),
       );
+    }
+    if (place.kind == PlaceKind.review) {
+      return _reviewPlace(place, nav, navigation);
     }
     if (place.kind == PlaceKind.run) {
       return TypedPlaceBuilder(place: place, nav: nav, navigation: navigation);

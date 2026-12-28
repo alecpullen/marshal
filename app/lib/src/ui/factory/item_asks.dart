@@ -36,6 +36,7 @@ ItemAsks nowItemAsks(
   String? Function(String threadID)? planChangeThreadTitle,
   void Function(String threadID)? onOpenPlanChangeThread,
   String? insideThreadID,
+  VoidCallback? onReview,
 }) {
   final host = view.host;
   final id = view.id;
@@ -89,7 +90,7 @@ ItemAsks nowItemAsks(
     planChangeThreadTitle: planChangeThreadTitle,
     onOpenPlanChangeThread: onOpenPlanChangeThread,
     insideThreadID: insideThreadID,
-    onApprove: () => command(() => store.approve(host, id)),
+    onReview: onReview,
     onAnswer: (answer) => command(
       () => store.answerDecision(
         host,
@@ -188,7 +189,7 @@ class ItemAsks extends StatefulWidget {
     this.conflict,
     this.outcome,
     this.models = const [],
-    this.onApprove,
+    this.onReview,
     this.overviewReview,
     this.onSetReview,
     this.reviewSending = false,
@@ -291,7 +292,7 @@ class ItemAsks extends StatefulWidget {
   final List<ModelChoice> models;
 
   /// Approves a draft and starts it.
-  final Future<void> Function()? onApprove;
+  final VoidCallback? onReview;
 
   /// The item's Review part, shown on the draft's approval card.
   final FactoryOverviewReview? overviewReview;
@@ -642,14 +643,7 @@ class ItemAskController extends ChangeNotifier {
     final pending = _draft.isPending(ask.id);
     final merging =
         ask.kind == model.AskKind.completion && _w.item.mergePhase != null;
-    final reviewSending =
-        ask.kind == model.AskKind.approvalDraft && _w.reviewSending;
-    return _action(
-      context,
-      ask,
-      action,
-      !pending && !merging && !reviewSending,
-    );
+    return _action(context, ask, action, !pending && !merging);
   }
 
   /// The first two decisions of [ask], built as the card draws them, for a
@@ -900,9 +894,7 @@ class ItemAskController extends ChangeNotifier {
     final pending = _draft.isPending(ask.id);
     final merging =
         ask.kind == model.AskKind.completion && _w.item.mergePhase != null;
-    final reviewSending =
-        ask.kind == model.AskKind.approvalDraft && _w.reviewSending;
-    final enabled = !pending && !merging && !reviewSending;
+    final enabled = !pending && !merging;
     final waiting = relativeAgeWords(_w.now, ask.since);
     final body = ask.body.trim();
     final convergence = _convergenceOf(ask);
@@ -1879,13 +1871,8 @@ class ItemAskController extends ChangeNotifier {
   void _act(BuildContext context, model.Ask ask, model.AskAction action) {
     switch (ask.kind) {
       case model.AskKind.approvalDraft:
-        if (action.label.toLowerCase().startsWith('approve')) {
-          _run(ask.id, () async {
-            await _w.onApprove?.call();
-          });
-        } else {
-          _w.onProposeChange?.call();
-        }
+        // A draft is read before it is approved: its page approves it (I1).
+        _w.onReview?.call();
       case model.AskKind.decision:
         // A choice is one tap: its own label is the answer the worker reads,
         // so nothing is typed (factory-question-choices C4, C6). The label is

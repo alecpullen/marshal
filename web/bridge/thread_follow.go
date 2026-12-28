@@ -110,7 +110,7 @@ func threadWakes(d *FactoryDecision) bool {
 	switch d.Kind {
 	case "question":
 		return !d.PersonOnly
-	case factoryDisputeKind, "not_converging", "no_progress":
+	case factoryDisputeKind, "not_converging", "no_progress", factoryBriefKind:
 		return true
 	}
 	return false
@@ -170,6 +170,12 @@ func threadUpdatePrompt(id string, items []threadItem) string {
 	}
 	b.WriteString("```\n\n")
 	b.WriteString("These work items were made from this thread's plans, and each waits on an answer. Read the item with factory_get, and the plan and spec with thread_read_document. If what was agreed in this thread or its documents settles it, answer with thread_answer and say in one line what you answered. If it does not, ask the person, with the answer you recommend first. Never guess. Work that does not converge takes no answer from you: say in two sentences what is wrong and what you recommend. A wrong plan may be changed this way once the person agrees: save the new text and call thread_revise_plan. Use titles, never ids, when you write to the person.")
+	for _, item := range items {
+		if item.decision != nil && item.decision.Kind == factoryBriefKind {
+			b.WriteString("\n\nA kind of assumption_changed is different. The person changed an answer the plan rests on. Read the draft with factory_get, change its documents, check them with a dry run, and replace the draft with factory_update_draft, sending its brief with the new answer under the same id. Then say in one line what changed. Do not call thread_answer for it.")
+			break
+		}
+	}
 	return b.String()
 }
 

@@ -498,7 +498,7 @@ func (c *FactoryController) providerWait(i FactoryItem) (string, time.Time, bool
 	// implementer's repair, not another review.
 	if kind, role := c.factoryNextWorkerTurn(i); factoryPooledTurn(factoryProviderStepKind(kind, role)) {
 		if routes := c.factoryWaitRoutes(i, factoryProviderStepKind(kind, role)); len(routes) > 0 {
-			return c.poolProviderWait(routes, now)
+			return c.poolProviderWait(routes, i, now)
 		}
 	}
 	c.obsMu.Lock()
@@ -545,7 +545,7 @@ func factoryLimitedWorkerMoved(i FactoryItem) bool {
 // poolProviderWait reports whether every route of the item's approved pool is
 // unavailable, and for a timed pause the earliest lifting one: a pooled item
 // fails over to a healthy overflow route instead of waiting on the paused one.
-func (c *FactoryController) poolProviderWait(routes []FactoryProviderPoolRoute, now time.Time) (string, time.Time, bool) {
+func (c *FactoryController) poolProviderWait(routes []FactoryProviderPoolRoute, item FactoryItem, now time.Time) (string, time.Time, bool) {
 	paused := map[string]time.Time{}
 	c.obsMu.Lock()
 	for _, route := range routes {
@@ -558,10 +558,8 @@ func (c *FactoryController) poolProviderWait(routes []FactoryProviderPoolRoute, 
 		}
 	}
 	c.obsMu.Unlock()
-	seam := c.planUsageSeam()
-	percent := c.factoryProviderLimitPercent()
-	threshold := float64(percent) / 100
-	planHeld := percent < factoryProviderLimitMaxPercent && seam.reading != nil
+	settings := c.factoryHostSettings()
+	tier := c.itemTier(item)
 	var earliest time.Time
 	provider := ""
 	for _, route := range routes {
@@ -575,12 +573,12 @@ func (c *FactoryController) poolProviderWait(routes []FactoryProviderPoolRoute, 
 			}
 			continue
 		}
-		if planHeld {
-			if usage, fresh := seam.reading(profile); fresh {
-				if _, ok := factoryProviderWindow(usage, profile, threshold, now); ok {
-					continue
-				}
+		hold, stopped := c.providerStop(settings, profile, tier, now)
+		if stopped {
+			if provider == "" || (!hold.until.IsZero() && (earliest.IsZero() || hold.until.Before(earliest))) {
+				provider, earliest = profile, hold.until
 			}
+			continue
 		}
 		return "", time.Time{}, false
 	}

@@ -315,6 +315,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `ProviderBlock` | One provider's plan | Its name, what it is doing at the right, a line for each window (bar `muted`, `warn` near the limit, `err` at it) with the value in place of the percentage ("15/30%") and an upright mark where today's share ends, or its full-speed lanes; its plan's days as a `ShareWeek` when given room (`showDays`); quiet lines for when it resets (the first in `warn` with `warnNote`); and the actions for today's share under them, the first a plain `Btn` and the rest quiet |
 | `Segmented` | One of a few views, in one outline | The chart's window, what a list is grouped by. The chosen one is filled with `selected`. Each segment is `Sizes.touch` high on a narrow window. Views of a page are `Tabs`; a setting is `ChoiceRow` |
 | `Toggle` | An on or off rule | For a rule with exactly two values. It takes a tooltip, and with no `onChanged` the row beside it says why |
+| `GroupCard` | One model at several providers (`kit/group_card.dart`) | Its name, then a row for each provider: the provider and model in mono, what is left there as a bar in `muted` with its words (or its full-speed lanes as short blocks, `active` when busy), and the note or *Next turn* in strong plain text. One switch, *Share the work*, with its tooltip. A build that moved draws a `warn` line under its row with *Keep it* and a quiet *Remove it*. Below `Layout.narrow` the bar and words go under the names. Not for a provider's plan (`ProviderBlock`) nor for an order (`OrderList`) |
 | `OrderList` | A short list a person puts in order | A row is three lines: its provider, its model and effort, and its state in `small` (muted, or the warning colour when it is tight, at most two lines). *Next* is a `Pill` in the ready colour at the title's right on the row the next turn would take. A grip drags a row; its menu first changes the model and effort, then moves it, then removes it, so no move needs a pointer. The last row cannot be removed. *Add to this list* at the foot opens the add sheet |
 | `ShareList` | Where a total went | A name, a bar against the largest and the amount in mono; the bar sits under the name on a narrow list |
 | `DayChart` | An amount a day | A bar for each day with its amount over it and the day under it; today is `accent`. Where days have no room for words only every few are named and the amounts are in the tooltips |
@@ -1421,6 +1422,20 @@ sometimes a button.
 - **`PageBody(parentLabel:, onParent:)`** is a page opened from another in the
   same place: a wide window names the way back in the bar's path, and a phone
   draws Back.
+
+### `GroupCard` (added for model groups)
+
+One model sold by several providers (model groups G1). Each provider is a row
+with its provider name, the model reference in mono, what is left of today's
+share as a bar in `muted` with its words, and the note or *Next turn* at the
+right. The bar carries no warning colour: little left at one provider is not a
+fault while another has room. Full-speed lanes are short blocks, `active` when
+busy. A build that moved says so in `warn` under its row, with *Keep it* as a
+button and *Remove it* quiet. One switch shares the work and takes its tooltip.
+
+Below `Layout.narrow` the bar and its words go under the names; the note stays
+at the top right. It is not for a provider's plan (`ProviderBlock`) nor for an
+order (`OrderList`).
 
 ## 11. Enforcement
 

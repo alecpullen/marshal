@@ -6,7 +6,6 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/inference_model.dart';
-import 'package:marshal_app/src/model/model_group_model.dart';
 import 'package:marshal_app/src/model/order_model.dart';
 
 import '../support/inference.dart';

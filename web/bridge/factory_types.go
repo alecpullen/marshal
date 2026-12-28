@@ -28,6 +28,12 @@ const (
 	FactoryNotWaitedChosen  = contract.FactoryNotWaitedChosen
 )
 
+// The brief decision sources, from contract.
+const (
+	FactoryBriefAssumed  = contract.FactoryBriefAssumed
+	FactoryBriefAnswered = contract.FactoryBriefAnswered
+)
+
 type (
 	// FactorySubagentOverrides is contract.FactorySubagentOverrides.
 	FactorySubagentOverrides = contract.FactorySubagentOverrides

@@ -350,8 +350,16 @@ func TestThreadCrewDefaultsChoiceSurvivesANewCard(t *testing.T) {
 	plans, _ := againCard["plans"].([]any)
 	second, _ := plans[1].(map[string]any)
 	config, _ := second["config"].(map[string]any)
-	if routing, _ := config["reviewerRouting"].(string); routing != "" && !strings.Contains(routing, "test/default-review") {
-		t.Fatalf("remade card plan two config = %v, want the person's project default kept over the agent's route", config)
+	rawConfig, err := json.Marshal(config)
+	if err != nil {
+		t.Fatalf("remade card plan two config: %v", err)
+	}
+	var remade FactoryConfig
+	if err := json.Unmarshal(rawConfig, &remade); err != nil {
+		t.Fatalf("remade card plan two config: %v", err)
+	}
+	if got := string(remade.ReviewerRouting); !strings.Contains(got, "test/default-review") {
+		t.Fatalf("remade card plan two reviewer routing = %s, want the person's project default kept over the agent's route (config %s)", got, rawConfig)
 	}
 	stored, ok, err := fx.threads().store.Ready(rec.ID)
 	if err != nil || !ok {

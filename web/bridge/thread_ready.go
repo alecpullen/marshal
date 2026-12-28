@@ -628,9 +628,14 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	if title == "" {
 		return contract.ThreadReady{}, threadReadyInvalid("The card needs a title.")
 	}
-	// A card that was pressed and is not done cannot be replaced.
+	// A card that was pressed and is not done cannot be replaced. A card that
+	// cannot be read is not overwritten either: its crew choices would be lost.
 	var keptCrew map[string]threadReadyCrew
-	if stored, ok, rerr := svc.store.Ready(rec.ID); rerr == nil && ok {
+	stored, ok, rerr := svc.store.Ready(rec.ID)
+	if rerr != nil {
+		return contract.ThreadReady{}, rerr
+	}
+	if ok {
 		if !stored.Closed {
 			view := s.threadReadyCardView(rec, stored)
 			if view.State == contract.ThreadReadyPartial {

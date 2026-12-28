@@ -30,6 +30,8 @@ type ThreadReadyPlan struct {
 	Title      string        `json:"title"`
 	ProjectID  string        `json:"projectId"`
 	Config     FactoryConfig `json:"config"` // as it was resolved for the card
+	// Crew is who builds and reviews this plan, worked out when the card is read.
+	Crew *FactoryOverviewCrew `json:"crew,omitempty"`
 	// Needs are the earlier plans ("key:<key>") and items it waits for.
 	Needs        []string `json:"needs,omitempty"`
 	NotAlongside []string `json:"notAlongside,omitempty"`
@@ -67,4 +69,13 @@ type ThreadReady struct {
 type ThreadPressRequest struct {
 	Press       ThreadReadyPress `json:"press"`
 	Fingerprint string           `json:"fingerprint"`
+}
+
+// ThreadCrewRequest is POST /api/threads/{id}/ready/{card}/crew: who builds and
+// reviews one plan of a card that was not pressed.
+type ThreadCrewRequest struct {
+	// Key names the plan on the card.
+	Key         string             `json:"key"`
+	Fingerprint string             `json:"fingerprint"`
+	Crew        FactoryCrewCommand `json:"crew"`
 }

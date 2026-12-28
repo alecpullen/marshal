@@ -1362,6 +1362,18 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     ),
   );
   await r.call(
+    'chooseThreadCrew',
+    () => c.chooseThreadCrew(
+      'thread-1',
+      'card-1',
+      const ThreadCrewRequest(
+        key: 'api',
+        fingerprint: 'fingerprint-1',
+        crew: FactoryCrewCommand(reviewer: FactoryCrewPick(pool: 'reviews')),
+      ),
+    ),
+  );
+  await r.call(
     'closeThreadReady',
     () => c.closeThreadReady('thread-1', 'card-1'),
   );

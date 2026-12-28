@@ -26,6 +26,8 @@ const Map<String, String> clientCalls = {
   'openThread': 'requests only: the fixture runs no agent for a thread',
   'resendThreadMessage':
       'requests only: the fixture runs no agent for a thread',
+  'chooseThreadCrew':
+      'requests only: the live thread fixture has no provider pool to choose',
   'closeThreadReady': 'live/threads_test.dart',
   'pressThreadReady': 'live/threads_test.dart',
   'thread': 'live/threads_test.dart',

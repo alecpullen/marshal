@@ -1129,7 +1129,7 @@ class ComposerModel extends ChangeNotifier {
     final out = Outgoing(text: message, steer: _running, at: DateTime.now())
       ..line = clearLine
       ..request = request;
-    out.again = () => _sendAgain(out, request);
+    _installAgain(out, request);
     _onMessage = null;
     view.addOutgoing(out);
     view.holdDraft();
@@ -1725,8 +1725,19 @@ class ComposerModel extends ChangeNotifier {
     for (final out in view.outgoing) {
       final request = out.request;
       if (request == null) continue;
-      out.again = () => _sendAgain(out, request);
+      _installAgain(out, request);
     }
+  }
+
+  /// The retry handlers this composer installed on the view's messages, so a
+  /// dispose that runs after a newer composer took the view over leaves the
+  /// newer handler in place.
+  final Map<Outgoing, Future<void> Function()> _retryHandlers = {};
+
+  void _installAgain(Outgoing out, PromptRequest request) {
+    Future<void> again() => _sendAgain(out, request);
+    out.again = again;
+    _retryHandlers[out] = again;
   }
 
   /// Whether [dispose] has run: a read this model started may still land.
@@ -1746,9 +1757,15 @@ class ComposerModel extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     // A message this composer can no longer send again does not offer to.
-    for (final out in view.outgoing) {
-      out.again = null;
+    // A handler a newer composer has installed over this one's is left alone:
+    // on a remount the new page takes the view over before the old page's
+    // dispose runs.
+    for (final entry in _retryHandlers.entries) {
+      if (identical(entry.key.again, entry.value)) {
+        entry.key.again = null;
+      }
     }
+    _retryHandlers.clear();
     super.dispose();
   }
 

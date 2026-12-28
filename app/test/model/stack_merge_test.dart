@@ -328,6 +328,31 @@ void main() {
       expect(progress.sentence, contains('Waiting for checks on #17'));
     });
 
+    test('the first item of a running stack is merging, never rebasing', () {
+      final a = _stacked(
+        _a,
+        stack: shared,
+        state: FactoryStackMergeState.factoryStackMergeMerging,
+      );
+      final b = _stacked(_b, stack: shared);
+      final progress = stackProgressOf(
+        a,
+        items: [a, b],
+        status: (id) => FactoryItemStatus(
+          itemID: id,
+          retryNeedsRounds: false,
+          unpushed: 0,
+          unpushedKnown: false,
+          observedAt: '',
+          waitingOn: 'worker',
+          waitingSince: DateTime.utc(1).toIso8601String(),
+        ),
+      )!;
+      expect(progress.rows.first.line, 'Merging.');
+      expect(progress.line, 'Merged 0 of 2. Merging #16.');
+      expect(progress.sentence, isNot(contains('Rebasing')));
+    });
+
     test('no checks reported yet is a checks wait, not a rebase', () {
       final a = _stacked(
         _a,

@@ -600,19 +600,27 @@ List<FloorListGroup> floorListGroups(
     FloorGrouping.waitingOn => _byWaitingOn(rows, unreadable),
     FloorGrouping.programme => _byProgramme(rows, unreadable),
   };
-  return _withStacks(groups, orders, statuses);
+  return _withStacks(
+    groups,
+    orders,
+    statuses,
+    crossGroup: grouping == FloorGrouping.waitingOn,
+  );
 }
 
 /// Fills each group's [FloorListGroup.stacks] and moves the rows of one stack
-/// next to each other at the place of the first listed row, across groups: a
-/// running stack's merged item and the next one stand together in the group
-/// that holds the first listed row, and ready items that build on each other
-/// stand together in *Ready to merge*.
+/// next to each other at the place of the first listed row. With [crossGroup]
+/// a stack's rows stand together across groups, in the group that holds the
+/// first listed row: a running stack's merged item and the next one stand
+/// together, and ready items that build on each other stand together in *Ready
+/// to merge*. Without it a stack keeps to its own group, so a programme
+/// grouping (the Timeline, D4) never moves a row into another submission.
 List<FloorListGroup> _withStacks(
   List<FloorListGroup> groups,
   List<FloorOrderSummary> orders,
-  Map<(String, String), FactoryItemStatus> statuses,
-) {
+  Map<(String, String), FactoryItemStatus> statuses, {
+  required bool crossGroup,
+}) {
   final allItems = [for (final order in orders) order.item];
   final runningIds = <String>{
     for (final item in allItems)
@@ -620,12 +628,13 @@ List<FloorListGroup> _withStacks(
   };
   final keyOf = <FloorListRow, String>{};
   final orderOf = <String, List<String>>{};
-  for (final group in groups) {
+  for (final (groupIndex, group) in groups.indexed) {
+    final scope = crossGroup ? '' : 'g$groupIndex|';
     for (final row in group.rows) {
       final item = row.order.item;
       final own = item.completion?.stack;
       if (own != null && runningIds.contains(own.id)) {
-        final key = 'run:${own.id}';
+        final key = '${scope}run:${own.id}';
         keyOf[row] = key;
         orderOf.putIfAbsent(
           key,
@@ -641,7 +650,7 @@ List<FloorListGroup> _withStacks(
               isListedReady(each, statuses[(row.order.host, each.id)]),
         );
         if (stack.length >= 2 && stack.any((each) => each.id == item.id)) {
-          final key = 'ready:${stack.map((each) => each.id).join(',')}';
+          final key = '${scope}ready:${stack.map((each) => each.id).join(',')}';
           keyOf[row] = key;
           orderOf.putIfAbsent(key, () => [for (final each in stack) each.id]);
         }
@@ -1411,6 +1420,7 @@ List<FloorListGroup> _byWaitingOn(
 /// each row keeps the order it was given and each stack stays one box.
 List<FloorListGroup> floorColumnGroups(List<FloorListGroup> groups) {
   final rows = [for (final group in groups) ...group.rows];
+  final rowSet = Set<FloorListRow>.identity()..addAll(rows);
   final unreadable = [for (final group in groups) ...group.unreadable];
   String cutOfRow(FloorListRow row) => switch (row.group) {
     FloorWaitGroup.you => row.stopped ? floorStoppedGroupKey : floorYouGroupKey,
@@ -1430,14 +1440,19 @@ List<FloorListGroup> floorColumnGroups(List<FloorListGroup> groups) {
         stackOf[row] = stack;
         cutOf[row] = cutOfRow(row);
       }
-      // A stack stands whole where its first listed row's cut is, so a
-      // running stack whose merged row names another group keeps its box.
-      final first = stack
-          .where((row) => rows.contains(row))
-          .fold<FloorListRow?>(null, (held, row) => held ?? row);
-      if (first != null) {
+      // A stack stands whole where its first listed row that has not merged
+      // is: a running stack's merged base would otherwise carry the box into
+      // the folded *Merged today* group, away from the item now moving.
+      final listed = stack.where(rowSet.contains).toList();
+      final anchor =
+          listed
+              .where((row) => cutOfRow(row) != floorMergedGroupKey)
+              .firstOrNull ??
+          listed.firstOrNull;
+      if (anchor != null) {
+        final key = cutOfRow(anchor);
         for (final row in stack) {
-          cutOf[row] = cutOfRow(first);
+          cutOf[row] = key;
         }
       }
     }
@@ -1458,7 +1473,7 @@ List<FloorListGroup> floorColumnGroups(List<FloorListGroup> groups) {
       final stack = stackOf[row];
       if (stack != null) {
         if (!emitted.add(stack)) continue;
-        held.addAll(stack.where(rows.contains));
+        held.addAll(stack.where(rowSet.contains));
         stacks.add(stack);
       } else {
         held.add(row);

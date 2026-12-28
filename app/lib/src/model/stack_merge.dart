@@ -356,7 +356,9 @@ StackProgress? stackProgressOf(
             : (reason.isNotEmpty ? reason : 'Stopped with the stack.');
       case FactoryStackMergeState.factoryStackMergeMerging:
         final checks = waitingOn == 'checks' || waitingOn == 'forge';
-        final rebasing = waitingOn == 'worker';
+        // The first item merges straight onto the target branch: only a later
+        // item is rebased, and the bridge says "worker" for an active batch.
+        final rebasing = waitingOn == 'worker' && index > 0;
         if (checks) {
           line = _checksLine(passedChecks, index > 0);
         } else if (rebasing) {
@@ -371,7 +373,7 @@ StackProgress? stackProgressOf(
           line = 'Waiting for its turn.';
         } else if (waitingOn == 'checks' || waitingOn == 'forge') {
           line = _checksLine(passedChecks, index > 0);
-        } else if (waitingOn == 'worker') {
+        } else if (waitingOn == 'worker' && index > 0) {
           line = 'Rebasing onto the target branch. Its checks come next.';
         } else {
           line = 'Merging.';
@@ -420,7 +422,7 @@ String _waitingOnOf(
 }) {
   if (waitingOn.isNotEmpty) return waitingOn;
   if (each == null) return '';
-  if (each.effects.isNotEmpty) {
+  if (index > 0 && each.effects.isNotEmpty) {
     final kind = each.effects.last.kind;
     if (kind == 'restack' || kind == 'update') return 'worker';
   }

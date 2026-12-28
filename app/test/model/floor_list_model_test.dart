@@ -1746,14 +1746,54 @@ void main() {
       'item-base',
       'item-top',
     ]);
-    // The phone's column grouping keeps the same box.
+    // The phone's column grouping keeps the same box, and puts it under the
+    // item that has not merged, not inside the folded *Merged today* group.
     final column = floorColumnGroups(groups)
         .where((group) => group.stacks.isNotEmpty)
         .single;
+    expect(column.key, floorWorkingGroupKey);
     expect(column.stacks.single.map((row) => row.order.item.id), [
       'item-base',
       'item-top',
     ]);
+  });
+
+  test('a stack across two submissions stays in each programme', () {
+    FactoryItem ready(String id, String title, {String? needs}) => factoryItem(
+      id: id,
+      title: title,
+      state: 'ready',
+      needs: needs == null ? const [] : [needs],
+      submission: FactorySubmissionRef(
+        id: id == 'item-base' ? 'sub-base' : 'sub-top',
+        title: id == 'item-base' ? 'The base' : 'The top',
+        position: 1,
+        size: 1,
+      ),
+    );
+    final base = ready('item-base', 'The base');
+    final top = ready('item-top', 'The top', needs: 'item-base');
+    final orders = ordersOf([
+      (host: 'strix', item: base),
+      (host: 'strix', item: top),
+    ]);
+    final statuses = {
+      ('strix', 'item-base'): statusOf(id: 'item-base', waitingOn: 'person'),
+      ('strix', 'item-top'): statusOf(id: 'item-top', waitingOn: 'person'),
+    };
+    final groups = floorListGroups(
+      orders,
+      statuses,
+      FloorGrouping.programme,
+      now,
+    );
+    expect(groups.map((group) => group.key), [
+      'programme:sub-base',
+      'programme:sub-top',
+    ]);
+    expect(groups.first.rows.single.order.item.id, 'item-base');
+    expect(groups.last.rows.single.order.item.id, 'item-top');
+    expect(groups.every((group) => group.stacks.isEmpty), isTrue);
   });
 }
 

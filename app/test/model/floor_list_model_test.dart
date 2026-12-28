@@ -1625,6 +1625,68 @@ void main() {
       expect(row.nowLine, 'Ship it?');
     });
   });
+
+  test('ready items that build on each other stand together in one stack', () {
+    final base = factoryItem(
+      id: 'item-base',
+      title: 'The base',
+      state: 'ready',
+      updatedAt: now.subtract(const Duration(hours: 5)),
+    );
+    final top = factoryItem(
+      id: 'item-top',
+      title: 'The top',
+      state: 'ready',
+      needs: ['item-base'],
+      stack: FactoryStack.fromJson({
+        'baseBranch': 'factory/item-base',
+        'kind': 'need',
+        'state': 'stacked',
+        'needs': [
+          {'itemId': 'item-base', 'headSha': 'head', 'merged': false},
+        ],
+      }),
+      updatedAt: now.subtract(const Duration(hours: 3)),
+    );
+    final other = factoryItem(
+      id: 'item-other',
+      title: 'Another',
+      state: 'ready',
+      updatedAt: now.subtract(const Duration(hours: 4)),
+    );
+    final orders = ordersOf([
+      (host: 'strix', item: top),
+      (host: 'strix', item: other),
+      (host: 'strix', item: base),
+    ]);
+    final statuses = {
+      for (final order in orders)
+        ('strix', order.item.id): statusOf(
+          id: order.item.id,
+          waitingOn: 'person',
+          waitingSince: now
+              .subtract(const Duration(hours: 1))
+              .toIso8601String(),
+        ),
+    };
+    final group = floorListGroups(
+      orders,
+      statuses,
+      FloorGrouping.waitingOn,
+      now,
+    ).singleWhere((group) => group.key == floorReadyGroupKey);
+
+    expect(group.rows.map((row) => row.order.item.id), [
+      'item-base',
+      'item-top',
+      'item-other',
+    ]);
+    expect(group.stacks, hasLength(1));
+    expect(group.stacks.single.map((row) => row.order.item.id), [
+      'item-base',
+      'item-top',
+    ]);
+  });
 }
 
 /// The `waitingOn` word an item of these fixtures would be served, from what

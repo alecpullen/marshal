@@ -1,0 +1,653 @@
+// Merging a stack of work items with one press (factory-merge-stack spec
+// M1–M13). What the sheet says, what an item's finish offers and where a
+// running stack stands are all read from the items and their statuses here, so
+// the screens draw facts instead of inventing them.
+
+import 'package:flutter/foundation.dart';
+
+import '../client/contract.g.dart';
+import '../client/transport.dart' show BridgeFailure;
+import 'fleet_store.dart' show describeFailure;
+import 'merge_phase.dart' show itemIsMerged;
+import 'merge_order.dart' show shortItemID;
+import 'request_id.dart';
+
+/// The checks of [item]'s newest round: how many passed and how many ran.
+({int passed, int total}) stackChecksOf(FactoryItem item) {
+  if (item.rounds.isEmpty) return (passed: 0, total: 0);
+  final checks = item.rounds.last.ci?.checks ?? const <FactoryCheck>[];
+  var passed = 0;
+  for (final check in checks) {
+    final conclusion = check.conclusion.trim().toLowerCase();
+    if (check.status == 'completed' &&
+        (conclusion == 'success' ||
+            conclusion == 'neutral' ||
+            conclusion == 'skipped')) {
+      passed++;
+    }
+  }
+  return (passed: passed, total: checks.length);
+}
+
+/// The unmerged needs of [item], in the item's own order: the queue's edges
+/// first, else the needs its stack was made from. Mirrors
+/// `factoryStackUnmergedNeedIDs` on the bridge.
+List<String> unmergedNeedsOf(
+  FactoryItem item, {
+  List<FactoryItem> items = const [],
+}) {
+  final byID = {for (final each in items) each.id: each};
+  final edges = item.needs ?? const <String>[];
+  if (edges.isNotEmpty) {
+    return [
+      for (final id in edges)
+        if (byID[id] == null || !itemIsMerged(byID[id]!)) id,
+    ];
+  }
+  return [
+    for (final need in item.stack?.needs ?? const <FactoryStackNeed>[])
+      if (need.merged != true) need.itemID,
+  ];
+}
+
+/// The ready items [item] would merge with, in merge order and itself
+/// included: what it is built on, and what is built on it. Empty when there
+/// are fewer than two, or when one it is built on is not ready.
+List<FactoryItem> readyStackOf(
+  FactoryItem item, {
+  required List<FactoryItem> items,
+  required bool Function(FactoryItem item) ready,
+}) {
+  // The repository's own list, with the item itself when it is missing.
+  final byID = {for (final each in items) each.id: each};
+  byID[item.id] = item;
+  bool sameRepo(FactoryItem each) =>
+      each.projectRoot == item.projectRoot && each.repoID == item.repoID;
+
+  final inStack = <String>{item.id};
+  // Down: every unmerged need, transitively.
+  final down = <String>[item.id];
+  while (down.isNotEmpty) {
+    final current = down.removeAt(0);
+    final it = byID[current];
+    if (it == null) continue;
+    for (final needID in unmergedNeedsOf(it, items: items)) {
+      final need = byID[needID];
+      if (need == null || !sameRepo(need)) continue;
+      if (inStack.add(needID)) down.add(needID);
+    }
+  }
+  // Up: ready items built on any row whose every unmerged need is a row.
+  var changed = true;
+  while (changed) {
+    changed = false;
+    for (final other in items) {
+      if (inStack.contains(other.id)) continue;
+      if (other.state != 'ready' || !sameRepo(other)) continue;
+      final needs = unmergedNeedsOf(other, items: items);
+      if (needs.isEmpty) continue;
+      var builtOnRow = false;
+      var allIn = true;
+      for (final id in needs) {
+        if (!inStack.contains(id)) {
+          allIn = false;
+          break;
+        }
+        builtOnRow = true;
+      }
+      if (!builtOnRow || !allIn) continue;
+      inStack.add(other.id);
+      changed = true;
+    }
+  }
+  final rows = [for (final id in inStack) ?byID[id]];
+  if (rows.length < 2) return const [];
+  // Every item of the stack has to be ready, or nothing can be pressed.
+  for (final each in rows) {
+    if (!ready(each)) return const [];
+  }
+  return List.unmodifiable(_orderStackRows(rows, items: items));
+}
+
+/// Orders stack [rows] as the bridge does: each after its unmerged needs, and
+/// by queue rank where that leaves a choice (`factoryStackOrderRows`).
+List<FactoryItem> _orderStackRows(
+  List<FactoryItem> rows, {
+  required List<FactoryItem> items,
+}) {
+  final byID = {for (final each in rows) each.id: each};
+  final remaining = {for (final each in rows) each.id};
+  final out = <FactoryItem>[];
+  while (remaining.isNotEmpty) {
+    FactoryItem? pick;
+    for (final id in remaining) {
+      final row = byID[id]!;
+      final needs = unmergedNeedsOf(row, items: items);
+      if (needs.any(remaining.contains)) continue;
+      if (pick == null || _rankBefore(row, pick)) pick = row;
+    }
+    if (pick == null) {
+      // A cycle: keep the queue's order for what is left.
+      final rest = [for (final id in remaining) byID[id]!]
+        ..sort((a, b) => _rankBefore(a, b) ? -1 : (a.id == b.id ? 0 : 1));
+      out.addAll(rest);
+      break;
+    }
+    remaining.remove(pick.id);
+    out.add(pick);
+  }
+  return out;
+}
+
+bool _rankBefore(FactoryItem a, FactoryItem b) {
+  final ar = a.rank;
+  final br = b.rank;
+  if (ar != null && br != null && ar != br) return ar.compareTo(br) < 0;
+  if (ar != null && br == null) return true;
+  if (ar == null && br != null) return false;
+  final byApproved = a.approvedAt.compareTo(b.approvedAt);
+  if (byApproved != 0) return byApproved < 0;
+  return a.id.compareTo(b.id) < 0;
+}
+
+/// Where a stack stands, read from the items it covers.
+@immutable
+class StackProgress {
+  const StackProgress({
+    required this.id,
+    required this.rows,
+    required this.merged,
+    required this.state,
+    required this.line,
+    this.reason = '',
+  });
+
+  final String id;
+  final List<
+    ({
+      String itemID,
+      String title,
+      int number,
+      FactoryStackMergeState state,
+      String line,
+    })
+  >
+  rows;
+  final int merged;
+
+  /// running, stopped or done.
+  final StackProgressState state;
+
+  /// "Merged 1 of 2. Waiting for checks on #17."
+  final String line;
+  final String reason;
+
+  /// How many items the stack covers.
+  int get total => rows.length;
+
+  /// "Merged 1 of 2", "The stack stopped after 1 of 2" or "Both are merged".
+  String get heading => switch (state) {
+    StackProgressState.running => 'Merged $merged of $total',
+    StackProgressState.stopped => 'The stack stopped after $merged of $total',
+    StackProgressState.done =>
+      total == 2 ? 'Both are merged' : 'All $total are merged',
+  };
+
+  /// The one sentence under the heading.
+  String get sentence {
+    switch (state) {
+      case StackProgressState.done:
+        return total == 2
+            ? 'Both pull requests are merged.'
+            : 'All $total pull requests are merged.';
+      case StackProgressState.stopped:
+        if (reason.trim().toLowerCase().contains('you stopped')) {
+          return 'You stopped the stack. What has merged stays merged.';
+        }
+        final next = rows
+            .where(
+              (row) =>
+                  row.state != FactoryStackMergeState.factoryStackMergeMerged,
+            )
+            .firstOrNull;
+        if (next == null) {
+          return 'The stack stopped. What has merged stays merged.';
+        }
+        return '#${next.number} is reviewed again after the repair. You then '
+            'merge it yourself.';
+      case StackProgressState.running:
+        final next = rows
+            .where(
+              (row) =>
+                  row.state != FactoryStackMergeState.factoryStackMergeMerged,
+            )
+            .firstOrNull;
+        if (next == null) return 'The stack is merging.';
+        final line = next.line;
+        if (line.startsWith('Waiting for checks') ||
+            line.contains('checks passed')) {
+          return 'Waiting for checks on #${next.number}. It then merges by '
+              'itself.';
+        }
+        if (line.startsWith('Rebasing') || line.startsWith('Rebased')) {
+          return 'Rebasing #${next.number}. It then merges by itself.';
+        }
+        return 'Merging #${next.number}.';
+    }
+  }
+}
+
+enum StackProgressState { running, stopped, done }
+
+/// The stack [item] is part of, or null.
+StackProgress? stackProgressOf(
+  FactoryItem item, {
+  required List<FactoryItem> items,
+  FactoryItemStatus? Function(String itemID)? status,
+}) {
+  final stack = item.completion?.stack;
+  if (stack == null) return null;
+  final byID = {for (final each in items) each.id: each};
+  byID[item.id] = item;
+  final states = <String, FactoryStackMergeState>{};
+  String reason = '';
+  for (final entry in stack.items) {
+    final each = byID[entry.itemID];
+    final own = each?.completion?.stack;
+    if (own != null && own.id == stack.id) {
+      states[entry.itemID] = own.state;
+      if (own.state == FactoryStackMergeState.factoryStackMergeStopped &&
+          (own.reason ?? '').trim().isNotEmpty &&
+          reason.isEmpty) {
+        reason = own.reason!.trim();
+      }
+    } else if (each != null &&
+        itemIsMerged(each) &&
+        (own == null || own.id == stack.id)) {
+      // An item whose merge landed before the stack record was copied is
+      // merged by its own record; one that is gone is not assumed merged.
+      states[entry.itemID] = FactoryStackMergeState.factoryStackMergeMerged;
+    } else {
+      states[entry.itemID] = FactoryStackMergeState.factoryStackMergeWaiting;
+    }
+  }
+  if (reason.isEmpty) {
+    for (final entry in stack.items) {
+      final own = byID[entry.itemID]?.completion?.stack;
+      if (own != null && own.id == stack.id) {
+        final text = (own.reason ?? '').trim();
+        if (text.isNotEmpty) {
+          reason = text;
+          break;
+        }
+      }
+    }
+  }
+  final merged = states.values
+      .where((state) => state == FactoryStackMergeState.factoryStackMergeMerged)
+      .length;
+  final stopped = states.values.any(
+    (state) => state == FactoryStackMergeState.factoryStackMergeStopped,
+  );
+  final running = states.values.any(
+    (state) =>
+        state == FactoryStackMergeState.factoryStackMergeWaiting ||
+        state == FactoryStackMergeState.factoryStackMergeMerging,
+  );
+  final progressState = stopped
+      ? StackProgressState.stopped
+      : running
+      ? StackProgressState.running
+      : StackProgressState.done;
+
+  final rows =
+      <
+        ({
+          String itemID,
+          String title,
+          int number,
+          FactoryStackMergeState state,
+          String line,
+        })
+      >[];
+  var firstUnmerged = true;
+  for (final (index, entry) in stack.items.indexed) {
+    final each = byID[entry.itemID];
+    final state = states[entry.itemID]!;
+    final passedChecks = each == null
+        ? (passed: 0, total: 0)
+        : stackChecksOf(each);
+    final waitingOn = (status?.call(entry.itemID)?.waitingOn ?? '')
+        .trim()
+        .toLowerCase();
+    String line;
+    switch (state) {
+      case FactoryStackMergeState.factoryStackMergeMerged:
+        line = 'Merged';
+      case FactoryStackMergeState.factoryStackMergeStopped:
+        final own = each?.completion?.stack;
+        final ownReason = own != null && own.id == stack.id
+            ? (own.reason ?? '').trim()
+            : '';
+        line = ownReason.isNotEmpty
+            ? ownReason
+            : (reason.isNotEmpty ? reason : 'Stopped with the stack.');
+      case FactoryStackMergeState.factoryStackMergeMerging:
+        final checks = waitingOn == 'checks' || waitingOn == 'forge';
+        final rebasing =
+            waitingOn == 'worker' &&
+            (each?.effects.isNotEmpty ?? false) &&
+            (each?.effects.last.kind == 'restack' ||
+                each?.effects.last.kind == 'update');
+        if (checks) {
+          line = _checksLine(passedChecks, index > 0);
+        } else if (rebasing) {
+          line = 'Rebasing onto the target branch. Its checks come next.';
+        } else {
+          line = 'Merging.';
+        }
+      case FactoryStackMergeState.factoryStackMergeWaiting:
+        if (stopped) {
+          line = 'Stopped with the stack.';
+        } else if (!firstUnmerged) {
+          line = 'Waiting for its turn.';
+        } else if (waitingOn == 'checks' || waitingOn == 'forge') {
+          line = _checksLine(passedChecks, index > 0);
+        } else if (waitingOn == 'worker' && index > 0) {
+          line = 'Rebasing onto the target branch. Its checks come next.';
+        } else if (index > 0) {
+          final previous = stack.items[index - 1];
+          line =
+              'Waits for ${previous.title.trim().isEmpty ? '#${previous.number}' : '\u201C${previous.title.trim()}\u201D'} to merge.';
+        } else {
+          line = 'Merging.';
+        }
+      case FactoryStackMergeState.unknown:
+        line = 'Waiting.';
+    }
+    if (state != FactoryStackMergeState.factoryStackMergeMerged &&
+        state != FactoryStackMergeState.factoryStackMergeStopped) {
+      firstUnmerged = false;
+    }
+    rows.add((
+      itemID: entry.itemID,
+      title: entry.title,
+      number: entry.number,
+      state: state,
+      line: line,
+    ));
+  }
+
+  final line = _progressLine(
+    state: progressState,
+    merged: merged,
+    total: rows.length,
+    rows: rows,
+    reason: reason,
+  );
+  return StackProgress(
+    id: stack.id,
+    rows: List.unmodifiable(rows),
+    merged: merged,
+    state: progressState,
+    line: line,
+    reason: reason,
+  );
+}
+
+String _checksLine(({int passed, int total}) checks, bool rebased) {
+  final rebase = rebased ? 'Rebased without changes. ' : '';
+  if (checks.total <= 0) return '${rebase}Waiting for checks.';
+  return '$rebase${checks.passed} of ${checks.total} checks passed.';
+}
+
+String _progressLine({
+  required StackProgressState state,
+  required int merged,
+  required int total,
+  required List<
+    ({
+      String itemID,
+      String title,
+      int number,
+      FactoryStackMergeState state,
+      String line,
+    })
+  >
+  rows,
+  required String reason,
+}) {
+  switch (state) {
+    case StackProgressState.done:
+      return total == 2 ? 'Both are merged.' : 'All $total are merged.';
+    case StackProgressState.stopped:
+      final next = rows
+          .where(
+            (row) =>
+                row.state != FactoryStackMergeState.factoryStackMergeMerged,
+          )
+          .firstOrNull;
+      if (next == null) {
+        return 'The stack stopped after $merged of $total. What has merged '
+            'stays merged.';
+      }
+      if (reason.toLowerCase().contains('you stopped')) {
+        return 'You stopped the stack. What has merged stays merged.';
+      }
+      return 'The stack stopped after $merged of $total. #${next.number} is '
+          'reviewed again after the repair.';
+    case StackProgressState.running:
+      final next = rows
+          .where(
+            (row) =>
+                row.state != FactoryStackMergeState.factoryStackMergeMerged,
+          )
+          .firstOrNull;
+      if (next == null) return 'Merged $merged of $total.';
+      final phrase =
+          next.line.startsWith('Waiting for checks') ||
+              next.line.contains('checks passed')
+          ? 'Waiting for checks on #${next.number}.'
+          : next.line.startsWith('Rebasing') || next.line.startsWith('Rebased')
+          ? 'Rebasing #${next.number}.'
+          : 'Merging #${next.number}.';
+      return 'Merged $merged of $total. $phrase';
+  }
+}
+
+/// The sheet's model: the preview, what is left off, the style, and the press.
+class StackMergeModel extends ChangeNotifier {
+  StackMergeModel({
+    required this.itemID,
+    required this.preview,
+    required this.merge,
+  }) {
+    _read();
+  }
+
+  final String itemID;
+  final Future<FactoryStackPreview> Function(String itemID) preview;
+  final Future<FactoryStackMergeAnswer> Function(FactoryStackMergeRequest)
+  merge;
+
+  List<FactoryStackPreviewRow> _rows = const [];
+  String _blocked = '';
+  bool _previewBlocked = false;
+  bool _loading = true;
+  bool _unavailable = false;
+  String? _failure;
+  final Set<String> _off = {};
+  String _strategy = 'squash';
+  bool _sending = false;
+  bool _disposed = false;
+
+  List<FactoryStackPreviewRow> get rows => _rows;
+  bool get loading => _loading;
+  bool get unavailable => _unavailable;
+  bool get sending => _sending;
+  String? get failure => _failure;
+  String get strategy => _strategy;
+  set strategy(String value) {
+    if (_strategy == value) return;
+    _strategy = value;
+    _notify();
+  }
+
+  bool isOff(String itemID) => _off.contains(itemID);
+
+  /// Whether a row can be left off or put back: no kept row needs it.
+  bool canLeaveOff(String itemID) {
+    if (isOff(itemID)) return true;
+    if (!_rows.any((row) => row.itemID == itemID)) return false;
+    // Never leave the sheet with nothing to merge.
+    final kept = this.kept;
+    if (kept.length <= 1) return false;
+    for (final row in kept) {
+      if (row.itemID == itemID) continue;
+      if ((row.needs ?? const <String>[]).contains(itemID)) return false;
+    }
+    return true;
+  }
+
+  void toggle(String itemID) {
+    if (isOff(itemID)) {
+      _off.remove(itemID);
+    } else {
+      if (!canLeaveOff(itemID)) return;
+      _off.add(itemID);
+    }
+    _notify();
+  }
+
+  /// Why it cannot be pressed, or null.
+  String? get blocked {
+    if (_loading) return null;
+    if (_unavailable) return noStackMergeRoute;
+    if (_failure != null && _rows.isEmpty) return _failure;
+    final kept = this.kept;
+    if (kept.isEmpty) return 'Choose at least one item to merge.';
+    for (final row in kept) {
+      final why = (row.blocked ?? '').trim();
+      if (why.isNotEmpty) return why;
+    }
+    if (_previewBlocked && _blocked.trim().isNotEmpty) {
+      // A stack of one cannot be pressed as a stack; leaving a row off the
+      // sheet is the one way it becomes an ordinary merge.
+      if (kept.length < 2 && _rows.length > 1) return null;
+      return _blocked.trim();
+    }
+    return null;
+  }
+
+  /// The rows the press covers, in merge order.
+  List<FactoryStackPreviewRow> get kept => [
+    for (final row in _rows)
+      if (!_off.contains(row.itemID)) row,
+  ];
+
+  Future<void> reload() => _read();
+
+  Future<void> _read() async {
+    _loading = true;
+    _notify();
+    try {
+      final preview = await this.preview(itemID);
+      if (_disposed) return;
+      _rows = List.unmodifiable(preview.rows);
+      _blocked = (preview.blocked ?? '').trim();
+      _previewBlocked = _blocked.isNotEmpty;
+      _unavailable = false;
+      _failure = null;
+      // Drop an item left off that the preview no longer holds.
+      final ids = {for (final row in _rows) row.itemID};
+      _off.removeWhere((id) => !ids.contains(id));
+      _loading = false;
+      _notify();
+    } on BridgeFailure catch (error) {
+      if (_disposed) return;
+      _loading = false;
+      if (error.status == 404) {
+        _unavailable = true;
+        _rows = const [];
+        _failure = null;
+      } else {
+        _failure = describeFailure(error);
+      }
+      _notify();
+    } catch (error) {
+      if (_disposed) return;
+      _loading = false;
+      _failure = describeFailure(error);
+      _notify();
+    }
+  }
+
+  Future<bool> press() async {
+    if (_sending) return false;
+    if (blocked != null) return false;
+    final rows = kept;
+    if (rows.isEmpty) return false;
+    _sending = true;
+    _failure = null;
+    _notify();
+    final request = FactoryStackMergeRequest(
+      requestID: mintRequestId('stack-merge'),
+      strategy: _strategy,
+      items: [
+        for (final row in rows)
+          FactoryStackMergeEntry(
+            itemID: row.itemID,
+            expectedVersion: row.version,
+            headSHA: row.headSHA,
+          ),
+      ],
+    );
+    try {
+      await merge(request);
+      if (_disposed) return true;
+      _sending = false;
+      _failure = null;
+      _notify();
+      return true;
+    } on BridgeFailure catch (error) {
+      if (_disposed) return false;
+      _sending = false;
+      final conflict = error.status == 409;
+      final failure = describeFailure(error);
+      if (conflict) {
+        await _read();
+        if (_disposed) return false;
+        // The refreshed preview stays open with the bridge's sentence that
+        // names what changed, so the person knows where to look.
+        _failure = failure;
+        _notify();
+      } else {
+        _failure = failure;
+        _notify();
+      }
+      return false;
+    } catch (error) {
+      if (_disposed) return false;
+      _sending = false;
+      _failure = describeFailure(error);
+      _notify();
+      return false;
+    }
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
+/// What the sheet says on a host whose daemon has no stack-merge route.
+const noStackMergeRoute = 'Update Marshal on this host to merge a stack.';
+
+/// The short id of [itemID], for a sheet row that names another item.
+String stackShortID(String itemID) => shortItemID(itemID);

@@ -12,6 +12,7 @@ import 'local_time.dart';
 import 'inference_model.dart' show modelName, providerOfModel;
 import 'merge_order.dart';
 import 'merge_phase.dart';
+import 'stack_merge.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'plan_progress.dart' show PlanTaskStep, planTaskStepsOf;
@@ -2252,6 +2253,26 @@ List<Ask> asksOf(
     final waiting = order.first;
     // The other way round: what this item's own merge unblocks.
     final dependents = dependentsOf(item, items: items);
+    // A ready stack of two or more items merges with one press (spec M1–M3):
+    // the item built on others gets *Merge stack (N)* in place of the merge
+    // that cannot be pressed, and the item at the bottom keeps its own merge
+    // first with *Merge stack (N)* beside it.
+    final stack = readyStackOf(
+      item,
+      items: items,
+      ready: (each) => each.id == item.id
+          ? isListedReady(item, status)
+          : isListedReady(each, null),
+    );
+    final progress = stackProgressOf(
+      item,
+      items: items,
+      status: (id) => id == item.id ? status : null,
+    );
+    final stackRunning = progress?.state == StackProgressState.running;
+    final stackCount = stack.length;
+    final bottomOfStack = stack.isNotEmpty && stack.first.id == item.id;
+    final stackLabel = 'Merge stack ($stackCount)';
     asks.add(
       Ask(
         host: host,
@@ -2274,8 +2295,25 @@ List<Ask> asksOf(
           if (order.mergeNote != null) order.mergeNote!,
           if (dependents.isNotEmpty) dependentsNote(dependents),
         ].join('\n'),
-        actions: merging != null
+        actions: merging != null || stackRunning
             ? const []
+            : stackCount >= 2
+            ? [
+                // The item at the bottom keeps its own merge first and gets
+                // *Merge stack* second; an item built on others gets *Merge
+                // stack* as its one primary, in place of the merge that cannot
+                // be pressed and the button that opens the need (M11, M12).
+                if (bottomOfStack) ...[
+                  const AskAction('Merge and complete', primary: true),
+                  AskAction(stackLabel),
+                  const AskAction(completeLabel),
+                  const AskAction('Reopen', kind: AskActionKind.reply),
+                ] else ...[
+                  AskAction(stackLabel, primary: true),
+                  const AskAction(completeLabel),
+                  const AskAction('Reopen', kind: AskActionKind.reply),
+                ],
+              ]
             : [
                 // The merge that comes first is one action away, and it is the
                 // card's one primary: completing without merging would leave the

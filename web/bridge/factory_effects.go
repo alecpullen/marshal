@@ -1098,14 +1098,14 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 		}
 		r := item.Rounds[len(item.Rounds)-1]
 		var failed []FactoryCheck
-		for _, c := range factoryRoundFailedChecks(r) {
+		for _, c := range factoryRoundRerunnableChecks(r) {
 			if factoryPictureCheck(c.Key) {
 				continue
 			}
 			failed = append(failed, c)
 		}
 		if len(failed) == 0 {
-			return out, fmt.Errorf("%w: re-run without a failed check", ErrFactoryRefused)
+			return out, fmt.Errorf("%w: re-run without a failed or unfinished check", ErrFactoryRefused)
 		}
 		// A run-level re-run starts every failed job of the run, so one request
 		// serves all the failed checks of a run; asking again for the same run

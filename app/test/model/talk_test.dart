@@ -353,6 +353,43 @@ void main() {
     expect(again.draft.draft, 'half a thought');
   });
 
+  test("a thread's unsent text outlives the desk", () async {
+    final (fixture, _) = await start([]);
+    final kept = <String, String>{};
+    final desk = TalkDesk(
+      store: fixture.store,
+      clientFor: fixture.clientFor,
+      readPreference: (key) => kept[key],
+      writePreference: (key, value) => kept[key] = value,
+    );
+    addTearDown(desk.dispose);
+    desk.viewFor('local', 't-1', 's-1').draft = 'half a thought';
+
+    final again = TalkDesk(
+      store: fixture.store,
+      clientFor: fixture.clientFor,
+      readPreference: (key) => kept[key],
+      writePreference: (key, value) => kept[key] = value,
+    );
+    addTearDown(again.dispose);
+    expect(again.viewFor('local', 't-1', 's-1').draft, 'half a thought');
+  });
+
+  test("a new session keeps the thread's unsent text", () async {
+    final (fixture, _) = await start([]);
+    final kept = <String, String>{};
+    final desk = TalkDesk(
+      store: fixture.store,
+      clientFor: fixture.clientFor,
+      readPreference: (key) => kept[key],
+      writePreference: (key, value) => kept[key] = value,
+    );
+    addTearDown(desk.dispose);
+    desk.viewFor('local', 't-1', 's-1').draft = 'half a thought';
+
+    expect(desk.viewFor('local', 't-1', 's-2').draft, 'half a thought');
+  });
+
   test('the first message creates the thread and says so', () async {
     final (fixture, bridge) = await start([]);
     bridge.reply(

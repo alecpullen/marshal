@@ -16,6 +16,7 @@ import 'session_access_model.dart';
 import 'stack_store.dart';
 import 'talk_start_model.dart';
 import 'talk_permission.dart';
+import 'thread_drafts.dart';
 import 'thread_paper.dart';
 import 'thread_press.dart';
 import 'thread_progress.dart';
@@ -247,6 +248,33 @@ class TalkDesk extends ChangeNotifier {
     return _draft = view;
   }
 
+  /// The unsent text of every thread.
+  late final ThreadDrafts drafts = ThreadDrafts(
+    read: readPreference,
+    write: writePreference,
+  );
+
+  /// The view of a thread's session, by host, thread and session.
+  final _views = <String, ThreadViewState>{};
+
+  /// The view of one thread's session: its unsent text, the messages on their
+  /// way, and where it was being read. The desk owns it, so it outlives the
+  /// page; a caller never disposes it. A thread given a new session gets a new
+  /// view, with the text the thread had.
+  ThreadViewState viewFor(String host, String threadId, String sessionId) {
+    final key = '$host/$threadId/$sessionId';
+    final existing = _views[key];
+    if (existing != null) return existing;
+    final view = ThreadViewState()..draft = drafts.of(host, threadId);
+    var saved = view.draft;
+    view.addListener(() {
+      if (view.draft == saved) return;
+      saved = view.draft;
+      drafts.keep(host, threadId, saved);
+    });
+    return _views[key] = view;
+  }
+
   /// The backlog entries chosen for the thread not started.
   late final BacklogPicks picks = BacklogPicks(
     read: readPreference,
@@ -452,6 +480,9 @@ class TalkDesk extends ChangeNotifier {
     }
     _start?.dispose();
     _blank?.dispose();
+    for (final view in _views.values) {
+      view.dispose();
+    }
     _draft?.dispose();
     threads.dispose();
   }

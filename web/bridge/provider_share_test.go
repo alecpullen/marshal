@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -308,6 +309,91 @@ func TestProviderShareOffChangesNothing(t *testing.T) {
 	if !spawned(r.get(item.ID)) {
 		t.Fatalf("the item did not start with no budget asking for a share: %+v", r.get(item.ID).Effects)
 	}
+}
+
+// newShareServer builds a server whose fleet holds a share rig's factory
+// store, ledger and clock, so a route test states the plan directly.
+func newShareServer(t *testing.T) (*Server, *Fleet, *fakeAgent, *shareRig) {
+	t.Helper()
+	r := newShareRig(t, 2)
+	r.settings(shareSettings(2))
+	agent := newFakeAgent()
+	f := ctlFleet(t, agent)
+	f.clock = r.clock.now
+	f.factory = r.c
+	f.planDays = r.ledger
+	s := NewServer(f)
+	return s, f, agent, r
+}
+
+func TestProviderShareRoute(t *testing.T) {
+	s, _, _, r := newShareServer(t)
+	reset := r.clock.now().Add(6 * 24 * time.Hour)
+	r.observe("codex", "week", 0, reset)
+	r.observe("codex", "week", 0.15, reset)
+	held := r.queue("held", "codex/model", "")
+	r.tick()
+	if spawned(r.get(held.ID)) {
+		t.Fatal("the item spawned while today's share was used")
+	}
+
+	rec := doReq(t, s, http.MethodPost, "/api/models/usage/share",
+		map[string]any{"provider": "codex", "action": contract.ProviderShareMore}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("more: %d %s", rec.Code, rec.Body.String())
+	}
+	r.tick()
+	if !spawned(r.get(held.ID)) {
+		t.Fatalf("the held item did not start after more: %+v", r.get(held.ID).Effects)
+	}
+
+	next := r.queue("next", "codex/model", "")
+	rec = doReq(t, s, http.MethodPost, "/api/models/usage/share",
+		map[string]any{"provider": "codex", "action": contract.ProviderShareBack}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("back: %d %s", rec.Code, rec.Body.String())
+	}
+	r.tick()
+	if spawned(r.get(next.ID)) {
+		t.Fatalf("the next item started after back: %+v", r.get(next.ID).Effects)
+	}
+}
+
+func TestProviderShareRouteRefusals(t *testing.T) {
+	t.Run("unknown action", func(t *testing.T) {
+		s, _, _, _ := newShareServer(t)
+		rec := doReq(t, s, http.MethodPost, "/api/models/usage/share",
+			map[string]any{"provider": "codex", "action": "later"}, nil)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "unknown action") {
+			t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("provider without a daily share", func(t *testing.T) {
+		s, _, _, _ := newShareServer(t)
+		rec := doReq(t, s, http.MethodPost, "/api/models/usage/share",
+			map[string]any{"provider": "other", "action": contract.ProviderShareMore}, nil)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "has no daily share") {
+			t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("provider with no window", func(t *testing.T) {
+		s, _, _, _ := newShareServer(t)
+		rec := doReq(t, s, http.MethodPost, "/api/models/usage/share",
+			map[string]any{"provider": "codex", "action": contract.ProviderShareMore}, nil)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "has no plan window") {
+			t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("an agent", func(t *testing.T) {
+		s, _, _, _ := newShareServer(t)
+		_, token := testAddClient(t, s, MCPClient{ID: "agent-client"})
+		rec := doReq(t, s, http.MethodPost, "/api/models/usage/share",
+			map[string]any{"provider": "codex", "action": contract.ProviderShareMore},
+			map[string]string{"Authorization": "Bearer " + token})
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "not_allowed") {
+			t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 func TestProviderShareUnlimitedRefused(t *testing.T) {

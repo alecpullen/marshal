@@ -124,6 +124,9 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/factory/pause":                       {Fragment: "paused the factory"},
 	"POST /api/factory/resume":                      {Fragment: "resumed the factory"},
 
+	// Models: a person's choice about today's share of a provider's plan.
+	"POST /api/models/usage/share": {Fragment: "changed today's share of a provider"},
+
 	// Hosts and the daemon.
 	"POST /api/hosts":                  {Fragment: "added a host"},
 	"DELETE /api/hosts/{name}":         {Fragment: "removed a host"},

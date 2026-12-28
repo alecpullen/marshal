@@ -147,7 +147,10 @@ func TestArgosDiffsReadsEveryPage(t *testing.T) {
 		if end > len(all) {
 			end = len(all)
 		}
-		raw, _ := json.Marshal(map[string]any{"diffs": all[start:end]})
+		raw, _ := json.Marshal(map[string]any{
+			"results":  all[start:end],
+			"pageInfo": map[string]any{"total": len(all), "page": page, "perPage": 100},
+		})
 		_, _ = w.Write(raw)
 	})
 	got, err := c.diffs(context.Background(), 7)
@@ -163,7 +166,7 @@ func TestArgosDiffsReadsEveryPage(t *testing.T) {
 }
 
 func TestArgosDiffsKeepsChangedAndAdded(t *testing.T) {
-	c := testArgosTestRaw(t, `{"diffs":[
+	c := testArgosTestRaw(t, `{"results":[
 		{"name":"home--day mode-[md].png","status":"changed","score":0.7,"base":{"url":"https://b/1.png"},"head":{"url":"https://b/2.png","metadata":{"story":{"id":"story-1"}}}},
 		{"name":"home--night mode-[md].png","status":"added","base":null,"head":{"url":"https://b/3.png"}},
 		{"name":"home--gone.png","status":"removed","base":{"url":"https://b/4.png"},"head":{"url":"https://b/5.png"}},
@@ -182,6 +185,35 @@ func TestArgosDiffsKeepsChangedAndAdded(t *testing.T) {
 	}
 	if got[1].Story != "home--night" || got[1].Status != "added" || got[1].Before != "" || got[1].After != "https://b/3.png" {
 		t.Fatalf("added diff = %+v", got[1])
+	}
+}
+
+// TestArgosDiffsReadsEveryKnownList: Argos answers with "results"; the other
+// shapes are read as they always were, and an empty list is a build in which
+// nothing changed.
+func TestArgosDiffsReadsEveryKnownList(t *testing.T) {
+	const one = `[{"name":"home.png","status":"changed","head":{"url":"https://b/1.png"}}]`
+	for body, want := range map[string]int{
+		`{"results":` + one + `,"pageInfo":{"total":1,"page":1,"perPage":100}}`: 1,
+		`{"diffs":` + one + `}`: 1,
+		`{"data":` + one + `}`:  1,
+		one:                     1,
+		`{"results":[],"pageInfo":{"total":0,"page":1,"perPage":100}}`: 0,
+	} {
+		got, err := testArgosTestRaw(t, body).diffs(context.Background(), 3)
+		if err != nil || len(got) != want {
+			t.Errorf("%s: diffs = %+v, %v, want %d", body, got, err, want)
+		}
+	}
+}
+
+// TestArgosDiffsRefusesAnAnswerWithoutAList: an answer in a shape Marshal does
+// not know is an error, never a build in which nothing changed.
+func TestArgosDiffsRefusesAnAnswerWithoutAList(t *testing.T) {
+	for _, body := range []string{`{}`, `{"screens":[{"status":"changed"}]}`, `{"results":null}`} {
+		if got, err := testArgosTestRaw(t, body).diffs(context.Background(), 3); err == nil {
+			t.Errorf("%s: diffs = %+v, want an error", body, got)
+		}
 	}
 }
 

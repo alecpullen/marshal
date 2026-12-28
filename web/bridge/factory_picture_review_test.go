@@ -147,7 +147,7 @@ func (f *pictureReviewFixture) serveArgos(w http.ResponseWriter, r *http.Request
 			}
 			raw = append(raw, item)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"diffs": raw})
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": raw})
 		return
 	}
 	if strings.Contains(r.URL.Path, "/builds/") {

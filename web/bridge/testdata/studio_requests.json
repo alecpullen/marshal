@@ -236,6 +236,17 @@
     "body": []
   },
   {
+    "method": "chooseThreadCrew",
+    "http": "POST",
+    "path": "/api/threads/thread-1/ready/card-1/crew",
+    "query": [],
+    "body": [
+      "crew",
+      "fingerprint",
+      "key"
+    ]
+  },
+  {
     "method": "ciHistory",
     "http": "GET",
     "path": "/api/automations/ci/history",

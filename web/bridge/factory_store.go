@@ -2947,6 +2947,9 @@ func (s *FactoryStore) appendDraft(req, resolved FactoryCreate, id, hash string,
 	// surface edits, the item is what the scheduler reads, and the two are one
 	// value reported twice.
 	i.Priority = resolved.Priority
+	// A choice made before the draft existed travels onto the item beside the
+	// tier: the journal's draft carries none of it.
+	i.CrewChoice = resolved.CrewChoice
 	// A create that names a submission joins it as its last member: the ref is
 	// taken under this lock, so no other write can slip between the position this
 	// draft is given and the member it follows (spec 4 D5).

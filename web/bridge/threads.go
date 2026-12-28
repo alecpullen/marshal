@@ -1230,6 +1230,7 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("POST /api/threads/{id}/close", s.threadClose)
 	s.mux.HandleFunc("DELETE /api/threads/{id}", s.threadDelete)
 	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/press", s.threadReadyPressRoute)
+	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/crew", s.threadReadyCrewRoute)
 	s.mux.HandleFunc("POST /api/threads/{id}/ready/{card}/close", s.threadReadyCloseRoute)
 }
 

@@ -38627,6 +38627,7 @@ class ThreadReadyPlan {
     required this.title,
     required this.projectID,
     required this.config,
+    this.crew,
     this.needs,
     this.notAlongside,
     this.missing,
@@ -38645,6 +38646,8 @@ class ThreadReadyPlan {
   final String projectID;
   /// as it was resolved for the card
   final FactoryConfig config;
+  /// Crew is who builds and reviews this plan, worked out when the card is read.
+  final FactoryOverviewCrew? crew;
   /// Needs are the earlier plans ("key:&lt;key&gt;") and items it waits for.
   final List<String>? needs;
   final List<String>? notAlongside;
@@ -38670,6 +38673,10 @@ class ThreadReadyPlan {
       config: _object(
         json['config'],
         FactoryConfig.fromJson,
+      ),
+      crew: _objectOrNull(
+        json['crew'],
+        FactoryOverviewCrew.fromJson,
       ),
       needs: _listOrNull(
         json['needs'],
@@ -38699,6 +38706,9 @@ class ThreadReadyPlan {
     json['title'] = title;
     json['projectId'] = projectID;
     json['config'] = config.toJson();
+    if (crew != null) {
+      json['crew'] = crew!.toJson();
+    }
     if (needs != null) {
       json['needs'] = needs!;
     }
@@ -38864,6 +38874,40 @@ class ThreadPressRequest {
     final json = <String, dynamic>{};
     json['press'] = rawEnums['press'] ?? press.wire;
     json['fingerprint'] = fingerprint;
+    return json;
+  }
+}
+
+/// ThreadCrewRequest is POST /api/threads/{id}/ready/{card}/crew: who builds and
+/// reviews one plan of a card that was not pressed.
+class ThreadCrewRequest {
+  const ThreadCrewRequest({
+    required this.key,
+    required this.fingerprint,
+    required this.crew,
+  });
+
+  /// Key names the plan on the card.
+  final String key;
+  final String fingerprint;
+  final FactoryCrewCommand crew;
+
+  factory ThreadCrewRequest.fromJson(Map<String, dynamic> json) {
+    return ThreadCrewRequest(
+      key: json['key'] as String,
+      fingerprint: json['fingerprint'] as String,
+      crew: _object(
+        json['crew'],
+        FactoryCrewCommand.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['key'] = key;
+    json['fingerprint'] = fingerprint;
+    json['crew'] = crew.toJson();
     return json;
   }
 }

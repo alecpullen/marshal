@@ -51,6 +51,10 @@ func factoryStoredDraft(c FactoryCreate) FactoryCreate {
 	// every reader uses; the request's field is not journalled beside it, so a
 	// stale id can never contradict the ref (spec 4 D5).
 	c.SubmissionID = ""
+	// A crew choice is the daemon's own note on the item, never part of the
+	// draft: a draft read back from the journal carries none, so one in memory
+	// drops it too.
+	c.CrewChoice = nil
 	return c
 }
 

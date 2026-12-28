@@ -218,6 +218,20 @@ class BridgeClient {
     body: request,
   );
 
+  /// POST /api/threads/{id}/ready/{card}/crew: who builds and reviews one plan
+  /// of a card that was not pressed.
+  Future<Thread> chooseThreadCrew(
+    String id,
+    String card,
+    ThreadCrewRequest request,
+  ) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}'
+    '/ready/${Uri.encodeComponent(card)}/crew',
+    Thread.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
   /// POST /api/threads/{id}/ready/{card}/close: puts the card away, so the
   /// talk goes on.
   Future<Thread> closeThreadReady(String id, String card) => _objectOf(

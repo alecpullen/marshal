@@ -541,6 +541,9 @@ type FactoryCreate struct {
 	// changed draft. Optional, so every draft before pictures existed keeps
 	// its bytes.
 	Pictures []FactoryPicture `json:"pictures,omitempty"`
+	// CrewChoice is which roles a person chose before the draft existed. The
+	// daemon sets it from a thread's card. It is never read from a request.
+	CrewChoice *FactoryCrewChoice `json:"-"`
 }
 
 type FactoryApproval struct {

@@ -141,16 +141,24 @@ List<WireNode> _lastTurnTop(StackStore store) {
 }
 
 /// The call running in the last turn's steps, as the status line names it.
+///
+/// A call that runs at the turn's own level — a stray active call with no
+/// step to hold it — is this agent's too, and is named the same way. Calls
+/// are read newest step first so the live step's call is the one named, and
+/// the rest are counted as "and N more".
 TurnProgress? _runningCall(StackStore store, List<WireNode> last) {
   final calls = <(WireNode, WireRunning)>[];
-  for (final node in last) {
-    if (node.kind != 'step') continue;
-    for (final id in node.children ?? const <String>[]) {
-      final child = store.node(id);
-      if (child == null) continue;
-      final running = child.tool?.running;
-      if (running == null) continue;
-      calls.add((child, running));
+  for (final node in last.reversed) {
+    if (node.kind == 'step') {
+      for (final id in node.children ?? const <String>[]) {
+        final child = store.node(id);
+        final running = child?.tool?.running;
+        if (child == null || running == null) continue;
+        calls.add((child, running));
+      }
+    } else {
+      final running = node.tool?.running;
+      if (running != null) calls.add((node, running));
     }
   }
   if (calls.isEmpty) return null;
@@ -158,9 +166,12 @@ TurnProgress? _runningCall(StackStore store, List<WireNode> last) {
   final tool = node.tool!;
   final verb = (tool.verb ?? '').trim().isNotEmpty
       ? tool.verb!.trim()
-      : tool.display.trim();
+      : tool.display.trim().isNotEmpty
+      ? tool.display.trim()
+      : tool.name.trim();
   final target = (running.subject ?? running.target ?? '').trim();
-  final said = '$verb $target'.trim();
+  final raw = '$verb $target'.trim();
+  final said = raw.isEmpty ? 'Running a call' : raw;
   final more = calls.length - 1;
   return TurnProgress(
     ProgressKind.running,
@@ -270,6 +281,17 @@ class ProgressClock {
 
   /// When the current thing began, or null when that is not known.
   DateTime? get since => _since;
+
+  /// How long until the model's wait with no news becomes slow, or null when
+  /// the thing being done is not waiting for the model. Zero once it is slow
+  /// already.
+  Duration? remainingToSlow(DateTime at) {
+    if (_kind != ProgressKind.waiting) return null;
+    final news = _lastNews;
+    if (news == null) return null;
+    final left = slowAfter - at.difference(news);
+    return left.isNegative ? Duration.zero : left;
+  }
 
   /// Whether the model has said nothing for [slowAfter] while it is waited
   /// for. Only [ProgressKind.waiting] is ever slow.

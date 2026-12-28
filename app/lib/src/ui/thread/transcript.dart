@@ -715,10 +715,9 @@ class _TranscriptState extends State<Transcript> {
     );
     _progressClock.take(next, rev: widget.store.rev, at: at);
     _progress = next;
-    if (next != null &&
-        next.kind == ProgressKind.waiting &&
-        !_progressClock.slowAt(at)) {
-      _slowTimer = Timer(ProgressClock.slowAfter, () {
+    final left = _progressClock.remainingToSlow(at);
+    if (left != null && left > Duration.zero) {
+      _slowTimer = Timer(left, () {
         if (mounted) setState(() {});
       });
     }
@@ -827,8 +826,9 @@ class _TranscriptState extends State<Transcript> {
       return;
     }
     // The running call is named below by the status line, so its row is left
-    // out; nothing is drawn twice. A question hides the line, so the row stays.
-    final runningBelow = _progress != null;
+    // out; nothing is drawn twice. A question or a lost connection does not
+    // name the call, so the row stays.
+    final runningBelow = _namesRunningCall;
     var layout = readingLayout(
       widget.store,
       view,
@@ -857,6 +857,7 @@ class _TranscriptState extends State<Transcript> {
     _runningTurn = layout.runningTurn;
     _entries = layout.entries;
     _trackArrivals(_entries);
+    _pruneSettled(_entries);
   }
 
   bool _openedStepIn(String turnId) =>
@@ -2466,19 +2467,29 @@ class _TranscriptState extends State<Transcript> {
     ),
   );
 
+  /// Whether the status line below names the running call, so the call's own
+  /// row is not drawn a second time above it (P9).
+  ///
+  /// This is the one condition `_layout` passes as `runningBelow` and
+  /// `_runningBelowFor` reads, so the reading layout and the call rows never
+  /// disagree: a lost connection or a question does not name the call, and a
+  /// call that is never folded keeps its row either way.
+  bool get _namesRunningCall =>
+      widget.progress != null && _progress?.kind == ProgressKind.running;
+
   /// Whether the running call this row is belongs to the status line below:
   /// it is named there, and not a second time above it (P9).
   bool _runningBelowFor(String nodeId) {
-    if (widget.progress == null || _progress?.kind != ProgressKind.running) {
-      return false;
-    }
+    if (!_namesRunningCall) return false;
     final node = widget.store.node(nodeId);
-    if (node?.tool?.running == null) return false;
-    final step = node?.parent == null ? null : widget.store.node(node!.parent!);
-    if (step?.kind != 'step') return false;
+    if (node?.tool?.running == null || neverFolded(node!)) return false;
     final roots = widget.store.roots;
     if (roots.isEmpty) return false;
-    final root = widget.store.node(roots.last);
+    final last = roots.last;
+    if (node.parent == last) return true;
+    final step = node.parent == null ? null : widget.store.node(node.parent!);
+    if (step?.kind != 'step') return false;
+    final root = widget.store.node(last);
     return root?.kind == 'turn' &&
         (root?.children?.contains(step!.id) ?? false);
   }
@@ -2858,6 +2869,7 @@ class _SettledMarkState extends State<_SettledMark>
   final _mark = GlobalKey();
   bool _started = false;
   bool _closed = false;
+  double _height = 0;
 
   @override
   void didChangeDependencies() {
@@ -2868,6 +2880,7 @@ class _SettledMarkState extends State<_SettledMark>
       if (!mounted) return;
       final box = _mark.currentContext?.findRenderObject() as RenderBox?;
       final height = box?.size.height ?? 0;
+      _height = height;
       final wait = Motion.of(context, Motion.base);
       if (wait == Duration.zero) {
         _finish(height);
@@ -2889,6 +2902,16 @@ class _SettledMarkState extends State<_SettledMark>
 
   @override
   void dispose() {
+    if (!_closed) {
+      // The row left the tree mid-fade (scrolled off, or the layout changed):
+      // hand back the height it held after this frame, so the transcript
+      // forgets the mark and the prompt keeps its place if the row comes
+      // back.
+      _closed = true;
+      final height = _height;
+      final onClosed = widget.onClosed;
+      WidgetsBinding.instance.addPostFrameCallback((_) => onClosed(height));
+    }
     _curve.dispose();
     _fade.dispose();
     super.dispose();

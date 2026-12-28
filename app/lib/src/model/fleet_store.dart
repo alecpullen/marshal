@@ -348,6 +348,16 @@ class FleetStore extends ChangeNotifier {
   /// still connecting: nothing has been heard from it yet.
   HostReach reach(String host) => _ownerOf(host)?.reach ?? HostReach.connecting;
 
+  /// Whether [host] answers now, for a conversation's status line: a host
+  /// that is live or still being found (connecting), or a host the Studio
+  /// has not listed yet, counts as answering. Only a host that has stopped
+  /// answering — stale, unreachable or refused by the proxy — does not.
+  bool hostAnswers(String host) {
+    final view = hosts.where((each) => each.name == host).firstOrNull;
+    if (view == null) return true;
+    return view.answers;
+  }
+
   /// When [host] last said anything, or null when it never has.
   DateTime? lastContact(String host) => _ownerOf(host)?.lastContact;
 
@@ -1526,6 +1536,10 @@ class HostView {
 
   /// Whether the host is answering now.
   bool get live => reach.name == 'live';
+
+  /// Whether the host answers now for a conversation's status line: live or
+  /// still being found (connecting).
+  bool get answers => reach == HostReach.live || reach == HostReach.connecting;
 
   /// Whether the operator's proxy refused the request for it. A refusal is not
   /// a silence: a screen names the host and says the page is signed out.

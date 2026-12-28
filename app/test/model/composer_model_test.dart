@@ -891,6 +891,37 @@ void main() {
       expect(sent, isEmpty);
       expect(model.attachments, hasLength(1));
     });
+
+    test('a steer with only an attachment sends nothing', () async {
+      final sent = <PromptRequest>[];
+      final steers = <String>[];
+      final view = ThreadViewState()..draft = '';
+      final model = ComposerModel(
+        prompt: (_) async {},
+        steer: (text) async => steers.add(text),
+        cancel: () async {},
+        setMode: (_) async {},
+        access: () async => const AccessState(
+          mode: 'act',
+          auto: false,
+          system: false,
+          revision: 1,
+        ),
+        promptRequest: (request) async => sent.add(request),
+        view: view,
+        running: true,
+      );
+      addTearDown(model.dispose);
+      model.attach('notes.txt', Uint8List.fromList(utf8.encode('cold starts')));
+
+      // Chips do not travel with a steer, so a steer with no words has
+      // nothing to send: no sentence about a file it would not carry.
+      await model.send('');
+
+      expect(steers, isEmpty);
+      expect(sent, isEmpty);
+      expect(model.attachments, hasLength(1));
+    });
   });
 }
 

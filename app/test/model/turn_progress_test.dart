@@ -178,15 +178,23 @@ void main() {
 
   test('a subagent’s call is not this agent’s', () {
     final store = _store([
-      _turn(['msg:1', 'step:1', 'tool:sub']),
+      _turn(['msg:1', 'step:1']),
       _prompt,
-      _step('step:1'),
-      // A call hanging outside the turn's steps: a subagent's own.
-      WireNode(
+      _step('step:1', live: true, calls: ['tool:launch']),
+      // The subagent's own call hangs under the launch that started it, not
+      // beside the step: it is the subagent's work, not this agent's.
+      const WireNode(
+        id: 'tool:launch',
+        kind: 'tool',
+        parent: 'step:1',
+        children: ['tool:sub'],
+        tool: WireTool(name: 'agent.run', display: 'Run an agent'),
+      ),
+      const WireNode(
         id: 'tool:sub',
         kind: 'tool',
-        parent: 'turn:1',
-        tool: const WireTool(
+        parent: 'tool:launch',
+        tool: WireTool(
           name: 'shell.run',
           display: 'Run command',
           running: WireRunning(callID: 'sub-1', subject: 'subagent work'),
@@ -196,6 +204,83 @@ void main() {
     final progress = turnProgress(store, running: true)!;
     expect(progress.kind, ProgressKind.waiting);
     expect(progress.words, 'Waiting for the model');
+  });
+
+  test('a call at the turn’s own level is this agent’s', () {
+    final store = _store([
+      _turn(['msg:1', 'step:1', 'tool:1']),
+      _prompt,
+      _step('step:1'),
+      // A stray active call stands beside the steps rather than inside one.
+      WireNode(
+        id: 'tool:1',
+        kind: 'tool',
+        parent: 'turn:1',
+        tool: const WireTool(
+          name: 'shell.run',
+          display: 'Run command',
+          verb: 'Run',
+          running: WireRunning(
+            callID: 'c-1',
+            subject: 'go test ./app',
+            startedAt: 5000,
+          ),
+        ),
+      ),
+    ]);
+    final progress = turnProgress(store, running: true)!;
+    expect(progress.kind, ProgressKind.running);
+    expect(progress.words, 'Run go test ./app');
+    expect(progress.key, 'c-1');
+    expect(progress.startedAt, DateTime.fromMillisecondsSinceEpoch(5000));
+  });
+
+  test('the live step’s call is named, not an earlier step’s', () {
+    final store = _store([
+      _turn(['msg:1', 'step:1', 'step:2']),
+      _prompt,
+      const WireNode(
+        id: 'step:1',
+        kind: 'step',
+        parent: 'turn:1',
+        children: ['tool:old'],
+        step: WireStep(headline: 'Old', startedAt: 1000, endedAt: 2000),
+      ),
+      const WireNode(
+        id: 'step:2',
+        kind: 'step',
+        parent: 'turn:1',
+        live: true,
+        children: ['tool:new'],
+        step: WireStep(headline: 'Now', startedAt: 3000),
+      ),
+      const WireNode(
+        id: 'tool:old',
+        kind: 'tool',
+        parent: 'step:1',
+        tool: WireTool(
+          name: 'shell.run',
+          display: 'Run command',
+          verb: 'Run',
+          running: WireRunning(callID: 'old-1', subject: 'first'),
+        ),
+      ),
+      const WireNode(
+        id: 'tool:new',
+        kind: 'tool',
+        parent: 'step:2',
+        tool: WireTool(
+          name: 'shell.run',
+          display: 'Run command',
+          verb: 'Run',
+          running: WireRunning(callID: 'new-1', subject: 'second'),
+        ),
+      ),
+    ]);
+    final progress = turnProgress(store, running: true)!;
+    expect(progress.kind, ProgressKind.running);
+    expect(progress.words, 'Run second and 1 more');
+    expect(progress.key, 'new-1');
   });
 
   test('live thinking says thinking', () {
@@ -343,6 +428,30 @@ void main() {
       at: at.add(const Duration(seconds: 1)),
     );
     expect(clock.since, started);
+  });
+
+  test('the time left to slow counts from the last news', () {
+    final clock = ProgressClock();
+    final at = DateTime.utc(2026, 12, 28, 10, 0, 0);
+    const waiting = TurnProgress(ProgressKind.waiting, 'Waiting');
+    clock.take(waiting, rev: 1, at: at);
+    expect(clock.remainingToSlow(at), ProgressClock.slowAfter);
+    expect(
+      clock.remainingToSlow(at.add(const Duration(seconds: 10))),
+      const Duration(seconds: 20),
+    );
+    expect(
+      clock.remainingToSlow(at.add(const Duration(seconds: 30))),
+      Duration.zero,
+    );
+    // A running call is never slow, so it has no time left to slow.
+    final call = ProgressClock();
+    call.take(
+      const TurnProgress(ProgressKind.running, 'Run go test', key: 'c-1'),
+      rev: 1,
+      at: at,
+    );
+    expect(call.remainingToSlow(at.add(const Duration(minutes: 5))), isNull);
   });
 
   test('only waiting for the model is slow', () {

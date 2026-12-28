@@ -232,6 +232,78 @@ void main() {
     view.dispose();
   });
 
+  testWidgets('a lost connection keeps the running call’s row', (tester) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: [
+          const WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['msg:old', 'step:1'],
+          ),
+          const WireNode(
+            id: 'msg:old',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'earlier'),
+          ),
+          const WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            live: true,
+            children: ['tool:1'],
+            step: WireStep(headline: 'Looking', startedAt: 1000),
+          ),
+          const WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'shell.run',
+              display: 'Run command',
+              verb: 'Run',
+              running: WireRunning(
+                callID: 'c-1',
+                subject: 'go test ./web',
+                output: 'ok',
+                startedAt: 5000,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    tester.view.physicalSize = const Size(900, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Transcript(
+          kind: TranscriptKind.chat,
+          store: store,
+          view: view,
+          running: true,
+          now: DateTime.utc(2026, 12, 10, 9, 30, 0),
+          progress: const TranscriptProgress(connected: false),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Reconnecting. Marshal keeps working'), findsOneWidget);
+    // The status line does not name the call while reconnecting, so the
+    // call's own row stays where it was rather than vanishing.
+    expect(find.byType(LiveRow), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
   testWidgets('in the Everything density the running call is said once', (
     tester,
   ) async {

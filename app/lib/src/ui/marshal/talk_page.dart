@@ -864,10 +864,14 @@ class _TalkPageState extends State<TalkPage> {
   bool _live(String host) =>
       widget.desk.store.hosts.any((each) => each.name == host && each.live);
 
+  /// Whether [host] answers now, as the status line reads it: a host still
+  /// being found or not listed yet counts as answering.
+  bool _answers(String host) => widget.desk.store.hostAnswers(host);
+
   /// A line under the loading shapes while the thread works and has no
   /// transcript yet: the agent is starting.
   Widget? _startingLine(String? host, Thread thread) => _firstStatus(
-    connected: host != null && _live(host),
+    connected: host != null && _answers(host),
     external: (thread.runner ?? '').isNotEmpty,
     running: true,
   );
@@ -1013,7 +1017,7 @@ class _TalkPageState extends State<TalkPage> {
       if (first != null) {
         return _FirstMessage(
           first,
-          connected: widget.host != null && _live(widget.host!),
+          connected: widget.host != null && _answers(widget.host!),
           external: false,
           agentName: 'Marshal',
         );
@@ -1133,7 +1137,7 @@ class _TalkPageState extends State<TalkPage> {
           child: (store == null || view == null) && first != null
               ? _FirstMessage(
                   first,
-                  connected: _live(host),
+                  connected: _answers(host),
                   external: (thread.runner ?? '').isNotEmpty,
                   agentName: (thread.runner ?? '').isEmpty
                       ? 'Marshal'
@@ -1198,7 +1202,7 @@ class _TalkPageState extends State<TalkPage> {
                   running: thread.state == ThreadState.threadWorking,
                   home: (host: host, project: null),
                   progress: TranscriptProgress(
-                    connected: _live(host),
+                    connected: _answers(host),
                     external: (thread.runner ?? '').isNotEmpty,
                     agentName: (thread.runner ?? '').isEmpty
                         ? 'Marshal'

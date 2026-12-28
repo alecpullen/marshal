@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
-import '../../client/host.dart' show HostReach;
 import '../../model/child_thread_model.dart';
 import '../../model/fleet_store.dart' show FleetStore, describeFailure;
 import '../../model/inbox_model.dart' as asks_model;
@@ -439,11 +438,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   bool get _hostConnected {
     final fleet = _fleet;
     if (fleet == null) return !widget.store.connecting;
-    final host = fleet.hosts
-        .where((each) => each.name == widget.thread.host)
-        .firstOrNull;
-    if (host == null) return true;
-    return host.reach == HostReach.live || host.reach == HostReach.connecting;
+    return fleet.hostAnswers(widget.thread.host);
   }
 
   @override

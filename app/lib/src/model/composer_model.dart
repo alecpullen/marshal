@@ -1081,9 +1081,12 @@ class ComposerModel extends ChangeNotifier {
     final typed = text.trim();
     // A send carrying only an attachment or a mentioned file has no words.
     // The bridge refuses a prompt whose text is empty, so chips alone carry
-    // a sentence naming what the person picked beside them.
+    // a sentence naming what the person picked beside them. A steer carries
+    // words only (its chips stay for the next prompt), so a steer with no
+    // words sends nothing rather than a sentence about chips it does not
+    // carry.
     final carriesChips = _attachments.isNotEmpty || _mentions.isNotEmpty;
-    final message = typed.isEmpty && carriesChips
+    final message = typed.isEmpty && carriesChips && !_running
         ? chipWords(
             attachments: _attachments.length,
             mentions: _mentions.length,

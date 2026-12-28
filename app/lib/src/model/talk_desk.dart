@@ -280,8 +280,20 @@ class TalkDesk extends ChangeNotifier {
     _current[threadKey] = view;
     view.addListener(() {
       if (view.draft == saved) return;
+      final previous = saved;
       saved = view.draft;
-      if (!identical(_current[threadKey], view)) return;
+      final current = _current[threadKey];
+      if (!identical(current, view)) {
+        // An earlier session's view settling. A send it posted was accepted
+        // and cleared its text: the thread carried that text into the new
+        // session's view, so the same text goes from there too — unless
+        // something was typed since the restart, which is the person's next
+        // message.
+        if (saved.isEmpty && current != null && current.draft == previous) {
+          current.draft = '';
+        }
+        return;
+      }
       drafts.keep(host, threadId, saved);
     });
     return _views[key] = view;

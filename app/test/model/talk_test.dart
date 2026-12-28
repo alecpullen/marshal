@@ -431,6 +431,45 @@ void main() {
     },
   );
 
+  test("an earlier session's send settling clears text the new session "
+      'carried over untyped', () async {
+    final thread = _asking();
+    final (fixture, bridge) = await start([thread]);
+    bridge.reply(
+      'POST',
+      '/api/threads/${thread.id}/messages',
+      FakeReply(
+        200,
+        body: jsonEncode(thread.toJson()),
+        delay: const Duration(milliseconds: 100),
+      ),
+    );
+    final kept = <String, String>{};
+    final desk = TalkDesk(
+      store: fixture.store,
+      clientFor: fixture.clientFor,
+      readPreference: (key) => kept[key],
+      writePreference: (key, value) => kept[key] = value,
+    );
+    addTearDown(desk.dispose);
+    final old = desk.viewFor('local', thread.id, 's-1');
+    final composer = desk.composerFor('local', thread, old);
+    old.draft = 'hello';
+    final sending = composer.send('hello');
+
+    // The agent's session was lost and a new one began; the person has not
+    // typed anything in it yet, so it carries the text that was on its way.
+    final fresh = desk.viewFor('local', thread.id, 's-2');
+    expect(fresh.draft, 'hello');
+
+    await sending;
+    await settle();
+
+    expect(old.draft, isEmpty);
+    expect(fresh.draft, isEmpty);
+    expect(desk.drafts.of('local', thread.id), isEmpty);
+  });
+
   test('sending again from a new box repeats the request ID', () async {
     final thread = _asking();
     final (fixture, bridge) = await start([thread]);

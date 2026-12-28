@@ -63,6 +63,9 @@ const (
 	// codexIncludeReasoning is required on every request: the endpoint
 	// returns 400 without it (spike §3).
 	codexIncludeReasoning = "reasoning.encrypted_content"
+	// codexSystemRole is the role ChatGPT takes runtime guidance under: it
+	// refuses system-role input items.
+	codexSystemRole = "developer"
 )
 
 // OpenAICodex is the ChatGPT-subscription backend. It speaks the Responses
@@ -324,9 +327,9 @@ func (p *OpenAICodex) post(ctx context.Context, req schema.ChatRequest, token st
 	} else {
 		req.PromptCacheKey = promptCacheKey(p.sessionID)
 	}
-	// Codex rejects system-role input items. Keep the leading harness prompt
-	// in instructions and send later runtime guidance as developer messages.
-	body, err := buildResponsesRequestBodyWithSystemRole(ctx, req, p.reasoningSummary, []string{codexIncludeReasoning}, "developer")
+	// Codex rejects system-role input items, so the harness prompt and later
+	// runtime guidance are both sent as developer messages.
+	body, err := buildResponsesRequestBodyWithSystemRole(ctx, req, p.reasoningSummary, []string{codexIncludeReasoning}, codexSystemRole)
 	if err != nil {
 		return nil, fmt.Errorf("provider %q: %w", p.name, err)
 	}

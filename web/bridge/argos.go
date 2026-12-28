@@ -268,11 +268,12 @@ func (c *argosClient) diffs(ctx context.Context, number int) ([]argosDiff, error
 	return out, nil
 }
 
-// decodeArgosDiffs reads one page of diffs, accepting the envelope Argos
-// answers with or a bare array.
+// decodeArgosDiffs reads one page of diffs: Argos answers with them under
+// "results", and "diffs", "data" and a bare array are read too. An answer that
+// holds none of these is an error, so a changed answer never reads as a build
+// in which nothing changed.
 func decodeArgosDiffs(raw []byte) ([]json.RawMessage, error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if strings.HasPrefix(trimmed, "[") {
+	if strings.HasPrefix(strings.TrimSpace(string(raw)), "[") {
 		var items []json.RawMessage
 		if err := json.Unmarshal(raw, &items); err != nil {
 			return nil, fmt.Errorf("Argos diffs answer could not be read: %v", err)
@@ -280,19 +281,19 @@ func decodeArgosDiffs(raw []byte) ([]json.RawMessage, error) {
 		return items, nil
 	}
 	var envelope struct {
-		Diffs      []json.RawMessage `json:"diffs"`
-		Data       []json.RawMessage `json:"data"`
-		Pagination *struct {
-			Total *int `json:"total"`
-		} `json:"pagination"`
+		Results []json.RawMessage `json:"results"`
+		Diffs   []json.RawMessage `json:"diffs"`
+		Data    []json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return nil, fmt.Errorf("Argos diffs answer could not be read: %v", err)
 	}
-	if envelope.Diffs != nil {
-		return envelope.Diffs, nil
+	for _, items := range [][]json.RawMessage{envelope.Results, envelope.Diffs, envelope.Data} {
+		if items != nil {
+			return items, nil
+		}
 	}
-	return envelope.Data, nil
+	return nil, errors.New("Argos diffs answer holds no list of screens")
 }
 
 // argosDiffFromRaw turns one Argos diff into the shape the review reads,

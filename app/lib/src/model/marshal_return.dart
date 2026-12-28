@@ -1,3 +1,7 @@
+// The sources stay private and are named for what they answer, so they cannot
+// be initializing formals: Dart has no private named parameter.
+// ignore_for_file: prefer_initializing_formals
+
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';

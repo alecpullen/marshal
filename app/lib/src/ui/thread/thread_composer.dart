@@ -175,6 +175,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
   @override
   void initState() {
     super.initState();
+    _hasWords = _text.text.trim().isNotEmpty;
     widget.view.addListener(_syncFromThread);
     widget.focusRequests?.addListener(_takeFocus);
     _text.addListener(_syncToThread);
@@ -243,11 +244,39 @@ class _ThreadComposerState extends State<ThreadComposer> {
     // filters what that menu lists.
     widget.model.draftChanged(_text.text);
     // Whether Send is offered follows the words in the field, so the first
-    // letter turns it on and emptying the field turns it off.
-    if (mounted) setState(() {});
+    // letter turns it on and emptying the field turns it off. Nothing else
+    // about the box changes on a keystroke, so a rebuild is owed only when
+    // that turns.
+    final hasWords = _text.text.trim().isNotEmpty;
+    if (hasWords != _hasWords) {
+      _hasWords = hasWords;
+      if (mounted) setState(() {});
+    }
     if (widget.view.fieldText == _text.text) return;
     widget.view.draft = _text.text;
   }
+
+  /// Whether the field has no visible words; whether Send is offered also
+  /// depends on the chips and the quotes, which arrive with a rebuild.
+  bool _hasWords = false;
+
+  /// The block the reference chips would carry, trimmed.
+  String get _reference => widget.referenceBlock?.call().trim() ?? '';
+
+  /// The quote comments a send would carry; a command line sends none.
+  String get _quoteComments => _text.text.trimLeft().startsWith('/')
+      ? ''
+      : (widget.quoted?.call().text ?? '').trim();
+
+  /// Whether pressing Send would send nothing: no words, no reference block,
+  /// no quote comments, no mention and no attachment. It is the same test
+  /// [_send] makes, so the button is offered exactly when it does something.
+  bool get _nothingToSend =>
+      _text.text.trim().isEmpty &&
+      _reference.isEmpty &&
+      _quoteComments.isEmpty &&
+      widget.model.mentions.isEmpty &&
+      widget.model.attachments.isEmpty;
 
   /// Whether a send is already in flight: a second Send or Enter while the
   /// first is unacknowledged is a duplicate, not a send, so it must not clear
@@ -288,7 +317,10 @@ class _ThreadComposerState extends State<ThreadComposer> {
     final message = block.isEmpty
         ? typed
         : withMarshalReferenceBlock(typed, block);
-    if (message.trim().isEmpty) return;
+    // A send with only an attachment or a mentioned file still carries them.
+    final carriesChips =
+        model.mentions.isNotEmpty || model.attachments.isNotEmpty;
+    if (message.trim().isEmpty && !carriesChips) return;
     widget.onSend?.call();
     _sending = true;
     try {
@@ -343,12 +375,8 @@ class _ThreadComposerState extends State<ThreadComposer> {
               ? widget.view.draftConflict
               : null;
           final connecting = widget.connection?.connecting ?? false;
-          // Nothing to send: no words, no mention, no attachment, no quote.
-          final nothingToSend =
-              _text.text.trim().isEmpty &&
-              model.mentions.isEmpty &&
-              model.attachments.isEmpty &&
-              widget.quotes.isEmpty;
+          // Nothing to send: no words, no reference, no quote, no chip.
+          final nothingToSend = _nothingToSend;
           if (model.limitedTo case final name? when !model.readOnly) {
             return _LimitedComposer(name: name, model: model);
           }

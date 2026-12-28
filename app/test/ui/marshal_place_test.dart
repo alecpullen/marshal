@@ -50,6 +50,7 @@ void main() {
     bool empty = false,
     int others = 3,
     bool running = false,
+    bool keepStore = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -125,7 +126,7 @@ void main() {
           watch: model,
           host: 'local',
           now: marshalNow,
-          store: homeFailure == null ? store : null,
+          store: homeFailure == null || keepStore ? store : null,
           view: view,
           composer: (consume) => ThreadComposer(
             model: composer,
@@ -549,6 +550,24 @@ void main() {
       find.descendant(
         of: find.byType(StatusLine),
         matching: find.text('Waiting for the model'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('Factory watch says it is reconnecting after the host goes away '
+      'mid-turn', (tester) async {
+    await pump(
+      tester,
+      running: true,
+      keepStore: true,
+      homeFailure: BridgeFailure(503, 'the host is away'),
+    );
+    expect(find.byType(StatusLine), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(StatusLine),
+        matching: find.text('Reconnecting. Marshal keeps working'),
       ),
       findsOneWidget,
     );

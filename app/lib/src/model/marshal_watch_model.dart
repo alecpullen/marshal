@@ -403,6 +403,14 @@ class MarshalWatchModel extends ChangeNotifier {
   bool get _behind =>
       _homeFailure != null || (_watchFailure != null && !watchUnsupported);
 
+  /// Whether a turn is running, as the conversation last reported it: a host
+  /// that drops mid-turn keeps this true, so the screen can say it is
+  /// reconnecting instead of losing what it was saying.
+  bool get turnRunning => _turnRunning;
+
+  /// Whether the host is not answering now.
+  bool get hostDown => _hostDown;
+
   MarshalPageState get state {
     if (_signedOut) return MarshalPageState.unauthorized;
     if (_hostDown) return MarshalPageState.unreachable;

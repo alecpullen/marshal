@@ -742,7 +742,8 @@ void main() {
   testWidgets('an attachment alone can be sent', (tester) async {
     final store = fixtureStore();
     final view = ThreadViewState();
-    final composer = _model(view);
+    final sent = <String>[];
+    final composer = _model(view, prompt: (text) async => sent.add(text));
     await pumpThread(
       tester,
       store: store,
@@ -753,6 +754,34 @@ void main() {
     composer.attach('notes.txt', Uint8List.fromList([104, 105]));
     await tester.pump();
     expect(_sendButton(tester).onTap, isNotNull);
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    expect(sent, hasLength(1));
+    expect(composer.attachments, isEmpty);
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('a reference block alone can be sent', (tester) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final sent = <String>[];
+    final composer = _model(view, prompt: (text) async => sent.add(text));
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(
+        model: composer,
+        view: view,
+        referenceBlock: () => 'the picked backlog',
+      ),
+    );
+    expect(_sendButton(tester).onTap, isNotNull);
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    expect(sent.single, contains('the picked backlog'));
     store.dispose();
     view.dispose();
     composer.dispose();

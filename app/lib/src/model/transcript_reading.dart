@@ -495,6 +495,11 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
 /// [answerFirst] is the chat: the answer comes before the line for its work,
 /// every finished step of a running turn folds into one line, and the call in
 /// progress is drawn by the current step rather than as a row of its own.
+///
+/// [runningBelow] says the running call's own row is left to the status line
+/// below the conversation, so it is drawn neither in the current entry's
+/// [ReadingEntry.ids] nor as a row of its own. A call that is never folded
+/// keeps its row either way.
 ({List<ReadingEntry> entries, String? runningTurn}) readingLayout(
   StackStore store,
   ThreadViewState view, {

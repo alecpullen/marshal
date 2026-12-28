@@ -610,6 +610,8 @@ void main() {
       ),
       'now write to the parent',
     );
+    // Send is off until the words are there, so the button is rebuilt first.
+    await tester.pump();
     await tester.tap(
       find.descendant(
         of: find.byType(ThreadComposer),

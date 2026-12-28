@@ -787,8 +787,8 @@ rebuilds never reaches it:
   | The page beside a list changes (Work, Marshal, Agents), and a new thread's box becomes its thread | The new page fades in, `fast` | `FadeOnChange` |
   | Now's detail pane changes item | Crossfade, `fast` | `NowPlace` |
   | A status dot or chip changes state | The new mark fades in, `base` | `Dot`, `Pill` |
-| A row arrives at the end of a conversation | Fades in and rises a little, `base`; it takes its height at once | `Arrive` |
-| The status line's words change | Crossfade, `fast` | `StatusLine` |
+  | A row arrives at the end of a conversation | Fades in and rises a little, `base`; it takes its height at once | `Arrive` |
+  | The status line's words change | Crossfade, `fast` | `StatusLine` |
   | A navigation count or badge changes number | The new number fades in, `fast` (badge: `base`) | `NavRow`, `NavPanel`, `TabBarBottom` |
   | The selection moves in the rail, the sidebar, the tab bar or tabs | Fill, ink or underline, `fast` | `NavRow`, `NavPanel`, `TabBarBottom`, `Tabs` |
   | A menu, popover or the command palette opens | Fade, `fast` | `Appear` |

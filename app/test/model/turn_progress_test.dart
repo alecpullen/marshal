@@ -298,6 +298,53 @@ void main() {
     expect(clock.slowAt(at.add(const Duration(seconds: 31))), isFalse);
   });
 
+  test('a lost connection has no start to count from', () {
+    final clock = ProgressClock();
+    final at = DateTime.utc(2026, 12, 28, 10, 0, 0);
+    clock.take(
+      const TurnProgress(
+        ProgressKind.running,
+        'Run go test',
+        key: 'c-1',
+        startedAt: null,
+      ),
+      rev: 1,
+      at: at,
+    );
+    // A page that opened mid-run knows no start; a change to reconnecting
+    // must not invent one.
+    expect(clock.since, isNull);
+    clock.take(
+      const TurnProgress(ProgressKind.reconnecting, 'Reconnecting'),
+      rev: 2,
+      at: at.add(const Duration(seconds: 5)),
+    );
+    expect(clock.since, isNull);
+  });
+
+  test('a start known later is still adopted', () {
+    final clock = ProgressClock();
+    final at = DateTime.utc(2026, 12, 28, 10, 0, 0);
+    clock.take(
+      const TurnProgress(ProgressKind.thinking, 'Thinking', key: 'think:live'),
+      rev: 1,
+      at: at,
+    );
+    expect(clock.since, isNull);
+    final started = at.subtract(const Duration(seconds: 3));
+    clock.take(
+      TurnProgress(
+        ProgressKind.thinking,
+        'Thinking',
+        key: 'think:live',
+        startedAt: started,
+      ),
+      rev: 2,
+      at: at.add(const Duration(seconds: 1)),
+    );
+    expect(clock.since, started);
+  });
+
   test('only waiting for the model is slow', () {
     final clock = ProgressClock();
     final at = DateTime.utc(2026, 12, 28, 10, 0, 0);

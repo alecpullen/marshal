@@ -165,7 +165,7 @@ TurnProgress? _runningCall(StackStore store, List<WireNode> last) {
   return TurnProgress(
     ProgressKind.running,
     more > 0 ? '$said and $more more' : said,
-    key: running.callID ?? node.id,
+    key: (running.callID ?? '').isEmpty ? node.id : running.callID!,
     startedAt: _timeOf(running.startedAt),
     detail: _lastLine(running.output),
   );
@@ -248,14 +248,19 @@ class ProgressClock {
     final same = _holding && progress.kind == _kind && progress.key == _key;
     if (same) {
       if (rev != _rev) _lastNews = at;
+      // A start that arrives after the thing was first seen is still its own.
+      _since ??= progress.startedAt;
       _kind = progress.kind;
       _key = progress.key;
       _rev = rev;
       return;
     }
-    // The thing began at its own start where the daemon or the send says so,
-    // else now when the page saw something else before, else it is unknown.
-    _since = progress.startedAt ?? (_holding ? at : null);
+    // A lost connection has no start to count from, so no time is shown.
+    // Anything else began at its own start where the daemon or the send says
+    // so, else now when the page saw something else before, else unknown.
+    _since = progress.kind == ProgressKind.reconnecting
+        ? null
+        : progress.startedAt ?? (_holding ? at : null);
     _lastNews = at;
     _kind = progress.kind;
     _key = progress.key;

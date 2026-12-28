@@ -645,10 +645,8 @@ class _MarshalPlaceState extends State<MarshalPlace> {
       store: store,
       view: view,
       now: widget.now,
-      running: watch.state == MarshalPageState.working,
-      progress: TranscriptProgress(
-        connected: watch.state != MarshalPageState.unreachable,
-      ),
+      running: watch.turnRunning,
+      progress: TranscriptProgress(connected: !watch.hostDown),
       flush: true,
       asks: widget.asks,
       asksFlush: true,

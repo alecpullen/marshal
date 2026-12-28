@@ -77,9 +77,11 @@ class TurnPrompt extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final speaker = this.speaker;
-    // Words drawn under a pending message are its own.
+    // Words drawn under a message are its own: it takes its bottom spacing
+    // from them instead.
     final followed =
-        context.dependOnInheritedWidgetOfExactType<_Followed>()?.words ?? false;
+        context.dependOnInheritedWidgetOfExactType<PromptFollowed>()?.words ??
+        false;
     if (speaker != null) {
       return Padding(
         padding: EdgeInsets.only(bottom: followed ? 0 : Space.s12),
@@ -143,14 +145,15 @@ class TurnPrompt extends StatelessWidget {
   }
 }
 
-/// Tells a [TurnPrompt] that words about it are drawn under it.
-class _Followed extends InheritedWidget {
-  const _Followed({required this.words, required super.child});
+/// Tells a [TurnPrompt] that words about it are drawn under it, so it takes
+/// its bottom spacing from them instead of adding its own.
+class PromptFollowed extends InheritedWidget {
+  const PromptFollowed({super.key, required this.words, required super.child});
 
   final bool words;
 
   @override
-  bool updateShouldNotify(_Followed old) => old.words != words;
+  bool updateShouldNotify(PromptFollowed old) => old.words != words;
 }
 
 /// What the agent said, in a chat: its bubble on the left, outlined on `card`
@@ -246,7 +249,7 @@ class PendingMessage extends StatelessWidget {
       children: [
         Padding(
           padding: const EdgeInsets.only(bottom: Space.s4),
-          child: _Followed(words: words, child: message),
+          child: PromptFollowed(words: words, child: message),
         ),
         if (words)
           MetaData(

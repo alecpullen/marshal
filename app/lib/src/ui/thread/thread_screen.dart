@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../../model/child_thread_model.dart';
-import '../../model/fleet_store.dart' show describeFailure;
+import '../../model/fleet_store.dart' show FleetStore, describeFailure;
 import '../../model/inbox_model.dart' as asks_model;
 import '../../model/inspector_state.dart';
 import '../../model/place.dart';
@@ -22,6 +22,7 @@ import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../pulls/pull_facts.dart';
 import '../recall/recall_panel.dart';
+import '../scope/studio_scope.dart';
 import 'child_panel.dart';
 import 'reconnecting_line.dart';
 import 'review_head.dart';
@@ -398,14 +399,39 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// dispose can close the Recall sheet without an ancestor lookup.
   NavigatorState? _navigator;
 
+  /// The fleet's liveness: the status line says the agent is reconnecting
+  /// when this thread's host stops answering.
+  FleetStore? _fleet;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _navigator = Navigator.maybeOf(context);
+    final fleet = StudioScope.maybeOf(context)?.fleet.store;
+    if (!identical(fleet, _fleet)) {
+      _fleet?.removeListener(_hostsMoved);
+      _fleet = fleet;
+      _fleet?.addListener(_hostsMoved);
+    }
+  }
+
+  void _hostsMoved() {
+    if (mounted) setState(() {});
+  }
+
+  /// Whether this thread's host answers now. A screen built without the
+  /// Studio's scope (a bare widget in a test) reads as connected.
+  bool get _hostConnected {
+    final fleet = _fleet;
+    if (fleet == null) return true;
+    return fleet.hosts.any(
+      (each) => each.name == widget.thread.host && each.live,
+    );
   }
 
   @override
   void dispose() {
+    _fleet?.removeListener(_hostsMoved);
     // The Recall sheet closes with the thread: quoting only ever wrote the
     // unsent draft, so nothing is left behind to land anywhere else.
     if (_recallOpen) _navigator?.pop();
@@ -1115,11 +1141,14 @@ class _ThreadScreenState extends State<ThreadScreen> {
                         progress: widget.child != null
                             ? null
                             : TranscriptProgress(
-                                connected: !store.connecting,
+                                connected: _hostConnected,
                                 external: (widget.thread.agent ?? '')
                                     .trim()
                                     .isNotEmpty,
-                                agentName: widget.thread.title,
+                                agentName:
+                                    (widget.thread.agent ?? '').trim().isEmpty
+                                    ? 'Marshal'
+                                    : widget.thread.agent!.trim(),
                               ),
                         home: (
                           host: widget.thread.host,

@@ -190,6 +190,96 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pump();
     expect(find.text('Sent'), findsNothing);
+    // The words closed and the prompt did not move.
+    expect(
+      tester.getTopLeft(find.text('tidy the fixtures')).dy,
+      moreOrLessEquals(before.dy, epsilon: 1),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a lost connection says so with no time and a still dot', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(_turnSnapshot());
+    final view = ThreadViewState()
+      ..addOutgoing(_out('go on', state: OutgoingState.sent));
+    tester.view.physicalSize = const Size(900, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Transcript(
+          kind: TranscriptKind.chat,
+          store: store,
+          view: view,
+          running: true,
+          now: DateTime.utc(2026, 12, 10, 9, 30, 0),
+          progress: const TranscriptProgress(connected: false),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Reconnecting. Marshal keeps working'), findsOneWidget);
+    final line = tester.widget<StatusLine>(find.byType(StatusLine));
+    expect(line.tone, StatusLineTone.off);
+    expect(line.since, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('in the Everything density the running call is said once', (
+    tester,
+  ) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: [
+          const WireNode(id: 'turn:1', kind: 'turn', children: ['step:1']),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            live: true,
+            children: const ['tool:1'],
+            step: const WireStep(headline: 'Looking', startedAt: 1000),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: const WireTool(
+              name: 'shell.run',
+              display: 'Run command',
+              verb: 'Run',
+              running: WireRunning(
+                callID: 'c-1',
+                subject: 'go test ./web',
+                output: 'ok',
+                startedAt: 5000,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState()..density = Density.full;
+    await _pumpTranscript(tester, store: store, view: view, running: true);
+    expect(find.byType(StatusLine), findsOneWidget);
+    expect(find.byType(LiveRow), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(StatusLine),
+        matching: find.text('Run go test ./web'),
+      ),
+      findsOneWidget,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
     store.dispose();
     view.dispose();

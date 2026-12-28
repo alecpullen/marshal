@@ -1079,9 +1079,16 @@ class ComposerModel extends ChangeNotifier {
   /// plain routes run exactly as they did before receipts existed.
   Future<void> send(String text) async {
     final message = text.trim();
+    // A send carrying only an attachment or a mentioned file has no words.
+    final carriesChips = _attachments.isNotEmpty || _mentions.isNotEmpty;
     // One send at a time. Two taps a frame apart would both read `_running`
     // false and post two prompts, and the second is not a steer of the first.
-    if (message.isEmpty || _readOnly || _limitedTo != null || _sending) return;
+    if ((message.isEmpty && !carriesChips) ||
+        _readOnly ||
+        _limitedTo != null ||
+        _sending) {
+      return;
+    }
     _sending = true;
     try {
       // "/name args" is a command, not a turn: pressing Enter on it runs the
@@ -1089,7 +1096,7 @@ class ComposerModel extends ChangeNotifier {
       // does. Which method runs it depends on its kind: a prompt command is a
       // turn the agent would refuse through session/command, so its body is the
       // turn's text and what followed its name is appended to it.
-      final line = parseCommandLine(message);
+      final line = message.isEmpty ? null : parseCommandLine(message);
       if (line != null && offersCommands) {
         // The list is asked for if the menu has not loaded it yet: dispatching
         // by kind is only possible once the command is known.

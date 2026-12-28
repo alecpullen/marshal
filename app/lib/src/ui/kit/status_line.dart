@@ -13,7 +13,7 @@ enum StatusLineTone {
   /// Work is going on: the running dot, pulsing.
   busy,
 
-  /// Nothing has been heard for a while: the idle dot, pulsing.
+  /// Nothing has been heard for a while: the idle dot.
   quiet,
 
   /// Not connected: the failed dot, still.
@@ -115,7 +115,7 @@ class _StatusLineState extends State<StatusLine> {
       children: [
         Padding(
           padding: const EdgeInsets.only(top: Space.s4),
-          child: Dot(status, pulse: widget.tone != StatusLineTone.off),
+          child: Dot(status, pulse: widget.tone == StatusLineTone.busy),
         ),
         const SizedBox(width: Space.s8),
         Expanded(

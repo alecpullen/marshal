@@ -591,9 +591,11 @@ class _TranscriptState extends State<Transcript> {
   final _arriving = <String>{};
 
   /// The messages that just arrived in the transcript, with the words that
-  /// close under them, and the ones settled in this pass.
+  /// close under them, the ones settled in this pass, and the height each
+  /// closed mark keeps so the prompt above it does not move.
   final _settling = <String, String>{};
   final _settledPass = <String>{};
+  final _settledHeight = <String, double>{};
 
   /// The rows whose prompt the arrived message took the place of.
   bool _tookPending(ReadingEntry item) =>
@@ -776,7 +778,10 @@ class _TranscriptState extends State<Transcript> {
     return StatusLine(
       words,
       key: const ValueKey('status-line'),
-      since: _progressClock.since,
+      // A lost connection has no start to count from.
+      since: current.kind == ProgressKind.reconnecting
+          ? null
+          : _progressClock.since,
       now: widget.now,
       tone: tone,
       detail: current.detail,
@@ -818,8 +823,12 @@ class _TranscriptState extends State<Transcript> {
           ),
       ];
       _trackArrivals(_entries);
+      _pruneSettled(_entries);
       return;
     }
+    // The running call is named below by the status line, so its row is left
+    // out; nothing is drawn twice. A question hides the line, so the row stays.
+    final runningBelow = _progress != null;
     var layout = readingLayout(
       widget.store,
       view,
@@ -827,7 +836,7 @@ class _TranscriptState extends State<Transcript> {
       waiting: widget.asks.isNotEmpty,
       inline: !_bubbles,
       answerFirst: _bubbles,
-      runningBelow: widget.progress != null,
+      runningBelow: runningBelow,
     );
     final before = _runningTurn;
     if (before != null &&
@@ -842,7 +851,7 @@ class _TranscriptState extends State<Transcript> {
         waiting: widget.asks.isNotEmpty,
         inline: !_bubbles,
         answerFirst: _bubbles,
-        runningBelow: widget.progress != null,
+        runningBelow: runningBelow,
       );
     }
     _runningTurn = layout.runningTurn;
@@ -1348,9 +1357,18 @@ class _TranscriptState extends State<Transcript> {
     _settling.putIfAbsent(nodeId, () => words);
   }
 
-  /// The words under an arrived message have closed, so they are forgotten.
-  void _forgetSettled(String nodeId) {
-    if (_settling.remove(nodeId) != null && mounted) setState(() {});
+  /// The words under an arrived message have closed: the text is forgotten
+  /// and the height it held is kept, so the prompt over it does not move.
+  void _forgetSettled(String nodeId, double height) {
+    if (_settling.remove(nodeId) == null) return;
+    _settledHeight[nodeId] = height;
+    if (mounted) setState(() {});
+  }
+
+  /// Drops the kept heights of rows the transcript no longer draws.
+  void _pruneSettled(List<ReadingEntry> entries) {
+    final live = {for (final entry in entries) entry.id};
+    _settledHeight.removeWhere((id, _) => !live.contains(id));
   }
 
   /// The messages sent from here that the transcript does not hold yet, drawn
@@ -2080,6 +2098,13 @@ class _TranscriptState extends State<Transcript> {
                                     item.id,
                                     ...item.ids,
                                   ], last);
+                                  // A message whose spoken mark is under it (or
+                                  // was, where its height is kept) takes its
+                                  // bottom spacing from that block.
+                                  final settling = _settling[item.id];
+                                  final kept = _settledHeight[item.id];
+                                  final followed =
+                                      settling != null || kept != null;
                                   // A turn's footer follows its last drawn row, which
                                   // is the one before the next turn's first.
                                   final closes =
@@ -2112,30 +2137,42 @@ class _TranscriptState extends State<Transcript> {
                                           else if (!_bubbles &&
                                               item.kind == ReadingKind.answer)
                                             const SizedBox(height: Space.s12),
-                                          _arriving.contains(item.id)
-                                              ? Arrive(
-                                                  key: ValueKey(
-                                                    'arrive/${item.id}',
-                                                  ),
-                                                  onDone: () =>
-                                                      _arrived(item.id),
-                                                  child: _itemWidget(item),
-                                                )
-                                              : _itemWidget(item),
-                                          if (_settling[item.id]
-                                              case final words?)
+                                          PromptFollowed(
+                                            words: followed,
+                                            child: _arriving.contains(item.id)
+                                                ? Arrive(
+                                                    key: ValueKey(
+                                                      'arrive/${item.id}',
+                                                    ),
+                                                    onDone: () =>
+                                                        _arrived(item.id),
+                                                    child: _itemWidget(item),
+                                                  )
+                                                : _itemWidget(item),
+                                          ),
+                                          if (settling case final words?)
                                             Padding(
                                               padding: const EdgeInsets.only(
-                                                top: Space.s4,
+                                                bottom: Space.s12,
                                               ),
                                               child: _SettledMark(
                                                 key: ValueKey(
                                                   'settled/${item.id}',
                                                 ),
                                                 words: words,
-                                                onClosed: () =>
-                                                    _forgetSettled(item.id),
+                                                onClosed: (height) =>
+                                                    _forgetSettled(
+                                                      item.id,
+                                                      height,
+                                                    ),
                                               ),
+                                            )
+                                          else if (kept case final height?)
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                bottom: Space.s12,
+                                              ),
+                                              child: SizedBox(height: height),
                                             ),
                                           for (final ask in pinned)
                                             _PinnedAsk(
@@ -2425,8 +2462,26 @@ class _TranscriptState extends State<Transcript> {
       now: widget.now,
       onDisclose: _disclose,
       onOpenChanges: widget.onOpenChanges,
+      hideRunning: _runningBelowFor(item.id),
     ),
   );
+
+  /// Whether the running call this row is belongs to the status line below:
+  /// it is named there, and not a second time above it (P9).
+  bool _runningBelowFor(String nodeId) {
+    if (widget.progress == null || _progress?.kind != ProgressKind.running) {
+      return false;
+    }
+    final node = widget.store.node(nodeId);
+    if (node?.tool?.running == null) return false;
+    final step = node?.parent == null ? null : widget.store.node(node!.parent!);
+    if (step?.kind != 'step') return false;
+    final roots = widget.store.roots;
+    if (roots.isEmpty) return false;
+    final root = widget.store.node(roots.last);
+    return root?.kind == 'turn' &&
+        (root?.children?.contains(step!.id) ?? false);
+  }
 
   /// The job a prompt's card names: the thread's first prompt is the
   /// factory's, and so is every later one long enough to be a card. A card
@@ -2776,45 +2831,75 @@ class _TranscriptState extends State<Transcript> {
   }
 }
 
-/// The words under a message that just arrived, which close at once at the
-/// base motion so nothing jumps when the prompt takes the pending bubble's
-/// place.
+/// The words under a message that just arrived: they fade at the base motion
+/// and hand back the height they held, so the prompt over them does not move.
 class _SettledMark extends StatefulWidget {
   const _SettledMark({super.key, required this.words, required this.onClosed});
 
   final String words;
-  final VoidCallback onClosed;
+
+  /// Told the height the words held once they have closed.
+  final void Function(double height) onClosed;
 
   @override
   State<_SettledMark> createState() => _SettledMarkState();
 }
 
-class _SettledMarkState extends State<_SettledMark> {
-  bool _open = true;
-  Timer? _timer;
+class _SettledMarkState extends State<_SettledMark>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _fade = AnimationController(
+    vsync: this,
+    value: 1,
+  );
+  late final CurvedAnimation _curve = CurvedAnimation(
+    parent: _fade,
+    curve: Motion.curve,
+  );
+  final _mark = GlobalKey();
+  bool _started = false;
+  bool _closed = false;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      setState(() => _open = false);
+      final box = _mark.currentContext?.findRenderObject() as RenderBox?;
+      final height = box?.size.height ?? 0;
       final wait = Motion.of(context, Motion.base);
-      _timer = Timer(wait, () {
-        if (mounted) widget.onClosed();
+      if (wait == Duration.zero) {
+        _finish(height);
+        return;
+      }
+      _fade.duration = wait;
+      _fade.addStatusListener((status) {
+        if (status == AnimationStatus.dismissed) _finish(height);
       });
+      _fade.reverse();
     });
+  }
+
+  void _finish(double height) {
+    if (_closed) return;
+    _closed = true;
+    if (mounted) widget.onClosed(height);
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _curve.dispose();
+    _fade.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) =>
-      Disclose(open: _open, child: SentMark(widget.words, tick: true));
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: _curve,
+    alwaysIncludeSemantics: true,
+    child: KeyedSubtree(key: _mark, child: SentMark(widget.words, tick: true)),
+  );
 }
 
 /// The handoff a thread is the source of, capped and scrolled above the
@@ -3107,6 +3192,7 @@ class _Row extends StatelessWidget {
     this.layout = TranscriptLayout.flat,
     this.worker = false,
     this.now,
+    this.hideRunning = false,
   });
 
   final FactoryJob? job;
@@ -3122,6 +3208,10 @@ class _Row extends StatelessWidget {
   final Density density;
   final TranscriptLayout layout;
   final bool worker;
+
+  /// Whether the running call this row holds is named by the status line
+  /// below, so its own live row is not drawn a second time.
+  final bool hideRunning;
 
   final DateTime? now;
   final void Function(String nodeId)? onOpen;
@@ -3217,6 +3307,7 @@ class _Row extends StatelessWidget {
         if (tool == null) return const SizedBox.shrink();
         // A word the find matched in a call's output is shown with it.
         final needle = view.findOpen ? view.findQuery.trim().toLowerCase() : '';
+        final showLive = tool.running != null && !hideRunning;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -3232,7 +3323,7 @@ class _Row extends StatelessWidget {
                 id: tool.subagentID!,
                 onOpen: () => onOpenSubagent!(tool.subagentID!),
               ),
-            if (tool.running != null)
+            if (showLive)
               LiveRow(
                 headline:
                     '${tool.verb ?? tool.display} ${tool.running!.subject ?? tool.running!.target ?? ''}'

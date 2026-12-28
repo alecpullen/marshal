@@ -176,15 +176,15 @@ void main() {
       expect(view.draft, '');
       final top = tester.getTopLeft(_bubble('tidy the fixtures'));
 
-      // The real one takes its place, in the same place. The words under it
-      // then close, which is the small change the settled mark makes.
+      // The real one takes its place, in the same place; the words under it
+      // close without moving it.
       _arrive(store, 'msg:2', 'tidy the fixtures');
       await tester.pumpAndSettle();
       expect(_bubble('tidy the fixtures'), findsOneWidget);
       expect(view.outgoing, isEmpty);
       expect(
         tester.getTopLeft(_bubble('tidy the fixtures')).dy,
-        moreOrLessEquals(top.dy, epsilon: 20),
+        moreOrLessEquals(top.dy, epsilon: 1),
       );
     });
   }
@@ -240,7 +240,7 @@ void main() {
     expect(view.outgoing, hasLength(2));
     expect(_bubble('go on'), findsNWidgets(3));
     expect(
-      find.text('Clean up the fixtures will read this after the current step'),
+      find.text('Marshal will read this after the current step'),
       findsNWidgets(2),
     );
 
@@ -254,7 +254,7 @@ void main() {
     expect(view.outgoing, isEmpty);
     expect(_bubble('go on'), findsNWidgets(3));
     expect(
-      find.text('Clean up the fixtures will read this after the current step'),
+      find.text('Marshal will read this after the current step'),
       findsNothing,
     );
   });

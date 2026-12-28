@@ -158,7 +158,9 @@ class _ArriveState extends State<Arrive> with SingleTickerProviderStateMixin {
     _done = true;
     final onDone = widget.onDone;
     if (onDone == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) => onDone());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) onDone();
+    });
   }
 
   @override

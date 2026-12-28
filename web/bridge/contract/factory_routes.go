@@ -8,6 +8,10 @@ type FactoryRouteSet struct {
 	Implementer      json.RawMessage `json:"implementer,omitempty"`
 	Reviewer         json.RawMessage `json:"reviewer,omitempty"`
 	FollowUpReviewer json.RawMessage `json:"followUpReviewer,omitempty"`
+	// ImplementerDefault and ReviewerDefault give the role back to the default.
+	// One of them beside a route for the same role is refused.
+	ImplementerDefault bool `json:"implementerDefault,omitempty"`
+	ReviewerDefault    bool `json:"reviewerDefault,omitempty"`
 }
 
 // FactoryRouteChangeRequest is POST /api/factory/routes's body.

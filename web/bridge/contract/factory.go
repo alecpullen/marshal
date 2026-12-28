@@ -357,6 +357,10 @@ type FactoryConfig struct {
 	// allowance stop reaches a person. It is optional and omitted when unset,
 	// so a configuration written before escalation existed keeps its bytes.
 	Escalation *FactoryEscalation `json:"escalation,omitempty"`
+	// ImplementerFollows and ReviewerFollows say the role follows the default,
+	// so a new default reaches it (G6). The daemon writes them.
+	ImplementerFollows bool `json:"implementerFollows,omitempty"`
+	ReviewerFollows    bool `json:"reviewerFollows,omitempty"`
 }
 
 // FactoryEscalation is the budget the factory spends before a convergence or
@@ -2754,6 +2758,34 @@ type FactoryHostSettings struct {
 	// QuickDecisions names the model that answers small yes/no questions for
 	// the factory. Nil means none is chosen.
 	QuickDecisions *FactoryQuickDecisions `json:"quickDecisions,omitempty"`
+
+	// ModelGroups are the named models sold by several providers (model groups
+	// G1). Omitted when empty, so a host that never wrote one keeps its bytes.
+	ModelGroups []FactoryModelGroup `json:"modelGroups,omitempty"`
+	// DefaultImplementerPool and DefaultReviewerPool are who builds and who
+	// reviews in a project whose own defaults do not say (G5).
+	DefaultImplementerPool string `json:"defaultImplementerPool,omitempty"`
+	DefaultReviewerPool    string `json:"defaultReviewerPool,omitempty"`
+}
+
+// FactoryModelGroup is one model at several providers (model groups G1).
+type FactoryModelGroup struct {
+	Name   string              `json:"name"`
+	Models []FactoryGroupModel `json:"models"`
+}
+
+// FactoryGroupModel is one provider's model in a group. Build is what the
+// provider named when a person added it (G3), "" when it named nothing.
+type FactoryGroupModel struct {
+	Model string `json:"model"`
+	Build string `json:"build,omitempty"`
+}
+
+// FactoryPoolGroup is a group a pool draws its routes from, with the effort its
+// models run at. "" is each model's own default.
+type FactoryPoolGroup struct {
+	Name     string `json:"name"`
+	Thinking string `json:"thinking,omitempty"`
 }
 
 // FactoryQuickDecisions is a decision model and the one to try when it does
@@ -2797,6 +2829,9 @@ type FactoryProviderPool struct {
 	// with no order follows the pool's own order and its providers' Priorities
 	// (priority routing R15, R16).
 	Orders map[string][]string `json:"orders,omitempty"`
+	// Groups are the model groups this pool draws from, first to last. When it
+	// has any, Routes is written by the daemon and holds their models.
+	Groups []FactoryPoolGroup `json:"groups,omitempty"`
 }
 
 // FactoryProviderBudget caps one provider profile's factory work. Turns is the

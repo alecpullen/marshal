@@ -513,6 +513,24 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
 
   await r.call('factoryClosedItems', () => c.factoryClosedItems(limit: 5));
+  await r.call('factoryStackPreview', () => c.factoryStackPreview('item-1'));
+  await r.call(
+    'mergeFactoryStack',
+    () => c.mergeFactoryStack(
+      const FactoryStackMergeRequest(
+        requestID: 'request-1',
+        strategy: 'squash',
+        items: [
+          FactoryStackMergeEntry(
+            itemID: 'item-1',
+            expectedVersion: 1,
+            headSHA: 'head-1',
+          ),
+        ],
+      ),
+    ),
+  );
+  await r.call('stopFactoryStack', () => c.stopFactoryStack('stack-1'));
   await r.call(
     'factorySetPriority',
     () => c.factorySetPriority(
@@ -813,6 +831,7 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('deleteCredential', () => c.deleteCredential('cred-1'));
   await r.call('models', c.models);
+  await r.call('similarModels', () => c.similarModels('alpha/model'));
   await r.call('providerTemplates', c.providerTemplates);
   await r.call('providerSignIn', () => c.providerSignIn('provider-1'));
   await r.call(
@@ -1356,6 +1375,20 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call(
     'threadDocument',
     () => c.threadDocument('thread-1', 'document-1', version: 1),
+  );
+  await r.call(
+    'answerThreadQuestions',
+    () => c.answerThreadQuestions(
+      'thread-1',
+      'set-1',
+      const ThreadAnswersRequest(
+        answers: [
+          ThreadQuestionAnswer(id: 'q-1', choice: 0),
+          ThreadQuestionAnswer(id: 'q-2', text: 'a text'),
+          ThreadQuestionAnswer(id: 'q-3', decide: true),
+        ],
+      ),
+    ),
   );
   await r.call(
     'pressThreadReady',

@@ -336,6 +336,10 @@ func (s *marshalWatchStore) Snapshot() contract.MarshalWatch {
 		out.Actions = append(out.Actions, action)
 	}
 	out.Watching = s.watching
+	if s.watching.Reply != nil {
+		reply := *s.watching.Reply
+		out.Watching.Reply = &reply
+	}
 	// The held count is the durable half's: the visible state never carries a
 	// number of its own for the reader to disagree with.
 	out.Watching.Held = marshalLoud(s.watcher.Held)
@@ -1098,6 +1102,10 @@ func (s *marshalWatchStore) WatcherRead() (marshalWatcherState, contract.Marshal
 	}
 	state := copyWatcherState(s.watcher)
 	visible := s.watching
+	if s.watching.Reply != nil {
+		reply := *s.watching.Reply
+		visible.Reply = &reply
+	}
 	visible.Held = marshalLoud(state.Held)
 	return state, visible
 }
@@ -1122,6 +1130,10 @@ func (s *marshalWatchStore) WatcherApply(fn func(w *marshalWatcherEdit) (wrote, 
 	prevWatcher := copyWatcherState(s.watcher)
 	prevWatching := s.watching
 	prevWatching.Updates = append([]contract.MarshalUpdate(nil), s.watching.Updates...)
+	if s.watching.Reply != nil {
+		reply := *s.watching.Reply
+		prevWatching.Reply = &reply
+	}
 	wrote, visible := fn(&edit)
 	if !wrote {
 		s.mu.Unlock()

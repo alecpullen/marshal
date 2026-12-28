@@ -7101,6 +7101,11 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if err := c.passStep("carryMergeRequests", func() error { return c.carryMergeRequests(ctx) }); err != nil {
 		return err
 	}
+	// A stack merge moves each waiting item one step: stopping it, waiting, or
+	// authorizing its merge on its own head.
+	if err := c.passStep("advanceStackMerges", func() error { return c.advanceStackMerges(ctx) }); err != nil {
+		return err
+	}
 	// A confirmed merge batch reconciles whatever it dispatched before it
 	// merges anything else, and sends at most one reviewed merge per pass.
 	if err := c.passStep("advanceCompletionBatches", func() error { return c.advanceCompletionBatches(ctx) }); err != nil {
@@ -10986,6 +10991,8 @@ func factoryApplyCommandFrom(i *FactoryItem, c FactoryCommand, p *factoryPrincip
 	// A person's decision about the item revokes a merge the batch carries
 	// forward on its own (factory_merge_target.go).
 	factoryCancelCarriedMerge(i, c.Kind, now)
+	// A person's command ends a stack merge the item is waiting in.
+	factoryStopStackMerge(i, c.Kind, now)
 	// An item that is stopping, stopped, closed or discarded takes no decision
 	// answer (factory-polish D2): a stop clears the decision in the same apply,
 	// and this guard covers journals written before it did, so a `stopping` item

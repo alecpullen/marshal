@@ -30,6 +30,11 @@ class Gallery extends StatefulWidget {
   State<Gallery> createState() => _GalleryState();
 }
 
+/// The fixed times the status line's specimens are drawn with, so no
+/// specimen keeps a timer running.
+final _galleryNow = DateTime.utc(2026, 12, 28, 10, 0, 12);
+final _gallerySince = DateTime.utc(2026, 12, 28, 10, 0, 0);
+
 class _GalleryState extends State<Gallery> {
   int _tab = 0;
   int _filter = 0;
@@ -530,6 +535,7 @@ class _GalleryState extends State<Gallery> {
       child: Text('What a disclosure holds', style: e.small.tint(e.muted)),
     ),
     const Appear(child: Text('A menu fades in as it opens')),
+    const Arrive(child: Text('A row rises in as it arrives')),
     const FadeOnChange(
       on: Status.ready,
       child: Text('What has changed fades in'),
@@ -2955,10 +2961,12 @@ class _GalleryState extends State<Gallery> {
   List<Widget> _turnPrompts() => [
     _narrow(
       Layout.reading,
-      const Column(
+      Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TurnPrompt(text: 'Clean up test fixtures nobody uses any more.'),
+          const TurnPrompt(
+            text: 'Clean up test fixtures nobody uses any more.',
+          ),
           AgentBubble(
             child: Narration(text: 'Twelve of them are read by nothing.'),
           ),
@@ -2976,11 +2984,34 @@ class _GalleryState extends State<Gallery> {
             status: 'Waiting for the current step',
           ),
           PendingMessage(
+            message: TurnPrompt(text: 'And keep the golden ones.'),
+            status: 'Sent',
+            tick: true,
+          ),
+          PendingMessage(
             message: TurnPrompt(text: 'Then write the test.'),
             status: 'Not sent. The daemon could not be reached.',
             failed: true,
             actions: [Btn('Dismiss', onTap: _noop)],
           ),
+          StatusLine(
+            'Running go test ./web',
+            since: _gallerySince,
+            now: _galleryNow,
+            detail: 'ok marshal/internal/web',
+          ),
+          StatusLine(
+            'Still waiting for the model. It is slower than usual',
+            since: _gallerySince,
+            now: _galleryNow,
+            tone: StatusLineTone.quiet,
+          ),
+          StatusLine(
+            'Reconnecting. Marshal keeps working',
+            tone: StatusLineTone.off,
+          ),
+          SentMark('Sending'),
+          SentMark('Sent', tick: true),
         ],
       ),
     ),

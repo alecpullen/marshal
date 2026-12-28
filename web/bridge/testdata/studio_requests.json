@@ -102,6 +102,15 @@
     ]
   },
   {
+    "method": "answerThreadQuestions",
+    "http": "POST",
+    "path": "/api/threads/thread-1/questions/set-1/answers",
+    "query": [],
+    "body": [
+      "answers"
+    ]
+  },
+  {
     "method": "applySkillDraft",
     "http": "POST",
     "path": "/api/library/skills/drafts/apply",
@@ -1085,6 +1094,13 @@
     "body": []
   },
   {
+    "method": "factoryStackPreview",
+    "http": "GET",
+    "path": "/api/factory/items/item-1/merge-stack",
+    "query": [],
+    "body": []
+  },
+  {
     "method": "factoryStatuses",
     "http": "GET",
     "path": "/api/factory/statuses",
@@ -1338,6 +1354,17 @@
     "query": [],
     "body": [
       "commitMessage"
+    ]
+  },
+  {
+    "method": "mergeFactoryStack",
+    "http": "POST",
+    "path": "/api/factory/merge-stack",
+    "query": [],
+    "body": [
+      "items",
+      "requestId",
+      "strategy"
     ]
   },
   {
@@ -2495,6 +2522,15 @@
     ]
   },
   {
+    "method": "similarModels",
+    "http": "GET",
+    "path": "/api/models/similar",
+    "query": [
+      "model"
+    ],
+    "body": []
+  },
+  {
     "method": "skillDrafts",
     "http": "GET",
     "path": "/api/library/skills/drafts",
@@ -2617,6 +2653,13 @@
     "method": "stopCoordinatorTask",
     "http": "POST",
     "path": "/api/coordinator/tasks/task-1/stop",
+    "query": [],
+    "body": []
+  },
+  {
+    "method": "stopFactoryStack",
+    "http": "POST",
+    "path": "/api/factory/merge-stack/stack-1/stop",
     "query": [],
     "body": []
   },

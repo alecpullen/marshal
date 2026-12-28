@@ -59,11 +59,13 @@ func factoryCrewCopy(to, from FactoryConfig, implementer, reviewer bool) Factory
 	if implementer {
 		to.ImplementerPool = from.ImplementerPool
 		to.ImplementerRouting = from.ImplementerRouting
+		to.ImplementerFollows = from.ImplementerFollows
 	}
 	if reviewer {
 		to.ReviewerPool = from.ReviewerPool
 		to.ReviewerRouting = from.ReviewerRouting
 		to.FollowUpReviewerRouting = from.FollowUpReviewerRouting
+		to.ReviewerFollows = from.ReviewerFollows
 	}
 	return to
 }
@@ -76,12 +78,15 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 		case p.Default:
 			conf.ImplementerPool = defaults.ImplementerPool
 			conf.ImplementerRouting = defaults.ImplementerRouting
+			conf.ImplementerFollows = true
 		case strings.TrimSpace(p.Pool) != "":
 			conf.ImplementerPool = strings.TrimSpace(p.Pool)
 			conf.ImplementerRouting = nil
+			conf.ImplementerFollows = false
 		default:
 			conf.ImplementerPool = ""
 			conf.ImplementerRouting = factoryUnsetRoute(p.Route)
+			conf.ImplementerFollows = false
 		}
 	}
 	if p := c.Reviewer; p != nil {
@@ -90,9 +95,11 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 			conf.ReviewerPool = defaults.ReviewerPool
 			conf.ReviewerRouting = defaults.ReviewerRouting
 			conf.FollowUpReviewerRouting = defaults.FollowUpReviewerRouting
+			conf.ReviewerFollows = true
 		case strings.TrimSpace(p.Pool) != "":
 			conf.ReviewerPool = strings.TrimSpace(p.Pool)
 			conf.FollowUpReviewerRouting = nil
+			conf.ReviewerFollows = false
 			route := factoryUnsetRoute(conf.ReviewerRouting)
 			_, isAgent := factoryAgentRouteOf(route)
 			if len(route) == 0 || isAgent {
@@ -107,13 +114,21 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 			conf.ReviewerPool = ""
 			conf.ReviewerRouting = factoryUnsetRoute(p.Route)
 			conf.FollowUpReviewerRouting = nil
+			conf.ReviewerFollows = false
 		}
 	}
 	if p := c.FollowUpReviewer; p != nil {
 		if p.Default {
+			// Giving only the follow-up route back to the default does not
+			// give a chosen reviewer back, and does not convert one into a
+			// following reviewer: the role's own flag is left as it is.
 			conf.FollowUpReviewerRouting = nil
 		} else {
+			// A chosen follow-up route is an exact choice (G10): the review
+			// role stops following the default so a later default change
+			// leaves the chosen follow-up route alone.
 			conf.FollowUpReviewerRouting = factoryUnsetRoute(p.Route)
+			conf.ReviewerFollows = false
 		}
 	}
 	return conf
@@ -240,13 +255,17 @@ func factoryApplySetCrew(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, 
 	revChanged := before.ReviewerPool != after.ReviewerPool ||
 		!bytes.Equal(factoryUnsetRoute(before.ReviewerRouting), factoryUnsetRoute(after.ReviewerRouting))
 	follChanged := !bytes.Equal(factoryUnsetRoute(before.FollowUpReviewerRouting), factoryUnsetRoute(after.FollowUpReviewerRouting))
+	implFollowChanged := before.ImplementerFollows != after.ImplementerFollows
+	revFollowChanged := before.ReviewerFollows != after.ReviewerFollows
 
-	message := "builder " + factoryCrewChange(implChanged,
+	message := "builder " + factoryCrewRoleMessage(implChanged || implFollowChanged, implChanged,
 		factoryCrewLabel(before.ImplementerPool, before.ImplementerRouting),
-		factoryCrewLabel(after.ImplementerPool, after.ImplementerRouting)) +
-		"; reviewer " + factoryCrewChange(revChanged,
+		factoryCrewLabel(after.ImplementerPool, after.ImplementerRouting),
+		after.ImplementerFollows) +
+		"; reviewer " + factoryCrewRoleMessage(revChanged || revFollowChanged, revChanged,
 		factoryCrewLabel(before.ReviewerPool, before.ReviewerRouting),
-		factoryCrewLabel(after.ReviewerPool, after.ReviewerRouting))
+		factoryCrewLabel(after.ReviewerPool, after.ReviewerRouting),
+		after.ReviewerFollows)
 	if follChanged {
 		message += "; follow-up reviewer " + factoryCrewChange(true,
 			factoryRouteLabel(factoryUnsetRoute(before.FollowUpReviewerRouting)),
@@ -285,9 +304,11 @@ func factoryApplySetCrew(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, 
 func factoryCrewConfigSame(a, b FactoryConfig) bool {
 	return a.ImplementerPool == b.ImplementerPool &&
 		bytes.Equal(factoryUnsetRoute(a.ImplementerRouting), factoryUnsetRoute(b.ImplementerRouting)) &&
+		a.ImplementerFollows == b.ImplementerFollows &&
 		a.ReviewerPool == b.ReviewerPool &&
 		bytes.Equal(factoryUnsetRoute(a.ReviewerRouting), factoryUnsetRoute(b.ReviewerRouting)) &&
-		bytes.Equal(factoryUnsetRoute(a.FollowUpReviewerRouting), factoryUnsetRoute(b.FollowUpReviewerRouting))
+		bytes.Equal(factoryUnsetRoute(a.FollowUpReviewerRouting), factoryUnsetRoute(b.FollowUpReviewerRouting)) &&
+		a.ReviewerFollows == b.ReviewerFollows
 }
 
 // factoryCrewChange names one role's move for the journal: "unchanged", or
@@ -295,6 +316,22 @@ func factoryCrewConfigSame(a, b FactoryConfig) bool {
 func factoryCrewChange(changed bool, from, to string) string {
 	if !changed {
 		return "unchanged"
+	}
+	return from + " -> " + to
+}
+
+// factoryCrewRoleMessage names one role's move for the journal: "unchanged",
+// "<old> -> <new>", or — when the pool and route are the same and only the
+// follow flag changed — whether the role now follows the default.
+func factoryCrewRoleMessage(moved, routeChanged bool, from, to string, followsAfter bool) string {
+	if !moved {
+		return "unchanged"
+	}
+	if !routeChanged {
+		if followsAfter {
+			return "now follows the default"
+		}
+		return "no longer follows the default"
 	}
 	return from + " -> " + to
 }
@@ -342,12 +379,17 @@ func factoryOverviewCrew(item FactoryItem, conf FactoryConfig, defaults *Factory
 		out.FollowUpReviewer = &role
 	}
 	if defaults != nil {
-		out.Implementer.ProjectDefault = conf.ImplementerPool == defaults.ImplementerPool &&
-			factoryCrewRoutesEqual(conf.ImplementerRouting, defaults.ImplementerRouting)
-		out.Reviewer.ProjectDefault = conf.ReviewerPool == defaults.ReviewerPool &&
-			factoryCrewRoutesEqual(conf.ReviewerRouting, defaults.ReviewerRouting) &&
-			factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting)
+		out.Implementer.ProjectDefault = conf.ImplementerFollows ||
+			(conf.ImplementerPool == defaults.ImplementerPool &&
+				factoryCrewRoutesEqual(conf.ImplementerRouting, defaults.ImplementerRouting))
+		out.Reviewer.ProjectDefault = conf.ReviewerFollows ||
+			(conf.ReviewerPool == defaults.ReviewerPool &&
+				factoryCrewRoutesEqual(conf.ReviewerRouting, defaults.ReviewerRouting) &&
+				factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting))
 		if out.FollowUpReviewer != nil {
+			// The follow-up route is its own route: whether it is the project
+			// default depends on the route alone, not on the reviewer role
+			// following the default.
 			out.FollowUpReviewer.ProjectDefault = factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting)
 		}
 	}

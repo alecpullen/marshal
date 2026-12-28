@@ -136,6 +136,41 @@ func TestCrewDefaultGivesTheRoleBack(t *testing.T) {
 	}
 }
 
+func TestCrewSetWritesTheFollowFlags(t *testing.T) {
+	f, api := agentPoolFixture(t, ProjectSettings{FactoryDefaults: crewTestDefaults()},
+		true, []FactoryProviderPoolRoute{agentPoolAlpha}, nil)
+	item := crewTestDraft(t, f, "create-1", nil)
+	if !item.Draft.Config.ImplementerFollows || !item.Draft.Config.ReviewerFollows {
+		t.Fatalf("draft flags = %v/%v, want both following the defaults",
+			item.Draft.Config.ImplementerFollows, item.Draft.Config.ReviewerFollows)
+	}
+
+	chosen, err := api.Command(context.Background(), item.ID, FactoryCommand{
+		RequestID: "crew-chosen", Kind: "set_crew", ExpectedVersion: item.Version,
+		Crew: &FactoryCrewCommand{Reviewer: &FactoryCrewPick{Route: json.RawMessage(`{"model":"test/other"}`)}},
+	})
+	if err != nil {
+		t.Fatalf("set_crew chosen reviewer: %v", err)
+	}
+	if chosen.Draft.Config.ReviewerFollows {
+		t.Fatal("a chosen reviewer route left the reviewer following the default")
+	}
+	if !chosen.Draft.Config.ImplementerFollows {
+		t.Fatal("choosing the reviewer cleared the implementer's follow flag")
+	}
+
+	back, err := api.Command(context.Background(), chosen.ID, FactoryCommand{
+		RequestID: "crew-back", Kind: "set_crew", ExpectedVersion: chosen.Version,
+		Crew: &FactoryCrewCommand{Reviewer: &FactoryCrewPick{Default: true}},
+	})
+	if err != nil {
+		t.Fatalf("set_crew reviewer default: %v", err)
+	}
+	if !back.Draft.Config.ReviewerFollows {
+		t.Fatal("giving the reviewer back to the default did not mark it following")
+	}
+}
+
 func TestCrewRefusesAPickThatNamesTwo(t *testing.T) {
 	cases := []struct {
 		name string
@@ -243,6 +278,7 @@ func TestCrewLeavesThePlanAlone(t *testing.T) {
 	want := before.Draft.Config
 	want.ReviewerRouting = route
 	want.FollowUpReviewerRouting = nil
+	want.ReviewerFollows = false
 	if !reflect.DeepEqual(updated.Draft.Config, want) {
 		t.Fatalf("configuration = %+v, want only the reviewer route changed: %+v", updated.Draft.Config, want)
 	}
@@ -343,8 +379,65 @@ func TestCrewFollowUpDefaultKeepsReviewerChoice(t *testing.T) {
 	if len(factoryUnsetRoute(item.Draft.Config.FollowUpReviewerRouting)) != 0 {
 		t.Fatalf("follow-up route = %s, want cleared", item.Draft.Config.FollowUpReviewerRouting)
 	}
+	if item.Draft.Config.ReviewerFollows {
+		t.Fatal("giving only the follow-up route back to the default marked the chosen reviewer as following")
+	}
 	if item.CrewChoice == nil || !item.CrewChoice.Reviewer {
 		t.Fatalf("crew choice = %+v, want the reviewer still chosen", item.CrewChoice)
+	}
+}
+
+func TestCrewFollowUpDefaultLeavesReviewerFollowAlone(t *testing.T) {
+	route := json.RawMessage(`{"model":"test/default-reviewer"}`)
+	followUp := json.RawMessage(`{"model":"test/follow-up"}`)
+	defaults := FactoryConfig{ReviewerPool: "pilot", ReviewerRouting: route}
+
+	// A reviewer explicitly chosen with the same pool and route as the project
+	// default is still a chosen reviewer: giving only the follow-up route back
+	// to the default must not convert the role into a following one.
+	chosen := FactoryConfig{ReviewerPool: "pilot", ReviewerRouting: route, FollowUpReviewerRouting: followUp}
+	out := factoryCrewApply(chosen, defaults, FactoryCrewCommand{
+		FollowUpReviewer: &FactoryCrewPick{Default: true},
+	})
+	if len(factoryUnsetRoute(out.FollowUpReviewerRouting)) != 0 {
+		t.Fatalf("follow-up route = %s, want cleared", out.FollowUpReviewerRouting)
+	}
+	if out.ReviewerFollows {
+		t.Fatal("giving only the follow-up route back to the default marked a chosen reviewer as following")
+	}
+	if out.ReviewerPool != "pilot" || string(out.ReviewerRouting) != string(route) {
+		t.Fatalf("reviewer = pool %q route %s, want the chosen reviewer kept", out.ReviewerPool, out.ReviewerRouting)
+	}
+
+	// A reviewer that follows the default stops following when a follow-up
+	// route is chosen for it: the chosen follow-up route is an exact choice
+	// and the follow pass must leave it alone (G10).
+	following := FactoryConfig{ReviewerPool: "pilot", ReviewerRouting: route, ReviewerFollows: true}
+	out = factoryCrewApply(following, defaults, FactoryCrewCommand{
+		FollowUpReviewer: &FactoryCrewPick{Route: followUp},
+	})
+	if out.ReviewerFollows {
+		t.Fatal("choosing a follow-up route kept the reviewer role following the default")
+	}
+	if string(out.FollowUpReviewerRouting) != string(followUp) {
+		t.Fatalf("follow-up route = %s, want %s", out.FollowUpReviewerRouting, followUp)
+	}
+	if out.ReviewerPool != "pilot" || string(out.ReviewerRouting) != string(route) {
+		t.Fatalf("reviewer = pool %q route %s, want the reviewer kept", out.ReviewerPool, out.ReviewerRouting)
+	}
+
+	// The overview reports the chosen follow-up route as the person's choice,
+	// not as the project default.
+	item := FactoryItem{State: "draft", CrewChoice: &FactoryCrewChoice{Reviewer: true}}
+	overview := factoryOverviewCrew(item, FactoryConfig{ReviewerRouting: route, FollowUpReviewerRouting: followUp}, &defaults, nil)
+	if overview == nil || overview.FollowUpReviewer == nil {
+		t.Fatalf("overview = %+v, want a follow-up reviewer role", overview)
+	}
+	if overview.FollowUpReviewer.ProjectDefault {
+		t.Fatal("the overview reported the chosen follow-up route as the project default")
+	}
+	if !overview.FollowUpReviewer.ChosenByPerson {
+		t.Fatal("the overview did not report the chosen follow-up route as the person's choice")
 	}
 }
 

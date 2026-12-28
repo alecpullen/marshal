@@ -603,8 +603,13 @@ type Runner struct {
 	approvalMu       sync.Mutex
 	tracker          *progressTracker
 	trackerMu        sync.Mutex
-	stats            *turnStats
-	statsMu          sync.Mutex
+	// evidence is this turn's ordered verification ledger. It is reset at the
+	// start of each user turn and never shared with a sibling runner; evidenceMu
+	// guards the pointer so a turn reset and a tool worker cannot race.
+	evidenceMu sync.Mutex
+	evidence   *turnEvidence
+	stats      *turnStats
+	statsMu    sync.Mutex
 	// progressChanged records that a tool result in the current step changed a
 	// file or moved a todo to completed (progress_nudge.go). Tool calls in one
 	// step may run in parallel, so it is guarded by progressMu.
@@ -1715,6 +1720,10 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	r.trackerMu.Lock()
 	r.tracker = newProgressTracker()
 	r.trackerMu.Unlock()
+
+	// The evidence ledger is per user turn: a fresh goal starts a fresh
+	// ordered record. Compaction and retry loops never reach this line.
+	r.resetTurnEvidence()
 
 	// The stale-todo clock starts with the turn, so a list carried in from an
 	// earlier session is judged from now rather than from when it was written.

@@ -970,6 +970,9 @@ func (s *Server) threadTurnEnded(id, sessionID, requestID string) {
 	if uerr == nil && changed {
 		s.threadUpdated()
 	}
+	if err := s.threadSendAnswers(id); err != nil {
+		slog.Default().Warn("webbridge: thread answers could not be sent", "thread", id, "err", err)
+	}
 	go s.threadDeliver(context.Background(), id)
 }
 
@@ -1049,6 +1052,9 @@ func (s *Server) threadPass(ctx context.Context) {
 		if rec.Closed {
 			continue
 		}
+		if err := s.threadSendAnswers(rec.ID); err != nil {
+			slog.Default().Warn("webbridge: thread answers could not be sent", "thread", rec.ID, "err", err)
+		}
 		if !svc.due(rec.ID, svc.now()) {
 			continue
 		}
@@ -1083,6 +1089,12 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 	if svc, err := s.threadAvailable(); err == nil {
 		if docs, derr := svc.store.Documents(rec.ID); derr == nil {
 			view.Documents = len(docs)
+		}
+		if !rec.Closed {
+			if stored, qerr := svc.store.Questions(rec.ID); qerr == nil && stored.Open != nil {
+				open := *stored.Open
+				view.Questions = &open
+			}
 		}
 	}
 	view.Ready = s.threadReadyView(rec)
@@ -1124,6 +1136,15 @@ func (s *Server) threadState(rec threadRecord) (contract.ThreadState, string) {
 				}
 				return contract.ThreadAsking, "Waiting for your approval"
 			}
+		}
+	}
+	if svc, err := s.threadAvailable(); err == nil {
+		if stored, qerr := svc.store.Questions(rec.ID); qerr == nil && stored.Open != nil {
+			n := len(stored.Open.Questions)
+			if n == 1 {
+				return contract.ThreadAsking, "1 question for you"
+			}
+			return contract.ThreadAsking, fmt.Sprintf("%d questions for you", n)
 		}
 	}
 	if rec.Failure != "" {
@@ -1225,6 +1246,7 @@ func (s *Server) threadRoutes() {
 	s.mux.HandleFunc("GET /api/threads/{id}/progress", s.threadProgress)
 	s.mux.HandleFunc("GET /api/threads/{id}/documents/{document}", s.threadDocumentGet)
 	s.mux.HandleFunc("POST /api/threads/{id}/messages", s.threadMessage)
+	s.mux.HandleFunc("POST /api/threads/{id}/questions/{set}/answers", s.threadAnswersRoute)
 	s.mux.HandleFunc("POST /api/threads/{id}/resend", s.threadResend)
 	s.mux.HandleFunc("POST /api/threads/{id}/open", s.threadOpen)
 	s.mux.HandleFunc("POST /api/threads/{id}/close", s.threadClose)

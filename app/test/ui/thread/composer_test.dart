@@ -69,9 +69,11 @@ ComposerModel _model(
   String? readOnlyReason,
   void Function()? onCancel,
   Future<void> Function(String text)? prompt,
+  Future<void> Function(PromptRequest)? promptRequest,
   Future<void> Function(String text)? steer,
 }) => ComposerModel(
   prompt: prompt ?? (text) async {},
+  promptRequest: promptRequest,
   steer: steer ?? (text) async {},
   cancel: () async => onCancel?.call(),
   setMode: (mode) async {},
@@ -82,6 +84,17 @@ ComposerModel _model(
   readOnly: readOnly,
   readOnlyReason: readOnlyReason,
   model: 'qwen3-coder',
+);
+
+/// The Send button of the composer, as the kit drew it.
+Btn _sendButton(WidgetTester tester) => tester.widget<Btn>(
+  find.ancestor(of: find.text('Send'), matching: find.byType(Btn)),
+);
+
+/// The composer's own words, apart from the transcript's pending message.
+Finder _receiptSays(String words) => find.descendant(
+  of: find.byType(ThreadComposer),
+  matching: find.text(words),
 );
 
 void main() {
@@ -396,7 +409,7 @@ void main() {
     // The field took the tap and the daemon has not answered: the composer
     // says the send is on its way and never that it arrived.
     expect(find.text('Sending…'), findsOneWidget);
-    expect(find.text('Sent'), findsNothing);
+    expect(_receiptSays('Sent'), findsNothing);
     expect(find.text('Delivered'), findsNothing);
 
     reply.complete(
@@ -406,7 +419,7 @@ void main() {
 
     // The bridge admitted it, and has not reported it reached the runtime.
     expect(composer.sendDelivered, isFalse);
-    expect(find.text('Sent'), findsOneWidget);
+    expect(_receiptSays('Sent'), findsOneWidget);
     expect(find.text('Delivered'), findsNothing);
 
     store.dispose();
@@ -469,7 +482,7 @@ void main() {
     expect(composer.draftReceipt, isNull);
     expect(view.pendingSend, isNull);
     expect(find.textContaining('Queued'), findsNothing);
-    expect(find.text('Sent'), findsNothing);
+    expect(_receiptSays('Sent'), findsNothing);
 
     store.dispose();
     view.dispose();
@@ -518,7 +531,7 @@ void main() {
     // The retry resolved the send already made rather than making a second
     // one, so both attempts name one request ID.
     expect(ids, ['req-1', 'req-1']);
-    expect(find.text('Sent'), findsOneWidget);
+    expect(_receiptSays('Sent'), findsOneWidget);
     expect(view.draft, isEmpty);
 
     store.dispose();
@@ -707,6 +720,133 @@ void main() {
     expect(view.draft, '/');
 
     connection.dispose();
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('Send is off with nothing to send', (tester) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _model(view);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+    expect(_sendButton(tester).onTap, isNull);
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('an attachment alone can be sent', (tester) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final sent = <PromptRequest>[];
+    final composer = _model(
+      view,
+      promptRequest: (request) async => sent.add(request),
+    );
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+    expect(_sendButton(tester).onTap, isNull);
+    composer.attach('notes.txt', Uint8List.fromList([104, 105]));
+    await tester.pump();
+    expect(_sendButton(tester).onTap, isNotNull);
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    expect(sent, hasLength(1));
+    // The bridge refuses a prompt whose text is empty: the chips carry a
+    // sentence, and the attachment travels beside it.
+    expect(sent.single.text, isNotEmpty);
+    expect(
+      sent.single.text,
+      ComposerModel.chipWords(attachments: 1, mentions: 0),
+    );
+    expect(sent.single.attachments!.single.name, 'notes.txt');
+    expect(composer.attachments, isEmpty);
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('a steer with only an attachment has nothing to send', (
+    tester,
+  ) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _model(view, running: true);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+    composer.attach('notes.txt', Uint8List.fromList([104, 105]));
+    await tester.pump();
+    // A steer carries text alone, so its chips wait for the next prompt.
+    final steer = tester.widget<Btn>(
+      find.ancestor(of: find.text('Steer'), matching: find.byType(Btn)),
+    );
+    expect(steer.onTap, isNull);
+    await tester.enterText(find.byType(EditableText), 'also check the cache');
+    await tester.pump();
+    final ready = tester.widget<Btn>(
+      find.ancestor(of: find.text('Steer'), matching: find.byType(Btn)),
+    );
+    expect(ready.onTap, isNotNull);
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('a reference block alone can be sent', (tester) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final sent = <String>[];
+    final composer = _model(view, prompt: (text) async => sent.add(text));
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(
+        model: composer,
+        view: view,
+        referenceBlock: () => 'the picked backlog',
+      ),
+    );
+    expect(_sendButton(tester).onTap, isNotNull);
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    expect(sent.single, contains('the picked backlog'));
+    store.dispose();
+    view.dispose();
+    composer.dispose();
+  });
+
+  testWidgets('Send turns on with the first letter', (tester) async {
+    final store = fixtureStore();
+    final view = ThreadViewState();
+    final composer = _model(view);
+    await pumpThread(
+      tester,
+      store: store,
+      view: view,
+      composer: ThreadComposer(model: composer, view: view),
+    );
+    expect(_sendButton(tester).onTap, isNull);
+    await tester.enterText(find.byType(EditableText), 'a');
+    await tester.pump();
+    expect(_sendButton(tester).onTap, isNotNull);
+    await tester.enterText(find.byType(EditableText), '   ');
+    await tester.pump();
+    expect(_sendButton(tester).onTap, isNull);
     store.dispose();
     view.dispose();
     composer.dispose();

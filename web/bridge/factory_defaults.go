@@ -72,6 +72,11 @@ func (a *factoryAPI) factoryResolveDefaultsWithSources(req FactoryCreate) (Facto
 	req.Config.ImplementerRouting = factoryUnsetRoute(req.Config.ImplementerRouting)
 	req.Config.ReviewerRouting = factoryUnsetRoute(req.Config.ReviewerRouting)
 	req.Config.FollowUpReviewerRouting = factoryUnsetRoute(req.Config.FollowUpReviewerRouting)
+	// A handoff or a draft edit cannot say it follows a default: the field is
+	// true only when this daemon left the role open to the default. Clear
+	// whatever came in before the layers below decide.
+	req.Config.ImplementerFollows = false
+	req.Config.ReviewerFollows = false
 	// What the request states itself, recorded once, before any layer runs.
 	sources := factoryRequestSources(req.Config)
 	if a == nil || a.fleet == nil || a.fleet.ws == nil {
@@ -126,7 +131,47 @@ func (a *factoryAPI) factoryResolveDefaultsWithSources(req FactoryCreate) (Facto
 	before := req.Config
 	req.Config = factoryApplyProjectAgentDefaults(req.Config, settings)
 	factoryRecordFilledSources(sources, before, req.Config, factorySourceProjectAgentDefaults)
+	before = req.Config
+	var hostErr error
+	req.Config, hostErr = a.factoryApplyHostDefaultPools(req.Config)
+	if hostErr != nil {
+		// An unreadable host settings file is not "no host default": silently
+		// dropping the layer would leave the item permanently not following.
+		return FactoryCreate{}, nil, hostErr
+	}
+	factoryRecordFilledSources(sources, before, req.Config, factorySourceHostDefaults)
 	return req, sources, nil
+}
+
+// factoryApplyHostDefaultPools fills a role the handoff and the project's
+// defaults both left open from the host's default pools, and marks the role as
+// following the default (model groups G5, G6). It marks the role following
+// even when the host names no default pool, so a host default added later
+// reaches the item.
+func (a *factoryAPI) factoryApplyHostDefaultPools(c FactoryConfig) (FactoryConfig, error) {
+	if a == nil || a.store == nil {
+		return c, nil
+	}
+	settings, _, err := a.store.HostSettings()
+	if err != nil {
+		// The read failure is passed through rather than read as "no host
+		// default": the store is unavailable or its settings file is corrupt,
+		// and resolution must not answer as though the host named nothing.
+		return FactoryConfig{}, fmt.Errorf("%w: host settings unavailable: %w", ErrFactoryUnavailable, err)
+	}
+	if c.ImplementerPool == "" && len(c.ImplementerRouting) == 0 {
+		c.ImplementerFollows = true
+		if settings.DefaultImplementerPool != "" {
+			c.ImplementerPool = settings.DefaultImplementerPool
+		}
+	}
+	if c.ReviewerPool == "" && len(c.ReviewerRouting) == 0 && len(c.FollowUpReviewerRouting) == 0 {
+		c.ReviewerFollows = true
+		if settings.DefaultReviewerPool != "" {
+			c.ReviewerPool = settings.DefaultReviewerPool
+		}
+	}
+	return c, nil
 }
 
 // The layers a resolved configuration field can come from. They are wire
@@ -135,6 +180,7 @@ const (
 	factorySourceRequest                = "request"
 	factorySourceProjectFactoryDefaults = "projectFactoryDefaults"
 	factorySourceProjectAgentDefaults   = "projectAgentDefaults"
+	factorySourceHostDefaults           = "hostDefaults"
 	factorySourceUnset                  = "unset"
 )
 
@@ -227,6 +273,17 @@ func factoryApplyProjectAgentDefaults(c FactoryConfig, ps ProjectSettings) Facto
 	// overrides and their absence, not a copy of a resolved value.
 	if !c.Native && c.Workspace == "" {
 		c.Workspace = ps.Workspace
+	}
+	// A role the handoff and the project's factory defaults both left open
+	// follows the default (G6), whatever fills it at this layer — the
+	// project's agent routing included. Marking it before the route is filled
+	// keeps the flag independent of whether a FactoryDefaults record exists,
+	// and of whether the host names a default pool at all.
+	if c.ImplementerPool == "" && len(c.ImplementerRouting) == 0 {
+		c.ImplementerFollows = true
+	}
+	if c.ReviewerPool == "" && len(c.ReviewerRouting) == 0 && len(c.FollowUpReviewerRouting) == 0 {
+		c.ReviewerFollows = true
 	}
 	route := factoryProjectRouting(ps.Routing)
 	if len(c.ImplementerRouting) == 0 && c.ImplementerPool == "" {
@@ -336,6 +393,8 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 		c.HostID = d.HostID
 	}
 	if c.ImplementerPool == "" && len(c.ImplementerRouting) == 0 {
+		// The handoff left the implementer open, so it follows the default.
+		c.ImplementerFollows = true
 		// An implementer default pool fills only when the handoff states
 		// neither a pool nor a route; the pool wins over a default route
 		// below, which is left unset in the answer when the pool is taken
@@ -346,6 +405,8 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 		c.ImplementerRouting = d.ImplementerRouting
 	}
 	if c.ReviewerPool == "" && len(c.ReviewerRouting) == 0 && len(c.FollowUpReviewerRouting) == 0 {
+		// The handoff left the reviewer open, so it follows the default.
+		c.ReviewerFollows = true
 		// A reviewer default pool fills only when the handoff states no pool,
 		// no reviewer route and no follow-up reviewer route (priority routing
 		// R12).

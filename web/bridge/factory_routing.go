@@ -28,6 +28,10 @@ type factoryRouteSelection struct {
 	hasImplementer      bool
 	hasReviewer         bool
 	hasFollowUpReviewer bool
+	// ImplementerDefault and ReviewerDefault give the role back to the default;
+	// they carry no routes, which the default resolution fills.
+	implementerDefault bool
+	reviewerDefault    bool
 }
 
 // directRouteSpec is the canonical routing JSON object: the model one pass
@@ -677,17 +681,31 @@ func factoryProviderIsLocal(baseURL string) bool {
 // provider is not open to by is left out; a pool that leaves no routes is
 // refused.
 func (a *factoryAPI) factoryFreezeProviderPools(ctx context.Context, c FactoryConfig, by *Actor) (implementer, reviewer []FactoryProviderPoolRoute, err error) {
+	return a.factoryFreezeProviderPoolsWith(ctx, c, by, nil, nil)
+}
+
+// factoryFreezeProviderPoolsWith is factoryFreezeProviderPools with a model
+// catalog and host settings a caller already read: a batch that resolves many
+// items' pools reads both once and passes them in.
+func (a *factoryAPI) factoryFreezeProviderPoolsWith(ctx context.Context, c FactoryConfig, by *Actor, cachedModelConfig *factoryModelConfig, hostSettings *FactoryHostSettings) (implementer, reviewer []FactoryProviderPoolRoute, err error) {
 	implementerName := strings.TrimSpace(c.ImplementerPool)
 	reviewerName := strings.TrimSpace(c.ReviewerPool)
 	if implementerName == "" && reviewerName == "" {
 		return nil, nil, nil
 	}
-	modelConfig, err := a.factoryModelConfigFor(ctx)
-	if err != nil {
-		return nil, nil, err
+	var modelConfig factoryModelConfig
+	if cachedModelConfig != nil {
+		modelConfig = *cachedModelConfig
+	} else {
+		modelConfig, err = a.factoryModelConfigFor(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	var budgets map[string]FactoryProviderBudget
-	if a.store != nil {
+	if hostSettings != nil {
+		budgets = hostSettings.ProviderBudgets
+	} else if a.store != nil {
 		settings, _, serr := a.store.HostSettings()
 		if serr != nil {
 			return nil, nil, fmt.Errorf("%w: host provider budgets unavailable", ErrFactoryUnavailable)
@@ -820,7 +838,8 @@ func factoryRouteField(name string, raw json.RawMessage) (json.RawMessage, bool,
 
 // named reports whether the selection names at least one role.
 func (s factoryRouteSelection) named() bool {
-	return s.hasImplementer || s.hasReviewer || s.hasFollowUpReviewer
+	return s.hasImplementer || s.hasReviewer || s.hasFollowUpReviewer ||
+		s.implementerDefault || s.reviewerDefault
 }
 
 // factoryRouteSetSelectionOf reads the routes a bulk change names, under the
@@ -842,6 +861,14 @@ func factoryRouteSetSelectionOf(s contract.FactoryRouteSet) (factoryRouteSelecti
 		return factoryRouteSelection{}, err
 	}
 	sel.followUpReviewer, sel.hasFollowUpReviewer = route, has
+	if s.ImplementerDefault && sel.hasImplementer {
+		return factoryRouteSelection{}, fmt.Errorf("%w: routes.implementerDefault cannot be combined with routes.implementer", errFactoryInput)
+	}
+	if s.ReviewerDefault && (sel.hasReviewer || sel.hasFollowUpReviewer) {
+		return factoryRouteSelection{}, fmt.Errorf("%w: routes.reviewerDefault cannot be combined with a reviewer route", errFactoryInput)
+	}
+	sel.implementerDefault = s.ImplementerDefault
+	sel.reviewerDefault = s.ReviewerDefault
 	return sel, nil
 }
 
@@ -854,14 +881,23 @@ func factoryRouteApplied(conf FactoryConfig, sel factoryRouteSelection) FactoryC
 	if sel.hasImplementer {
 		conf.ImplementerRouting = sel.implementer
 		conf.ImplementerPool = ""
+		conf.ImplementerFollows = false
 	}
 	if sel.hasReviewer {
 		conf.ReviewerRouting = sel.reviewer
 		conf.ReviewerPool = ""
+		conf.ReviewerFollows = false
 	}
 	if sel.hasFollowUpReviewer {
 		conf.FollowUpReviewerRouting = sel.followUpReviewer
 		conf.ReviewerPool = ""
+		conf.ReviewerFollows = false
+	}
+	if sel.implementerDefault {
+		conf.ImplementerFollows = true
+	}
+	if sel.reviewerDefault {
+		conf.ReviewerFollows = true
 	}
 	return conf
 }
@@ -931,7 +967,9 @@ func factoryRouteApproval(i FactoryItem, sel factoryRouteSelection, now time.Tim
 		bytes.Equal(candidate.ReviewerRouting, last.Config.ReviewerRouting) &&
 		bytes.Equal(candidate.FollowUpReviewerRouting, last.Config.FollowUpReviewerRouting) &&
 		candidate.ImplementerPool == last.Config.ImplementerPool &&
-		candidate.ReviewerPool == last.Config.ReviewerPool {
+		candidate.ReviewerPool == last.Config.ReviewerPool &&
+		candidate.ImplementerFollows == last.Config.ImplementerFollows &&
+		candidate.ReviewerFollows == last.Config.ReviewerFollows {
 		return FactoryApproval{}, false, nil
 	}
 	approval := FactoryApproval{
@@ -1097,6 +1135,8 @@ func factoryApprovalRouteOnlyStep(prev, next FactoryApproval) bool {
 	b.ImplementerRouting, b.ReviewerRouting, b.FollowUpReviewerRouting = nil, nil, nil
 	a.ImplementerPool, a.ReviewerPool = "", ""
 	b.ImplementerPool, b.ReviewerPool = "", ""
+	a.ImplementerFollows, a.ReviewerFollows = false, false
+	b.ImplementerFollows, b.ReviewerFollows = false, false
 	// The field decides nothing, and items approved between #890 and this
 	// change hold route-only revisions that differ in it. Without this line
 	// those items lose their reviews.
@@ -1230,6 +1270,22 @@ func factoryRouteChangeMessage(before, after FactoryConfig) string {
 			continue
 		}
 		parts = append(parts, r.role+" route "+factoryRouteLabel(r.old)+" -> "+factoryRouteLabel(r.next))
+	}
+	for _, r := range []struct {
+		role      string
+		old, next bool
+	}{
+		{"implementer", before.ImplementerFollows, after.ImplementerFollows},
+		{"reviewer", before.ReviewerFollows, after.ReviewerFollows},
+	} {
+		if r.old == r.next {
+			continue
+		}
+		if r.next {
+			parts = append(parts, r.role+" follows the default")
+		} else {
+			parts = append(parts, r.role+" no longer follows the default")
+		}
 	}
 	return strings.Join(parts, "; ")
 }

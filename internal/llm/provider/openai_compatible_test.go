@@ -592,6 +592,47 @@ func TestModelsParsesResponse(t *testing.T) {
 // limits table used to populate this per model; without a replacement a
 // preset was saved with tool_calling = "" and the runner fell back to
 // JSON-envelope decoding instead of native tools.
+func TestOpenAICompatibleModelsNameTheirBuild(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-v4.1-flash-1214","owned_by":"opencode","name":"DeepSeek V4.1 Flash 1214","canonical_id":"deepseek/deepseek-v4.1-flash-1214"}]}`))
+	}))
+	defer server.Close()
+
+	p := newTestProvider(t, server.URL)
+	models, err := p.Models(t.Context())
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	if len(models) != 1 || models[0].Name != "DeepSeek V4.1 Flash 1214" || models[0].Build != "deepseek/deepseek-v4.1-flash-1214" {
+		t.Fatalf("models = %+v, want the provider's name and build", models)
+	}
+}
+
+func TestOpenAICompatibleModelsWithoutABuild(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// A name equal to the ID is left out; non-string values are ignored.
+		_, _ = w.Write([]byte(`{"data":[{"id":"llama3","owned_by":"local","name":"llama3","canonical_id":42},{"id":"qwen3"}]}`))
+	}))
+	defer server.Close()
+
+	p := newTestProvider(t, server.URL)
+	models, err := p.Models(t.Context())
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	if len(models) != 2 {
+		t.Fatalf("models = %+v, want 2 models", models)
+	}
+	if models[0].ID != "llama3" || models[0].Name != "" || models[0].Build != "" {
+		t.Fatalf("models[0] = %+v, want name and build empty", models[0])
+	}
+	if models[1].ID != "qwen3" || models[1].Name != "" || models[1].Build != "" {
+		t.Fatalf("models[1] = %+v, want name and build empty", models[1])
+	}
+}
+
 func TestModelsReportsProviderToolCalling(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

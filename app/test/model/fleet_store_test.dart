@@ -1401,6 +1401,13 @@ void main() {
     );
     expect(fixture.store.inbox(), hasLength(1));
     expect(fixture.store.lastContact('local'), isNotNull);
+    // A stale host is quiet, not gone: its connection stands, so the status
+    // line still reads it as answering.
+    expect(
+      fixture.store.hostAnswers('local'),
+      isTrue,
+      reason: 'a stale host still answers for the status line',
+    );
 
     // Then the connection went: unreachable, and still nothing is dropped.
     // The fake bridge ends the body rather than cutting the socket mid-frame
@@ -1416,6 +1423,28 @@ void main() {
     );
     expect(fixture.store.agents(), hasLength(1));
     expect(fixture.store.projects(), hasLength(1));
+  });
+
+  test('a host that changes reach tells the pages that read it', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    fixture.frames['local']!.write(': hb\n\n');
+    await eventually(() => fixture.store.reach('local') == HostReach.live);
+
+    var told = 0;
+    fixture.store.addListener(() => told++);
+    await fixture.frames['local']!.end();
+    fixture.clock.advance(const Duration(milliseconds: 500));
+    await eventually(
+      () => fixture.store.reach('local') == HostReach.unreachable,
+      reason: 'the connection died',
+    );
+
+    expect(
+      told,
+      greaterThan(0),
+      reason: 'a reach change wakes the pages that show it',
+    );
   });
 
   test('a host that comes back is live again and reads its rows', () async {

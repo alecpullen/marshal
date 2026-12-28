@@ -49,6 +49,8 @@ void main() {
     AnswerAsk? onAnswer,
     bool empty = false,
     int others = 3,
+    bool running = false,
+    bool keepStore = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -76,6 +78,7 @@ void main() {
       ),
       seenAt: marshalNow.subtract(const Duration(hours: 1)),
       conversationEmpty: empty,
+      turnRunning: running,
       othersInNow: others,
       counts: (items: 12, running: 5, stopped: 0, queued: 10),
       names: marshalNames,
@@ -123,7 +126,7 @@ void main() {
           watch: model,
           host: 'local',
           now: marshalNow,
-          store: homeFailure == null ? store : null,
+          store: homeFailure == null || keepStore ? store : null,
           view: view,
           composer: (consume) => ThreadComposer(
             model: composer,
@@ -536,5 +539,37 @@ void main() {
     expect(page.sent, ['what would it take to get everything merged tonight?']);
     expect(find.text('Keep this draft'), findsOneWidget);
     expect(page.view.draft, 'Keep this draft');
+  });
+
+  testWidgets('Factory watch says what it is doing while it works', (
+    tester,
+  ) async {
+    await pump(tester, running: true);
+    expect(find.byType(StatusLine), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(StatusLine),
+        matching: find.text('Waiting for the model'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('Factory watch says it is reconnecting after the host goes away '
+      'mid-turn', (tester) async {
+    await pump(
+      tester,
+      running: true,
+      keepStore: true,
+      homeFailure: BridgeFailure(503, 'the host is away'),
+    );
+    expect(find.byType(StatusLine), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(StatusLine),
+        matching: find.text('Reconnecting. Marshal keeps working'),
+      ),
+      findsOneWidget,
+    );
   });
 }

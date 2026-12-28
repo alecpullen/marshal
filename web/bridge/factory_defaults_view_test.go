@@ -180,6 +180,36 @@ func TestDefaultsViewADefaultPoolSatisfiesTheImplementer(t *testing.T) {
 	}
 }
 
+// TestDefaultsViewReportsHostDefaultPools: a pool filled from the host's
+// default pool is attributed to the host defaults layer, so the view agrees
+// with what a create would inherit.
+func TestDefaultsViewReportsHostDefaultPools(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	f.putSettings(t, f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		TargetBranch: "main",
+		Workspace:    "ws://published/example",
+	}})
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes: 4,
+		ProviderPools: []FactoryProviderPool{{
+			Name:   "pilot",
+			Routes: []FactoryProviderPoolRoute{{Model: "test/model"}},
+		}},
+		DefaultImplementerPool: "pilot",
+		DefaultReviewerPool:    "pilot",
+	}, ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+
+	view := f.defaultsOf(t, f.root)
+	assertDefaultField(t, view, "implementerPool", factorySourceHostDefaults, `"pilot"`)
+	assertDefaultField(t, view, "reviewerPool", factorySourceHostDefaults, `"pilot"`)
+	required := requiredFields(view)
+	if _, ok := required["config.implementerRouting"]; ok {
+		t.Fatalf("implementerRouting is listed as required despite the host default pool: %v", required)
+	}
+}
+
 // TestDefaultsViewReportsABadDefault: a stored default that does not validate is
 // answered with the field's source and the sentence a create would be refused
 // with, and with no value that could be relied on. The rest of the answer is

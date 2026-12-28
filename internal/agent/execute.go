@@ -1154,6 +1154,10 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 	result, execErr := tool.Handler(handlerCtx, call)
 	endHandler()
 	timing.handlerError = execErr != nil
+	// Record the settled invocation before either result branch can discard
+	// partial evidence. Refusals and cache hits return above and never reach
+	// the handler, so they are not executions.
+	r.observeEvidence(r.observationFor(ctx, toolName, args, argsMap, result, execErr, start))
 	if len(result.FilesChanged) > 0 {
 		r.noteProgressChange()
 	}

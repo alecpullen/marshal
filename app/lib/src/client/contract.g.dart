@@ -11122,6 +11122,8 @@ class FactoryConfig {
     this.earlyStart,
     this.touches,
     this.escalation,
+    this.implementerFollows,
+    this.reviewerFollows,
   });
 
   final String repoID;
@@ -11201,6 +11203,10 @@ class FactoryConfig {
   /// allowance stop reaches a person. It is optional and omitted when unset,
   /// so a configuration written before escalation existed keeps its bytes.
   final FactoryEscalation? escalation;
+  /// ImplementerFollows and ReviewerFollows say the role follows the default,
+  /// so a new default reaches it (G6). The daemon writes them.
+  final bool? implementerFollows;
+  final bool? reviewerFollows;
 
   factory FactoryConfig.fromJson(Map<String, dynamic> json) {
     return FactoryConfig(
@@ -11252,6 +11258,8 @@ class FactoryConfig {
         json['escalation'],
         FactoryEscalation.fromJson,
       ),
+      implementerFollows: json['implementerFollows'] as bool?,
+      reviewerFollows: json['reviewerFollows'] as bool?,
     );
   }
 
@@ -11309,6 +11317,12 @@ class FactoryConfig {
     }
     if (escalation != null) {
       json['escalation'] = escalation!.toJson();
+    }
+    if (implementerFollows != null) {
+      json['implementerFollows'] = implementerFollows;
+    }
+    if (reviewerFollows != null) {
+      json['reviewerFollows'] = reviewerFollows;
     }
     return json;
   }
@@ -17401,7 +17415,7 @@ class FactoryRefusalView {
 /// Key is a submission's plan key, and is empty for a create or a replacement.
 /// Config is the resolved configuration with the host's project root blanked,
 /// and Sources names the layer each inheritable field came from: `request`,
-/// `projectFactoryDefaults`, `projectAgentDefaults` or `unset`. Needs and
+/// `projectFactoryDefaults`, `projectAgentDefaults`, `hostDefaults` or `unset`. Needs and
 /// NotAlongside are the edges as they would be written: an item id, or
 /// `key:&lt;key&gt;` for another plan of the same submission, which a dry run cannot
 /// resolve to an id because nothing has been written.
@@ -17565,7 +17579,8 @@ class FactoryDryRunResult {
 /// layer that filled it.
 ///
 /// Source is the vocabulary a dry run reports, so a client reads one set of
-/// words from both: `projectFactoryDefaults`, `projectAgentDefaults` or `unset`.
+/// words from both: `projectFactoryDefaults`, `projectAgentDefaults`,
+/// `hostDefaults` or `unset`.
 /// Value is absent when no layer states the field, which is exactly the case a
 /// draft has to fill itself (FactoryRequiredField). A stored default that does
 /// not validate is reported with Problem instead of a value: the sentence is the
@@ -18113,6 +18128,9 @@ class FactoryHostSettings {
     this.waitForFullSpeed,
     this.backlogCheck,
     this.quickDecisions,
+    this.modelGroups,
+    this.defaultImplementerPool,
+    this.defaultReviewerPool,
   });
 
   final int lanes;
@@ -18215,6 +18233,13 @@ class FactoryHostSettings {
   /// QuickDecisions names the model that answers small yes/no questions for
   /// the factory. Nil means none is chosen.
   final FactoryQuickDecisions? quickDecisions;
+  /// ModelGroups are the named models sold by several providers (model groups
+  /// G1). Omitted when empty, so a host that never wrote one keeps its bytes.
+  final List<FactoryModelGroup>? modelGroups;
+  /// DefaultImplementerPool and DefaultReviewerPool are who builds and who
+  /// reviews in a project whose own defaults do not say (G5).
+  final String? defaultImplementerPool;
+  final String? defaultReviewerPool;
 
   factory FactoryHostSettings.fromJson(Map<String, dynamic> json) {
     return FactoryHostSettings(
@@ -18258,6 +18283,12 @@ class FactoryHostSettings {
         json['quickDecisions'],
         FactoryQuickDecisions.fromJson,
       ),
+      modelGroups: _listOrNull(
+        json['modelGroups'],
+        (value) => _object(value, FactoryModelGroup.fromJson),
+      ),
+      defaultImplementerPool: json['defaultImplementerPool'] as String?,
+      defaultReviewerPool: json['defaultReviewerPool'] as String?,
     );
   }
 
@@ -18328,6 +18359,103 @@ class FactoryHostSettings {
     }
     if (quickDecisions != null) {
       json['quickDecisions'] = quickDecisions!.toJson();
+    }
+    if (modelGroups != null) {
+      json['modelGroups'] = [
+        for (final value in modelGroups!) value.toJson(),
+      ];
+    }
+    if (defaultImplementerPool != null) {
+      json['defaultImplementerPool'] = defaultImplementerPool;
+    }
+    if (defaultReviewerPool != null) {
+      json['defaultReviewerPool'] = defaultReviewerPool;
+    }
+    return json;
+  }
+}
+
+/// FactoryModelGroup is one model at several providers (model groups G1).
+class FactoryModelGroup {
+  const FactoryModelGroup({
+    required this.name,
+    required this.models,
+  });
+
+  final String name;
+  final List<FactoryGroupModel> models;
+
+  factory FactoryModelGroup.fromJson(Map<String, dynamic> json) {
+    return FactoryModelGroup(
+      name: json['name'] as String,
+      models: _list(
+        json['models'],
+        (value) => _object(value, FactoryGroupModel.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    json['models'] = [
+      for (final value in models) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryGroupModel is one provider's model in a group. Build is what the
+/// provider named when a person added it (G3), "" when it named nothing.
+class FactoryGroupModel {
+  const FactoryGroupModel({
+    required this.model,
+    this.build,
+  });
+
+  final String model;
+  final String? build;
+
+  factory FactoryGroupModel.fromJson(Map<String, dynamic> json) {
+    return FactoryGroupModel(
+      model: json['model'] as String,
+      build: json['build'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (build != null) {
+      json['build'] = build;
+    }
+    return json;
+  }
+}
+
+/// FactoryPoolGroup is a group a pool draws its routes from, with the effort its
+/// models run at. "" is each model's own default.
+class FactoryPoolGroup {
+  const FactoryPoolGroup({
+    required this.name,
+    this.thinking,
+  });
+
+  final String name;
+  final String? thinking;
+
+  factory FactoryPoolGroup.fromJson(Map<String, dynamic> json) {
+    return FactoryPoolGroup(
+      name: json['name'] as String,
+      thinking: json['thinking'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['name'] = name;
+    if (thinking != null) {
+      json['thinking'] = thinking;
     }
     return json;
   }
@@ -18443,6 +18571,7 @@ class FactoryProviderPool {
     required this.name,
     required this.routes,
     this.orders,
+    this.groups,
   });
 
   final String name;
@@ -18453,6 +18582,9 @@ class FactoryProviderPool {
   /// with no order follows the pool's own order and its providers' Priorities
   /// (priority routing R15, R16).
   final Map<String, List<String>>? orders;
+  /// Groups are the model groups this pool draws from, first to last. When it
+  /// has any, Routes is written by the daemon and holds their models.
+  final List<FactoryPoolGroup>? groups;
 
   factory FactoryProviderPool.fromJson(Map<String, dynamic> json) {
     return FactoryProviderPool(
@@ -18465,6 +18597,10 @@ class FactoryProviderPool {
         json['orders'],
         (value) => _list(value, (value) => value as String),
       ),
+      groups: _listOrNull(
+        json['groups'],
+        (value) => _object(value, FactoryPoolGroup.fromJson),
+      ),
     );
   }
 
@@ -18476,6 +18612,11 @@ class FactoryProviderPool {
     ];
     if (orders != null) {
       json['orders'] = orders!;
+    }
+    if (groups != null) {
+      json['groups'] = [
+        for (final value in groups!) value.toJson(),
+      ];
     }
     return json;
   }
@@ -19903,6 +20044,7 @@ class FactoryCompletion {
     this.records,
     this.batch,
     this.stopState,
+    this.stack,
   });
 
   /// open or complete; empty means open
@@ -19913,6 +20055,8 @@ class FactoryCompletion {
   final FactoryMergeBatch? batch;
   /// requested, stopped, failed, unknown
   final String? stopState;
+  /// Stack is the stack merge this item is part of, the newest one.
+  final FactoryStackMerge? stack;
 
   factory FactoryCompletion.fromJson(Map<String, dynamic> json) {
     return FactoryCompletion(
@@ -19934,6 +20078,10 @@ class FactoryCompletion {
         FactoryMergeBatch.fromJson,
       ),
       stopState: json['stopState'] as String?,
+      stack: _objectOrNull(
+        json['stack'],
+        FactoryStackMerge.fromJson,
+      ),
     );
   }
 
@@ -19959,6 +20107,346 @@ class FactoryCompletion {
     if (stopState != null) {
       json['stopState'] = stopState;
     }
+    if (stack != null) {
+      json['stack'] = stack!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryStackMerge is one person's approval to merge several items in order.
+/// Every item it covers holds its own copy: ID, By, At, Strategy and Items are
+/// the same in all of them, and the rest is about the item that holds it.
+class FactoryStackMerge {
+  const FactoryStackMerge({
+    required this.id,
+    required this.by,
+    required this.at,
+    required this.strategy,
+    required this.items,
+    required this.revision,
+    this.afterEffect,
+    required this.state,
+    this.reason,
+    this.rawEnums = const {},
+  });
+
+  final String id;
+  final String by;
+  final String at;
+  final String strategy;
+  /// the first merges first
+  final List<FactoryStackMergeItem> items;
+  /// Revision is the approved revision the person saw.
+  final int revision;
+  /// AfterEffect is the item's newest step when the person pressed. Only
+  /// mechanical steps may follow it.
+  final String? afterEffect;
+  final FactoryStackMergeState state;
+  /// Reason says why a stopped one stopped, in one sentence.
+  final String? reason;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory FactoryStackMerge.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = FactoryStackMergeState.fromWire(stateWire);
+    if (state == FactoryStackMergeState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return FactoryStackMerge(
+      id: json['id'] as String,
+      by: json['by'] as String,
+      at: json['at'] as String,
+      strategy: json['strategy'] as String,
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryStackMergeItem.fromJson),
+      ),
+      revision: (json['revision'] as num).toInt(),
+      afterEffect: json['afterEffect'] as String?,
+      state: state,
+      reason: json['reason'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['by'] = by;
+    json['at'] = at;
+    json['strategy'] = strategy;
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    json['revision'] = revision;
+    if (afterEffect != null) {
+      json['afterEffect'] = afterEffect;
+    }
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// FactoryStackMergeItem names one item of the stack and its pull request.
+class FactoryStackMergeItem {
+  const FactoryStackMergeItem({
+    required this.itemID,
+    required this.title,
+    required this.number,
+  });
+
+  final String itemID;
+  final String title;
+  final int number;
+
+  factory FactoryStackMergeItem.fromJson(Map<String, dynamic> json) {
+    return FactoryStackMergeItem(
+      itemID: json['itemId'] as String,
+      title: json['title'] as String,
+      number: (json['number'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['title'] = title;
+    json['number'] = number;
+    return json;
+  }
+}
+
+/// FactoryStackMergeState is where the approval stands for one item.
+enum FactoryStackMergeState {
+  factoryStackMergeWaiting('waiting'),
+  factoryStackMergeMerging('merging'),
+  factoryStackMergeMerged('merged'),
+  factoryStackMergeStopped('stopped'),
+  unknown('unknown');
+
+  const FactoryStackMergeState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static FactoryStackMergeState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// FactoryStackPreview is GET /api/factory/items/{id}/merge-stack: what a press
+/// on this item covers, in merge order.
+class FactoryStackPreview {
+  const FactoryStackPreview({
+    required this.rows,
+    this.blocked,
+  });
+
+  /// Rows are the unmerged items it builds on, the item itself, and the ready
+  /// items built on it.
+  final List<FactoryStackPreviewRow> rows;
+  /// Blocked says why nothing can be pressed, "" when it can. A stack of one
+  /// item is blocked.
+  final String? blocked;
+
+  factory FactoryStackPreview.fromJson(Map<String, dynamic> json) {
+    return FactoryStackPreview(
+      rows: _list(
+        json['rows'],
+        (value) => _object(value, FactoryStackPreviewRow.fromJson),
+      ),
+      blocked: json['blocked'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['rows'] = [
+      for (final value in rows) value.toJson(),
+    ];
+    if (blocked != null) {
+      json['blocked'] = blocked;
+    }
+    return json;
+  }
+}
+
+/// FactoryStackPreviewRow is one item of the preview.
+class FactoryStackPreviewRow {
+  const FactoryStackPreviewRow({
+    required this.itemID,
+    required this.title,
+    required this.version,
+    required this.number,
+    this.url,
+    required this.headSHA,
+    this.needs,
+    required this.checks,
+    required this.findings,
+    this.blocked,
+  });
+
+  final String itemID;
+  final String title;
+  final int version;
+  final int number;
+  final String? url;
+  final String headSHA;
+  /// rows that have to merge before it
+  final List<String>? needs;
+  /// passed, pending, failed or none
+  final String checks;
+  /// open findings the review left
+  final int findings;
+  /// Blocked says why this row cannot be part of the press, "" when it can.
+  final String? blocked;
+
+  factory FactoryStackPreviewRow.fromJson(Map<String, dynamic> json) {
+    return FactoryStackPreviewRow(
+      itemID: json['itemId'] as String,
+      title: json['title'] as String,
+      version: (json['version'] as num).toInt(),
+      number: (json['number'] as num).toInt(),
+      url: json['url'] as String?,
+      headSHA: json['headSha'] as String,
+      needs: _listOrNull(
+        json['needs'],
+        (value) => value as String,
+      ),
+      checks: json['checks'] as String,
+      findings: (json['findings'] as num).toInt(),
+      blocked: json['blocked'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['title'] = title;
+    json['version'] = version;
+    json['number'] = number;
+    if (url != null) {
+      json['url'] = url;
+    }
+    json['headSha'] = headSHA;
+    if (needs != null) {
+      json['needs'] = needs!;
+    }
+    json['checks'] = checks;
+    json['findings'] = findings;
+    if (blocked != null) {
+      json['blocked'] = blocked;
+    }
+    return json;
+  }
+}
+
+/// FactoryStackMergeRequest is POST /api/factory/merge-stack. Items are in merge
+/// order and complete: an item whose need has not merged comes after that need.
+class FactoryStackMergeRequest {
+  const FactoryStackMergeRequest({
+    required this.requestID,
+    required this.strategy,
+    required this.items,
+  });
+
+  final String requestID;
+  final String strategy;
+  final List<FactoryStackMergeEntry> items;
+
+  factory FactoryStackMergeRequest.fromJson(Map<String, dynamic> json) {
+    return FactoryStackMergeRequest(
+      requestID: json['requestId'] as String,
+      strategy: json['strategy'] as String,
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryStackMergeEntry.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['strategy'] = strategy;
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// FactoryStackMergeEntry is one item as the person saw it.
+class FactoryStackMergeEntry {
+  const FactoryStackMergeEntry({
+    required this.itemID,
+    required this.expectedVersion,
+    required this.headSHA,
+  });
+
+  final String itemID;
+  final int expectedVersion;
+  final String headSHA;
+
+  factory FactoryStackMergeEntry.fromJson(Map<String, dynamic> json) {
+    return FactoryStackMergeEntry(
+      itemID: json['itemId'] as String,
+      expectedVersion: (json['expectedVersion'] as num).toInt(),
+      headSHA: json['headSha'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['itemId'] = itemID;
+    json['expectedVersion'] = expectedVersion;
+    json['headSha'] = headSHA;
+    return json;
+  }
+}
+
+/// FactoryStackMergeAnswer answers both routes that write: the items as they
+/// are now, in merge order.
+class FactoryStackMergeAnswer {
+  const FactoryStackMergeAnswer({
+    required this.id,
+    required this.items,
+  });
+
+  final String id;
+  final List<FactoryItem> items;
+
+  factory FactoryStackMergeAnswer.fromJson(Map<String, dynamic> json) {
+    return FactoryStackMergeAnswer(
+      id: json['id'] as String,
+      items: _list(
+        json['items'],
+        (value) => _object(value, FactoryItem.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['items'] = [
+      for (final value in items) value.toJson(),
+    ];
     return json;
   }
 }
@@ -21754,17 +22242,25 @@ class FactoryRouteSet {
     this.implementer,
     this.reviewer,
     this.followUpReviewer,
+    this.implementerDefault,
+    this.reviewerDefault,
   });
 
   final Object? implementer;
   final Object? reviewer;
   final Object? followUpReviewer;
+  /// ImplementerDefault and ReviewerDefault give the role back to the default.
+  /// One of them beside a route for the same role is refused.
+  final bool? implementerDefault;
+  final bool? reviewerDefault;
 
   factory FactoryRouteSet.fromJson(Map<String, dynamic> json) {
     return FactoryRouteSet(
       implementer: json['implementer'],
       reviewer: json['reviewer'],
       followUpReviewer: json['followUpReviewer'],
+      implementerDefault: json['implementerDefault'] as bool?,
+      reviewerDefault: json['reviewerDefault'] as bool?,
     );
   }
 
@@ -21778,6 +22274,12 @@ class FactoryRouteSet {
     }
     if (followUpReviewer != null) {
       json['followUpReviewer'] = followUpReviewer;
+    }
+    if (implementerDefault != null) {
+      json['implementerDefault'] = implementerDefault;
+    }
+    if (reviewerDefault != null) {
+      json['reviewerDefault'] = reviewerDefault;
     }
     return json;
   }
@@ -27935,6 +28437,7 @@ class MarshalUpdate {
     required this.at,
     this.items,
     required this.cause,
+    this.text,
   });
 
   final String id;
@@ -27942,6 +28445,10 @@ class MarshalUpdate {
   final List<String>? items;
   /// "changes", "factory_stopped"
   final String cause;
+  /// Text is what Marshal wrote about it, at most 240 characters — or 241 with
+  /// a closing "…" when cut at a word — and one paragraph. "" while the turn
+  /// runs, when it failed, and for an update from before this field.
+  final String? text;
 
   factory MarshalUpdate.fromJson(Map<String, dynamic> json) {
     return MarshalUpdate(
@@ -27952,6 +28459,7 @@ class MarshalUpdate {
         (value) => value as String,
       ),
       cause: json['cause'] as String,
+      text: json['text'] as String?,
     );
   }
 
@@ -27963,6 +28471,40 @@ class MarshalUpdate {
       json['items'] = items!;
     }
     json['cause'] = cause;
+    if (text != null) {
+      json['text'] = text;
+    }
+    return json;
+  }
+}
+
+/// MarshalReply is the end of one turn a person's message started.
+class MarshalReply {
+  const MarshalReply({
+    required this.requestID,
+    required this.text,
+    required this.at,
+  });
+
+  /// of the message
+  final String requestID;
+  /// at most 600 characters, plus "…" when cut
+  final String text;
+  final String at;
+
+  factory MarshalReply.fromJson(Map<String, dynamic> json) {
+    return MarshalReply(
+      requestID: json['requestId'] as String,
+      text: json['text'] as String,
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['text'] = text;
+    json['at'] = at;
     return json;
   }
 }
@@ -27976,6 +28518,7 @@ class MarshalWatching {
     required this.quietChecks,
     required this.held,
     required this.updates,
+    this.reply,
   });
 
   final bool paused;
@@ -27986,6 +28529,9 @@ class MarshalWatching {
   final int held;
   /// newest 100
   final List<MarshalUpdate> updates;
+  /// Reply is Marshal's answer to the person's newest message, nil before the
+  /// first.
+  final MarshalReply? reply;
 
   factory MarshalWatching.fromJson(Map<String, dynamic> json) {
     return MarshalWatching(
@@ -27997,6 +28543,10 @@ class MarshalWatching {
       updates: _list(
         json['updates'],
         (value) => _object(value, MarshalUpdate.fromJson),
+      ),
+      reply: _objectOrNull(
+        json['reply'],
+        MarshalReply.fromJson,
       ),
     );
   }
@@ -28013,6 +28563,9 @@ class MarshalWatching {
     json['updates'] = [
       for (final value in updates) value.toJson(),
     ];
+    if (reply != null) {
+      json['reply'] = reply!.toJson();
+    }
     return json;
   }
 }
@@ -28993,12 +29546,16 @@ class ModelSlots {
 class DiscoveredModel {
   const DiscoveredModel({
     required this.id,
+    this.name,
+    this.build,
     this.contextWindow,
     this.maxOutputTokens,
     this.thinkingLevels,
   });
 
   final String id;
+  final String? name;
+  final String? build;
   final int? contextWindow;
   final int? maxOutputTokens;
   final List<String>? thinkingLevels;
@@ -29006,6 +29563,8 @@ class DiscoveredModel {
   factory DiscoveredModel.fromJson(Map<String, dynamic> json) {
     return DiscoveredModel(
       id: json['id'] as String,
+      name: json['name'] as String?,
+      build: json['build'] as String?,
       contextWindow: (json['contextWindow'] as num?)?.toInt(),
       maxOutputTokens: (json['maxOutputTokens'] as num?)?.toInt(),
       thinkingLevels: _listOrNull(
@@ -29018,6 +29577,12 @@ class DiscoveredModel {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['id'] = id;
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (build != null) {
+      json['build'] = build;
+    }
     if (contextWindow != null) {
       json['contextWindow'] = contextWindow;
     }
@@ -29336,6 +29901,84 @@ class ProbeResult {
     if (error != null) {
       json['error'] = error;
     }
+    return json;
+  }
+}
+
+/// ModelMatch is one model of another provider that may be the same.
+class ModelMatch {
+  const ModelMatch({
+    required this.model,
+    this.name,
+    this.build,
+    required this.match,
+    this.differs,
+  });
+
+  /// "&lt;provider&gt;/&lt;model&gt;"
+  final String model;
+  final String? name;
+  final String? build;
+  final String match;
+  /// Differs are the parts of the name the two do not share: "fast", "1017".
+  final List<String>? differs;
+
+  factory ModelMatch.fromJson(Map<String, dynamic> json) {
+    return ModelMatch(
+      model: json['model'] as String,
+      name: json['name'] as String?,
+      build: json['build'] as String?,
+      match: json['match'] as String,
+      differs: _listOrNull(
+        json['differs'],
+        (value) => value as String,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (build != null) {
+      json['build'] = build;
+    }
+    json['match'] = match;
+    if (differs != null) {
+      json['differs'] = differs!;
+    }
+    return json;
+  }
+}
+
+/// ModelMatches is GET /api/models/similar?model=&lt;provider&gt;/&lt;model&gt;.
+class ModelMatches {
+  const ModelMatches({
+    required this.model,
+    required this.matches,
+  });
+
+  final String model;
+  final List<ModelMatch> matches;
+
+  factory ModelMatches.fromJson(Map<String, dynamic> json) {
+    return ModelMatches(
+      model: json['model'] as String,
+      matches: _list(
+        json['matches'],
+        (value) => _object(value, ModelMatch.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['model'] = model;
+    json['matches'] = [
+      for (final value in matches) value.toJson(),
+    ];
     return json;
   }
 }
@@ -38303,6 +38946,7 @@ class Thread {
     required this.line,
     this.unsent,
     this.pending,
+    this.questions,
     this.restartedAt,
     this.startedBy,
     this.host,
@@ -38335,6 +38979,8 @@ class Thread {
   /// Pending is the request the thread's agent is waiting on while State is asking,
   /// so a list outside the thread can show the same ask and answer it.
   final PendingRequest? pending;
+  /// Questions is the set the person has not answered, absent when there is none.
+  final ThreadQuestions? questions;
   /// RestartedAt is when the agent's session was lost and a new one began, nil when
   /// it never was. A screen says so in the thread.
   final String? restartedAt;
@@ -38385,6 +39031,10 @@ class Thread {
         json['pending'],
         PendingRequest.fromJson,
       ),
+      questions: _objectOrNull(
+        json['questions'],
+        ThreadQuestions.fromJson,
+      ),
       restartedAt: json['restartedAt'] as String?,
       startedBy: _objectOrNull(
         json['startedBy'],
@@ -38430,6 +39080,9 @@ class Thread {
     }
     if (pending != null) {
       json['pending'] = pending!.toJson();
+    }
+    if (questions != null) {
+      json['questions'] = questions!.toJson();
     }
     if (restartedAt != null) {
       json['restartedAt'] = restartedAt;
@@ -38977,6 +39630,210 @@ class ThreadsDelta {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
+    return json;
+  }
+}
+
+/// ThreadQuestions is a set of questions a thread's agent left for the person.
+/// It holds no turn open.
+class ThreadQuestions {
+  const ThreadQuestions({
+    required this.id,
+    this.intro,
+    required this.questions,
+    required this.askedAt,
+  });
+
+  final String id;
+  /// one or two sentences on why
+  final String? intro;
+  final List<ThreadQuestion> questions;
+  final String askedAt;
+
+  factory ThreadQuestions.fromJson(Map<String, dynamic> json) {
+    return ThreadQuestions(
+      id: json['id'] as String,
+      intro: json['intro'] as String?,
+      questions: _list(
+        json['questions'],
+        (value) => _object(value, ThreadQuestion.fromJson),
+      ),
+      askedAt: json['askedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (intro != null) {
+      json['intro'] = intro;
+    }
+    json['questions'] = [
+      for (final value in questions) value.toJson(),
+    ];
+    json['askedAt'] = askedAt;
+    return json;
+  }
+}
+
+/// ThreadQuestion is one question of a set.
+class ThreadQuestion {
+  const ThreadQuestion({
+    required this.id,
+    required this.question,
+    this.why,
+    required this.choices,
+    required this.recommended,
+    this.look,
+  });
+
+  /// ID is the id the draft's decision gets.
+  final String id;
+  final String question;
+  /// Why says what depends on the answer.
+  final String? why;
+  final List<ThreadQuestionChoice> choices;
+  /// Recommended is the index of the choice the agent would take.
+  final int recommended;
+  /// Look says the question is about how something looks, so the person may
+  /// answer with a picture.
+  final bool? look;
+
+  factory ThreadQuestion.fromJson(Map<String, dynamic> json) {
+    return ThreadQuestion(
+      id: json['id'] as String,
+      question: json['question'] as String,
+      why: json['why'] as String?,
+      choices: _list(
+        json['choices'],
+        (value) => _object(value, ThreadQuestionChoice.fromJson),
+      ),
+      recommended: (json['recommended'] as num).toInt(),
+      look: json['look'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['question'] = question;
+    if (why != null) {
+      json['why'] = why;
+    }
+    json['choices'] = [
+      for (final value in choices) value.toJson(),
+    ];
+    json['recommended'] = recommended;
+    if (look != null) {
+      json['look'] = look;
+    }
+    return json;
+  }
+}
+
+/// ThreadQuestionChoice is one answer, with what it leads to.
+class ThreadQuestionChoice {
+  const ThreadQuestionChoice({
+    required this.label,
+    this.effect,
+  });
+
+  final String label;
+  final String? effect;
+
+  factory ThreadQuestionChoice.fromJson(Map<String, dynamic> json) {
+    return ThreadQuestionChoice(
+      label: json['label'] as String,
+      effect: json['effect'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    if (effect != null) {
+      json['effect'] = effect;
+    }
+    return json;
+  }
+}
+
+/// ThreadQuestionAnswer answers one question. At most one of Choice, Text and
+/// Decide is set. Pictures may stand alone, or beside Choice or Text.
+class ThreadQuestionAnswer {
+  const ThreadQuestionAnswer({
+    required this.id,
+    this.choice,
+    this.text,
+    this.decide,
+    this.pictures,
+  });
+
+  final String id;
+  final int? choice;
+  final String? text;
+  /// Decide leaves it to Marshal, which takes the recommended choice.
+  final bool? decide;
+  /// Pictures show what the person means. The plan's drafts carry them.
+  final List<FactoryPictureUpload>? pictures;
+
+  factory ThreadQuestionAnswer.fromJson(Map<String, dynamic> json) {
+    return ThreadQuestionAnswer(
+      id: json['id'] as String,
+      choice: (json['choice'] as num?)?.toInt(),
+      text: json['text'] as String?,
+      decide: json['decide'] as bool?,
+      pictures: _listOrNull(
+        json['pictures'],
+        (value) => _object(value, FactoryPictureUpload.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (choice != null) {
+      json['choice'] = choice;
+    }
+    if (text != null) {
+      json['text'] = text;
+    }
+    if (decide != null) {
+      json['decide'] = decide;
+    }
+    if (pictures != null) {
+      json['pictures'] = [
+        for (final value in pictures!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// ThreadAnswersRequest is POST /api/threads/{id}/questions/{set}/answers. It
+/// answers every question of the set.
+class ThreadAnswersRequest {
+  const ThreadAnswersRequest({
+    required this.answers,
+  });
+
+  final List<ThreadQuestionAnswer> answers;
+
+  factory ThreadAnswersRequest.fromJson(Map<String, dynamic> json) {
+    return ThreadAnswersRequest(
+      answers: _list(
+        json['answers'],
+        (value) => _object(value, ThreadQuestionAnswer.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['answers'] = [
+      for (final value in answers) value.toJson(),
+    ];
     return json;
   }
 }

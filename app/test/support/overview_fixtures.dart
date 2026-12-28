@@ -100,6 +100,7 @@ FactoryItemOverview overviewAnswer(
   );
   return FactoryItemOverview.fromJson({
     'itemId': 'wo-overview',
+    'decisionsChange': false,
     if (review != null) 'review': review.toJson(),
     'goal': overviewGoal,
     'now': switch (stage) {
@@ -310,7 +311,7 @@ Widget overviewScreen(
   ItemOverviewView? overview,
   FactoryOverviewReview? review,
   Future<void> Function(bool skipIfClean)? onSetReview,
-  Future<void> Function()? onApprove,
+  VoidCallback? onReview,
   FactoryItem? item,
   StateKind? state,
   void Function(WorkItemWorker worker)? onOpenWorker,
@@ -346,7 +347,7 @@ Widget overviewScreen(
     pulls: pulls,
     overview: overview ?? overviewView(stage, review: review),
     onSetReview: onSetReview,
-    onApprove: onApprove,
+    onReview: onReview,
     onOpenWorker: onOpenWorker ?? (_) {},
     onSetPriority: (_) {},
     onOpenItem: (_) {},

@@ -25,9 +25,9 @@ func (c *FactoryController) poolChoices() []FactoryPoolChoice {
 	out := make([]FactoryPoolChoice, 0, len(settings.ProviderPools)*len(factoryChoiceTiers))
 	for _, pool := range settings.ProviderPools {
 		routes := pool.Routes
-		capacity := c.factoryPoolCapacityFor(routes, items, settings, now)
 		maySpill := c.factoryMaySpill(settings, now)
 		for _, tier := range factoryChoiceTiers {
+			capacity := c.factoryPoolCapacityFor(routes, items, settings, func() string { return tier }, now)
 			order := factoryPoolOrderFor(settings, pool.Name, tier)
 			planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, order, settings.WaitForFullSpeed, maySpill)
 			chosen, _, found := factorySelectPoolRoute(planned, capacity, now)
@@ -60,6 +60,12 @@ func poolChoiceRows(routes []FactoryProviderPoolRoute, settings FactoryHostSetti
 		row := FactoryPoolChoiceRow{Model: route.Model, State: contract.FactoryPoolOpen}
 		laneFull := c.FullSpeed > 0 && c.Reserved >= c.FullSpeed
 		switch {
+		case c.Share:
+			row.State = contract.FactoryPoolShare
+			if !c.Until.IsZero() && c.Until.After(now) {
+				until := c.Until
+				row.Until = &until
+			}
 		case c.Held || now.Before(c.Until):
 			row.State = contract.FactoryPoolPaused
 			if !c.Until.IsZero() && c.Until.After(now) {

@@ -1406,6 +1406,8 @@ func occurrenceFactoryWords(i FactoryItem) string {
 		words = "The last repair changed nothing"
 	case "nothing_to_repair":
 		words = "The round has nothing to repair"
+	case factoryStalledKind:
+		words = "Nothing is moving this item"
 	case "recovery":
 		// The effect's own failure code refines a recovery stop where the
 		// bridge recorded one: a review on an older checkout is replaced by

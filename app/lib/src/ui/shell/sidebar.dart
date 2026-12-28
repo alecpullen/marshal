@@ -575,6 +575,7 @@ class _SidebarState extends State<Sidebar> {
     // A plan run is reached by a link rather than by a fixed row, so this mark
     // is what such a row would carry if one were drawn (plan 3.1).
     PlaceKind.run => Glyphs.gauge,
+    PlaceKind.review => Glyphs.gauge,
     PlaceKind.project => Glyphs.folder,
     PlaceKind.thread => Glyphs.chat_bubble,
     PlaceKind.chats => Glyphs.chat_bubble,

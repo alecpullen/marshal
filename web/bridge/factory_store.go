@@ -2033,6 +2033,11 @@ func factoryNormalize(r *FactoryCreate) error {
 	if err := factoryValidateSnapshot(r.EditSnapshot); err != nil {
 		return err
 	}
+	brief, err := factoryNormalizeBrief(r.Brief)
+	if err != nil {
+		return err
+	}
+	r.Brief = brief
 	c := &r.Config
 	if c.Native && c.Workspace != "" {
 		return factoryInputRefusal("config.workspace", "native and workspace are mutually exclusive")
@@ -2947,6 +2952,9 @@ func (s *FactoryStore) appendDraft(req, resolved FactoryCreate, id, hash string,
 	// surface edits, the item is what the scheduler reads, and the two are one
 	// value reported twice.
 	i.Priority = resolved.Priority
+	// A choice made before the draft existed travels onto the item beside the
+	// tier: the journal's draft carries none of it.
+	i.CrewChoice = resolved.CrewChoice
 	// A create that names a submission joins it as its last member: the ref is
 	// taken under this lock, so no other write can slip between the position this
 	// draft is given and the member it follows (spec 4 D5).
@@ -3208,6 +3216,13 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		if e := factoryCheckEdges(view, *i, c.Needs, c.NotAlongside); e != nil {
 			return e
 		}
+		// A rewrite keeps the decisions a person made: the carried brief is
+		// settled before any field of the item is written, so a refusal leaves
+		// the draft exactly as it was.
+		brief, e := factoryBriefCarried(i.Draft.Brief, draft.Brief)
+		if e != nil {
+			return e
+		}
 		// The submission ref moves in the same append as the content, so a draft
 		// never reads with one and not the other. An id this project does not
 		// hold is refused as not found, as an append to it would be.
@@ -3235,6 +3250,7 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 		i.Draft.PlanFrom = draft.PlanFrom
 		i.Draft.SpecFrom = draft.SpecFrom
 		i.Draft.AcceptanceCriteria = factoryCloneAcceptanceCriteria(draft.AcceptanceCriteria)
+		i.Draft.Brief = brief
 		// A replacement that sends pictures replaces the draft's; one that
 		// leaves the field out keeps the pictures the draft already carries,
 		// and an empty list removes them (pictures P1).
@@ -3244,7 +3260,11 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 			}
 			i.Draft.Pictures = factoryClonePictures(draft.Pictures)
 		}
-		i.Draft.Config = draft.Config
+		crew := draft.Config
+		if i.CrewChoice != nil {
+			crew = factoryCrewCopy(crew, i.Draft.Config, i.CrewChoice.Implementer, i.CrewChoice.Reviewer)
+		}
+		i.Draft.Config = crew
 		i.Draft.Needs = factoryEdges(draft.Needs)
 		i.Draft.NotAlongside = factoryEdges(draft.NotAlongside)
 		// The priority is one value reported twice, like the title: a

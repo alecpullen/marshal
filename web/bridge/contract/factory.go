@@ -541,6 +541,14 @@ type FactoryCreate struct {
 	// changed draft. Optional, so every draft before pictures existed keeps
 	// its bytes.
 	Pictures []FactoryPicture `json:"pictures,omitempty"`
+	// Brief is the draft in plain words, with the decisions behind it. An update
+	// that leaves it out keeps the draft's own, unless a person has answered or
+	// changed one of its decisions: then the rewrite must send the brief with
+	// that decision, or it is refused as a conflict.
+	Brief *FactoryBrief `json:"brief,omitempty"`
+	// CrewChoice is which roles a person chose before the draft existed. The
+	// daemon sets it from a thread's card. It is never read from a request.
+	CrewChoice *FactoryCrewChoice `json:"-"`
 }
 
 type FactoryApproval struct {
@@ -1877,6 +1885,8 @@ type FactoryItem struct {
 	// ChecksWaived is the required checks a person let this item go on without,
 	// because its forge can never report them. (FactoryItem)
 	ChecksWaived []FactoryCheckKey `json:"checksWaived,omitempty"`
+	// CrewChoice is which roles of the draft a person chose. (FactoryItem)
+	CrewChoice *FactoryCrewChoice `json:"crewChoice,omitempty"`
 }
 
 // FactoryPlacement is the host the home placed an item on at its first spawn
@@ -1971,7 +1981,9 @@ type FactoryReviewStats struct {
 //     reads (a wait for checks, a conflict) or the last twenty entries, at most
 //     two hundred.
 //   - Proposals, and every free-text body (spec, plan, narration, finding
-//     bodies, log tails), are left out. Everything else is the item's own.
+//     bodies, log tails), are left out. CrewChoice is left out too: only the
+//     item's page reads it. A draft's `brief` is left out as well. Everything
+//     else is the item's own.
 //
 // Which field is here is decided by who reads it. The audit of
 // app/lib/src/model/, in the order a reader appears:
@@ -2235,6 +2247,14 @@ type FactoryCommand struct {
 	// Review is the structured payload of the `set_review` command: whether a
 	// review is skipped when everything passes.
 	Review *FactoryReviewCommand `json:"review,omitempty"`
+	// Crew is the structured payload of the `set_crew` command: who builds and
+	// who reviews a draft. Every other kind leaves it nil.
+	Crew *FactoryCrewCommand `json:"crew,omitempty"`
+	// DecisionChange is the payload of the `change_decision` command.
+	DecisionChange *FactoryDecisionChange `json:"decisionChange,omitempty"`
+	// CrewFreeze is the configuration a set_crew resolved outside the journal's
+	// lock. It is server-owned and never read from a request.
+	CrewFreeze *FactoryConfig `json:"-"`
 }
 
 // FactoryReviewCommand is the payload of a person's `set_review` command.
@@ -2457,6 +2477,11 @@ type FactoryDryRunItem struct {
 	// each criterion with its profile descriptor digest, workspace capability
 	// and whether it can run. It is absent for a prose-only plan.
 	AcceptanceCriteria []FactoryDryRunAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
+	// Brief is the draft's brief as it would be stored: trimmed, with its
+	// decisions assumed, and for a replacement with the decisions a person made
+	// carried over as answered. It is absent when the item would be stored
+	// without one.
+	Brief *FactoryBrief `json:"brief,omitempty"`
 }
 
 // FactoryDryRunResult is what a dry run answers: what each item would be
@@ -2707,6 +2732,10 @@ type FactoryHostSettings struct {
 	// when zero, so a host that never wrote it keeps the bytes it had.
 	ProviderSpillPercent int `json:"providerSpillPercent,omitempty"`
 
+	// UrgentKeepsShare holds urgent work to the daily share too. Absent (false)
+	// lets it go over.
+	UrgentKeepsShare bool `json:"urgentKeepsShare,omitempty"`
+
 	// WorkerEnv is the environment this host adds to its factory workers'
 	// host processes. The values are stored as plain text: put no secret here.
 	// Names the factory owns are refused (factory shared build cache D1-D3),
@@ -2803,6 +2832,9 @@ type FactoryProviderBudget struct {
 	// People are the logins whose approved work this provider takes. Empty is
 	// everyone's.
 	People []string `json:"people,omitempty"`
+	// DailyShare holds the factory to a day's share of this provider's week or
+	// month.
+	DailyShare bool `json:"dailyShare,omitempty"`
 }
 
 // FactoryProviderBudget.Kind values: a metered provider spends a quota, and an

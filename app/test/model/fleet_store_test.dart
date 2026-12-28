@@ -1333,6 +1333,50 @@ void main() {
     );
   });
 
+  test('a gap moves what only a delta announces', () async {
+    final fixture = await fixtureWith();
+    await fixture.refresh();
+    final store = fixture.store;
+    final threads = store.threadsVersion('local');
+    final watch = store.marshalWatchVersion('local');
+    final told = <String>[];
+    store.addSchedulesListener(told.add);
+
+    fixture.overflow('local');
+
+    await eventually(
+      () =>
+          store.threadsVersion('local') > threads &&
+          store.marshalWatchVersion('local') > watch,
+      reason: 'a missed delta may have named either',
+    );
+    expect(told, ['local']);
+  });
+
+  test(
+    'a stream that comes back moves the threads, its first does not',
+    () async {
+      final fixture = await fixtureWith();
+      await fixture.refresh();
+      final store = fixture.store;
+      fixture.frames['local']!.write(': hb\n\n');
+      await eventually(() => store.reach('local') == HostReach.live);
+      final threads = store.threadsVersion('local');
+      expect(threads, 0);
+
+      await fixture.frames['local']!.end();
+      await eventually(() => store.reach('local') == HostReach.unreachable);
+      fixture.frames['local']!
+        ..reopen()
+        ..write(': hb\n\n');
+      fixture.clock.advance(const Duration(seconds: 2));
+      await eventually(
+        () => store.threadsVersion('local') > threads,
+        reason: 'what was said meanwhile is lost',
+      );
+    },
+  );
+
   test('stale host keeps its rows', () async {
     final fixture = await fixtureWith();
     await fixture.refresh();

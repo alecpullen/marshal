@@ -114,7 +114,7 @@ class FloorItemView extends StatefulWidget {
     this.workerAsk,
     this.workerAskRole = '',
     this.onAnswerWorkerAsk,
-    this.onApprove,
+    this.onReview,
     this.onAnswer,
     this.onAccept,
     this.onAdoptHead,
@@ -208,7 +208,7 @@ class FloorItemView extends StatefulWidget {
   final String workerAskRole;
 
   final AnswerAsk? onAnswerWorkerAsk;
-  final Future<void> Function()? onApprove;
+  final VoidCallback? onReview;
   final Future<void> Function(String answer)? onAnswer;
   final Future<void> Function(String reason)? onAccept;
   final Future<void> Function(String reason)? onAdoptHead;
@@ -674,7 +674,7 @@ class _FloorItemViewState extends State<FloorItemView> {
               conflict: widget.conflict,
               outcome: widget.outcome,
               models: widget.models,
-              onApprove: widget.onApprove,
+              onReview: widget.onReview,
               onAnswer: widget.onAnswer,
               onAccept: widget.onAccept,
               onAdoptHead: widget.onAdoptHead,

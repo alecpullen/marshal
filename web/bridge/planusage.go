@@ -253,6 +253,21 @@ func (f *Fleet) askPlanUsage(ctx context.Context, agent string, ask func(context
 		return
 	}
 	f.planUsage.record(agent, answer)
+	f.observePlanDays()
+}
+
+// observePlanDays records the newest reading the holder keeps for each provider
+// in the daily-share ledger. The holder resolves answers that arrive out of
+// order, newest wins; observing the raw answer would let a child's older figure
+// move the ledger backwards and lift a used day's hold.
+func (f *Fleet) observePlanDays() {
+	if f.planDays == nil {
+		return
+	}
+	now := f.now()
+	for _, entry := range f.planUsage.list(now).Providers {
+		f.planDays.observe(entry, now)
+	}
 }
 
 // planUsageChild is one running project child and a session to ask it through.

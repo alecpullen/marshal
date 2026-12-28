@@ -218,6 +218,20 @@ class BridgeClient {
     body: request,
   );
 
+  /// POST /api/threads/{id}/ready/{card}/crew: who builds and reviews one plan
+  /// of a card that was not pressed.
+  Future<Thread> chooseThreadCrew(
+    String id,
+    String card,
+    ThreadCrewRequest request,
+  ) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}'
+    '/ready/${Uri.encodeComponent(card)}/crew',
+    Thread.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
   /// POST /api/threads/{id}/ready/{card}/close: puts the card away, so the
   /// talk goes on.
   Future<Thread> closeThreadReady(String id, String card) => _objectOf(
@@ -1611,6 +1625,17 @@ class BridgeClient {
   /// session's host answers it; the bridge keeps no cache.
   Future<ProviderUsageAnswer> planUsage() =>
       _objectOf('/api/models/usage', ProviderUsageAnswer.fromJson);
+
+  /// POST /api/models/usage/share: a person's choice about today's share of a
+  /// provider's plan. The answer is the held readings with their days.
+  Future<ProviderUsageAnswer> chooseProviderShare(
+    ProviderShareRequest request,
+  ) => _objectOf(
+    '/api/models/usage/share',
+    ProviderUsageAnswer.fromJson,
+    method: 'POST',
+    body: request,
+  );
 
   /// PUT /api/budgets: writes the caps to the user's global config and
   /// answers the report the engine stored, which may clamp what was sent.
@@ -3037,6 +3062,23 @@ class BridgeClient {
     }
     if (!response.ok) throw bridgeFailure(response.status, response.body);
     return FactoryItemOverview.fromJson(_object(response));
+  }
+
+  /// GET /api/factory/items/{id}/plan-check: the names the item's plan uses
+  /// that its target branch does not have. A daemon older than the route
+  /// answers its mux's plain 404, which reads as null.
+  Future<FactoryPlanCheck?> factoryPlanCheck(String id) async {
+    try {
+      return await _objectOf(
+        '/api/factory/items/${Uri.encodeComponent(id)}/plan-check',
+        FactoryPlanCheck.fromJson,
+      );
+    } on BridgeFailure catch (failure) {
+      if (failure.status != 404 || failure.message == _unknownFactoryItem) {
+        rethrow;
+      }
+      return null;
+    }
   }
 
   /// GET /api/factory/items/{id}/usage: the item's measured cost, token,

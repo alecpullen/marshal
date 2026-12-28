@@ -16,11 +16,11 @@ import 'expected_checks.dart';
 import 'factory_change.dart';
 import 'factory_hold.dart' show CallerState;
 import 'factory_priority.dart';
+import 'crew_choices.dart';
 import 'fleet_store.dart' show describeFailure;
 import 'floor_model.dart' show isMergedToday;
 import 'merge_phase.dart';
 import 'merge_target.dart';
-import 'model_choices.dart';
 import 'plan_progress.dart';
 import 'work_item_model.dart' show WorkItemSourceRefresh, commandOutcomeOf;
 
@@ -512,6 +512,11 @@ class FactoryStore extends ChangeNotifier {
   List<String> get hosts =>
       List.unmodifiable([for (final owner in _hosts.hosts) owner.name]);
 
+  /// Whether the hosts have been listed and [host] is not one of them, so
+  /// nothing of it will ever be read.
+  bool isUnknownHost(String host) =>
+      _hosts.discovered && _ownerOf(host) == null;
+
   /// The items every host reported, or one host's, or one project's.
   ///
   /// The bridge's order is kept: it is the order the factory screen sorts, and
@@ -686,6 +691,25 @@ class FactoryStore extends ChangeNotifier {
       return Future.error(StateError('The host $host is not known.'));
     }
     return owner.client.factoryItemOverview(id);
+  }
+
+  /// What [host]'s daemon found looking for the plan's names in its target
+  /// branch, or null when that daemon does not check plans.
+  Future<FactoryPlanCheck?> readPlanCheck(String host, String id) {
+    final owner = _ownerOf(host);
+    if (owner == null) {
+      return Future.error(StateError('The host $host is not known.'));
+    }
+    return owner.client.factoryPlanCheck(id);
+  }
+
+  /// What [host] offers as a builder or a reviewer.
+  Future<CrewChoices> readCrewChoices(String host, {String? root}) {
+    final owner = _ownerOf(host);
+    if (owner == null) {
+      return Future.error(StateError('The host $host is not known.'));
+    }
+    return loadCrewChoices(owner.client, root: root);
   }
 
   /// The last usage read for [id] on [host], or null when none has arrived.
@@ -2264,8 +2288,16 @@ class FactoryStore extends ChangeNotifier {
   // `client/` (F1's boundary), and a command is built here where the wire is.
 
   /// Approves a draft and starts it.
-  Future<FactoryItem> approve(String host, String id) =>
-      command(host, id, _command({'kind': 'approve'}));
+  Future<FactoryItem> approve(
+    String host,
+    String id, {
+    bool rethrowConflict = false,
+  }) => command(
+    host,
+    id,
+    _command({'kind': 'approve'}),
+    rethrowConflict: rethrowConflict,
+  );
 
   /// Answers the decision the item is blocked on.
   Future<FactoryItem> answerDecision(
@@ -2761,8 +2793,17 @@ class FactoryStore extends ChangeNotifier {
   ///
   /// Destructive and not undoable, so the screen confirms it first. [reason] is
   /// optional and travels with the `discarded` history event.
-  Future<FactoryItem> discard(String host, String id, {String reason = ''}) =>
-      command(host, id, _command({'kind': 'discard', 'reason': reason}));
+  Future<FactoryItem> discard(
+    String host,
+    String id, {
+    String reason = '',
+    bool rethrowConflict = false,
+  }) => command(
+    host,
+    id,
+    _command({'kind': 'discard', 'reason': reason}),
+    rethrowConflict: rethrowConflict,
+  );
 
   /// Discards several drafts in one all-or-nothing request (factory-authoring 1
   /// D3), which is how a draft that others need is thrown away together with
@@ -2840,6 +2881,19 @@ class FactoryStore extends ChangeNotifier {
       'kind': 'set_review',
       'review': {'skipIfClean': skipIfClean},
     }),
+    rethrowConflict: true,
+  );
+
+  /// Sets who builds and who reviews a draft, with the `set_crew` command.
+  /// Only a person may choose it; a refusal is thrown so the picker can say it.
+  Future<FactoryItem> setCrew(
+    String host,
+    String id,
+    FactoryCrewCommand crew,
+  ) => command(
+    host,
+    id,
+    _command({'kind': 'set_crew', 'crew': crew.toJson()}),
     rethrowConflict: true,
   );
 

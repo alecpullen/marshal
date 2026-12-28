@@ -189,6 +189,7 @@ func (s *Server) modelsRoutes() {
 	s.mux.HandleFunc("GET /api/models/templates", s.modelsTemplates)
 	s.mux.HandleFunc("POST /api/models/probe", s.modelsProbe)
 	s.mux.HandleFunc("GET /api/models/usage", s.modelsUsage)
+	s.mux.HandleFunc("POST /api/models/usage/share", s.modelsUsageShare)
 	s.mux.HandleFunc("GET /api/models/providers/{name}/sign-in", s.modelsSignIn)
 	s.mux.HandleFunc("POST /api/models/providers/{name}/sign-in", s.modelsSignIn)
 	s.mux.HandleFunc("DELETE /api/models/providers/{name}/sign-in", s.modelsSignIn)
@@ -251,5 +252,91 @@ func (s *Server) modelsUsage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeRaw(w, raw)
+	var answer contract.ProviderUsageAnswer
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		// An answer this bridge cannot read is relayed as it is today.
+		writeRaw(w, raw)
+		return
+	}
+	s.fleet.planUsage.record(planUsageControl, answer)
+	s.fleet.observePlanDays()
+	writeJSON(w, http.StatusOK, s.fleet.providerUsageDays(answer))
+}
+
+// providerShareSettings reads the host's factory settings, or the zero value
+// when there is no factory store to read them from.
+func (f *Fleet) providerShareSettings() FactoryHostSettings {
+	if f == nil || f.factory == nil || f.factory.store == nil {
+		return FactoryHostSettings{}
+	}
+	settings, _, err := f.factory.store.HostSettings()
+	if err != nil {
+		return FactoryHostSettings{}
+	}
+	return settings
+}
+
+// providerUsageDays answers the readings with how each provider's plan is
+// spread over its days. On comes from the host's settings and Used from the
+// rule an ordinary turn is held by.
+func (f *Fleet) providerUsageDays(answer contract.ProviderUsageAnswer) contract.ProviderUsageAnswer {
+	if f == nil || f.planDays == nil {
+		return answer
+	}
+	settings := f.providerShareSettings()
+	now := f.now()
+	for n := range answer.Providers {
+		provider := answer.Providers[n].Provider
+		if provider == "" {
+			continue
+		}
+		day, ok := f.planDays.day(provider, now)
+		if !ok {
+			continue
+		}
+		day.On = settings.ProviderBudgets[provider].DailyShare
+		day.Used = day.On && providerShareUsed(day)
+		answer.Providers[n].Day = &day
+	}
+	return answer
+}
+
+// modelsUsageShare answers POST /api/models/usage/share: a person's choice
+// about today's share of a provider's plan. It is refused to an agent, and a
+// provider with no daily share or no plan window is a 400 with a sentence.
+func (s *Server) modelsUsageShare(w http.ResponseWriter, r *http.Request) {
+	if s.threadReadyRefusesAgent(w, r) {
+		return
+	}
+	var body contract.ProviderShareRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	switch body.Action {
+	case contract.ProviderShareMore, contract.ProviderShareIgnore, contract.ProviderShareBack:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("unknown action %q, want more, ignore or back", body.Action),
+		})
+		return
+	}
+	if body.Provider == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "provider is required"})
+		return
+	}
+	settings := s.fleet.providerShareSettings()
+	if budget, ok := settings.ProviderBudgets[body.Provider]; !ok || !budget.DailyShare {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("provider %q has no daily share", body.Provider),
+		})
+		return
+	}
+	now := s.fleet.now()
+	if s.fleet.planDays == nil || !s.fleet.planDays.choose(body.Provider, body.Action, now) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("provider %q has no plan window to spread", body.Provider),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.fleet.providerUsageDays(s.fleet.planUsage.list(now)))
 }

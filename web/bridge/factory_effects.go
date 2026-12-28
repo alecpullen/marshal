@@ -82,6 +82,9 @@ type factoryEffects struct {
 	// no worker checkout holds (design D6, fresh-ci-run). Nil uses the home's
 	// own git; a test states the tree through this seam.
 	freshTree func(ctx context.Context, item FactoryItem, head string) (string, error)
+	// mergedTarget answers whether a new head is only a clean merge of the
+	// item's target into the old one. Nil uses git's MergedTarget.
+	mergedTarget func(ctx context.Context, item FactoryItem, oldHead, newHead string) bool
 	// freshCommit pushes the empty commit that starts a fresh run on a forge that offers
 	// none. Nil uses the home's own git; a test states the pushed head through this seam.
 	freshCommit func(ctx context.Context, item FactoryItem, head, effectID string) (newHead, tree string, err error)
@@ -619,6 +622,9 @@ func (f *factoryEffects) Observe(ctx context.Context, item FactoryItem) (Factory
 			}
 			o.BaseAdvance, o.BaseUnproven = f.baseAdvance(ctx, item, p, o.RemoteHead)
 			o.HeadAdvance = f.headAdvance(ctx, item, p, o.RemoteHead)
+			if advance := o.HeadAdvance; advance != nil {
+				o.HeadMergedTarget = f.headMergedTarget(ctx, item, advance.From, advance.To)
+			}
 		}
 	} else if item.Branch != "" {
 		p, e := forge.FindFactoryPR(ctx, repo, item.Branch, factoryPRBase(item), cred)
@@ -1493,8 +1499,25 @@ func (f *factoryEffects) freshRun(ctx context.Context, item FactoryItem, e Facto
 		return out, fmt.Errorf("%w: fresh run tree is empty", ErrFactoryUncertain)
 	}
 	out.TreeSHA = tree
+	if factoryRoundReviewCovers(item, r) && r.Review != nil && f.headMergedTarget(ctx, item, r.HeadSHA, run.HeadSHA) {
+		out.Report = &FactoryReport{
+			OperationID:      e.ID,
+			Outcome:          "complete",
+			BaseSHA:          r.BaseSHA,
+			HeadSHA:          r.Review.HeadSHA,
+			InputsAccessible: true,
+			Summary:          "the fresh run merged the target branch without changing the item's own patches",
+		}
+	}
 	out.Confirmed = true
 	return out, nil
+}
+
+func (f *factoryEffects) headMergedTarget(ctx context.Context, item FactoryItem, oldHead, newHead string) bool {
+	if f.mergedTarget != nil {
+		return f.mergedTarget(ctx, item, oldHead, newHead)
+	}
+	return f.git != nil && f.git.MergedTarget(ctx, item, oldHead, newHead, factoryPRBase(item))
 }
 
 // freshRunSkipped records every failed check of the round that has no re-run

@@ -14,7 +14,8 @@ import (
 // question, recovery, worker_failed, invalid_result, exhausted, no_progress,
 // not_converging, nothing_to_repair, conflict, restack_conflict,
 // need_conflict, need_failed, ci_unavailable, retarget_unavailable,
-// repeated_failure and delivery_decision — with the two exceptions noted below.
+// repeated_failure, delivery_decision and stalled — with the two exceptions
+// noted below.
 //
 // ci_wait is deliberately absent. The same kind journals two different things:
 // the note that the checks of a pushed head are taking longer than the wait
@@ -57,6 +58,9 @@ var factoryTimelineDecisionKinds = map[string]bool{
 	"retarget_unavailable": true,
 	"repeated_failure":     true,
 	"delivery_decision":    true,
+	// stalled: nothing is moving the item and nothing explains the wait
+	// (factory-stalled-items R4).
+	factoryStalledKind: true,
 	// A pre-push check that failed three times in a row on one round, and one
 	// that could not run at all, are both questions only a person answers: the
 	// implementer is never asked to fix the host (design C4, C5).

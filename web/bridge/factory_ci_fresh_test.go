@@ -394,6 +394,55 @@ func freshTestItem() FactoryItem {
 	return i
 }
 
+func testFreshRunReview(t *testing.T, proven, faults bool, kind, role string) {
+	t.Helper()
+	i, at := parkedDeliveryItem(60)
+	reviewParked(t, &i, at)
+	if faults {
+		i.Rounds[0].Review.Findings = []ReviewFinding{{Severity: "should-fix", Title: "Handle empty input"}}
+	}
+	i, e, err := AdvanceFactory(i, staleFailureObservation(i, "old-main", "main-now", "7", "https://ci.example/failed/7"), at.Add(time.Minute))
+	if err != nil || e == nil || e.Kind != "freshrun" {
+		t.Fatalf("effect=%+v err=%v, want a fresh run", e, err)
+	}
+	f := &freshForge{factoryForgeCore: &factoryForgeCore{}, run: FactoryFreshRun{HeadSHA: "merged-head", BaseSHA: "main-now"}}
+	effects := &factoryEffects{
+		openForge: openForgeWith(f, f),
+		freshTree: func(context.Context, FactoryItem, string) (string, error) { return "merged-tree", nil },
+		mergedTarget: func(_ context.Context, _ FactoryItem, old, newHead string) bool {
+			if old != "head" || newHead != "merged-head" {
+				t.Fatalf("unexpected merge proof heads: %q, %q", old, newHead)
+			}
+			return proven
+		},
+	}
+	out, err := effects.Execute(context.Background(), i, *e)
+	if err != nil || (out.Report != nil) != proven {
+		t.Fatalf("report=%+v err=%v, proven=%v", out.Report, err, proven)
+	}
+	i, err = CompleteFactoryEffect(i, e.ID, out, at.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if factoryRoundReviewed(i, i.Rounds[0]) != (proven && !faults) {
+		t.Fatal("unexpected readiness of review after fresh run")
+	}
+	_, e, err = AdvanceFactory(i, ciObservation(i, "passed"), at.Add(3*time.Minute))
+	if err != nil || e == nil || e.Kind != kind || e.WorkerRole != role {
+		t.Fatalf("effect=%+v err=%v, want %s/%s", e, err, kind, role)
+	}
+}
+
+func TestFactoryFreshRunCarriesTheReview(t *testing.T) {
+	testFreshRunReview(t, true, false, "set_ready", "")
+}
+func TestFactoryFreshRunWithFaultsGoesToTheImplementer(t *testing.T) {
+	testFreshRunReview(t, true, true, "resume", "implementer")
+}
+func TestFactoryFreshRunNotProvenIsReviewed(t *testing.T) {
+	testFreshRunReview(t, false, false, "review", "reviewer")
+}
+
 // TestFactoryFreshRunEffectAsksForAFreshRunNotAReRun proves the fresh-run
 // effect asks the forge for a fresh run of the item's head and never for a
 // re-run of the failed report, and journals the head the means pushed.

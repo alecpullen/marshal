@@ -83,6 +83,38 @@ func TestFactoryAdoptedHeadIsNotStoppedAgainByTheReadyStep(t *testing.T) {
 	}
 }
 
+func testAdoptedTargetMerge(t *testing.T, carried, proven bool, kind, role string) {
+	t.Helper()
+	d := adoptReadyDriver(t)
+	if carried {
+		d.head, d.pushed = "restacked-head", "restacked-head"
+		d.i.PRs[0].HeadSHA = d.head
+		r := &d.i.Rounds[0]
+		r.HeadSHA, r.CarriedReviewFrom, r.CI = d.head, "head", passedCI(d.head)
+	}
+	obs := forwardHead(d, "forward-head")
+	obs.HeadMergedTarget = proven
+	got, e, err := AdvanceFactory(d.i, obs, d.now)
+	if err != nil || e == nil || e.Kind != kind || e.WorkerRole != role || e.ExpectedHead != "forward-head" {
+		t.Fatalf("effect=%+v state=%s err=%v, want %s/%s on the adopted head", e, got.State, err, kind, role)
+	}
+	if proven && got.Rounds[0].CarriedReviewFrom != "head" {
+		t.Fatalf("carried from %q, want original review head", got.Rounds[0].CarriedReviewFrom)
+	}
+}
+
+func TestFactoryAdoptedTargetMergeKeepsItsReview(t *testing.T) {
+	testAdoptedTargetMerge(t, false, true, "set_ready", "")
+}
+
+func TestFactoryAdoptedTargetMergeAfterACarriedReviewKeepsIt(t *testing.T) {
+	testAdoptedTargetMerge(t, true, true, "set_ready", "")
+}
+
+func TestFactoryAdoptedPushIsStillReviewed(t *testing.T) {
+	testAdoptedTargetMerge(t, false, false, "spawn", "reviewer")
+}
+
 // TestFactoryAdoptedHeadWithACarriedReviewIsReviewedAgain: a restack or update
 // carries the review it replayed onto the new base, but an adoption adopts a head
 // pushed outside the factory whose patches no review has read. Moving the round

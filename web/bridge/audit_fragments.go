@@ -57,6 +57,8 @@ var auditFragments = map[string]auditFragment{
 			"rank":                       "reordered",
 			"set_priority":               "changed the priority of",
 			"set_review":                 "changed the review choice of",
+			"change_decision":            "changed a decision of",
+			"set_crew":                   "changed who works on",
 			"set_edges":                  "changed the dependencies of",
 			"link_pr":                    "linked a pull request to",
 			"refresh_pr_evidence":        "refreshed the pull request evidence of",
@@ -123,6 +125,9 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/factory/pause":                       {Fragment: "paused the factory"},
 	"POST /api/factory/resume":                      {Fragment: "resumed the factory"},
 
+	// Models: a person's choice about today's share of a provider's plan.
+	"POST /api/models/usage/share": {Fragment: "changed today's share of a provider"},
+
 	// Hosts and the daemon.
 	"POST /api/hosts":                  {Fragment: "added a host"},
 	"DELETE /api/hosts/{name}":         {Fragment: "removed a host"},
@@ -147,6 +152,7 @@ var auditFragments = map[string]auditFragment{
 			"drafts": "submitted a thread's plans as drafts",
 		},
 	},
+	"POST /api/threads/{id}/ready/{card}/crew":  {Fragment: "chose who works on a thread's plan"},
 	"POST /api/threads/{id}/ready/{card}/close": {Fragment: "closed a thread's card"},
 	// The host forward route is one subtree pattern with no method: a
 	// forwarded request is recorded under the method it arrived with.

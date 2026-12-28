@@ -408,7 +408,7 @@ func TestPoolRouteSkipsAPausedAgent(t *testing.T) {
 	c := NewFactoryController(nil, nil, clock.now)
 	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
 	routes := agentScheduleRoutes()
-	capacity := c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), clock.now())
+	capacity := c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), normalTier(), clock.now())
 	if capacity["agent:claude"].Until.IsZero() {
 		t.Fatalf("the agent's capacity after its pause is %+v, want its pause until", capacity["agent:claude"])
 	}
@@ -425,13 +425,13 @@ func TestPoolRouteSkipsAPausedAgentModel(t *testing.T) {
 	c := NewFactoryController(nil, nil, clock.now)
 	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude/haiku", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
 	routes := agentScheduleRoutes()
-	capacity := c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), clock.now())
+	capacity := c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), normalTier(), clock.now())
 	route, _, ok := factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
 	if !ok || route.Model != "beta/model" {
 		t.Fatalf("selected %+v/%v, want the model while the agent's model is paused", route, ok)
 	}
 	clock.advance(2*time.Minute + time.Second)
-	capacity = c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), clock.now())
+	capacity = c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), normalTier(), clock.now())
 	route, _, ok = factorySelectPoolRoute(plannedInOrder(routes), capacity, clock.now())
 	if !ok || route.Model != "agent:claude/haiku" {
 		t.Fatalf("after the model's pause lifted selected %+v/%v, want the agent route", route, ok)
@@ -446,7 +446,7 @@ func TestPoolRouteSkipsAnAgentAtItsPlanThreshold(t *testing.T) {
 	c := NewFactoryController(nil, nil, clock.now)
 	c.SetPlanUsage(usage.seam())
 	routes := agentScheduleRoutes()
-	capacity := c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), clock.now())
+	capacity := c.factoryPoolCapacityFor(routes, nil, agentScheduleSettings(), normalTier(), clock.now())
 	if !capacity["agent:claude"].Held {
 		t.Fatalf("the agent's capacity at 98%% is %+v, want it held", capacity["agent:claude"])
 	}
@@ -463,13 +463,18 @@ func TestPoolWaitNamesThePausedAgent(t *testing.T) {
 	c := NewFactoryController(nil, nil, clock.now)
 	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "agent:claude", RetryAfter: 2 * time.Minute, Cause: errors.New("HTTP 429")})
 	c.pauseProvider("", &FactoryProviderLimitedError{Provider: "beta", RetryAfter: 10 * time.Minute, Cause: errors.New("HTTP 429")})
-	provider, until, waiting := c.poolProviderWait(agentScheduleRoutes(), clock.now())
+	provider, until, waiting := c.poolProviderWait(agentScheduleRoutes(), FactoryItem{}, clock.now())
 	if !waiting || provider != "agent:claude" {
 		t.Fatalf("wait = %q, %v, %v; want the paused agent", provider, until, waiting)
 	}
 	if !until.After(clock.now()) || until.After(clock.now().Add(3*time.Minute)) {
 		t.Fatalf("the agent's wait lifts at %v, want about two minutes from now", until)
 	}
+}
+
+// normalTier is the tier an ordinary turn runs at, for a host with no items.
+func normalTier() func() string {
+	return func() string { return contract.FactoryPriorityNormal }
 }
 
 // agentChoiceSettings is the pooled host with an agent route in front of a

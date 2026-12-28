@@ -1204,6 +1204,31 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 	}
+	if cmd.Kind == "change_decision" {
+		// A change the plan does not follow yet needs the thread that wrote the
+		// draft to bring it up to date. A change back to the decision's own
+		// answer needs no thread: it only withdraws a waiting change. An answer
+		// the controller refuses as input (empty or too long) is left for it to
+		// refuse.
+		if c := cmd.DecisionChange; c != nil && item.Draft.Brief != nil {
+			if answer := strings.TrimSpace(c.Answer); answer != "" && len(answer) <= factoryBriefTextLimit {
+				for _, d := range item.Draft.Brief.Decisions {
+					if d.ID == strings.TrimSpace(c.ID) &&
+						answer != strings.TrimSpace(d.Answer) &&
+						!a.factoryThreadCanUpdate(item) {
+						return FactoryItem{}, fmt.Errorf("%w: this draft has no open thread to update its plan. Ask its author for the change", ErrFactoryConflict)
+					}
+				}
+			}
+		}
+	}
+	if cmd.Kind == "set_crew" {
+		conf, err := a.factoryResolveCrew(ctx, item, cmd.Crew, requestActor(ctx))
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.CrewFreeze = conf
+	}
 	if cmd.Kind == "revision_follow_up_confirm" {
 		// A follow-up becomes a normal factory draft, so it passes the same
 		// preflight every handoff does before the journal records its intent.
@@ -1631,7 +1656,7 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 		// (factory-authoring 2 D3). It is the same route, so a client checks
 		// the exact call it is about to make.
 		if factoryDryRunAsked(r) {
-			factoryWriteDryRun(w, api, body, body.RequestID, nil)
+			factoryWriteDryRun(w, api, body, body.RequestID, nil, nil)
 			return
 		}
 		replay := false

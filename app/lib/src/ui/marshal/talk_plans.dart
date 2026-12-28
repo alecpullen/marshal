@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import '../../model/crew_choices.dart';
 import '../../model/thread_press.dart';
+import '../factory/crew_rows.dart';
 import '../kit/kit.dart';
 
 /// The card that approves a thread's plans (marshal-threads T26 to T29),
@@ -33,6 +35,9 @@ class TalkPlans extends StatefulWidget {
 }
 
 class _TalkPlansState extends State<TalkPlans> {
+  /// The plans of a card of several whose pickers are shown.
+  final _crewOpen = <String>{};
+
   /// Whether this card took the place of one the person could see.
   bool _replaced = false;
 
@@ -42,7 +47,7 @@ class _TalkPlansState extends State<TalkPlans> {
     final same =
         old.card.id == widget.card.id &&
         old.card.fingerprint == widget.card.fingerprint;
-    if (!same) _replaced = true;
+    if (!same && !widget.press.takeOwnChange()) _replaced = true;
   }
 
   ThreadReady get _card => widget.card;
@@ -154,6 +159,74 @@ class _TalkPlansState extends State<TalkPlans> {
       (_card.press != ThreadReadyPress.threadPressStart ||
           (plan.started ?? false));
 
+  /// Who builds and reviews each plan, as the daemon says, with a way to
+  /// change it while the card can still be pressed. A card of several plans
+  /// says each in a line, so it does not grow to a page.
+  List<Widget> _crews(
+    BuildContext context,
+    ThreadReady card,
+    ThreadPress press,
+  ) {
+    final e = Ember.of(context);
+    final several = card.plans.length > 1;
+    Widget rows(ThreadReadyPlan plan, FactoryOverviewCrew crew) => CrewRows(
+      key: ValueKey('crew/${card.id}/${plan.key}'),
+      crew: crew,
+      choices: press.crewChoices,
+      onChoose: !widget.live || press.lost
+          ? null
+          : (command) => press.chooseCrew(widget.card, plan.key, command),
+    );
+    return [
+      for (final plan in card.plans)
+        if (plan.crew case final crew?)
+          if (!several) ...[
+            const SizedBox(height: Space.s12),
+            Text('Who does it', style: e.body),
+            const SizedBox(height: Space.s6),
+            rows(plan, crew),
+          ] else ...[
+            const SizedBox(height: Space.s12),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(plan.title, style: e.body),
+                      Text(
+                        '${crewRoleName(crew.implementer)} builds, '
+                        '${crewRoleName(crew.reviewer)} reviews',
+                        style: e.small.tint(e.muted),
+                      ),
+                      if ((crew.problem ?? '').trim().isNotEmpty)
+                        Text(
+                          'Cannot run now: ${crew.problem}',
+                          style: e.small.tint(e.warn),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: Space.s12),
+                Btn(
+                  _crewOpen.contains(plan.key) ? 'Done' : 'Who does it',
+                  semanticLabel:
+                      '${_crewOpen.contains(plan.key) ? 'Done with' : 'Who does'} '
+                      '${plan.title}',
+                  onTap: () => setState(
+                    () => _crewOpen.remove(plan.key) || _crewOpen.add(plan.key),
+                  ),
+                ),
+              ],
+            ),
+            if (_crewOpen.contains(plan.key)) ...[
+              const SizedBox(height: Space.s8),
+              rows(plan, crew),
+            ],
+          ],
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final press = widget.press;
@@ -237,7 +310,7 @@ class _TalkPlansState extends State<TalkPlans> {
               // The daemon refuses to approve under settings that moved.
               lines.add(
                 "The project's settings changed, so the rest cannot be started "
-                'from here. Approve the drafts on the Work page, or put the '
+                'from here. Review the drafts on the Work page, or put the '
                 'rest away and ask Marshal to show them again.',
               );
             } else {
@@ -282,7 +355,9 @@ class _TalkPlansState extends State<TalkPlans> {
                 );
               }
             }
-            if (!starting) lines.add('Approve them on the Work page.');
+            if (!starting) {
+              lines.add('Review them on the Work page to approve them.');
+            }
           case ThreadReadyState.threadReadyClosed:
             attention = false;
             title = 'Plans put away';
@@ -334,6 +409,9 @@ class _TalkPlansState extends State<TalkPlans> {
           notes: notes,
           actions: actions,
           quiet: quiet,
+          details: card.state == ThreadReadyState.threadReadyOpen
+              ? _crews(context, card, press)
+              : const [],
           busy: !press.busy
               ? null
               : switch (press.pressing) {

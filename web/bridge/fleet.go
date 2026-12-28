@@ -289,6 +289,8 @@ type Fleet struct {
 	// stateDir is where git mirrors and agent working trees live, and the
 	// host directory every state mount binds under.
 	stateDir string
+	// planDays is the ledger of what each provider's week or month used by day.
+	planDays *planDays
 	// coordinator is the server's coordinator service, set when its store
 	// opens. It lets a project child's root be recognised as a coordinator
 	// task's own working directory before the child is built (D1). Atomic
@@ -644,6 +646,12 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 			return f.planUsage.list(f.now())
 		},
 		refresh: f.RefreshPlanUsage,
+		day: func(provider string) (contract.ProviderDay, bool) {
+			if f.planDays == nil {
+				return contract.ProviderDay{}, false
+			}
+			return f.planDays.day(provider, f.now())
+		},
 	})
 	// The requests now in flight on a capped profile are read from the shared
 	// slot lease state, so a health read reports them rather than inferring
@@ -732,7 +740,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 	f := &Fleet{
 		ws: ws, marshalBin: marshalBin, agentEnv: agentEnv,
 		buildVersion: buildVersion,
-		fleetLog:     NewEventLog(), live: newLiveState(),
+		fleetLog:     newBootEventLog(), live: newLiveState(),
 		runtimes:     make(map[string]*agentRuntime),
 		sessionAgent: make(map[string]string),
 		orphans:      make(map[string][]string), reconciled: make(map[string]bool),
@@ -740,6 +748,7 @@ func NewFleet(ws *Workspace, marshalBin string, agentEnv map[string]string, stat
 		lifecycles:   make(map[string]*lifecycleEntry),
 		rec:          recoveryQueue{admitted: make(chan struct{})},
 		stateDir:     stateDir,
+		planDays:     openPlanDays(stateDir, time.Local),
 		audit:        NewAuditLog(stateDir),
 		limits:       limits,
 		done:         make(chan struct{}),
@@ -1446,7 +1455,7 @@ func (f *Fleet) startRuntime(ctx context.Context, a Agent) (*agentRuntime, error
 	}
 	reg := NewRegistry(child)
 	reg.RootCwd = a.Project
-	log := NewEventLog()
+	log := newBootEventLog()
 	Attach(log, child, reg)
 
 	rt := &agentRuntime{id: a.ID, root: a.Project, profile: a.Profile,

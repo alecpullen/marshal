@@ -350,14 +350,14 @@ class FleetStore extends ChangeNotifier {
 
   /// Whether [host] answers now, for a conversation's status line: a host
   /// that is live, still being found (connecting) or merely quiet (stale —
-  /// its connection stands), or a host the Studio has not listed yet, counts
-  /// as answering. Only a host that has stopped answering — unreachable or
-  /// refused by the proxy — does not.
+  /// its connection stands) counts, as does a host whose proxy refused it
+  /// (signed out: a refusal is an answer, and its own screen says so) and one
+  /// the Studio has not listed yet. Only a host that has stopped answering —
+  /// unreachable — does not.
   bool hostAnswers(String host) {
     final view = hosts.where((each) => each.name == host).firstOrNull;
     if (view != null) return view.answers;
-    final r = reach(host);
-    return r != HostReach.unreachable && r != HostReach.unauthorized;
+    return reach(host) != HostReach.unreachable;
   }
 
   /// When [host] last said anything, or null when it never has.
@@ -730,6 +730,7 @@ class FleetStore extends ChangeNotifier {
       }),
       gaps: stream.gaps.listen((_) {
         if (_disposed || !_isCurrentOwner(owner)) return;
+        _missed(owner.name);
         unawaited(refresh(owner.name));
       }),
       state: stream.state,
@@ -772,8 +773,26 @@ class FleetStore extends ChangeNotifier {
     wiring.streamState = now;
     if ((now == StreamState.live && before != StreamState.live) ||
         (now == StreamState.stopped && (wiring.bootstrap?.isActive ?? false))) {
+      if (now == StreamState.live) {
+        if (wiring.wasLive) _missed(host);
+        wiring.wasLive = true;
+      }
       unawaited(refresh(host));
     }
+  }
+
+  /// The stream may have lost deltas that only say to read something again.
+  /// The snapshot does not carry what those name, so each is treated as having
+  /// moved.
+  void _missed(String host) {
+    _state(host)
+      ..threadsSeq += 1
+      ..marshalWatchSeq += 1
+      ..schedulesSeq += 1;
+    for (final listener in [..._schedulesListeners]) {
+      listener(host);
+    }
+    notifyListeners();
   }
 
   /// Applies one event from [host]'s stream.
@@ -1395,7 +1414,8 @@ class _HostState {
 /// The listeners one host's stream has in the store.
 class _HostWiring {
   _HostWiring({required this.events, required this.gaps, required this.state})
-    : streamState = state.value;
+    : streamState = state.value,
+      wasLive = state.value == StreamState.live;
 
   final StreamSubscription<StreamEvent> events;
   final StreamSubscription<void> gaps;
@@ -1409,6 +1429,9 @@ class _HostWiring {
 
   /// The stream's state as of the last notification.
   StreamState streamState;
+
+  /// Whether the stream has been live, so that the next time is a return.
+  bool wasLive;
 
   /// Fallback for a fleet stream that has not sent its first line.
   Timer? bootstrap;
@@ -1540,11 +1563,9 @@ class HostView {
   bool get live => reach.name == 'live';
 
   /// Whether the host answers now for a conversation's status line: live,
-  /// still being found (connecting) or quiet (stale — its connection stands).
-  bool get answers => switch (reach) {
-    HostReach.live || HostReach.connecting || HostReach.stale => true,
-    HostReach.unreachable || HostReach.unauthorized => false,
-  };
+  /// still being found (connecting), quiet (stale — its connection stands) or
+  /// signed out (unauthorized — it answered, with a refusal).
+  bool get answers => reach != HostReach.unreachable;
 
   /// Whether the operator's proxy refused the request for it. A refusal is not
   /// a silence: a screen names the host and says the page is signed out.

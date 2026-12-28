@@ -827,6 +827,38 @@ func (s *Server) factoryItemOverviewRoute(api FactoryAPI) {
 		if e := factoryOverviewInFlightEffect(item); e != nil && e.Kind == "implement" {
 			live = concrete.factoryLiveStepWork(r.Context(), item)
 		}
-		writeJSON(w, http.StatusOK, factoryOverview(item, live, waiting, since, now))
+		overview := factoryOverview(item, live, waiting, since, now)
+		_, conf := factoryItemPlan(item)
+		repoID, root := conf.RepoID, conf.ProjectRoot
+		if repoID == "" {
+			repoID = item.RepoID
+		}
+		if root == "" {
+			root = item.ProjectRoot
+		}
+		var defaults *FactoryConfig
+		if d, err := concrete.factoryCrewDefaults(repoID, root); err == nil {
+			defaults = &d
+		}
+		var pools []FactoryProviderPool
+		if concrete.store != nil {
+			if settings, _, err := concrete.store.HostSettings(); err == nil {
+				pools = settings.ProviderPools
+			}
+		}
+		overview.Crew = factoryOverviewCrew(item, conf, defaults, pools)
+		if item.State == "draft" && item.Draft.Brief != nil && len(item.Draft.Brief.Decisions) > 0 {
+			overview.DecisionsChange = concrete.factoryThreadCanUpdate(item)
+		}
+		if item.State == "draft" && overview.Crew != nil {
+			cctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			err := concrete.factoryValidateRoutes(cctx, conf)
+			cancel()
+			if refusal, ok := factoryRefusalOf(err); ok {
+				overview.Crew.Problem = refusal.Reason
+				overview.Crew.ProblemField = refusal.Field
+			}
+		}
+		writeJSON(w, http.StatusOK, overview)
 	})
 }

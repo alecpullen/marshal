@@ -28,6 +28,12 @@ const (
 	FactoryNotWaitedChosen  = contract.FactoryNotWaitedChosen
 )
 
+// The brief decision sources, from contract.
+const (
+	FactoryBriefAssumed  = contract.FactoryBriefAssumed
+	FactoryBriefAnswered = contract.FactoryBriefAnswered
+)
+
 type (
 	// FactorySubagentOverrides is contract.FactorySubagentOverrides.
 	FactorySubagentOverrides = contract.FactorySubagentOverrides
@@ -149,6 +155,27 @@ type (
 	FactoryPlanMatch = contract.FactoryPlanMatch
 	// FactoryReviewCommand is contract.FactoryReviewCommand.
 	FactoryReviewCommand = contract.FactoryReviewCommand
+	// FactoryBrief is contract.FactoryBrief: a draft in plain words, for the
+	// person who approves it.
+	FactoryBrief = contract.FactoryBrief
+	// FactoryBriefDecision is contract.FactoryBriefDecision: one choice the
+	// plan rests on.
+	FactoryBriefDecision = contract.FactoryBriefDecision
+	// FactoryBriefChange is contract.FactoryBriefChange: a person's new answer
+	// to a decision.
+	FactoryBriefChange = contract.FactoryBriefChange
+	// FactoryDecisionChange is contract.FactoryDecisionChange: the payload of
+	// a person's `change_decision` command.
+	FactoryDecisionChange = contract.FactoryDecisionChange
+	// FactoryCrewPick is contract.FactoryCrewPick: who one role of a draft is
+	// given to.
+	FactoryCrewPick = contract.FactoryCrewPick
+	// FactoryCrewCommand is contract.FactoryCrewCommand: the payload of the
+	// `set_crew` command.
+	FactoryCrewCommand = contract.FactoryCrewCommand
+	// FactoryCrewChoice is contract.FactoryCrewChoice: which roles of a draft
+	// a person chose.
+	FactoryCrewChoice = contract.FactoryCrewChoice
 	// FactoryStepReport is contract.FactoryStepReport.
 	FactoryStepReport = contract.FactoryStepReport
 	// FactoryStepCommit is contract.FactoryStepCommit.
@@ -527,6 +554,11 @@ type FactoryObservation struct {
 	// stops the item as it always did. It is bridge-internal and never
 	// serialized.
 	HeadAdvance *FactoryBaseAdvance `json:"-"`
+	// HeadMergedTarget is set with HeadAdvance when git also proved the new head
+	// is only a clean merge of the target branch into the recorded one, so the
+	// review of the recorded head describes it. It is bridge-internal and never
+	// serialized.
+	HeadMergedTarget bool `json:"-"`
 	// Branch is the branch the implementer's checkout has checked out, empty
 	// when HEAD is detached (a rebase detaches it) or the read failed.
 	// InProgress says the checkout is in the middle of a rebase or a merge.

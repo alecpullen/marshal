@@ -197,7 +197,7 @@ func (c *FactoryController) choosePoolRoute(i FactoryItem, kind string, routes [
 	}
 	order := factoryPoolOrderFor(settings, poolName, tier)
 	planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, order, settings.WaitForFullSpeed, c.factoryMaySpill(settings, now))
-	capacity := c.factoryPoolCapacityFor(routes, items, settings, now)
+	capacity := c.factoryPoolCapacityFor(routes, items, settings, func() string { return tier }, now)
 	chosen, extra, found := factorySelectPoolRoute(planned, capacity, now)
 	if !found {
 		return FactoryProviderPoolRoute{}, "", false

@@ -96,6 +96,16 @@ var factoryCommandSurfaces = map[string]factorySurface{
 	"set_review": {
 		StudioOnly: "whether a review is skipped is the person's decision; an agent may only suggest it in the plan",
 	},
+	// change_decision is a person's new answer to a decision the draft rests
+	// on: the decision is the person's, and the plan follows it.
+	"change_decision": {
+		StudioOnly: "the decision is the person's",
+	},
+	// set_crew is who builds and who reviews a draft: the person's choice,
+	// which an agent proposes in the draft it writes.
+	"set_crew": {
+		StudioOnly: "who builds and reviews a draft is the person's choice; an agent proposes one in the draft it writes",
+	},
 
 	// The queue's order, its edges and its tiers. Three commands a person
 	// makes about how work is ordered, each with the tool named for it.

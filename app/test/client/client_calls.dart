@@ -26,6 +26,8 @@ const Map<String, String> clientCalls = {
   'openThread': 'requests only: the fixture runs no agent for a thread',
   'resendThreadMessage':
       'requests only: the fixture runs no agent for a thread',
+  'chooseThreadCrew':
+      'requests only: the live thread fixture has no provider pool to choose',
   'closeThreadReady': 'live/threads_test.dart',
   'pressThreadReady': 'live/threads_test.dart',
   'thread': 'live/threads_test.dart',
@@ -273,6 +275,9 @@ const Map<String, String> clientCalls = {
       'seed',
   'factoryItemOverview':
       'requests only: an overview needs a journal the fixture does not seed',
+  'factoryPlanCheck':
+      'requests only: a plan check needs a repository the fixture does not '
+      'clone',
   'factoryWorkerProgress':
       'requests only: progress needs a factory worker the fixture never '
       'starts',
@@ -410,6 +415,9 @@ const Map<String, String> clientCalls = {
       'requests only: signing out reaches the subscription store the fixture '
       'does not hold',
   'planUsage':
+      'requests only: no screen reads it yet, and a reading needs a provider '
+      'with a usage reader the fixture does not configure',
+  'chooseProviderShare':
       'requests only: no screen reads it yet, and a reading needs a provider '
       'with a usage reader the fixture does not configure',
   'prune':

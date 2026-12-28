@@ -582,6 +582,9 @@ func (s *FactoryStore) Submit(sub factorySubmission, now time.Time) ([]FactoryIt
 		// scheduler reads, and the two are one value reported twice (queue
 		// priority design D5, D6).
 		draft.Priority = resolved.Priority
+		// A choice made before the draft existed travels onto the item beside
+		// the tier, as a single create's does.
+		draft.CrewChoice = resolved.CrewChoice
 		// The attribution rides the append that creates the draft, as a create's
 		// does: a submission is one authenticated call, so every plan it writes
 		// carries its provenance in the same record.

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import '../client/transport.dart';
+import 'crew_choices.dart';
 import 'threads_model.dart';
 
 export '../client/contract.g.dart'
@@ -87,6 +88,60 @@ class ThreadPress extends ChangeNotifier {
         ThreadPressRequest(press: press, fingerprint: card.fingerprint),
       ),
     );
+  }
+
+  /// Whether the card is about to change because the person changed who does
+  /// a plan, asked once: such a card is not news to them.
+  bool takeOwnChange() {
+    final own = _ownChange;
+    _ownChange = false;
+    return own;
+  }
+
+  bool _ownChange = false;
+
+  /// What can build or review a plan on this thread's host.
+  Future<CrewChoices> crewChoices() => loadCrewChoices(_clientFor());
+
+  /// Sets who builds and reviews the plan [key] of [card]. A refusal is thrown
+  /// in words, for the picker to say.
+  Future<void> chooseCrew(
+    ThreadReady card,
+    String key,
+    FactoryCrewCommand crew,
+  ) async {
+    if (_busy || _lost) return;
+    _busy = true;
+    _sends++;
+    _note = null;
+    _ownChange = true;
+    notifyListeners();
+    try {
+      _threads.adopt(
+        host,
+        await _clientFor().chooseThreadCrew(
+          threadId,
+          card.id,
+          ThreadCrewRequest(
+            key: key,
+            fingerprint: card.fingerprint,
+            crew: crew,
+          ),
+        ),
+      );
+    } catch (error) {
+      _ownChange = false;
+      await _reread();
+      if (error is BridgeFailure && error.message == 'invalid_crew') {
+        throw BridgeFailure(error.status, error.reason ?? error.message);
+      }
+      throw BridgeFailure(
+        error is BridgeFailure ? error.status : 0,
+        _words(error),
+      );
+    } finally {
+      _done();
+    }
   }
 
   /// *Keep talking*: puts the card away.

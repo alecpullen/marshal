@@ -54,6 +54,8 @@ String placeTitle(Place place, NavModel nav) => _about(place, nav).$1;
       return ('Library', 'The library opens once a host is connected.');
     case PlaceKind.settings:
       return ('Settings', 'Settings open once a host is connected.');
+    case PlaceKind.review:
+      return ('Review', 'Drafts are reviewed once a host is connected.');
     case PlaceKind.project:
       final id = place.id ?? '';
       final name = _projectName(id, nav);

@@ -8,6 +8,7 @@ import (
 	"marshal/internal/app/session"
 	"marshal/internal/hooks"
 	"marshal/internal/llm/schema"
+	"marshal/internal/redact"
 )
 
 // proposal is the private candidate completion. It is never published as an
@@ -112,17 +113,32 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 	beforeWrites := r.hookWriteCount()
 	p, err := r.assessCompletion(ctx, answer)
 	if err != nil {
+		notes := r.drainHookNotes()
 		if ctx.Err() != nil {
 			return messages, completionAccept, err
 		}
 		// A setup failure under the default warn policy keeps its diagnostic
 		// and lets the completion be accepted instead of failing the turn.
-		warning := "warning: hook setup failed: " + err.Error()
+		warning := "warning: hook setup failed: " + redact.Secrets(err.Error())
+		if len(notes) > 0 {
+			warning = strings.Join(append([]string{warning}, notes...), "\n")
+		}
 		task.Warnings = append(task.Warnings, warning)
 		if r.State != nil {
 			r.State.AddMessage(session.RoleSystem, "harness hook feedback (not a user request):\n"+warning, session.ContentTypePlain)
 		}
 		return messages, completionAccept, nil
+	}
+	// Notes queued while completion hooks ran (workspace changes, comparison
+	// warnings, the diff) belong to this completion decision, not a later
+	// tool event.
+	if notes := r.drainHookNotes(); len(notes) > 0 {
+		noteText := strings.Join(notes, "\n")
+		if strings.TrimSpace(p.Report.Feedback) == "" {
+			p.Report.Feedback = noteText
+		} else {
+			p.Report.Feedback += "\n" + noteText
+		}
 	}
 	changedDuringAssessment := r.hookWriteCount() != beforeWrites
 	if p.Report.Blocked {

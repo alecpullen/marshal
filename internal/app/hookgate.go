@@ -830,6 +830,17 @@ func (g *HookGate) Run(ctx context.Context, entry hooks.Entry, input []byte) (ho
 	projectRoot := g.identityRoot()
 	dir := hookExecDir(execRoot, projectRoot, *fresh)
 	command := fresh.Definition.Command
+	// The reviewed script lives under the identity root, but a worktree-bound
+	// session executes in the active workspace. Resolve the command's relative
+	// script operand against the execution directory so script pinning matches
+	// the operand the backend resolves there; the pinned bytes are still the
+	// reviewed project script contents.
+	script := ev.review.Script
+	if script != "" {
+		if resolved, err := findHookScript(dir, dir, command); err == nil && resolved != "" {
+			script = resolved
+		}
+	}
 	if g.Authorizer == nil {
 		return hooks.Execution{}, errors.New("hook policy authorizer unavailable")
 	}
@@ -870,7 +881,7 @@ func (g *HookGate) Run(ctx context.Context, entry hooks.Entry, input []byte) (ho
 		Command:         command,
 		Dir:             dir,
 		RequiredBackend: g.RequiredBackend,
-		Script:          ev.review.Script,
+		Script:          script,
 		ScriptBytes:     ev.bytes,
 		Input:           input,
 		Environment:     env,

@@ -14,6 +14,7 @@ import (
 	"marshal/internal/hooks"
 	"marshal/internal/interaction"
 	"marshal/internal/llm/schema"
+	"marshal/internal/redact"
 	"marshal/internal/tools/native"
 	"marshal/internal/tools/policy"
 	"marshal/internal/tools/registry"
@@ -1042,21 +1043,23 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 					hookErr = err
 				} else {
 					engineFeedback = report.Feedback
-					hookOut = hooks.Output{
-						Decision:  report.Decision,
-						Reason:    firstFindingReason(report),
-						Rewrite:   append(json.RawMessage(nil), report.Rewrite...),
-						Message:   report.Feedback,
-						HookCount: len(report.Findings),
+					if len(report.Findings) > 0 || len(report.Activity) > 0 || len(report.Rewrite) > 0 || report.Blocked {
+						hookOut = hooks.Output{
+							Decision:  report.Decision,
+							Reason:    firstFindingReason(report),
+							Rewrite:   append(json.RawMessage(nil), report.Rewrite...),
+							Message:   report.Feedback,
+							HookCount: len(report.Findings),
+						}
+						if hookOut.Decision == hooks.DecisionBlock && hookOut.Reason == "" {
+							hookOut.Reason = "blocked by pre_tool_use hook"
+						}
+						if hookOut.Decision == hooks.DecisionHalt && hookOut.Reason == "" {
+							hookOut.Reason = "halted by pre_tool_use hook"
+						}
 					}
 					if len(report.Rewrite) > 0 {
 						rewrittenArgs = append(json.RawMessage(nil), report.Rewrite...)
-					}
-					if hookOut.Decision == hooks.DecisionBlock && hookOut.Reason == "" {
-						hookOut.Reason = "blocked by pre_tool_use hook"
-					}
-					if hookOut.Decision == hooks.DecisionHalt && hookOut.Reason == "" {
-						hookOut.Reason = "halted by pre_tool_use hook"
 					}
 				}
 			}
@@ -1072,7 +1075,7 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 			// policy records a diagnostic and lets the call proceed instead of
 			// refusing every tool while the hook engine cannot be built.
 			engineReports = append(engineReports, hooks.Report{Findings: []hooks.Finding{{Failure: hookErr.Error()}}})
-			warning := "warning: hook setup failed: " + hookErr.Error()
+			warning := "warning: hook setup failed: " + redact.Secrets(hookErr.Error())
 			if engineFeedback == "" {
 				engineFeedback = warning
 			} else {
@@ -1700,7 +1703,7 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 				return schema.ChatMessage{}, ctx.Err()
 			}
 			questionReports = append(questionReports, hooks.Report{Findings: []hooks.Finding{{Failure: preErr.Error()}}})
-			questionFeedback = "warning: hook setup failed: " + preErr.Error()
+			questionFeedback = "warning: hook setup failed: " + redact.Secrets(preErr.Error())
 		} else {
 			questionFeedback = report.Feedback
 		}
@@ -1792,11 +1795,12 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 }
 
 func (r *Runner) emitQuestionAudit(call schema.ToolCall, duration time.Duration, reports []hooks.Report) {
-	if len(reports) == 0 {
+	meta := engineHookAudit(reports...)
+	if len(meta) == 0 {
 		return
 	}
 	event := registry.NewAuditEvent(r.Now(), registry.Tool{}, registry.ToolCall{ID: call.ID, Name: call.Name, Args: call.Args}, registry.ToolResult{Summary: "question.ask"}, registry.ApprovalNotRequired, nil)
-	event.Hooks = engineHookAudit(reports...)
+	event.Hooks = meta
 	event.Duration = duration
 	r.logToolCall(call.ID, event)
 }

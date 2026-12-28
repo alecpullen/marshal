@@ -310,12 +310,13 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `Menu` | A popover of choices | Each item is a name and one line of explanation. A choice with no `onSelect` is disabled: its name is `muted` and its line says why. The value in use carries a check, and an optional `footer` line sits under the choices ("Applies from your next message"). A `wide` menu takes `Layout.menuWide`, so a longer line stays on one, and `alignEnd` puts its right edge on its anchor's: both *New* controls' menus do both. A choice that opens another page is `MenuChoice.place`, last, under a line and in `accent`; a menu keeps `Space.s8` from the window's edges |
 | `GaugeButton`, `GaugeScope` | The bar's one way into *Inference* | A bordered gauge button that says nothing until there is something to say: a provider past 75% of a window (`warn`) or at its limit (`err`, with when it is back), and today's spend in mono. `iconOnly` keeps the colour where there is no room for words; the tooltip always says them. `GaugeScope` carries it to a phone page's large title row and compact `TopBar`, as `NewScope` carries *New* |
 | `InferencePanel` | Every provider, under the gauge button | "Inference", when it was updated, a `ProviderBlock` for each provider in use split by hairlines, "Not in use" with one fact each, then *All usage* and *Change the order*. A card `Layout.inference` wide; in a `Sheet` it is unframed. Loading, empty, stale and error are `StateMessage`s |
-| `ProviderBlock` | One provider's plan | Its name, what it is doing at the right, a line for each window (bar `muted`, `warn` near the limit, `err` at it) or for its full-speed lanes, and quiet lines for when it resets |
+| `ProviderBlock` | One provider's plan | Its name, what it is doing at the right, a line for each window (bar `muted`, `warn` near the limit, `err` at it) with the value in place of the percentage ("15/30%") and an upright mark where today's share ends, or its full-speed lanes; its plan's days as a `ShareWeek` when given room (`showDays`); quiet lines for when it resets (the first in `warn` with `warnNote`); and the actions for today's share under them, the first a plain `Btn` and the rest quiet |
 | `Segmented` | One of a few views, in one outline | The chart's window, what a list is grouped by. The chosen one is filled with `selected`. Each segment is `Sizes.touch` high on a narrow window. Views of a page are `Tabs`; a setting is `ChoiceRow` |
 | `Toggle` | An on or off rule | For a rule with exactly two values. It takes a tooltip, and with no `onChanged` the row beside it says why |
 | `OrderList` | A short list a person puts in order | A row is three lines: its provider, its model and effort, and its state in `small` (muted, or the warning colour when it is tight, at most two lines). *Next* is a `Pill` in the ready colour at the title's right on the row the next turn would take. A grip drags a row; its menu first changes the model and effort, then moves it, then removes it, so no move needs a pointer. The last row cannot be removed. *Add to this list* at the foot opens the add sheet |
 | `ShareList` | Where a total went | A name, a bar against the largest and the amount in mono; the bar sits under the name on a narrow list |
 | `DayChart` | An amount a day | A bar for each day with its amount over it and the day under it; today is `accent`. Where days have no room for words only every few are named and the amounts are in the tooltips |
+| `ShareWeek` | How a plan's window is spread over its days | One slot for each day, with its amount over the bar (`~` for a day to come), the bar itself (`muted`, today `accent`, later a dashed outline) and the day's name under it. Today's share is a line across the bar. Where a slot has no room for its words the amounts are left to the tooltips. Only for a plan's own days: a day series of tokens stays a `DayChart` |
 | `AttentionLine` | One line above a list | Something holding work up, in `warn`, with one link to it |
 | `AlertCard` | Trouble above a list | What happened (`strong`) and what it means (`small`, `muted`), in full: it wraps and never cuts a word. `failing` when work has stopped, `attention` when it is slower, plain for something on its way. A command is `mono`. A button only for something that can be done there. One line with one link is an `AttentionLine` |
 | `SuggestionMenu` | A list of suggestions at the caret, in a field the person is typing in | Each item is a mono title and one muted line; the keyboard drives it (arrows, Enter, Escape) and a pointer may choose the same row. Its selection stays visible when the list scrolls (eight rows). Empty says `No matches`; still loading says `Loading…`. Not a menu of commands to run from a page — that is `Menu` |
@@ -1008,6 +1009,23 @@ never a fourth hue. A bar with no status is `fg` in both themes.
 Its numbers: every bar carries its own label and value as text, so the shape is
 never the only way to read the chart, and text scaled up wraps under the bar
 rather than being clipped.
+
+### `ShareWeek` (added for the provider daily share)
+
+What it is: how a plan's window is spread over its days — one slot for each
+day, the amount above, the bar and its label under it, with today's share as a
+line across today's bar.
+
+When to use it: only for a plan's own days, where today has a share and later
+days are still to come. A day series of tokens is a `DayChart`: it carries no
+limit line and no days to come, and its bars are sized for a whole page.
+
+Its marks: a bar is `muted`, today's is `accent`, and a day to come is a dashed
+outline in `muted`, with its amount beginning with `~`. The tallest of the
+values and the limit fills `Sizes.shareWeek`, half of `Chart.height`. All the
+amounts stand on one line, so the limit line never crosses a number. Where a
+slot has no room for its words, the amounts are dropped and the day's tooltip
+says them in full.
 
 ### A `PrCard`'s merge replacement (added for the factory queue)
 

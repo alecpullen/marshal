@@ -204,7 +204,7 @@ jobs:
     # red — this is not one of the factory's required checks. `workflow_call`
     # is the only event this skips, so a push to main, a pull request and a
     # manual run all still reach the scope step below.
-    if: github.event_name != 'workflow_call'
+    if: github.event_name != 'workflow_call' && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -499,7 +499,7 @@ jobs:
         run: go test ./test/usability/... -run TestScripted -v -count=1 -timeout 5m
       - name: Upload usability report
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.server_url == 'https://github.com'
         with:
           name: usability-report
           path: ${{ runner.temp }}/marshal-usability/
@@ -766,7 +766,7 @@ jobs:
       # workflow and also uploads `studio-web` itself, and upload-artifact@v4
       # refuses a duplicate name, which would fail whichever uploaded second.
       - uses: actions/upload-artifact@v4
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.app == 'true' && github.server_url == 'https://github.com'
         with:
           name: studio-web-appjob
           path: share/marshal/studio/
@@ -905,7 +905,7 @@ jobs:
       # The Studio the `app` job built is what a daemon serves at /; group J
       # reads the served index (and the host marker the fixture injects).
       - uses: actions/download-artifact@v4
-        if: needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true'
+        if: (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true') && github.server_url == 'https://github.com'
         with:
           name: studio-web-appjob
           path: share/marshal/studio
@@ -981,7 +981,7 @@ jobs:
           echo "--- log (redacted) ---"
           cat "$RUNNER_TEMP/remote-operator-redacted.log"
       - uses: actions/upload-artifact@v4
-        if: always() && (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true')
+        if: always() && (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true') && github.server_url == 'https://github.com'
         with:
           name: remote-operator-report
           path: |

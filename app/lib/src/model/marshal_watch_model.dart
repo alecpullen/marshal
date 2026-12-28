@@ -807,6 +807,20 @@ class MarshalWatchModel extends ChangeNotifier {
     return newest;
   }
 
+  /// The updates the watch holds, newest first, with what Marshal wrote about
+  /// each: empty while its turn runs, when it failed, or for an older daemon.
+  List<({String id, DateTime at, String text})> get updateLines {
+    final lines = [
+      for (final update in _watch?.watching.updates ?? const <MarshalUpdate>[])
+        (id: update.id, at: _time(update.at), text: (update.text ?? '').trim()),
+    ];
+    lines.sort((a, b) => b.at.compareTo(a.at));
+    return lines;
+  }
+
+  /// Marshal's answer to the person's newest message, or null before the first.
+  MarshalReply? get reply => _watch?.watching.reply;
+
   /// Remembers that everything up to [at] was shown. [firstUnseen] stays where
   /// it is until the next visit: moving the rule while it is being read would
   /// lose it.

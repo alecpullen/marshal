@@ -2953,6 +2953,15 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					role = "implementer"
 					break
 				}
+				if i.Rounds[len(i.Rounds)-1].HeadSHA == "" {
+					// A pause cancelled the turn before the round had a head,
+					// and the stop parked its worker. There is nothing for a
+					// check or a reviewer to read, so the wait below would
+					// never end: the implementer goes on with the round.
+					kind = "implement"
+					role = "implementer"
+					break
+				}
 				if factoryRoundUnpublished(i) {
 					// Safety net: a round whose head the pull request does not
 					// stand on resumes into publish rather than waiting on

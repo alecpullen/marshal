@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -793,6 +794,125 @@ func TestStackMergeStopsWhenTheBatchStops(t *testing.T) {
 			}
 			if !strings.Contains(savedB.Completion.Stack.Reason, savedA.Title) {
 				t.Fatalf("second reason %q does not name %q", savedB.Completion.Stack.Reason, savedA.Title)
+			}
+		})
+	}
+}
+
+func TestStackMergeRoutes(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	a := stackMergeItem(t, f.store, now, "a", 1, "r1")
+	b := stackMergeItem(t, f.store, now, "b", 2, "r2", a.ID)
+
+	// Preview.
+	rec := doReq(t, f.srv, http.MethodGet, "/api/factory/items/"+a.ID+"/merge-stack", nil, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
+	}
+	var preview FactoryStackPreview
+	decodeBody(t, rec, &preview)
+	if len(preview.Rows) != 2 {
+		t.Fatalf("preview rows = %d, want 2", len(preview.Rows))
+	}
+
+	// Press.
+	req := stackMergeRequest(t, f.store, "req-route", a, b)
+	rec = doReq(t, f.srv, http.MethodPost, "/api/factory/merge-stack", req, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("press: %d %s", rec.Code, rec.Body.String())
+	}
+	var answer FactoryStackMergeAnswer
+	decodeBody(t, rec, &answer)
+	if answer.ID != "stack-req-route" || len(answer.Items) != 2 {
+		t.Fatalf("answer = %+v", answer)
+	}
+	savedA := currentItem(t, f.store, a.ID)
+	if savedA.Completion == nil || savedA.Completion.Stack == nil || savedA.Completion.Stack.State != FactoryStackMergeMerging {
+		t.Fatalf("first item after press = %+v", savedA.Completion)
+	}
+
+	// Stop.
+	rec = doReq(t, f.srv, http.MethodPost, "/api/factory/merge-stack/stack-req-route/stop", nil, f.headers())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop: %d %s", rec.Code, rec.Body.String())
+	}
+	savedB := currentItem(t, f.store, b.ID)
+	if savedB.Completion.Stack.State != FactoryStackMergeStopped {
+		t.Fatalf("second item after stop = %+v", savedB.Completion.Stack)
+	}
+}
+
+func TestStackMergeRoutesRefuseAnAgent(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	a := stackMergeItem(t, f.store, now, "a", 1, "r1")
+	b := stackMergeItem(t, f.store, now, "b", 2, "r2", a.ID)
+	_, token := testAddClient(t, f.srv, MCPClient{ID: "agent-1"})
+	agent := map[string]string{"Authorization": "Bearer " + token}
+
+	// The preview is a person's read and an agent may still read it.
+	rec := doReq(t, f.srv, http.MethodGet, "/api/factory/items/"+a.ID+"/merge-stack", nil, agent)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agent preview: %d %s", rec.Code, rec.Body.String())
+	}
+	req := stackMergeRequest(t, f.store, "req-agent", a, b)
+	rec = doReq(t, f.srv, http.MethodPost, "/api/factory/merge-stack", req, agent)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("agent press: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, f.srv, http.MethodPost, "/api/factory/merge-stack/stack-1/stop", nil, agent)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("agent stop: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStackMergeRouteErrors(t *testing.T) {
+	f := newFactoryDefaultsFixture(t)
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	a := stackMergeItem(t, f.store, now, "a", 1, "r1")
+	b := stackMergeItem(t, f.store, now, "b", 2, "r2", a.ID)
+	_ = b
+	cases := []struct {
+		name   string
+		body   any
+		status int
+		want   string
+	}{
+		{
+			name:   "one item",
+			body:   stackMergeRequest(t, f.store, "r-one", a),
+			status: http.StatusBadRequest,
+			want:   "two items",
+		},
+		{
+			name: "stale version",
+			body: func() FactoryStackMergeRequest {
+				r := stackMergeRequest(t, f.store, "r-stale", a, b)
+				r.Items[1].ExpectedVersion = 1
+				return r
+			}(),
+			status: http.StatusConflict,
+			want:   "changed",
+		},
+		{
+			name:   "malformed",
+			body:   map[string]any{"requestId": "r-bad", "unknown": true},
+			status: http.StatusBadRequest,
+			want:   "malformed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doReq(t, f.srv, http.MethodPost, "/api/factory/merge-stack", tc.body, f.headers())
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
+			}
+			var body map[string]any
+			decodeBody(t, rec, &body)
+			errText, _ := body["error"].(string)
+			if !strings.Contains(errText, tc.want) {
+				t.Fatalf("error = %q, want it to name %q", errText, tc.want)
 			}
 		})
 	}

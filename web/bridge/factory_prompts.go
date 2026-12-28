@@ -1177,39 +1177,67 @@ func factoryRepairReviewSection(item FactoryItem, effect FactoryEffect) string {
 	b.WriteString("Any other finding in code the repair did not touch is outside the repair: report it with outsideRepair, and say in its body that it is outside the repair. That covers a problem that was there before the item's change, and a remark on structure, naming, wording or test coverage.\n")
 	b.WriteString("A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.\n")
 	b.WriteString("Rules for this review:\n")
-	b.WriteString("- For each blocking or should-fix finding of the review before, answer it: fixed true when the repair fixed it, false when it did not; and when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.\n")
+	required := factoryRepairRequiredAnswers(item, effect, evidence)
+	if len(required) > 0 {
+		b.WriteString("- Answer every finding listed under \"Answer each of these by its id\"; when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.\n")
+	}
 	b.WriteString("- Re-report an earlier blocking or should-fix finding that is still unresolved, using the title it was first reported with.\n")
 	b.WriteString("- A new finding in the repair's own changes takes its real severity.\n")
 	b.WriteString("- Do not raise a finding that undoes an earlier finding's fix, unless the fix is itself a blocking defect; when you raise one anyway, say so in the finding's body.\n")
+	if len(required) > 0 {
+		b.WriteString("Answer each of these by its id: fixed true when the code at the candidate head no longer has the problem, whichever round repaired it, and fixed false when it still does. Check the code for each one; do not leave one out.\n")
+		for _, earlier := range required {
+			factoryWriteEarlierFinding(&b, item, effect, earlier)
+		}
+	}
 	b.WriteString("Earlier rounds of this approval reported:\n")
-	findings := evidence.Findings
+	requiredIDs := make(map[string]bool, len(required))
+	for _, earlier := range required {
+		requiredIDs[earlier.ID] = true
+	}
+	findings := make([]factoryEarlierFinding, 0, len(evidence.Findings))
+	for _, earlier := range evidence.Findings {
+		if requiredIDs[earlier.ID] {
+			continue
+		}
+		findings = append(findings, earlier)
+	}
 	if len(findings) > factoryRepairFindingsMax {
 		omitted := len(findings) - factoryRepairFindingsMax
 		findings = findings[omitted:]
-		fmt.Fprintf(&b, "%d older findings are left out: only the newest %d of the %d earlier findings are listed.\n", omitted, factoryRepairFindingsMax, len(evidence.Findings))
+		fmt.Fprintf(&b, "%d older findings are left out: only the newest %d of the %d earlier findings are listed.\n", omitted, factoryRepairFindingsMax, len(findings)+omitted)
 	}
-	if len(findings) == 0 {
+	switch {
+	case len(evidence.Findings) == 0:
 		b.WriteString("No earlier review of this approval reported a finding.\n")
+	case len(findings) == 0:
+		b.WriteString("Every earlier finding is listed above.\n")
 	}
 	for _, earlier := range findings {
-		fmt.Fprintf(&b, "- round %d [%s] %s", earlier.Round, earlier.Finding.Severity, earlier.Finding.Title)
-		if earlier.Finding.Path != "" {
-			fmt.Fprintf(&b, " (%s)", earlier.Finding.Path)
-		}
-		fmt.Fprintf(&b, " [id %s]\n", earlier.ID)
-		if response, ok := factoryFindingResponseFor(item, effect, earlier.ID); ok {
-			detail := strings.TrimSpace(response.Where)
-			if detail == "" {
-				detail = strings.TrimSpace(response.Reason)
-			}
-			if detail != "" {
-				fmt.Fprintf(&b, "  implementer: %s — %s\n", response.Status, detail)
-			} else {
-				fmt.Fprintf(&b, "  implementer: %s\n", response.Status)
-			}
-		}
+		factoryWriteEarlierFinding(&b, item, effect, earlier)
 	}
 	return b.String()
+}
+
+// factoryWriteEarlierFinding writes one earlier finding's lines: its round,
+// severity, title, path and id, then the implementer's newest response to it.
+func factoryWriteEarlierFinding(b *strings.Builder, item FactoryItem, effect FactoryEffect, earlier factoryEarlierFinding) {
+	fmt.Fprintf(b, "- round %d [%s] %s", earlier.Round, earlier.Finding.Severity, earlier.Finding.Title)
+	if earlier.Finding.Path != "" {
+		fmt.Fprintf(b, " (%s)", earlier.Finding.Path)
+	}
+	fmt.Fprintf(b, " [id %s]\n", earlier.ID)
+	if response, ok := factoryFindingResponseFor(item, effect, earlier.ID); ok {
+		detail := strings.TrimSpace(response.Where)
+		if detail == "" {
+			detail = strings.TrimSpace(response.Reason)
+		}
+		if detail != "" {
+			fmt.Fprintf(b, "  implementer: %s — %s\n", response.Status, detail)
+		} else {
+			fmt.Fprintf(b, "  implementer: %s\n", response.Status)
+		}
+	}
 }
 
 // factoryOCREvidenceRules is the fixed text a reviewer in assisted mode is

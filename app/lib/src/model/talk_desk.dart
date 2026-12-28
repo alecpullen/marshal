@@ -16,6 +16,7 @@ import 'session_access_model.dart';
 import 'stack_store.dart';
 import 'talk_start_model.dart';
 import 'talk_permission.dart';
+import 'thread_drafts.dart';
 import 'thread_paper.dart';
 import 'thread_press.dart';
 import 'thread_progress.dart';
@@ -247,6 +248,57 @@ class TalkDesk extends ChangeNotifier {
     return _draft = view;
   }
 
+  /// The unsent text of every thread.
+  late final ThreadDrafts drafts = ThreadDrafts(
+    read: readPreference,
+    write: writePreference,
+  );
+
+  /// The view of a thread's session, by host, thread and session.
+  final _views = <String, ThreadViewState>{};
+
+  /// The view each thread last asked for, by host and thread: the one whose
+  /// text is the thread's. An earlier session's view can live on in [_views],
+  /// and a send settling on it must not overwrite what was typed since the
+  /// restart.
+  final _current = <String, ThreadViewState>{};
+
+  /// The view of one thread's session: its unsent text, the messages on their
+  /// way, and where it was being read. The desk owns it, so it outlives the
+  /// page; a caller never disposes it. A thread given a new session gets a new
+  /// view, with the text the thread had.
+  ThreadViewState viewFor(String host, String threadId, String sessionId) {
+    final threadKey = '$host/$threadId';
+    final key = '$threadKey/$sessionId';
+    final existing = _views[key];
+    if (existing != null) {
+      _current[threadKey] = existing;
+      return existing;
+    }
+    final view = ThreadViewState()..draft = drafts.of(host, threadId);
+    var saved = view.draft;
+    _current[threadKey] = view;
+    view.addListener(() {
+      if (view.draft == saved) return;
+      final previous = saved;
+      saved = view.draft;
+      final current = _current[threadKey];
+      if (!identical(current, view)) {
+        // An earlier session's view settling. A send it posted was accepted
+        // and cleared its text: the thread carried that text into the new
+        // session's view, so the same text goes from there too — unless
+        // something was typed since the restart, which is the person's next
+        // message.
+        if (saved.isEmpty && current != null && current.draft == previous) {
+          current.draft = '';
+        }
+        return;
+      }
+      drafts.keep(host, threadId, saved);
+    });
+    return _views[key] = view;
+  }
+
   /// The backlog entries chosen for the thread not started.
   late final BacklogPicks picks = BacklogPicks(
     read: readPreference,
@@ -314,12 +366,15 @@ class TalkDesk extends ChangeNotifier {
   ({Outgoing message, String typed})? takeFirst(String host, String id) =>
       _first.remove('$host $id');
 
+  /// The request IDs of unsettled sends, by content, for each host and thread.
+  final _requestIds = <String, Map<String, String>>{};
+
   /// The box of a thread that has started.
   ComposerModel composerFor(String host, Thread thread, ThreadViewState view) {
     final sessionId = thread.sessionID ?? '';
     final client = _clientFor(host);
     final permission = permissionFor(host, thread.id);
-    return _composer(
+    final composer = _composer(
       view: view,
       send: (message) => threads.send(host, thread.id, message),
       guard: (run) => permission.guard(host, run),
@@ -332,7 +387,10 @@ class TalkDesk extends ChangeNotifier {
         thread.runner ?? '',
         () => store.identity(host),
       ),
+      requestIds: _requestIds['$host/${thread.id}'] ??= <String, String>{},
     );
+    composer.takeOver();
+    return composer;
   }
 
   ComposerModel _composer({
@@ -344,10 +402,11 @@ class TalkDesk extends ChangeNotifier {
     bool running = false,
     String host = '',
     Future<String?> Function()? limitedTo,
+    Map<String, String>? requestIds,
   }) {
     // One request ID for one message, so a retry after a lost answer is the
     // same send rather than a second one, whatever was sent in between.
-    final pending = <String, String>{};
+    final pending = requestIds ?? <String, String>{};
     Future<void> post(PromptRequest message) async {
       final content = message.toJson().toString();
       final request = PromptRequest(
@@ -452,6 +511,9 @@ class TalkDesk extends ChangeNotifier {
     }
     _start?.dispose();
     _blank?.dispose();
+    for (final view in _views.values) {
+      view.dispose();
+    }
     _draft?.dispose();
     threads.dispose();
   }

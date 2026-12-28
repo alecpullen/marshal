@@ -509,7 +509,6 @@ class _TalkPageState extends State<TalkPage> {
       ..dispose();
     _composer?.dispose();
     _options?.dispose();
-    _view?.dispose();
     _store = null;
     _composer = null;
     _options = null;
@@ -542,13 +541,12 @@ class _TalkPageState extends State<TalkPage> {
       _release();
       _session = session;
       _running = running;
-      final view = ThreadViewState();
+      final view = widget.desk.viewFor(host, thread.id, session);
       _view = view;
       final first = widget.desk.takeFirst(host, thread.id);
       if (first != null) {
-        view
-          ..draft = first.typed
-          ..addOutgoing(first.message);
+        if (first.typed.isNotEmpty) view.draft = first.typed;
+        view.addOutgoing(first.message);
       }
       _composer = widget.desk.composerFor(host, thread, view);
       final store =

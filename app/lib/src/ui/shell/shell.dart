@@ -1370,16 +1370,18 @@ class _ShellState extends State<Shell> {
   Widget _contentOf() {
     final body = _body();
     final notice = widget.notice;
-    if (notice == null) return body;
     // One line above the place, never a state of its own: the place it
     // opened is a real one, and the line says why it is not the one the link
-    // named (F8 decision 2).
+    // named (F8 decision 2). The place keeps its key, so a notice coming or
+    // going never builds it again.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ShellNoticeLine(notice: notice, onDismiss: widget.onDismissNotice),
-        const Hairline(),
-        Expanded(child: body),
+        if (notice != null) ...[
+          ShellNoticeLine(notice: notice, onDismiss: widget.onDismissNotice),
+          const Hairline(),
+        ],
+        Expanded(key: const ValueKey('body'), child: body),
       ],
     );
   }
@@ -1539,7 +1541,6 @@ class _ShellState extends State<Shell> {
   Widget _bodyContent() {
     final content = _tabPage() ?? _hostPlace() ?? _place();
     final state = widget.state;
-    if (state == null) return content;
     // A phone's Now draws its own states under its large title, and its Agents
     // and More are the navigation, which is drawn whatever the fleet says.
     if ((!_docked && widget.place.kind == PlaceKind.now) ||
@@ -1547,25 +1548,29 @@ class _ShellState extends State<Shell> {
         widget.place.kind == PlaceKind.more) {
       return content;
     }
-    if (state == StateKind.stale) {
+    if (state == null || state == StateKind.stale) {
       // Stale keeps the last data and marks it: never present old data as
-      // current, and never infer failure from a lost connection.
+      // current, and never infer failure from a lost connection. The place is
+      // the same child with and without the mark, so what is typed, open or
+      // scrolled in it stays.
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Layout.pageSide,
-              Layout.pageTop,
-              Layout.pageSide,
-              0,
+          if (state == StateKind.stale)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Layout.pageSide,
+                Layout.pageTop,
+                Layout.pageSide,
+                0,
+              ),
+              child: StateMessage.stale(
+                age: _oldestContact(),
+                detail:
+                    'The fleet has not answered; this is what it last said.',
+              ),
             ),
-            child: StateMessage.stale(
-              age: _oldestContact(),
-              detail: 'The fleet has not answered; this is what it last said.',
-            ),
-          ),
-          Expanded(child: content),
+          Expanded(key: const ValueKey('place'), child: content),
         ],
       );
     }

@@ -211,6 +211,80 @@ void main() {
     second.dispose();
   });
 
+  test("a new composer sends an earlier one's failed message again", () async {
+    final sent = <PromptRequest>[];
+    var refuse = true;
+    ComposerModel build() => ComposerModel(
+      prompt: (_) async {},
+      promptRequest: (request) async {
+        if (refuse) throw Exception('refused');
+        sent.add(request);
+      },
+      steer: (_) async {},
+      cancel: () async {},
+      setMode: (_) async {},
+      access: routes.access,
+      files: () => ['lib/a.dart'],
+      view: view,
+    );
+    final first = build();
+    first.attach('notes.txt', Uint8List.fromList(utf8.encode('cold starts')));
+    view.draft = '@lib/a.dart';
+    first.draftChanged('@lib/a.dart');
+    await first.chooseSuggestion(0);
+    view.draft = 'fix it';
+    await first.send('fix it');
+    first.dispose();
+
+    refuse = false;
+    final second = build()..takeOver();
+    final failed = view.outgoing.singleWhere((message) => message.failed);
+    expect(failed.again, isNotNull);
+    await failed.again!();
+
+    expect(sent, hasLength(1));
+    expect(sent.single.text, 'fix it');
+    expect(sent.single.links!.single.path, 'lib/a.dart');
+    expect(sent.single.attachments!.single.name, 'notes.txt');
+    expect(failed.state, OutgoingState.sent);
+    second.dispose();
+  });
+
+  test('a takeover survives the old composer disposing after it', () async {
+    // On a remount the new page takes the shared view over before the old
+    // page's dispose runs; the old dispose must not clear the new handler.
+    final sent = <PromptRequest>[];
+    var refuse = true;
+    ComposerModel build() => ComposerModel(
+      prompt: (_) async {},
+      promptRequest: (request) async {
+        if (refuse) throw Exception('refused');
+        sent.add(request);
+      },
+      steer: (_) async {},
+      cancel: () async {},
+      setMode: (_) async {},
+      access: routes.access,
+      files: () => ['lib/a.dart'],
+      view: view,
+    );
+    final first = build();
+    view.draft = 'fix it';
+    await first.send('fix it');
+
+    refuse = false;
+    final second = build()..takeOver();
+    first.dispose();
+    final failed = view.outgoing.singleWhere((message) => message.failed);
+    expect(failed.again, isNotNull);
+    await failed.again!();
+
+    expect(sent, hasLength(1));
+    expect(sent.single.text, 'fix it');
+    expect(failed.state, OutgoingState.sent);
+    second.dispose();
+  });
+
   test('a send clears the shared draft at the revision it actually read', () async {
     // The daemon holds this thread's draft at revision 3, as a device that has
     // already synced it once would have read.

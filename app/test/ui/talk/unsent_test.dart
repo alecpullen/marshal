@@ -4,31 +4,36 @@ import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/backlog_picks.dart';
+import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
+import 'package:marshal_app/src/model/threads_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/talk_page.dart';
 import 'package:marshal_app/src/ui/marshal/talk_unsent.dart';
 import 'package:marshal_app/src/ui/shared/agent_permission_box.dart';
+import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../support/kit.dart';
+import '../../support/screens.dart' show shellHosts, shellNavFor, shellNow;
 import '../../support/talk_screens.dart';
 import '../../support/talk_script.dart';
 import 'support.dart';
 
-Thread _idleThread() => Thread(
-  id: 't-1',
+Thread _thread(String id, String session) => Thread(
+  id: id,
   title: 'Export to CSV',
   projectIDs: const [],
   state: ThreadState.threadIdle,
   line: 'Waiting for you',
-  sessionID: 's-1',
+  sessionID: session,
   revision: 1,
   createdAt: talkNow.subtract(const Duration(minutes: 2)).toIso8601String(),
   activeAt: talkNow.subtract(const Duration(minutes: 2)).toIso8601String(),
 );
+
+Thread _idleThread() => _thread('t-1', 's-1');
 
 Future<void> _settle(WidgetTester tester) async {
   for (var i = 0; i < 8; i++) {
@@ -438,4 +443,212 @@ void main() {
       expect(edges[1], edges[0], reason: 'at $width wide');
     }
   });
+
+  TalkFixtureDesk deskOver(
+    TalkScript script,
+    Map<String, String> kept, {
+    List<Thread>? threads,
+  }) => TalkFixtureDesk(
+    store: TalkFixtureStore(),
+    clientFor: script.client,
+    threads: threads == null ? script.threads : _ThreadList(threads),
+    readPreference: (key) => kept[key],
+    writePreference: (key, value) => kept[key] = value,
+  );
+
+  Future<void> pumpAt(
+    WidgetTester tester,
+    TalkDesk desk,
+    String id, {
+    double width = 1440,
+    double height = 900,
+  }) async {
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: width - 32,
+        height: height - 32,
+        child: TalkPage(
+          key: ValueKey(id),
+          desk: desk,
+          host: 'local',
+          id: id,
+          now: talkNow,
+          onOpen: (_) {},
+        ),
+      ),
+      width: width,
+      height: height,
+    );
+    await settle(tester);
+  }
+
+  Future<void> replacePage(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  }
+
+  String fieldText(WidgetTester tester) =>
+      tester.widget<EditableText>(find.byType(EditableText)).controller.text;
+
+  testWidgets('text typed in a thread survives its page being rebuilt', (
+    tester,
+  ) async {
+    final script = TalkScript(thread: _idleThread());
+    final kept = <String, String>{};
+    final desk = deskOver(script, kept);
+    addTearDown(desk.dispose);
+    await pumpThread(tester, script, desk: desk);
+    await tester.enterText(find.byType(EditableText), 'half a thought');
+    await tester.pump();
+
+    await replacePage(tester);
+    await pumpThread(tester, script, desk: desk);
+
+    expect(fieldText(tester), 'half a thought');
+  });
+
+  testWidgets('text typed in a thread survives a reload', (tester) async {
+    final script = TalkScript(thread: _idleThread());
+    final kept = <String, String>{};
+    final desk = deskOver(script, kept);
+    addTearDown(desk.dispose);
+    await pumpThread(tester, script, desk: desk);
+    await tester.enterText(find.byType(EditableText), 'half a thought');
+    await tester.pump();
+
+    await replacePage(tester);
+    final reloaded = TalkScript(thread: _idleThread());
+    final again = deskOver(reloaded, kept);
+    addTearDown(again.dispose);
+    await pumpThread(tester, reloaded, desk: again);
+
+    expect(fieldText(tester), 'half a thought');
+  });
+
+  testWidgets('each thread shows its own text', (tester) async {
+    final script = TalkScript(thread: _idleThread());
+    final kept = <String, String>{};
+    final desk = deskOver(
+      script,
+      kept,
+      threads: [_idleThread(), _thread('t-2', 's-2')],
+    );
+    addTearDown(desk.dispose);
+    await pumpAt(tester, desk, 't-1');
+    await tester.enterText(find.byType(EditableText), 'first thought');
+    await tester.pump();
+
+    await replacePage(tester);
+    await pumpAt(tester, desk, 't-2');
+    expect(fieldText(tester), '');
+    await tester.enterText(find.byType(EditableText), 'second thought');
+    await tester.pump();
+
+    await replacePage(tester);
+    await pumpAt(tester, desk, 't-1');
+    expect(fieldText(tester), 'first thought');
+  });
+
+  testWidgets('a sent message leaves nothing behind', (tester) async {
+    final script = TalkScript(thread: _idleThread());
+    final kept = <String, String>{};
+    final desk = deskOver(script, kept);
+    addTearDown(desk.dispose);
+    await pumpThread(tester, script, desk: desk);
+    await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await settle(tester);
+
+    await replacePage(tester);
+    await pumpThread(tester, script, desk: desk);
+
+    expect(fieldText(tester), '');
+    expect(bubble('Fix the login'), findsOneWidget);
+  });
+
+  testWidgets('a refused message is still in the box after a rebuild', (
+    tester,
+  ) async {
+    final script = TalkScript(thread: _idleThread())
+      ..refusePermission = const ['/home/u/marshal'];
+    final kept = <String, String>{};
+    final desk = deskOver(script, kept);
+    addTearDown(desk.dispose);
+    await pumpThread(tester, script, desk: desk);
+    await tester.enterText(find.byType(EditableText), 'Fix the login');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await settle(tester);
+    await tester.tap(find.text('Not now'));
+    await settle(tester);
+
+    await replacePage(tester);
+    await pumpThread(tester, script, desk: desk);
+
+    expect(fieldText(tester), 'Fix the login');
+    expect(find.textContaining('not allowed'), findsOneWidget);
+  });
+
+  testWidgets('text survives the window crossing the phone width', (
+    tester,
+  ) async {
+    final script = TalkScript(thread: _idleThread());
+    final kept = <String, String>{};
+    final desk = deskOver(script, kept);
+    addTearDown(desk.dispose);
+    Future<void> pumpShell(double width) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const place = Place.talk(host: 'local', id: 't-1');
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: Shell(
+            nav: shellNavFor(place),
+            hosts: shellHosts,
+            place: place,
+            now: shellNow,
+            onSelect: (_) {},
+            content: (_) => TalkPage(
+              desk: desk,
+              host: 'local',
+              id: 't-1',
+              now: talkNow,
+              onOpen: (_) {},
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+    }
+
+    await pumpShell(1200);
+    await tester.enterText(find.byType(EditableText), 'half a thought');
+    await tester.pump();
+    await pumpShell(390);
+    await pumpShell(1200);
+
+    expect(fieldText(tester), 'half a thought');
+  });
+}
+
+/// A fixed list of threads for a test that opens more than one.
+class _ThreadList extends ThreadsModel {
+  _ThreadList(this.list)
+    : super(
+        changes: ChangeNotifier(),
+        hosts: () => const ['local'],
+        version: (_) => 0,
+        clientFor: talkClient,
+      );
+
+  final List<Thread> list;
+
+  @override
+  List<TalkEntry> get entries => [
+    for (final thread in list) (host: 'local', thread: thread),
+  ];
 }

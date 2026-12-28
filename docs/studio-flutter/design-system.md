@@ -672,7 +672,9 @@ test covers each:
 - **Empty** — one sentence saying what would appear here, and one action
   when the screen has one.
 - **Stale** — the last data, plainly marked with its age. Never present old
-  data as current, and never infer failure from a lost connection. A
+  data as current, and never infer failure from a lost connection. The mark
+  comes and goes above the page; the page under it is never built again, so
+  what is typed, open or scrolled in it stays. A
   conversation that is being reopened says so in a line above its message box
   (*Reconnecting… You can start typing.*, with how old the messages are), and
   not over its messages; when it cannot be reopened the same line says why,

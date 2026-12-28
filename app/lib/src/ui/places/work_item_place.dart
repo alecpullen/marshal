@@ -19,7 +19,9 @@ import '../../model/parked_transcript_store.dart';
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
 import '../../model/revision_model.dart';
+import '../../client/contract.g.dart' show FactoryStackMergeAnswer;
 import '../../model/row_signals.dart';
+import '../../model/stack_merge.dart';
 import '../../model/stack_store.dart';
 import '../../model/thread_ref.dart' as model;
 import '../../model/thread_view_state.dart';
@@ -660,6 +662,14 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       onRetryUsage: () async => store.rereadUsage(host, item.id),
       onRetry: widget.onRetry,
       onOpenItem: widget.onOpenItem,
+      stackMergeFor: _stackMergeModel,
+      onStopStack: (stackID) => _command(() async {
+        final client = store.clientFor(host);
+        if (client == null) return null;
+        await client.stopFactoryStack(stackID);
+        unawaited(store.refresh(host));
+        return null;
+      }),
       onSetPriority: (priority) => _command(() async {
         await store.setPriority(host, item.id, priority);
         widget.onPriorityChanged?.call();
@@ -827,6 +837,44 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     } catch (error) {
       if (mounted) setState(() => _error = describeFailure(error));
     }
+  }
+
+  /// The confirmation sheet's model for an item's ready stack: it reads the
+  /// preview from the host, sends the press, and sends an ordinary merge when
+  /// one row is left. Every settled write rereads the host's list so the item
+  /// pages show where the stack stands at once.
+  StackMergeModel _stackMergeModel(String itemID) {
+    final host = widget.thread.host;
+    final store = widget.factory;
+    return StackMergeModel(
+      itemID: itemID,
+      preview: (id) async {
+        final client = store.clientFor(host);
+        if (client == null) throw StateError('The host is not reachable.');
+        return client.factoryStackPreview(id);
+      },
+      merge: (request) async {
+        final client = store.clientFor(host);
+        if (client == null) throw StateError('The host is not reachable.');
+        final FactoryStackMergeAnswer answer;
+        if (request.items.length == 1) {
+          final entry = request.items.single;
+          final item = await store.mergeAndComplete(
+            host,
+            entry.itemID,
+            strategy: request.strategy,
+          );
+          answer = FactoryStackMergeAnswer(
+            id: request.requestID,
+            items: [item],
+          );
+        } else {
+          answer = await client.mergeFactoryStack(request);
+        }
+        unawaited(store.refresh(host));
+        return answer;
+      },
+    );
   }
 
   /// Merges the reviewed pull request and completes the item. The identity is

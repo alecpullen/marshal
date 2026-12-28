@@ -6,6 +6,7 @@ import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as model;
 import '../../model/merge_order.dart';
 import '../../model/merge_target.dart';
+import '../../model/stack_merge.dart';
 import '../../model/model_choices.dart';
 import '../../model/factory_hold.dart';
 import '../../model/revision_model.dart' show PlanChangeView;
@@ -18,6 +19,7 @@ import 'plan_change_card.dart';
 import 'delivery_choice_sheet.dart';
 import 'merge_run_sheet.dart';
 import 'overview_sections.dart';
+import 'stack_merge_sheet.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
 import 'stop_confirm.dart';
@@ -210,6 +212,7 @@ class ItemAsks extends StatefulWidget {
     this.onStopWorker,
     this.onDeliveryChoice,
     this.onOpenItem,
+    this.stackMergeFor,
     this.controller,
     this.liftHeader = false,
     this.reason,
@@ -379,6 +382,10 @@ class ItemAsks extends StatefulWidget {
   /// person cannot reach (factory reliability 10). Null on a host that cannot
   /// navigate, which draws no such action.
   final void Function(String itemID)? onOpenItem;
+
+  /// Builds the sheet's model for an item's stack: the preview, the style and
+  /// the press. Null draws the action but opens nothing.
+  final StackMergeModel Function(String itemID)? stackMergeFor;
 
   @override
   State<ItemAsks> createState() => _ItemAsksState();
@@ -1428,6 +1435,21 @@ class ItemAskController extends ChangeNotifier {
     });
   }
 
+  /// Opens the confirmation sheet for the item's ready stack (factory-merge-
+  /// stack M3, M11–M12). The model is the screen's, which knows how to read the
+  /// preview and send the press; the sheet closes itself when the daemon takes
+  /// it.
+  Future<void> _openStackMerge(BuildContext context) async {
+    final build = _w.stackMergeFor;
+    if (build == null) return;
+    final model = build(_w.item.id);
+    try {
+      await showStackMergeSheet(context, model);
+    } finally {
+      model.dispose();
+    }
+  }
+
   /// Merges the reviewed pull request, asking first what happens to the item's
   /// own run while it is still working (factory reliability, finding 3).
   ///
@@ -1908,6 +1930,10 @@ class ItemAskController extends ChangeNotifier {
         if (action.kind == model.AskActionKind.open) {
           final need = _w.item.mergeOrder.first;
           if (need != null) _w.onOpenItem?.call(need.id);
+          return;
+        }
+        if (action.label.startsWith('Merge stack (')) {
+          unawaited(_openStackMerge(context));
           return;
         }
         switch (action.label) {

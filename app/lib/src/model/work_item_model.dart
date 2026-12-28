@@ -4658,6 +4658,7 @@ class WorkItemView {
     this.convergence,
     this.merge,
     this.mergeOrder = const MergeOrder.none(baseRef: '', targetBranch: ''),
+    this.stackProgress,
     this.runActive = false,
     this.activeMerge,
     this.completionReceipt,
@@ -4985,6 +4986,11 @@ class WorkItemView {
       convergence: convergenceOf(item, secondLook: secondLook),
       merge: mergeTargetOf(item),
       mergeOrder: mergeOrderOf(item, items: items),
+      stackProgress: stackProgressOf(
+        item,
+        items: items,
+        status: (id) => id == item.id ? status : null,
+      ),
       runActive: runActiveOfItem(item),
       activeMerge: activeMergeOf(item),
       completionReceipt: completionReceiptOf(item),
@@ -5293,6 +5299,10 @@ class WorkItemView {
   /// (factory reliability 10). It is [MergeOrder.none] for an item that lands
   /// on the target branch, which is the ordinary case.
   final MergeOrder mergeOrder;
+
+  /// Where the stack merge the item is part of stands, read from every item
+  /// it covers, or null when it is in none.
+  final StackProgress? stackProgress;
 
   /// Whether the item's own run still has a worker in a turn, judged from the
   /// item the way the bridge judges it ([runActiveOfItem]). A merge asks what

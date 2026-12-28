@@ -461,8 +461,27 @@ class StackMergeModel extends ChangeNotifier {
     required this.itemID,
     required this.preview,
     required this.merge,
+    FactoryStackPreview? initialPreview,
+    String? initialFailure,
+    bool initialUnavailable = false,
+    bool initialLoading = false,
   }) {
-    _read();
+    if (initialPreview != null) {
+      _rows = List.unmodifiable(initialPreview.rows);
+      _blocked = (initialPreview.blocked ?? '').trim();
+      _previewBlocked = _blocked.isNotEmpty;
+      _loading = false;
+    } else if (initialFailure != null) {
+      _failure = initialFailure;
+      _loading = false;
+    } else if (initialUnavailable) {
+      _unavailable = true;
+      _loading = false;
+    } else if (initialLoading) {
+      _loading = true;
+    } else {
+      _read();
+    }
   }
 
   final String itemID;

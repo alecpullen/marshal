@@ -135,7 +135,10 @@ import 'package:marshal_app/src/model/schedules_model.dart';
 import 'package:marshal_app/src/model/session_access_model.dart';
 import 'package:marshal_app/src/model/factory_job.dart';
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
+import 'package:marshal_app/src/model/stack_merge.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/ui/factory/stack_merge_sheet.dart';
+import 'package:marshal_app/src/ui/factory/stack_progress_card.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/transcript_reading.dart' show stepKey;
@@ -6768,6 +6771,75 @@ final screens = <ScreenCase>[
         kind: () => _needWithDependents(state: kind),
     },
   ),
+  // A ready stack on the item built on another, and on the item at the bottom
+  // (factory-merge-stack M11, M12).
+  ScreenCase(
+    name: 'work item · a ready stack',
+    ready: () => _stackItemScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackItemScreen(screenState: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · the bottom of a stack',
+    ready: () => _stackItemScreen(state: 'bottom'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackItemScreen(state: 'bottom', screenState: kind),
+    },
+  ),
+  // Where a running and a stopped stack stand on every item it covers (M9).
+  ScreenCase(
+    name: 'work item · a running stack',
+    ready: () => _stackItemScreen(state: 'running'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackItemScreen(state: 'running', screenState: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · a stopped stack',
+    ready: () => _stackItemScreen(state: 'stopped'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackItemScreen(state: 'stopped', screenState: kind),
+    },
+  ),
+  // The confirmation sheet for a ready stack, its blocked variant, and the
+  // progress card in each state (M3, M9–M10).
+  ScreenCase(
+    name: 'factory · stack merge sheet',
+    ready: () => _stackMergeSheet(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackMergeSheet(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'factory · stack merge sheet · blocked',
+    ready: () => _stackMergeSheet(blocked: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackMergeSheet(state: kind, blocked: true),
+    },
+  ),
+  ScreenCase(
+    name: 'factory · stack progress card',
+    ready: () => _stackProgressCard(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackProgressCard(state: kind.name),
+    },
+  ),
+  ScreenCase(
+    name: 'factory · stack progress card · stopped',
+    ready: () => _stackProgressCard(state: 'stopped'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackProgressCard(state: kind.name),
+    },
+  ),
   // A worker parked on a request for the person (factory reliability finding
   // 7): the item page draws the request where the item is shown, naming the
   // worker that waits, so a person told the item needs them has it to answer
@@ -12003,6 +12075,287 @@ Widget _stackedFinish({StateKind? state, bool retargeting = false}) =>
       items: [_needItem(state: retargeting ? 'closed' : 'ready')],
       openItem: true,
     );
+
+/// A ready stack's two rows for the sheet and the card fixtures.
+contract.FactoryStackPreviewRow _stackPreviewRow(
+  String id, {
+  required String title,
+  required int number,
+  List<String>? needs,
+  String? blocked,
+  int findings = 0,
+}) => contract.FactoryStackPreviewRow(
+  itemID: id,
+  title: title,
+  version: 1,
+  number: number,
+  headSHA: 'head-$id',
+  needs: needs,
+  checks: 'passed',
+  findings: findings,
+  blocked: blocked,
+);
+
+contract.FactoryStackPreview _stackPreview({bool blocked = false}) =>
+    contract.FactoryStackPreview(
+      rows: [
+        _stackPreviewRow(
+          'wo-base',
+          title: 'Search remembers its filters',
+          number: 16,
+        ),
+        _stackPreviewRow(
+          'wo-top',
+          title: 'Filters can be shared',
+          number: 17,
+          needs: ['wo-base'],
+          findings: 1,
+          blocked: blocked ? 'Its checks failed.' : null,
+        ),
+      ],
+    );
+
+Widget _stackMergeSheet({StateKind? state, bool blocked = false}) {
+  final available = switch (state) {
+    StateKind.loading ||
+    StateKind.stale ||
+    StateKind.error ||
+    StateKind.unavailable ||
+    StateKind.unauthorized ||
+    StateKind.empty => state,
+    _ => null,
+  };
+  if (available != null) {
+    return Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: switch (available) {
+        StateKind.loading => const StateMessage.loading(
+          shape: LoadingShape.rows,
+          lines: 2,
+        ),
+        StateKind.stale => const StateMessage.stale(age: '4m'),
+        StateKind.error => StateMessage.error(
+          message: 'The stack preview could not be read.',
+          retry: StateAction('Try again', onTap: _noop),
+        ),
+        StateKind.unavailable => const StateMessage.unavailable(
+          host: 'studio-box',
+          lastSeen: '4m',
+        ),
+        StateKind.unauthorized => const StateMessage.unauthorized(
+          host: 'studio-box',
+        ),
+        StateKind.empty ||
+        StateKind.planned => StateMessage.empty(message: noStackMergeRoute),
+      },
+    );
+  }
+  final model = StackMergeModel(
+    itemID: 'wo-top',
+    initialPreview: _stackPreview(blocked: blocked),
+    preview: (_) async => _stackPreview(blocked: blocked),
+    merge: (_) async =>
+        const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
+  );
+  return Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(
+        maxWidth: Layout.reading,
+        maxHeight: 760,
+      ),
+      child: Surface(
+        level: SurfaceLevel.card,
+        radius: Radii.panel,
+        padding: EdgeInsets.zero,
+        child: StackMergeSheet(model: model),
+      ),
+    ),
+  );
+}
+
+void _noop() {}
+
+StackProgress _stackProgress({String state = 'running', String? reason}) {
+  final stopped = state == 'stopped';
+  final done = state == 'done';
+  return StackProgress(
+    id: 'stack-1',
+    rows: [
+      (
+        itemID: 'wo-base',
+        title: 'Search remembers its filters',
+        number: 16,
+        state: contract.FactoryStackMergeState.factoryStackMergeMerged,
+        line: 'Merged',
+      ),
+      (
+        itemID: 'wo-top',
+        title: 'Filters can be shared',
+        number: 17,
+        state: stopped
+            ? contract.FactoryStackMergeState.factoryStackMergeStopped
+            : done
+            ? contract.FactoryStackMergeState.factoryStackMergeMerged
+            : contract.FactoryStackMergeState.factoryStackMergeWaiting,
+        line: stopped
+            ? (reason ?? 'The rebase met a conflict in filters.dart.')
+            : done
+            ? 'Merged'
+            : 'Rebased without changes. 11 of 13 checks passed.',
+      ),
+    ],
+    merged: done ? 2 : 1,
+    state: stopped
+        ? StackProgressState.stopped
+        : done
+        ? StackProgressState.done
+        : StackProgressState.running,
+    line: stopped
+        ? 'The stack stopped after 1 of 2. #17 is reviewed again after the repair.'
+        : done
+        ? 'Both are merged.'
+        : 'Merged 1 of 2. Waiting for checks on #17.',
+    reason: reason ?? '',
+  );
+}
+
+Widget _stackProgressCard({String state = 'running'}) {
+  if (state == 'loading' ||
+      state == 'stale' ||
+      state == 'error' ||
+      state == 'unavailable' ||
+      state == 'unauthorized' ||
+      state == 'empty') {
+    return Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: switch (state) {
+        'loading' => const StateMessage.loading(shape: LoadingShape.lines),
+        'stale' => const StateMessage.stale(age: '4m'),
+        'error' => StateMessage.error(
+          message: 'The stack could not be read.',
+          retry: StateAction('Try again', onTap: _noop),
+        ),
+        'unavailable' => const StateMessage.unavailable(
+          host: 'studio-box',
+          lastSeen: '4m',
+        ),
+        'unauthorized' => const StateMessage.unauthorized(host: 'studio-box'),
+        _ => StateMessage.empty(
+          message: 'Nothing is part of a stack merge.',
+          action: StateAction('Read it again', onTap: _noop),
+        ),
+      },
+    );
+  }
+  return SingleChildScrollView(
+    padding: const EdgeInsets.all(Space.s16),
+    child: StackProgressCard(
+      progress: _stackProgress(
+        state: state == 'stopped'
+            ? 'stopped'
+            : state == 'done'
+            ? 'done'
+            : 'running',
+      ),
+      onOpenItem: (_) {},
+      onStop: state == 'running' ? _noop : null,
+    ),
+  );
+}
+
+Widget _stackItemScreen({String state = 'ready', StateKind? screenState}) {
+  const baseID = 'wo-base';
+  const topID = 'wo-top';
+  final items = [
+    contract.FactoryStackMergeItem(
+      itemID: baseID,
+      title: 'Search remembers its filters',
+      number: 16,
+    ),
+    contract.FactoryStackMergeItem(
+      itemID: topID,
+      title: 'Filters can be shared',
+      number: 17,
+    ),
+  ];
+  contract.FactoryCompletion completion(String stackState, {String? reason}) =>
+      contract.FactoryCompletion.fromJson({
+        'status': 'open',
+        'stack': {
+          'id': 'stack-1',
+          'by': 'alice',
+          'at': shellNow.toIso8601String(),
+          'strategy': 'squash',
+          'items': [for (final each in items) each.toJson()],
+          'revision': 1,
+          'state': stackState,
+          'reason': ?reason,
+        },
+      });
+  final checks = [
+    for (var i = 0; i < 13; i++)
+      factoryCheck(
+        name: 'check-$i',
+        conclusion: i < 11 ? 'success' : 'pending',
+        status: i < 11 ? 'completed' : 'in_progress',
+      ),
+  ];
+  final bottom = state == 'ready' || state == 'bottom';
+  final base = factoryItem(
+    id: baseID,
+    title: 'Search remembers its filters',
+    state: bottom ? 'ready' : 'closed',
+    prs: [factoryPR(number: 16, headSHA: 'head-a')],
+    rounds: [factoryRound(number: 1, ci: factoryCI(checks: checks))],
+    completion: bottom ? null : completion('merged'),
+  );
+  final top = factoryItem(
+    id: topID,
+    title: 'Filters can be shared',
+    state: 'ready',
+    needs: [baseID],
+    stack: _stackOf([baseID]),
+    prs: [
+      factoryPR(
+        number: 17,
+        headSHA: 'head-b',
+        baseRef: 'marshal/factory/8daf8119',
+      ),
+    ],
+    rounds: [factoryRound(number: 1, ci: factoryCI(checks: checks))],
+    completion: switch (state) {
+      'running' => completion('waiting'),
+      'stopped' => completion(
+        'stopped',
+        reason: 'The rebase met a conflict in filters.dart.',
+      ),
+      _ => null,
+    },
+  );
+  final all = [base, top];
+  final view = wmodel.WorkItemView.of(
+    'local',
+    state == 'bottom' ? base : top,
+    items: all,
+    status: state == 'running'
+        ? factoryStatusOf(topID, waitingOn: 'checks')
+        : null,
+  );
+  return WorkItemScreen(
+    item: view,
+    state: screenState,
+    now: shellNow,
+    onOpenItem: (_) {},
+    stackMergeFor: (id) => StackMergeModel(
+      itemID: id,
+      initialPreview: _stackPreview(),
+      preview: (_) async => _stackPreview(),
+      merge: (_) async =>
+          const contract.FactoryStackMergeAnswer(id: 'stack-1', items: []),
+    ),
+    onStopStack: (_) async {},
+  );
+}
 
 /// The need itself, whose own finish names the work its merge unblocks.
 Widget _needWithDependents({StateKind? state}) => _workItemScreen(

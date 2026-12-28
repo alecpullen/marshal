@@ -17,10 +17,12 @@ import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
 import 'package:marshal_app/src/model/talk_permission.dart';
+import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/threads_model.dart';
 import 'package:marshal_app/src/model/watch_box_model.dart';
-import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/inbox/answerable_ask.dart' show AnswerAsk;
+import 'package:marshal_app/src/ui/kit/kit.dart' hide ThreadKind;
 import 'package:marshal_app/src/ui/marshal/talk_list.dart';
 import 'package:marshal_app/src/ui/marshal/talk_page.dart';
 
@@ -113,6 +115,193 @@ class TalkFixtureStore extends FleetStore {
     ),
   ];
 }
+
+/// A fleet of two live hosts, for the list's answers across hosts.
+class TalkTwoHostStore extends TalkFixtureStore {
+  @override
+  List<HostView> get hosts => [
+    HostView(
+      name: 'local',
+      kind: HostKind.local,
+      reach: HostReach.live,
+      lastContact: talkNow,
+    ),
+    HostView(
+      name: 'other',
+      kind: HostKind.local,
+      reach: HostReach.live,
+      lastContact: talkNow,
+    ),
+  ];
+}
+
+/// A list of threads on any host, as the answer tests draw them.
+class TalkAnswerThreads extends ThreadsModel {
+  TalkAnswerThreads(this.rows)
+    : super(
+        changes: ChangeNotifier(),
+        hosts: () => const [],
+        version: (_) => 0,
+        clientFor: talkClient,
+      );
+
+  final List<TalkEntry> rows;
+
+  @override
+  List<TalkEntry> get entries => rows;
+
+  @override
+  bool get loading => false;
+
+  @override
+  Map<String, String> get failures => const {};
+}
+
+/// A desk whose resend is recorded, or refused in words.
+class TalkAnswerDesk extends TalkDesk {
+  TalkAnswerDesk({
+    required List<TalkEntry> rows,
+    this.resendWords,
+    FleetStore? store,
+  }) : super(
+         store: store ?? TalkFixtureStore(),
+         clientFor: talkClient,
+         threads: TalkAnswerThreads(rows),
+       );
+
+  /// The refusal a resend throws, or null for a resend that is taken.
+  final String? resendWords;
+  int resends = 0;
+
+  @override
+  Future<void> resend(String host, String threadId) async {
+    resends++;
+    if (resendWords case final words?) throw TalkRefusal(words);
+  }
+}
+
+/// A thread waiting on one question, its line the question itself.
+Thread talkAskingThread({
+  String id = 't-1',
+  String title = 'Sign-in after a password change',
+  String line = 'Should other devices be signed out too?',
+  String session = 's-1',
+  Duration age = const Duration(minutes: 6),
+}) => talkThread(
+  id,
+  title,
+  ThreadState.threadAsking,
+  line,
+  age: age,
+  session: session,
+);
+
+/// A thread whose last message failed, with its words kept for Send again.
+Thread talkListFailedThread({
+  String id = 't-2',
+  String title = 'Tidy the card names',
+  String line = 'Your last message was not sent',
+  String text = 'Use the names from the printed set.',
+  Duration age = const Duration(minutes: 20),
+}) => Thread(
+  id: id,
+  title: title,
+  projectIDs: const ['p-marshal'],
+  state: ThreadState.threadFailed,
+  line: line,
+  unsent: ThreadUnsent(text: text, attachments: 0),
+  sessionID: 's-$id',
+  revision: 1,
+  createdAt: talkNow.subtract(age).toIso8601String(),
+  activeAt: talkNow.subtract(age).toIso8601String(),
+);
+
+/// A thread whose plans wait on their card in the thread.
+Thread talkListPlansThread({
+  String id = 't-3',
+  String title = 'Daily summary by email',
+  String line = '2 plans ready for you',
+  String session = 's-3',
+  Duration age = const Duration(hours: 1),
+}) => talkThread(
+  id,
+  title,
+  ThreadState.threadPlansReady,
+  line,
+  age: age,
+  session: session,
+);
+
+/// The threads the answer screens draw, one of each need.
+List<Thread> talkAnswerThreads() => [
+  talkAskingThread(),
+  talkListFailedThread(),
+  talkListPlansThread(),
+  talkThread(
+    't-4',
+    'Export keeps the filters',
+    ThreadState.threadWorking,
+    'Reading how exports are built',
+    age: const Duration(minutes: 2),
+  ),
+  talkThread(
+    't-5',
+    'Price history chart',
+    ThreadState.threadIdle,
+    '3 merged',
+    age: const Duration(days: 1),
+  ),
+];
+
+/// One question that a thread's row answers: yes or no in the ask's own
+/// words, or an answer typed into the row.
+inbox.Ask talkListQuestionAsk({
+  String host = 'local',
+  String id = 'q-1',
+  String session = 's-1',
+  String question = 'Should other devices be signed out too?',
+  List<String> options = const [
+    'Yes, all of them',
+    'Only when the person asks for it',
+  ],
+  inbox.AskState state = inbox.AskState.waiting,
+  String? error,
+  String title = 'Sign-in after a password change',
+}) => inbox.Ask(
+  host: host,
+  id: id,
+  sessionId: session,
+  kind: inbox.AskKind.question,
+  thread: ThreadRef(
+    host: host,
+    id: session,
+    project: '',
+    title: title,
+    kind: ThreadKind.session,
+    status: ThreadStatus.needsYou,
+    headline: question,
+    lastActive: talkNow,
+    talkId: 't-1',
+  ),
+  title: question,
+  body: '',
+  actions: [
+    for (final option in options) inbox.AskAction(option),
+    const inbox.AskAction('Reply', kind: inbox.AskActionKind.reply),
+  ],
+  questions: [
+    inbox.AskQuestion(
+      text: question,
+      options: [for (final option in options) inbox.AskOption(option)],
+    ),
+  ],
+  since: talkNow.subtract(const Duration(minutes: 1)),
+  source: AskSource.fleet,
+  project: '',
+  scope: AskScope.everyone,
+  state: state,
+  error: error,
+);
 
 /// A list that is already what a state draws.
 class _FixtureThreads extends ThreadsModel {
@@ -719,6 +908,10 @@ Widget talkListScreen({
   WatchAsk? ask,
   List<WatchUpdateLine>? updates,
   String draft = '',
+  List<Thread>? threads,
+  List<inbox.Ask> asks = const [],
+  AnswerAsk? onAnswer,
+  String? initialOpen,
 }) {
   final box = TalkWatchBox(
     watch: talkWatchModel(
@@ -752,7 +945,12 @@ Widget talkListScreen({
         : null,
     draft: draft,
   );
-  final desk = TalkWatchDesk(box: box, state: state, ask: ask);
+  final desk = TalkWatchDesk(
+    box: box,
+    state: state,
+    ask: ask,
+    threads: threads,
+  );
   return SplitFrame(
     list: TalkList(
       desk: desk,
@@ -761,6 +959,9 @@ Widget talkListScreen({
       watchHost: 'local',
       watchedItems: 13,
       state: state,
+      asks: asks,
+      onAnswer: onAnswer,
+      initialOpen: initialOpen,
       onOpen: (_) {},
     ),
     page: const SizedBox.shrink(),

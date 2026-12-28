@@ -4472,7 +4472,7 @@ func (s *Server) factoryToolDryRunDraft(w http.ResponseWriter, id json.RawMessag
 	if itemID != "" {
 		replace = &factoryDryRunReplace{ItemID: itemID, ExpectedVersion: expectedVersion}
 	}
-	result, err := dry.DryRunDraft(req, journal, replace)
+	result, err := dry.DryRunDraft(req, journal, replace, s.factoryToolDryRunPrincipal(c, projectID, capability, requestID))
 	if err != nil {
 		writeFactoryToolFailure(w, id, factoryFailureOf(err))
 		return
@@ -4590,6 +4590,28 @@ func (s *Server) factoryToolOwned(itemID, root string) error {
 // the journal namespace itself.
 func factoryToolPrincipal(clientID, projectID, action, requestID, authority string) factoryPrincipal {
 	return factoryPrincipal{ClientID: clientID, ProjectID: projectID, Action: action, RequestID: requestID, Authority: authority}
+}
+
+// factoryToolDryRunPrincipal is the principal a dry run would be journalled
+// under, so a replacement's hold gate answers the same question the real call
+// does. It reads the identity and grants no capability: the dry run's own
+// capability check has already run.
+func (s *Server) factoryToolDryRunPrincipal(c MCPClient, projectID, capability, requestID string) *factoryPrincipal {
+	if binding, ok := s.marshalBindingFor(c.ID); ok {
+		binding, ok = s.marshalBindingIn(binding, projectID)
+		if !ok {
+			return nil
+		}
+		status, err := s.factoryAuth.marshalStatus(binding)
+		if err != nil {
+			return nil
+		}
+		p := binding.principal(capability, status.Access)
+		p.RequestID = requestID
+		return &p
+	}
+	p := factoryToolPrincipal(c.ID, projectID, capability, requestID, "")
+	return &p
 }
 
 // factoryToolJournalRequest is the journal request identity this call's request
@@ -6343,6 +6365,13 @@ func factoryBriefToolSchema() map[string]any {
 						"answer":   map[string]any{"type": "string", "description": "The answer the plan rests on"},
 						"why":      map[string]any{"type": "string", "description": "The reason for the answer"},
 						"options":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Other answers that would work, without the answer"},
+						// These two are the daemon's: every brief read back carries
+						// source, and one with a waiting change carries change. They
+						// are accepted here so a brief just read with factory_get can
+						// be sent back, and ignored on the way in; the daemon sets
+						// both itself.
+						"source": map[string]any{"type": "string", "description": "Set by the daemon (assumed or answered); a value sent here is ignored"},
+						"change": map[string]any{"type": "object", "description": "A person's waiting answer, set by the daemon; a value sent here is ignored"},
 					},
 					"required": []string{"id", "question", "answer"},
 				},

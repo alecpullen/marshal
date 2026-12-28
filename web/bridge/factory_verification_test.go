@@ -68,7 +68,7 @@ func TestVerificationProfile(t *testing.T) {
 
 	// A dry run resolves the inherited name and reports its source.
 	api := f.api.(*factoryAPI)
-	dry, err := api.DryRunDraft(f.handoff("dry-1", root), "dry-1", nil)
+	dry, err := api.DryRunDraft(f.handoff("dry-1", root), "dry-1", nil, nil)
 	if err != nil {
 		t.Fatalf("dry run: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestVerificationProfile(t *testing.T) {
 	// create), naming the field.
 	unknown := f.handoff("dry-unknown", root)
 	unknown.Config.PrePublishProfile = "no-such-profile"
-	if _, err := api.DryRunDraft(unknown, "dry-unknown", nil); err == nil {
+	if _, err := api.DryRunDraft(unknown, "dry-unknown", nil, nil); err == nil {
 		t.Fatal("unknown profile alias was accepted by a dry run")
 	} else if refusal, ok := factoryRefusalOf(err); !ok || refusal.Field != "config.prePublishProfile" {
 		t.Fatalf("unknown alias refusal = %v", err)

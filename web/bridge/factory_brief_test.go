@@ -394,7 +394,7 @@ func TestBriefDryRunCarriesThePersonsDecision(t *testing.T) {
 		}},
 	}
 	replace := &factoryDryRunReplace{ItemID: changed.ID, ExpectedVersion: changed.Version}
-	res, err := api.DryRunDraft(req, "rewrite-dry", replace)
+	res, err := api.DryRunDraft(req, "rewrite-dry", replace, nil)
 	if err != nil {
 		t.Fatalf("dry run: %v", err)
 	}
@@ -417,14 +417,64 @@ func TestBriefDryRunCarriesThePersonsDecision(t *testing.T) {
 			ID: "layout", Question: "How should it look?", Answer: "Compact",
 		}},
 	}
-	if _, err := api.DryRunDraft(old, "rewrite-old-dry", replace); !errors.Is(err, ErrFactoryConflict) {
+	if _, err := api.DryRunDraft(old, "rewrite-old-dry", replace, nil); !errors.Is(err, ErrFactoryConflict) {
 		t.Fatalf("old answer dry run err = %v, want ErrFactoryConflict", err)
 	}
 	none := req
 	none.RequestID = "rewrite-none"
 	none.Brief = nil
-	if _, err := api.DryRunDraft(none, "rewrite-none-dry", replace); !errors.Is(err, ErrFactoryConflict) {
+	if _, err := api.DryRunDraft(none, "rewrite-none-dry", replace, nil); !errors.Is(err, ErrFactoryConflict) {
 		t.Fatalf("omitted brief dry run err = %v, want ErrFactoryConflict", err)
+	}
+}
+
+// TestBriefDryRunKeepsThePersonsCrewAndHold pins that a dry run of a
+// replacement settles the crew choice a person made and checks the hold, the
+// way the store does: the answer names the crew the store would keep, and a
+// caller the store would refuse is refused by the dry run too.
+func TestBriefDryRunKeepsThePersonsCrewAndHold(t *testing.T) {
+	fx := newThreadAccessFixture(t)
+	rec := fx.newThread(fx.projectID)
+	item := briefDraftWithThread(t, fx, rec.ID, "create-1", briefTestDecision())
+	owner := contract.Actor{Kind: contract.ActorPerson, Name: "alex"}
+	held, err := fx.store.Update(item.ID, "own-crew", item.Version, json.RawMessage(`{"kind":"seed"}`), func(i *FactoryItem) error {
+		i.CrewChoice = &FactoryCrewChoice{Reviewer: true}
+		i.Draft.Config.ReviewerRouting = json.RawMessage(`{"model":"test/persons-reviewer"}`)
+		i.Hold = &FactoryItemHold{
+			ID: "hold-1", Owner: owner, Reason: "by hand",
+			Since: time.Now().UTC(), State: contract.FactoryHoldInForce,
+		}
+		return nil
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("seed crew and hold: %v", err)
+	}
+	req := held.Draft
+	req.RequestID = "rewrite-1"
+	req.Plan = "a new plan"
+	req.Brief = nil
+	req.Config.ReviewerRouting = json.RawMessage(`{"model":"test/agents-reviewer"}`)
+	replace := &factoryDryRunReplace{ItemID: held.ID, ExpectedVersion: held.Version}
+	api := fx.api.(*factoryAPI)
+
+	// Another caller cannot edit a held draft, and the dry run refuses too.
+	sam := briefTestPrincipal("rewrite-dry")
+	sam.Actor = contract.Actor{Kind: contract.ActorPerson, Name: "sam"}
+	if _, err := api.DryRunDraft(req, "rewrite-dry", replace, &sam); !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("held dry run as another caller err = %v, want ErrFactoryConflict", err)
+	}
+	// The owner's dry run answers the crew the person chose, not the agent's.
+	byOwner := briefTestPrincipal("rewrite-dry")
+	byOwner.Actor = owner
+	res, err := api.DryRunDraft(req, "rewrite-dry", replace, &byOwner)
+	if err != nil {
+		t.Fatalf("owner dry run: %v", err)
+	}
+	if len(res.Items) != 1 {
+		t.Fatalf("dry run answered %d items, want 1", len(res.Items))
+	}
+	if got := string(res.Items[0].Config.ReviewerRouting); got != `{"model":"test/persons-reviewer"}` {
+		t.Fatalf("dry run reviewer routing = %s, want the person's choice", got)
 	}
 }
 

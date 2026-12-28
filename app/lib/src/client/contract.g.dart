@@ -27675,6 +27675,7 @@ class MarshalUpdate {
     required this.at,
     this.items,
     required this.cause,
+    this.text,
   });
 
   final String id;
@@ -27682,6 +27683,10 @@ class MarshalUpdate {
   final List<String>? items;
   /// "changes", "factory_stopped"
   final String cause;
+  /// Text is what Marshal wrote about it, at most 240 characters and one
+  /// paragraph. "" while the turn runs, when it failed, and for an update from
+  /// before this field.
+  final String? text;
 
   factory MarshalUpdate.fromJson(Map<String, dynamic> json) {
     return MarshalUpdate(
@@ -27692,6 +27697,7 @@ class MarshalUpdate {
         (value) => value as String,
       ),
       cause: json['cause'] as String,
+      text: json['text'] as String?,
     );
   }
 
@@ -27703,6 +27709,40 @@ class MarshalUpdate {
       json['items'] = items!;
     }
     json['cause'] = cause;
+    if (text != null) {
+      json['text'] = text;
+    }
+    return json;
+  }
+}
+
+/// MarshalReply is the end of one turn a person's message started.
+class MarshalReply {
+  const MarshalReply({
+    required this.requestID,
+    required this.text,
+    required this.at,
+  });
+
+  /// of the message
+  final String requestID;
+  /// at most 600 characters
+  final String text;
+  final String at;
+
+  factory MarshalReply.fromJson(Map<String, dynamic> json) {
+    return MarshalReply(
+      requestID: json['requestId'] as String,
+      text: json['text'] as String,
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['requestId'] = requestID;
+    json['text'] = text;
+    json['at'] = at;
     return json;
   }
 }
@@ -27716,6 +27756,7 @@ class MarshalWatching {
     required this.quietChecks,
     required this.held,
     required this.updates,
+    this.reply,
   });
 
   final bool paused;
@@ -27726,6 +27767,9 @@ class MarshalWatching {
   final int held;
   /// newest 100
   final List<MarshalUpdate> updates;
+  /// Reply is Marshal's answer to the person's newest message, nil before the
+  /// first.
+  final MarshalReply? reply;
 
   factory MarshalWatching.fromJson(Map<String, dynamic> json) {
     return MarshalWatching(
@@ -27737,6 +27781,10 @@ class MarshalWatching {
       updates: _list(
         json['updates'],
         (value) => _object(value, MarshalUpdate.fromJson),
+      ),
+      reply: _objectOrNull(
+        json['reply'],
+        MarshalReply.fromJson,
       ),
     );
   }
@@ -27753,6 +27801,9 @@ class MarshalWatching {
     json['updates'] = [
       for (final value in updates) value.toJson(),
     ];
+    if (reply != null) {
+      json['reply'] = reply!.toJson();
+    }
     return json;
   }
 }

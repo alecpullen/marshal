@@ -313,12 +313,40 @@ func TestHookTurnCAS(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("nonexistent message accepted")
 	}
-	// The parent binding is immutable: rebinding an existing turn fails.
+	// The parent binding is immutable: an update naming another session's
+	// message matches no row and reports stale revision, not a foreign error.
 	rebind := base
 	rebind.Revision = 2
 	rebind.UserMessageID = mForeign
-	if _, err := d.SaveHookTurn(rebind); err == nil {
-		t.Fatalf("rebinding an existing turn's parent was accepted")
+	if _, err := d.SaveHookTurn(rebind); !errors.Is(err, ErrHookRevision) {
+		t.Fatalf("rebinding an existing turn's parent err = %v, want ErrHookRevision", err)
+	}
+	// A deleted parent cascades the row away, so a retained revision is stale.
+	goneMsg, err := d.SaveMessage(s1, "user", "soon deleted", "text", time.Now().UTC(), "", 0, false, 0)
+	if err != nil {
+		t.Fatalf("save deletable message: %v", err)
+	}
+	if _, err := d.SaveHookTurn(HookTurn{
+		SessionID: s1, TurnID: "turn-gone", UserMessageID: goneMsg, Revision: 0,
+		Public: json.RawMessage(`{"version":1}`),
+	}); err != nil {
+		t.Fatalf("create turn-gone: %v", err)
+	}
+	if _, err := d.sqlDB.Exec(`DELETE FROM messages WHERE id = ?`, goneMsg); err != nil {
+		t.Fatalf("delete parent message: %v", err)
+	}
+	if _, err := d.SaveHookTurn(HookTurn{
+		SessionID: s1, TurnID: "turn-gone", UserMessageID: goneMsg, Revision: 1,
+		Public: json.RawMessage(`{"version":1,"status":"done"}`),
+	}); !errors.Is(err, ErrHookRevision) {
+		t.Fatalf("update after parent delete err = %v, want ErrHookRevision", err)
+	}
+	// A foreign message cannot be used to create a turn.
+	if _, err := d.SaveHookTurn(HookTurn{
+		SessionID: s1, TurnID: "turn-foreign", UserMessageID: mForeign, Revision: 0,
+		Public: json.RawMessage(`{"version":1}`),
+	}); err == nil {
+		t.Fatalf("foreign message accepted")
 	}
 
 	// Validation happens before any write.
@@ -414,6 +442,22 @@ func TestHookHistoryPrivacy(t *testing.T) {
 	}
 	if _, err := d2.HookTurn(s1, "absent"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("missing row err = %v, want sql.ErrNoRows", err)
+	}
+	// Bad JSON is rejected before any write, and leaves no row behind.
+	if _, err := d2.SaveHookTurn(HookTurn{
+		SessionID: s1, TurnID: "turn-bad", UserMessageID: m1,
+		Public: json.RawMessage(`{not json`),
+	}); err == nil {
+		t.Fatalf("bad public JSON accepted")
+	}
+	if _, err := d2.SaveHookTurn(HookTurn{
+		SessionID: s1, TurnID: "turn-bad", UserMessageID: m1,
+		Public: json.RawMessage(`{}`), Recovery: json.RawMessage(`{oops`),
+	}); err == nil {
+		t.Fatalf("bad recovery JSON accepted")
+	}
+	if _, err := d2.HookTurn(s1, "turn-bad"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("bad JSON write left a row: %v", err)
 	}
 
 	history, err := d2.HookHistory(s1)

@@ -93,19 +93,22 @@ func (db *DB) SaveHookTurn(t HookTurn) (int64, error) {
 
 	var committed int64
 	err := db.withImmediateTx(context.Background(), "save hook turn", func(tx execer) error {
-		var msgSession string
-		err := tx.QueryRow(`SELECT session_id FROM messages WHERE id = ?`, t.UserMessageID).Scan(&msgSession)
-		if err == sql.ErrNoRows {
-			return fmt.Errorf("hook turn %s/%s: user message %d not found", t.SessionID, t.TurnID, t.UserMessageID)
-		}
-		if err != nil {
-			return fmt.Errorf("hook turn %s/%s: look up user message: %w", t.SessionID, t.TurnID, err)
-		}
-		if msgSession != t.SessionID {
-			return fmt.Errorf("hook turn %s/%s: user message %d belongs to session %q", t.SessionID, t.TurnID, t.UserMessageID, msgSession)
-		}
-
 		if t.Revision == 0 {
+			// Ownership is checked on insert; afterwards the binding is
+			// immutable and the update matches on the parent in its WHERE, so a
+			// deleted or foreign parent is reported as stale revision below.
+			var msgSession string
+			err := tx.QueryRow(`SELECT session_id FROM messages WHERE id = ?`, t.UserMessageID).Scan(&msgSession)
+			if err == sql.ErrNoRows {
+				return fmt.Errorf("hook turn %s/%s: user message %d not found", t.SessionID, t.TurnID, t.UserMessageID)
+			}
+			if err != nil {
+				return fmt.Errorf("hook turn %s/%s: look up user message: %w", t.SessionID, t.TurnID, err)
+			}
+			if msgSession != t.SessionID {
+				return fmt.Errorf("hook turn %s/%s: user message %d belongs to session %q", t.SessionID, t.TurnID, t.UserMessageID, msgSession)
+			}
+
 			var exists int
 			if err := tx.QueryRow(
 				`SELECT COUNT(*) FROM hook_turns WHERE session_id = ? AND turn_id = ?`,

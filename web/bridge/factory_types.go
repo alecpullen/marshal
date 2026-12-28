@@ -28,6 +28,12 @@ const (
 	FactoryNotWaitedChosen  = contract.FactoryNotWaitedChosen
 )
 
+// The brief decision sources, from contract.
+const (
+	FactoryBriefAssumed  = contract.FactoryBriefAssumed
+	FactoryBriefAnswered = contract.FactoryBriefAnswered
+)
+
 type (
 	// FactorySubagentOverrides is contract.FactorySubagentOverrides.
 	FactorySubagentOverrides = contract.FactorySubagentOverrides
@@ -149,6 +155,18 @@ type (
 	FactoryPlanMatch = contract.FactoryPlanMatch
 	// FactoryReviewCommand is contract.FactoryReviewCommand.
 	FactoryReviewCommand = contract.FactoryReviewCommand
+	// FactoryBrief is contract.FactoryBrief: a draft in plain words, for the
+	// person who approves it.
+	FactoryBrief = contract.FactoryBrief
+	// FactoryBriefDecision is contract.FactoryBriefDecision: one choice the
+	// plan rests on.
+	FactoryBriefDecision = contract.FactoryBriefDecision
+	// FactoryBriefChange is contract.FactoryBriefChange: a person's new answer
+	// to a decision.
+	FactoryBriefChange = contract.FactoryBriefChange
+	// FactoryDecisionChange is contract.FactoryDecisionChange: the payload of
+	// a person's `change_decision` command.
+	FactoryDecisionChange = contract.FactoryDecisionChange
 	// FactoryCrewPick is contract.FactoryCrewPick: who one role of a draft is
 	// given to.
 	FactoryCrewPick = contract.FactoryCrewPick

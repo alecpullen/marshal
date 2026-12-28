@@ -57,6 +57,7 @@ var auditFragments = map[string]auditFragment{
 			"rank":                       "reordered",
 			"set_priority":               "changed the priority of",
 			"set_review":                 "changed the review choice of",
+			"change_decision":            "changed a decision of",
 			"set_crew":                   "changed who works on",
 			"set_edges":                  "changed the dependencies of",
 			"link_pr":                    "linked a pull request to",

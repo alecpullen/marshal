@@ -11,7 +11,9 @@ A submission stores drafts. Nothing runs until a person approves them in the Stu
    - `specSource` once for the submission, and a `planSource` for each plan, each with the full commit id as `ref`;
    - `expectedPlans`, the number of plans you mean to send;
    - each plan's `key`, `title`, `needs` and `notAlongside`. Another plan of this call is `key:<key>`; an existing
-     item is its id.
+     item is its id;
+   - each plan's `brief`: the problem, what changes, what the person will notice, what is left out and the main risk,
+     in plain words and without file names. List as decisions what you chose without asking.
 4. **Gate 3: show the dry run as one list.** For each plan give its title, what it needs, its models, and the file it
    was read from. Show every refusal and what it is about. Ask for a yes.
 5. **Submit the same call without `dryRun`,** with a new `requestId`. If the answer is lost, send the same id again:

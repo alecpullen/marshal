@@ -269,6 +269,7 @@ func factoryRoundHeadsMoved(i *FactoryItem, outcome FactoryOutcome, now time.Tim
 	}
 	if len(i.Rounds) > 0 {
 		r := &i.Rounds[len(i.Rounds)-1]
+		before := *r
 		r.BaseSHA = outcome.BaseSHA
 		r.HeadSHA = outcome.HeadSHA
 		r.TreeSHA = outcome.TreeSHA
@@ -283,8 +284,8 @@ func factoryRoundHeadsMoved(i *FactoryItem, outcome FactoryOutcome, now time.Tim
 		// the checks that had the fresh run stays with the round (spec N7).
 		r.FreshRunFrom = ""
 		factoryRoundPrePushPassed(i, now, effectID, outcome)
-		if r.Review != nil && outcome.Report != nil && outcome.Report.HeadSHA != "" {
-			r.CarriedReviewFrom = outcome.Report.HeadSHA
+		if outcome.Report != nil && outcome.Report.HeadSHA != "" {
+			factoryRoundCarryReview(*i, r, before)
 		}
 		if !factoryRoundAcceptanceApplies(*i, *r) {
 			r.Acceptance = nil
@@ -3030,6 +3031,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						// the conflict is recorded and waits for it (design D3).
 						factoryRecordPendingConflict(&i, conflictTarget, now)
 					}
+					if conflictTarget == "" && factoryRoundRepairOwed(i, *r) {
+						// The review carried onto this head sends it back: one
+						// repair answers its findings and any failed check, and
+						// no reviewer reads the same patches again.
+						kind = "resume"
+						role = "implementer"
+						break
+					}
 					if ciState == "failed" {
 						// The failed checks join the same target wait the
 						// reviewer's park boundary uses: a failure the target
@@ -3092,7 +3101,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					// and the wait is the same whether or not a reviewer is already
 					// reading that head beside its checks.
 					factoryNoteChecksWait(&i, *r, conf, now)
-					if factoryReviewCarried(i) {
+					if factoryReviewCarried(i) || factoryRoundRepairOwed(i, *r) {
 						// The restack replayed the reviewed patches onto the new
 						// base, so the review the item already had describes this
 						// head and nothing is reviewed again: readiness waits on
@@ -3394,6 +3403,10 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						kind, role = "set_ready", ""
 						break
 					}
+					if factoryRoundRepairOwed(i, *r) {
+						kind, role = "resume", "implementer"
+						break
+					}
 					kind, role = "spawn", "reviewer"
 				case "waiting":
 					if conflictTarget != "" {
@@ -3405,7 +3418,7 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						return i, nil, nil
 					}
 					factoryNoteChecksWait(&i, *r, conf, now)
-					if factoryReviewCarried(i) {
+					if factoryReviewCarried(i) || factoryRoundRepairOwed(i, *r) {
 						i.State = "checking"
 						return i, nil, nil
 					}
@@ -4659,6 +4672,26 @@ func factoryRoundReviewCovers(i FactoryItem, r FactoryRound) bool {
 	return r.CarriedReviewFrom != "" && r.Review.HeadSHA == r.CarriedReviewFrom
 }
 
+// factoryRoundCarryReview carries the review and any applicable acceptance
+// onto the same round after a move that left its own patches unchanged.
+func factoryRoundCarryReview(i FactoryItem, r *FactoryRound, before FactoryRound) {
+	rev := before.Review
+	if rev == nil || rev.HeadSHA == "" || rev.HeadSHA != before.HeadSHA && rev.HeadSHA != before.CarriedReviewFrom {
+		return
+	}
+	r.CarriedReviewFrom = rev.HeadSHA
+	if factoryRoundAcceptanceApplies(i, before) {
+		a := *before.Acceptance
+		a.HeadSHA = rev.HeadSHA
+		r.Acceptance = &a
+	}
+}
+
+// factoryRoundRepairOwed reports whether the review of this head sends it back.
+func factoryRoundRepairOwed(i FactoryItem, r FactoryRound) bool {
+	return factoryRoundReviewCovers(i, r) && !factoryRoundReviewClears(i, r)
+}
+
 // factoryRoundReviewOfAnOlderHead reports whether the round's review is a
 // complete review of a head the round has since left, which no restack carried
 // across (spec §4.3). The reviewer read one head while the item moved to
@@ -5159,6 +5192,7 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 		}
 		if len(i.Rounds) > 0 {
 			r := &i.Rounds[len(i.Rounds)-1]
+			before := *r
 			r.BaseSHA = outcome.BaseSHA
 			r.HeadSHA = outcome.HeadSHA
 			r.TreeSHA = outcome.TreeSHA
@@ -5170,11 +5204,8 @@ func completeFactoryEffectWithView(item FactoryItem, effectID string, outcome Fa
 			r.CarriedReviewFrom = ""
 			r.PlanEvidence = nil
 			r.ReviewSkip = nil
-			if r.Review != nil && outcome.Report != nil && outcome.Report.HeadSHA != "" {
-				// The rebase replayed the reviewed patches, so the review the
-				// round already had describes this head too, and the round says
-				// which head that review saw (spec §4.3).
-				r.CarriedReviewFrom = outcome.Report.HeadSHA
+			if outcome.Report != nil && outcome.Report.HeadSHA != "" {
+				factoryRoundCarryReview(i, r, before)
 			}
 			factoryRoundSetPlanEvidence(r, outcome.HeadSHA, outcome.PlanEvidence)
 			// A restack that replayed the reviewed patches carried the review,

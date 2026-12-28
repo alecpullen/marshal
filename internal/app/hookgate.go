@@ -143,6 +143,47 @@ func entryReviewDir(root string, e hooks.Entry) string {
 	return root
 }
 
+// hookReviewFields builds the versioned execution fields a decision covers.
+// script is the resolved direct script path, empty when the command runs none.
+func hookReviewFields(root string, e hooks.Entry, script string) hookReviewFingerprint {
+	return hookReviewFingerprint{
+		Version:    1,
+		Event:      entryReviewEvent(e),
+		Matcher:    e.Definition.Matcher,
+		Paths:      e.Definition.Paths,
+		Exclude:    e.Definition.Exclude,
+		Command:    e.Definition.Command,
+		TimeoutMS:  entryReviewTimeout(e),
+		DataAccess: entryReviewAccess(e),
+		OnError:    entryReviewOnError(e),
+		Dir:        entryReviewDir(root, e),
+		Script:     script,
+	}
+}
+
+// hookDefinitionString renders the reviewable definition (the fingerprint's
+// execution fields plus the resolved script path, without its digest) as
+// canonical JSON.
+func hookDefinitionString(fields hookReviewFingerprint) (string, error) {
+	data, err := json.Marshal(hookReviewDefinition{
+		Version:    fields.Version,
+		Event:      fields.Event,
+		Matcher:    fields.Matcher,
+		Paths:      fields.Paths,
+		Exclude:    fields.Exclude,
+		Command:    fields.Command,
+		TimeoutMS:  fields.TimeoutMS,
+		DataAccess: fields.DataAccess,
+		OnError:    fields.OnError,
+		Dir:        fields.Dir,
+		Script:     fields.Script,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
 // inspectHook parses the entry's command, identifies a direct executable or
 // interpreter script operand that resolves into the project, reads that
 // script's reviewed bytes and computes the versioned review and fingerprint.
@@ -164,32 +205,8 @@ func inspectHook(root string, entry hooks.Entry) (trust.HookReview, []byte, erro
 			digest = hex.EncodeToString(sum[:])
 		}
 	}
-	fields := hookReviewFingerprint{
-		Version:    1,
-		Event:      entryReviewEvent(entry),
-		Matcher:    entry.Definition.Matcher,
-		Paths:      entry.Definition.Paths,
-		Exclude:    entry.Definition.Exclude,
-		Command:    entry.Definition.Command,
-		TimeoutMS:  entryReviewTimeout(entry),
-		DataAccess: entryReviewAccess(entry),
-		OnError:    entryReviewOnError(entry),
-		Dir:        dir,
-		Script:     script,
-	}
-	defData, err := json.Marshal(hookReviewDefinition{
-		Version:    fields.Version,
-		Event:      fields.Event,
-		Matcher:    fields.Matcher,
-		Paths:      fields.Paths,
-		Exclude:    fields.Exclude,
-		Command:    fields.Command,
-		TimeoutMS:  fields.TimeoutMS,
-		DataAccess: fields.DataAccess,
-		OnError:    fields.OnError,
-		Dir:        fields.Dir,
-		Script:     fields.Script,
-	})
+	fields := hookReviewFields(canonicalRoot, entry, script)
+	defData, err := hookDefinitionString(fields)
 	if err != nil {
 		return trust.HookReview{}, nil, err
 	}
@@ -296,6 +313,64 @@ func findHookScript(root, dir, command string) (string, error) {
 	return "", nil
 }
 
+// interpreterHookFlag reports whether an interpreter option word denotes an
+// inline program or module rather than a script file operand, and whether the
+// option takes its value as the next argument (so that argument must not be
+// mistaken for a script operand either).
+func interpreterHookFlag(interp, arg string) (consumesNext, inline bool) {
+	switch interp {
+	case "sh", "bash", "dash", "zsh", "ksh":
+		if arg == "-c" || arg == "--command" {
+			return true, true
+		}
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) > 2 {
+			// Combined short options, e.g. -ec.
+			for _, r := range arg[1:] {
+				if r == 'c' {
+					return true, true
+				}
+			}
+		}
+	case "fish":
+		if arg == "-c" || arg == "--command" {
+			return true, true
+		}
+	case "python", "python3":
+		if arg == "-c" || arg == "-m" {
+			return true, true
+		}
+	case "node", "bun":
+		switch arg {
+		case "-e", "--eval", "-p", "--print":
+			return true, true
+		}
+		if strings.HasPrefix(arg, "--eval=") || strings.HasPrefix(arg, "--print=") {
+			return false, true
+		}
+	case "deno":
+		if arg == "eval" {
+			return true, true
+		}
+	case "ruby":
+		if arg == "-e" {
+			return true, true
+		}
+	case "perl":
+		if arg == "-e" || arg == "-E" {
+			return true, true
+		}
+	case "php":
+		if arg == "-r" {
+			return true, true
+		}
+	case "lua":
+		if arg == "-e" {
+			return true, true
+		}
+	}
+	return false, false
+}
+
 func callScriptOperand(root, dir string, call *syntax.CallExpr) (string, error) {
 	if len(call.Args) == 0 {
 		return "", nil
@@ -304,16 +379,45 @@ func callScriptOperand(root, dir string, call *syntax.CallExpr) (string, error) 
 	if !lit {
 		return "", errors.New("hook executable is not a literal word")
 	}
-	if hookInterpreters[filepath.Base(exe)] {
+	if interp := filepath.Base(exe); hookInterpreters[interp] {
 		var candidates []string
 		sawNonLiteral := false
-		for _, arg := range call.Args[1:] {
-			value, ok := literalWordHook(arg)
+		lookingForScript := true
+		optionsDone := false
+		for i := 1; i < len(call.Args); i++ {
+			value, ok := literalWordHook(call.Args[i])
 			if !ok {
-				sawNonLiteral = true
+				if lookingForScript {
+					sawNonLiteral = true
+				}
 				continue
 			}
-			if strings.HasPrefix(value, "-") {
+			if !lookingForScript {
+				continue
+			}
+			if value == "--" && !optionsDone {
+				optionsDone = true
+				continue
+			}
+			if !optionsDone && strings.HasPrefix(value, "-") && value != "-" {
+				consumes, inline := interpreterHookFlag(interp, value)
+				if consumes {
+					if i+1 >= len(call.Args) {
+						return "", errors.New("hook interpreter option requires an argument")
+					}
+					// The option's value (an inline program, module name or
+					// option argument) is not a script operand.
+					i++
+				}
+				if inline {
+					lookingForScript = false
+				}
+				continue
+			}
+			// First non-option argument is the script operand; everything
+			// after it is an argument to that script, not another script.
+			lookingForScript = false
+			if value == "-" {
 				continue
 			}
 			if !looksLikeScriptPath(value) {
@@ -480,8 +584,23 @@ func (g *HookGate) evaluateEntry(entry hooks.Entry, baseActive bool, permanent m
 		ev.inspectErr = err
 		ev.status = HookStatusInactive
 		ev.dispatchable = false
-		if baseActive {
-			ev.status = HookStatusUnavailable
+		if !baseActive {
+			return ev
+		}
+		ev.status = HookStatusUnavailable
+		// A previously approved script that became unresolvable (for example
+		// a symlink retargeted outside the project) stays dispatchable so its
+		// failure policy applies, exactly as a missing script does. An entry
+		// whose definition changed is not covered by the old consent.
+		key := trust.HookKey{Root: g.canonicalRoot(), Source: entry.Source, ID: entry.ID}
+		if prior, ok := g.priorReview(key, permanent); ok {
+			ev.previous = prior
+			ev.hasPrevious = true
+			if prior.Approved && prior.Script != "" {
+				if def, derr := hookDefinitionString(hookReviewFields(g.canonicalRoot(), entry, prior.Script)); derr == nil && def == prior.Definition {
+					ev.dispatchable = true
+				}
+			}
 		}
 		return ev
 	}
@@ -674,18 +793,20 @@ func (g *HookGate) Engine(native []hooks.Native, targets func(string, json.RawMe
 		baseActive := entry.Active
 		ev := g.evaluateEntry(entry, baseActive, permanent)
 		entry.Active = baseActive && ev.dispatchable
-		if ev.inspectErr != nil && baseActive {
-			entry.Reason = ev.inspectErr.Error()
-		} else if baseActive && !entry.Active {
-			switch ev.status {
-			case HookStatusPending:
-				entry.Reason = "needs approval"
-			case HookStatusChanged:
-				entry.Reason = "changed since approval; needs approval"
-			case HookStatusDeclined:
-				entry.Reason = "declined"
-			default:
-				entry.Reason = ev.status
+		if baseActive && !entry.Active {
+			if ev.inspectErr != nil {
+				entry.Reason = ev.inspectErr.Error()
+			} else {
+				switch ev.status {
+				case HookStatusPending:
+					entry.Reason = "needs approval"
+				case HookStatusChanged:
+					entry.Reason = "changed since approval; needs approval"
+				case HookStatusDeclined:
+					entry.Reason = "declined"
+				default:
+					entry.Reason = ev.status
+				}
 			}
 		} else if entry.Active && ev.status == HookStatusUnavailable {
 			entry.Reason = "script unavailable"
@@ -753,11 +874,8 @@ func (g *HookGate) Run(ctx context.Context, entry hooks.Entry, input []byte) (ho
 		return hooks.Execution{}, err
 	}
 	ev := g.evaluateEntry(*fresh, fresh.Active, permanent)
-	if ev.inspectErr != nil {
-		return hooks.Execution{}, hooks.ErrInactive
-	}
 	// Recheck current trust for project code.
-	projectCode := fresh.Source == "project" || ev.review.Script != ""
+	projectCode := fresh.Source == "project" || ev.review.Script != "" || (ev.hasPrevious && ev.previous.Script != "")
 	if projectCode {
 		if g.State != nil {
 			if !g.State.Trusted() {
@@ -771,10 +889,22 @@ func (g *HookGate) Run(ctx context.Context, entry hooks.Entry, input []byte) (ho
 			if err != nil {
 				return hooks.Execution{}, err
 			}
-			if st.Trusted && st.Fingerprint != st.Reviewed {
+			// A stored trust record whose reviewed revision no longer matches
+			// the project's current revision is stale consent, even when the
+			// session's own trust flag has not yet caught up.
+			if st.Reviewed != "" && st.Fingerprint != st.Reviewed {
 				return hooks.Execution{}, hooks.ErrInactive
 			}
 		}
+	}
+	if ev.inspectErr != nil {
+		if !ev.dispatchable || ev.status != HookStatusUnavailable {
+			return hooks.Execution{}, hooks.ErrInactive
+		}
+		// A previously approved script became unresolvable. Report it as an
+		// execution failure so the entry's failure policy applies; never run
+		// the replaced path under old consent.
+		return hooks.Execution{}, fmt.Errorf("hook script unavailable: %s", redact.Secrets(ev.inspectErr.Error()))
 	}
 	if !fresh.Active && !ev.dispatchable {
 		return hooks.Execution{}, hooks.ErrInactive

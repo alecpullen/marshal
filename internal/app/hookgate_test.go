@@ -784,3 +784,96 @@ func TestHookWiring(t *testing.T) {
 		t.Fatalf("reload launched a hook (marker err=%v)", err)
 	}
 }
+
+func TestHookInterpreterOptionScripts(t *testing.T) {
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, ".marshal", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"x.sh", "check.py", "check.ts", "check.js", "script.pl", "reg.js"} {
+		if err := os.WriteFile(filepath.Join(hooksDir, name), []byte("true\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name    string
+		command string
+		script  string
+		ref     bool
+	}{
+		{"bash -o", "bash -o pipefail .marshal/hooks/x.sh", filepath.Join(hooksDir, "x.sh"), true},
+		{"bash -eo", "bash -eo pipefail .marshal/hooks/x.sh", filepath.Join(hooksDir, "x.sh"), true},
+		{"python -X", "python3 -X dev .marshal/hooks/check.py", filepath.Join(hooksDir, "check.py"), true},
+		{"bash rcfile", "bash --rcfile /dev/null .marshal/hooks/x.sh", filepath.Join(hooksDir, "x.sh"), true},
+		{"deno run", "deno run .marshal/hooks/check.ts", filepath.Join(hooksDir, "check.ts"), true},
+		{"bun run", "bun run .marshal/hooks/check.js", filepath.Join(hooksDir, "check.js"), true},
+		{"perl -I", "perl -I .marshal/hooks .marshal/hooks/script.pl", filepath.Join(hooksDir, "script.pl"), true},
+		{"node -r", "node -r ./reg.js .marshal/hooks/check.js", filepath.Join(hooksDir, "check.js"), true},
+		{"node require eq", "node --require=./reg.js .marshal/hooks/check.js", filepath.Join(hooksDir, "check.js"), true},
+		{"inline go test", `sh -c "go test ./..."`, "", true},
+		{"inline tmp", `bash -c "echo /tmp/x"`, "", false},
+		{"inline project script", `sh -c ".marshal/hooks/x.sh"`, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script, ref, err := findHookScript(trust.Canonicalize(root), root, tc.command)
+			if err != nil {
+				t.Fatalf("findHookScript(%q): %v", tc.command, err)
+			}
+			if script != tc.script {
+				t.Fatalf("script = %q, want %q", script, tc.script)
+			}
+			if ref != tc.ref {
+				t.Fatalf("projectRef = %v, want %v", ref, tc.ref)
+			}
+		})
+	}
+}
+
+func TestHookInlineProgramRequiresProjectTrust(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, ".marshal", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooksDir, "gen.sh"), []byte("printf gen-ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	layer := config.HookLayer{
+		Source: "global",
+		Entries: []config.HookDefinition{
+			hookTestProjectEntry("inline-project", `sh -c ".marshal/hooks/gen.sh"`),
+		},
+	}
+	gate, state, _ := newHookTestGate(t, root, []config.HookLayer{layer}, false)
+	eng, err := gate.Engine(nil, nil)
+	if err != nil {
+		t.Fatalf("Engine: %v", err)
+	}
+	var entry hooks.Entry
+	found := false
+	for _, e := range eng.Catalog.Entries {
+		if e.Key == (hooks.Key{Source: "global", ID: "inline-project"}) {
+			entry = e
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("Engine catalog lacks global inline-project entry")
+	}
+	if _, err := gate.Run(ctx, entry, []byte(`{}`)); !errors.Is(err, hooks.ErrInactive) {
+		t.Fatalf("Run untrusted project trust = %v, want ErrInactive", err)
+	}
+	// Once the project is trusted, the same global inline hook runs.
+	state.SetTrusted(true)
+	hookTestBackendAndPolicy(t, gate, state)
+	ex, err := gate.Run(ctx, entry, []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Run trusted: %v", err)
+	}
+	if string(ex.Stdout) != "gen-ok" {
+		t.Fatalf("stdout = %q, want gen-ok", string(ex.Stdout))
+	}
+}

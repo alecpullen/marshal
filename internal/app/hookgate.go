@@ -190,11 +190,23 @@ func hookDefinitionString(fields hookReviewFingerprint) (string, error) {
 // It never writes or runs anything, and it refuses ambiguous project
 // resolution rather than inferring trust.
 func inspectHook(root string, entry hooks.Entry) (trust.HookReview, []byte, error) {
+	review, data, _, err := inspectHookDetailed(root, entry)
+	return review, data, err
+}
+
+// inspectHookDetailed is inspectHook plus whether the command reaches
+// project-controlled code indirectly (for example a project path named inside
+// an inline interpreter program), which requires project trust even when no
+// script operand can be pinned.
+func inspectHookDetailed(root string, entry hooks.Entry) (trust.HookReview, []byte, bool, error) {
 	canonicalRoot := trust.Canonicalize(root)
 	dir := entryReviewDir(canonicalRoot, entry)
-	script, err := findHookScript(canonicalRoot, dir, entry.Definition.Command)
+	script, projectRef, err := findHookScript(canonicalRoot, dir, entry.Definition.Command)
 	if err != nil {
-		return trust.HookReview{}, nil, err
+		return trust.HookReview{}, nil, false, err
+	}
+	if script != "" {
+		projectRef = true
 	}
 	var scriptBytes []byte
 	digest := ""
@@ -208,12 +220,12 @@ func inspectHook(root string, entry hooks.Entry) (trust.HookReview, []byte, erro
 	fields := hookReviewFields(canonicalRoot, entry, script)
 	defData, err := hookDefinitionString(fields)
 	if err != nil {
-		return trust.HookReview{}, nil, err
+		return trust.HookReview{}, nil, false, err
 	}
 	fields.Digest = digest
 	fpData, err := json.Marshal(fields)
 	if err != nil {
-		return trust.HookReview{}, nil, err
+		return trust.HookReview{}, nil, false, err
 	}
 	sum := sha256.Sum256(fpData)
 	return trust.HookReview{
@@ -221,7 +233,7 @@ func inspectHook(root string, entry hooks.Entry) (trust.HookReview, []byte, erro
 		Definition:  string(defData),
 		Script:      script,
 		Digest:      digest,
-	}, scriptBytes, nil
+	}, scriptBytes, projectRef, nil
 }
 
 // hookInterpreters maps interpreter names whose first file operand is a
@@ -246,11 +258,13 @@ func looksLikeScriptPath(value string) bool {
 }
 
 // findHookScript returns the project-controlled script operand of command, or
-// "" when the command runs no project script.
-func findHookScript(root, dir, command string) (string, error) {
+// "" when the command runs no project script, and whether the command reaches
+// project-controlled code without an identifiable script operand (for example
+// a project path named inside an interpreter's inline program).
+func findHookScript(root, dir, command string) (string, bool, error) {
 	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
 	if err != nil {
-		return "", fmt.Errorf("parse hook command: %w", err)
+		return "", false, fmt.Errorf("parse hook command: %w", err)
 	}
 	simple := len(file.Stmts) == 1 && !file.Stmts[0].Background
 	var simpleCall *syntax.CallExpr
@@ -263,6 +277,7 @@ func findHookScript(root, dir, command string) (string, error) {
 		}
 	}
 	var found []string
+	projectRef := false
 	var walkErr error
 	syntax.Walk(file, func(node syntax.Node) bool {
 		if walkErr != nil {
@@ -272,7 +287,10 @@ func findHookScript(root, dir, command string) (string, error) {
 		if !ok {
 			return true
 		}
-		script, err := callScriptOperand(root, dir, call)
+		script, ref, err := callScriptOperand(root, dir, call, 0)
+		if ref {
+			projectRef = true
+		}
 		if err != nil {
 			if simple && call == simpleCall {
 				walkErr = err
@@ -292,31 +310,31 @@ func findHookScript(root, dir, command string) (string, error) {
 		return true
 	})
 	if walkErr != nil {
-		return "", walkErr
+		return "", false, walkErr
 	}
 	unique := map[string]bool{}
 	for _, s := range found {
 		unique[s] = true
 	}
 	if len(unique) == 0 {
-		return "", nil
+		return "", projectRef, nil
 	}
 	if len(unique) > 1 {
-		return "", errors.New("hook command references multiple project scripts ambiguously")
+		return "", projectRef, errors.New("hook command references multiple project scripts ambiguously")
 	}
 	if !simple {
-		return "", errors.New("hook command is compound and references a project script")
+		return "", projectRef, errors.New("hook command is compound and references a project script")
 	}
 	for s := range unique {
-		return s, nil
+		return s, true, nil
 	}
-	return "", nil
+	return "", projectRef, nil
 }
 
 // interpreterHookFlag reports whether an interpreter option word denotes an
-// inline program or module rather than a script file operand, and whether the
-// option takes its value as the next argument (so that argument must not be
-// mistaken for a script operand either).
+// inline program or module rather than a script file operand (inline), and
+// whether the option takes its value as the next argument (consumesNext), so
+// that value is never mistaken for a script operand either.
 func interpreterHookFlag(interp, arg string) (consumesNext, inline bool) {
 	switch interp {
 	case "sh", "bash", "dash", "zsh", "ksh":
@@ -324,78 +342,136 @@ func interpreterHookFlag(interp, arg string) (consumesNext, inline bool) {
 			return true, true
 		}
 		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) > 2 {
-			// Combined short options, e.g. -ec.
+			// Combined short options, e.g. -ec or -eo.
 			for _, r := range arg[1:] {
 				if r == 'c' {
 					return true, true
 				}
 			}
+			for _, r := range arg[1:] {
+				if r == 'o' {
+					return true, false
+				}
+			}
+		}
+		switch arg {
+		case "-o", "+o", "--rcfile", "--init-file":
+			return true, false
 		}
 	case "fish":
-		if arg == "-c" || arg == "--command" {
+		switch arg {
+		case "-c", "--command":
 			return true, true
+		case "-C", "--init-command":
+			return true, false
 		}
 	case "python", "python3":
-		if arg == "-c" || arg == "-m" {
+		switch arg {
+		case "-c", "-m":
 			return true, true
+		case "-W", "-X", "-Q", "--check-hash-based-pycs":
+			return true, false
 		}
 	case "node", "bun":
 		switch arg {
 		case "-e", "--eval", "-p", "--print":
 			return true, true
+		case "-r", "--require", "--loader", "--import", "--env-file",
+			"--conditions", "--input-type", "--title", "--experimental-loader":
+			return true, false
 		}
 		if strings.HasPrefix(arg, "--eval=") || strings.HasPrefix(arg, "--print=") {
 			return false, true
 		}
 	case "deno":
-		if arg == "eval" {
+		switch arg {
+		case "-e", "--eval":
 			return true, true
+		case "-c", "--config", "--import-map", "--lock", "--cert", "--location",
+			"--v8-flags", "--seed", "--node-modules-dir", "--ext":
+			return true, false
 		}
 	case "ruby":
-		if arg == "-e" {
+		switch arg {
+		case "-e":
 			return true, true
+		case "-I", "-r", "-C", "-E", "-F", "-K", "-T", "-x", "-0":
+			return true, false
 		}
 	case "perl":
-		if arg == "-e" || arg == "-E" {
+		switch arg {
+		case "-e", "-E":
 			return true, true
+		case "-I", "-M", "-m", "-0", "-x":
+			return true, false
 		}
 	case "php":
-		if arg == "-r" {
+		switch arg {
+		case "-r":
 			return true, true
+		case "-c", "-d", "-z", "-F", "-B", "-R", "-E", "-f":
+			return true, false
 		}
 	case "lua":
-		if arg == "-e" {
+		switch arg {
+		case "-e":
 			return true, true
+		case "-l":
+			return true, false
 		}
 	}
 	return false, false
 }
 
-func callScriptOperand(root, dir string, call *syntax.CallExpr) (string, error) {
+// interpreterHookSubcommand reports an interpreter subcommand word that
+// precedes the script operand (for example `deno run script.ts` or
+// `bun run script.ts`) and must be skipped rather than taken for the script.
+func interpreterHookSubcommand(interp, value string) bool {
+	switch interp {
+	case "deno":
+		switch value {
+		case "run", "test", "bench", "task", "compile", "serve", "cache",
+			"info", "doc", "fmt", "lint", "bundle", "repl":
+			return true
+		}
+	case "bun":
+		switch value {
+		case "run", "test", "x", "build", "install", "add", "remove", "pm", "repl":
+			return true
+		}
+	}
+	return false
+}
+
+// interpreterHookInlineSubcommand reports a subcommand that takes an inline
+// program as its next argument (deno eval).
+func interpreterHookInlineSubcommand(interp, value string) bool {
+	return interp == "deno" && value == "eval"
+}
+
+func callScriptOperand(root, dir string, call *syntax.CallExpr, depth int) (string, bool, error) {
 	if len(call.Args) == 0 {
-		return "", nil
+		return "", false, nil
 	}
 	exe, lit := literalWordHook(call.Args[0])
 	if !lit {
-		return "", errors.New("hook executable is not a literal word")
+		return "", false, errors.New("hook executable is not a literal word")
 	}
 	if interp := filepath.Base(exe); hookInterpreters[interp] {
 		var candidates []string
+		var inlinePrograms []string
+		projectRef := false
+		unknownInline := false
 		sawNonLiteral := false
 		lookingForScript := true
 		optionsDone := false
-		for i := 1; i < len(call.Args); i++ {
+		for i := 1; i < len(call.Args) && lookingForScript; i++ {
 			value, ok := literalWordHook(call.Args[i])
 			if !ok {
-				if lookingForScript {
-					sawNonLiteral = true
-				}
+				sawNonLiteral = true
 				continue
 			}
-			if !lookingForScript {
-				continue
-			}
-			if value == "--" && !optionsDone {
+			if !optionsDone && value == "--" {
 				optionsDone = true
 				continue
 			}
@@ -403,19 +479,54 @@ func callScriptOperand(root, dir string, call *syntax.CallExpr) (string, error) 
 				consumes, inline := interpreterHookFlag(interp, value)
 				if consumes {
 					if i+1 >= len(call.Args) {
-						return "", errors.New("hook interpreter option requires an argument")
+						return "", false, errors.New("hook interpreter option requires an argument")
+					}
+					next, nextLit := literalWordHook(call.Args[i+1])
+					if inline {
+						if nextLit {
+							inlinePrograms = append(inlinePrograms, next)
+						} else {
+							unknownInline = true
+						}
 					}
 					// The option's value (an inline program, module name or
 					// option argument) is not a script operand.
 					i++
+					if inline {
+						lookingForScript = false
+					}
+					continue
 				}
 				if inline {
+					if idx := strings.Index(value, "="); idx >= 0 {
+						inlinePrograms = append(inlinePrograms, value[idx+1:])
+					}
 					lookingForScript = false
 				}
 				continue
 			}
-			// First non-option argument is the script operand; everything
-			// after it is an argument to that script, not another script.
+			if !optionsDone && interpreterHookInlineSubcommand(interp, value) {
+				// deno eval PROGRAM: the program is inline code, not a script.
+				if i+1 >= len(call.Args) {
+					return "", false, errors.New("hook interpreter subcommand requires an argument")
+				}
+				next, nextLit := literalWordHook(call.Args[i+1])
+				if nextLit {
+					inlinePrograms = append(inlinePrograms, next)
+				} else {
+					unknownInline = true
+				}
+				i++
+				lookingForScript = false
+				continue
+			}
+			if !optionsDone && len(candidates) == 0 && interpreterHookSubcommand(interp, value) {
+				// A subcommand word precedes the script operand; keep scanning
+				// options and the script after it.
+				continue
+			}
+			// First non-option argument after any subcommand is the script
+			// operand; everything after it is an argument to that script.
 			lookingForScript = false
 			if value == "-" {
 				continue
@@ -426,31 +537,155 @@ func callScriptOperand(root, dir string, call *syntax.CallExpr) (string, error) 
 			p := joinHookDir(dir, value)
 			inProject, path, err := projectScriptPath(root, p)
 			if err != nil {
-				return "", err
+				return "", true, err
 			}
 			if inProject {
 				candidates = append(candidates, path)
 			}
 		}
+		for _, program := range inlinePrograms {
+			if inlineProgramProjectReference(root, dir, interp, program) {
+				projectRef = true
+			}
+		}
+		if unknownInline {
+			projectRef = true
+		}
 		if len(candidates) > 1 {
-			return "", errors.New("hook command passes multiple project scripts to the interpreter")
+			return "", true, errors.New("hook command passes multiple project scripts to the interpreter")
 		}
 		if len(candidates) == 1 {
-			return candidates[0], nil
+			return candidates[0], true, nil
 		}
 		if sawNonLiteral {
-			return "", errors.New("hook script operand is not a literal path")
+			return "", projectRef, errors.New("hook script operand is not a literal path")
 		}
-		return "", nil
+		return "", projectRef, nil
 	}
 	if !looksLikeScriptPath(exe) {
-		return "", nil
+		return "", false, nil
 	}
 	inProject, path, err := projectScriptPath(root, joinHookDir(dir, exe))
 	if err != nil || !inProject {
-		return "", err
+		return "", false, err
 	}
-	return path, nil
+	return path, true, nil
+}
+
+// inlineProgramProjectReference reports whether an interpreter's inline
+// program names project-controlled code. Inline programs are never pinned as a
+// script operand, but a global hook that runs project paths inside one still
+// requires project trust (spec §7).
+func inlineProgramProjectReference(root, dir, interp, program string) bool {
+	if strings.TrimSpace(program) == "" {
+		return false
+	}
+	if rootAbs, err := filepath.Abs(root); err == nil {
+		if cleaned := filepath.Clean(rootAbs); cleaned != "" && cleaned != string(filepath.Separator) &&
+			strings.Contains(program, cleaned) {
+			return true
+		}
+	}
+	if isShellHookInterpreter(interp) {
+		if file, err := syntax.NewParser().Parse(strings.NewReader(program), ""); err == nil {
+			ref := false
+			syntax.Walk(file, func(node syntax.Node) bool {
+				if ref {
+					return false
+				}
+				call, ok := node.(*syntax.CallExpr)
+				if !ok {
+					return true
+				}
+				for _, arg := range call.Args {
+					value, lit := literalWordHook(arg)
+					if !lit {
+						if containsProjectPathLexeme(root, dir, argText(arg)) {
+							ref = true
+							return false
+						}
+						continue
+					}
+					if hookTokenReferencesProject(root, dir, value) {
+						ref = true
+						return false
+					}
+				}
+				return true
+			})
+			if ref {
+				return true
+			}
+		}
+	}
+	for _, token := range inlineProgramTokens(program) {
+		if hookTokenReferencesProject(root, dir, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func isShellHookInterpreter(interp string) bool {
+	switch interp {
+	case "sh", "bash", "dash", "zsh", "ksh", "fish":
+		return true
+	}
+	return false
+}
+
+func argText(w *syntax.Word) string {
+	if w == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			b.WriteString(p.Value)
+		case *syntax.SglQuoted:
+			b.WriteString(p.Value)
+		case *syntax.DblQuoted:
+			for _, pp := range p.Parts {
+				if lit, ok := pp.(*syntax.Lit); ok {
+					b.WriteString(lit.Value)
+				}
+			}
+		}
+	}
+	return b.String()
+}
+
+func containsProjectPathLexeme(root, dir, text string) bool {
+	for _, token := range inlineProgramTokens(text) {
+		if hookTokenReferencesProject(root, dir, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func inlineProgramTokens(program string) []string {
+	return strings.FieldsFunc(program, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\n', '\r', '"', '\'', '`', '(', ')', '[', ']', '{', '}', ',', ';', ':', '=':
+			return true
+		}
+		return false
+	})
+}
+
+func hookTokenReferencesProject(root, dir, token string) bool {
+	token = strings.TrimSpace(token)
+	token = strings.Trim(token, "\"'`()[]{},;")
+	if token == "" || !looksLikeScriptPath(token) {
+		return false
+	}
+	inProject, _, err := projectScriptPath(root, joinHookDir(dir, token))
+	if err != nil {
+		return true
+	}
+	return inProject
 }
 
 func joinHookDir(dir, value string) string {
@@ -543,6 +778,7 @@ type hookEvaluation struct {
 	previous     trust.HookReview
 	hasPrevious  bool
 	needsConsent bool
+	projectRef   bool
 	status       string
 	dispatchable bool
 	inspectErr   error
@@ -579,7 +815,8 @@ func (g *HookGate) priorReview(key trust.HookKey, permanent map[trust.HookKey]tr
 // evaluateEntry computes one external entry's review and consent status.
 func (g *HookGate) evaluateEntry(entry hooks.Entry, baseActive bool, permanent map[trust.HookKey]trust.HookReview) hookEvaluation {
 	ev := hookEvaluation{}
-	review, bytes, err := inspectHook(g.canonicalRoot(), entry)
+	review, bytes, projectRef, err := inspectHookDetailed(g.canonicalRoot(), entry)
+	ev.projectRef = projectRef
 	if err != nil {
 		ev.inspectErr = err
 		ev.status = HookStatusInactive
@@ -875,7 +1112,7 @@ func (g *HookGate) Run(ctx context.Context, entry hooks.Entry, input []byte) (ho
 	}
 	ev := g.evaluateEntry(*fresh, fresh.Active, permanent)
 	// Recheck current trust for project code.
-	projectCode := fresh.Source == "project" || ev.review.Script != "" || (ev.hasPrevious && ev.previous.Script != "")
+	projectCode := fresh.Source == "project" || ev.projectRef || ev.review.Script != "" || (ev.hasPrevious && ev.previous.Script != "")
 	if projectCode {
 		if g.State != nil {
 			if !g.State.Trusted() {

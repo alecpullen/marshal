@@ -264,7 +264,23 @@ bool revealNode(StackStore store, ThreadViewState view, String nodeId) {
     }
     break;
   }
-  if (view.density == Density.reading) revealReading(store, view, nodeId);
+  if (view.density == Density.reading) {
+    revealReading(store, view, nodeId);
+  } else {
+    // Everything: open the thought line that holds a match.
+    final node = store.node(nodeId);
+    if (node != null) {
+      if (node.kind == 'thinking') {
+        final live = (node.live ?? false) || nodeId == 'think:live';
+        view.revealOpen(live ? liveThoughtKey : thoughtsKey(nodeId));
+      } else if (node.kind == 'step' &&
+          (node.step?.thoughts ?? const []).any(
+            (thought) => thought.text.trim().isNotEmpty,
+          )) {
+        view.revealOpen(thoughtsKey(nodeId));
+      }
+    }
+  }
   return true;
 }
 
@@ -700,8 +716,10 @@ class _TranscriptState extends State<Transcript> {
     _slowTimer = null;
     final at = widget.now ?? DateTime.now();
     final p = widget.progress;
+    final wasThinking = _progress?.kind == ProgressKind.thinking;
     if (p == null) {
       _progress = null;
+      if (wasThinking) widget.view.forgetOpen(liveThoughtKey);
       _progressClock.take(null, rev: widget.store.rev, at: at);
       return;
     }
@@ -713,6 +731,10 @@ class _TranscriptState extends State<Transcript> {
       connected: p.connected,
       external: p.external,
     );
+    // The live thought ended: the next one starts folded.
+    if (wasThinking && next?.kind != ProgressKind.thinking) {
+      widget.view.forgetOpen(liveThoughtKey);
+    }
     _progressClock.take(next, rev: widget.store.rev, at: at);
     _progress = next;
     final left = _progressClock.remainingToSlow(at);
@@ -774,6 +796,7 @@ class _TranscriptState extends State<Transcript> {
         : slow
         ? StatusLineTone.quiet
         : StatusLineTone.busy;
+    final thinking = current.kind == ProgressKind.thinking;
     return StatusLine(
       words,
       key: const ValueKey('status-line'),
@@ -783,7 +806,21 @@ class _TranscriptState extends State<Transcript> {
           : _progressClock.since,
       now: widget.now,
       tone: tone,
+      thinking: thinking,
       detail: current.detail,
+      child: thinking ? _liveThinkingPeek() : null,
+    );
+  }
+
+  /// The latest lines of the thinking going on, under the status line's words.
+  Widget? _liveThinkingPeek() {
+    final text = widget.store.node('think:live')?.thinking?.text ?? '';
+    if (text.trim().isEmpty) return null;
+    final open = widget.view.openChoice(liveThoughtKey) ?? false;
+    return ThinkingPeek(
+      text,
+      open: open,
+      onToggle: () => _disclose(liveThoughtKey, !open),
     );
   }
 
@@ -828,7 +865,7 @@ class _TranscriptState extends State<Transcript> {
     // The running call is named below by the status line, so its row is left
     // out; nothing is drawn twice. A question or a lost connection does not
     // name the call, so the row stays.
-    final runningBelow = _namesRunningCall;
+    final runningBelow = _namesRunningCall || _namesThinking;
     var layout = readingLayout(
       widget.store,
       view,
@@ -2356,7 +2393,10 @@ class _TranscriptState extends State<Transcript> {
         if (!item.open) order.addAll(item.ids);
         continue;
       }
-      if (widget.store.node(item.id) == null) continue;
+      if (widget.store.node(item.id) == null &&
+          item.kind != ReadingKind.thoughts) {
+        continue;
+      }
       order.add(item.id);
       entries[item.id] = item;
       // The call in progress a chat draws inside the current step.
@@ -2373,15 +2413,40 @@ class _TranscriptState extends State<Transcript> {
   String _shownText(String id, ReadingEntry? item) {
     final node = widget.store.node(id);
     final whole = widget.store.plainText(id);
-    if (node == null) return whole;
     String lines(Iterable<String?> parts) => [
       for (final part in parts)
         if (part != null && part.trim().isNotEmpty) part.trim(),
     ].join('\n');
+    if (item?.kind == ReadingKind.thoughts) {
+      return lines([
+        item!.words,
+        if (item.open)
+          for (final thought in thoughtsOf(widget.store, item.turnId))
+            thought.text,
+      ]);
+    }
+    if (node == null) return whole;
+    if (node.kind == 'thinking') {
+      final thinking = node.thinking;
+      if (thinking == null) return whole;
+      final live = (node.live ?? false) || id == 'think:live';
+      final open =
+          widget.view.openChoice(live ? liveThoughtKey : thoughtsKey(id)) ??
+          false;
+      return lines([live ? 'Thinking' : 'Thought', if (open) thinking.text]);
+    }
     final step = node.step;
     if (step != null && item != null) {
       final current = item.kind == ReadingKind.current;
-      return lines([stepTitle(step), if (current || item.open) step.rest]);
+      final full = widget.view.density == Density.full;
+      final thoughtsOpen =
+          full && (widget.view.openChoice(thoughtsKey(id)) ?? false);
+      return lines([
+        stepTitle(step),
+        if (current || item.open) step.rest,
+        if (thoughtsOpen)
+          for (final thought in step.thoughts ?? const []) thought.text,
+      ]);
     }
     final tool = node.tool;
     if (tool != null) {
@@ -2478,9 +2543,22 @@ class _TranscriptState extends State<Transcript> {
   bool get _namesRunningCall =>
       widget.progress != null && _progress?.kind == ProgressKind.running;
 
+  /// Whether the status line below names the live thinking, so its node has
+  /// no row of its own above it.
+  bool get _namesThinking =>
+      widget.progress != null && _progress?.kind == ProgressKind.thinking;
+
   /// Whether the running call this row is belongs to the status line below:
   /// it is named there, and not a second time above it (P9).
   bool _runningBelowFor(String nodeId) {
+    if (_namesThinking) {
+      final node = widget.store.node(nodeId);
+      if (node != null &&
+          node.kind == 'thinking' &&
+          ((node.live ?? false) || nodeId == 'think:live')) {
+        return true;
+      }
+    }
     if (!_namesRunningCall) return false;
     final node = widget.store.node(nodeId);
     if (node == null || node.tool?.running == null) return false;
@@ -2527,7 +2605,24 @@ class _TranscriptState extends State<Transcript> {
       case ReadingKind.prompt || ReadingKind.node:
         return _node(item);
       case ReadingKind.thoughts:
-        return const SizedBox.shrink();
+        final thoughts = thoughtsOf(widget.store, item.turnId);
+        return SelectableRow(
+          nodeId: item.id,
+          child: ThoughtLine(
+            words: item.words,
+            thoughts: [
+              for (final thought in thoughts)
+                (
+                  text: thought.text,
+                  time: thoughts.length > 1 && thought.durationMs > 0
+                      ? spanOf(Duration(milliseconds: thought.durationMs))
+                      : null,
+                ),
+            ],
+            open: item.open,
+            onToggle: () => _disclose(thoughtsKey(item.turnId), !item.open),
+          ),
+        );
       case ReadingKind.answer:
         final findings = _job?.findings;
         if (findings == null || !item.lastTurn) return _node(item);
@@ -3314,11 +3409,22 @@ class _Row extends StatelessWidget {
         if (step == null) return const SizedBox.shrink();
         final title = stepTitle(step);
         final rest = (step.rest ?? '').trim();
+        final children = node.children ?? const <String>[];
+        final thoughts = <({String text, int durationMs})>[
+          for (final thought in step.thoughts ?? const [])
+            if (thought.text.trim().isNotEmpty)
+              (text: thought.text, durationMs: thought.durationMs ?? 0),
+        ];
         // A headless beat draws its rows on their own, with no prominent
         // empty row.
-        if (title.isEmpty && rest.isEmpty) return const SizedBox.shrink();
-        final foldable = (node.children ?? const <String>[]).isNotEmpty;
-        return StepHeader(
+        if (title.isEmpty && rest.isEmpty) {
+          if (!full || children.isNotEmpty || thoughts.isEmpty) {
+            return const SizedBox.shrink();
+          }
+          return _thoughtLineFor(thoughtsKey(nodeId), thoughts);
+        }
+        final foldable = children.isNotEmpty;
+        final header = StepHeader(
           headline: title,
           result: took(step),
           live: node.live ?? false,
@@ -3327,6 +3433,11 @@ class _Row extends StatelessWidget {
           onTap: foldable
               ? () => view.toggleFold(nodeId)
               : (onOpen == null ? null : () => onOpen!(nodeId)),
+        );
+        if (!full || thoughts.isEmpty) return header;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [header, _thoughtLineFor(thoughtsKey(nodeId), thoughts)],
         );
       case 'tool':
         final tool = node.tool;
@@ -3395,9 +3506,28 @@ class _Row extends StatelessWidget {
       case 'thinking':
         final thinking = node.thinking;
         if (thinking == null) return const SizedBox.shrink();
-        // Thinking names itself on its first line and starts folded, so it
-        // never reads as the agent's reply (design-system.md §5).
-        return Notice(text: 'Thinking\n${thinking.text}');
+        final live = (node.live ?? false) || nodeId == 'think:live';
+        if (live) {
+          if (hideRunning) return const SizedBox.shrink();
+          final open = view.openChoice(liveThoughtKey) ?? false;
+          return StatusLine(
+            'Thinking',
+            since: _transcriptTime(thinking.startedAt),
+            now: now,
+            thinking: true,
+            child: ThinkingPeek(
+              thinking.text,
+              open: open,
+              onToggle: () => onDisclose?.call(liveThoughtKey, !open),
+            ),
+          );
+        }
+        if (thinking.text.trim().isEmpty) return const SizedBox.shrink();
+        return _thoughtLineFor(
+          thoughtsKey(nodeId),
+          [(text: thinking.text, durationMs: thinking.durationMs ?? 0)]
+              .toList(),
+        );
       case 'runEvent':
         final event = node.runEvent;
         if (event == null) return const SizedBox.shrink();
@@ -3449,6 +3579,29 @@ class _Row extends StatelessWidget {
         if (text.isEmpty) return const SizedBox.shrink();
         return prose(text, links);
     }
+  }
+
+  /// One line for a step's or a node's finished thinking, under its header
+  /// in the Everything view, keyed [keyId].
+  Widget _thoughtLineFor(
+    String keyId,
+    List<({String text, int durationMs})> thoughts,
+  ) {
+    final open = view.openChoice(keyId) ?? false;
+    return ThoughtLine(
+      words: thoughtWords(thoughts),
+      thoughts: [
+        for (final thought in thoughts)
+          (
+            text: thought.text,
+            time: thoughts.length > 1 && thought.durationMs > 0
+                ? spanOf(Duration(milliseconds: thought.durationMs))
+                : null,
+          ),
+      ],
+      open: open,
+      onToggle: () => onDisclose?.call(keyId, !open),
+    );
   }
 
   Widget _toolCall(

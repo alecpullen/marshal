@@ -372,9 +372,9 @@ void main() {
   testWidgets('a highlight on a thinking line below its lead lands on it', (
     tester,
   ) async {
-    // The row draws a `Thinking` lead line that its store text carries too: a
-    // projection without it would put every line below a lead line's length
-    // out of place, and a highlight would land on the wrong glyphs.
+    // The row draws a words line that its shown text carries too: a
+    // projection without it would put every line below it out of place, and a
+    // highlight would land on the wrong glyphs.
     final store = StackStore.seeded(
       StackSnapshot(
         sessionID: 's-1',
@@ -395,21 +395,24 @@ void main() {
     );
     final view = ThreadViewState();
     await pumpThread(tester, store: store, view: view);
-    await tester.tap(find.text('Details'));
-    await tester.pump();
+    await tester.tap(find.text('Thought'));
+    await tester.pumpAndSettle();
 
     final layer = tester.state<SelectionLayerState>(
       find.byType(SelectionLayer),
     );
     const word = 'The fixtures';
-    final at = store.plainText('think:1').indexOf(word);
-    expect(at, greaterThan(0), reason: 'the lead line precedes it');
-    layer.selection.begin(TextAnchor('think:1', at));
-    layer.selection.extend(TextAnchor('think:1', at + word.length));
+    const shown =
+        'Thought\nThe parser is the first stop.\nThe fixtures matter more.';
+    final at = shown.indexOf(word);
+    expect(at, greaterThan(0), reason: 'the words line precedes it');
+    layer.selection.begin(TextAnchor('thoughts:turn:1', at));
+    layer.selection.extend(TextAnchor('thoughts:turn:1', at + word.length));
     await tester.pump();
 
     final row = find.byWidgetPredicate(
-      (widget) => widget is CustomPaint && widget.key == layer.keys['think:1'],
+      (widget) =>
+          widget is CustomPaint && widget.key == layer.keys['thoughts:turn:1'],
     );
     final canvas = TestRecordingCanvas();
     tester.widget<CustomPaint>(row).painter!.paint(canvas, Size.zero);
@@ -419,14 +422,16 @@ void main() {
           call.invocation.positionalArguments.first as Rect,
     ];
 
-    // One box, on the second thinking line's first word: the lead line and
+    // One box, on the second thinking line's first word: the words line and
     // the line between are not highlighted in its place.
     final paragraph = tester.renderObject<RenderParagraph>(
-      find.text('The fixtures matter more.'),
+      find.textContaining('The fixtures matter more.'),
     );
+    const body = 'The parser is the first stop.\nThe fixtures matter more.';
+    final atLine = body.indexOf(word);
     final glyph = paragraph
         .getBoxesForSelection(
-          const TextSelection(baseOffset: 0, extentOffset: 12),
+          TextSelection(baseOffset: atLine, extentOffset: atLine + word.length),
         )
         .single
         .toRect();
@@ -444,7 +449,7 @@ void main() {
     view.dispose();
   });
 
-  testWidgets('select all copies a thinking row that is still folded', (
+  testWidgets('select all copies a thinking row only when it is open', (
     tester,
   ) async {
     _captureClipboard();
@@ -471,9 +476,12 @@ void main() {
     final view = ThreadViewState();
     await pumpThread(tester, store: store, view: view);
 
-    // The row is folded and *Details* is not tapped: only its first line is
-    // drawn.
-    expect(find.text('Thinking'), findsOneWidget);
+    // The row is folded: its words are drawn, its thought is not copied.
+    expect(find.text('Thought'), findsOneWidget);
+    expect(
+      find.textContaining('The parser is the first stop.'),
+      findsOneWidget,
+    );
     expect(find.textContaining('The fixtures it reads matter'), findsNothing);
 
     await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
@@ -482,11 +490,22 @@ void main() {
     await tester.pump();
     await _copy(tester);
 
-    // Copy is model-backed, so folding hides a line on screen and not from
-    // the clipboard.
+    expect(_clipboard, contains('Thought'));
+    expect(_clipboard, isNot(contains('The parser is the first stop.')));
+    expect(_clipboard, isNot(contains('The fixtures it reads matter more')));
+
+    // Opened, the whole thought is copied.
+    await tester.tap(find.text('Thought'));
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+    await _copy(tester);
+
     expect(_clipboard, contains('The parser is the first stop.'));
     expect(_clipboard, contains('The fixtures it reads matter more'));
-    expect(_clipboard, startsWith('Thinking'));
+    expect(_clipboard, startsWith('Thought'));
 
     store.dispose();
     view.dispose();

@@ -32,7 +32,7 @@ class _ThinkingWordsState extends State<ThinkingWords>
 
   void _sync() {
     final still = Motion.of(context, Motion.thinking) == Duration.zero;
-    final ticking = TickerMode.of(context);
+    final ticking = TickerMode.valuesOf(context).enabled;
     if (still || !ticking) {
       _light.stop();
       return;

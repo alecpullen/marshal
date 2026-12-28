@@ -709,6 +709,11 @@ class ThreadViewState extends ChangeNotifier {
   /// around a move to what is inside it.
   void revealOpen(String key) => _open[key] = true;
 
+  /// Forgets the person's choice for [key], so its next opening starts from
+  /// its own default. It notifies nobody: the transcript asks while it is
+  /// already rebuilding.
+  void forgetOpen(String key) => _open.remove(key);
+
   /// Whether the finished turn [turnId] keeps the layout it had while it ran,
   /// so that nothing the person is reading moves.
   bool held(String turnId) => _held.contains(turnId);

@@ -969,6 +969,17 @@ void revealReading(StackStore store, ThreadViewState view, String nodeId) {
       view
         ..revealOpen(workKey(turnId))
         ..revealOpen(earlierKey(turnId));
+      // A match inside a thought opens the line that holds it.
+      final live = (node.live ?? false) || nodeId == liveThoughtKey;
+      if (node.kind == 'thinking') {
+        view.revealOpen(live ? liveThoughtKey : thoughtsKey(turnId));
+      }
+      if (node.kind == 'step' &&
+          (node.step?.thoughts ?? const []).any(
+            (thought) => thought.text.trim().isNotEmpty,
+          )) {
+        view.revealOpen(thoughtsKey(turnId));
+      }
       if (top.kind == 'step') {
         view.revealOpen(stepKey(top.id));
         for (final group in projectActivity(store, top.children ?? const [])) {

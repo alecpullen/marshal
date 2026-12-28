@@ -230,6 +230,29 @@ void main() {
     expect(find.byType(NewTalkPage), findsNothing);
   });
 
+  testWidgets('a hidden window stops stamping the page', (tester) async {
+    final stored = <String, String>{marshalLastKey: last()};
+    final (:fixture, talks: _) = await open(tester, stored: stored);
+    expect(shownThread(tester), 't-1');
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump();
+    final hiddenAt = stored[marshalLastKey];
+
+    // Hours hidden: the minute tick must not keep rewriting the stamp.
+    fixture.clock.advance(const Duration(minutes: 31));
+    await tester.pump(const Duration(minutes: 31));
+    await settle(tester);
+    expect(stored[marshalLastKey], hiddenAt);
+
+    // Coming back stamps the page again and starts the tick again.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await settle(tester);
+    expect(stored[marshalLastKey], isNot(hiddenAt));
+  });
+
   testWidgets('text typed for a new thread is still there', (tester) async {
     await open(
       tester,

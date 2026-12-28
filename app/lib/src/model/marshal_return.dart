@@ -51,12 +51,13 @@ class MarshalReturn {
   bool _loaded = false;
 
   /// Remembers that [place] is on screen now. A place outside Marshal, an old
-  /// conversation and the list itself are not remembered.
+  /// conversation, a draft and the list itself are not remembered; a thread's
+  /// documents page is remembered as that thread.
   void seen(Place place) {
     final MarshalLast next;
     final at = _now();
     if (place.kind != PlaceKind.marshal || place.threadList) return;
-    if (place.draft != null || place.documents) return;
+    if (place.draft != null) return;
     final talk = place.talk;
     if (talk == '') {
       next = MarshalLast(place: const Place.talk(), at: at);
@@ -88,7 +89,8 @@ class MarshalReturn {
     final last = _load();
     if (last == null) return const Place.talk();
     final place = last.place;
-    final fresh = _now().difference(last.at) < marshalReturnAfter;
+    final now = _now();
+    final fresh = now.difference(last.at) < marshalReturnAfter;
     final talk = place.talk;
     // A new thread.
     if (talk == '') return const Place.talk();
@@ -96,24 +98,33 @@ class MarshalReturn {
     // something all day.
     if (talk == null) return fresh ? place : const Place.talk();
     final threads = _threads;
-    if (threads.loading) return fresh ? place : null;
     final host = place.host;
-    // A thread whose host failed to answer.
+    final read = host != null && threads.read(host);
+    // A thread that was read and is closed or missing. A thread whose host has
+    // not answered yet is not missing: another host answering first must not
+    // lose it.
+    if (read) {
+      final entry = threads.entry(host, talk);
+      if (entry == null) return const Place.talk();
+      if (entry.thread.state == ThreadState.threadClosed) {
+        return const Place.talk();
+      }
+    }
+    // A thread the person left less than 30 minutes ago, also while its host
+    // has not answered.
+    if (fresh) return place;
+    // A thread whose host failed to answer: nothing more is known about it.
     if (host != null && threads.failures.containsKey(host)) {
       return const Place.talk();
     }
-    // A thread that was read and is closed or missing.
+    // A thread whose host is still being read: ask again when it answers.
+    if (host != null && threads.pending(host)) return null;
     final entry = threads.entry(host, talk);
     if (entry == null) return const Place.talk();
-    if (entry.thread.state == ThreadState.threadClosed) {
-      return const Place.talk();
-    }
-    // A thread the person left less than 30 minutes ago.
-    if (fresh) return place;
     // A thread that did something less than 30 minutes ago, or works now.
     if (entry.thread.state == ThreadState.threadWorking) return place;
     final activeAt = DateTime.tryParse(entry.thread.activeAt);
-    if (activeAt != null && _now().difference(activeAt) < marshalReturnAfter) {
+    if (activeAt != null && now.difference(activeAt) < marshalReturnAfter) {
       return place;
     }
     return const Place.talk();

@@ -20,6 +20,8 @@ const Map<String, String> clientCalls = {
   'closeBacklogNotes':
       'requests only: the backlog store is per-project state the fixture '
       'does not seed',
+  'answerThreadQuestions':
+      'requests only: the fixture seeds no unanswered question set',
   'closeThread': 'live/threads_test.dart',
   'createThread': 'live/threads_test.dart',
   'deleteThread': 'live/threads_test.dart',

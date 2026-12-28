@@ -2037,6 +2037,20 @@ func factoryNormalize(r *FactoryCreate) error {
 	if err != nil {
 		return err
 	}
+	// Normalising sets every source to assumed. A decision the daemon marked
+	// as a person's answer — only a thread's answers do — is set back, so an
+	// agent's own words are always assumptions.
+	if brief != nil && len(r.BriefAnswered) > 0 {
+		answered := make(map[string]bool, len(r.BriefAnswered))
+		for _, id := range r.BriefAnswered {
+			answered[strings.TrimSpace(id)] = true
+		}
+		for n := range brief.Decisions {
+			if answered[brief.Decisions[n].ID] {
+				brief.Decisions[n].Source = FactoryBriefAnswered
+			}
+		}
+	}
 	r.Brief = brief
 	c := &r.Config
 	if c.Native && c.Workspace != "" {

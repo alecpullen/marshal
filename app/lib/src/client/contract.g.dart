@@ -38701,6 +38701,7 @@ class Thread {
     required this.line,
     this.unsent,
     this.pending,
+    this.questions,
     this.restartedAt,
     this.startedBy,
     this.host,
@@ -38733,6 +38734,8 @@ class Thread {
   /// Pending is the request the thread's agent is waiting on while State is asking,
   /// so a list outside the thread can show the same ask and answer it.
   final PendingRequest? pending;
+  /// Questions is the set the person has not answered, absent when there is none.
+  final ThreadQuestions? questions;
   /// RestartedAt is when the agent's session was lost and a new one began, nil when
   /// it never was. A screen says so in the thread.
   final String? restartedAt;
@@ -38783,6 +38786,10 @@ class Thread {
         json['pending'],
         PendingRequest.fromJson,
       ),
+      questions: _objectOrNull(
+        json['questions'],
+        ThreadQuestions.fromJson,
+      ),
       restartedAt: json['restartedAt'] as String?,
       startedBy: _objectOrNull(
         json['startedBy'],
@@ -38828,6 +38835,9 @@ class Thread {
     }
     if (pending != null) {
       json['pending'] = pending!.toJson();
+    }
+    if (questions != null) {
+      json['questions'] = questions!.toJson();
     }
     if (restartedAt != null) {
       json['restartedAt'] = restartedAt;
@@ -39375,6 +39385,210 @@ class ThreadsDelta {
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
     json['kind'] = rawEnums['kind'] ?? kind.wire;
+    return json;
+  }
+}
+
+/// ThreadQuestions is a set of questions a thread's agent left for the person.
+/// It holds no turn open.
+class ThreadQuestions {
+  const ThreadQuestions({
+    required this.id,
+    this.intro,
+    required this.questions,
+    required this.askedAt,
+  });
+
+  final String id;
+  /// one or two sentences on why
+  final String? intro;
+  final List<ThreadQuestion> questions;
+  final String askedAt;
+
+  factory ThreadQuestions.fromJson(Map<String, dynamic> json) {
+    return ThreadQuestions(
+      id: json['id'] as String,
+      intro: json['intro'] as String?,
+      questions: _list(
+        json['questions'],
+        (value) => _object(value, ThreadQuestion.fromJson),
+      ),
+      askedAt: json['askedAt'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (intro != null) {
+      json['intro'] = intro;
+    }
+    json['questions'] = [
+      for (final value in questions) value.toJson(),
+    ];
+    json['askedAt'] = askedAt;
+    return json;
+  }
+}
+
+/// ThreadQuestion is one question of a set.
+class ThreadQuestion {
+  const ThreadQuestion({
+    required this.id,
+    required this.question,
+    this.why,
+    required this.choices,
+    required this.recommended,
+    this.look,
+  });
+
+  /// ID is the id the draft's decision gets.
+  final String id;
+  final String question;
+  /// Why says what depends on the answer.
+  final String? why;
+  final List<ThreadQuestionChoice> choices;
+  /// Recommended is the index of the choice the agent would take.
+  final int recommended;
+  /// Look says the question is about how something looks, so the person may
+  /// answer with a picture.
+  final bool? look;
+
+  factory ThreadQuestion.fromJson(Map<String, dynamic> json) {
+    return ThreadQuestion(
+      id: json['id'] as String,
+      question: json['question'] as String,
+      why: json['why'] as String?,
+      choices: _list(
+        json['choices'],
+        (value) => _object(value, ThreadQuestionChoice.fromJson),
+      ),
+      recommended: (json['recommended'] as num).toInt(),
+      look: json['look'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['question'] = question;
+    if (why != null) {
+      json['why'] = why;
+    }
+    json['choices'] = [
+      for (final value in choices) value.toJson(),
+    ];
+    json['recommended'] = recommended;
+    if (look != null) {
+      json['look'] = look;
+    }
+    return json;
+  }
+}
+
+/// ThreadQuestionChoice is one answer, with what it leads to.
+class ThreadQuestionChoice {
+  const ThreadQuestionChoice({
+    required this.label,
+    this.effect,
+  });
+
+  final String label;
+  final String? effect;
+
+  factory ThreadQuestionChoice.fromJson(Map<String, dynamic> json) {
+    return ThreadQuestionChoice(
+      label: json['label'] as String,
+      effect: json['effect'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['label'] = label;
+    if (effect != null) {
+      json['effect'] = effect;
+    }
+    return json;
+  }
+}
+
+/// ThreadQuestionAnswer answers one question. At most one of Choice, Text and
+/// Decide is set. Pictures may stand alone, or beside Choice or Text.
+class ThreadQuestionAnswer {
+  const ThreadQuestionAnswer({
+    required this.id,
+    this.choice,
+    this.text,
+    this.decide,
+    this.pictures,
+  });
+
+  final String id;
+  final int? choice;
+  final String? text;
+  /// Decide leaves it to Marshal, which takes the recommended choice.
+  final bool? decide;
+  /// Pictures show what the person means. The plan's drafts carry them.
+  final List<FactoryPictureUpload>? pictures;
+
+  factory ThreadQuestionAnswer.fromJson(Map<String, dynamic> json) {
+    return ThreadQuestionAnswer(
+      id: json['id'] as String,
+      choice: (json['choice'] as num?)?.toInt(),
+      text: json['text'] as String?,
+      decide: json['decide'] as bool?,
+      pictures: _listOrNull(
+        json['pictures'],
+        (value) => _object(value, FactoryPictureUpload.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    if (choice != null) {
+      json['choice'] = choice;
+    }
+    if (text != null) {
+      json['text'] = text;
+    }
+    if (decide != null) {
+      json['decide'] = decide;
+    }
+    if (pictures != null) {
+      json['pictures'] = [
+        for (final value in pictures!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// ThreadAnswersRequest is POST /api/threads/{id}/questions/{set}/answers. It
+/// answers every question of the set.
+class ThreadAnswersRequest {
+  const ThreadAnswersRequest({
+    required this.answers,
+  });
+
+  final List<ThreadQuestionAnswer> answers;
+
+  factory ThreadAnswersRequest.fromJson(Map<String, dynamic> json) {
+    return ThreadAnswersRequest(
+      answers: _list(
+        json['answers'],
+        (value) => _object(value, ThreadQuestionAnswer.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['answers'] = [
+      for (final value in answers) value.toJson(),
+    ];
     return json;
   }
 }

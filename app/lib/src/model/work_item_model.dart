@@ -9,7 +9,8 @@ import 'attention.dart';
 import 'factory_priority.dart';
 import 'inbox_model.dart';
 import 'local_time.dart';
-import 'inference_model.dart' show modelName, providerOfModel;
+import 'inference_model.dart'
+    show inferenceProviderName, modelName, providerOfModel;
 import 'merge_order.dart';
 import 'merge_phase.dart';
 import 'merge_target.dart';
@@ -196,6 +197,13 @@ String heldWords(FactoryHold? hold) {
     return heldForUpdateWords;
   }
   final provider = (hold.provider ?? '').trim();
+  if (hold.share == true) {
+    if (provider.isEmpty) {
+      return 'Waiting for tomorrow\u2019s share of the next provider';
+    }
+    return 'Waiting for tomorrow\u2019s share of '
+        '${inferenceProviderName(provider, null)}';
+  }
   final at = DateTime.tryParse(hold.until);
   // A hold that names no time stamps the zero instant, which is year 1 rather
   // than the epoch: it is not a time to show.

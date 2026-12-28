@@ -2388,6 +2388,25 @@ class FactoryStore extends ChangeNotifier {
     return RouteChangeReport.of(result);
   }
 
+  /// Changes the models of one item. A role left out keeps its own.
+  Future<FactoryItem> repointItem(
+    String host,
+    String id, {
+    required Map<RouteRole, RouteSpec> roles,
+  }) => command(
+    host,
+    id,
+    _command({
+      'kind': 'set_route',
+      if (roles[RouteRole.implementer] case final route?)
+        'implementerRouting': route.toJson(),
+      if (roles[RouteRole.reviewer] case final route?)
+        'reviewerRouting': route.toJson(),
+      if (roles[RouteRole.followUpReviewer] case final route?)
+        'followUpReviewerRouting': route.toJson(),
+    }),
+  );
+
   /// Accepts the known findings the item stopped on (design C4, C5): it
   /// answers the decision it stopped on and marks the reviewed head ready.
   ///

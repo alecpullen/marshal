@@ -2800,6 +2800,20 @@ void main() {
     expect(heldWords(hold), "Waiting for ollama-cloud's limit to reset");
   });
 
+  test('a share hold waits for tomorrow\'s share of the provider', () {
+    final hold = FactoryHold(
+      reason: 'provider_limit',
+      step: 'spawn',
+      provider: 'ollama-cloud',
+      until: '2026-12-30T00:00:00Z',
+      share: true,
+    );
+    expect(
+      heldWords(hold),
+      'Waiting for tomorrow\u2019s share of Ollama Cloud',
+    );
+  });
+
   test('a daemon update keeps its own words, and no hold says nothing', () {
     final item = factoryItem(state: 'queued');
     final update = FactoryHold(

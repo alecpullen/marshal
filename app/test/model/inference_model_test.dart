@@ -76,4 +76,197 @@ void main() {
     });
     expect(const InferenceRouting().routed, isNull);
   });
+
+  ProviderDay dayOf({
+    bool on = true,
+    String window = 'week',
+    double share = .15,
+    double room = .15,
+    double today = .10,
+    double later = .11,
+    int daysLeft = 5,
+    int? added,
+    bool? ignored,
+    bool used = false,
+  }) => ProviderDay(
+    window: window,
+    on: on,
+    share: share,
+    room: room,
+    today: today,
+    later: later,
+    daysLeft: daysLeft,
+    added: added,
+    ignored: ignored,
+    used: used,
+    until: '2026-12-15T14:00:00Z',
+  );
+
+  InferenceProvider providerWith(ProviderDay? day) => InferenceProvider(
+    host: 'local',
+    id: 'claude',
+    name: 'Claude',
+    inUse: true,
+    day: day,
+  );
+
+  group('shareWords', () {
+    // Tuesday 15 December 2026: six days to next Monday.
+    final tuesday = DateTime(2026, 12, 15, 12);
+
+    test('off says nothing', () {
+      expect(shareWords(providerWith(null), tuesday), '');
+      expect(shareWords(providerWith(dayOf(on: false)), tuesday), '');
+    });
+
+    test('share on with room left', () {
+      expect(
+        shareWords(providerWith(dayOf(daysLeft: 6, later: .12)), tuesday),
+        'Today\u2019s share is 15% of the week. What you do not use moves to '
+        'later days.',
+      );
+    });
+
+    test('share used', () {
+      expect(
+        shareWords(providerWith(dayOf(used: true, daysLeft: 6)), tuesday),
+        'Today\u2019s share is used. New work goes to the next provider until '
+        'midnight.',
+      );
+    });
+
+    test('a share added, one and more than one', () {
+      expect(
+        shareWords(providerWith(dayOf(added: 1, daysLeft: 6)), tuesday),
+        'One more day\u2019s share added. That leaves about 11% a day until '
+        'Monday.',
+      );
+      expect(
+        shareWords(
+          providerWith(dayOf(added: 2, later: .09, daysLeft: 6)),
+          tuesday,
+        ),
+        '2 more days\u2019 shares added. That leaves about 9% a day until '
+        'Monday.',
+      );
+    });
+
+    test('ignored', () {
+      expect(
+        shareWords(providerWith(dayOf(ignored: true, daysLeft: 6)), tuesday),
+        'No daily share until the week resets on Monday',
+      );
+    });
+
+    test('ignored in a month words the reset with its date', () {
+      final december = DateTime(2026, 12, 28, 12);
+      expect(
+        shareWords(
+          providerWith(dayOf(window: 'month', ignored: true, daysLeft: 29)),
+          december,
+        ),
+        'No daily share until the month resets on 26 Jan',
+      );
+    });
+
+    test('last day', () {
+      expect(
+        shareWords(providerWith(dayOf(daysLeft: 1, later: 0)), tuesday),
+        'Last day before the reset, so all that is left can be used',
+      );
+    });
+
+    test('sharing and shareUsed are read from the day', () {
+      expect(providerWith(dayOf()).sharing, isTrue);
+      expect(providerWith(dayOf()).shareUsed, isFalse);
+      expect(providerWith(dayOf(on: false)).sharing, isFalse);
+      expect(providerWith(dayOf(ignored: true)).sharing, isFalse);
+      expect(providerWith(dayOf(daysLeft: 1)).sharing, isFalse);
+      expect(providerWith(dayOf(used: true)).shareUsed, isTrue);
+    });
+  });
+
+  test('warning order: limit, then share used, then nearly full', () {
+    final limited = const InferenceProvider(
+      host: 'local',
+      id: 'a',
+      name: 'A',
+      inUse: true,
+      pausedUntil: null,
+      windows: [InferenceWindow(label: 'week', used: 1)],
+    );
+    final used = providerWith(dayOf(used: true));
+    final nearly = const InferenceProvider(
+      host: 'local',
+      id: 'c',
+      name: 'C',
+      inUse: true,
+      windows: [InferenceWindow(label: 'week', used: .82)],
+    );
+    expect(
+      inferenceWarning([nearly, used, limited], now)!.text,
+      'A at its limit',
+    );
+    expect(
+      inferenceWarning([nearly, used], now)!.text,
+      'Claude: today\u2019s share used',
+    );
+    expect(inferenceWarning([nearly, used], now)!.fault, isFalse);
+    expect(inferenceWarning([nearly], now)!.text, 'C 82%');
+  });
+
+  test('shareDays draws the week and leaves a missing day out', () {
+    final wednesday = DateTime(2026, 12, 16, 12);
+    final day = ProviderDay(
+      window: 'week',
+      on: true,
+      share: .15,
+      room: .15,
+      today: .10,
+      later: .12,
+      daysLeft: 4,
+      past: const [
+        ProviderDayUse(date: '2026-12-14', used: .20),
+        // Tuesday was never read: 15 December is left out.
+      ],
+      used: false,
+      until: '2026-12-17T00:00:00Z',
+    );
+    final days = shareDays(day, wednesday);
+    expect(days.map((d) => d.label).toList(), [
+      'Mon',
+      'Today',
+      'Thu',
+      'Fri',
+      'Sat',
+    ]);
+    expect(days.any((d) => d.label == 'Tue'), isFalse);
+    final today = days.firstWhere((d) => d.today);
+    expect(today.value, .10);
+    expect(today.limit, .15);
+    expect(days.skip(2).every((d) => d.later), isTrue);
+    expect(shareDays(dayOf(window: 'month'), wednesday), isEmpty);
+  });
+
+  test('a week day\'s tips name its amount', () {
+    final monday = DateTime(2026, 12, 14, 12);
+    final days = shareDays(
+      ProviderDay(
+        window: 'week',
+        on: true,
+        share: .15,
+        room: .15,
+        today: .10,
+        later: .12,
+        daysLeft: 2,
+        past: const [ProviderDayUse(date: '2026-12-13', used: .2)],
+        used: false,
+        until: '2026-12-15T00:00:00Z',
+      ),
+      monday,
+    );
+    expect(days.first.tip, contains('20%'));
+    expect(days[1].tip, contains('10%'));
+    expect(days.last.tip, contains('about 12%'));
+  });
 }

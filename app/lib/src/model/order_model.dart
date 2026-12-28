@@ -546,6 +546,9 @@ class OrderModel extends ChangeNotifier {
         words = '${used}kept for high priority';
       case 'slower':
         words = _slowerWords(fullSpeedTurns(id));
+      case 'share':
+        words = 'Today\u2019s share used';
+        tight = true;
       default:
         words = _openWords(provider);
         tight = warn;
@@ -865,6 +868,53 @@ class OrderModel extends ChangeNotifier {
       seen.putIfAbsent(login.toLowerCase(), () => login);
     }
     return [...seen.values]..sort();
+  }
+
+  /// Whether [profile] holds the factory to a day's share of its week or month.
+  bool dailyShare(String profile) => budgets[profile]?.dailyShare ?? false;
+
+  /// Whether urgent work may go over today's share, unless the host holds it
+  /// too.
+  bool get urgentMayGoOver => !(settings?.urgentKeepsShare ?? false);
+
+  /// Turns [profile]'s daily share on or off. Turning it off removes the field,
+  /// and a budget that is then empty.
+  Future<void> setDailyShare(String profile, bool value) async {
+    await _save((held) {
+      final budgets = {
+        for (final entry in (held.providerBudgets ?? const {}).entries)
+          entry.key: entry.value.toJson(),
+      };
+      final budget = budgets.putIfAbsent(profile, () => <String, dynamic>{});
+      if (value) {
+        budget['dailyShare'] = true;
+      } else {
+        budget.remove('dailyShare');
+        if (budget.isEmpty) budgets.remove(profile);
+      }
+      return {'providerBudgets': budgets};
+    });
+    // A daemon older than the field stores the rest and drops it.
+    if (refusal == null && note == null && dailyShare(profile) != value) {
+      refusal =
+          'This daemon does not keep that yet. Update Marshal on '
+          '${host.isEmpty ? 'this host' : host}.';
+      _notify();
+    }
+  }
+
+  /// Says whether urgent work may go over today's share.
+  Future<void> setUrgentMayGoOver(bool value) async {
+    final keeps = !value;
+    await _save((_) => {'urgentKeepsShare': keeps});
+    if (refusal == null &&
+        note == null &&
+        (settings?.urgentKeepsShare ?? false) != keeps) {
+      refusal =
+          'This daemon does not keep that yet. Update Marshal on '
+          '${host.isEmpty ? 'this host' : host}.';
+      _notify();
+    }
   }
 
   /// Makes [profile] work for [people] alone; none for everyone.

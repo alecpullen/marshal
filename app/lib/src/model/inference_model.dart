@@ -197,6 +197,7 @@ class InferenceProvider {
     this.pausedUntil,
     this.error,
     this.observedAt,
+    this.day,
   });
 
   final String host;
@@ -216,6 +217,20 @@ class InferenceProvider {
   final DateTime? pausedUntil;
   final String? error;
   final DateTime? observedAt;
+
+  /// How its week or month is spread over the days; null when it reports none.
+  final ProviderDay? day;
+
+  /// Whether the share is on, not ignored, and not on its last day.
+  bool get sharing {
+    final d = day;
+    if (d == null || !d.on) return false;
+    if (d.ignored ?? false) return false;
+    return d.daysLeft > 1;
+  }
+
+  /// Whether today's share is used.
+  bool get shareUsed => day?.used ?? false;
 
   bool get atLimit => pausedUntil != null || windows.any((w) => w.atLimit);
 
@@ -314,6 +329,127 @@ const _weekdays = [
   'Sunday',
 ];
 
+const _shortWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/// The reset [day]'s window ends at, from today and the days it counts.
+DateTime _shareResetAt(ProviderDay day, DateTime now) {
+  final local = now.toLocal();
+  return DateTime(local.year, local.month, local.day + day.daysLeft);
+}
+
+/// The day of the reset without its preposition: "Monday", "26 Jan".
+String _untilWords(DateTime reset, DateTime now) {
+  final when = resetWhen(reset, now);
+  return when.startsWith('on ') ? when.substring(3) : when;
+}
+
+/// The one sentence under a provider with a share, "" when it is off.
+String shareWords(InferenceProvider provider, DateTime now) {
+  final day = provider.day;
+  if (day == null || !day.on) return '';
+  final window = day.window.toLowerCase();
+  final reset = _shareResetAt(day, now);
+  if (day.ignored ?? false) {
+    return 'No daily share until the $window resets ${resetWhen(reset, now)}';
+  }
+  if (day.daysLeft <= 1) {
+    return 'Last day before the reset, so all that is left can be used';
+  }
+  if (day.used) {
+    return 'Today\u2019s share is used. New work goes to the next provider '
+        'until midnight.';
+  }
+  final added = day.added ?? 0;
+  if (added > 0) {
+    final pct = (day.later.clamp(0.0, 1.0) * 100).round();
+    final days = added == 1
+        ? 'One more day\u2019s share'
+        : '$added more days\u2019 shares';
+    return '$days added. That leaves about $pct% a day until '
+        '${_untilWords(reset, now)}.';
+  }
+  final pct = (day.share.clamp(0.0, 1.0) * 100).round();
+  return 'Today\u2019s share is $pct% of the $window. What you do not use moves '
+      'to later days.';
+}
+
+/// One day as the model states it, which the widget layer turns into a
+/// ShareDay.
+typedef ShareDayFigure = ({
+  String label,
+  double value,
+  String tip,
+  bool today,
+  bool later,
+  double? limit,
+});
+
+/// The days [ShareWeek] draws, or none for a month: thirty bars do not fit.
+List<ShareDayFigure> shareDays(ProviderDay day, DateTime now) {
+  if (day.window.toLowerCase() != 'week') return const [];
+  final local = now.toLocal();
+  final today = DateTime(local.year, local.month, local.day);
+  final window = day.window.toLowerCase();
+  String pct(double value) => '${(value.clamp(0.0, 1.0) * 100).round()}%';
+  String short(DateTime at) => _shortWeekdays[at.weekday - 1];
+  String dateWords(DateTime at) => '${at.day} ${_months[at.month - 1]}';
+  final out = <ShareDayFigure>[];
+  for (final use in day.past ?? const <ProviderDayUse>[]) {
+    if (use.used <= 0) continue;
+    final at = DateTime.tryParse(use.date);
+    if (at == null) continue;
+    final label = short(at);
+    out.add((
+      label: label,
+      value: use.used,
+      tip: '$label ${dateWords(at)}: ${pct(use.used)} of the $window',
+      today: false,
+      later: false,
+      limit: null,
+    ));
+  }
+  out.add((
+    label: 'Today',
+    value: day.today,
+    tip:
+        'Today: ${pct(day.today)} of the $window, ${pct(day.room)} is '
+        'today\u2019s share',
+    today: true,
+    later: false,
+    limit: day.room,
+  ));
+  for (var i = 1; i < day.daysLeft; i++) {
+    final at = DateTime(today.year, today.month, today.day + i);
+    final label = short(at);
+    out.add((
+      label: label,
+      value: day.later,
+      tip:
+          '$label ${dateWords(at)}: about ${pct(day.later)} of the $window '
+          'left',
+      today: false,
+      later: true,
+      limit: null,
+    ));
+  }
+  return out;
+}
+
+const _months = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
 /// When a window resets: a clock time within a day, the weekday within a week,
 /// and the date past that.
 String resetWhen(DateTime at, DateTime now) {
@@ -360,6 +496,10 @@ InferenceWarning? inferenceWarning(
           : '${p.name} back ${resetWhen(back, now)}',
       fault: true,
     );
+  }
+  for (final p in used) {
+    if (!p.shareUsed) continue;
+    return InferenceWarning('${p.name}: today\u2019s share used', fault: false);
   }
   InferenceProvider? worst;
   for (final p in used) {
@@ -611,6 +751,7 @@ class InferenceModel extends ChangeNotifier {
           pausedUntil: paused[id],
           error: reading?.error,
           observedAt: DateTime.tryParse(reading?.observedAt ?? ''),
+          day: reading?.day,
         ),
       );
     }
@@ -669,6 +810,26 @@ class InferenceModel extends ChangeNotifier {
   /// Reads the plans and the routing now, for a panel being opened.
   Future<void> open() async {
     await Future.wait([usage.read(), refresh(force: true)]);
+  }
+
+  /// Applies a person's choice about today's share and reads the plans again.
+  /// It answers why it failed, or null.
+  Future<String?> chooseShare(
+    String host,
+    String provider,
+    String action,
+  ) async {
+    final client = clientFor?.call(host);
+    if (client == null) return 'This host cannot be reached right now.';
+    try {
+      await client.chooseProviderShare(
+        ProviderShareRequest(provider: provider, action: action),
+      );
+    } catch (failure) {
+      return describeFailure(failure);
+    }
+    await usage.read();
+    return null;
   }
 
   @override

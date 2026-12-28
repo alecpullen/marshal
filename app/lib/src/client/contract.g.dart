@@ -18447,10 +18447,14 @@ class FactoryModelGroup {
   const FactoryModelGroup({
     required this.name,
     required this.models,
+    this.inOrder,
   });
 
   final String name;
   final List<FactoryGroupModel> models;
+  /// InOrder keeps the providers in the order a pool lists them. Absent shares
+  /// the work between them (model groups G18).
+  final bool? inOrder;
 
   factory FactoryModelGroup.fromJson(Map<String, dynamic> json) {
     return FactoryModelGroup(
@@ -18459,6 +18463,7 @@ class FactoryModelGroup {
         json['models'],
         (value) => _object(value, FactoryGroupModel.fromJson),
       ),
+      inOrder: json['inOrder'] as bool?,
     );
   }
 
@@ -18468,6 +18473,9 @@ class FactoryModelGroup {
     json['models'] = [
       for (final value in models) value.toJson(),
     ];
+    if (inOrder != null) {
+      json['inOrder'] = inOrder;
+    }
     return json;
   }
 }
@@ -23728,6 +23736,8 @@ class FactoryPoolChoiceRow {
     required this.state,
     this.next,
     this.until,
+    this.shared,
+    this.left,
   });
 
   /// Model is the route's reference, as the pool states it.
@@ -23738,6 +23748,12 @@ class FactoryPoolChoiceRow {
   final bool? next;
   /// Until is when a paused row opens again, or absent when that is not known.
   final String? until;
+  /// Shared names the group whose providers this row shares its work with, ""
+  /// when it stands alone.
+  final String? shared;
+  /// Left is how much of today's share is left there, 0 to 1. It is absent for
+  /// a provider that reports no figure.
+  final double? left;
 
   factory FactoryPoolChoiceRow.fromJson(Map<String, dynamic> json) {
     return FactoryPoolChoiceRow(
@@ -23745,6 +23761,8 @@ class FactoryPoolChoiceRow {
       state: json['state'] as String,
       next: json['next'] as bool?,
       until: json['until'] as String?,
+      shared: json['shared'] as String?,
+      left: (json['left'] as num?)?.toDouble(),
     );
   }
 
@@ -23757,6 +23775,12 @@ class FactoryPoolChoiceRow {
     }
     if (until != null) {
       json['until'] = until;
+    }
+    if (shared != null) {
+      json['shared'] = shared;
+    }
+    if (left != null) {
+      json['left'] = left;
     }
     return json;
   }

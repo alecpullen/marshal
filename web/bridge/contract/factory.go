@@ -2793,6 +2793,9 @@ type FactoryHostSettings struct {
 type FactoryModelGroup struct {
 	Name   string              `json:"name"`
 	Models []FactoryGroupModel `json:"models"`
+	// InOrder keeps the providers in the order a pool lists them. Absent shares
+	// the work between them (model groups G18).
+	InOrder bool `json:"inOrder,omitempty"`
 }
 
 // FactoryGroupModel is one provider's model in a group. Build is what the

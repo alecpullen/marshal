@@ -907,8 +907,8 @@ func TestFactoryRepairReviewNamesEarlierFindings(t *testing.T) {
 		"- round 1 [nit] rename the helper (web/bridge/factory_gate.go) [id 1/1]",
 		"- round 2 [should-fix] the round ignores the plan's second step (web/bridge/factory_controller.go) [id 2/0]",
 		// The rules a repair review is graded by, including D5's outsideRepair
-		// label and the fixed answer about each earlier finding.
-		"For each blocking or should-fix finding of the review before, answer it: fixed true when the repair fixed it, false when it did not; and when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.",
+		// label and the answer rule naming the required findings.
+		"- Answer every finding listed under \"Answer each of these by its id\"; when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.",
 		"report it with outsideRepair",
 		"A defect the item's change introduced is never outside the repair, even when this repair did not touch it",
 		"A should-fix finding outside the repair goes to the project backlog and does not send the change back; a blocking finding always sends it back.",
@@ -1015,6 +1015,120 @@ func TestFactoryRepairReviewCapsEarlierFindings(t *testing.T) {
 		if !strings.Contains(prompt, "] "+title+" (") {
 			t.Fatalf("the newest finding %q was left out: %s", title, prompt)
 		}
+	}
+}
+
+// repairAnswerSection is the part of a repair review prompt that asks the
+// reviewer to answer the required findings by id: from its opening line up to
+// the "Earlier rounds" list that follows it.
+func repairAnswerSection(prompt string) string {
+	start := strings.Index(prompt, "Answer each of these by its id:")
+	if start < 0 {
+		return ""
+	}
+	section := prompt[start:]
+	if end := strings.Index(section, "Earlier rounds of this approval reported:"); end >= 0 {
+		section = section[:end]
+	}
+	return section
+}
+
+// TestRepairReviewAsksAboutEveryRequiredFinding pins D1 at the prompt: a
+// should-fix finding of round 1 that round 2 answered not fixed is listed in the
+// answer section of round 3's prompt, with its id.
+func TestRepairReviewAsksAboutEveryRequiredFinding(t *testing.T) {
+	i := loopItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Findings: []ReviewFinding{
+			{Severity: "should-fix", Title: "the gate lets it through", Path: "web/bridge/factory_gate.go"},
+		}}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-2", InputsAccessible: true, FindingAnswers: []FindingAnswer{
+			{ID: "1/0", Fixed: false},
+		}}},
+		{Number: 3, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-3"},
+	}
+	e := factoryNext(&i, "review", "reviewer", 3, time.Now())
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := repairAnswerSection(prompt)
+	if section == "" {
+		t.Fatalf("the repair review has no answer section: %s", prompt)
+	}
+	want := "- round 1 [should-fix] the gate lets it through (web/bridge/factory_gate.go) [id 1/0]"
+	if !strings.Contains(section, want) {
+		t.Fatalf("the answer section does not list %q: %s", want, section)
+	}
+	if got := strings.Count(prompt, "[id 1/0]"); got != 1 {
+		t.Fatalf("the required finding is listed %d times, want once: %s", got, prompt)
+	}
+}
+
+// TestRepairReviewListsARequiredFindingPastTheCap pins D1's second half: the
+// answer list is not capped, so a required finding older than the newest forty
+// earlier findings is still listed, and only once.
+func TestRepairReviewListsARequiredFindingPastTheCap(t *testing.T) {
+	nits := make([]ReviewFinding, 60)
+	for n := range nits {
+		nits[n] = ReviewFinding{Severity: "nit", Title: fmt.Sprintf("nit-%02d", n+1), Path: "web/bridge/factory_gate.go"}
+	}
+	i := loopItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Findings: []ReviewFinding{
+			{Severity: "should-fix", Title: "the gate lets it through", Path: "web/bridge/factory_gate.go"},
+		}}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-2", InputsAccessible: true, Findings: nits}},
+		{Number: 3, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-3"},
+	}
+	e := factoryNext(&i, "review", "reviewer", 3, time.Now())
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := repairAnswerSection(prompt)
+	want := "- round 1 [should-fix] the gate lets it through (web/bridge/factory_gate.go) [id 1/0]"
+	if !strings.Contains(section, want) {
+		t.Fatalf("the answer section does not list the required finding %q: %s", want, section)
+	}
+	if got := strings.Count(prompt, "[id 1/0]"); got != 1 {
+		t.Fatalf("the required finding is listed %d times, want once: %s", got, prompt)
+	}
+	const missing = "20 older findings are left out: only the newest 40 of the 60 earlier findings are listed."
+	if !strings.Contains(prompt, missing) {
+		t.Fatalf("the repair review does not count what it left out: %s", prompt)
+	}
+}
+
+// TestRepairReviewAsksNothingWhenAllAreFixed pins D1's negative: a repeat review
+// with every earlier finding resolved carries neither the answer section nor the
+// answer rule.
+func TestRepairReviewAsksNothingWhenAllAreFixed(t *testing.T) {
+	i := loopItem()
+	i.Rounds = []FactoryRound{
+		{Number: 1, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-1", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-1", InputsAccessible: true, Findings: []ReviewFinding{
+			{Severity: "should-fix", Title: "the gate lets it through", Path: "web/bridge/factory_gate.go"},
+		}}},
+		{Number: 2, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-2", Review: &FactoryReport{Outcome: "complete", BaseSHA: "base", HeadSHA: "head-2", InputsAccessible: true, FindingAnswers: []FindingAnswer{
+			{ID: "1/0", Fixed: true},
+		}}},
+		{Number: 3, ApprovalRevision: 1, BaseSHA: "base", HeadSHA: "head-3"},
+	}
+	e := factoryNext(&i, "review", "reviewer", 3, time.Now())
+	prompt, err := BuildFactoryPrompt(i, *e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{
+		"Answer each of these by its id:",
+		"Answer every finding listed under",
+	} {
+		if strings.Contains(prompt, unwanted) {
+			t.Fatalf("a review with nothing required carries %q: %s", unwanted, prompt)
+		}
+	}
+	if !strings.Contains(prompt, "- round 1 [should-fix] the gate lets it through (web/bridge/factory_gate.go) [id 1/0]") {
+		t.Fatalf("the earlier finding is not listed as context: %s", prompt)
 	}
 }
 
@@ -1877,7 +1991,7 @@ func TestFactoryRepairReviewChecksTheRepair(t *testing.T) {
 				for _, want := range []string{
 					"Review the repair's own range head-1..head-2 for new defects rather than re-auditing unchanged code",
 					"- round 1 [" + sev + "] defect (a.go) [id 1/0]",
-					"answer it: fixed true when the repair fixed it, false when it did not; and when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.",
+					"- Answer every finding listed under \"Answer each of these by its id\"; when the implementer disputed or deferred it, give a verdict, accepted or rejected, with your reason.",
 					"report it with outsideRepair",
 					"A defect the item's change introduced is never outside the repair, even when this repair did not touch it",
 				} {

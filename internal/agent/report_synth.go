@@ -239,7 +239,7 @@ const synthesizeReviewerSchema = `{
         "properties": {
           "id": {"type": "string"},
           "fixed": {"type": "boolean"},
-          "verdict": {"type": "string", "enum": ["", "accepted", "rejected"]},
+          "verdict": {"type": "string", "enum": ["", "accepted", "rejected", "unanswered"]},
           "reason": {"type": "string"}
         }
       }
@@ -1308,9 +1308,12 @@ func synthesizeNormalizeFindingAnswers(raw []acpwire.SynthesizeFindingAnswer, re
 		answer.Verdict = strings.TrimSpace(answer.Verdict)
 		answer.Reason = strings.TrimSpace(answer.Reason)
 		switch answer.Verdict {
-		case "", "accepted", "rejected":
+		case "", "accepted", "rejected", acpwire.SynthesizeVerdictUnanswered:
 		default:
-			return nil, fmt.Errorf(`findingAnswers lists id %q with verdict %q, which is not "accepted" or "rejected"`, answer.ID, answer.Verdict)
+			return nil, fmt.Errorf(`findingAnswers lists id %q with verdict %q, which is not "accepted", "rejected" or "unanswered"`, answer.ID, answer.Verdict)
+		}
+		if answer.Fixed && answer.Verdict == acpwire.SynthesizeVerdictUnanswered {
+			return nil, fmt.Errorf(`findingAnswers lists id %q as fixed and unanswered`, answer.ID)
 		}
 		if prev, ok := fixed[answer.ID]; ok {
 			if prev != answer.Fixed {
@@ -1334,7 +1337,7 @@ func synthesizeNormalizeFindingAnswers(raw []acpwire.SynthesizeFindingAnswer, re
 			}
 		}
 		if len(missing) > 0 {
-			return nil, fmt.Errorf(`findingAnswers is missing the required finding id(s) %s: answer each one with "fixed": true or false`, strings.Join(missing, ", "))
+			return nil, fmt.Errorf(`findingAnswers is missing the required finding id(s) %s: answer each one with "fixed": true or false, or verdict "unanswered" when the reviewer did not mention it`, strings.Join(missing, ", "))
 		}
 	}
 	if len(answers) == 0 {
@@ -1658,7 +1661,7 @@ Rules:
 - First count the findings that still stand in the turn, by severity, into findingCounts; then list every one of them in findings. A finding that stands from an earlier round counts. One the turn says is fixed does not, nor does an OCR item apart from the finding made of it. When none stands, every count is 0.
 - Quote the reviewer's own title, or use its first line; keep its path, line and body. Do not invent a finding, a file or a line number.
 - Set outsideRepair true only for a finding the reviewer says is outside the repair or was there before this change. Leave it false for a finding the reviewer says this change introduced, for one inside the repair's changes, on a first review, and when the reviewer does not say.
-- When the review context lists required finding answers — each with its id — transcribe the reviewer's answer for every one into findingAnswers: {"id": the id, "fixed": true if the reviewer says the repair fixed it, false if it did not, "verdict": "accepted" or "rejected" when the reviewer accepted or rejected the implementer's dispute or deferral, "reason": the reviewer's reason}. Every listed id must appear once. Leave findingAnswers empty when no ids are listed.
+- When the review context lists required finding answers — each with its id — transcribe the reviewer's answer for every one into findingAnswers: {"id": the id, "fixed": true if the reviewer says the repair fixed it, false if it did not, and "fixed": false with "verdict": "unanswered" when the reviewer's words do not say either way: never infer that an unmentioned finding is not fixed, "verdict": "accepted" or "rejected" when the reviewer accepted or rejected the implementer's dispute or deferral, "reason": the reviewer's reason}. Every listed id must appear once. Leave findingAnswers empty when no ids are listed.
 - When the review says it could not read something it needed (a missing file, an unreadable diff, a truncated plan), set inputsAccessible to false and put a reason naming that input. Never report a review of a change the reviewer could not see.
 - OCR evidence is never something the review needed. When OCR evidence is the only thing that was missing, partial or unavailable, set inputsAccessible to true and keep the outcome "complete".
 - findings is an empty array only when the reviewer completed the review and found nothing; when the list is empty, set noFindingsReason to why no finding stands, and leave it empty when there are findings.
@@ -1770,7 +1773,7 @@ func synthesizeUserPrompt(params acpwire.SynthesizeReportParams) string {
 			}
 		}
 		if len(r.RequiredAnswers) > 0 {
-			b.WriteString("\nThis repeat review must answer, for each finding id below, whether the repair fixed it. Transcribe each answer into findingAnswers:\n")
+			b.WriteString("\nThis repeat review must answer, for each finding id below, whether it is fixed. Transcribe each answer into findingAnswers, with verdict \"unanswered\" for one the reviewer did not mention:\n")
 			for _, id := range r.RequiredAnswers {
 				if id = strings.TrimSpace(id); id != "" {
 					fmt.Fprintf(&b, "- %s\n", id)

@@ -3397,6 +3397,14 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 				role = "reviewer"
 				break
 			}
+			if n := len(i.Rounds); n > 0 && factoryReviewOwesAnswersOnly(i, i.Rounds[n-1]) && !factoryReviewAskedAgain(i, len(i.Effects)-1) {
+				// The review says nothing about an earlier finding it was asked
+				// about. Silence is neither a fix nor a fault, so the reviewer is
+				// asked again on the same head before a builder is sent.
+				kind = "review"
+				role = "reviewer"
+				break
+			}
 			kind = "park"
 			role = "reviewer"
 		case "describe":

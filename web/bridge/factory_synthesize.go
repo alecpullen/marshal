@@ -1389,9 +1389,12 @@ func factorySynthFindingAnswers(answers []FindingAnswer) ([]FindingAnswer, error
 		}
 		verdict := strings.TrimSpace(answer.Verdict)
 		switch verdict {
-		case "", "accepted", "rejected":
+		case "", "accepted", "rejected", factoryVerdictUnanswered:
 		default:
-			return nil, fmt.Errorf("factory: finding answers verdict %q is not accepted or rejected", verdict)
+			return nil, fmt.Errorf("factory: finding answers verdict %q is not accepted, rejected or unanswered", verdict)
+		}
+		if answer.Fixed && verdict == factoryVerdictUnanswered {
+			return nil, fmt.Errorf("factory: finding answers list %q as fixed and unanswered", id)
 		}
 		reason := strings.TrimSpace(answer.Reason)
 		if prev, ok := fixed[id]; ok {

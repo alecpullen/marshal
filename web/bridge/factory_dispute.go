@@ -49,6 +49,60 @@ func factoryFindingResponse(item FactoryItem, id string) (FindingResponse, bool)
 	return FindingResponse{}, false
 }
 
+// factoryVerdictUnanswered is the verdict of an earlier finding the review did
+// not mention: neither fixed nor said to be unfixed. It mirrors
+// acpwire.SynthesizeVerdictUnanswered.
+const factoryVerdictUnanswered = "unanswered"
+
+// factoryReviewOwesAnswersOnly reports whether the round's review would clear
+// but for earlier findings it did not mention: it is complete, no finding of its
+// own sends the item back, and every unresolved required finding is answered
+// unanswered. A review with an answer of not fixed is never one.
+func factoryReviewOwesAnswersOnly(i FactoryItem, r FactoryRound) bool {
+	if r.Review == nil || r.Review.Outcome != "complete" {
+		return false
+	}
+	repeat := factoryRoundReviewRepeat(i, r)
+	for _, f := range r.Review.Findings {
+		if factoryFindingSendsBack(f, repeat) {
+			return false
+		}
+	}
+	unanswered := 0
+	for _, earlier := range factoryRoundRequiredAnswers(i, r) {
+		if factoryFindingAnswerResolved(i, r, earlier.ID) {
+			continue
+		}
+		answer, ok := factoryNewestFindingAnswer(r.Review.FindingAnswers, earlier.ID)
+		if !ok || answer.Verdict != factoryVerdictUnanswered || answer.Fixed {
+			return false
+		}
+		unanswered++
+	}
+	return unanswered > 0
+}
+
+// factoryReviewAskedAgain reports whether the review effect at index at follows
+// a completed review of the same round, head and approval revision, so an
+// unanswered finding is asked about once and never in a loop.
+func factoryReviewAskedAgain(i FactoryItem, at int) bool {
+	if at <= 0 || at >= len(i.Effects) {
+		return false
+	}
+	current := i.Effects[at]
+	if current.Kind != "review" || current.Status != "completed" {
+		return false
+	}
+	for n := at - 1; n >= 0; n-- {
+		prev := i.Effects[n]
+		if prev.Kind != "review" || prev.Status != "completed" {
+			continue
+		}
+		return prev.Round == current.Round && prev.ApprovalRevision == current.ApprovalRevision && prev.ExpectedHead == current.ExpectedHead
+	}
+	return false
+}
+
 // factoryFindingResponseIn is the implementer's newest response for a finding in
 // one round's implementation report.
 func factoryFindingResponseIn(r FactoryRound, id string) (FindingResponse, bool) {

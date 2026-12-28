@@ -1405,6 +1405,37 @@ func TestFactoryReportFromSynthesisNormalizesFindingAnswers(t *testing.T) {
 	}
 }
 
+// TestFactoryReportKeepsAnUnansweredFinding pins D2 at the bridge: the
+// synthesized verdict "unanswered" reaches the report's findingAnswers with
+// fixed false, so silence is never turned into "not fixed".
+func TestFactoryReportKeepsAnUnansweredFinding(t *testing.T) {
+	ok := true
+	effect := FactoryEffect{ID: "review-1", Kind: "review", ExpectedBase: "base", ExpectedHead: "head"}
+	report, err := factoryReportFromSynthesis(factorySynthResponse{
+		Outcome:          "complete",
+		Summary:          "Reviewed.",
+		InputsAccessible: &ok,
+		FindingAnswers:   []FindingAnswer{{ID: "1/0", Fixed: false, Verdict: factoryVerdictUnanswered}},
+	}, effect, "reviewer", "", "1/0")
+	if err != nil {
+		t.Fatalf("an unanswered finding was refused: %v", err)
+	}
+	if len(report.FindingAnswers) != 1 {
+		t.Fatalf("findingAnswers = %+v, want one", report.FindingAnswers)
+	}
+	if got := report.FindingAnswers[0]; got.ID != "1/0" || got.Fixed || got.Verdict != factoryVerdictUnanswered {
+		t.Fatalf("unanswered answer = %+v, want id 1/0, fixed false, verdict unanswered", got)
+	}
+	if _, err := factoryReportFromSynthesis(factorySynthResponse{
+		Outcome:          "complete",
+		Summary:          "Reviewed.",
+		InputsAccessible: &ok,
+		FindingAnswers:   []FindingAnswer{{ID: "1/0", Fixed: true, Verdict: factoryVerdictUnanswered}},
+	}, effect, "reviewer", "", "1/0"); err == nil || !strings.Contains(err.Error(), "fixed and unanswered") {
+		t.Fatalf("err = %v, want a fixed-and-unanswered answer refused", err)
+	}
+}
+
 // TestResolveTurnReportPreservesCancellationAndUncertainty pins that a
 // cancelled turn context is never misclassified as an invalid result, and that
 // a transport or timeout failure of the control call is uncertain rather than

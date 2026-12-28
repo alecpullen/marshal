@@ -170,7 +170,11 @@ class InferenceSection extends StatelessWidget {
               for (final p in used)
                 SizedBox(
                   width: width,
-                  child: _UsageProvider(provider: p, model: model),
+                  child: _UsageProvider(
+                    key: ValueKey('${p.host}/${p.id}'),
+                    provider: p,
+                    model: model,
+                  ),
                 ),
             ],
           );
@@ -945,7 +949,11 @@ class _Message extends StatelessWidget {
 /// One provider's plan in the *Usage* tab: its block with its days and the
 /// choices about today's share, and what the host answered to the last one.
 class _UsageProvider extends StatefulWidget {
-  const _UsageProvider({required this.provider, required this.model});
+  const _UsageProvider({
+    super.key,
+    required this.provider,
+    required this.model,
+  });
 
   final InferenceProvider provider;
   final InferenceModel model;
@@ -959,6 +967,7 @@ class _UsageProviderState extends State<_UsageProvider> {
   String? _failure;
 
   Future<void> _choose(String action) async {
+    if (_sending) return;
     setState(() {
       _sending = true;
       _failure = null;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/inference_model.dart';
 import 'package:marshal_app/src/model/order_model.dart';
+import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/settings/inference_section.dart';
 
@@ -554,6 +556,151 @@ void main() {
       );
     });
   });
+
+  group('the usage tab\'s share choices', () {
+    ProviderUsage shareReadingFor(String provider) => ProviderUsage(
+      provider: provider,
+      plan: 'pro',
+      observedAt: '2026-12-15T12:00:00Z',
+      source: 'poll',
+      day: shareDayFixture(used: true),
+      windows: const [
+        UsageWindow(label: 'week', used: .82, resetAt: '2026-12-18T12:00:00Z'),
+      ],
+    );
+
+    ProviderUsageAnswer answerOf(List<String> providers) => ProviderUsageAnswer(
+      providers: [for (final id in providers) shareReadingFor(id)],
+    );
+
+    Future<void> pumpUsageShare(
+      WidgetTester tester,
+      _UsageShareBridge bridge,
+    ) async {
+      final plans = ProviderUsageModel(
+        clientFor: (_) => BridgeClient(bridge),
+        allHosts: () => ['local'],
+        timer: (_, _) => Timer(const Duration(days: 1), () {}),
+        now: () => now,
+      );
+      final model = InferenceModel(
+        usage: plans,
+        healthFor: (_) => null,
+        projectsFor: (_) => const [],
+        clientFor: (_) => BridgeClient(bridge),
+        hosts: () => ['local'],
+        now: () => now,
+      );
+      final usage = usageFixture(now);
+      final order = orderFixture();
+      addTearDown(model.dispose);
+      addTearDown(plans.dispose);
+      addTearDown(usage.dispose);
+      addTearDown(order.dispose);
+      bridge.plans = plans;
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 1000,
+          height: 2400,
+          child: InferenceSection(
+            model: model,
+            usage: usage,
+            order: order,
+            host: 'local',
+          ),
+        ),
+        width: 1100,
+        height: 2500,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a second press while a choice is in flight sends nothing', (
+      tester,
+    ) async {
+      final bridge = _UsageShareBridge(
+        answer: answerOf(['ollama-cloud', 'opencode-go']),
+      )..hold = [];
+      await pumpUsageShare(tester, bridge);
+      final more = find.text('Use more today');
+      expect(more, findsNWidgets(2));
+      // Two presses land before the next frame: the second must not send.
+      await tester.tap(more.first);
+      await tester.tap(more.first);
+      await tester.pump();
+      final posts = bridge.calls
+          .where((request) => request.path == '/api/models/usage/share')
+          .toList();
+      expect(posts, hasLength(1));
+      bridge.hold!.single.complete();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('a refusal stays with its provider when the list changes', (
+      tester,
+    ) async {
+      final bridge = _UsageShareBridge(
+        answer: answerOf(['ollama-cloud', 'opencode-go']),
+      )..refuse = true;
+      await pumpUsageShare(tester, bridge);
+      final more = find.text('Use more today');
+      expect(more, findsNWidgets(2));
+      await tester.tap(more.first);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('the host refused the choice'),
+        findsOneWidget,
+      );
+      // Ollama Cloud's reading goes away: only Opencode Go is left.
+      bridge.answer = answerOf(['opencode-go']);
+      await bridge.plans!.read();
+      await tester.pumpAndSettle();
+      expect(find.text('Use more today'), findsOneWidget);
+      // Without a key the old refusal would be handed to Opencode Go's block.
+      expect(find.textContaining('the host refused the choice'), findsNothing);
+    });
+  });
+}
+
+class _UsageShareBridge implements Transport {
+  _UsageShareBridge({required this.answer});
+
+  ProviderUsageAnswer answer;
+  final calls = <Request>[];
+  bool refuse = false;
+  List<Completer<void>>? hold;
+  ProviderUsageModel? plans;
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
+
+  @override
+  Future<Response> send(Request request) async {
+    calls.add(request);
+    if (request.path == '/api/models/usage/share') {
+      final holding = hold;
+      if (holding != null) {
+        final waiting = Completer<void>();
+        holding.add(waiting);
+        await waiting.future;
+      }
+      if (refuse) {
+        return const Response(
+          status: 400,
+          body: '{"error":"the host refused the choice"}',
+        );
+      }
+      return Response(
+        status: 200,
+        body: jsonEncode(const ProviderUsageAnswer(providers: []).toJson()),
+      );
+    }
+    if (request.path == '/api/models/usage') {
+      return Response(status: 200, body: jsonEncode(answer.toJson()));
+    }
+    return const Response(status: 404, body: '{}');
+  }
 }
 
 class _QuickBridge implements Transport {

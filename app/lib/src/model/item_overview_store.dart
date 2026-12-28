@@ -18,6 +18,8 @@ export '../client/contract.g.dart'
     show
         FactoryItemOverview,
         FactoryOverviewChanged,
+        FactoryOverviewCrew,
+        FactoryOverviewRole,
         FactoryOverviewNow,
         FactoryOverviewReview,
         FactoryOverviewRound,

@@ -20,6 +20,14 @@ const (
 	FactoryOverviewStepUnconfirmed = "unconfirmed"
 )
 
+// The kinds of FactoryOverviewRole.Kind.
+const (
+	FactoryOverviewRolePool  = "pool"
+	FactoryOverviewRoleModel = "model"
+	FactoryOverviewRoleAgent = "agent"
+	FactoryOverviewRoleNone  = "none"
+)
+
 // The phases of FactoryOverviewRound.Phase.
 const (
 	FactoryOverviewPhaseBuild  = "build"
@@ -49,6 +57,41 @@ type FactoryItemOverview struct {
 	Workers []FactoryOverviewWorker `json:"workers"`
 	// Review is the item's Review part. It is absent once the item is over.
 	Review *FactoryOverviewReview `json:"review,omitempty"`
+	// Crew is who builds and who reviews. It is absent once the item is over.
+	Crew *FactoryOverviewCrew `json:"crew,omitempty"`
+}
+
+// FactoryOverviewCrew is who builds and who reviews an item.
+type FactoryOverviewCrew struct {
+	Implementer FactoryOverviewRole `json:"implementer"`
+	Reviewer    FactoryOverviewRole `json:"reviewer"`
+	// FollowUpReviewer is absent when the reviewer does every review.
+	FollowUpReviewer *FactoryOverviewRole `json:"followUpReviewer,omitempty"`
+	// CanChange is true while the item is a draft. It has no omitempty, so
+	// false reaches the Studio instead of being read as absent.
+	CanChange bool `json:"canChange"`
+	// Problem is why the crew cannot run as it is set, in one sentence, and
+	// ProblemField the configuration field at fault. Only a draft has them.
+	Problem      string `json:"problem,omitempty"`
+	ProblemField string `json:"problemField,omitempty"`
+}
+
+// FactoryOverviewRole is who one role is given to.
+type FactoryOverviewRole struct {
+	// Kind is pool, model, agent or none.
+	Kind string `json:"kind"`
+	// Name is the pool's name, the model's "<provider>/<model>" or the agent's.
+	Name string `json:"name,omitempty"`
+	// Thinking is a model's effort, or empty for its own default.
+	Thinking string `json:"thinking,omitempty"`
+	// Options are an agent's own options, by option id.
+	Options map[string]string `json:"options,omitempty"`
+	// Routes are a pool's models in their order. Empty when the pool is gone.
+	Routes []string `json:"routes,omitempty"`
+	// ProjectDefault says the project's defaults would choose the same.
+	ProjectDefault bool `json:"projectDefault,omitempty"`
+	// ChosenByPerson says a person chose it for this draft.
+	ChosenByPerson bool `json:"chosenByPerson,omitempty"`
 }
 
 // FactoryOverviewReview is the item's Review part. It is absent once the item is over.

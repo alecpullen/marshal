@@ -2060,6 +2060,9 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	if admission.dispatch != nil && !admission.replay {
 		s.marshalWatchPersonSpoke(sessionID, body.RequestID)
 	}
+	// Factory watch keeps its answer to the person's message, so the box shows
+	// it without reading the transcript.
+	admission.dispatch = s.marshalReplyDispatch(reg, sessionID, body.RequestID, admission.dispatch)
 	// A turn blocks until it ends, so the acknowledgement is the admission and
 	// the dispatch runs on its own goroutine.
 	s.answerSend(w, admission, contract.SendOperationPrompt, true)

@@ -57,7 +57,9 @@ type threadReadyRecord struct {
 	// would be approved with when the card was made. A record from before it
 	// existed has none, and is compared by Settings as it always was.
 	Resolved map[string]string `json:"resolved,omitempty"`
-	Closed   bool              `json:"closed,omitempty"`
+	// Crew is what a person chose, by plan key. A card made again keeps it.
+	Crew   map[string]threadReadyCrew `json:"crew,omitempty"`
+	Closed bool                       `json:"closed,omitempty"`
 }
 
 // threadReadyRefusal is a card refusal worded for the agent: it carries the
@@ -246,6 +248,7 @@ func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecor
 		if at < len(ready.Args) {
 			criteria = ready.Args[at].AcceptanceCriteria
 		}
+		chosen := ready.Crew[plan.Key]
 		create := FactoryCreate{
 			RequestID:          factorySubmissionPlanRequest(ready.Card.ID+":"+plan.ProjectID, plan.Key),
 			Title:              plan.Title,
@@ -255,6 +258,7 @@ func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecor
 			Needs:              append([]string(nil), plan.Needs...),
 			NotAlongside:       append([]string(nil), plan.NotAlongside...),
 			AcceptanceCriteria: criteria,
+			CrewChoice:         factoryCrewChoiceOf(chosen.Crew, chosen.By, chosen.At),
 		}
 		group := groups[plan.ProjectID]
 		if group == nil {
@@ -306,13 +310,21 @@ func (s *Server) threadReadyCardView(rec threadRecord, stored threadReadyRecord)
 		spec := *stored.Card.Spec
 		card.Spec = &spec
 	}
+	fillCrew := func() {
+		open := card.State == contract.ThreadReadyOpen
+		for i := range card.Plans {
+			card.Plans[i].Crew = s.threadReadyCrewView(card.Plans[i], stored.Crew[card.Plans[i].Key], open)
+		}
+	}
 	if stored.Closed || rec.Closed {
 		card.State = contract.ThreadReadyClosed
+		fillCrew()
 		return card
 	}
 	svc, err := s.threadAvailable()
 	if err != nil || svc.store == nil {
 		card.State = stored.Card.State
+		fillCrew()
 		return card
 	}
 	if card.Press == "" {
@@ -323,6 +335,7 @@ func (s *Server) threadReadyCardView(rec threadRecord, stored threadReadyRecord)
 		} else {
 			card.State = contract.ThreadReadyOpen
 		}
+		fillCrew()
 		return card
 	}
 	// Pressed: done when every plan has an item and, for start, is started or
@@ -360,6 +373,7 @@ func (s *Server) threadReadyCardView(rec threadRecord, stored threadReadyRecord)
 	} else {
 		card.State = contract.ThreadReadyPartial
 	}
+	fillCrew()
 	return card
 }
 

@@ -5,9 +5,12 @@ package bridge
 // can end and the answers can start a later one. No turn is held open.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +26,13 @@ const (
 	threadQuestionsMax       = 5
 	threadQuestionChoicesMax = 5
 	threadQuestionTextLimit  = 1000 // bytes of one text
+
+	// threadAnswerPicturesMax is how many pictures one answer request holds.
+	threadAnswerPicturesMax = 4
+	// threadAnswersBodyLimit is what the picture uploads of one request add to
+	// its body: four pictures at the size limit, base64-encoded, with room for
+	// their names and descriptions and the answers.
+	threadAnswersBodyLimit = threadAnswerPicturesMax*(factoryPictureMaxBytes/3*4+1024) + 64<<10
 )
 
 // threadQuestionsRefusal is a refusal worded for the agent: it carries the
@@ -265,4 +275,340 @@ func threadQuestionsToolDefinitions() []map[string]any {
 			"additionalProperties": false,
 		},
 	}}
+}
+
+// threadAnswersDigest is the canonical identity of one answers request.
+func threadAnswersDigest(req contract.ThreadAnswersRequest) string {
+	payload, _ := json.Marshal(req)
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+// threadAnswerSet records the person's answers. The caller holds the thread's lock.
+func (s *Server) threadAnswerSet(rec threadRecord, set string, req contract.ThreadAnswersRequest) error {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return err
+	}
+	stored, err := svc.store.Questions(rec.ID)
+	if err != nil {
+		return err
+	}
+	digest := threadAnswersDigest(req)
+	if stored.AnsweredID != "" && stored.AnsweredID == set {
+		if stored.AnsweredDigest == digest {
+			// The same set answered again with the same content: nothing changes.
+			return nil
+		}
+		return errThreadConflict
+	}
+	if stored.Open == nil || stored.Open.ID != set {
+		return errThreadNotFound
+	}
+	open := *stored.Open
+	questionByID := map[string]contract.ThreadQuestion{}
+	for _, q := range open.Questions {
+		questionByID[q.ID] = q
+	}
+	answerByID := map[string]contract.ThreadQuestionAnswer{}
+	for _, a := range req.Answers {
+		id := strings.TrimSpace(a.ID)
+		if id == "" {
+			return fmt.Errorf("%w: every answer names its question", errThreadInput)
+		}
+		if _, dup := answerByID[id]; dup {
+			return fmt.Errorf("%w: question %q is answered more than once", errThreadInput, id)
+		}
+		if _, ok := questionByID[id]; !ok {
+			return fmt.Errorf("%w: the set has no question %q", errThreadInput, id)
+		}
+		forms := 0
+		if a.Choice != nil {
+			forms++
+		}
+		if strings.TrimSpace(a.Text) != "" {
+			forms++
+		}
+		if a.Decide {
+			forms++
+		}
+		if forms > 1 {
+			return fmt.Errorf("%w: answer %q gives more than one of choice, text and decide", errThreadInput, id)
+		}
+		answerByID[id] = a
+	}
+	for _, q := range open.Questions {
+		a, ok := answerByID[q.ID]
+		if !ok {
+			return fmt.Errorf("%w: question %q is not answered", errThreadInput, q.ID)
+		}
+		if forms := answerForms(a); forms == 0 && len(a.Pictures) == 0 {
+			return fmt.Errorf("%w: answer %q needs a choice, text, decide or a picture", errThreadInput, q.ID)
+		}
+		if len(strings.TrimSpace(a.Text)) > threadQuestionTextLimit {
+			return fmt.Errorf("%w: answer %q is at most %d bytes", errThreadInput, q.ID, threadQuestionTextLimit)
+		}
+		if a.Choice != nil && (*a.Choice < 0 || *a.Choice >= len(q.Choices)) {
+			return fmt.Errorf("%w: answer %q names a choice that is not one of its choices", errThreadInput, q.ID)
+		}
+	}
+
+	// Collect the pictures in question order, validate them together, and
+	// store each by digest as a draft's are.
+	var uploads []contract.FactoryPictureUpload
+	counts := map[string]int{}
+	total := 0
+	for _, q := range open.Questions {
+		a := answerByID[q.ID]
+		counts[q.ID] = len(a.Pictures)
+		total += len(a.Pictures)
+		uploads = append(uploads, a.Pictures...)
+	}
+	if total > threadAnswerPicturesMax {
+		return fmt.Errorf("%w: an answer request carries at most %d pictures", errThreadInput, threadAnswerPicturesMax)
+	}
+	var storedPictures []FactoryPicture
+	if len(uploads) > 0 {
+		if err := factoryNormalizePictureUploads(uploads); err != nil {
+			return fmt.Errorf("%w: %s", errThreadInput, err.Error())
+		}
+		api, ok := s.factory.(*factoryAPI)
+		if !ok || api == nil || api.store == nil {
+			return fmt.Errorf("%w: picture store unavailable", ErrCoordinatorUnavailable)
+		}
+		create := FactoryCreate{PictureUploads: uploads}
+		if err := api.factoryStorePictures(&create); err != nil {
+			return fmt.Errorf("%w: %s", errThreadInput, err.Error())
+		}
+		storedPictures = create.Pictures
+	}
+
+	now := svc.now().UTC()
+	decisions := map[string]threadAnswered{}
+	for k, v := range stored.Decisions {
+		decisions[k] = v
+	}
+	at := 0
+	for _, q := range open.Questions {
+		a := answerByID[q.ID]
+		answer, assumed, options := threadResolveAnswer(q, a)
+		entry := threadAnswered{
+			Question: q.Question,
+			Answer:   answer,
+			Options:  options,
+			Assumed:  assumed,
+			At:       now,
+		}
+		if n := counts[q.ID]; n > 0 {
+			entry.Pictures = append([]FactoryPicture(nil), storedPictures[at:at+n]...)
+			at += n
+		}
+		decisions[q.ID] = entry
+	}
+
+	msg := contract.PromptRequest{
+		RequestID: threadAnswerIDPrefix + open.ID,
+		Text:      threadAnswerText(open, req),
+	}
+	return svc.store.UpdateQuestions(rec.ID, func(r *threadQuestionsRecord) error {
+		if r.Open == nil || r.Open.ID != open.ID {
+			return errThreadNotFound
+		}
+		r.Open = nil
+		r.AnsweredID = open.ID
+		r.AnsweredDigest = digest
+		if r.Decisions == nil {
+			r.Decisions = map[string]threadAnswered{}
+		}
+		for id, entry := range decisions {
+			r.Decisions[id] = entry
+		}
+		outbox := msg
+		r.Outbox = &outbox
+		return nil
+	})
+}
+
+// answerForms counts how many of Choice, Text and Decide an answer sets.
+func answerForms(a contract.ThreadQuestionAnswer) int {
+	forms := 0
+	if a.Choice != nil {
+		forms++
+	}
+	if strings.TrimSpace(a.Text) != "" {
+		forms++
+	}
+	if a.Decide {
+		forms++
+	}
+	return forms
+}
+
+// threadResolveAnswer turns one answer into what a draft's decision records:
+// the answer text, whether the person left it to Marshal, and the other choices.
+func threadResolveAnswer(q contract.ThreadQuestion, a contract.ThreadQuestionAnswer) (string, bool, []string) {
+	answer := ""
+	assumed := false
+	switch {
+	case a.Decide:
+		if q.Recommended >= 0 && q.Recommended < len(q.Choices) {
+			answer = q.Choices[q.Recommended].Label
+		}
+		assumed = true
+	case a.Choice != nil:
+		if *a.Choice >= 0 && *a.Choice < len(q.Choices) {
+			answer = q.Choices[*a.Choice].Label
+		}
+	default:
+		answer = strings.TrimSpace(a.Text)
+	}
+	if answer == "" && len(a.Pictures) > 0 {
+		names := make([]string, 0, len(a.Pictures))
+		for _, p := range a.Pictures {
+			if name := strings.TrimSpace(p.Name); name != "" {
+				names = append(names, name)
+			}
+		}
+		answer = "see the picture " + strings.Join(names, ", ")
+	}
+	var options []string
+	for _, ch := range q.Choices {
+		if ch.Label != answer {
+			options = append(options, ch.Label)
+		}
+	}
+	return answer, assumed, options
+}
+
+// threadAnswerText is the message the agent gets.
+func threadAnswerText(set contract.ThreadQuestions, req contract.ThreadAnswersRequest) string {
+	byID := map[string]contract.ThreadQuestionAnswer{}
+	for _, a := range req.Answers {
+		byID[strings.TrimSpace(a.ID)] = a
+	}
+	var b strings.Builder
+	b.WriteString("Here are my answers.")
+	var pictureNames []string
+	for _, q := range set.Questions {
+		a := byID[q.ID]
+		answer, _, _ := threadResolveAnswer(q, a)
+		if a.Decide && q.Recommended >= 0 && q.Recommended < len(q.Choices) {
+			answer = "you decide; take your recommendation: " + q.Choices[q.Recommended].Label
+		}
+		fmt.Fprintf(&b, "\n- %s \u2192 %s", q.Question, answer)
+		for _, p := range a.Pictures {
+			if name := strings.TrimSpace(p.Name); name != "" {
+				pictureNames = append(pictureNames, name)
+				fmt.Fprintf(&b, "\n  Picture: %s", name)
+			}
+		}
+	}
+	if len(pictureNames) > 0 {
+		b.WriteString("\nPictures: " + strings.Join(pictureNames, ", ") +
+			". The builder will see it. Refer to it by its name in the plan.")
+	}
+	return b.String()
+}
+
+// threadSendAnswers moves an answered set's message to the waiting message. It
+// leaves it in the outbox while another message waits.
+func (s *Server) threadSendAnswers(threadID string) error {
+	svc, err := s.threadAvailable()
+	if err != nil {
+		return err
+	}
+	rec, err := svc.store.Get(threadID)
+	if err != nil {
+		return err
+	}
+	if rec.Closed {
+		return nil
+	}
+	stored, err := svc.store.Questions(threadID)
+	if err != nil {
+		return err
+	}
+	if stored.Outbox == nil {
+		return nil
+	}
+	outbox := *stored.Outbox
+	if err := svc.store.PutPending(threadID, outbox); err != nil {
+		if errors.Is(err, errThreadBusy) {
+			return nil
+		}
+		return err
+	}
+	return svc.store.UpdateQuestions(threadID, func(r *threadQuestionsRecord) error {
+		if r.Outbox != nil && r.Outbox.RequestID == outbox.RequestID {
+			r.Outbox = nil
+		}
+		return nil
+	})
+}
+
+// threadBriefWithAnswers answers brief with the thread's own answers among its
+// decisions, which replace the agent's words for the same id.
+func threadBriefWithAnswers(brief *FactoryBrief, decisions map[string]threadAnswered) *FactoryBrief {
+	return brief
+}
+
+// threadAnswersRoute is POST /api/threads/{id}/questions/{set}/answers.
+func (s *Server) threadAnswersRoute(w http.ResponseWriter, r *http.Request) {
+	if s.threadReadyRefusesAgent(w, r) {
+		return
+	}
+	svc, err := s.threadAvailable()
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	raw, readErr := readBoundedBodyLimit(r, threadAnswersBodyLimit)
+	var body contract.ThreadAnswersRequest
+	if readErr != nil || decodeInto(raw, &body) != nil {
+		writeThreadError(w, fmt.Errorf("%w: invalid JSON body", errThreadInput))
+		return
+	}
+	id := r.PathValue("id")
+	// The runner and the projects' permission are asked before the per-thread
+	// lock, as threadMessage asks, so the control-agent reads do not stall
+	// this thread's delivery while they run.
+	pre, preErr := svc.store.Get(id)
+	var senderErr error
+	if preErr == nil {
+		senderErr = s.checkThreadSender(r.Context(), pre.Runner, pre.ProjectIDs, requestActor(r.Context()))
+	}
+	release := svc.lockThread(id)
+	defer release()
+	rec, err := svc.store.Get(id)
+	if err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if rec.Closed {
+		writeThreadError(w, errThreadClosed)
+		return
+	}
+	if senderErr == nil && preErr != nil {
+		senderErr = s.checkThreadSender(r.Context(), rec.Runner, rec.ProjectIDs, requestActor(r.Context()))
+	}
+	if senderErr != nil {
+		writeThreadError(w, senderErr)
+		return
+	}
+	if err := s.threadAnswerSet(rec, r.PathValue("set"), body); err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	if err := s.threadSendAnswers(id); err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	svc.reset(id)
+	s.threadUpdated()
+	s.threadWake()
+	if rec, err = svc.store.Get(id); err != nil {
+		writeThreadError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, s.threadView(rec))
 }

@@ -164,3 +164,63 @@ func TestSalvageTextToolCallsUnit(t *testing.T) {
 		})
 	}
 }
+
+// closeTag builds a closing markup tag; the tests spell the example out
+// without embedding the tags literally.
+func closeTag(name string) string { return "\x3c/" + name + ">" }
+
+func TestBrokenToolMarkupIsRecognised(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+	}{
+		{
+			"spec example",
+			"<｜DSML｜ invoke name=\"read\" string=\"true\">/home/user/ff95c75b6acbdd41" +
+				closeTag("｜DSML｜ parameter") + "\n" +
+				closeTag("｜DSML｜ invoke") + "\n" +
+				closeTag("｜DSML｜ calls"),
+		},
+		{"lone closing calls", closeTag("｜DSML｜ calls")},
+		{
+			"plain bar form",
+			"<|DSML| invoke name=\"read\" string=\"true\">/home/user/ff95c75b6acbdd41" +
+				closeTag("|DSML| parameter") + "\n" +
+				closeTag("|DSML| invoke") + "\n" +
+				closeTag("|DSML| calls"),
+		},
+		{"unclosed tool_call with cut JSON", "<tool_call>\n{\"name\": \"file.read\", \"arguments\": {\"path\": \"src/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if !isBrokenToolMarkup(tc.text) {
+				t.Errorf("isBrokenToolMarkup(%q) = false, want true", tc.text)
+			}
+		})
+	}
+}
+
+func TestAnAnswerIsNotBrokenToolMarkup(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+	}{
+		{"plain prose", "The parse fix is in salvage.go and the tests pass."},
+		{"prose naming a DSML tag", "The provider sent a message shaped like <｜DSML｜ invoke name=\"read\"> in the middle of an answer."},
+		{
+			"fenced example alone",
+			"```\n<｜DSML｜ invoke name=\"read\">/home/user/x" +
+				closeTag("｜DSML｜ parameter") + "\n" +
+				closeTag("｜DSML｜ calls") + "\n```",
+		},
+		{"HTML answer with no marker", "<div class=\"note\">Everything checks out.</div>"},
+		{"empty string", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if isBrokenToolMarkup(tc.text) {
+				t.Errorf("isBrokenToolMarkup(%q) = true, want false", tc.text)
+			}
+		})
+	}
+}

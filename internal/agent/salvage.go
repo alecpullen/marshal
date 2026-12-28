@@ -169,6 +169,122 @@ func (r *Runner) salvageXMLToolCalls(text string) ([]schema.ToolCall, bool) {
 	return calls, true
 }
 
+// brokenToolMarkupMessage is what a model is told when its message was only a
+// damaged tool call.
+const brokenToolMarkupMessage = "Your last message was a tool call written as text, and it was damaged, so nothing ran. Call the tool again through the tool interface, or give your final answer in plain words."
+
+// maxBrokenToolMarkupNudges bounds how often one turn is asked again.
+const maxBrokenToolMarkupNudges = 2
+
+var (
+	// brokenToolMarkupFenceRe matches a Markdown code fence line: text inside
+	// a fence is a quotation, never markup to complain about.
+	brokenToolMarkupFenceRe = regexp.MustCompile("(?m)^\\s*(?:```|~~~)")
+	// brokenToolMarkupTagRe matches an XML-ish tag, including DeepSeek's DSML
+	// tags whose name is prefixed by bars around "DSML" (full-width or plain).
+	brokenToolMarkupTagRe = regexp.MustCompile(`(?s)<(/?)\s*(?:([｜|]\s*(?i:DSML)\s*[｜|])|([A-Za-z_][A-Za-z0-9_.\-:]*))([^<>]*)>`)
+)
+
+// isBrokenToolMarkup reports whether text is nothing but a model's tool-call
+// markup: it holds at least one marker tag, and nothing a reader would call an
+// answer is left once every tag, and the text between an opening tag and its
+// closing one, is removed.
+func isBrokenToolMarkup(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	if brokenToolMarkupFenceRe.MatchString(text) {
+		return false
+	}
+	type tagInfo struct {
+		start, end int
+		closing    bool
+		kind       string
+		dsml       bool
+	}
+	matches := brokenToolMarkupTagRe.FindAllStringSubmatchIndex(text, -1)
+	tags := make([]tagInfo, 0, len(matches))
+	for _, m := range matches {
+		t := tagInfo{start: m[0], end: m[1], closing: m[2] > m[3]}
+		if m[4] >= 0 {
+			t.dsml = true
+			rest := strings.TrimSpace(text[m[8]:m[9]])
+			name := rest
+			if i := strings.IndexAny(name, " \t\r\n/>"); i >= 0 {
+				name = name[:i]
+			}
+			t.kind = tagKind(name)
+		} else {
+			name := ""
+			if m[6] >= 0 {
+				name = text[m[6]:m[7]]
+			}
+			t.kind = tagKind(name)
+		}
+		tags = append(tags, t)
+	}
+	baseMarker := false
+	invokeParam := 0
+	for _, t := range tags {
+		switch {
+		case t.dsml:
+			baseMarker = true
+		case t.kind == "tool_call":
+			baseMarker = true
+		case t.kind == "invoke" || t.kind == "parameter":
+			invokeParam++
+		}
+	}
+	if !baseMarker && invokeParam < 2 {
+		return false
+	}
+	// Mark every byte inside a tag or inside an opening tag's value.
+	removed := make([]bool, len(text))
+	for i, t := range tags {
+		for p := t.start; p < t.end; p++ {
+			removed[p] = true
+		}
+		if t.closing {
+			continue
+		}
+		switch t.kind {
+		case "invoke", "parameter", "tool_call", "tool_calls", "function_calls":
+			end := len(text)
+			for j := i + 1; j < len(tags); j++ {
+				if tags[j].closing {
+					end = tags[j].end
+					break
+				}
+			}
+			for p := t.end; p < end; p++ {
+				removed[p] = true
+			}
+		}
+	}
+	for i, r := range text {
+		if !removed[i] && r != ' ' && r != '\t' && r != '\r' && r != '\n' {
+			return false
+		}
+	}
+	return true
+}
+
+// tagKind names a markup tag's kind, normalising tool_call(s) variants.
+func tagKind(name string) string {
+	switch strings.ToLower(name) {
+	case "tool_call", "tool_calls", "tool-call", "tool-calls":
+		return "tool_call"
+	case "function_calls", "function-calls":
+		return "function_calls"
+	case "invoke":
+		return "invoke"
+	case "parameter":
+		return "parameter"
+	default:
+		return "other"
+	}
+}
+
 // salvageTextToolCalls recovers tool calls a model emitted as prose in its
 // text channel instead of as structured native calls — a common failure of
 // small local models. Without this, the markup is shown to the user as the

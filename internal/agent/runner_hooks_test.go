@@ -594,3 +594,248 @@ func TestToolEventBoundaries(t *testing.T) {
 		}
 	})
 }
+
+func newCompletionToolRegistry() *registry.Registry {
+	reg := registry.New()
+	_ = reg.Register(registry.Tool{
+		Name: "file.write", Description: "write", Risk: registry.RiskReadOnly,
+		Handler: func(ctx context.Context, call registry.ToolCall) (registry.ToolResult, error) {
+			return registry.ToolResult{Summary: "wrote", FilesChanged: []string{"a.go"}}, nil
+		},
+	})
+	_ = reg.Register(registry.Tool{
+		Name: "test.run", Description: "test", Risk: registry.RiskReadOnly,
+		Handler: func(ctx context.Context, call registry.ToolCall) (registry.ToolResult, error) {
+			code := 1
+			return registry.ToolResult{Summary: "tests failed", CommandExitCode: &code}, fmt.Errorf("tests failed")
+		},
+	})
+	return reg
+}
+
+func completionBuiltinEngine(root string, limit int, natives []hooks.Native) *hooks.Engine {
+	layers := []config.HookLayer{{Source: "global", MaxContinuations: hookInt(limit)}}
+	cat := hooks.Resolve(layers, natives, nil, true, root, root)
+	return &hooks.Engine{Catalog: cat, Native: natives}
+}
+
+func TestHookCompletionProtocols(t *testing.T) {
+	// Both protocols run the same edit/fail/edit sequence: both findings fire
+	// together and consume exactly one shared continuation unit.
+	runSequence := func(t *testing.T, native bool) {
+		t.Helper()
+		var responses []string
+		var toolCalls [][]schema.ToolCall
+		if native {
+			responses = []string{"", "", "", "draft", "final"}
+			toolCalls = [][]schema.ToolCall{
+				{{ID: "e1", Name: "file.write", Args: json.RawMessage(`{"path":"a.go"}`)}},
+				{{ID: "t1", Name: "test.run", Args: json.RawMessage(`{"command":"go test ./..."}`)}},
+				{{ID: "e2", Name: "file.write", Args: json.RawMessage(`{"path":"a.go"}`)}},
+				nil,
+				nil,
+			}
+		} else {
+			responses = []string{
+				`{"rationale":"r","action":{"type":"tool_call","tool":"file.write","args":{"path":"a.go"}}}`,
+				`{"rationale":"r","action":{"type":"tool_call","tool":"test.run","args":{"command":"go test ./..."}}}`,
+				`{"rationale":"r","action":{"type":"tool_call","tool":"file.write","args":{"path":"a.go"}}}`,
+				`{"rationale":"r","action":{"type":"answer","content":"draft"}}`,
+				`{"rationale":"r","action":{"type":"answer","content":"final"}}`,
+			}
+		}
+		state := newTestState(t)
+		p := &agenttest.ScriptedProvider{Responses: responses, ToolCalls: toolCalls}
+		runner := NewRunner(p, newCompletionToolRegistry(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+		runner.NativeTools = native
+		runner.SetForceClass(string(ClassQuestion))
+		runner.HookEngine = func(ctx context.Context) (*hooks.Engine, error) {
+			return completionBuiltinEngine(state.WorkingDir, 1, BuiltinHooks()), nil
+		}
+		task, err := runner.RunTask(context.Background(), "fix it")
+		if err != nil {
+			t.Fatalf("RunTask err = %v", err)
+		}
+		if task.Status != TaskStatusCompleted || task.Summary != "final" {
+			t.Fatalf("task = status %q summary %q", task.Status, task.Summary)
+		}
+		if len(p.Requests) != 5 {
+			t.Fatalf("model requests = %d, want 5 (one continuation)", len(p.Requests))
+		}
+		st := runner.hookStateSnapshot()
+		if st.Used != 1 || !st.Spent["verification-reminder"] || !st.Spent["unresolved-verification-failures"] {
+			t.Fatalf("hook state = %+v, want used 1 and both builtins spent", st)
+		}
+		notices := 0
+		final := 0
+		for _, msg := range state.Messages() {
+			if msg.Role == session.RoleSystem && strings.Contains(msg.Content, "harness hook feedback") {
+				notices++
+			}
+			if msg.Role == session.RoleAssistant && msg.Final {
+				if msg.Content != "final" {
+					t.Fatalf("accepted final = %q", msg.Content)
+				}
+				final++
+			}
+		}
+		if notices != 1 {
+			t.Fatalf("continuation notices = %d, want 1", notices)
+		}
+		if final != 1 {
+			t.Fatalf("accepted final messages = %d, want 1", final)
+		}
+	}
+	t.Run("native-edit-fail-edit", func(t *testing.T) { runSequence(t, true) })
+	t.Run("json-edit-fail-edit", func(t *testing.T) { runSequence(t, false) })
+
+	// Ignored reminders do not loop even with a larger limit: a built-in is
+	// spent after its one intervention.
+	t.Run("ignored-reminder-does-not-loop", func(t *testing.T) {
+		state := newTestState(t)
+		p := &agenttest.ScriptedProvider{
+			Responses: []string{"", "draft one", "draft two", "draft three"},
+			ToolCalls: [][]schema.ToolCall{
+				{{ID: "e1", Name: "file.write", Args: json.RawMessage(`{"path":"a.go"}`)}},
+				nil, nil, nil,
+			},
+		}
+		runner := NewRunner(p, newCompletionToolRegistry(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+		runner.NativeTools = true
+		runner.SetForceClass(string(ClassQuestion))
+		runner.HookEngine = func(ctx context.Context) (*hooks.Engine, error) {
+			return completionBuiltinEngine(state.WorkingDir, 5, BuiltinHooks()), nil
+		}
+		task, err := runner.RunTask(context.Background(), "edit")
+		if err != nil {
+			t.Fatalf("RunTask err = %v", err)
+		}
+		if len(p.Requests) != 3 {
+			t.Fatalf("model requests = %d, want 3 (one reminder then accept)", len(p.Requests))
+		}
+		st := runner.hookStateSnapshot()
+		if st.Used != 1 || !st.Spent["verification-reminder"] {
+			t.Fatalf("hook state = %+v, want one spent reminder", st)
+		}
+		if task.Summary != "draft two" {
+			t.Fatalf("accepted summary = %q", task.Summary)
+		}
+	})
+
+	// Advisory feedback alone never causes a model call, and is preserved.
+	t.Run("advisory-alone-is-silent", func(t *testing.T) {
+		state := newTestState(t)
+		p := &agenttest.ScriptedProvider{Responses: []string{"hello"}, ToolCalls: [][]schema.ToolCall{nil}}
+		runner := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+		runner.NativeTools = true
+		runner.SetForceClass(string(ClassQuestion))
+		advisory := hooks.Native{
+			Metadata: hooks.Metadata{ID: "advice", Name: "advice", Event: hooks.EventTurnEnd, Default: true, OnError: "warn", InterventionLimit: 1},
+			Handle: func(ctx context.Context, in hooks.Input) (hooks.Output, error) {
+				return hooks.Output{Message: "just some advice"}, nil
+			},
+		}
+		runner.HookEngine = func(ctx context.Context) (*hooks.Engine, error) {
+			return completionBuiltinEngine(state.WorkingDir, 1, []hooks.Native{advisory}), nil
+		}
+		task, err := runner.RunTask(context.Background(), "say hi")
+		if err != nil {
+			t.Fatalf("RunTask err = %v", err)
+		}
+		if len(p.Requests) != 1 {
+			t.Fatalf("advisory caused %d model requests, want 1", len(p.Requests))
+		}
+		st := runner.hookStateSnapshot()
+		if st.Used != 0 {
+			t.Fatalf("advisory spent %d units, want 0", st.Used)
+		}
+		if len(task.Warnings) == 0 || !strings.Contains(strings.Join(task.Warnings, "\n"), "just some advice") {
+			t.Fatalf("task warnings = %v, want preserved advisory", task.Warnings)
+		}
+	})
+
+	// Custom requests use the shared limit (1 and 5).
+	for _, limit := range []int{1, 5} {
+		limit := limit
+		t.Run(fmt.Sprintf("custom-limit-%d", limit), func(t *testing.T) {
+			state := newTestState(t)
+			var responses []string
+			var calls [][]schema.ToolCall
+			for i := 0; i < limit+3; i++ {
+				responses = append(responses, fmt.Sprintf("answer %d", i))
+				calls = append(calls, nil)
+			}
+			p := &agenttest.ScriptedProvider{Responses: responses, ToolCalls: calls}
+			runner := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+			runner.NativeTools = true
+			runner.SetForceClass(string(ClassQuestion))
+			runner.HookEngine = func(ctx context.Context) (*hooks.Engine, error) {
+				layers := []config.HookLayer{
+					{Source: "global", MaxContinuations: hookInt(limit)},
+					{Source: "project", Entries: []config.HookDefinition{{
+						ID: "custom", Event: hooks.EventTurnEnd, Command: "custom", DataAccess: "summary", OnError: "warn",
+					}}},
+				}
+				cat := hooks.Resolve(layers, nil, nil, true, state.WorkingDir, state.WorkingDir)
+				return &hooks.Engine{Catalog: cat, Executor: continueExecutor{}}, nil
+			}
+			task, err := runner.RunTask(context.Background(), "loop")
+			if err != nil {
+				t.Fatalf("RunTask err = %v", err)
+			}
+			if len(p.Requests) != limit+1 {
+				t.Fatalf("model requests = %d, want %d", len(p.Requests), limit+1)
+			}
+			st := runner.hookStateSnapshot()
+			if st.Used != limit {
+				t.Fatalf("used = %d, want %d", st.Used, limit)
+			}
+			if task.Status != TaskStatusCompleted {
+				t.Fatalf("task status = %q, want completed", task.Status)
+			}
+		})
+	}
+
+	// Compaction does not reset the budget, and cancellation never charges.
+	t.Run("compaction-and-cancellation-retain-bounds", func(t *testing.T) {
+		state := newTestState(t)
+		runner := NewRunner(&agenttest.ScriptedProvider{}, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+		runner.resetTurnEvidence()
+		runner.resetHookTurn()
+		runner.hookState = hooks.State{Used: 1, Spent: map[string]bool{"verification-reminder": true}}
+		p := proposal{Report: hooks.Report{Continue: true, Participants: []string{"verification-reminder"}}}
+		runner.chargeContinuation(p)
+		if runner.hookStateSnapshot().Used != 2 {
+			t.Fatalf("used after charge = %d, want 2", runner.hookStateSnapshot().Used)
+		}
+		// A second charge for the same proposal is idempotent.
+		charged := true
+		p.charged = &charged
+		runner.chargeContinuation(p)
+		if runner.hookStateSnapshot().Used != 2 {
+			t.Fatalf("re-charge changed used to %d", runner.hookStateSnapshot().Used)
+		}
+		// Cancellation keeps the state and never charges or blocks.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		usedBefore := runner.hookStateSnapshot().Used
+		_, outcome, err := runner.runCompletion(ctx, nil, &Task{}, "draft", "draft", nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled runCompletion err = %v", err)
+		}
+		if outcome != completionAccept || runner.hookStateSnapshot().Used != usedBefore {
+			t.Fatalf("cancellation mutated completion state: outcome=%v used=%d", outcome, runner.hookStateSnapshot().Used)
+		}
+		// Only a new turn resets the budget.
+		runner.resetHookTurn()
+		if runner.hookStateSnapshot().Used != 0 {
+			t.Fatalf("new turn did not reset used: %d", runner.hookStateSnapshot().Used)
+		}
+	})
+}
+
+type continueExecutor struct{}
+
+func (continueExecutor) Run(ctx context.Context, entry hooks.Entry, input []byte) (hooks.Execution, error) {
+	return hooks.Execution{Stdout: []byte(`{"continue":true,"message":"continue please"}`)}, nil
+}

@@ -1,0 +1,155 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"marshal/internal/app/session"
+	"marshal/internal/hooks"
+	"marshal/internal/llm/schema"
+)
+
+// proposal is the private candidate completion. It is never published as an
+// accepted answer until the decision branch accepts it.
+type proposal struct {
+	Answer  string
+	Report  hooks.Report
+	State   hooks.State
+	Input   hooks.Input
+	charged *bool
+}
+
+// ErrCompletionBlocked distinguishes a required execution failure from an
+// accepted answer.
+var ErrCompletionBlocked = errors.New("completion blocked")
+
+// hookStateSnapshot returns a deep copy of the turn's continuation state.
+func (r *Runner) hookStateSnapshot() hooks.State {
+	r.hookMu.Lock()
+	defer r.hookMu.Unlock()
+	out := hooks.State{Used: r.hookState.Used}
+	if len(r.hookState.Spent) > 0 {
+		out.Spent = make(map[string]bool, len(r.hookState.Spent))
+		for k, v := range r.hookState.Spent {
+			out.Spent[k] = v
+		}
+	}
+	return out
+}
+
+// assessCompletion evaluates the turn_end event for a proposed answer. It
+// never spends budget or publishes the draft.
+func (r *Runner) assessCompletion(ctx context.Context, answer string) (proposal, error) {
+	p := proposal{
+		Answer: answer,
+		State:  r.hookStateSnapshot(),
+	}
+	if r.HookEngine == nil {
+		return p, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return p, err
+	}
+	in := r.hookInput(hooks.EventTurnEnd)
+	in.ProposedResponse = answer
+	report, err := r.evaluateHooks(ctx, in)
+	if err != nil {
+		return p, err
+	}
+	p.Report = report
+	p.Input = in
+	charged := false
+	p.charged = &charged
+	return p, nil
+}
+
+// chargeContinuation marks participating native IDs once, immediately before
+// a continuation is dispatched. It spends one shared unit per dispatch.
+func (r *Runner) chargeContinuation(p proposal) {
+	r.hookMu.Lock()
+	defer r.hookMu.Unlock()
+	if !p.Report.Continue {
+		return
+	}
+	if p.charged != nil {
+		if *p.charged {
+			return
+		}
+		*p.charged = true
+	}
+	r.hookState.Used++
+	if r.hookState.Spent == nil {
+		r.hookState.Spent = map[string]bool{}
+	}
+	for _, id := range p.Report.Participants {
+		r.hookState.Spent[id] = true
+	}
+}
+
+type completionOutcome int
+
+const (
+	completionAccept completionOutcome = iota
+	completionContinue
+	completionBlocked
+)
+
+// harnessNotice labels model-facing harness feedback and keeps it at the
+// volatile tail.
+func harnessNotice(feedback string) string {
+	return "harness hook feedback (not a user request):\n" + strings.TrimSpace(feedback)
+}
+
+// runCompletion applies one completion decision for either protocol path.
+// Both the native and envelope answer sites call it before persisting a final
+// answer.
+func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessage, task *Task, answer, assistantText string, reasoning *schema.Reasoning) ([]schema.ChatMessage, completionOutcome, error) {
+	// Parent cancellation always wins and never becomes a block or a reminder.
+	if err := ctx.Err(); err != nil {
+		return messages, completionAccept, err
+	}
+	p, err := r.assessCompletion(ctx, answer)
+	if err != nil {
+		return messages, completionAccept, err
+	}
+	if p.Report.Blocked {
+		r.hookMu.Lock()
+		r.pendingProposal = &p
+		r.hookMu.Unlock()
+		task.Status = TaskStatusBlocked
+		task.Summary = ""
+		return messages, completionBlocked, ErrCompletionBlocked
+	}
+	if p.Report.Continue {
+		if err := ctx.Err(); err != nil {
+			return messages, completionAccept, err
+		}
+		r.chargeContinuation(p)
+		// Native mode has not placed the assistant's own text on the wire yet;
+		// the continuation must follow it, with its reasoning preserved.
+		if strings.TrimSpace(assistantText) != "" {
+			messages = append(messages, schema.ChatMessage{
+				Role:      schema.RoleAssistant,
+				Content:   finalizeAssistantContent(assistantText),
+				Reasoning: reasoning,
+			})
+		}
+		notice := harnessNotice(p.Report.Feedback)
+		messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: notice, Volatile: true})
+		r.State.AddMessage(session.RoleSystem, notice, session.ContentTypePlain)
+		task.Status = TaskStatusExecuting
+		task.Summary = ""
+		return messages, completionContinue, nil
+	}
+	// Accepted. Unmet requests and warnings stay visible without spending a
+	// model call.
+	r.hookMu.Lock()
+	r.pendingProposal = nil
+	r.hookMu.Unlock()
+	if feedback := strings.TrimSpace(p.Report.Feedback); feedback != "" {
+		task.Warnings = append(task.Warnings, feedback)
+		r.State.AddMessage(session.RoleSystem, "harness hook feedback (not a user request):\n"+feedback, session.ContentTypePlain)
+	}
+	return messages, completionAccept, nil
+}

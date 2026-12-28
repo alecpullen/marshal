@@ -356,6 +356,7 @@ func (r *Runner) resetHookTurn() {
 	r.hookActivity = nil
 	r.hookLimit = 1
 	r.hookWriteSeq = 0
+	r.pendingProposal = nil
 	r.hookMu.Unlock()
 	r.hookNotesMu.Lock()
 	r.hookNotes = nil

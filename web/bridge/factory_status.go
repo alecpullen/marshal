@@ -952,5 +952,6 @@ func (f *Fleet) providerHold(item FactoryItem) *contract.FactoryHold {
 		Step:     hold.step,
 		Provider: hold.provider,
 		Until:    hold.until,
+		Share:    hold.share,
 	}
 }

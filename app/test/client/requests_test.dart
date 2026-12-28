@@ -822,6 +822,12 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   await r.call('endProviderSignIn', () => c.endProviderSignIn('provider-1'));
   await r.call('planUsage', c.planUsage);
   await r.call(
+    'chooseProviderShare',
+    () => c.chooseProviderShare(
+      const ProviderShareRequest(provider: 'provider-1', action: 'more'),
+    ),
+  );
+  await r.call(
     'createProvider',
     () => c.createProvider(
       const ProviderCreate(

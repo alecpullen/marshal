@@ -237,6 +237,7 @@ type factoryPoolCapacity struct {
 	Reserved  int
 	Until     time.Time
 	Held      bool
+	Share     bool
 }
 
 // factorySelectPoolRoute picks the first planned route whose profile has room
@@ -303,16 +304,12 @@ func (c *FactoryController) factoryPoolWantStands(w factoryLaneWant, i FactoryIt
 // factoryPoolCapacityFor reads the observed capacity of every profile one
 // approved pool names: the host's turn cap and the temporary capacity limits
 // the controller holds, with the reservations derived from the journal.
-func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolRoute, items []FactoryItem, settings FactoryHostSettings, now time.Time) map[string]factoryPoolCapacity {
+func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolRoute, items []FactoryItem, settings FactoryHostSettings, tier func() string, now time.Time) map[string]factoryPoolCapacity {
 	reserved := factoryPoolReservedTurns(items)
 	// The Marshal thread's own turn takes one lane of the provider it runs on
 	// (priority routing R7), so its provider is read once before obsMu is taken.
 	marshalProvider := c.factoryMarshalTurnProvider()
 	out := map[string]factoryPoolCapacity{}
-	seam := c.planUsageSeam()
-	percent := c.factoryProviderLimitPercent()
-	threshold := float64(percent) / 100
-	planHeld := percent < factoryProviderLimitMaxPercent && seam.reading != nil
 	factoryLocked(&c.obsMu, func() {
 		for _, route := range routes {
 			profile := factoryPoolRouteProfile(route)
@@ -341,22 +338,17 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 			out[profile] = cap
 		}
 	})
-	if planHeld {
-		for profile, cap := range out {
-			usage, fresh := seam.reading(profile)
-			if !fresh {
-				continue
-			}
-			hold, ok := factoryProviderWindow(usage, profile, threshold, now)
-			if !ok {
-				continue
-			}
-			cap.Held = true
-			if !hold.until.IsZero() && hold.until.After(cap.Until) {
-				cap.Until = hold.until
-			}
-			out[profile] = cap
+	for profile, cap := range out {
+		hold, ok := c.providerStop(settings, profile, tier, now)
+		if !ok {
+			continue
 		}
+		cap.Held = true
+		cap.Share = hold.share
+		if !hold.until.IsZero() && hold.until.After(cap.Until) {
+			cap.Until = hold.until
+		}
+		out[profile] = cap
 	}
 	return out
 }

@@ -2732,6 +2732,10 @@ type FactoryHostSettings struct {
 	// when zero, so a host that never wrote it keeps the bytes it had.
 	ProviderSpillPercent int `json:"providerSpillPercent,omitempty"`
 
+	// UrgentKeepsShare holds urgent work to the daily share too. Absent (false)
+	// lets it go over.
+	UrgentKeepsShare bool `json:"urgentKeepsShare,omitempty"`
+
 	// WorkerEnv is the environment this host adds to its factory workers'
 	// host processes. The values are stored as plain text: put no secret here.
 	// Names the factory owns are refused (factory shared build cache D1-D3),
@@ -2828,6 +2832,9 @@ type FactoryProviderBudget struct {
 	// People are the logins whose approved work this provider takes. Empty is
 	// everyone's.
 	People []string `json:"people,omitempty"`
+	// DailyShare holds the factory to a day's share of this provider's week or
+	// month.
+	DailyShare bool `json:"dailyShare,omitempty"`
 }
 
 // FactoryProviderBudget.Kind values: a metered provider spends a quota, and an

@@ -615,6 +615,45 @@ void main() {
     expect(fake.requests.single.uri, '/api/models/usage');
   });
 
+  test('chooseProviderShare posts the choice and decodes the day', () async {
+    fake.reply(
+      'POST',
+      '/api/models/usage/share',
+      const FakeReply(
+        200,
+        body:
+            '{"providers":[{"provider":"codex","windows":[{"label":"week",'
+            '"used":0.5,"resetsAt":"2026-12-20T00:00:00Z"}],'
+            '"observedAt":"2026-12-13T10:00:00Z","source":"response",'
+            '"day":{"window":"week","on":true,"share":0.15,"room":0.3,'
+            '"today":0.2,"later":0.1,"daysLeft":4,"used":false,'
+            '"until":"2026-12-14T00:00:00Z"}}]}',
+      ),
+    );
+
+    final answer = await client.chooseProviderShare(
+      const ProviderShareRequest(provider: 'codex', action: 'more'),
+    );
+
+    expect(answer.providers.single.provider, 'codex');
+    final day = answer.providers.single.day!;
+    expect(day.window, 'week');
+    expect(day.on, isTrue);
+    expect(day.share, 0.15);
+    expect(day.room, 0.3);
+    expect(day.today, 0.2);
+    expect(day.later, 0.1);
+    expect(day.daysLeft, 4);
+    expect(day.used, isFalse);
+    expect(day.until, '2026-12-14T00:00:00Z');
+    expect(fake.requests.single.method, 'POST');
+    expect(fake.requests.single.uri, '/api/models/usage/share');
+    expect(jsonDecode(fake.requests.single.body), {
+      'provider': 'codex',
+      'action': 'more',
+    });
+  });
+
   test('recentPrompts decodes the prompts', () async {
     fake.reply(
       'GET',

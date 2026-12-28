@@ -81,6 +81,8 @@ type factoryPlanUsage struct {
 	// ask to one a minute per host (planusage.go, plan 2 decision 3), so a
 	// caller needs no memory of its own.
 	refresh func(ctx context.Context)
+	// day answers how a provider's plan is spread over its days.
+	day func(provider string) (contract.ProviderDay, bool)
 }
 
 // SetPlanUsage installs the plan-usage seam: this host's holder, which answers
@@ -109,11 +111,16 @@ func (c *FactoryController) planUsageSeam() factoryPlanUsage {
 // provider (decision 3). A host that never set one runs the default, and 100
 // turns the hold off.
 func (c *FactoryController) factoryProviderLimitPercent() int {
-	percent := factoryProviderLimitPercentDefault
-	if c != nil && c.store != nil {
-		if stored, _, err := c.store.HostSettings(); err == nil && stored.ProviderLimitPercent != 0 {
-			percent = stored.ProviderLimitPercent
-		}
+	return factoryProviderLimitPercentFor(c.factoryHostSettings())
+}
+
+// factoryProviderLimitPercentFor is the host's threshold from the settings it
+// already read: a host that never set one runs the default, and 100 turns the
+// hold off.
+func factoryProviderLimitPercentFor(settings FactoryHostSettings) int {
+	percent := settings.ProviderLimitPercent
+	if percent == 0 {
+		percent = factoryProviderLimitPercentDefault
 	}
 	if percent < factoryProviderLimitMinPercent {
 		percent = factoryProviderLimitMinPercent
@@ -122,6 +129,12 @@ func (c *FactoryController) factoryProviderLimitPercent() int {
 		percent = factoryProviderLimitMaxPercent
 	}
 	return percent
+}
+
+// providerShareUsed reports whether today's share is used for an ordinary
+// factory turn. It is the one rule the hold and the status answer share.
+func providerShareUsed(day contract.ProviderDay) bool {
+	return !day.Ignored && day.DaysLeft > 1 && day.Today >= day.Room-0.0005
 }
 
 // factoryProviderHold is why a provider keeps the item's next worker turn from
@@ -140,6 +153,68 @@ type factoryProviderHold struct {
 	window string
 	// used is that window's used fraction, 0 to 1.
 	used float64
+	// share is why today's share of the window keeps the turn from starting.
+	share bool
+}
+
+// factoryHostSettings reads the host's settings, or the zero value when they
+// cannot be read.
+func (c *FactoryController) factoryHostSettings() FactoryHostSettings {
+	if c == nil || c.store == nil {
+		return FactoryHostSettings{}
+	}
+	settings, _, err := c.store.HostSettings()
+	if err != nil {
+		return FactoryHostSettings{}
+	}
+	return settings
+}
+
+// itemTier answers the tier of the item's turns when it is asked. Reading the
+// effective priority walks every item, so it is done only when the share is
+// used.
+func (c *FactoryController) itemTier(i FactoryItem) func() string {
+	return func() string {
+		var items []FactoryItem
+		if c != nil && c.store != nil {
+			items = c.store.List()
+		}
+		return factoryPoolTier(i, items)
+	}
+}
+
+// providerStop is why no new turn may start on provider now: a window of a
+// fresh reading at the host's limit, or today's share, used. The limit comes
+// first. tier is asked only when the share is used, because it reads every
+// item.
+func (c *FactoryController) providerStop(settings FactoryHostSettings, provider string, tier func() string, now time.Time) (factoryProviderHold, bool) {
+	seam := c.planUsageSeam()
+	percent := factoryProviderLimitPercentFor(settings)
+	if percent < factoryProviderLimitMaxPercent && seam.reading != nil {
+		if usage, fresh := seam.reading(provider); fresh {
+			if hold, ok := factoryProviderWindow(usage, provider, float64(percent)/100, now); ok {
+				return hold, true
+			}
+		}
+	}
+	budget, ok := settings.ProviderBudgets[provider]
+	if !ok || !budget.DailyShare || seam.day == nil {
+		return factoryProviderHold{}, false
+	}
+	day, ok := seam.day(provider)
+	if !ok || !providerShareUsed(day) {
+		return factoryProviderHold{}, false
+	}
+	if tier != nil && tier() == contract.FactoryPriorityUrgent && !settings.UrgentKeepsShare {
+		return factoryProviderHold{}, false
+	}
+	return factoryProviderHold{
+		provider: provider,
+		window:   day.Window,
+		until:    day.Until,
+		used:     day.Today,
+		share:    true,
+	}, true
 }
 
 // factoryProviderStepKind is the pooled turn kind a step of kind runs on: a
@@ -178,14 +253,8 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind, role string) (fact
 	if !factoryOwnsState(i.State) || i.State == "stopping" || i.Decision != nil {
 		return factoryProviderHold{}, false
 	}
-	percent := c.factoryProviderLimitPercent()
-	if percent >= factoryProviderLimitMaxPercent {
-		// 100 is the host saying it does not want its plans read before a turn
-		// starts (decision 3).
-		return factoryProviderHold{}, false
-	}
 	seam := c.planUsageSeam()
-	if seam.reading == nil {
+	if seam.reading == nil && seam.day == nil {
 		return factoryProviderHold{}, false
 	}
 	stepRole := role
@@ -195,21 +264,16 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind, role string) (fact
 	if stepRole == "" {
 		return factoryProviderHold{}, false
 	}
+	now := c.now()
+	settings := c.factoryHostSettings()
 	if routes := c.factoryWaitRoutes(i, factoryProviderStepKind(kind, stepRole)); len(routes) > 0 {
-		return c.poolProviderHeld(i, routes, kind, seam, float64(percent)/100)
+		return c.poolProviderHeld(i, routes, kind, settings, now)
 	}
 	provider := factoryRouteProvider(i, stepRole)
 	if provider == "" {
 		return factoryProviderHold{}, false
 	}
-	usage, fresh := seam.reading(provider)
-	if !fresh {
-		// No reading, or one older than the holder's freshness window: the
-		// factory starts turns exactly as it did before this design
-		// (decision 5).
-		return factoryProviderHold{}, false
-	}
-	hold, ok := factoryProviderWindow(usage, provider, float64(percent)/100, c.now())
+	hold, ok := c.providerStop(settings, provider, c.itemTier(i), now)
 	if !ok {
 		return factoryProviderHold{}, false
 	}
@@ -220,8 +284,7 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind, role string) (fact
 // poolProviderHeld holds a pooled implementer step only when every route of its
 // approved pool is unavailable — at its plan threshold or paused — so an open
 // overflow route lets the turn start rather than waiting on a full primary.
-func (c *FactoryController) poolProviderHeld(i FactoryItem, routes []FactoryProviderPoolRoute, kind string, seam factoryPlanUsage, threshold float64) (factoryProviderHold, bool) {
-	now := c.now()
+func (c *FactoryController) poolProviderHeld(i FactoryItem, routes []FactoryProviderPoolRoute, kind string, settings FactoryHostSettings, now time.Time) (factoryProviderHold, bool) {
 	paused := map[string]bool{}
 	c.obsMu.Lock()
 	for _, route := range routes {
@@ -234,6 +297,7 @@ func (c *FactoryController) poolProviderHeld(i FactoryItem, routes []FactoryProv
 		}
 	}
 	c.obsMu.Unlock()
+	tier := c.itemTier(i)
 	var best factoryProviderHold
 	found := false
 	for _, route := range routes {
@@ -244,12 +308,8 @@ func (c *FactoryController) poolProviderHeld(i FactoryItem, routes []FactoryProv
 		if paused[profile] {
 			continue
 		}
-		usage, fresh := seam.reading(profile)
-		if !fresh {
-			return factoryProviderHold{}, false
-		}
-		hold, ok := factoryProviderWindow(usage, profile, threshold, now)
-		if !ok {
+		hold, stopped := c.providerStop(settings, profile, tier, now)
+		if !stopped {
 			return factoryProviderHold{}, false
 		}
 		if !found || (!hold.until.IsZero() && (best.until.IsZero() || hold.until.Before(best.until))) {
@@ -379,10 +439,19 @@ func (c *FactoryController) planHoldPossible() bool {
 	if c == nil {
 		return false
 	}
-	if c.factoryProviderLimitPercent() >= factoryProviderLimitMaxPercent {
+	seam := c.planUsageSeam()
+	if c.factoryProviderLimitPercent() < factoryProviderLimitMaxPercent && seam.reading != nil {
+		return true
+	}
+	if seam.day == nil {
 		return false
 	}
-	return c.planUsageSeam().reading != nil
+	for _, budget := range c.factoryHostSettings().ProviderBudgets {
+		if budget.DailyShare {
+			return true
+		}
+	}
+	return false
 }
 
 // providerResetWait is when a pause the provider's own plan explains ends: one
@@ -416,30 +485,25 @@ func (c *FactoryController) providerHolds() []FactoryProviderHold {
 	if c == nil || seam.list == nil {
 		return nil
 	}
-	percent := c.factoryProviderLimitPercent()
-	if percent >= factoryProviderLimitMaxPercent {
-		return nil
-	}
-	threshold := float64(percent) / 100
+	settings := c.factoryHostSettings()
 	now := c.now()
-	// A reading older than the holder's freshness window is not acted on
-	// (decision 5), so it is not reported as a hold either.
+	tier := func() string { return contract.FactoryPriorityNormal }
 	var out []FactoryProviderHold
 	for _, usage := range seam.list().Providers {
 		if usage.Provider == "" {
 			continue
 		}
-		observed, err := time.Parse(time.RFC3339, usage.ObservedAt)
-		if err != nil || now.Sub(observed) >= planUsageFresh {
-			continue
-		}
-		hold, ok := factoryProviderWindow(usage, usage.Provider, threshold, now)
+		hold, ok := c.providerStop(settings, usage.Provider, tier, now)
 		if !ok {
 			continue
 		}
+		reason := factoryProviderHoldReason(hold)
+		if hold.share {
+			reason = fmt.Sprintf("today's share of its %s is used", hold.window)
+		}
 		out = append(out, FactoryProviderHold{
 			Provider: hold.provider,
-			Reason:   factoryProviderHoldReason(hold),
+			Reason:   reason,
 			Until:    hold.until,
 		})
 	}

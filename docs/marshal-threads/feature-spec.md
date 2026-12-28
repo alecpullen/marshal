@@ -94,7 +94,9 @@ not a block folded inside the one conversation. Section 10 lists what it replace
   | Done | "Merged yesterday" | done |
   | Stopped | "Stopped" | quiet |
 
-  The state is worked out from records, never written by the model.
+  The state is worked out from records, never written by the model. A row that
+  needs the person opens in place: a question to its answers, a failed message to
+  *Send again*, plans to a way to read them. One row is open at a time.
 - **T13. The title** is generated from the first message in the background, and the
   person can rename it.
 - **T14. Opening Marshal** shows the last page open on this device when it is less

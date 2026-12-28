@@ -104,6 +104,12 @@ func (l *EventLog) serveSSEKey(w http.ResponseWriter, r *http.Request, key strin
 		writeSSE(w, Event{ID: 0, SessionID: key, Data: overflowNudgePayload})
 	}
 	lastID := afterID
+	if overflowed {
+		// The client's position is not one of this log's, so it says nothing
+		// about which events are duplicates. Kept, a position ahead of the log
+		// would drop every live event until the ids passed it.
+		lastID = 0
+	}
 	for _, ev := range replay {
 		if ctx.Err() != nil {
 			return

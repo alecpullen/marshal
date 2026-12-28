@@ -57,7 +57,9 @@ type threadReadyRecord struct {
 	// would be approved with when the card was made. A record from before it
 	// existed has none, and is compared by Settings as it always was.
 	Resolved map[string]string `json:"resolved,omitempty"`
-	Closed   bool              `json:"closed,omitempty"`
+	// Crew is what a person chose, by plan key. A card made again keeps it.
+	Crew   map[string]threadReadyCrew `json:"crew,omitempty"`
+	Closed bool                       `json:"closed,omitempty"`
 }
 
 // threadReadyRefusal is a card refusal worded for the agent: it carries the
@@ -246,6 +248,7 @@ func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecor
 		if at < len(ready.Args) {
 			criteria = ready.Args[at].AcceptanceCriteria
 		}
+		chosen := ready.Crew[plan.Key]
 		create := FactoryCreate{
 			RequestID:          factorySubmissionPlanRequest(ready.Card.ID+":"+plan.ProjectID, plan.Key),
 			Title:              plan.Title,
@@ -255,6 +258,7 @@ func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecor
 			Needs:              append([]string(nil), plan.Needs...),
 			NotAlongside:       append([]string(nil), plan.NotAlongside...),
 			AcceptanceCriteria: criteria,
+			CrewChoice:         threadReadyCrewChoiceOf(chosen),
 		}
 		group := groups[plan.ProjectID]
 		if group == nil {
@@ -306,13 +310,21 @@ func (s *Server) threadReadyCardView(rec threadRecord, stored threadReadyRecord)
 		spec := *stored.Card.Spec
 		card.Spec = &spec
 	}
+	fillCrew := func() {
+		open := card.State == contract.ThreadReadyOpen
+		for i := range card.Plans {
+			card.Plans[i].Crew = s.threadReadyCrewView(card.Plans[i], stored.Crew[card.Plans[i].Key], open)
+		}
+	}
 	if stored.Closed || rec.Closed {
 		card.State = contract.ThreadReadyClosed
+		fillCrew()
 		return card
 	}
 	svc, err := s.threadAvailable()
 	if err != nil || svc.store == nil {
 		card.State = stored.Card.State
+		fillCrew()
 		return card
 	}
 	if card.Press == "" {
@@ -323,6 +335,7 @@ func (s *Server) threadReadyCardView(rec threadRecord, stored threadReadyRecord)
 		} else {
 			card.State = contract.ThreadReadyOpen
 		}
+		fillCrew()
 		return card
 	}
 	// Pressed: done when every plan has an item and, for start, is started or
@@ -360,6 +373,7 @@ func (s *Server) threadReadyCardView(rec threadRecord, stored threadReadyRecord)
 	} else {
 		card.State = contract.ThreadReadyPartial
 	}
+	fillCrew()
 	return card
 }
 
@@ -614,11 +628,22 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	if title == "" {
 		return contract.ThreadReady{}, threadReadyInvalid("The card needs a title.")
 	}
-	// A card that was pressed and is not done cannot be replaced.
-	if stored, ok, rerr := svc.store.Ready(rec.ID); rerr == nil && ok && !stored.Closed {
-		view := s.threadReadyCardView(rec, stored)
-		if view.State == contract.ThreadReadyPartial {
-			return contract.ThreadReady{}, threadReadyInvalid("The person's last press is not finished. They can finish it, or put the rest away, on the card.")
+	// A card that was pressed and is not done cannot be replaced. A card that
+	// cannot be read is not overwritten either: its crew choices would be lost.
+	var keptCrew map[string]threadReadyCrew
+	stored, ok, rerr := svc.store.Ready(rec.ID)
+	if rerr != nil {
+		return contract.ThreadReady{}, rerr
+	}
+	if ok {
+		if !stored.Closed {
+			view := s.threadReadyCardView(rec, stored)
+			if view.State == contract.ThreadReadyPartial {
+				return contract.ThreadReady{}, threadReadyInvalid("The person's last press is not finished. They can finish it, or put the rest away, on the card.")
+			}
+		}
+		if stored.Card.Press == "" {
+			keptCrew = stored.Crew
 		}
 	}
 
@@ -905,6 +930,19 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 			problems = append(problems, fmt.Sprintf("Plan %q: %s", p.key, threadReadyProblemText(err)))
 			continue
 		}
+		if chosen, held := keptCrew[p.key]; held {
+			api, ok := s.factory.(*factoryAPI)
+			if !ok || api == nil {
+				problems = append(problems, fmt.Sprintf("Plan %q: the factory is unavailable.", p.key))
+				continue
+			}
+			crewConf, cerr := api.factoryCrewConfig(ctx, prepared.Config, &chosen.Crew, chosen.By)
+			if cerr != nil {
+				problems = append(problems, fmt.Sprintf("Plan %q: the person chose who works on it, and that cannot run now: %s Ask them.", p.key, threadReadyProblemText(cerr)))
+				continue
+			}
+			prepared.Config = *crewConf
+		}
 		resolved[at] = prepared
 		checked[at].config = prepared.Config
 	}
@@ -1003,6 +1041,17 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 		storedArgs[at] = p.args
 	}
 	record := threadReadyRecord{Version: 1, Card: card, Args: storedArgs, Settings: settings}
+	if len(keptCrew) > 0 {
+		crew := map[string]threadReadyCrew{}
+		for _, p := range checked {
+			if chosen, ok := keptCrew[p.key]; ok {
+				crew[p.key] = chosen
+			}
+		}
+		if len(crew) > 0 {
+			record.Crew = crew
+		}
+	}
 	digestPlans := threadReadyDigestSubmissions(record)
 	digests := map[string]string{}
 	for _, projectID := range groupOrder {

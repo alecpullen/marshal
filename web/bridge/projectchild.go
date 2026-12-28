@@ -474,7 +474,7 @@ func (f *Fleet) startProjectChildLocked(ctx context.Context, pc *projectChild) (
 		// it (P7 D4). A restart reuses this Child and its hooks, so the log,
 		// the change hook and both of the others carry over to the next
 		// generation.
-		pc.log = NewEventLog()
+		pc.log = newBootEventLog()
 		reg := pc.reg
 		// An SSE client disconnecting from a session was watching it, so the
 		// disconnect counts as activity: the sweep gives the session a full

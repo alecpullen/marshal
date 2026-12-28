@@ -147,33 +147,22 @@ func (a *factoryAPI) factoryCrewDefaults(repoID, root string) (FactoryConfig, er
 	return resolved.Config, nil
 }
 
-// factoryResolveCrew answers the configuration a set_crew leaves the draft with,
-// checked by the rules an approval applies to its routes. It refuses an item
-// that is not a draft before it reads any model configuration.
-func (a *factoryAPI) factoryResolveCrew(ctx context.Context, item FactoryItem, c *FactoryCrewCommand, by *Actor) (*FactoryConfig, error) {
-	if item.State != "draft" {
-		return nil, fmt.Errorf("%w: the item is %s, and only a draft's crew is set this way; change its route instead", ErrFactoryConflict, item.State)
-	}
+// factoryCrewConfig answers conf with the picks applied and checked, as
+// factoryResolveCrew does for a draft. factoryResolveCrew now checks the item's
+// state and calls it.
+func (a *factoryAPI) factoryCrewConfig(ctx context.Context, conf FactoryConfig, c *FactoryCrewCommand, by *Actor) (*FactoryConfig, error) {
 	if err := factoryCrewValid(c); err != nil {
 		return nil, err
 	}
 	var defaults FactoryConfig
 	if factoryCrewNeedsDefaults(c) {
-		conf := item.Draft.Config
-		repoID, root := conf.RepoID, conf.ProjectRoot
-		if repoID == "" {
-			repoID = item.RepoID
-		}
-		if root == "" {
-			root = item.ProjectRoot
-		}
 		var err error
-		defaults, err = a.factoryCrewDefaults(repoID, root)
+		defaults, err = a.factoryCrewDefaults(conf.RepoID, conf.ProjectRoot)
 		if err != nil {
 			return nil, err
 		}
 	}
-	candidate := factoryCrewApply(factoryCloneConfig(item.Draft.Config), defaults, *c)
+	candidate := factoryCrewApply(factoryCloneConfig(conf), defaults, *c)
 	if err := a.factoryValidateRoutes(ctx, candidate); err != nil {
 		return nil, err
 	}
@@ -181,6 +170,50 @@ func (a *factoryAPI) factoryResolveCrew(ctx context.Context, item FactoryItem, c
 		return nil, err
 	}
 	return &candidate, nil
+}
+
+// factoryResolveCrew answers the configuration a set_crew leaves the draft with,
+// checked by the rules an approval applies to its routes. It refuses an item
+// that is not a draft before it reads any model configuration.
+func (a *factoryAPI) factoryResolveCrew(ctx context.Context, item FactoryItem, c *FactoryCrewCommand, by *Actor) (*FactoryConfig, error) {
+	if item.State != "draft" {
+		return nil, fmt.Errorf("%w: the item is %s, and only a draft's crew is set this way; change its route instead", ErrFactoryConflict, item.State)
+	}
+	conf := item.Draft.Config
+	if conf.RepoID == "" {
+		conf.RepoID = item.RepoID
+	}
+	if conf.ProjectRoot == "" {
+		conf.ProjectRoot = item.ProjectRoot
+	}
+	return a.factoryCrewConfig(ctx, conf, c, by)
+}
+
+// factoryCrewMerge answers earlier with each role later names put in its place.
+func factoryCrewMerge(earlier, later FactoryCrewCommand) FactoryCrewCommand {
+	out := earlier
+	if later.Implementer != nil {
+		out.Implementer = later.Implementer
+	}
+	if later.Reviewer != nil {
+		out.Reviewer = later.Reviewer
+	}
+	if later.FollowUpReviewer != nil {
+		out.FollowUpReviewer = later.FollowUpReviewer
+	}
+	return out
+}
+
+// factoryCrewChoiceOf answers the record a choice leaves on an item, nil when
+// both roles were given back to the project's defaults.
+func factoryCrewChoiceOf(c FactoryCrewCommand, by *Actor, at time.Time) *FactoryCrewChoice {
+	implementer := c.Implementer != nil && !c.Implementer.Default
+	reviewer := (c.Reviewer != nil && !c.Reviewer.Default) ||
+		(c.FollowUpReviewer != nil && !c.FollowUpReviewer.Default)
+	if !implementer && !reviewer {
+		return nil
+	}
+	return &FactoryCrewChoice{Implementer: implementer, Reviewer: reviewer, By: by, At: at}
 }
 
 // factoryApplySetCrew writes a person's choice onto a draft.

@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart' show BridgeFailure;
 import 'package:marshal_app/src/model/stack_merge.dart';
 import 'package:marshal_app/src/ui/factory/stack_merge_sheet.dart';

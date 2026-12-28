@@ -12,6 +12,18 @@ import 'merge_phase.dart' show itemIsMerged;
 import 'merge_order.dart' show shortItemID;
 import 'request_id.dart';
 
+export '../client/contract.g.dart'
+    show
+        FactoryItem,
+        FactoryStackMerge,
+        FactoryStackMergeAnswer,
+        FactoryStackMergeEntry,
+        FactoryStackMergeItem,
+        FactoryStackMergeRequest,
+        FactoryStackMergeState,
+        FactoryStackPreview,
+        FactoryStackPreviewRow;
+
 /// The checks of [item]'s newest round: how many passed and how many ran.
 ({int passed, int total}) stackChecksOf(FactoryItem item) {
   if (item.rounds.isEmpty) return (passed: 0, total: 0);

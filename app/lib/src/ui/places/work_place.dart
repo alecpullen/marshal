@@ -14,7 +14,6 @@ import '../../model/parked_transcript_store.dart';
 import '../../model/place.dart';
 import '../../model/plan_progress.dart';
 import '../../model/queue_model.dart';
-import '../../client/contract.g.dart' show FactoryStackMergeAnswer;
 import '../../model/session_overview.dart';
 import '../../model/stack_merge.dart';
 import '../../model/stack_store.dart';

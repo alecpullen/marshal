@@ -19,7 +19,6 @@ import '../../model/parked_transcript_store.dart';
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
 import '../../model/revision_model.dart';
-import '../../client/contract.g.dart' show FactoryStackMergeAnswer;
 import '../../model/row_signals.dart';
 import '../../model/stack_merge.dart';
 import '../../model/stack_store.dart';

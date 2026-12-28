@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
-import '../../client/contract.g.dart' show FactoryItem, FactoryStackMergeState;
 import '../../model/floor_list_model.dart';
 import '../../model/merge_phase.dart';
 import '../../model/now_model.dart' show stageWordOf;

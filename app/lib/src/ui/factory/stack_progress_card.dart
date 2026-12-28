@@ -1,4 +1,3 @@
-import '../../client/contract.g.dart' show FactoryStackMergeState;
 import '../../model/stack_merge.dart';
 import '../kit/kit.dart';
 import '../kit/press.dart';

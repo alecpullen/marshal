@@ -26439,6 +26439,250 @@ class ActionStatus {
   }
 }
 
+/// IssuePlanState is where an issue stands.
+enum IssuePlanState {
+  issuePlanNone('none'),
+  issuePlanQueued('queued'),
+  issuePlanReading('reading'),
+  issuePlanAsking('asking'),
+  issuePlanReady('ready'),
+  issuePlanBuilding('building'),
+  issuePlanDone('done'),
+  issuePlanSkipped('skipped'),
+  issuePlanStopped('stopped'),
+  issuePlanFailed('failed'),
+  unknown('unknown');
+
+  const IssuePlanState(this.wire);
+
+  /// The wire text this value stands for.
+  final String wire;
+
+  /// The value [wire] names, or [unknown] when this build does not
+  /// know it.
+  static IssuePlanState fromWire(String wire) {
+    for (final value in values) {
+      if (value != unknown && value.wire == wire) {
+        return value;
+      }
+    }
+    return unknown;
+  }
+}
+
+/// IssuePlanRow is one issue and where it stands.
+class IssuePlanRow {
+  const IssuePlanRow({
+    required this.issue,
+    required this.state,
+    this.line,
+    this.skipKind,
+    this.threadID,
+    this.itemIDs,
+    this.changed,
+    this.requestedBy,
+    this.requestedAt,
+    this.rawEnums = const {},
+  });
+
+  final RepoIssue issue;
+  final IssuePlanState state;
+  /// Line says in one sentence where it stands, or what it waits for.
+  final String? line;
+  final String? skipKind;
+  final String? threadID;
+  final List<String>? itemIDs;
+  /// Changed says the issue is not what was planned any more.
+  final bool? changed;
+  final Actor? requestedBy;
+  final String? requestedAt;
+
+  /// The wire text of each enum field this build has no value
+  /// for, keyed by JSON name, so a round trip keeps it.
+  final Map<String, String> rawEnums;
+
+  factory IssuePlanRow.fromJson(Map<String, dynamic> json) {
+    final rawEnums = <String, String>{};
+    final stateWire = json['state'] as String;
+    final state = IssuePlanState.fromWire(stateWire);
+    if (state == IssuePlanState.unknown) {
+      rawEnums['state'] = stateWire;
+    }
+    return IssuePlanRow(
+      issue: _object(
+        json['issue'],
+        RepoIssue.fromJson,
+      ),
+      state: state,
+      line: json['line'] as String?,
+      skipKind: json['skipKind'] as String?,
+      threadID: json['threadId'] as String?,
+      itemIDs: _listOrNull(
+        json['itemIds'],
+        (value) => value as String,
+      ),
+      changed: json['changed'] as bool?,
+      requestedBy: _objectOrNull(
+        json['requestedBy'],
+        Actor.fromJson,
+      ),
+      requestedAt: json['requestedAt'] as String?,
+      rawEnums: rawEnums,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['issue'] = issue.toJson();
+    json['state'] = rawEnums['state'] ?? state.wire;
+    if (line != null) {
+      json['line'] = line;
+    }
+    if (skipKind != null) {
+      json['skipKind'] = skipKind;
+    }
+    if (threadID != null) {
+      json['threadId'] = threadID;
+    }
+    if (itemIDs != null) {
+      json['itemIds'] = itemIDs!;
+    }
+    if (changed != null) {
+      json['changed'] = changed;
+    }
+    if (requestedBy != null) {
+      json['requestedBy'] = requestedBy!.toJson();
+    }
+    if (requestedAt != null) {
+      json['requestedAt'] = requestedAt;
+    }
+    return json;
+  }
+}
+
+/// IssuePlanModel is the model the next issue is planned with.
+class IssuePlanModel {
+  const IssuePlanModel({
+    this.model,
+    this.thinking,
+    this.background,
+    this.chosen,
+  });
+
+  /// "" is the thread model
+  final String? model;
+  final String? thinking;
+  /// Background says it uses a spare lane of an unlimited provider.
+  final bool? background;
+  /// Chosen says the project names it.
+  final bool? chosen;
+
+  factory IssuePlanModel.fromJson(Map<String, dynamic> json) {
+    return IssuePlanModel(
+      model: json['model'] as String?,
+      thinking: json['thinking'] as String?,
+      background: json['background'] as bool?,
+      chosen: json['chosen'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    if (background != null) {
+      json['background'] = background;
+    }
+    if (chosen != null) {
+      json['chosen'] = chosen;
+    }
+    return json;
+  }
+}
+
+/// IssuePlanList is GET /api/issue-plans?projectId=.
+class IssuePlanList {
+  const IssuePlanList({
+    required this.projectID,
+    required this.rows,
+    required this.model,
+    required this.waiting,
+    required this.maxDrafts,
+    this.problem,
+  });
+
+  final String projectID;
+  final List<IssuePlanRow> rows;
+  final IssuePlanModel model;
+  /// Waiting is how many drafts from issues wait for the person, of MaxDrafts.
+  final int waiting;
+  final int maxDrafts;
+  /// Problem is why the forge's issues could not be read. Rows then holds only
+  /// the issues Marshal has a record of.
+  final String? problem;
+
+  factory IssuePlanList.fromJson(Map<String, dynamic> json) {
+    return IssuePlanList(
+      projectID: json['projectId'] as String,
+      rows: _list(
+        json['rows'],
+        (value) => _object(value, IssuePlanRow.fromJson),
+      ),
+      model: _object(
+        json['model'],
+        IssuePlanModel.fromJson,
+      ),
+      waiting: (json['waiting'] as num).toInt(),
+      maxDrafts: (json['maxDrafts'] as num).toInt(),
+      problem: json['problem'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['projectId'] = projectID;
+    json['rows'] = [
+      for (final value in rows) value.toJson(),
+    ];
+    json['model'] = model.toJson();
+    json['waiting'] = waiting;
+    json['maxDrafts'] = maxDrafts;
+    if (problem != null) {
+      json['problem'] = problem;
+    }
+    return json;
+  }
+}
+
+/// IssuePlanRequest is POST /api/issue-plans, and POST /api/issue-plans/drop.
+class IssuePlanRequest {
+  const IssuePlanRequest({
+    required this.projectID,
+    required this.number,
+  });
+
+  final String projectID;
+  final int number;
+
+  factory IssuePlanRequest.fromJson(Map<String, dynamic> json) {
+    return IssuePlanRequest(
+      projectID: json['projectId'] as String,
+      number: (json['number'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['projectId'] = projectID;
+    json['number'] = number;
+    return json;
+  }
+}
+
 /// RepoIssue is one issue GET /api/repos/{id}/issues lists.
 class RepoIssue {
   const RepoIssue({
@@ -32474,6 +32718,7 @@ class ProjectSettings {
     this.ocrProfiles,
     this.pictureReview,
     this.quickChecks,
+    this.issuePlans,
   });
 
   final String? workspace;
@@ -32516,6 +32761,8 @@ class ProjectSettings {
   /// QuickChecks is where this project uses quick decisions beside its
   /// reviews. Nil is off.
   final QuickChecks? quickChecks;
+  /// IssuePlans is how Marshal plans this project's issues. Nil is the defaults.
+  final IssuePlans? issuePlans;
 
   factory ProjectSettings.fromJson(Map<String, dynamic> json) {
     return ProjectSettings(
@@ -32553,6 +32800,10 @@ class ProjectSettings {
       quickChecks: _objectOrNull(
         json['quickChecks'],
         QuickChecks.fromJson,
+      ),
+      issuePlans: _objectOrNull(
+        json['issuePlans'],
+        IssuePlans.fromJson,
       ),
     );
   }
@@ -32609,6 +32860,67 @@ class ProjectSettings {
     }
     if (quickChecks != null) {
       json['quickChecks'] = quickChecks!.toJson();
+    }
+    if (issuePlans != null) {
+      json['issuePlans'] = issuePlans!.toJson();
+    }
+    return json;
+  }
+}
+
+/// IssuePlans is how a project's issues are planned.
+class IssuePlans {
+  const IssuePlans({
+    this.model,
+    this.thinking,
+    this.noComments,
+    this.maxDrafts,
+    this.unknown = const {},
+  });
+
+  /// Model is a provider/model reference, "" to let Marshal choose: a spare
+  /// lane of an unlimited provider, or the thread model.
+  final String? model;
+  /// Thinking is the effort, "" for the model's default.
+  final String? thinking;
+  /// NoComments leaves the issue's comments out.
+  final bool? noComments;
+  /// MaxDrafts is how many drafts from issues may wait before Marshal plans no
+  /// more. 0 is 5.
+  final int? maxDrafts;
+
+  /// JSON members this build does not name, kept so a round trip
+  /// writes back what the bridge said.
+  final Map<String, dynamic> unknown;
+
+  factory IssuePlans.fromJson(Map<String, dynamic> json) {
+    final unknown = <String, dynamic>{};
+    const known = <String>{'model', 'thinking', 'noComments', 'maxDrafts'};
+    for (final entry in json.entries) {
+      if (!known.contains(entry.key)) unknown[entry.key] = entry.value;
+    }
+    return IssuePlans(
+      model: json['model'] as String?,
+      thinking: json['thinking'] as String?,
+      noComments: json['noComments'] as bool?,
+      maxDrafts: (json['maxDrafts'] as num?)?.toInt(),
+      unknown: unknown,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{...unknown};
+    if (model != null) {
+      json['model'] = model;
+    }
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    if (noComments != null) {
+      json['noComments'] = noComments;
+    }
+    if (maxDrafts != null) {
+      json['maxDrafts'] = maxDrafts;
     }
     return json;
   }
@@ -39049,6 +39361,7 @@ class Thread {
     this.ready,
     this.items,
     this.done,
+    this.issue,
     this.rawEnums = const {},
   });
 
@@ -39091,6 +39404,8 @@ class Thread {
   final List<ThreadItem>? items;
   /// Done is true when the thread made at least one item and every one has merged or closed.
   final bool? done;
+  /// Issue is the issue this thread plans, absent for a thread a person started.
+  final FactoryIssueRef? issue;
 
   /// The wire text of each enum field this build has no value
   /// for, keyed by JSON name, so a round trip keeps it.
@@ -39149,6 +39464,10 @@ class Thread {
         (value) => _object(value, ThreadItem.fromJson),
       ),
       done: json['done'] as bool?,
+      issue: _objectOrNull(
+        json['issue'],
+        FactoryIssueRef.fromJson,
+      ),
       rawEnums: rawEnums,
     );
   }
@@ -39203,6 +39522,9 @@ class Thread {
     }
     if (done != null) {
       json['done'] = done;
+    }
+    if (issue != null) {
+      json['issue'] = issue!.toJson();
     }
     return json;
   }

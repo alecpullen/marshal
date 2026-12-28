@@ -847,6 +847,9 @@ func (s *Server) factoryItemOverviewRoute(api FactoryAPI) {
 			}
 		}
 		overview.Crew = factoryOverviewCrew(item, conf, defaults, pools)
+		if item.State == "draft" && item.Draft.Brief != nil && len(item.Draft.Brief.Decisions) > 0 {
+			overview.DecisionsChange = concrete.factoryThreadCanUpdate(item)
+		}
 		if item.State == "draft" && overview.Crew != nil {
 			cctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			err := concrete.factoryValidateRoutes(cctx, conf)

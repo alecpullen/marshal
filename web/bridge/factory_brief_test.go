@@ -328,6 +328,48 @@ func TestBriefIsNotInTheSummary(t *testing.T) {
 	}
 }
 
+func briefDraftWithThread(t *testing.T, fx *threadAccessFixture, threadID, requestID string, brief *FactoryBrief) FactoryItem {
+	t.Helper()
+	req := fx.handoff(requestID, fx.root)
+	req.Config.TargetBranch = "main"
+	req.Config.ImplementerRouting = crewTestRouting()
+	req.Config.ReviewerRouting = crewTestRouting()
+	req.Brief = brief
+	item := fx.created(t, req)
+	if threadID == "" {
+		return item
+	}
+	updated, err := fx.store.Update(item.ID, "own-"+requestID, item.Version, json.RawMessage(`{"kind":"seed"}`), func(i *FactoryItem) error {
+		if len(i.History) > 0 {
+			if i.History[0].Provenance == nil {
+				i.History[0].Provenance = &FactoryProvenance{}
+			}
+			i.History[0].Provenance.ThreadID = threadID
+		}
+		return nil
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("own item: %v", err)
+	}
+	return updated
+}
+
+func briefDecisionChange(api *factoryAPI, item FactoryItem, requestID, id, answer string) (FactoryItem, error) {
+	return api.Command(actorCtx("sam"), item.ID, FactoryCommand{
+		RequestID: requestID, Kind: "change_decision", ExpectedVersion: item.Version,
+		DecisionChange: &FactoryDecisionChange{ID: id, Answer: answer},
+	})
+}
+
+func briefTestDecision() *FactoryBrief {
+	return &FactoryBrief{
+		Problem: "Too cramped",
+		Decisions: []FactoryBriefDecision{{
+			ID: "layout", Question: "How should it look?", Answer: "Compact",
+		}},
+	}
+}
+
 func TestBriefKeepsOlderIdentities(t *testing.T) {
 	req := FactoryCreate{
 		RequestID: "create", Title: "title", Plan: "plan", Spec: "spec",
@@ -348,5 +390,177 @@ func TestBriefKeepsOlderIdentities(t *testing.T) {
 	const want = "954b1086ac784b3604cfd3a610adf006a69ab2a78084206b65e726aca1c0eb26"
 	if got != want {
 		t.Fatalf("request digest = %s, want %s", got, want)
+	}
+}
+
+func TestDecisionChangeStopsApproval(t *testing.T) {
+	fx := newThreadAccessFixture(t)
+	rec := fx.newThread(fx.projectID)
+	item := briefDraftWithThread(t, fx, rec.ID, "create-1", briefTestDecision())
+	api := fx.api.(*factoryAPI)
+	changed, err := briefDecisionChange(api, item, "change-1", "layout", "Roomier")
+	if err != nil {
+		t.Fatalf("change_decision: %v", err)
+	}
+	d := changed.Draft.Brief.Decisions[0]
+	if d.Change == nil || d.Change.Answer != "Roomier" {
+		t.Fatalf("decision change = %+v", d.Change)
+	}
+	if d.Source != FactoryBriefAssumed {
+		t.Fatalf("source = %q, want assumed until the plan follows", d.Source)
+	}
+	_, err = approveAs(t, fx.factoryDefaultsFixture, changed, "sam@example.com", "approve-1")
+	if !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("approve err = %v, want ErrFactoryConflict", err)
+	}
+	if !strings.Contains(err.Error(), `the plan does not follow your answer to "How should it look?" yet`) {
+		t.Fatalf("approve err = %v, want it to name the decision", err)
+	}
+}
+
+func TestDecisionChangeThenRewriteApproves(t *testing.T) {
+	fx := newThreadAccessFixture(t)
+	rec := fx.newThread(fx.projectID)
+	item := briefDraftWithThread(t, fx, rec.ID, "create-1", briefTestDecision())
+	api := fx.api.(*factoryAPI)
+	changed, err := briefDecisionChange(api, item, "change-1", "layout", "Roomier")
+	if err != nil {
+		t.Fatalf("change_decision: %v", err)
+	}
+	rewrite := changed.Draft
+	rewrite.RequestID = "rewrite-1"
+	rewrite.Plan = "a roomier plan"
+	rewrite.Brief = &FactoryBrief{
+		Problem: "Too cramped",
+		Decisions: []FactoryBriefDecision{{
+			ID: "layout", Question: "How should it look?", Answer: "Roomier",
+		}},
+	}
+	rewritten, err := fx.store.ReplaceDraft(changed.ID, "rewrite-1", changed.Version, rewrite, rewrite, nil, briefTestPrincipal("rewrite-1"), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	d := rewritten.Draft.Brief.Decisions[0]
+	if d.Source != FactoryBriefAnswered || d.Change != nil || d.Answer != "Roomier" {
+		t.Fatalf("decision = %+v, want answered Roomier without a change", d)
+	}
+	if _, err := approveAs(t, fx.factoryDefaultsFixture, rewritten, "sam@example.com", "approve-1"); err != nil {
+		t.Fatalf("approve after rewrite: %v", err)
+	}
+}
+
+func TestDecisionChangeBackToTheAnswer(t *testing.T) {
+	fx := newThreadAccessFixture(t)
+	rec := fx.newThread(fx.projectID)
+	item := briefDraftWithThread(t, fx, rec.ID, "create-1", briefTestDecision())
+	api := fx.api.(*factoryAPI)
+	changed, err := briefDecisionChange(api, item, "change-1", "layout", "Roomier")
+	if err != nil {
+		t.Fatalf("change_decision: %v", err)
+	}
+	back, err := briefDecisionChange(api, changed, "change-2", "layout", "Compact")
+	if err != nil {
+		t.Fatalf("change back: %v", err)
+	}
+	if back.Draft.Brief.Decisions[0].Change != nil {
+		t.Fatalf("change = %+v, want it removed", back.Draft.Brief.Decisions[0].Change)
+	}
+	// Changing to the answer it already has is a no-op, not a second history entry.
+	before := len(back.History)
+	again, err := briefDecisionChange(api, back, "change-3", "layout", "Compact")
+	if err != nil {
+		t.Fatalf("no-op change: %v", err)
+	}
+	if len(again.History) != before {
+		t.Fatalf("a no-op change wrote history: %d -> %d", before, len(again.History))
+	}
+	if again.Draft.Brief.Decisions[0].Change != nil {
+		t.Fatal("a no-op change left a pending change behind")
+	}
+	if _, err := approveAs(t, fx.factoryDefaultsFixture, again, "sam@example.com", "approve-1"); err != nil {
+		t.Fatalf("approve after returning to the answer: %v", err)
+	}
+}
+
+func TestDecisionChangeRefusals(t *testing.T) {
+	fx := newThreadAccessFixture(t)
+	rec := fx.newThread(fx.projectID)
+	api := fx.api.(*factoryAPI)
+
+	t.Run("an agent", func(t *testing.T) {
+		item := briefDraftWithThread(t, fx, rec.ID, "agent-create", briefTestDecision())
+		p := factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "sam"}, ClientID: "client-1", Action: factoryCapabilityEditDraft}
+		err := factoryApplyDecisionChange(&item, FactoryCommand{Kind: "change_decision", DecisionChange: &FactoryDecisionChange{ID: "layout", Answer: "Roomier"}}, &p, time.Now().UTC())
+		if !errors.Is(err, errFactoryDenied) {
+			t.Fatalf("err = %v, want errFactoryDenied", err)
+		}
+	})
+	t.Run("a thread", func(t *testing.T) {
+		item := briefDraftWithThread(t, fx, rec.ID, "thread-create", briefTestDecision())
+		p := factoryPrincipal{ClientID: "thread:" + rec.ID, ThreadID: rec.ID, Action: factoryCapabilityAnswerQuestion}
+		err := factoryThreadCommandAdmits(item, FactoryCommand{Kind: "change_decision"}, &p)
+		if !errors.Is(err, errFactoryDenied) {
+			t.Fatalf("err = %v, want errFactoryDenied", err)
+		}
+	})
+	t.Run("a queued item", func(t *testing.T) {
+		item := briefDraftWithThread(t, fx, rec.ID, "queued-create", briefTestDecision())
+		item.State = "queued"
+		p := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "sam"}}
+		err := factoryApplyDecisionChange(&item, FactoryCommand{Kind: "change_decision", DecisionChange: &FactoryDecisionChange{ID: "layout", Answer: "Roomier"}}, p, time.Now().UTC())
+		if !errors.Is(err, ErrFactoryConflict) {
+			t.Fatalf("err = %v, want ErrFactoryConflict", err)
+		}
+	})
+	t.Run("an unknown id", func(t *testing.T) {
+		item := briefDraftWithThread(t, fx, rec.ID, "unknown-create", briefTestDecision())
+		p := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "sam"}}
+		err := factoryApplyDecisionChange(&item, FactoryCommand{Kind: "change_decision", DecisionChange: &FactoryDecisionChange{ID: "nope", Answer: "Roomier"}}, p, time.Now().UTC())
+		if !errors.Is(err, ErrFactoryConflict) {
+			t.Fatalf("err = %v, want ErrFactoryConflict", err)
+		}
+	})
+	t.Run("a draft without a thread", func(t *testing.T) {
+		item := briefDraftWithThread(t, fx, "", "no-thread-create", briefTestDecision())
+		_, err := briefDecisionChange(api, item, "no-thread-change", "layout", "Roomier")
+		if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "this draft has no open thread to update its plan") {
+			t.Fatalf("err = %v, want the no-open-thread refusal", err)
+		}
+	})
+	t.Run("a closed thread", func(t *testing.T) {
+		closed := fx.newThread(fx.projectID)
+		if _, err := fx.threads().store.Update(closed.ID, func(r *threadRecord) bool {
+			r.Closed = true
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+		item := briefDraftWithThread(t, fx, closed.ID, "closed-create", briefTestDecision())
+		_, err := briefDecisionChange(api, item, "closed-change", "layout", "Roomier")
+		if !errors.Is(err, ErrFactoryConflict) || !strings.Contains(err.Error(), "this draft has no open thread to update its plan") {
+			t.Fatalf("err = %v, want the no-open-thread refusal", err)
+		}
+	})
+}
+
+func TestOverviewSaysWhetherDecisionsCanChange(t *testing.T) {
+	fx := newThreadAccessFixture(t)
+	rec := fx.newThread(fx.projectID)
+	withDecisions := briefDraftWithThread(t, fx, rec.ID, "ov-create-1", briefTestDecision())
+	withoutDecisions := briefDraftWithThread(t, fx, rec.ID, "ov-create-2", &FactoryBrief{Problem: "no decisions here"})
+	if got := crewOverviewGet(t, fx.factoryDefaultsFixture, withDecisions.ID); !got.DecisionsChange {
+		t.Fatal("overview says the decisions cannot change for an open thread's draft")
+	}
+	if got := crewOverviewGet(t, fx.factoryDefaultsFixture, withoutDecisions.ID); got.DecisionsChange {
+		t.Fatal("overview says decisions can change on a brief with none")
+	}
+	if _, err := fx.threads().store.Update(rec.ID, func(r *threadRecord) bool {
+		r.Closed = true
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := crewOverviewGet(t, fx.factoryDefaultsFixture, withDecisions.ID); got.DecisionsChange {
+		t.Fatal("overview says decisions can change for a closed thread")
 	}
 }

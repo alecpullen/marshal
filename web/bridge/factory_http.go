@@ -1204,6 +1204,20 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 	}
+	if cmd.Kind == "change_decision" {
+		// A change the plan does not follow yet needs the thread that wrote the
+		// draft to bring it up to date. A change back to the decision's own
+		// answer needs no thread: it only withdraws a waiting change.
+		if c := cmd.DecisionChange; c != nil && item.Draft.Brief != nil {
+			for _, d := range item.Draft.Brief.Decisions {
+				if d.ID == strings.TrimSpace(c.ID) &&
+					strings.TrimSpace(c.Answer) != strings.TrimSpace(d.Answer) &&
+					!a.factoryThreadCanUpdate(item) {
+					return FactoryItem{}, fmt.Errorf("%w: this draft has no open thread to update its plan. Ask its author for the change", ErrFactoryConflict)
+				}
+			}
+		}
+	}
 	if cmd.Kind == "set_crew" {
 		conf, err := a.factoryResolveCrew(ctx, item, cmd.Crew, requestActor(ctx))
 		if err != nil {

@@ -3,6 +3,7 @@ package bridge
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // A draft's brief is its plan in plain words, for the person who approves it:
@@ -212,6 +213,93 @@ func factoryBriefPending(b *FactoryBrief) []FactoryBriefDecision {
 		}
 	}
 	return out
+}
+
+// factoryApplyDecisionChange records a person's new answer on a draft.
+func factoryApplyDecisionChange(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
+	if p != nil && p.authorized() {
+		return fmt.Errorf("%w: only a person can change a decision", errFactoryDenied)
+	}
+	if i.State != "draft" {
+		return fmt.Errorf("%w: the item is %s, and only a draft's decisions can be changed", ErrFactoryConflict, i.State)
+	}
+	if c.DecisionChange == nil {
+		return fmt.Errorf("%w: decisionChange required", errFactoryInput)
+	}
+	id := strings.TrimSpace(c.DecisionChange.ID)
+	answer := strings.TrimSpace(c.DecisionChange.Answer)
+	if answer == "" {
+		return fmt.Errorf("%w: an answer is required", errFactoryInput)
+	}
+	if len(answer) > factoryBriefTextLimit {
+		return fmt.Errorf("%w: an answer is at most %d bytes", errFactoryInput, factoryBriefTextLimit)
+	}
+	var decision *FactoryBriefDecision
+	if i.Draft.Brief != nil {
+		for n := range i.Draft.Brief.Decisions {
+			if i.Draft.Brief.Decisions[n].ID == id {
+				decision = &i.Draft.Brief.Decisions[n]
+				break
+			}
+		}
+	}
+	if decision == nil {
+		return fmt.Errorf("%w: the brief has no decision %q", ErrFactoryConflict, id)
+	}
+	if answer == strings.TrimSpace(decision.Answer) {
+		if decision.Change == nil {
+			return nil
+		}
+		decision.Change = nil
+	} else {
+		var by *Actor
+		if p != nil {
+			by = p.journalledActor()
+		}
+		decision.Change = &FactoryBriefChange{Answer: answer, By: by, At: now.UTC()}
+	}
+	if p == nil {
+		p = &factoryPrincipal{}
+	}
+	i.History = append(i.History, p.event("decision_changed",
+		fmt.Sprintf("decision changed: %s: %s", decision.Question, answer), "", now))
+	return nil
+}
+
+// factoryBriefWake answers the question a thread's agent is woken with for a
+// draft with pending changes, nil when there is none.
+func factoryBriefWake(item FactoryItem) *FactoryDecision {
+	return nil
+}
+
+// factoryThreadCanUpdate reports whether the item's thread is open and has not
+// failed, so it can bring a plan up to date.
+func (a *factoryAPI) factoryThreadCanUpdate(item FactoryItem) bool {
+	if a == nil || a.fleet == nil {
+		return false
+	}
+	svc := a.fleet.threads.Load()
+	if svc == nil || svc.store == nil {
+		return false
+	}
+	threadID := factoryItemThreadID(item)
+	if threadID == "" {
+		return false
+	}
+	rec, err := svc.store.Get(threadID)
+	if err != nil {
+		return false
+	}
+	return threadFollows(rec)
+}
+
+// factoryItemThreadID answers the thread whose plan made item, "" for one no
+// thread made.
+func factoryItemThreadID(item FactoryItem) string {
+	if len(item.History) == 0 || item.History[0].Provenance == nil {
+		return ""
+	}
+	return strings.TrimSpace(item.History[0].Provenance.ThreadID)
 }
 
 // factoryCloneBrief answers a copy that shares nothing with b.

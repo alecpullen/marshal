@@ -92,6 +92,9 @@ type (
 	// contract.FactoryVerificationProfileView: one host-advertised profile a
 	// draft or revision may select, without its command or path.
 	FactoryVerificationProfileView = contract.FactoryVerificationProfileView
+	// FactoryIssueRef is contract.FactoryIssueRef: the forge issue a draft was
+	// planned from.
+	FactoryIssueRef = contract.FactoryIssueRef
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.

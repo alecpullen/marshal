@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -1330,6 +1331,9 @@ func (f *factoryEffects) Execute(ctx context.Context, item FactoryItem, e Factor
 			body, err := composeFactoryPRBody(item.Rounds, preview, before.HeadSHA, item.LeftForPerson...)
 			if err != nil {
 				return out, fmt.Errorf("%w: %v", ErrFactoryRefused, err)
+			}
+			if line := factoryIssueLine(item); line != "" {
+				body = strings.TrimRight(body, "\n") + "\n\n" + line
 			}
 			if err := description.UpdateFactoryPRDescription(ctx, repo, before.Number, body, cred); err != nil {
 				return out, fmt.Errorf("%w: PR description: %v", ErrFactoryUncertain, err)

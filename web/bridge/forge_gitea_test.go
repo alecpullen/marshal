@@ -62,6 +62,10 @@ func TestGiteaListIssuesFiltersByLabel(t *testing.T) {
 	var gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotQuery = r.URL.RawQuery
+		if r.URL.Query().Get("page") != "1" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
 		_, _ = w.Write([]byte(`[{"number":3,"title":"fix it","body":"please",` +
 			`"html_url":"https://code.example.com/you/r/issues/3","labels":[{"name":"marshal"}]}]`))
 	}))

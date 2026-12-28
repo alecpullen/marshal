@@ -54,7 +54,9 @@ quota kept for work that matters, and the rest to use what costs nothing, withou
 - **R16.** A tier with no order keeps the rules above. Urgent work with no order of its own uses high's.
 - **R17.** The order says which provider is tried first. High and urgent work goes down it once. Normal and low work goes
   down it once, using an unlimited provider only while it has a full-speed lane free and a metered one only under the spill
-  percentage. Then it tries the unlimited providers again as slower work, unless `waitForFullSpeed`.
+  percentage. Then it tries the unlimited providers again as slower work, unless `waitForFullSpeed`. A model group's
+  metered providers that stand next to each other in that order are shared between instead of tried strictly
+  first-to-last (`docs/model-groups/feature-spec.md`, G11).
 - **R18.** The order is read when a turn starts, so a change applies to work already approved. It can only reorder or leave
   out the routes that the approval froze, never add one. An item that follows a default, or whose pool's routes changed,
   takes the new routes from its next turn (`docs/model-groups/feature-spec.md`, G7).

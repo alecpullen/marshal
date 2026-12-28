@@ -774,6 +774,16 @@
     ]
   },
   {
+    "method": "dropIssuePlan",
+    "http": "POST",
+    "path": "/api/issue-plans/drop",
+    "query": [],
+    "body": [
+      "number",
+      "projectId"
+    ]
+  },
+  {
     "method": "dropMarshalCommitment",
     "http": "POST",
     "path": "/api/marshal/commitments/commitment-1/drop",
@@ -1276,6 +1286,15 @@
     ]
   },
   {
+    "method": "issuePlans",
+    "http": "GET",
+    "path": "/api/issue-plans",
+    "query": [
+      "projectId"
+    ],
+    "body": []
+  },
+  {
     "method": "issueWebhookSecret",
     "http": "POST",
     "path": "/api/repos/repo-1/webhook-secret",
@@ -1531,6 +1550,16 @@
     "path": "/api/pending",
     "query": [],
     "body": []
+  },
+  {
+    "method": "planIssue",
+    "http": "POST",
+    "path": "/api/issue-plans",
+    "query": [],
+    "body": [
+      "number",
+      "projectId"
+    ]
   },
   {
     "method": "planSnapshot",

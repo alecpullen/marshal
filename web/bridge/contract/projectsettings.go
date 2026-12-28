@@ -135,6 +135,24 @@ type ProjectSettings struct {
 	// QuickChecks is where this project uses quick decisions beside its
 	// reviews. Nil is off.
 	QuickChecks *QuickChecks `json:"quickChecks,omitempty"`
+	// IssuePlans is how Marshal plans this project's issues. Nil is the defaults.
+	IssuePlans *IssuePlans `json:"issuePlans,omitempty"`
+}
+
+// IssuePlans is how a project's issues are planned.
+//
+// dartgen:keep-unknown
+type IssuePlans struct {
+	// Model is a provider/model reference, "" to let Marshal choose: a spare
+	// lane of an unlimited provider, or the thread model.
+	Model string `json:"model,omitempty"`
+	// Thinking is the effort, "" for the model's default.
+	Thinking string `json:"thinking,omitempty"`
+	// NoComments leaves the issue's comments out.
+	NoComments bool `json:"noComments,omitempty"`
+	// MaxDrafts is how many drafts from issues may wait before Marshal plans no
+	// more. 0 is 5.
+	MaxDrafts int `json:"maxDrafts,omitempty"`
 }
 
 // QuickChecks holds a mode for each use: "" is off, "record" keeps the

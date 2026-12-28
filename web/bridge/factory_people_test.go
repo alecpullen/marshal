@@ -230,17 +230,18 @@ func TestNoPeopleMeansEveryone(t *testing.T) {
 func TestHostSettingsFailureFailsClosed(t *testing.T) {
 	f := newFactoryPeopleFixture(t, nil, nil)
 	item := f.poolDraft(t, "create-pool", "pilot")
-	if err := os.WriteFile(filepath.Join(f.store.dir, factoryHostSettingsFile), []byte(`{"lanes":`), 0600); err != nil {
-		t.Fatalf("corrupt the host settings: %v", err)
-	}
-
 	req := f.handoff("create-pinned", f.root)
 	req.Config.TargetBranch = "main"
 	req.Config.ImplementerRouting = json.RawMessage(`{"model":"alpha/model"}`)
 	req.Config.ReviewerRouting = factoryDefaultsRouting()
 	pinned := f.created(t, req)
-	if _, err := approveAs(t, f, pinned, "bob@example.com", "approve-pinned"); !errors.Is(err, ErrFactoryUnavailable) {
-		t.Fatalf("pinned approval with unreadable host settings = %v, want ErrFactoryUnavailable", err)
+	if err := os.WriteFile(filepath.Join(f.store.dir, factoryHostSettingsFile), []byte(`{"lanes":`), 0600); err != nil {
+		t.Fatalf("corrupt the host settings: %v", err)
+	}
+	for _, state := range []FactoryItem{item, pinned} {
+		if _, err := approveAs(t, f, state, "bob@example.com", "approve-"+state.ID); !errors.Is(err, ErrFactoryUnavailable) {
+			t.Fatalf("approval with unreadable host settings = %v, want ErrFactoryUnavailable", err)
+		}
 	}
 	api := f.api.(*factoryAPI)
 	conf := item.Draft.Config

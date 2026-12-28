@@ -1784,6 +1784,9 @@ func factoryValidateHostSettings(v FactoryHostSettings) error {
 	if v.ProviderSpillPercent < 0 || v.ProviderSpillPercent > 100 {
 		return fmt.Errorf("host settings provider spill percent %d, want 0 to 100", v.ProviderSpillPercent)
 	}
+	if err := factoryValidateModelGroups(v); err != nil {
+		return err
+	}
 	if err := factoryValidateProviderPools(v.ProviderPools); err != nil {
 		return err
 	}
@@ -1907,9 +1910,6 @@ func (s *FactoryStore) putHostSettings(v FactoryHostSettings, ifMatch string) (F
 	if v.Lanes < 1 && len(v.HostLanes) == 0 {
 		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: host settings need at least one lane", errFactoryInput)
 	}
-	if e := factoryValidateHostSettings(v); e != nil {
-		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: %v", errFactoryInput, e)
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refused() {
@@ -1918,6 +1918,12 @@ func (s *FactoryStore) putHostSettings(v FactoryHostSettings, ifMatch string) (F
 	prev, current, e := s.hostSettings()
 	if e != nil {
 		return FactoryHostSettings{}, FactoryHostSettings{}, "", e
+	}
+	// A pool that names model groups has its routes and orders written from
+	// them before validation, against the settings this write replaces.
+	v = factoryApplyModelGroups(v, prev)
+	if e := factoryValidateHostSettings(v); e != nil {
+		return FactoryHostSettings{}, FactoryHostSettings{}, "", fmt.Errorf("%w: %v", errFactoryInput, e)
 	}
 	// A settings edit never starts or ends a pause. The pause is a person's
 	// decision, and this route must not be able to resume a halted factory by
@@ -2036,6 +2042,20 @@ func factoryNormalize(r *FactoryCreate) error {
 	brief, err := factoryNormalizeBrief(r.Brief)
 	if err != nil {
 		return err
+	}
+	// Normalising sets every source to assumed. A decision the daemon marked
+	// as a person's answer — only a thread's answers do — is set back, so an
+	// agent's own words are always assumptions.
+	if brief != nil && len(r.BriefAnswered) > 0 {
+		answered := make(map[string]bool, len(r.BriefAnswered))
+		for _, id := range r.BriefAnswered {
+			answered[strings.TrimSpace(id)] = true
+		}
+		for n := range brief.Decisions {
+			if answered[brief.Decisions[n].ID] {
+				brief.Decisions[n].Source = FactoryBriefAnswered
+			}
+		}
 	}
 	r.Brief = brief
 	c := &r.Config

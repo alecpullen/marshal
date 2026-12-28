@@ -20,6 +20,8 @@ const Map<String, String> clientCalls = {
   'closeBacklogNotes':
       'requests only: the backlog store is per-project state the fixture '
       'does not seed',
+  'answerThreadQuestions':
+      'requests only: the fixture seeds no unanswered question set',
   'closeThread': 'live/threads_test.dart',
   'createThread': 'live/threads_test.dart',
   'deleteThread': 'live/threads_test.dart',
@@ -251,6 +253,12 @@ const Map<String, String> clientCalls = {
   'factoryRoutes':
       'requests only: a bulk route change re-points in-flight items the '
       'fixture does not hold',
+  'factoryStackPreview':
+      'requests only: a merge stack needs work items the fixture never builds',
+  'mergeFactoryStack':
+      'requests only: a merge stack needs work items the fixture never builds',
+  'stopFactoryStack':
+      'requests only: a merge stack needs work items the fixture never builds',
   'factorySetPriority':
       'requests only: no screen sets priority until the Studio surfaces land',
   'factoryReviewStats':
@@ -332,6 +340,8 @@ const Map<String, String> clientCalls = {
       'requests only: merging needs a git worktree with a committed change '
       'and a clean finish',
   'models': 'live/settings_test.dart',
+  'similarModels':
+      'requests only: the fixture serves no other provider\'s model list',
   'networkAgents': 'live/settings_test.dart',
   'networkDecision':
       'requests only: a network decision answers a pending request the '

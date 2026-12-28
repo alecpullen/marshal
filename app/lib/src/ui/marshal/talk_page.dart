@@ -19,6 +19,7 @@ import '../../model/thread_progress.dart';
 import '../../model/thread_saves.dart';
 import '../../model/thread_view_state.dart';
 import '../../model/transcript_reading.dart' show spanWords;
+import '../../model/turn_progress.dart';
 import '../../model/threads_model.dart';
 import '../inbox/answerable_ask.dart' show AnswerAsk;
 import '../kit/kit.dart';
@@ -201,7 +202,6 @@ class _NewTalkPageState extends State<NewTalkPage> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
-    final host = _start.place?.host ?? '';
     final permission = widget.desk.startPermission;
     return ListenableBuilder(
       listenable: Listenable.merge([
@@ -217,6 +217,7 @@ class _NewTalkPageState extends State<NewTalkPage> {
           ..._fills(_start.issues, 'Issue'),
         ];
         final project = _start.place;
+        final host = project?.host ?? '';
         final key = project?.key ?? '';
         final picked = _picked.of(key);
         final written = _start.backlogCount;
@@ -231,7 +232,14 @@ class _NewTalkPageState extends State<NewTalkPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               ?bar,
-              Expanded(child: _FirstMessage(sending)),
+              Expanded(
+                child: _FirstMessage(
+                  sending,
+                  connected: widget.desk.store.hostAnswers(host),
+                  external: _start.runner != marshalRunner,
+                  agentName: _start.runnerName,
+                ),
+              ),
               Align(
                 heightFactor: 1,
                 child: ConstrainedBox(
@@ -370,15 +378,39 @@ class _NewTalkPageState extends State<NewTalkPage> {
 /// A thread's first message, drawn as its transcript will draw it, before
 /// there is a transcript.
 class _FirstMessage extends StatelessWidget {
-  const _FirstMessage(this.message);
+  const _FirstMessage(
+    this.message, {
+    required this.connected,
+    required this.external,
+    required this.agentName,
+    this.running = false,
+  });
 
   final Outgoing message;
+
+  /// Whether the host answers.
+  final bool connected;
+
+  /// Whether the agent is not Marshal's own.
+  final bool external;
+
+  /// Who reads a message added to running work.
+  final String agentName;
+
+  /// Whether a turn is known to run.
+  final bool running;
 
   @override
   Widget build(BuildContext context) {
     final chosen = StudioScope.maybeOf(context)?.preferences.general;
     final bubbles =
         chosen?.layoutFor(TranscriptKind.chat) != TranscriptLayout.flat;
+    final line = _firstStatus(
+      connected: connected,
+      external: external,
+      running: running,
+      message: message,
+    );
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(
         horizontal: Layout.pageSide,
@@ -389,19 +421,61 @@ class _FirstMessage extends StatelessWidget {
         heightFactor: 1,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: Layout.reading),
-          child: PendingMessage(
-            bubble: bubbles,
-            message: TurnPrompt(
-              text: message.text,
-              speaker: bubbles ? null : 'You',
-              at: message.at,
-            ),
-            slow: 'Sending',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PendingMessage(
+                bubble: bubbles,
+                message: TurnPrompt(
+                  text: message.text,
+                  speaker: bubbles ? null : 'You',
+                  at: message.at,
+                ),
+                failed: message.failed,
+                status: switch (message.state) {
+                  OutgoingState.failed => message.why,
+                  OutgoingState.queued =>
+                    'Queued until the daemon finishes updating',
+                  OutgoingState.sending => 'Sending',
+                  OutgoingState.sent => 'Sent',
+                },
+                tick: message.state == OutgoingState.sent,
+              ),
+              if (line != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Space.s12),
+                  child: line,
+                ),
+            ],
           ),
         ),
       ),
     );
   }
+}
+
+/// What the agent is doing while a thread has no transcript yet, or null when
+/// there is nothing to say.
+Widget? _firstStatus({
+  required bool connected,
+  required bool external,
+  required bool running,
+  Outgoing? message,
+}) {
+  final progress = turnProgress(
+    null,
+    running: running,
+    outgoing: [?message],
+    connected: connected,
+    external: external,
+  );
+  if (progress == null) return null;
+  return StatusLine(
+    progress.words,
+    since: progress.startedAt,
+    tone: connected ? StatusLineTone.busy : StatusLineTone.off,
+    detail: progress.detail,
+  );
 }
 
 /// One thread: its transcript and its box (marshal-threads T9, T11).
@@ -788,6 +862,18 @@ class _TalkPageState extends State<TalkPage> {
   bool _live(String host) =>
       widget.desk.store.hosts.any((each) => each.name == host && each.live);
 
+  /// Whether [host] answers now, as the status line reads it: a host still
+  /// being found or not listed yet counts as answering.
+  bool _answers(String host) => widget.desk.store.hostAnswers(host);
+
+  /// A line under the loading shapes while the thread works and has no
+  /// transcript yet: the agent is starting.
+  Widget? _startingLine(String? host, Thread thread) => _firstStatus(
+    connected: host != null && _answers(host),
+    external: (thread.runner ?? '').isNotEmpty,
+    running: true,
+  );
+
   String _projectNameOf(String host, String id) {
     for (final project in widget.desk.store.projects(host: host)) {
       if (SessionAccessModel.factoryId(project) == id) {
@@ -926,7 +1012,14 @@ class _TalkPageState extends State<TalkPage> {
     if (entry == null) {
       // A thread just made may not be listed yet.
       final first = widget.desk.firstOf(widget.host, widget.id);
-      if (first != null) return _FirstMessage(first);
+      if (first != null) {
+        return _FirstMessage(
+          first,
+          connected: widget.host != null && _answers(widget.host!),
+          external: false,
+          agentName: 'Marshal',
+        );
+      }
       final failure = _threads.failures[widget.host];
       return Padding(
         padding: const EdgeInsets.all(Space.s24),
@@ -1040,13 +1133,27 @@ class _TalkPageState extends State<TalkPage> {
       children: [
         Expanded(
           child: (store == null || view == null) && first != null
-              ? _FirstMessage(first)
+              ? _FirstMessage(
+                  first,
+                  connected: _answers(host),
+                  external: (thread.runner ?? '').isNotEmpty,
+                  agentName: (thread.runner ?? '').isEmpty
+                      ? 'Marshal'
+                      : thread.runner!,
+                  running: thread.state == ThreadState.threadWorking,
+                )
               : store == null || view == null
               ? Padding(
                   padding: const EdgeInsets.all(Space.s24),
                   child: thread.state == ThreadState.threadWorking
-                      ? const StateMessage.loading(
-                          shape: LoadingShape.conversation,
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const StateMessage.loading(
+                              shape: LoadingShape.conversation,
+                            ),
+                            ?_startingLine(host, thread),
+                          ],
                         )
                       : card ??
                             StateMessage.empty(
@@ -1092,6 +1199,13 @@ class _TalkPageState extends State<TalkPage> {
                   now: widget.now,
                   running: thread.state == ThreadState.threadWorking,
                   home: (host: host, project: null),
+                  progress: TranscriptProgress(
+                    connected: _answers(host),
+                    external: (thread.runner ?? '').isNotEmpty,
+                    agentName: (thread.runner ?? '').isEmpty
+                        ? 'Marshal'
+                        : thread.runner!,
+                  ),
                 ),
         ),
         // A message not sent keeps to the transcript's column.

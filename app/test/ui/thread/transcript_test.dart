@@ -1911,7 +1911,10 @@ void main() {
   ) async {
     final store = await _pumpWaiting(tester, waiting: ['Also check the phone']);
     expect(find.text('Also check the phone'), findsOneWidget);
-    expect(find.text('Waiting for the current step'), findsOneWidget);
+    expect(
+      find.text('The agent will read this after the current step'),
+      findsOneWidget,
+    );
     expect(find.byType(PendingMessage), findsOneWidget);
     store.dispose();
   });

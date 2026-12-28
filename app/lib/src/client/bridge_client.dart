@@ -258,6 +258,20 @@ class BridgeClient {
         body: message,
       );
 
+  /// POST /api/threads/{id}/questions/{set}/answers: answers the questions a
+  /// thread's agent left for the person.
+  Future<Thread> answerThreadQuestions(
+    String id,
+    String set,
+    ThreadAnswersRequest request,
+  ) => _objectOf(
+    '/api/threads/${Uri.encodeComponent(id)}'
+    '/questions/${Uri.encodeComponent(set)}/answers',
+    Thread.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
   /// POST /api/threads/{id}/resend: sends the thread's failed message again.
   Future<Thread> resendThreadMessage(String id, ThreadResendRequest request) =>
       _objectOf(
@@ -1547,6 +1561,14 @@ class BridgeClient {
   /// agents and caps. Providers are user-global only.
   Future<ModelsConfig> models() =>
       _objectOf('/api/models', ModelsConfig.fromJson);
+
+  /// GET /api/models/similar?model=`<provider>/<model>`: the models of other
+  /// providers that may be the same one, best first.
+  Future<ModelMatches> similarModels(String model) => _objectOf(
+    '/api/models/similar',
+    ModelMatches.fromJson,
+    query: {'model': model},
+  );
 
   /// POST /api/models/providers: adds one provider profile, its key and its
   /// static request headers in a single write. A duplicate name is a conflict
@@ -3129,6 +3151,33 @@ class BridgeClient {
     );
     return FactoryItem.fromJson(body['item'] as Map<String, dynamic>);
   }
+
+  /// GET /api/factory/items/{id}/merge-stack: what pressing *Merge stack* on
+  /// this item covers, in merge order, and what blocks it.
+  Future<FactoryStackPreview> factoryStackPreview(String id) => _objectOf(
+    '/api/factory/items/${Uri.encodeComponent(id)}/merge-stack',
+    FactoryStackPreview.fromJson,
+  );
+
+  /// POST /api/factory/merge-stack: one approval to merge the named items in
+  /// order. The answer carries the items as the approval left them.
+  Future<FactoryStackMergeAnswer> mergeFactoryStack(
+    FactoryStackMergeRequest request,
+  ) => _objectOf(
+    '/api/factory/merge-stack',
+    FactoryStackMergeAnswer.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// POST /api/factory/merge-stack/{id}/stop: ends the approval for every item
+  /// whose merge has not been sent. The answer carries the items as they are
+  /// now.
+  Future<FactoryStackMergeAnswer> stopFactoryStack(String id) => _objectOf(
+    '/api/factory/merge-stack/${Uri.encodeComponent(id)}/stop',
+    FactoryStackMergeAnswer.fromJson,
+    method: 'POST',
+  );
 
   /// POST /api/factory/discard: ends a set of drafts in one all-or-nothing
   /// request (factory-authoring 1 §4.1). The answer carries the items in the

@@ -47,6 +47,7 @@ var threadTools = map[string]bool{
 	threadToolAnswer:         true,
 	threadToolRevise:         true,
 	threadToolPulls:          true,
+	threadToolAsk:            true,
 }
 
 var (
@@ -294,7 +295,7 @@ func threadItemOwnedBy(item FactoryItem, threadID string) bool {
 // whether the name was one.
 func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec threadRecord, name string, args json.RawMessage) bool {
 	switch name {
-	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady, threadToolAnswer, threadToolRevise, threadToolPulls:
+	case threadToolDocuments, threadToolReadDocument, threadToolSaveDocument, threadToolRemoveDocument, threadToolReady, threadToolAnswer, threadToolRevise, threadToolPulls, threadToolAsk:
 	default:
 		return false
 	}
@@ -448,6 +449,36 @@ func (s *Server) threadToolCall(w http.ResponseWriter, id json.RawMessage, rec t
 		writeFactoryToolResult(w, id, map[string]any{"proposalId": proposalID})
 	case threadToolPulls:
 		s.threadPulls(w, id, rec, rawArgs)
+	case threadToolAsk:
+		var a struct {
+			Intro     string                    `json:"intro"`
+			Questions []contract.ThreadQuestion `json:"questions"`
+		}
+		if err := decodeFactoryToolArgs(rawArgs, &a); err != nil {
+			writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			return true
+		}
+		set, err := s.threadAsk(rec, a.Intro, a.Questions)
+		if err != nil {
+			var refusal threadQuestionsRefusal
+			switch {
+			case errors.As(err, &refusal):
+				writeFactoryToolFailure(w, id, refusal.failure)
+			case errors.Is(err, errThreadClosed):
+				writeFactoryToolFailure(w, id, threadToolFailure(err))
+			default:
+				writeFactoryToolFailure(w, id, factoryFailureOf(err))
+			}
+			return true
+		}
+		if set == nil {
+			writeFactoryToolResult(w, id, map[string]any{"withdrawn": true})
+			return true
+		}
+		writeFactoryToolResult(w, id, map[string]any{
+			"asked":   len(set.Questions),
+			"message": "Saved. End your turn now. The answers start your next turn.",
+		})
 	}
 	return true
 }
@@ -483,6 +514,7 @@ func threadMCPToolDefinitions() []map[string]any {
 	out = append(out, threadAnswerToolDefinition())
 	out = append(out, threadReviseToolDefinition())
 	out = append(out, threadPullsToolDefinition())
+	out = append(out, threadQuestionsToolDefinitions()...)
 	return out
 }
 

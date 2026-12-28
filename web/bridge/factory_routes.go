@@ -183,6 +183,15 @@ func (a *factoryAPI) changeFactoryRoutes(ctx context.Context, req contract.Facto
 		return contract.FactoryRouteChangeResult{}, fmt.Errorf("%w: fleet unavailable", ErrFactoryUnavailable)
 	}
 	result := a.controller.ChangeRoutes(sel, factoryRouteFilter{ProjectRoot: req.ProjectRoot, ItemIDs: req.ItemIDs}, req.RequestID, req.Reason)
+	if sel.implementerDefault || sel.reviewerDefault {
+		// The bulk change gave the field back; the route it resolves to is
+		// written before the request answers. A refusal of the new default is
+		// already an event on the item, so it does not fail the whole request;
+		// a write or read failure does.
+		if err := a.factoryFollowBulkDefaults(ctx); err != nil {
+			return contract.FactoryRouteChangeResult{}, err
+		}
+	}
 	// The plan keeps request identity out of an item's FactoryEvent: that
 	// event's kind and message are the journal's fixed vocabulary. The bridge
 	// log is the place for an accepted command's own identity and reason.

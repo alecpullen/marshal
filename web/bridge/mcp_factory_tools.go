@@ -3705,6 +3705,9 @@ func (s *Server) factoryToolHostAction(ctx context.Context, c MCPClient, action 
 		if strings.TrimSpace(a.By) != "" {
 			return nil, fmt.Errorf("%w: by belongs to pause, and set_routes re-points models", errFactoryInput)
 		}
+		if a.Routes.ImplementerDefault || a.Routes.ReviewerDefault {
+			return nil, fmt.Errorf("%w: giving a role back to the default is a person's choice, not an agent's", errFactoryInput)
+		}
 		return concrete.changeFactoryRoutes(ctx, contract.FactoryRouteChangeRequest{
 			RequestID:   a.RequestID,
 			Routes:      a.Routes,

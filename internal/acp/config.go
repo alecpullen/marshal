@@ -286,6 +286,8 @@ type modelSlotsWire struct {
 // known about the model's controls.
 type discoveredModelWire struct {
 	ID              string   `json:"id"`
+	Name            string   `json:"name,omitempty"`
+	Build           string   `json:"build,omitempty"`
 	ContextWindow   int      `json:"contextWindow,omitempty"`
 	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
 	ThinkingLevels  []string `json:"thinkingLevels,omitempty"`
@@ -338,6 +340,8 @@ func (m *ConfigManager) discoveredModels(cfg config.Config) map[string][]discove
 		for _, mi := range entry.Models {
 			d := discoveredModelWire{
 				ID:              mi.ID,
+				Name:            mi.Name,
+				Build:           mi.Build,
 				ContextWindow:   mi.ContextWindow,
 				MaxOutputTokens: mi.MaxOutputTokens,
 			}

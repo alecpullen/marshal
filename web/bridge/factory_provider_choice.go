@@ -114,7 +114,8 @@ func factoryPoolOrderFor(settings FactoryHostSettings, name, tier string) []stri
 
 // factoryPlanPoolRoutes is the order a turn of tier tries its approved routes
 // in (R2 to R6, R15 to R18). A route may appear twice: once at full speed, and
-// once as extra work. It never adds a route the approval did not freeze.
+// once as extra work. It never adds a route the approval did not freeze; a new
+// default reaches an item as a new route-only approval from factory_follow.go.
 //
 // When order applies, it replaces the priorities filter and the pool's own
 // order with the routes it names, in its order (R15 to R17). Otherwise the

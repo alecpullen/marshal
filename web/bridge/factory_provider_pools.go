@@ -242,8 +242,34 @@ func factoryClonePoolOrders(orders map[string][]string) map[string][]string {
 	return out
 }
 
+// factoryClonePoolGroups returns a copy of a pool's groups that shares no
+// list with it.
+func factoryClonePoolGroups(groups []FactoryPoolGroup) []FactoryPoolGroup {
+	if groups == nil {
+		return nil
+	}
+	out := make([]FactoryPoolGroup, len(groups))
+	copy(out, groups)
+	return out
+}
+
+// factoryCloneModelGroups returns a copy of model groups that shares no model
+// list with them.
+func factoryCloneModelGroups(groups []FactoryModelGroup) []FactoryModelGroup {
+	if groups == nil {
+		return nil
+	}
+	out := make([]FactoryModelGroup, len(groups))
+	for n, g := range groups {
+		models := make([]FactoryGroupModel, len(g.Models))
+		copy(models, g.Models)
+		out[n] = FactoryModelGroup{Name: g.Name, Models: models}
+	}
+	return out
+}
+
 // factoryClonePools returns a copy of pools that shares no route list, order
-// map or order list with it.
+// map, order list or group list with it.
 func factoryClonePools(pools []FactoryProviderPool) []FactoryProviderPool {
 	if pools == nil {
 		return nil
@@ -254,6 +280,7 @@ func factoryClonePools(pools []FactoryProviderPool) []FactoryProviderPool {
 			Name:   pool.Name,
 			Routes: factoryClonePoolRoutes(pool.Routes),
 			Orders: factoryClonePoolOrders(pool.Orders),
+			Groups: factoryClonePoolGroups(pool.Groups),
 		}
 	}
 	return out
@@ -263,6 +290,7 @@ func factoryClonePools(pools []FactoryProviderPool) []FactoryProviderPool {
 // with the settings given.
 func factoryCloneHostSettings(s FactoryHostSettings) FactoryHostSettings {
 	s.ProviderPools = factoryClonePools(s.ProviderPools)
+	s.ModelGroups = factoryCloneModelGroups(s.ModelGroups)
 	if s.QuickDecisions != nil {
 		qd := *s.QuickDecisions
 		s.QuickDecisions = &qd

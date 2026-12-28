@@ -127,6 +127,8 @@ type ModelSlots struct {
 // the model's controls.
 type DiscoveredModel struct {
 	ID              string   `json:"id"`
+	Name            string   `json:"name,omitempty"`
+	Build           string   `json:"build,omitempty"`
 	ContextWindow   int      `json:"contextWindow,omitempty"`
 	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
 	ThinkingLevels  []string `json:"thinkingLevels,omitempty"`
@@ -211,6 +213,31 @@ type ProbeModel struct {
 type ProbeResult struct {
 	Models []ProbeModel `json:"models"`
 	Error  string       `json:"error,omitempty"`
+}
+
+// How a ModelMatch resembles the model it was asked for, best first.
+const (
+	ModelMatchBuild   = "build"   // the same release, by the provider's own word
+	ModelMatchVariant = "variant" // a fast, free or changed version of it
+	ModelMatchOther   = "other"   // the same model in another release
+	ModelMatchName    = "name"    // the same name, and no release to compare
+	ModelMatchNear    = "near"    // a similar name
+)
+
+// ModelMatch is one model of another provider that may be the same.
+type ModelMatch struct {
+	Model string `json:"model"` // "<provider>/<model>"
+	Name  string `json:"name,omitempty"`
+	Build string `json:"build,omitempty"`
+	Match string `json:"match"`
+	// Differs are the parts of the name the two do not share: "fast", "1017".
+	Differs []string `json:"differs,omitempty"`
+}
+
+// ModelMatches is GET /api/models/similar?model=<provider>/<model>.
+type ModelMatches struct {
+	Model   string       `json:"model"`
+	Matches []ModelMatch `json:"matches"`
 }
 
 // ModelsConfig is GET /api/models' answer: the user-global config's providers,

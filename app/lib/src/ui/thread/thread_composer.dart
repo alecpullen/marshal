@@ -175,6 +175,7 @@ class _ThreadComposerState extends State<ThreadComposer> {
   @override
   void initState() {
     super.initState();
+    _hasWords = _text.text.trim().isNotEmpty;
     widget.view.addListener(_syncFromThread);
     widget.focusRequests?.addListener(_takeFocus);
     _text.addListener(_syncToThread);
@@ -242,9 +243,46 @@ class _ThreadComposerState extends State<ThreadComposer> {
     // change: a "/" at the start opens the command menu, and typing after it
     // filters what that menu lists.
     widget.model.draftChanged(_text.text);
+    // Whether Send is offered follows the words in the field, so the first
+    // letter turns it on and emptying the field turns it off. Nothing else
+    // about the box changes on a keystroke, so a rebuild is owed only when
+    // that turns.
+    final hasWords = _text.text.trim().isNotEmpty;
+    if (hasWords != _hasWords) {
+      _hasWords = hasWords;
+      if (mounted) setState(() {});
+    }
     if (widget.view.fieldText == _text.text) return;
     widget.view.draft = _text.text;
   }
+
+  /// Whether the field has no visible words; whether Send is offered also
+  /// depends on the chips and the quotes, which arrive with a rebuild.
+  bool _hasWords = false;
+
+  /// The block the reference chips would carry, trimmed.
+  String get _reference => widget.referenceBlock?.call().trim() ?? '';
+
+  /// The quote comments a send would carry; a command line sends none.
+  String get _quoteComments => _text.text.trimLeft().startsWith('/')
+      ? ''
+      : (widget.quoted?.call().text ?? '').trim();
+
+  /// Whether the mention and attachment chips ride this send. A steer carries
+  /// text alone and leaves its chips for the next prompt, so a steer with no
+  /// words has nothing to send.
+  bool get _chipsTravel =>
+      !widget.model.running &&
+      (widget.model.mentions.isNotEmpty || widget.model.attachments.isNotEmpty);
+
+  /// Whether pressing Send would send nothing: no words, no reference block,
+  /// no quote comments and no chips this send carries. It is the same test
+  /// [_send] makes, so the button is offered exactly when it does something.
+  bool get _nothingToSend =>
+      _text.text.trim().isEmpty &&
+      _reference.isEmpty &&
+      _quoteComments.isEmpty &&
+      !_chipsTravel;
 
   /// Whether a send is already in flight: a second Send or Enter while the
   /// first is unacknowledged is a duplicate, not a send, so it must not clear
@@ -285,7 +323,9 @@ class _ThreadComposerState extends State<ThreadComposer> {
     final message = block.isEmpty
         ? typed
         : withMarshalReferenceBlock(typed, block);
-    if (message.trim().isEmpty) return;
+    // A send with only an attachment or a mentioned file still carries them;
+    // the same test the Send button makes.
+    if (message.trim().isEmpty && !_chipsTravel) return;
     widget.onSend?.call();
     _sending = true;
     try {
@@ -340,6 +380,8 @@ class _ThreadComposerState extends State<ThreadComposer> {
               ? widget.view.draftConflict
               : null;
           final connecting = widget.connection?.connecting ?? false;
+          // Nothing to send: no words, no reference, no quote, no chip.
+          final nothingToSend = _nothingToSend;
           if (model.limitedTo case final name? when !model.readOnly) {
             return _LimitedComposer(name: name, model: model);
           }
@@ -402,11 +444,15 @@ class _ThreadComposerState extends State<ThreadComposer> {
                 menuFooter: model.running
                     ? 'Applies from your next message'
                     : null,
-                onSend: model.readOnly || connecting
+                onSend: model.readOnly || connecting || nothingToSend
                     ? null
                     : () => unawaited(_send()),
                 onStop: model.running && !connecting ? model.stop : null,
-                sendBlocked: connecting ? 'Connecting to the agent…' : null,
+                sendBlocked: connecting
+                    ? 'Connecting to the agent…'
+                    : nothingToSend
+                    ? 'Type a message first'
+                    : null,
                 onMode: widget.onMode,
                 onModel: widget.onModel,
                 suggestions: _suggestions(model),

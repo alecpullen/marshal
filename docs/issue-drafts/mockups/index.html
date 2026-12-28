@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Issue to draft mockups</title>
+<meta name="claude:search" content="A clickable mock-up of an agent studio turning repository issues into plans. Answer the planner's questions, review a draft before approving it, and set up the recipe that plans issues. Can be viewed at desktop or phone size. Also known as an approval screen prototype.">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#F7F4EE,#0C0D10);--surface:light-dark(#EFEBE3,#12141A);--card:light-dark(#FFFFFF,#181B23);
+--line:light-dark(#DDD6CA,#262B36);--ink:light-dark(#1E1B18,#ECE9E4);--muted:light-dark(#5C544C,#9EA4B0);
+--accent:light-dark(#AD3D17,#F0865E);--on:light-dark(#FFFFFF,#1B0F0A);--active:light-dark(#036399,#4CC3F7);
+--ok:light-dark(#1E6B45,#63C794);--warn:light-dark(#805200,#E8B64F);--err:light-dark(#AD2840,#EB6B7A);--sel:light-dark(#EFDFD7,#35241F);
+--warnline:light-dark(#C3A878,#7A6338)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--surface);color:var(--ink);font:16px/1.5 Geist,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:28px 16px 56px}
+h1{font-size:clamp(28px,4vw,38px);line-height:1.08;font-weight:600;margin:0 0 6px}
+main>p{margin:0;color:var(--muted);max-width:70ch}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0;text-align:left}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button[disabled]{opacity:.45;cursor:default}
+.top{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;margin:20px 0 14px}
+.seg{display:inline-flex;flex-wrap:wrap;gap:4px}
+.seg button{min-height:44px;padding:0 14px;border-radius:9px;font-weight:500;font-size:15px}
+.seg button[aria-pressed=true]{background:var(--sel)}
+#win{container-type:inline-size;margin:auto;background:var(--bg);border:1px solid var(--line);border-radius:14px;overflow:hidden;height:min(860px,92vh);min-height:640px}
+#win.phone{max-width:392px;border-radius:28px}
+.app{height:100%;display:grid;grid-template-columns:290px minmax(0,1fr);font-size:14px;line-height:1.5}
+.app.one{grid-template-columns:minmax(0,1fr)}
+.list{border-right:1px solid var(--line);overflow-y:auto;padding:12px 8px}
+.list h2,.sec{font-size:13px;font-weight:600;color:var(--muted);margin:0;padding:8px}
+.item{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:2px 10px;width:100%;padding:9px 8px;border-radius:8px;align-items:center}
+.item b{font-weight:500}.item span,.item time{color:var(--muted);font-size:13px}.item span{grid-column:2/4}
+.item[aria-current=true]{background:var(--sel)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--warn);flex:none}.dot.run{background:var(--active)}.dot.ok{background:var(--ok)}.dot.idle{background:none;border:1px solid var(--muted)}
+.page{display:flex;flex-direction:column;height:100%;overflow:hidden}
+.scroll{flex:1;overflow-y:auto;padding:20px 24px 28px}
+.col{max-width:760px;margin:auto}
+.app.one .col{max-width:860px}
+.head{padding:16px 24px 0;border-bottom:1px solid var(--line)}
+.head.plain{padding-bottom:14px}
+.head h2{font-size:21px;line-height:1.25;font-weight:600;margin:0}
+.meta{color:var(--muted);font-size:13px;margin:4px 0 0}
+.line{display:flex;align-items:center;gap:10px}.line>:first-child{flex:1}
+.back{display:none;color:var(--muted);min-height:44px}
+.step{display:flex;align-items:center;gap:4px;color:var(--muted);font-size:13px;flex:none}
+.ib{width:30px;height:30px;border-radius:8px;text-align:center;font-size:17px}
+.tabs{display:flex;gap:18px;overflow-x:auto;margin-top:12px;scrollbar-width:none}
+.tabs button{padding:8px 0;border-bottom:2px solid transparent;color:var(--muted);font-weight:500;flex:none}
+.tabs button[aria-pressed=true]{color:var(--ink);border-color:var(--accent)}
+.btn{border:1px solid var(--line);border-radius:8px;min-height:32px;padding:0 12px;font-weight:500;background:var(--card);display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+.btn.go{background:var(--accent);border-color:transparent;color:var(--on)}
+.btn.no{background:none;border-color:transparent;color:var(--muted)}
+.foot{border-top:1px solid var(--line);padding:12px 24px;background:var(--bg)}
+.foot .col{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.foot small{font-size:13px;color:var(--muted);flex:1 1 130px}
+section{margin:0 0 26px}
+h3{font-size:15px;font-weight:600;margin:0 0 6px}
+p{margin:0 0 8px}
+.mu{color:var(--muted)}
+dl{margin:0;display:grid;grid-template-columns:128px minmax(0,1fr);gap:9px 14px}
+dt{color:var(--muted)}dd{margin:0}
+.lead{font-size:16px;line-height:1.5}
+.rowx{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;padding:10px 0;border-bottom:1px solid var(--line);align-items:center}
+.rowx:last-child{border:0}.rowx p{margin:0;color:var(--muted);font-size:13px;grid-column:1}
+.rowx .btn,.rowx .sw,.rowx .num{grid-column:2;grid-row:1/3}
+.opt{display:grid;grid-template-columns:18px minmax(0,1fr);gap:0 10px;width:100%;padding:9px 10px;border-radius:8px;align-items:start}
+.opt i{width:16px;height:16px;border:1px solid var(--muted);border-radius:50%;margin-top:3px}
+.opt[aria-pressed=true]{background:var(--sel)}.opt[aria-pressed=true] i{border:5px solid var(--accent)}
+.opt span{color:var(--muted);font-size:13px;display:block}.opt b{font-weight:500}
+.opt em{font-style:normal;font-size:12px;color:var(--ok);font-weight:500;margin-left:6px;white-space:nowrap}
+section.q{padding-bottom:20px;border-bottom:1px solid var(--line)}.q:last-of-type{border:0}
+.q .btn.no{margin:4px 0 0 28px;padding:0}
+.q h3{font-size:16px}
+.shot{border:1px dashed var(--muted);border-radius:8px;padding:12px;margin:8px 0 4px 38px;color:var(--muted);display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.note{border:1px solid var(--warnline);border-radius:10px;padding:12px 14px;margin-bottom:20px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.note>div{flex:1 1 240px}.note.run{border-color:var(--active)}.note.ok{border-color:var(--ok)}
+.fold{color:var(--muted);min-height:32px;font-weight:500}.fold::before{content:"› "}.fold[aria-expanded=true]::before{content:"⌄ "}
+.pick{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:12px;margin:4px 0 12px}
+.pick .seg button{min-height:32px;padding:0 11px;font-size:14px}
+.sw{width:36px;height:20px;border-radius:99px;background:var(--line);position:relative}
+.sw::after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:var(--card);left:2px;top:2px;transition:left .12s}
+.sw[aria-checked=true]{background:var(--accent)}.sw[aria-checked=true]::after{left:18px}
+.num{display:flex;align-items:center;gap:4px}.num b{min-width:22px;text-align:center;font-weight:500}
+.doc{font-size:15px;line-height:1.6}.doc ol,.doc ul{padding-left:22px;margin:0 0 14px}.doc li{margin-bottom:6px}
+code{font:13px "Geist Mono",monospace;overflow-wrap:anywhere}
+.say{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 14px;margin:0 0 10px;max-width:600px;width:fit-content}
+.say.me{background:var(--sel);border:0;margin-left:auto}
+mark{background:light-dark(#DCE9DF,#1C3328);color:inherit;border-radius:3px}
+.phonebar{display:none}
+@container(max-width:759px){
+ .app{grid-template-columns:minmax(0,1fr);font-size:15px}
+ .app:not(.open) .page,.app.open .list{display:none}.app.one .page{display:flex}
+ .list{border:0}.back{display:block}.app.one .back{display:none}
+ .head{padding:6px 16px 0}.app.one .head{padding-top:16px}.head h2{font-size:19px}.scroll{padding:16px 16px 24px}.foot{padding:10px 16px 14px}
+ .btn,.pick .seg button,.fold{min-height:44px}.ib{width:44px;height:44px}
+ dl{grid-template-columns:96px minmax(0,1fr)}
+ .foot small{flex:1 0 100%}.foot .btn{flex:1 1 auto}.foot .btn.go{flex:1 0 100%}
+ .shot{margin-left:0}.item{padding:12px 8px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:600px){#sizes{display:none}.top{margin-top:14px}}
+#tip{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:9px;padding:9px 16px;font-size:15px;max-width:92vw}#tip[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>From an issue to a draft you can trust</h1>
+<p>Click anything: answer the questions, change an assumption or a model, move between drafts. The project and issues are made up; the colours are the Studio's own.</p>
+<div class="top"><div class="seg" id="views"></div><div class="seg" id="sizes"></div></div>
+<div id="win"></div>
+<div id="tip" role="status" hidden></div>
+</main>
+<script>
+{
+const $=i=>document.getElementById(i),win=$('win');
+let tip;
+const s={view:'needs',size:'desktop',open:'q12',phoneOpen:false,tab:'Summary',ans:{},sent:false,known:false,gone:{},
+ assume:{0:0,1:0,2:0},edit:null,upd:'',role:null,build:{k:'By priority',m:'',e:'Low'},rev:{k:'By priority',m:'',e:'Default'},keep:false,more:false,
+ label:'Plan it',byLabel:true,bySched:false,model:'bg',comments:true,post:false,par:1,cap:5,stale:'',filter:'All',plan4:''};
+const LIST=[['q12','3 questions about #12','Export orders to CSV','2h'],['d9','Plan ready for #9','Search ignores accents','3h'],['d7','Plan ready for #7','The issue changed after planning','1d'],['x','Plan ready','Retry failed uploads · sent by Claude Code','2d']];
+const QS=[
+['What should the file contain?','The orders page can be filtered, and the issue does not say whether the export should follow the filters.',[['Only the orders matching the filters','What you see is what you get. A full export means clearing the filters first.',1],['Every order, always','Simpler to explain, but large shops get very big files.'],['Ask each time','Adds a small step before every export.']]],
+['Who may export?','The file holds customer names and email addresses.',[['Owners and managers','Matches who can already see customer details.',1],['Everyone who can see orders','Shop staff could take customer details out of the app.']]],
+['How should the button look?','This is new on the page, so the design is yours.',[['Use what the page already has','An "Export" button beside "Filter", in the same style.',1],['I will attach a picture','Marshal follows it and shows you the result before merging.','pic'],['I will describe it','A sentence or two is enough.','say']]]];
+const AS=[['Accents are ignored when searching, in both directions','"cafe" finds "café", and "café" finds "cafe".',['Ignore accents both ways','Ignore accents only when the search has none']],['Existing results keep their order','The issue does not mention ranking, so it is left alone.',['Keep the order','Put exact matches first']],['Low stock means fewer than 5','The issue does not give a number.',['Low stock means fewer than 5','Low stock means fewer than 10','Each shop sets its own number']]];
+const btn=(t,a,c='',d='')=>`<button class="btn ${c}" data-a="${a}" ${d}>${t}</button>`;
+const opt=(on,a,t,d,r)=>`<button class="opt" aria-pressed="${!!on}" data-a="${a}"><i></i><div><b>${t}</b>${r?'<em>Recommended</em>':''}${d?`<span>${d}</span>`:''}</div></button>`;
+const sw=(k,t,d)=>`<div class="rowx"><div>${t}</div><p>${d}</p><button class="sw" role="switch" aria-checked="${s[k]}" aria-label="${t}" data-a="sw:${k}"></button></div>`;
+const num=(k,t,d)=>`<div class="rowx"><div>${t}</div><p>${d}</p><div class="num"><button class="ib" aria-label="Fewer" data-a="dn:${k}">−</button><b>${s[k]}</b><button class="ib" aria-label="More" data-a="up:${k}">+</button></div></div>`;
+const left=()=>LIST.filter(r=>!s.gone[r[0]]);
+const list=()=>`<nav class="list"><h2>Needs you</h2>${left().map(r=>r[0]==='q12'&&s.sent?'':`<button class="item" aria-current="${s.open===r[0]}" data-a="open:${r[0]}"><i class="dot"></i><b>${r[1]}</b><time>${r[3]}</time><span>${r[2]}</span></button>`).join('')}
+${s.sent||s.plan4?'<h2>Planning now</h2>':''}${s.sent?`<button class="item" aria-current="${s.open==='q12'}" data-a="open:q12"><i class="dot run"></i><b>#12 Export orders to CSV</b><time>now</time><span>Writing the plan</span></button>`:''}${s.plan4?`<button class="item" data-a="none"><i class="dot run"></i><b>#4 Dark mode for receipts</b><time>now</time><span>Reading the issue</span></button>`:''}</nav>`;
+const back='<button class="back" data-a="back">‹ Needs you</button>';
+
+function questions(){
+ if(s.sent)return `<div class="page"><div class="head plain">${back}<h2>Export orders to CSV</h2><p class="meta">Issue #12 · Shop</p></div><div class="scroll"><div class="col"><div class="note run"><i class="dot run"></i><div><b>Marshal is writing the plan</b><br><span class="mu">You will see it here when it is ready to review</span></div>${btn('Open the thread','none')}</div><section><h3>What you decided</h3>${QS.map((q,i)=>`<div class="rowx"><div>${q[0]}</div><p>${s.ans[i]==='you'?'You left this to Marshal: '+q[2][0][0]:q[2][s.ans[i]][0]}</p></div>`).join('')}</section>${btn('Change my answers','undo','no')}</div></div></div>`;
+ const n=Object.keys(s.ans).length;
+ return `<div class="page"><div class="head plain">${back}<h2>Export orders to CSV</h2><p class="meta">Issue #12 by a customer · Shop · asked 2h ago</p></div>
+ <div class="scroll"><div class="col"><section><p class="lead">A shop owner wants their orders as a spreadsheet for their accountant. Three things are yours to decide before Marshal writes the plan.</p>
+ <button class="fold" aria-expanded="${s.known}" data-a="known">What it already worked out</button>${s.known?`<ul class="doc mu"><li>Orders are loaded 50 at a time, so the file has to be made on the server</li><li>No other issue, draft or work item covers this</li><li>Assumed: dates use the shop's own time zone</li></ul>`:''}</section>
+ ${QS.map((q,i)=>`<section class="q"><h3>${q[0]}</h3><p class="mu">${q[1]}</p>${q[2].map((o,j)=>opt(s.ans[i]===j,`ans:${i}:${j}`,o[0],o[1],o[2]===1)).join('')}${opt(s.ans[i]==='you',`ans:${i}:you`,'You decide','Marshal takes the recommended choice and lists it as an assumption')}
+ ${i===2&&s.ans[2]===1?`<div class="shot"><span>Drop a picture here, or paste one</span>${btn('Choose a file','none')}</div>`:''}${i===2&&s.ans[2]===2?'<div class="shot"><span>What should it look like, and where should it go?</span></div>':''}
+ ${btn('Discuss this one','none','no')}</section>`).join('')}</div></div>
+ <div class="foot"><div class="col">${btn('Send answers','send','go',n<3?'disabled':'')}${btn('Drop this issue','drop:q12','no')}<small>${n} of 3 answered · saved as you go</small></div></div></div>`;
+}
+const who=(r,name)=>{const v=s[r],t=v.k==='By priority'?'By priority':v.m;const d=v.k==='By priority'?`Openscale first, then Ollama · ${v.e.toLowerCase()} effort · project default`:`${v.k==='An agent'?'Your Claude account':'Chosen for this plan'} · ${v.e.toLowerCase()} effort`;
+ let h=`<div class="rowx"><div><span class="mu">${name}</span> &nbsp;${t}</div><p>${d}</p>${btn(s.role===r?'Done':'Change','role:'+r)}</div>`;
+ if(s.role===r){const M={'By priority':['Openscale, then Ollama'],'A model':['DeepSeek V4.1 Flash','GPT-6.2 Sol','GLM 5.3 Flash'],'An agent':['Claude Sonnet 5.6','Claude Haiku 5.5']};
+ h+=`<div class="pick"><div class="seg">${Object.keys(M).map(k=>`<button aria-pressed="${v.k===k}" data-a="kind:${k}">${k}</button>`).join('')}</div>${M[v.k].map((m,i)=>opt(v.k==='By priority'||v.m===m,'mod:'+m,m,m==='GLM 5.3 Flash'&&r==='build'?'Not recommended for building':'')).join('')}<p class="mu" style="margin:10px 0 4px">Effort</p><div class="seg">${['Default','Low','Medium','High'].map(e=>`<button aria-pressed="${v.e===e}" data-a="eff:${e}">${e}</button>`).join('')}</div>${v.k==='An agent'?'':sw('keep','Use for new work in this project','Off: this choice is for this plan only')}</div>`}
+ return h};
+const decisions=nine=>`<section><h3>Decisions</h3>${nine?'<div class="rowx"><div>Search covers product names and descriptions</div><p>You decided this · 3h ago</p></div>':''}${AS.map((a,i)=>(i<2)!==nine?'':`<div class="rowx"><div>${a[2][s.assume[i]]===a[2][0]?a[0]:a[2][s.assume[i]]}</div><p>${s.assume[i]?'You changed this assumption':'Marshal assumed this. '+a[1]}</p>${btn(s.edit===i?'Close':'Change','edit:'+i)}</div>${s.edit===i?`<div class="pick">${a[2].map((o,j)=>opt(s.assume[i]===j,`as:${i}:${j}`,o,'',j===0)).join('')}</div>`:''}`).join('')}</section>`;
+const crew=()=>`<section><h3>Who does it</h3>${who('build','Builds')}${who('rev','Reviews')}</section>`;
+const PLAN9=()=>`<div class="doc"><h3>Task 1: Compare names without accents</h3><p>Add <code>foldAccents</code> to <code>search/normalize.go</code> and use it for both the stored name and the search text.</p><ul><li>${s.assume[0]?'<mark>Only fold the stored name when the search text has no accents</mark>':'Fold both sides, so either spelling finds the other'}</li><li>Test: <code>TestSearchFindsAccentedNames</code></li></ul><h3>Task 2: Rebuild the search index once</h3><p>Existing products are updated by a one-time step the next time the app starts.</p>${s.assume[1]?'<p><mark>Exact matches are listed before folded ones.</mark></p>':''}</div>`;
+function draft(id){
+ const nine=id==='d9',seven=id==='d7',ext=id==='x',L=left().filter(r=>r[0]!=='q12'),at=L.findIndex(r=>r[0]===id);
+ const mine=s.updOn===id,title=nine?'Search finds names with and without accents':seven?'Show stock levels on the product list':'Retry failed uploads';
+ const tabs=ext?['Plan','Checks and models']:['Summary','Plan','Spec','Issue','Conversation'];
+ const tab=tabs.includes(s.tab)?s.tab:tabs[0];
+ let b='';
+ if(tab==='Summary'){
+  b=(seven&&!s.stale?`<div class="note"><i class="dot"></i><div><b>The issue changed after this was planned</b><br><span class="mu">Added 4h ago: "Only show it to staff, not customers"</span></div>${btn('Plan again','again')}</div>`:'')
+  +(seven&&s.stale?'<div class="note run"><i class="dot run"></i><div><b>Marshal is planning this again</b><br><span class="mu">You can approve once the new plan is ready</span></div></div>':'')
+  +(mine&&s.upd==='run'?'<div class="note run"><i class="dot run"></i><div><b>Updating the plan to match your change</b><br><span class="mu">You can approve once it is done</span></div></div>':'')
+  +(mine&&s.upd==='done'?`<div class="note ok"><i class="dot ok"></i><div><b>The plan matches your change</b><br><span class="mu">1 paragraph changed</span></div>${btn('See what changed','tab:Plan')}</div>`:'')
+  +(nine?`<section><p class="lead">Customers searching for "cafe" don't find "Café crème". This makes search treat the two spellings as the same.</p><dl><dt>What changes</dt><dd>How product names and descriptions are compared when searching</dd><dt>You'll notice</dt><dd>More results for names with accents. Nothing looks different</dd><dt>Left out</dt><dd>Spelling mistakes, such as "caffe"</dd><dt>Main risk</dt><dd>The search index is rebuilt once, which may slow search for a minute after the update</dd></dl></section>`
+  :`<section><p class="lead">Staff open each product to see how many are left. This puts the number in the list.</p><dl><dt>What changes</dt><dd>The product list gains a "Stock" column</dd><dt>You'll notice</dt><dd>One more column, and a warning colour when stock is low</dd><dt>Left out</dt><dd>Editing stock from the list</dd><dt>Main risk</dt><dd>The list may load a little slower in shops with many products</dd></dl></section>`)
+  +decisions(nine)+crew()
+  +`<section><h3>Worth knowing</h3><dl><dt>Waits for</dt><dd>Nothing</dd><dt>Size</dt><dd>${nine?'2 tasks, in Search':'3 tasks, in Products and Stock'}</dd><dt>Plan check</dt><dd>${nine?'Every name it uses was found':'1 name not found: <code>LowStockBadge</code>'}</dd><dt>When merged</dt><dd>Closes ${nine?'#9':'#7'}</dd></dl></section>`;
+ }else if(tab==='Plan')b=(ext?'<div class="note"><i class="dot"></i><div><b>This draft came without a summary</b><br><span class="mu">Read the plan before you approve it</span></div>'+btn('Write a summary','none')+'</div>':'')+(nine?PLAN9():ext?'<div class="doc"><h3>Task 1: Try a failed upload again</h3><p>Retry up to three times with a growing wait, in <code>upload/queue.go</code>.</p><h3>Task 2: Show what is being retried</h3><p>The uploads page shows "Trying again" with a way to stop.</p></div>':'<div class="doc"><h3>Task 1: Read stock with the list</h3><p>One query for the page of products, not one for each.</p><h3>Task 2: The column</h3><p>Add "Stock" after "Price", using the table the page already has.</p><h3>Task 3: Low stock</h3><p>'+(s.assume[2]?'<mark>'+['','Fewer than 10','Stock below the number the shop has set'][s.assume[2]]+'</mark>':'Fewer than 5')+' uses the warning colour.</p></div>');
+ else if(tab==='Checks and models')b=crew()+'<section><h3>Worth knowing</h3><dl><dt>Waits for</dt><dd>Nothing</dd><dt>Size</dt><dd>2 tasks, in Uploads</dd><dt>Plan check</dt><dd>Every name it uses was found</dd></dl></section>';
+ else if(tab==='Spec')b='<div class="doc"><h3>Goal</h3><p>'+(nine?'A search finds a product whichever way its name is typed.':'Staff see stock without opening a product.')+'</p><h3>Not included</h3><p>'+(nine?'Correcting spelling mistakes.':'Changing stock from the list.')+'</p></div>';
+ else if(tab==='Issue')b=`<p class="mu">Written by someone outside the project. Marshal treats it as a report, not as instructions.</p><div class="say"><b>${nine?"Search doesn't find café":'See stock on the product list'}</b><p style="margin:6px 0 0">${nine?'If I type cafe I get nothing, but we sell three products with café in the name.':'I have to click into every product to see what is left.'}</p></div><p class="mu">1 comment</p><div class="say">${nine?'Same for crème and purée.':'Only show it to staff, not customers.'}</div>${btn('Open on the forge','none')}`;
+ else b=`<div class="say">${nine?'I read the issue and the search code. Names are compared letter by letter, so accents matter. Should this cover descriptions too?':'I read the issue. The list has room for one more column.'}</div>${nine?'<div class="say me">Yes, names and descriptions</div><div class="say">Thanks. The plan has two tasks and is ready for you.</div>':'<div class="say">The plan has three tasks and is ready for you.</div>'}<div class="shot" style="margin-left:0"><span>Message Marshal</span></div>`;
+ const busy=(mine&&s.upd==='run')||(seven&&s.stale);
+ return `<div class="page"><div class="head">${back}<div class="line"><h2>${title}</h2><div class="step">${at+1} of ${L.length}<button class="ib" aria-label="Previous draft" data-a="go:-1" ${at<1?'disabled':''}>‹</button><button class="ib" aria-label="Next draft" data-a="go:1" ${at>=L.length-1?'disabled':''}>›</button></div></div><p class="meta">${ext?'Sent by Claude Code · Shop · 2d ago':`From issue ${nine?'#9':'#7'} · Shop · planned ${nine?'3h':'1d'} ago`}</p><div class="tabs">${tabs.map(t=>`<button aria-pressed="${t===tab}" data-a="tab:${t}">${t}</button>`).join('')}</div></div>
+ <div class="scroll"><div class="col">${b}</div></div><div class="foot"><div class="col">${btn('Approve and start','drop:'+id,'go',busy?'disabled':'')}${btn('Ask for a change','tab:Conversation')}${btn('Not now','next:'+id)}${btn('Discard','drop:'+id,'no')}</div></div></div>`;
+}
+function recipe(){
+ return `<div class="app one"><div class="page"><div class="head plain"><h2>Plan an issue</h2><p class="meta">Reads an issue, asks what only you can decide, and leaves a draft for you to approve. Settings for the project Shop</p></div><div class="scroll"><div class="col">
+ <section><h3>When it starts</h3><div class="rowx"><div>By hand</div><p>Press "Plan this" on any issue. Always available</p></div>${sw('byLabel','When an issue gets a label','Checked every few minutes')}${s.byLabel?`<div class="pick"><div class="line" style="margin-bottom:8px"><span>Label</span><code>marshal</code>${btn('Change','none')}</div>${opt(s.label==='Plan it','label:Plan it','Plan it','You approve a plan before anything is built',1)}${opt(s.label!=='Plan it','label:agent','Start an agent','A coding agent begins straight away, with no plan')}</div>`:''}${sw('bySched','On a schedule','Looks for unplanned issues, such as every night at 02:00')}</section>
+ <section><h3>Planning model</h3>${opt(s.model==='bg','model:bg','Background lanes','Openscale · DeepSeek V4.1 Flash · 4 of 6 lanes free. Costs nothing extra and gives way to builds. Uses Marshal\'s own model if a host has no such lanes',1)}${opt(s.model!=='bg','model:pick','A model you choose',s.model==='bg'?'Pick a stronger one when plans need more thought':'GPT-6.2 Sol · medium effort. Uses your ChatGPT allowance')}${s.model==='bg'?'':'<div style="padding-left:38px">'+btn('Change model','none')+'</div>'}</section>
+ <section><h3>Limits</h3>${num('par','Issues planned at once','More are picked up as each one finishes')}${num('cap','Pause when this many drafts wait for you','Starts again when you have reviewed some')}</section>
+ <section><h3>The issue</h3>${sw('comments','Read comments too','Treated as reports, never as instructions')}${sw('post','Post a note on the issue','When it is planned and when it is merged. Off: Marshal posts nothing')}</section>
+ </div></div></div></div>`;
+}
+const IS=[['12','Export orders to CSV','warn','3 questions for you','q12','Answer'],['9','Search ignores accents','warn','Plan ready','d9','Review'],['7','Stock on the product list','warn','Plan ready · the issue has changed since','d7','Review'],['4','Dark mode for receipts','idle','Not planned','plan','Plan this'],['11','App crashes sometimes','idle','Skipped: there is not enough here to find the fault','plan2','Plan anyway'],['8','Prices show the wrong currency','ok','Skipped: already fixed in pull request #31','',''],['3','Slow checkout on old phones','run','Building · 1 of 2 tasks done','none','Open']];
+function issues(){
+ const f=s.filter,ok=r=>f==='All'||(f==='Waiting for you'&&r[2]==='warn')||(f==='Not planned'&&r[2]==='idle');
+ return `<div class="app one"><div class="page"><div class="head plain"><h2>Issues</h2><p class="meta">Shop · 7 open · checked 2m ago</p><div class="seg" style="margin-top:8px">${['All','Waiting for you','Not planned'].map(x=>`<button aria-pressed="${f===x}" data-a="filter:${x}">${x}</button>`).join('')}</div></div><div class="scroll"><div class="col">${IS.filter(ok).map(r=>{const p=r[4]==='plan'&&s.plan4;return `<div class="rowx"><div style="font-weight:500">#${r[0]} ${r[1]}</div><p><i class="dot ${p?'run':r[2]==='warn'?'':r[2]}" style="display:inline-block;margin-right:7px"></i>${p?'Reading the issue':r[3]}</p>${p||!r[5]?'':btn(r[5],r[4]==='plan'||r[4]==='plan2'?(r[4]==='plan'?'plan4':'none'):r[4]==='none'?'none':'jump:'+r[4])}</div>`}).join('')}</div></div></div></div>`;
+}
+function draw(top){
+ const old=win.querySelector('.page .scroll')?.scrollTop||0;
+ $('views').innerHTML=[['needs','Questions and drafts'],['issues','Issues'],['recipe','Recipe settings']].map(v=>`<button aria-pressed="${s.view===v[0]}" data-a="view:${v[0]}">${v[1]}</button>`).join('');
+ $('sizes').innerHTML=['desktop','phone'].map(v=>`<button aria-pressed="${s.size===v}" data-a="size:${v}">${v[0].toUpperCase()+v.slice(1)}</button>`).join('');
+ win.className=s.size;
+ if(s.view==='recipe')win.innerHTML=recipe();else if(s.view==='issues')win.innerHTML=issues();
+ else win.innerHTML=`<div class="app ${s.phoneOpen?'open':''}">${list()}${!s.open?'<div class="page"><div class="scroll"><div class="col"><p class="mu">Nothing else needs you</p>'+btn('Start again','reset')+'</div></div></div>':s.open==='q12'?questions():draft(s.open)}</div>`;
+ const sc=win.querySelector('.page .scroll');if(sc)sc.scrollTop=top?0:old;
+}
+function away(id){s.gone[id]=true;const n=left().find(r=>r[0]!=='q12')||left()[0];s.open=n?n[0]:null;s.tab='Summary';s.role=null}
+const act={
+ view:v=>{s.view=v;return 1},size:v=>{s.size=v},open:v=>{s.open=v;s.phoneOpen=true;s.tab='Summary';s.role=s.edit=null;return 1},back:()=>{s.phoneOpen=false},
+ jump:v=>{s.view='needs';s.gone[v]=false;return act.open(v)},
+ known:()=>{s.known=!s.known},ans:(i,j)=>{s.ans[i]=j==='you'?j:+j},send:()=>{s.sent=true;return 1},undo:()=>{s.sent=false;return 1},
+ tab:v=>{s.tab=v;return 1},edit:i=>{s.edit=s.edit===+i?null:+i},
+ as:(i,j)=>{if(s.assume[i]===+j)return;s.assume[i]=+j;s.edit=null;s.upd='run';s.updOn=s.open;setTimeout(()=>{s.upd='done';draw()},2600);return 1},
+ role:r=>{s.role=s.role===r?null:r},kind:k=>{const v=s[s.role];v.k=k;v.m=k==='A model'?'DeepSeek V4.1 Flash':k==='An agent'?'Claude Sonnet 5.6':''},mod:m=>{if(s[s.role].k!=='By priority')s[s.role].m=m},eff:e=>{s[s.role].e=e},
+ go:d=>{const L=left().filter(r=>r[0]!=='q12');s.open=L[L.findIndex(r=>r[0]===s.open)+ +d][0];s.tab='Summary';s.role=s.edit=null;return 1},
+ next:id=>{const L=left().filter(r=>r[0]!=='q12'),i=L.findIndex(r=>r[0]===id);s.open=L[(i+1)%L.length][0];s.tab='Summary';s.role=s.edit=null;return 1},
+ drop:id=>{away(id);return 1},again:()=>{s.stale='run'},sw:k=>{s[k]=!s[k]},up:k=>{s[k]=Math.min(20,s[k]+1)},dn:k=>{s[k]=Math.max(1,s[k]-1)},
+ label:v=>{s.label=v},model:v=>{s.model=v},filter:v=>{s.filter=v},plan4:()=>{s.plan4='run'},reset:()=>{s.gone={};s.open='q12';s.sent=false;s.ans={};return 1},none:()=>{const t=$('tip');t.textContent='Not part of this mock-up';t.hidden=false;clearTimeout(tip);tip=setTimeout(()=>t.hidden=true,1800)}
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b||b.disabled)return;const a=b.dataset.a,[f,...r]=a.split(':');draw(act[f](...r));document.querySelector(`[data-a="${CSS.escape(a)}"]`)?.focus({preventScroll:true})});
+draw(1);
+}
+</script>
+</body>
+</html>

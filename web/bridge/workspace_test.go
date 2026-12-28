@@ -845,12 +845,27 @@ func TestMCPProjectRemoveRevokesAndReregisterGetsNewID(t *testing.T) {
 	}
 
 	// The revocation is part of the removal's own save, not a later one.
+	// The removed record keeps the id for adding the project back, but no
+	// grant or registered identity names it.
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), appID) {
-		t.Fatalf("the workspace still references the removed project's id: %s", raw)
+	var stored workspaceFile
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range stored.Clients {
+		for _, g := range c.FactoryGrants {
+			if g.ProjectID == appID {
+				t.Fatalf("the workspace still grants the removed project's id: %s", raw)
+			}
+		}
+	}
+	for _, id := range stored.ProjectIdentities {
+		if id.ID == appID {
+			t.Fatalf("the workspace still lists the removed project's identity: %s", raw)
+		}
 	}
 	reloaded := NewWorkspace(path)
 	if _, err := reloaded.Load(); err != nil {
@@ -860,8 +875,8 @@ func TestMCPProjectRemoveRevokesAndReregisterGetsNewID(t *testing.T) {
 		t.Fatal("the grant survived a restart")
 	}
 
-	// Registering the project again mints a new ID, and no stale authority
-	// attaches to it.
+	// Adding the project back restores its ID, and no stale authority
+	// attaches to it: grants were revoked for good.
 	if err := reloaded.AddProject("/srv/app"); err != nil {
 		t.Fatal(err)
 	}
@@ -869,11 +884,11 @@ func TestMCPProjectRemoveRevokesAndReregisterGetsNewID(t *testing.T) {
 	if !ok {
 		t.Fatal("re-registration minted no identity")
 	}
-	if fresh == appID {
-		t.Fatalf("re-registration reused the removed id %q", fresh)
+	if fresh != appID {
+		t.Fatalf("adding the project back gave it id %q, want the restored %q", fresh, appID)
 	}
 	if _, ok := reloaded.FactoryGrant("c1", fresh); ok {
-		t.Fatal("a stale grant attached to the new identity")
+		t.Fatal("a stale grant attached to the restored identity")
 	}
 	if st, ok := reloaded.FactoryGrant("c1", libID); !ok || st.Grant.ApprovalAuthority != "standing" {
 		t.Fatalf("re-registration disturbed another project's grant: %+v", st)
@@ -1231,5 +1246,128 @@ func TestWorkspaceMigratesLegacyWatchRerouteRule(t *testing.T) {
 		if rule.Reroute.Role != "" || rule.Reroute.Preset != "" {
 			t.Fatalf("%s: legacy fields survived the load: %+v", tc.watch, *rule.Reroute)
 		}
+	}
+}
+
+func TestAddingARemovedProjectBackKeepsItsIDAndSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	w := NewWorkspace(path)
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddProject("/home/u/repo"); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := w.ProjectID("/home/u/repo")
+	if !ok {
+		t.Fatal("no identity minted")
+	}
+	want := ProjectSettings{Workspace: "svc@2", ShipTarget: "push"}
+	if err := w.PutProjectSettings("/home/u/repo", want); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RemoveProject("/home/u/repo"); err != nil {
+		t.Fatalf("RemoveProject: %v", err)
+	}
+	if _, ok := w.ProjectID("/home/u/repo"); ok {
+		t.Fatal("a removed project still exposes its id")
+	}
+	removed := w.RemovedProjects()
+	if len(removed) != 1 || removed[0].Root != "/home/u/repo" || removed[0].ID != id || removed[0].Settings == nil || removed[0].Settings.Workspace != "svc@2" {
+		t.Fatalf("RemovedProjects = %+v", removed)
+	}
+	// The record survives a reload too.
+	reloaded := NewWorkspace(path)
+	if _, err := reloaded.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.RemovedProjects(); len(got) != 1 || got[0].ID != id {
+		t.Fatalf("removed projects after reload = %+v", got)
+	}
+	if err := reloaded.AddProject("/home/u/repo"); err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+	if got, ok := reloaded.ProjectID("/home/u/repo"); !ok || got != id {
+		t.Fatalf("restored id = (%q, %v), want %q", got, ok, id)
+	}
+	if ps := reloaded.ProjectSettingsFor("/home/u/repo"); ps.Workspace != "svc@2" || ps.ShipTarget != "push" {
+		t.Fatalf("restored settings = %+v", ps)
+	}
+	if got := reloaded.RemovedProjects(); len(got) != 0 {
+		t.Fatalf("added-back project is still recorded as removed: %+v", got)
+	}
+	// And the restored state is on disk for the next start.
+	final := NewWorkspace(path)
+	if _, err := final.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := final.ProjectID("/home/u/repo"); !ok || got != id {
+		t.Fatalf("id after restart = (%q, %v), want %q", got, ok, id)
+	}
+	if ps := final.ProjectSettingsFor("/home/u/repo"); ps.Workspace != "svc@2" {
+		t.Fatalf("settings after restart = %+v", ps)
+	}
+}
+
+func TestAddingARemovedProjectBackDoesNotRestoreAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	w := NewWorkspace(path)
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddProject("/srv/app"); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := w.ProjectID("/srv/app")
+	if err := w.PutClient(MCPClient{
+		ID: "c1", Name: "claude-code", TokenHash: "hash", OwnerID: DefaultOwnerID,
+		FactoryGrants: []MCPFactoryProjectGrant{{ProjectID: id, Read: true, CreateDraft: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RemoveProject("/srv/app"); err != nil {
+		t.Fatalf("RemoveProject: %v", err)
+	}
+	if err := w.AddProject("/srv/app"); err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+	if got, ok := w.ProjectRootByID(id); !ok || got != "/srv/app" {
+		t.Fatalf("restored id resolves to (%q, %v)", got, ok)
+	}
+	if _, ok := w.FactoryGrant("c1", id); ok {
+		t.Fatal("a grant was restored with the project")
+	}
+	if len(w.Clients()) != 1 || len(w.Clients()[0].FactoryGrants) != 0 {
+		t.Fatalf("client grants after restore = %+v", w.Clients())
+	}
+}
+
+func TestRegisteringARemovedProjectLeavesItRemoved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	w := NewWorkspace(path)
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddProject("/home/u/repo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RemoveProject("/home/u/repo"); err != nil {
+		t.Fatalf("RemoveProject: %v", err)
+	}
+	if err := w.RegisterProject("/home/u/repo"); err != nil {
+		t.Fatalf("RegisterProject: %v", err)
+	}
+	if got := w.Projects(); len(got) != 0 {
+		t.Fatalf("RegisterProject listed a removed root: %v", got)
+	}
+	if got := w.RemovedProjects(); len(got) != 1 || got[0].Root != "/home/u/repo" {
+		t.Fatalf("removed record changed: %+v", got)
+	}
+	// Registering a root that was never removed lists it as AddProject does.
+	if err := w.RegisterProject("/home/u/other"); err != nil {
+		t.Fatalf("RegisterProject on a fresh root: %v", err)
+	}
+	if got := w.Projects(); len(got) != 1 || got[0] != "/home/u/other" {
+		t.Fatalf("Projects() = %v, want the registered root", got)
 	}
 }

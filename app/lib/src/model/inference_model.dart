@@ -279,7 +279,10 @@ class InferenceProvider {
         resets.add('$article$label $when');
       }
     }
-    if (resets.isNotEmpty) out.add(resets.join(', '));
+    if (resets.isNotEmpty) {
+      final share = shareWords(this, now);
+      out.add(share.isNotEmpty ? share : resets.join(', '));
+    }
     if (unlimited) {
       final slower = lanes > 0 ? working - lanes : 0;
       out.add(
@@ -342,6 +345,10 @@ String _untilWords(DateTime reset, DateTime now) {
   final when = resetWhen(reset, now);
   return when.startsWith('on ') ? when.substring(3) : when;
 }
+
+/// The day [day]'s window resets, worded without its preposition: "Monday".
+String shareUntilWords(ProviderDay day, DateTime now) =>
+    _untilWords(_shareResetAt(day, now), now);
 
 /// The one sentence under a provider with a share, "" when it is off.
 String shareWords(InferenceProvider provider, DateTime now) {

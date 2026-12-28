@@ -45,6 +45,7 @@ class ProviderReading {
     this.notes = const [],
     this.warnNote = false,
     this.actions = const [],
+    this.failure,
     this.problem,
   });
 
@@ -71,6 +72,10 @@ class ProviderReading {
   /// What can be done about today's share, under the notes. The first is a
   /// plain button and the rest are quiet.
   final List<StateAction> actions;
+
+  /// Why the last choice about today's share was refused, in `err` under the
+  /// actions.
+  final String? failure;
 
   /// Why the newest read failed, beside the last good reading.
   final String? problem;
@@ -153,10 +158,18 @@ class ProviderBlock extends StatelessWidget {
             children: [
               for (final (i, action) in reading.actions.indexed)
                 i == 0
-                    ? Btn(action.label, onTap: action.onTap)
+                    ? Btn(
+                        action.label,
+                        onTap: action.enabled ? action.onTap : null,
+                        reason: action.enabled ? null : 'Sending\u2026',
+                      )
                     : _QuietAction(action),
             ],
           ),
+        ],
+        if (reading.failure case final failure? when failure.isNotEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text(failure, style: e.small.tint(e.err)),
         ],
         if (problem != null && problem.isNotEmpty) ...[
           const SizedBox(height: Space.s8),
@@ -182,7 +195,7 @@ class ProviderBlock extends StatelessWidget {
           Expanded(child: mid),
           const SizedBox(width: Space.s8),
           SizedBox(
-            width: scaler.scale(Space.s32 + Space.s12),
+            width: scaler.scale(Space.s32 * 2),
             child: Text(
               value,
               textAlign: TextAlign.end,
@@ -207,7 +220,7 @@ class _QuietAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     return Press(
-      onTap: action.onTap,
+      onTap: action.enabled ? action.onTap : null,
       builder: (context, state) => Container(
         constraints: const BoxConstraints(minHeight: Sizes.control),
         padding: const EdgeInsets.symmetric(horizontal: Space.s12),

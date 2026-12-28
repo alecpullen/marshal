@@ -5,32 +5,113 @@ import 'package:flutter/services.dart';
 import '../../model/inference_model.dart';
 import '../kit/kit.dart';
 
+/// One day as [ShareWeek] draws it, from the model's figure.
+ShareDay shareDayOf(ShareDayFigure figure) => ShareDay(
+  label: figure.label,
+  value: figure.value,
+  tip: figure.tip,
+  today: figure.today,
+  later: figure.later,
+  limit: figure.limit,
+);
+
+/// The actions a provider with a daily share offers, and what each choice
+/// sends to the host.
+List<StateAction> shareActions(
+  InferenceProvider provider,
+  DateTime now, {
+  required ValueChanged<String> onChoose,
+  bool enabled = true,
+}) {
+  final day = provider.day;
+  if (day == null || !day.on) return const [];
+  if (day.ignored ?? false) {
+    return [
+      StateAction(
+        'Go back to the daily share',
+        onTap: () => onChoose('back'),
+        enabled: enabled,
+      ),
+    ];
+  }
+  if (!provider.sharing) return const [];
+  return [
+    if (day.used || (day.added ?? 0) > 0)
+      StateAction(
+        'Use more today',
+        onTap: () => onChoose('more'),
+        enabled: enabled,
+      ),
+    StateAction(
+      'Ignore until ${shareUntilWords(day, now)}',
+      onTap: () => onChoose('ignore'),
+      enabled: enabled,
+    ),
+  ];
+}
+
 /// What the panel and the page draw of one provider. [host] is written beside
 /// the name when more than one host is in view.
 ProviderReading providerReading(
   InferenceProvider provider,
   DateTime now, {
   String host = '',
-}) => ProviderReading(
-  name: host.isEmpty ? provider.name : '${provider.name} \u00B7 $host',
-  tag: provider.tag,
-  bars: [
-    for (final window in provider.windows)
+  List<StateAction> actions = const [],
+  String? failure,
+}) {
+  final day = provider.day;
+  final sharing = provider.sharing;
+  final window = day?.window.toLowerCase() ?? '';
+  final bars = <ProviderBar>[];
+  var todayDrawn = false;
+  ProviderBar todayBar() {
+    todayDrawn = true;
+    return ProviderBar(
+      label: 'Today',
+      fraction: day!.today,
+      tone: day.used ? Status.needsYou : null,
+      value:
+          '${(day.today.clamp(0.0, 1.0) * 100).round()}/'
+          '${(day.room.clamp(0.0, 1.0) * 100).round()}%',
+    );
+  }
+
+  for (final w in provider.windows) {
+    final planWindow = window.isNotEmpty && w.label.toLowerCase() == window;
+    if (planWindow && sharing && !todayDrawn) bars.add(todayBar());
+    bars.add(
       ProviderBar(
-        label: window.label.isEmpty
+        label: w.label.isEmpty
             ? 'Plan'
-            : '${window.label[0].toUpperCase()}${window.label.substring(1)}',
-        fraction: window.used,
-        tone: window.atLimit
+            : '${w.label[0].toUpperCase()}${w.label.substring(1)}',
+        fraction: w.used,
+        tone: w.atLimit
             ? Status.failed
-            : (window.nearLimit ? Status.needsYou : null),
+            : (w.nearLimit ? Status.needsYou : null),
+        mark: planWindow && sharing
+            ? (w.used - day!.today + day.room).clamp(0.0, 1.0)
+            : null,
       ),
-  ],
-  lanes: provider.lanes,
-  lanesBusy: provider.working,
-  notes: provider.notes(now),
-  problem: provider.error,
-);
+    );
+  }
+  if (sharing && !todayDrawn && day != null) bars.add(todayBar());
+  return ProviderReading(
+    name: host.isEmpty ? provider.name : '${provider.name} \u00B7 $host',
+    tag: provider.tag,
+    bars: bars,
+    lanes: provider.lanes,
+    lanesBusy: provider.working,
+    days: [
+      if (day != null)
+        for (final figure in shareDays(day, now)) shareDayOf(figure),
+    ],
+    notes: provider.notes(now),
+    warnNote: provider.shareUsed,
+    actions: actions,
+    failure: failure,
+    problem: provider.error,
+  );
+}
 
 /// The bar's gauge button and the *Inference* panel it opens: a card under the
 /// button on a wide window, a sheet on a phone.
@@ -72,11 +153,37 @@ class InferenceButton extends StatefulWidget {
 class _InferenceButtonState extends State<InferenceButton> {
   final _controller = MenuController();
   final _panel = FocusScopeNode(debugLabel: 'Inference');
+  final _share = ValueNotifier<int>(0);
+  final _shareFailures = <String, String>{};
+  String? _sendingShare;
 
   @override
   void dispose() {
     _panel.dispose();
+    _share.dispose();
     super.dispose();
+  }
+
+  static String _keyOf(InferenceProvider p) => '${p.host}/${p.id}';
+
+  Future<void> _chooseShare(InferenceProvider provider, String action) async {
+    final key = _keyOf(provider);
+    setState(() {
+      _sendingShare = key;
+      _shareFailures.remove(key);
+    });
+    _share.value++;
+    final failure = await widget.model.chooseShare(
+      provider.host,
+      provider.id,
+      action,
+    );
+    if (!mounted) return;
+    setState(() {
+      _sendingShare = null;
+      if (failure != null) _shareFailures[key] = failure;
+    });
+    _share.value++;
   }
 
   InferencePanel _content({
@@ -102,7 +209,18 @@ class _InferenceButtonState extends State<InferenceButton> {
       maxHeight: maxHeight,
       providers: [
         for (final p in used)
-          providerReading(p, model.now, host: hosts.length > 1 ? p.host : ''),
+          providerReading(
+            p,
+            model.now,
+            host: hosts.length > 1 ? p.host : '',
+            actions: shareActions(
+              p,
+              model.now,
+              enabled: _sendingShare != _keyOf(p),
+              onChoose: (action) => unawaited(_chooseShare(p, action)),
+            ),
+            failure: _shareFailures[_keyOf(p)],
+          ),
       ],
       unused: [
         for (final p in all)
@@ -130,7 +248,7 @@ class _InferenceButtonState extends State<InferenceButton> {
       unawaited(
         Sheet.showLive<void>(
           context,
-          listenable: widget.model,
+          listenable: Listenable.merge([widget.model, _share]),
           build: (context) => Sheet(
             title: 'Inference',
             child: _content(
@@ -182,7 +300,7 @@ class _InferenceButtonState extends State<InferenceButton> {
                     _controller.close,
               },
               child: ListenableBuilder(
-                listenable: widget.model,
+                listenable: Listenable.merge([widget.model, _share]),
                 builder: (context, _) => _content(
                   framed: true,
                   maxHeight: room,

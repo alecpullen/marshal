@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
+import 'package:marshal_app/src/model/inference_model.dart';
 import 'package:marshal_app/src/model/order_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/settings/inference_section.dart';
@@ -454,6 +455,104 @@ void main() {
       find.text('None of your providers lists a decision model yet.'),
       findsOneWidget,
     );
+  });
+
+  group('spread the week out', () {
+    Future<(OrderModel, _QuickBridge)> orderOver(DateTime now) async {
+      final bridge = _QuickBridge(models: inferenceModels);
+      final order = OrderModel(
+        client: BridgeClient(bridge),
+        host: 'local',
+        projects: () => ['/home/u/marshal'],
+      );
+      await order.load();
+      return (order, bridge);
+    }
+
+    Future<void> pumpShare(
+      WidgetTester tester,
+      InferenceModel model,
+      OrderModel order,
+    ) async {
+      final usage = usageFixture(now);
+      addTearDown(model.dispose);
+      addTearDown(usage.dispose);
+      addTearDown(order.dispose);
+      model.tab.value = 1;
+      await pumpKit(
+        tester,
+        SizedBox(
+          width: 1000,
+          height: 2400,
+          child: InferenceSection(
+            model: model,
+            usage: usage,
+            order: order,
+            host: 'local',
+          ),
+        ),
+        width: 1100,
+        height: 2500,
+      );
+    }
+
+    testWidgets('a switch saves the provider\'s daily share', (tester) async {
+      final shareNow = DateTime(2026, 12, 15, 12);
+      final model = inferenceFixture(
+        shareNow,
+        plans: inferencePlans(
+          shareNow,
+          day: shareDayFixture(used: true, daysLeft: 6),
+        ),
+      );
+      final (order, bridge) = await orderOver(shareNow);
+      await pumpShare(tester, model, order);
+      expect(find.text('Spread the week out'), findsOneWidget);
+      expect(
+        find.text(
+          'Work uses a day\u2019s share at most, then goes to the next '
+          'provider. Work that is already running finishes.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Off: a busy day can use the whole week'), findsWidgets);
+      await tester.tap(find.byTooltip('Spread the week out for Ollama Cloud'));
+      await tester.pumpAndSettle();
+      expect(
+        bridge.stored.providerBudgets!['ollama-cloud']!.dailyShare,
+        isTrue,
+      );
+      expect(find.text('On: about 15% of the week today'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Urgent work may go over'));
+      await tester.pumpAndSettle();
+      expect(bridge.stored.urgentKeepsShare, isTrue);
+    });
+
+    testWidgets('the section is absent without a week or a month', (
+      tester,
+    ) async {
+      final model = inferenceFixture(now);
+      final (order, _) = await orderOver(now);
+      await pumpShare(tester, model, order);
+      expect(find.text('Spread the week out'), findsNothing);
+      expect(find.text('Urgent work may go over'), findsNothing);
+    });
+
+    testWidgets('the priority rule names providers without a daily share', (
+      tester,
+    ) async {
+      final model = inferenceFixture(now);
+      final (order, _) = await orderOver(now);
+      await pumpShare(tester, model, order);
+      expect(
+        find.text(
+          'For providers without a daily share: normal and low work stops at '
+          'this much of the week',
+        ),
+        findsOneWidget,
+      );
+    });
   });
 }
 

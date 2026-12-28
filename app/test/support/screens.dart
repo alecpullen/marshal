@@ -3987,12 +3987,51 @@ ProviderUsageModel _edgePlans({bool stale = true}) =>
       now: () => shellNow,
     );
 
+/// Today's share used: the panel offers the two ways on.
+contract.ProviderDay _shareUsedDay() => shareDayFixture(
+  used: true,
+  today: .15,
+  room: .15,
+  share: .15,
+  later: .12,
+  daysLeft: 5,
+);
+
+/// A share added: today has twice its share, and about 11% a day is left.
+contract.ProviderDay _shareAddedDay() => shareDayFixture(
+  used: false,
+  today: .15,
+  room: .30,
+  share: .15,
+  added: 1,
+  later: .11,
+  daysLeft: 6,
+);
+
+/// The last day before the reset: no share at all, and nothing to ignore.
+contract.ProviderDay _shareLastDay() => shareDayFixture(
+  used: false,
+  today: .10,
+  room: .10,
+  share: .10,
+  later: 0,
+  daysLeft: 1,
+);
+
 /// The *Inference* panel on its own, with the readings a case holds.
-Widget _inferencePanel({StateKind? state}) {
-  final model = inferenceFixture(shellNow);
+Widget _inferencePanel({StateKind? state, contract.ProviderDay? day}) {
+  final model = inferenceFixture(
+    shellNow,
+    plans: day == null ? null : inferencePlans(shellNow, day: day),
+  );
   final providers = [
     for (final p in model.providers)
-      if (p.inUse) providerReading(p, shellNow),
+      if (p.inUse)
+        providerReading(
+          p,
+          shellNow,
+          actions: shareActions(p, shellNow, onChoose: (_) {}),
+        ),
   ];
   final panel = switch (state) {
     StateKind.loading => const InferencePanel(loading: true),
@@ -5450,6 +5489,29 @@ final screens = <ScreenCase>[
         kind: () => _inferencePanel(state: kind),
     },
   ),
+  for (final (name, day) in [
+    ('share used', _shareUsedDay()),
+    ('share added', _shareAddedDay()),
+    ('last day', _shareLastDay()),
+  ]) ...[
+    ScreenCase(
+      name: 'inference · panel · $name',
+      ready: () => _inferencePanel(day: day),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _inferencePanel(state: kind),
+      },
+    ),
+    ScreenCase(
+      name: 'settings · inference · usage · $name',
+      ready: () =>
+          _settings(section: 4, plans: inferencePlans(shellNow, day: day)),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _settings(section: 4, state: kind),
+      },
+    ),
+  ],
   // The Floor's Timeline view (floor-attention D8): every item's last twelve
   // hours on one axis, grouped by programme, at a desk and at 390.
   ScreenCase(

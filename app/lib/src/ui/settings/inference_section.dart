@@ -170,9 +170,7 @@ class InferenceSection extends StatelessWidget {
               for (final p in used)
                 SizedBox(
                   width: width,
-                  child: Box(
-                    child: ProviderBlock(providerReading(p, model.now)),
-                  ),
+                  child: _UsageProvider(provider: p, model: model),
                 ),
             ],
           );
@@ -452,6 +450,7 @@ class InferenceSection extends StatelessWidget {
         style: e.small.tint(e.muted),
       ),
       const SizedBox(height: Space.s32),
+      ..._spreadWeek(context),
       const Label('When a provider is busy'),
       const SizedBox(height: Space.s8),
       if (order.metered.isNotEmpty ||
@@ -461,6 +460,73 @@ class InferenceSection extends StatelessWidget {
       const SizedBox(height: Space.s32),
       ..._quickDecisions(context),
     ];
+  }
+
+  /// *Spread the week out*, one switch for each provider that reports a week
+  /// or a month and one for urgent work. Absent when no provider reports one.
+  List<Widget> _spreadWeek(BuildContext context) {
+    final e = Ember.of(context);
+    final reported = {for (final p in model.providersOn(host)) p.id: p};
+    final sharing = [
+      for (final id in order.providers)
+        if (reported[id]?.day != null) (id, reported[id]!),
+    ];
+    if (sharing.isEmpty) return const [];
+    final saving = order.saving;
+    return [
+      const Label('Spread the week out'),
+      const SizedBox(height: Space.s8),
+      Text(
+        'Work uses a day\u2019s share at most, then goes to the next provider. '
+        'Work that is already running finishes.',
+        style: e.body.tint(e.muted),
+      ),
+      const SizedBox(height: Space.s8),
+      Box.flush(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (i, (id, p)) in sharing.indexed) ...[
+              if (i > 0) const Hairline(),
+              _Rule(
+                title: order.profileName(id),
+                detail: _shareDetail(order.dailyShare(id), p),
+                control: Toggle(
+                  value: order.dailyShare(id),
+                  tooltip: 'Spread the week out for ${order.profileName(id)}',
+                  onChanged: saving
+                      ? null
+                      : (v) => unawaited(order.setDailyShare(id, v)),
+                ),
+              ),
+            ],
+            const Hairline(),
+            _Rule(
+              title: 'Urgent work may go over',
+              detail: order.urgentMayGoOver
+                  ? 'On: urgent work can use more than today\u2019s share'
+                  : 'Off: urgent work waits for tomorrow\u2019s share too',
+              control: Toggle(
+                value: order.urgentMayGoOver,
+                tooltip: 'Urgent work may go over',
+                onChanged: saving
+                    ? null
+                    : (v) => unawaited(order.setUrgentMayGoOver(v)),
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: Space.s32),
+    ];
+  }
+
+  static String _shareDetail(bool on, InferenceProvider provider) {
+    final day = provider.day;
+    final window = day?.window.toLowerCase() ?? 'week';
+    if (!on) return 'Off: a busy day can use the whole $window';
+    final pct = ((day?.share ?? 0).clamp(0.0, 1.0) * 100).round();
+    return 'On: about $pct% of the $window today';
   }
 
   List<Widget> _quickDecisions(BuildContext context) {
@@ -634,7 +700,9 @@ class InferenceSection extends StatelessWidget {
       if (order.metered.isNotEmpty)
         _Rule(
           title: 'Keep some for high priority',
-          detail: 'Normal and low work stops using a provider at this much of its week',
+          detail:
+              'For providers without a daily share: normal and low work '
+              'stops at this much of the week',
           control: _pick(
             tooltip: 'Change the share kept for high priority',
             value: '${order.spillPercent}%',
@@ -869,6 +937,62 @@ class _Message extends StatelessWidget {
         level: SurfaceLevel.surface,
         tone: failed ? SurfaceTone.failing : SurfaceTone.attention,
         child: Text(text, style: e.body),
+      ),
+    );
+  }
+}
+
+/// One provider's plan in the *Usage* tab: its block with its days and the
+/// choices about today's share, and what the host answered to the last one.
+class _UsageProvider extends StatefulWidget {
+  const _UsageProvider({required this.provider, required this.model});
+
+  final InferenceProvider provider;
+  final InferenceModel model;
+
+  @override
+  State<_UsageProvider> createState() => _UsageProviderState();
+}
+
+class _UsageProviderState extends State<_UsageProvider> {
+  bool _sending = false;
+  String? _failure;
+
+  Future<void> _choose(String action) async {
+    setState(() {
+      _sending = true;
+      _failure = null;
+    });
+    final failure = await widget.model.chooseShare(
+      widget.provider.host,
+      widget.provider.id,
+      action,
+    );
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      _failure = failure;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.provider;
+    final now = widget.model.now;
+    return Box(
+      child: ProviderBlock(
+        providerReading(
+          p,
+          now,
+          actions: shareActions(
+            p,
+            now,
+            enabled: !_sending,
+            onChoose: (action) => unawaited(_choose(action)),
+          ),
+          failure: _failure,
+        ),
+        showDays: true,
       ),
     );
   }

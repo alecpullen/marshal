@@ -720,9 +720,14 @@ class _FloorListView extends StatelessWidget {
                 .firstOrNull
                 ?.line
           : null;
-      final String stackSentence;
+      final String? stackSentence;
       if (progressLine != null) {
         stackSentence = '$progressLine \u00B7 #$number';
+      } else if (missing) {
+        // The filter hid a row of the stack, so the order the list shows is
+        // not the stack's: keep the row's own line instead of naming a place
+        // the person cannot see.
+        stackSentence = null;
       } else if (index == 0) {
         stackSentence = 'Merges first \u00B7 #$number';
       } else {

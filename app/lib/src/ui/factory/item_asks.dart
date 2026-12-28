@@ -221,6 +221,7 @@ class ItemAsks extends StatefulWidget {
     this.onDeliveryChoice,
     this.onOpenItem,
     this.stackMergeFor,
+    this.omitCompletionAsk = false,
     this.controller,
     this.liftHeader = false,
     this.reason,
@@ -392,8 +393,12 @@ class ItemAsks extends StatefulWidget {
   final void Function(String itemID)? onOpenItem;
 
   /// Builds the sheet's model for an item's stack: the preview, the style and
-  /// the press. Null draws the action but opens nothing.
+  /// the press. Null offers no stack action.
   final StackMergeModel Function(String itemID)? stackMergeFor;
+
+  /// Whether the completion ask is hidden because a stack merge is running
+  /// and the progress card speaks for it; every other ask stays drawn.
+  final bool omitCompletionAsk;
 
   @override
   State<ItemAsks> createState() => _ItemAsksState();
@@ -1202,8 +1207,9 @@ class ItemAskController extends ChangeNotifier {
   /// the card itself but has no proposals to draw keeps the generic ask.
   List<model.Ask> get _genericAsks => [
     for (final ask in _w.item.asks)
-      if (ask.kind != model.AskKind.planChange ||
-          (_w.drawsPlanChange && _w.item.planChange == null))
+      if ((ask.kind != model.AskKind.planChange ||
+              (_w.drawsPlanChange && _w.item.planChange == null)) &&
+          !(_w.omitCompletionAsk && ask.kind == model.AskKind.completion))
         ask,
   ];
 

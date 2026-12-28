@@ -4,12 +4,19 @@ import '../kit/press.dart';
 
 /// Shows the confirmation that merges the stack [model] covers: its rows in
 /// merge order, what can be left off, the merge style and the one press.
-Future<void> showStackMergeSheet(BuildContext context, StackMergeModel model) =>
-    Sheet.showLive<void>(
-      context,
-      listenable: model,
-      build: (context) => StackMergeSheet(model: model).sheet(context),
-    );
+Future<void> showStackMergeSheet(
+  BuildContext context,
+  StackMergeModel model,
+) async {
+  await Sheet.showLive<void>(
+    context,
+    listenable: model,
+    build: (context) => StackMergeSheet(model: model).sheet(context),
+  );
+  // A sheet dismissed while its press is still on the wire keeps the model
+  // alive until the answer is read, so a conflict still re-reads the preview.
+  await model.settled;
+}
 
 /// The sheet's own frame, for a fixture that draws it without opening a route.
 class StackMergeSheet extends StatelessWidget {
@@ -22,7 +29,7 @@ class StackMergeSheet extends StatelessWidget {
 
   Sheet sheet(BuildContext context) {
     final kept = model.kept;
-    final title = model.loading || model.rows.isEmpty
+    final title = model.loading || model.rows.isEmpty || kept.isEmpty
         ? 'Merge pull requests in order'
         : kept.length == 1
         ? 'Merge 1 pull request in order'
@@ -49,7 +56,10 @@ class StackMergeSheet extends StatelessWidget {
     );
     return [
       if (blocked != null) Tip(message: blocked, child: primary) else primary,
-      Btn('Cancel', onTap: () => Navigator.of(context).maybePop()),
+      Btn(
+        'Cancel',
+        onTap: model.sending ? null : () => Navigator.of(context).maybePop(),
+      ),
     ];
   }
 

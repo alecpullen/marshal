@@ -612,10 +612,18 @@ class StackMergeModel extends ChangeNotifier {
       if (why.isNotEmpty) return why;
     }
     if (_previewBlocked && _blocked.trim().isNotEmpty) {
-      // A stack of one cannot be pressed as a stack; leaving a row off the
-      // sheet is the one way it becomes an ordinary merge.
-      if (kept.length < 2 && _rows.length > 1) return null;
-      return _blocked.trim();
+      final why = _blocked.trim();
+      // The preview's sentence is the first blocked row's own: leaving that
+      // row off the press lifts it when every kept row is clear (M3).
+      final fromOffRow = _rows.any(
+        (row) => _off.contains(row.itemID) && (row.blocked ?? '').trim() == why,
+      );
+      if (!fromOffRow) {
+        // A stack of one cannot be pressed as a stack; leaving a row off the
+        // sheet is the one way it becomes an ordinary merge.
+        if (kept.length < 2 && _rows.length > 1) return null;
+        return why;
+      }
     }
     return null;
   }
@@ -663,7 +671,24 @@ class StackMergeModel extends ChangeNotifier {
     }
   }
 
-  Future<bool> press() async {
+  Future<bool>? _pressing;
+
+  /// Completes once any press in flight has settled, so a sheet that closed
+  /// while its press was still on the wire keeps its model alive until the
+  /// answer is read (a conflict re-reads the preview).
+  Future<void> get settled =>
+      _pressing?.then((_) {}, onError: (_) {}) ?? Future.value();
+
+  Future<bool> press() {
+    if (_sending) return Future.value(false);
+    final future = _press();
+    _pressing = future;
+    return future.whenComplete(() {
+      if (identical(_pressing, future)) _pressing = null;
+    });
+  }
+
+  Future<bool> _press() async {
     if (_sending) return false;
     if (blocked != null) return false;
     final rows = kept;
@@ -763,8 +788,11 @@ StackMergeModel stackMergeModelFor(
       // The ordinary merge names the item's own reviewed identity, so the
       // sheet's guards have to hold at press time: a version or head that
       // moved since the preview is refused rather than merged unseen (M5).
+      // The preview's head is the item's newest pull request (the same one
+      // the bridge reads), not whichever PR the ordinary merge targets.
+      final ownHead = current.pRs.isEmpty ? '' : current.pRs.last.headSHA;
       if (current.version != entry.expectedVersion ||
-          target.headSHA != entry.headSHA) {
+          ownHead != entry.headSHA) {
         throw BridgeFailure(
           409,
           'The pull request changed after the sheet was read.',

@@ -550,6 +550,29 @@ void main() {
       expect(await model.press(), isFalse);
     });
 
+    test('leaving off the only blocked row lifts the preview block', () async {
+      final model = StackMergeModel(
+        itemID: _b,
+        preview: (_) async => preview(
+          blocked: 'Its checks failed.',
+          rows: [
+            row(_a),
+            row(_b, needs: [_a]),
+            row('c', needs: [_b], blocked: 'Its checks failed.'),
+          ],
+        ),
+        merge: (_) async =>
+            const FactoryStackMergeAnswer(id: 'stack-1', items: []),
+      );
+      addTearDown(model.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(model.blocked, 'Its checks failed.');
+      expect(model.canLeaveOff('c'), isTrue);
+      model.toggle('c');
+      expect(model.kept.map((row) => row.itemID), [_a, _b]);
+      expect(model.blocked, isNull);
+    });
+
     test('a 404 says to update Marshal and offers nothing', () async {
       final model = StackMergeModel(
         itemID: _b,

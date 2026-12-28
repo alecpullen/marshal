@@ -386,7 +386,7 @@ class WorkItemScreen extends StatefulWidget {
   final void Function(String itemID)? onOpenItem;
 
   /// Builds the stack sheet's model for an item: the preview, the style and
-  /// the press. Null draws *Merge stack* but opens no sheet.
+  /// the press. Null offers no *Merge stack* action.
   final StackMergeModel Function(String itemID)? stackMergeFor;
 
   /// Ends a running stack for what has not been sent (*Stop after this one*).
@@ -935,7 +935,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
               : null,
         ),
       ],
-      if (live && carded && !ready && !progressRunning) ...[
+      if (live && carded && !ready) ...[
         const SizedBox(height: Space.s16),
         KeyedSubtree(key: _cardKey, child: asks),
       ],
@@ -1097,6 +1097,11 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       onDeliveryChoice: widget.onDeliveryChoice,
       onOpenItem: widget.onOpenItem,
       stackMergeFor: widget.stackMergeFor,
+      // While a stack runs the progress card speaks for the completion ask;
+      // a decision, a receipt or a conflict still has its card here.
+      omitCompletionAsk:
+          item.state != 'closed' &&
+          item.stackProgress?.state == StackProgressState.running,
       // Stopping from an ask takes the same confirmation the header's menu
       // does: it is destructive either way (§9).
       onStop: widget.onStop == null ? null : () => _confirmStop(context),

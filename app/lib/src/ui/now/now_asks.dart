@@ -302,6 +302,7 @@ class NowAskDesk {
         onStopWorker: config.onStopWorker,
         onDeliveryChoice: config.onDeliveryChoice,
         onOpenItem: config.onOpenItem,
+        stackMergeFor: config.stackMergeFor,
       ),
     );
     return controller;

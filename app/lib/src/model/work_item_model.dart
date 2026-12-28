@@ -4660,6 +4660,7 @@ class WorkItemView {
     this.canHold = false,
     this.stepRunning = false,
     this.waitingOnHeld = '',
+    this.shareHold,
   });
 
   /// Who has this item, or null when nobody does (factory hold D18).
@@ -4667,6 +4668,14 @@ class WorkItemView {
   final List<WorkItemTurn> turns;
 
   final HoldView? itemHold;
+
+  /// The provider's daily share hold on this item's next step, when it waits
+  /// on one; null for every other hold and when nothing holds it.
+  final FactoryHold? shareHold;
+
+  /// The provider's name for a share wait, as a person reads it.
+  String get shareProviderName =>
+      inferenceProviderName((shareHold?.provider ?? '').trim(), null);
 
   /// Whether the bridge offers *Hold…* on it now.
   final bool canHold;
@@ -5008,6 +5017,7 @@ class WorkItemView {
           item.hold == null && (status?.actions?.contains('hold') ?? false),
       stepRunning: item.effects.any((effect) => effect.status == 'dispatched'),
       waitingOnHeld: waitingOnHeldWords(status),
+      shareHold: hold != null && (hold.share ?? false) ? hold : null,
     );
   }
 

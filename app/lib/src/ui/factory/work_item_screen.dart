@@ -38,6 +38,7 @@ import 'plan_tab.dart';
 import 'priority_control.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
+import 'share_wait_block.dart';
 import 'stop_confirm.dart';
 import 'pulls_tab.dart';
 import 'work_item_header.dart';
@@ -214,6 +215,11 @@ class WorkItemScreen extends StatefulWidget {
     this.warnings = const [],
     this.onAnswerWorkerAsk,
     this.onDoNotWait,
+    this.onShareMore,
+    this.onChangeShareModel,
+    this.onShareIgnore,
+    this.shareWindow = 'week',
+    this.shareUntil,
     this.usage,
     this.onRetryUsage,
     this.onAuthorizePlanChange,
@@ -479,6 +485,18 @@ class WorkItemScreen extends StatefulWidget {
   /// the factory stops waiting for it. Null leaves the block with no button.
   final Future<void> Function()? onDoNotWait;
 
+  /// What the person does about today's share when an item waits on one. Each
+  /// answers why it failed, or null. Null leaves that button out.
+  final Future<String?> Function()? onShareMore;
+  final VoidCallback? onChangeShareModel;
+  final Future<String?> Function()? onShareIgnore;
+
+  /// The plan window the share is of: "week" or "month".
+  final String shareWindow;
+
+  /// The day of the reset, worded for the ignore button.
+  final String? shareUntil;
+
   /// The item's measured cost and time breakdown by phase, when the host
   /// reports it. Null leaves the section off: a caller that wired no usage
   /// read draws the page it always did.
@@ -535,6 +553,16 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// page draws the switch (the page's Review part and the draft's approval
   /// card): the approval waits for it and neither switch sends a second one.
   bool _reviewSending = false;
+
+  /// Why the last choice about today's share failed, said in its block; null
+  /// once a choice is sent and before one is.
+  String? _shareFailure;
+
+  Future<void> _chooseShare(Future<String?> Function() choice) async {
+    final failure = await choice();
+    if (!mounted) return;
+    setState(() => _shareFailure = failure);
+  }
 
   void _setReviewSending(bool sending) {
     if (!mounted || _reviewSending == sending) return;
@@ -794,6 +822,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         widget.workerAsks.isNotEmpty ||
         (live && item.awaitedCheck != null) ||
         (live && item.optionalCheck != null) ||
+        (live && item.shareHold != null) ||
         item.planChange?.awaitingPerson == true ||
         (!ready && (item.asks.isNotEmpty || item.completionReceipt != null));
     final column = <Widget>[
@@ -841,6 +870,25 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           check: item.optionalCheck!,
           now: _now,
           onDoNotWait: widget.onDoNotWait,
+        ),
+        const SizedBox(height: Space.s16),
+      ],
+      if (live && item.shareHold != null) ...[
+        ShareWaitBlock(
+          key: ValueKey(
+            'share-wait-${item.shareHold!.provider}:${item.shareHold!.step}',
+          ),
+          provider: item.shareProviderName,
+          window: widget.shareWindow,
+          until: widget.shareUntil,
+          onMore: widget.onShareMore == null
+              ? null
+              : () => unawaited(_chooseShare(widget.onShareMore!)),
+          onChangeModel: widget.onChangeShareModel,
+          onIgnore: widget.onShareIgnore == null
+              ? null
+              : () => unawaited(_chooseShare(widget.onShareIgnore!)),
+          failure: _shareFailure,
         ),
         const SizedBox(height: Space.s16),
       ],

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../client/contract.g.dart' show FactoryItem;
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/composer_model.dart';
@@ -26,6 +27,7 @@ import '../../model/work_item_model.dart';
 import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
 import '../factory/revision_sheet.dart';
+import '../factory/route_change_sheet.dart';
 import '../factory/work_item_screen.dart';
 import '../floor/worker_page.dart';
 import '../inbox/answerable_ask.dart';
@@ -488,6 +490,24 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     final orderOf = words == null
         ? null
         : (FactoryPriority tier) => words(tier.wire);
+    // Today's share, when the item waits on one: what the block offers, and
+    // what only a host that can take the choice offers.
+    final shareHold = view.shareHold;
+    final shareInference = _inference;
+    final shareProvider = (shareHold?.provider ?? '').trim();
+    final shareDay = shareInference
+        ?.providersOn(host)
+        .where((p) => p.id == shareProvider)
+        .firstOrNull
+        ?.day;
+    final shareClientAvailable = shareInference?.clientFor?.call(host) != null;
+    final shareModelAvailable = widget.factory.clientFor(host) != null;
+    final shareStep = (shareHold?.step ?? '').toLowerCase();
+    final shareRole = shareStep == 'review'
+        ? RouteRole.reviewer
+        : shareStep.contains('follow')
+        ? RouteRole.followUpReviewer
+        : RouteRole.implementer;
     return WorkItemScreen(
       orderOf: orderOf,
       onOrder: orderOf == null ? null : widget.onOpenOrder,
@@ -755,6 +775,64 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
               item.projectRoot,
               view.optionalCheck!.key,
             ),
+      onShareMore: shareHold == null || shareInference == null
+          ? null
+          : shareClientAvailable
+          ? () => _share(host, shareProvider, 'more', shareInference)
+          : null,
+      onShareIgnore: shareHold == null || shareInference == null
+          ? null
+          : shareClientAvailable
+          ? () => _share(host, shareProvider, 'ignore', shareInference)
+          : null,
+      onChangeShareModel: shareHold == null || !shareModelAvailable
+          ? null
+          : () => unawaited(_changeShareModel(context, host, item, shareRole)),
+      shareWindow: (shareDay?.window ?? 'week').toLowerCase(),
+      shareUntil: shareDay == null
+          ? null
+          : shareUntilWords(shareDay, widget.now ?? DateTime.now()),
+    );
+  }
+
+  /// Applies one choice about today's share and reads the item's status again.
+  Future<String?> _share(
+    String host,
+    String provider,
+    String action,
+    InferenceModel inference,
+  ) async {
+    final failure = await inference.chooseShare(host, provider, action);
+    await widget.factory.refresh(host);
+    return failure;
+  }
+
+  Future<void> _changeShareModel(
+    BuildContext context,
+    String host,
+    FactoryItem item,
+    RouteRole role,
+  ) async {
+    await showRouteChangeSheet(
+      context,
+      RouteChangeSheet(
+        title: RouteChangeSheet.itemTitle,
+        current: routesOf(item),
+        itemCount: 1,
+        models: _models,
+        initialRole: role,
+        onSubmit: (roles) async {
+          await widget.factory.repointItem(host, item.id, roles: roles);
+          await widget.factory.refresh(host);
+          return const RouteChangeReport(
+            changed: 1,
+            unchanged: 0,
+            skipped: 0,
+            refused: 0,
+            refusals: [],
+          );
+        },
+      ),
     );
   }
 

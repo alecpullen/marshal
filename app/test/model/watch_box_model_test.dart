@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart'
+    show sendCodeTurnInFlight;
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/marshal_watch_model.dart';
@@ -199,7 +201,11 @@ void main() {
         updates: [_update('u-old', const Duration(minutes: 10), 'Earlier')],
       ),
       prompt: (session, request) async {
-        throw BridgeFailure(409, 'The session is running a turn.');
+        throw BridgeFailure(
+          409,
+          'The session is running a turn.',
+          code: sendCodeTurnInFlight,
+        );
       },
       steer: (session, request) async {
         expect(session, 'coord-primary');
@@ -230,6 +236,80 @@ void main() {
     );
     await host.watch.refresh();
     expect(host.box.reply, 'Stopped after review.');
+  });
+
+  test(
+    'a steer answers with the first new update, including one in flight',
+    () async {
+      late void Function(MarshalWatch) setWatch;
+      final host = hosted(
+        initial: () => marshalWatch(
+          updates: [
+            _update('u-old', const Duration(minutes: 10), 'Earlier'),
+            MarshalUpdate(
+              id: 'u-running',
+              at: marshalNow
+                  .subtract(const Duration(seconds: 30))
+                  .toUtc()
+                  .toIso8601String(),
+              cause: 'changes',
+              text: '',
+            ),
+          ],
+        ),
+        prompt: (session, request) async {
+          throw BridgeFailure(
+            409,
+            'The session is running a turn.',
+            code: sendCodeTurnInFlight,
+          );
+        },
+        steer: (session, request) async {},
+      );
+      setWatch = host.setWatch;
+      await host.watch.refresh();
+      host.box.draft = 'Stop after this review';
+      await host.box.send();
+      expect(host.box.reply, isNull);
+
+      // The running update gets its words, then another update arrives.
+      setWatch(
+        marshalWatch(
+          updates: [
+            _update('u-old', const Duration(minutes: 10), 'Earlier'),
+            MarshalUpdate(
+              id: 'u-running',
+              at: marshalNow
+                  .subtract(const Duration(seconds: 30))
+                  .toUtc()
+                  .toIso8601String(),
+              cause: 'changes',
+              text: 'Stopped after review.',
+            ),
+            _update('u-later', const Duration(seconds: 5), 'Next update.'),
+          ],
+        ),
+      );
+      await host.watch.refresh();
+      expect(host.box.reply, 'Stopped after review.');
+    },
+  );
+
+  test('a 409 that is not a turn in flight is not steered', () async {
+    final host = hosted(
+      prompt: (session, request) async {
+        throw BridgeFailure(409, 'The message was refused.', code: 'refused');
+      },
+      steer: (session, request) async {
+        fail('A refused message must not be steered.');
+      },
+    );
+    await host.watch.refresh();
+    host.box.draft = 'Hello';
+    await host.box.send();
+    expect(host.box.failure, isNotNull);
+    expect(host.box.draft, 'Hello');
+    expect(host.box.sent, isNull);
   });
 
   test('a failed send keeps the draft and says why', () async {

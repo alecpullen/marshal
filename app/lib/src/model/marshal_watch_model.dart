@@ -810,11 +810,18 @@ class MarshalWatchModel extends ChangeNotifier {
   /// The updates the watch holds, newest first, with what Marshal wrote about
   /// each: empty while its turn runs, when it failed, or for an older daemon.
   List<({String id, DateTime at, String text})> get updateLines {
+    final updates = _watch?.watching.updates ?? const <MarshalUpdate>[];
+    final order = {for (final (i, update) in updates.indexed) update.id: i};
     final lines = [
-      for (final update in _watch?.watching.updates ?? const <MarshalUpdate>[])
+      for (final update in updates)
         (id: update.id, at: _time(update.at), text: (update.text ?? '').trim()),
     ];
-    lines.sort((a, b) => b.at.compareTo(a.at));
+    lines.sort((a, b) {
+      final byTime = b.at.compareTo(a.at);
+      if (byTime != 0) return byTime;
+      // Keep the daemon's own order when two updates share an instant.
+      return (order[a.id] ?? 0).compareTo(order[b.id] ?? 0);
+    });
     return lines;
   }
 

@@ -148,7 +148,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('PrCard', _pulls()),
         ..._section('ThreadRow', _threads()),
         ..._section('TalkRow', _talkRows()),
-        ..._section('WatchBox', _watchBoxes()),
+        ..._section('WatchBox', _watchBoxes(context)),
         ..._section('TurnPrompt', _turnPrompts()),
         ..._section('StepHeader', _stepHeaders()),
         ..._section('TaskCard', _taskCards()),
@@ -2024,8 +2024,8 @@ class _GalleryState extends State<Gallery> {
     ),
   ];
 
-  List<Widget> _watchBoxes() {
-    final e = Ember.resolve(Brightness.light);
+  List<Widget> _watchBoxes(BuildContext context) {
+    final e = Ember.of(context);
     return [
       _narrow(
         Layout.workList,

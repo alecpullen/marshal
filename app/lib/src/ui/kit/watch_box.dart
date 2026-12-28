@@ -61,6 +61,7 @@ class WatchBox extends StatelessWidget {
                 child: Press(
                   onTap: onTap,
                   selected: selected,
+                  ringInside: true,
                   radius: Radii.panel,
                   builder: (context, state) => DecoratedBox(
                     decoration: BoxDecoration(
@@ -130,6 +131,7 @@ class WatchBox extends StatelessWidget {
                 child: Press(
                   onTap: onToggle,
                   semanticLabel: toggleWords,
+                  ringInside: true,
                   radius: Radii.control,
                   builder: (context, state) => SizedBox(
                     width: Sizes.control,

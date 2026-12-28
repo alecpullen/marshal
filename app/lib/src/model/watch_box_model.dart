@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../client/bridge_client.dart' show sendCodeTurnInFlight;
 import '../client/contract.g.dart';
 import '../client/transport.dart' show BridgeFailure;
 import 'fleet_store.dart' show describeFailure;
@@ -130,7 +131,10 @@ class WatchBoxModel extends ChangeNotifier {
       return;
     }
     final requestId = mintRequestId('watch');
-    final before = {for (final line in _watch.updateLines) line.id};
+    final before = {
+      for (final line in _watch.updateLines)
+        if (line.text.isNotEmpty) line.id,
+    };
     _sending = true;
     _failure = '';
     _notify();
@@ -142,7 +146,9 @@ class WatchBoxModel extends ChangeNotifier {
           PromptRequest(text: text, requestID: requestId),
         );
       } on BridgeFailure catch (error) {
-        if (error.status != 409) rethrow;
+        if (error.status != 409 || error.code != sendCodeTurnInFlight) {
+          rethrow;
+        }
         // The session is running a turn: the same words steer it instead.
         await _steer(sessionId, SteerRequest(text: text, requestID: requestId));
         steered = true;

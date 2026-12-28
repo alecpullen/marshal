@@ -207,18 +207,18 @@ func (g *giteaForge) ListIssues(ctx context.Context, repo Repo, q IssueQuery, cr
 
 // ListIssueComments returns the newest limit comments of an issue, oldest
 // first. Gitea's comment list is paginated and may cap the page size below
-// what is asked, so read every page forward until an empty one, then keep the
-// newest limit.
+// what is asked, so the first page tells us the page size the server actually
+// used, and the issue's comment count tells us how many pages there are: read
+// them forward, then keep the newest limit.
 func (g *giteaForge) ListIssueComments(ctx context.Context, repo Repo, issue Issue, limit int, cred Credential) ([]IssueComment, error) {
-	if limit <= 0 {
+	if limit <= 0 || issue.Comments <= 0 {
 		return nil, nil
 	}
 	owner, name, err := parseOwnerRepo(repo.URL)
 	if err != nil {
 		return nil, err
 	}
-	var comments []IssueComment
-	for page := 1; page <= 10; page++ {
+	fetch := func(page int) ([]IssueComment, error) {
 		u := fmt.Sprintf("%s/repos/%s/%s/issues/%d/comments?limit=50&page=%d",
 			g.apiBase(repo), owner, name, issue.Number, page)
 		httpReq, err := http.NewRequest("GET", u, nil)
@@ -236,12 +236,32 @@ func (g *giteaForge) ListIssueComments(ctx context.Context, repo Repo, issue Iss
 		if err := doJSON(ctx, g.client, httpReq, &resp); err != nil {
 			return nil, err
 		}
-		if len(resp) == 0 {
+		batch := make([]IssueComment, 0, len(resp))
+		for _, r := range resp {
+			batch = append(batch, IssueComment{Author: r.User.Login, Body: r.Body, CreatedAt: r.CreatedAt})
+		}
+		return batch, nil
+	}
+	comments, err := fetch(1)
+	if err != nil {
+		return nil, err
+	}
+	if len(comments) == 0 {
+		return nil, nil
+	}
+	// The server may have answered fewer than 50, so its first page is the
+	// page size it uses. A stale count only costs an extra empty read.
+	size := len(comments)
+	pages := (issue.Comments + size - 1) / size
+	for page := 2; page <= pages; page++ {
+		batch, err := fetch(page)
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) == 0 {
 			break
 		}
-		for _, r := range resp {
-			comments = append(comments, IssueComment{Author: r.User.Login, Body: r.Body, CreatedAt: r.CreatedAt})
-		}
+		comments = append(comments, batch...)
 	}
 	sort.SliceStable(comments, func(i, j int) bool { return comments[i].CreatedAt.Before(comments[j].CreatedAt) })
 	if len(comments) > limit {

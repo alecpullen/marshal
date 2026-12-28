@@ -192,6 +192,52 @@ func TestGiteaCommentsAreTheNewest(t *testing.T) {
 	}
 }
 
+func TestGiteaCommentsReadPastTenPages(t *testing.T) {
+	const total = 450
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A server that caps its page below the 50 asked for, so 450 comments
+		// take 23 pages: more than a hard-coded ten-page walk would read.
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > 20 {
+			limit = 20
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page < 1 {
+			page = 1
+		}
+		start := (page-1)*limit + 1
+		end := start + limit - 1
+		if end > total {
+			end = total
+		}
+		var out []map[string]any
+		for i := start; i <= end; i++ {
+			out = append(out, map[string]any{
+				"user":       map[string]any{"login": "bob"},
+				"body":       fmt.Sprintf("c%d", i),
+				"created_at": time.Date(2026, 1, 1, 0, 0, i, 0, time.UTC).Format(time.RFC3339),
+			})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer srv.Close()
+	f := newGiteaForge(srv.Client())
+	repo := Repo{URL: "https://code.example.com/you/r.git", APIBase: srv.URL + "/api/v1"}
+	comments, err := f.ListIssueComments(context.Background(), repo, Issue{Number: 5, Comments: total}, 50, Credential{Kind: "pat", literal: "x"})
+	if err != nil {
+		t.Fatalf("ListIssueComments: %v", err)
+	}
+	if len(comments) != 50 {
+		t.Fatalf("got %d comments, want 50", len(comments))
+	}
+	for i, c := range comments {
+		want := fmt.Sprintf("c%d", total-50+1+i)
+		if c.Body != want || c.Author != "bob" {
+			t.Fatalf("comment %d = %+v, want body %q", i, c, want)
+		}
+	}
+}
+
 func TestIssueCarriesAuthorAndState(t *testing.T) {
 	updated := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	body := map[string]any{

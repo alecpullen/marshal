@@ -1494,6 +1494,10 @@ StopCopy stopCopyOf(
       // The body is the bridge's own reason, which names the step, how many
       // times it failed and the error itself, so nothing is re-worded here.
       return const StopCopy('Failing repeatedly', '');
+    case 'stalled':
+      // The body is the bridge's own reason, which says what the factory saw
+      // and for how long, so nothing is re-worded here.
+      return const StopCopy('Nothing is moving this item', '');
     case 'recovery':
       // A legacy recovery decision without a failure code: only a worker's turn
       // can leave a worker running; a bridge step leaves its outcome uncertain
@@ -1918,6 +1922,17 @@ List<AskAction>? askActionsFromServed(
 Set<String> _cardKinds(FactoryDecision decision) => switch (decision.kind) {
   'recovery' => const {'reconcile', 'recover', 'stop_worker'},
   'delivery_decision' => const {'delivery_choice'},
+  // A stalled item is checked again to let the scheduler look for its next
+  // step, and retried or paused like any other stop (factory-stalled-items R5).
+  'stalled' => const {
+    'retry',
+    'stop',
+    'resume',
+    'close',
+    'drop_need',
+    'adopt_head',
+    'reconcile',
+  },
   _ => const {'retry', 'stop', 'resume', 'close', 'drop_need', 'adopt_head'},
 };
 

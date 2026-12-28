@@ -84,6 +84,12 @@ ComposerModel _model(
   model: 'qwen3-coder',
 );
 
+/// The composer's own words, apart from the transcript's pending message.
+Finder _receiptSays(String words) => find.descendant(
+  of: find.byType(ThreadComposer),
+  matching: find.text(words),
+);
+
 void main() {
   testWidgets('idle: a reply field with Send and no Stop', (tester) async {
     final store = fixtureStore();
@@ -396,7 +402,7 @@ void main() {
     // The field took the tap and the daemon has not answered: the composer
     // says the send is on its way and never that it arrived.
     expect(find.text('Sending…'), findsOneWidget);
-    expect(find.text('Sent'), findsNothing);
+    expect(_receiptSays('Sent'), findsNothing);
     expect(find.text('Delivered'), findsNothing);
 
     reply.complete(
@@ -406,7 +412,7 @@ void main() {
 
     // The bridge admitted it, and has not reported it reached the runtime.
     expect(composer.sendDelivered, isFalse);
-    expect(find.text('Sent'), findsOneWidget);
+    expect(_receiptSays('Sent'), findsOneWidget);
     expect(find.text('Delivered'), findsNothing);
 
     store.dispose();
@@ -469,7 +475,7 @@ void main() {
     expect(composer.draftReceipt, isNull);
     expect(view.pendingSend, isNull);
     expect(find.textContaining('Queued'), findsNothing);
-    expect(find.text('Sent'), findsNothing);
+    expect(_receiptSays('Sent'), findsNothing);
 
     store.dispose();
     view.dispose();
@@ -518,7 +524,7 @@ void main() {
     // The retry resolved the send already made rather than making a second
     // one, so both attempts name one request ID.
     expect(ids, ['req-1', 'req-1']);
-    expect(find.text('Sent'), findsOneWidget);
+    expect(_receiptSays('Sent'), findsOneWidget);
     expect(view.draft, isEmpty);
 
     store.dispose();

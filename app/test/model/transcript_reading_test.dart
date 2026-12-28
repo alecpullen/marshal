@@ -332,6 +332,81 @@ void main() {
     expect(_rows(answered), isNot(contains('current step:3a')));
   });
 
+  test('the running call has no row when it is said below', () {
+    final store = readingStore(runningSnapshot());
+    final view = ThreadViewState();
+    for (final (inline, answerFirst) in [(false, true), (true, false)]) {
+      final entries = readingLayout(
+        store,
+        view,
+        running: true,
+        inline: inline,
+        answerFirst: answerFirst,
+        runningBelow: true,
+      ).entries;
+      expect(_rows(entries), isNot(contains('node tool:busy')));
+      final current = _only(entries, ReadingKind.current);
+      expect(current.ids, isNot(contains('tool:busy')));
+    }
+  });
+
+  test('a call that is never folded keeps its row', () {
+    final store = readingStore(
+      StackSnapshot(
+        sessionID: 'sess-flagged',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: [
+          const WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['msg:1', 'step:1'],
+          ),
+          const WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'Clean up.'),
+          ),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            live: true,
+            children: const ['tool:1'],
+            step: const WireStep(headline: 'Cleaning', startedAt: 1000),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: const WireTool(
+              name: 'shell.run',
+              display: 'Run command',
+              verb: 'Run',
+              calls: [
+                WireCall(
+                  callID: 'c-1',
+                  target: 'rm -rf build',
+                  risk: 'destructive',
+                ),
+              ],
+              running: WireRunning(callID: 'c-1', subject: 'rm -rf build'),
+            ),
+          ),
+        ],
+      ),
+    );
+    final entries = readingLayout(
+      store,
+      ThreadViewState(),
+      running: true,
+      answerFirst: true,
+      runningBelow: true,
+    ).entries;
+    expect(_rows(entries), contains('node tool:1'));
+  });
+
   test('a long prompt is told by its length or its lines', () {
     expect(isLongPrompt('short'), isFalse);
     expect(isLongPrompt('a' * (longPromptCharacters + 1)), isTrue);

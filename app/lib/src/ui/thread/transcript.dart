@@ -18,6 +18,7 @@ import '../../model/stack_store.dart';
 import '../../model/thread_view_state.dart';
 import '../../model/transcript_activity.dart';
 import '../../model/transcript_reading.dart';
+import '../../model/turn_progress.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../scope/studio_scope.dart';
@@ -277,6 +278,33 @@ bool revealNode(StackStore store, ThreadViewState view, String nodeId) {
 bool saidNothing(StackStore store, ThreadViewState view) =>
     store.status == StackStatus.ready && flattenRows(store, view).isEmpty;
 
+/// What a conversation with a message box says about its agent. A transcript
+/// without one passes null and draws no status line.
+@immutable
+class TranscriptProgress {
+  const TranscriptProgress({
+    this.connected = true,
+    this.external = false,
+    this.agentName = 'Marshal',
+  });
+
+  final bool connected;
+  final bool external;
+
+  /// Who reads a message added to running work.
+  final String agentName;
+
+  @override
+  bool operator ==(Object other) =>
+      other is TranscriptProgress &&
+      other.connected == connected &&
+      other.external == external &&
+      other.agentName == agentName;
+
+  @override
+  int get hashCode => Object.hash(connected, external, agentName);
+}
+
 class Transcript extends StatefulWidget {
   const Transcript({
     super.key,
@@ -311,7 +339,11 @@ class Transcript extends StatefulWidget {
     this.onRunAgain,
     required this.kind,
     this.preferences,
+    this.progress,
   });
+
+  /// What the conversation says about its agent. Null draws no status line.
+  final TranscriptProgress? progress;
 
   /// The host and project this conversation's references are read in; a null
   /// project is the whole host, as Marshal's own conversation is. Null draws
@@ -539,6 +571,34 @@ class _TranscriptState extends State<Transcript> {
   /// The layout the rows were last worked out for.
   TranscriptLayout? _laidOut;
 
+  /// What the agent is doing now, as the status line says it.
+  TurnProgress? _progress;
+
+  /// When the thing on the status line began, and whether it has been waited
+  /// for a long time.
+  final _progressClock = ProgressClock();
+
+  /// Redraws the status line for the moment a wait becomes slow.
+  Timer? _slowTimer;
+
+  /// The entries the rows were last worked out from, and the store generation
+  /// they were read at, so a row that is new tells an arrival from a redraw.
+  Set<String> _lastEntryIds = const {};
+  int _lastLayoutGeneration = -1;
+  bool _laidOutOnce = false;
+
+  /// The rows that arrived at the live end and are still rising in.
+  final _arriving = <String>{};
+
+  /// The messages that just arrived in the transcript, with the words that
+  /// close under them, and the ones settled in this pass.
+  final _settling = <String, String>{};
+  final _settledPass = <String>{};
+
+  /// The rows whose prompt the arrived message took the place of.
+  bool _tookPending(ReadingEntry item) =>
+      _settledPass.contains(item.id) || item.ids.any(_settledPass.contains);
+
   TranscriptKind get _kind =>
       _workerSession ? TranscriptKind.worker : widget.kind;
 
@@ -620,14 +680,111 @@ class _TranscriptState extends State<Transcript> {
   int _matchGeneration = -1;
 
   void _recompute() {
+    _settledPass.clear();
     _settleOutgoing();
     _rows = flattenRows(widget.store, widget.view);
     _depthOf
       ..clear()
       ..addEntries([for (final row in _rows) MapEntry(row.id, row.depth)]);
     _groups = projectActivity(widget.store, [for (final row in _rows) row.id]);
+    _takeProgress();
     _layout();
   }
+
+  /// Feeds the progress clock what the agent is doing, and sets the timer for
+  /// the moment a wait becomes slow.
+  void _takeProgress() {
+    _slowTimer?.cancel();
+    _slowTimer = null;
+    final at = widget.now ?? DateTime.now();
+    final p = widget.progress;
+    if (p == null) {
+      _progress = null;
+      _progressClock.take(null, rev: widget.store.rev, at: at);
+      return;
+    }
+    final next = turnProgress(
+      widget.store,
+      running: widget.running ?? false,
+      outgoing: widget.view.outgoing,
+      asking: widget.asks.isNotEmpty,
+      connected: p.connected,
+      external: p.external,
+    );
+    _progressClock.take(next, rev: widget.store.rev, at: at);
+    _progress = next;
+    if (next != null &&
+        next.kind == ProgressKind.waiting &&
+        !_progressClock.slowAt(at)) {
+      _slowTimer = Timer(ProgressClock.slowAfter, () {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  /// Tracks which rows are new since the last layout, and lets a row that is
+  /// new at the live end rise in.
+  void _trackArrivals(List<ReadingEntry> entries) {
+    final ids = {for (final item in entries) item.id};
+    final generation = widget.store.generation;
+    final sameGeneration = _laidOutOnce && generation == _lastLayoutGeneration;
+    final newIds = [
+      for (final item in entries)
+        if (!_lastEntryIds.contains(item.id) && !_tookPending(item)) item.id,
+    ];
+    _arriving.removeWhere((id) => !ids.contains(id));
+    if (_laidOutOnce &&
+        sameGeneration &&
+        widget.view.following &&
+        newIds.isNotEmpty &&
+        newIds.length <= 3) {
+      _arriving.addAll(newIds);
+    }
+    _lastEntryIds = ids;
+    _lastLayoutGeneration = generation;
+    _laidOutOnce = true;
+  }
+
+  /// A row has come to rest, so it is no longer arriving.
+  void _arrived(String id) {
+    if (_arriving.remove(id) && mounted) setState(() {});
+  }
+
+  /// The words the status line says, or null when there is nothing to say.
+  String? get _statusWords {
+    final current = _progress;
+    if (widget.progress == null || current == null) return null;
+    final at = widget.now ?? DateTime.now();
+    return _progressClock.slowAt(at) ? slowModelWords : current.words;
+  }
+
+  /// The status line, last in the conversation, or null when the agent is
+  /// waiting for the person or nothing runs.
+  Widget? _statusLine() {
+    final current = _progress;
+    final words = _statusWords;
+    if (widget.progress == null || current == null || words == null) {
+      return null;
+    }
+    final at = widget.now ?? DateTime.now();
+    final slow = _progressClock.slowAt(at);
+    final tone = current.kind == ProgressKind.reconnecting
+        ? StatusLineTone.off
+        : slow
+        ? StatusLineTone.quiet
+        : StatusLineTone.busy;
+    return StatusLine(
+      words,
+      key: const ValueKey('status-line'),
+      since: _progressClock.since,
+      now: widget.now,
+      tone: tone,
+      detail: current.detail,
+    );
+  }
+
+  /// Who reads a message added to running work.
+  String get _agentName => widget.progress?.agentName ?? 'The agent';
 
   /// The rows the view draws. A turn that has just finished keeps the layout
   /// it ran with when the person is not following the live end, or opened one
@@ -660,6 +817,7 @@ class _TranscriptState extends State<Transcript> {
             lastTurn: turnOf[row.id] == widget.store.roots.lastOrNull,
           ),
       ];
+      _trackArrivals(_entries);
       return;
     }
     var layout = readingLayout(
@@ -669,6 +827,7 @@ class _TranscriptState extends State<Transcript> {
       waiting: widget.asks.isNotEmpty,
       inline: !_bubbles,
       answerFirst: _bubbles,
+      runningBelow: widget.progress != null,
     );
     final before = _runningTurn;
     if (before != null &&
@@ -683,10 +842,12 @@ class _TranscriptState extends State<Transcript> {
         waiting: widget.asks.isNotEmpty,
         inline: !_bubbles,
         answerFirst: _bubbles,
+        runningBelow: widget.progress != null,
       );
     }
     _runningTurn = layout.runningTurn;
     _entries = layout.entries;
+    _trackArrivals(_entries);
   }
 
   bool _openedStepIn(String turnId) =>
@@ -1043,6 +1204,7 @@ class _TranscriptState extends State<Transcript> {
       _recompute();
     }
     if (old.kind != widget.kind) _recompute();
+    if (old.progress != widget.progress) _recompute();
     if (old.running != widget.running) {
       _recompute();
       if (widget.running == true && _rested) {
@@ -1073,6 +1235,7 @@ class _TranscriptState extends State<Transcript> {
   void dispose() {
     _holding = false;
     _movingEarlier = false;
+    _slowTimer?.cancel();
     _factory?.removeListener(_onFactory);
     _preferences?.removeListener(_onLayoutChoice);
     _releaseItem();
@@ -1146,6 +1309,7 @@ class _TranscriptState extends State<Transcript> {
         if (node.kind == 'message' && node.message?.role == 'user') node,
     ]..sort((a, b) => (a.message!.at ?? 0).compareTo(b.message!.at ?? 0));
     final arrived = <Outgoing>{};
+    final matched = <String, Outgoing>{};
     for (final out in pending) {
       // The first look is in the frame the message was sent. Where nothing
       // had been read by then, only what is clearly older is ruled out.
@@ -1166,11 +1330,27 @@ class _TranscriptState extends State<Transcript> {
       }).firstOrNull;
       if (node == null) continue;
       arrived.add(out);
+      matched[node.id] = out;
       for (final other in pending) {
         other.seen?.add(node.id);
       }
     }
+    for (final entry in matched.entries) {
+      _settingOf(entry.key, entry.value.steer ? 'Read' : 'Sent');
+      _settledPass.add(entry.key);
+    }
     if (arrived.isNotEmpty) view.outgoingArrived(arrived);
+  }
+
+  /// Under the prompt of a message that just arrived, the words close at once:
+  /// "Sent", or "Read" for a steer.
+  void _settingOf(String nodeId, String words) {
+    _settling.putIfAbsent(nodeId, () => words);
+  }
+
+  /// The words under an arrived message have closed, so they are forgotten.
+  void _forgetSettled(String nodeId) {
+    if (_settling.remove(nodeId) != null && mounted) setState(() {});
   }
 
   /// The messages sent from here that the transcript does not hold yet, drawn
@@ -1183,35 +1363,47 @@ class _TranscriptState extends State<Transcript> {
   List<Widget> _pending() => [
     for (final out in widget.view.outgoing)
       if (!(out.failed && out.text == widget.unsentText))
-        PendingMessage(
+        Arrive(
           key: ObjectKey(out),
-          bubble: _bubbles,
-          message: _pendingWords(out),
-          failed: out.failed,
-          status: switch (out.state) {
-            OutgoingState.failed => out.why,
-            OutgoingState.queued => 'Queued until the daemon finishes updating',
-            _ when out.steer =>
-              widget.running == false
-                  ? 'Waiting to be taken up'
-                  : 'Waiting for the current step',
-            _ => null,
-          },
-          slow: out.state == OutgoingState.sending ? 'Sending' : null,
-          actions: [if (out.failed) _failedActions(out)],
+          rise: Space.s24,
+          child: PendingMessage(
+            bubble: _bubbles,
+            message: _pendingWords(out),
+            failed: out.failed,
+            status: switch (out.state) {
+              OutgoingState.failed => out.why,
+              OutgoingState.queued =>
+                'Queued until the daemon finishes updating',
+              OutgoingState.sending =>
+                out.steer && widget.running == false
+                    ? 'Waiting to be taken up'
+                    : 'Sending',
+              OutgoingState.sent =>
+                out.steer
+                    ? (widget.running == false
+                          ? 'Waiting to be taken up'
+                          : '$_agentName will read this after the current step')
+                    : 'Sent',
+            },
+            tick: out.state == OutgoingState.sent && !out.steer,
+            actions: [if (out.failed) _failedActions(out)],
+          ),
         ),
     for (final (index, text) in _waitingAlone.indexed)
-      PendingMessage(
+      Arrive(
         key: ValueKey('waiting/$index/$text'),
-        bubble: _bubbles,
-        message: TurnPrompt(
-          text: text,
-          speaker: _bubbles ? null : 'You',
-          note: _bubbles ? 'You steered' : null,
+        rise: Space.s24,
+        child: PendingMessage(
+          bubble: _bubbles,
+          message: TurnPrompt(
+            text: text,
+            speaker: _bubbles ? null : 'You',
+            note: _bubbles ? 'You steered' : null,
+          ),
+          status: _sessionIdle
+              ? 'Read with your next message'
+              : '$_agentName will read this after the current step',
         ),
-        status: _sessionIdle
-            ? 'Read with your next message'
-            : 'Waiting for the current step',
       ),
   ];
 
@@ -1741,6 +1933,7 @@ class _TranscriptState extends State<Transcript> {
   /// The live headline a "Jump to live" control carries: the newest row's
   /// first line, which is what the agent is doing now.
   String get _liveHeadline {
+    if (_statusWords case final words?) return words;
     for (final row in _rows.reversed) {
       final step = widget.store.node(row.id)?.step;
       if (step != null && stepTitle(step).isNotEmpty) return stepTitle(step);
@@ -1919,7 +2112,31 @@ class _TranscriptState extends State<Transcript> {
                                           else if (!_bubbles &&
                                               item.kind == ReadingKind.answer)
                                             const SizedBox(height: Space.s12),
-                                          _itemWidget(item),
+                                          _arriving.contains(item.id)
+                                              ? Arrive(
+                                                  key: ValueKey(
+                                                    'arrive/${item.id}',
+                                                  ),
+                                                  onDone: () =>
+                                                      _arrived(item.id),
+                                                  child: _itemWidget(item),
+                                                )
+                                              : _itemWidget(item),
+                                          if (_settling[item.id]
+                                              case final words?)
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                top: Space.s4,
+                                              ),
+                                              child: _SettledMark(
+                                                key: ValueKey(
+                                                  'settled/${item.id}',
+                                                ),
+                                                words: words,
+                                                onClosed: () =>
+                                                    _forgetSettled(item.id),
+                                              ),
+                                            ),
                                           for (final ask in pinned)
                                             _PinnedAsk(
                                               indent: widget.asksFlush
@@ -1933,6 +2150,7 @@ class _TranscriptState extends State<Transcript> {
                                           ?footer,
                                           if (last) ..._pending(),
                                           if (last) ?widget.tail,
+                                          if (last) ?_statusLine(),
                                         ],
                                       ),
                                     ),
@@ -2481,9 +2699,12 @@ class _TranscriptState extends State<Transcript> {
     final asks = _allAsks;
     final tail = widget.tail;
     final pending = _pending();
+    final status = _statusLine();
     // A message on its way says more than the words for having none.
     final empty = pending.isEmpty ? widget.empty : null;
     final lead = empty == null ? 0 : 1;
+    final tailAt = asks.length + (pending.isEmpty ? 0 : 1);
+    final statusAt = tailAt + (tail == null ? 0 : 1);
     return ListView.builder(
       key: _listKey,
       controller: _controller,
@@ -2491,11 +2712,7 @@ class _TranscriptState extends State<Transcript> {
         horizontal: Layout.pageSide,
         vertical: Space.s12,
       ),
-      itemCount:
-          lead +
-          asks.length +
-          (tail == null ? 0 : 1) +
-          (pending.isEmpty ? 0 : 1),
+      itemCount: lead + statusAt + (status == null ? 0 : 1),
       itemBuilder: (context, index) {
         if (index < lead) {
           return Align(
@@ -2510,6 +2727,15 @@ class _TranscriptState extends State<Transcript> {
           );
         }
         final at = index - lead;
+        if (status != null && at == statusAt) {
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: Layout.reading),
+              child: status,
+            ),
+          );
+        }
         if (pending.isNotEmpty && at == asks.length) {
           return Align(
             alignment: Alignment.topCenter,
@@ -2522,7 +2748,7 @@ class _TranscriptState extends State<Transcript> {
             ),
           );
         }
-        if (at == asks.length + (pending.isEmpty ? 0 : 1)) {
+        if (tail != null && at == tailAt) {
           return Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
@@ -2548,6 +2774,47 @@ class _TranscriptState extends State<Transcript> {
       },
     );
   }
+}
+
+/// The words under a message that just arrived, which close at once at the
+/// base motion so nothing jumps when the prompt takes the pending bubble's
+/// place.
+class _SettledMark extends StatefulWidget {
+  const _SettledMark({super.key, required this.words, required this.onClosed});
+
+  final String words;
+  final VoidCallback onClosed;
+
+  @override
+  State<_SettledMark> createState() => _SettledMarkState();
+}
+
+class _SettledMarkState extends State<_SettledMark> {
+  bool _open = true;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() => _open = false);
+      final wait = Motion.of(context, Motion.base);
+      _timer = Timer(wait, () {
+        if (mounted) widget.onClosed();
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Disclose(open: _open, child: SentMark(widget.words, tick: true));
 }
 
 /// The handoff a thread is the source of, capped and scrolled above the

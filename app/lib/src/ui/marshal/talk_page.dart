@@ -396,7 +396,7 @@ class _FirstMessage extends StatelessWidget {
               speaker: bubbles ? null : 'You',
               at: message.at,
             ),
-            slow: 'Sending',
+            status: 'Sending',
           ),
         ),
       ),

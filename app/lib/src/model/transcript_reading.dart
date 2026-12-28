@@ -502,6 +502,7 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
   bool waiting = false,
   bool inline = false,
   bool answerFirst = false,
+  bool runningBelow = false,
 }) {
   final entries = <ReadingEntry>[];
   String? runningTurn;
@@ -709,14 +710,15 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
               entry(
                 ReadingKind.current,
                 node.id,
-                ids: [node.id, if (answerFirst) ...inProgress],
+                ids: [node.id, if (answerFirst && !runningBelow) ...inProgress],
                 open: open,
               ),
             );
             if (open) calls(node, finished: false);
             flagged(node);
-            // The call in progress, one line.
-            if (!answerFirst) {
+            // The call in progress, one line. Said below the conversation
+            // instead, it has no row of its own here.
+            if (!answerFirst && !runningBelow) {
               for (final id in inProgress) {
                 entries.add(entry(ReadingKind.node, id));
               }

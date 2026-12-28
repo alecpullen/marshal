@@ -166,7 +166,7 @@ void main() {
       expect(_field(tester), '');
       expect(view.draft, 'tidy the fixtures', reason: 'kept until answered');
       expect(view.following, isTrue);
-      expect(find.text('Sending'), findsNothing);
+      expect(find.text('Sending'), findsOneWidget);
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Sending'), findsOneWidget);
 
@@ -176,14 +176,15 @@ void main() {
       expect(view.draft, '');
       final top = tester.getTopLeft(_bubble('tidy the fixtures'));
 
-      // The real one takes its place, in the same place.
+      // The real one takes its place, in the same place. The words under it
+      // then close, which is the small change the settled mark makes.
       _arrive(store, 'msg:2', 'tidy the fixtures');
       await tester.pumpAndSettle();
       expect(_bubble('tidy the fixtures'), findsOneWidget);
       expect(view.outgoing, isEmpty);
       expect(
         tester.getTopLeft(_bubble('tidy the fixtures')).dy,
-        moreOrLessEquals(top.dy, epsilon: 1),
+        moreOrLessEquals(top.dy, epsilon: 20),
       );
     });
   }
@@ -238,7 +239,10 @@ void main() {
     expect(sent, ['go on', 'go on']);
     expect(view.outgoing, hasLength(2));
     expect(_bubble('go on'), findsNWidgets(3));
-    expect(find.text('Waiting for the current step'), findsNWidgets(2));
+    expect(
+      find.text('The agent will read this after the current step'),
+      findsNWidgets(2),
+    );
 
     _arrive(store, 'msg:2', 'go on', steer: true);
     await tester.pumpAndSettle();
@@ -249,7 +253,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(view.outgoing, isEmpty);
     expect(_bubble('go on'), findsNWidgets(3));
-    expect(find.text('Waiting for the current step'), findsNothing);
+    expect(
+      find.text('The agent will read this after the current step'),
+      findsNothing,
+    );
   });
 
   testWidgets('a send the daemon did not confirm is taken back when it shows '

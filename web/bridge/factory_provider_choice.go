@@ -128,7 +128,7 @@ func factoryPoolOrderFor(settings FactoryHostSettings, name, tier string) []stri
 // step left out when waitForFullSpeed is set (R3, R4). Across an order, normal
 // and low turns go down it once, unlimited at full speed and metered under the
 // spill percentage, then the unlimited routes again as slower work (R17).
-func factoryPlanPoolRoutes(routes []FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget, tier string, order []string, waitForFullSpeed bool, maySpill func(profile string) bool) []factoryPlannedRoute {
+func factoryPlanPoolRoutes(routes []FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget, tier string, order []string, waitForFullSpeed bool, maySpill func(profile, model string) bool) []factoryPlannedRoute {
 	canonical := factoryPriorityTier(tier)
 	if ordered, applied := factoryOrderedRoutes(routes, order); applied {
 		return factoryPlanOrderedRoutes(ordered, budgets, canonical, waitForFullSpeed, maySpill)
@@ -165,7 +165,7 @@ func factoryPlanPoolRoutes(routes []FactoryProviderPoolRoute, budgets map[string
 		planned = append(planned, factoryPlannedRoute{Route: route, FullSpeed: true})
 	}
 	for _, route := range metered {
-		if maySpill != nil && maySpill(factoryPoolRouteProfile(route)) {
+		if maySpill != nil && maySpill(factoryPoolRouteProfile(route), factoryPoolRouteModel(route)) {
 			planned = append(planned, factoryPlannedRoute{Route: route})
 		}
 	}
@@ -183,7 +183,7 @@ func factoryPlanPoolRoutes(routes []FactoryProviderPoolRoute, budgets map[string
 // percentage, then the unlimited routes again as slower work unless
 // waitForFullSpeed; an order with no unlimited route keeps its listed order
 // (R6).
-func factoryPlanOrderedRoutes(ordered []FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget, canonical string, waitForFullSpeed bool, maySpill func(profile string) bool) []factoryPlannedRoute {
+func factoryPlanOrderedRoutes(ordered []FactoryProviderPoolRoute, budgets map[string]FactoryProviderBudget, canonical string, waitForFullSpeed bool, maySpill func(profile, model string) bool) []factoryPlannedRoute {
 	inOrder := make([]factoryPlannedRoute, 0, len(ordered))
 	for _, route := range ordered {
 		inOrder = append(inOrder, factoryPlannedRoute{Route: route})
@@ -205,7 +205,7 @@ func factoryPlanOrderedRoutes(ordered []FactoryProviderPoolRoute, budgets map[st
 	for _, route := range ordered {
 		if factoryPoolUnlimited(route, budgets) {
 			planned = append(planned, factoryPlannedRoute{Route: route, FullSpeed: true})
-		} else if maySpill != nil && maySpill(factoryPoolRouteProfile(route)) {
+		} else if maySpill != nil && maySpill(factoryPoolRouteProfile(route), factoryPoolRouteModel(route)) {
 			planned = append(planned, factoryPlannedRoute{Route: route})
 		}
 	}
@@ -251,7 +251,7 @@ func factoryPlannedRouteHasRoom(plan factoryPlannedRoute, capacity map[string]fa
 	if profile == "" {
 		return false
 	}
-	c := capacity[profile]
+	c := capacity[factoryPoolRouteCapacityKey(plan.Route)]
 	if c.Held || now.Before(c.Until) {
 		return false
 	}
@@ -267,13 +267,13 @@ func factoryPlannedRouteHasRoom(plan factoryPlannedRoute, capacity map[string]fa
 // factoryMaySpill answers whether an ordinary turn may run on a metered
 // provider now: its plan has a fresh reading and every window is under the
 // host's spill percentage. An unknown plan is not spent on ordinary work (D3).
-func (c *FactoryController) factoryMaySpill(settings FactoryHostSettings, now time.Time) func(profile string) bool {
+func (c *FactoryController) factoryMaySpill(settings FactoryHostSettings, now time.Time) func(profile, model string) bool {
 	percent := settings.ProviderSpillPercent
 	if percent == 0 {
 		percent = factoryProviderSpillPercentDefault
 	}
 	seam := c.planUsageSeam()
-	return func(profile string) bool {
+	return func(profile, model string) bool {
 		if seam.reading == nil {
 			return false
 		}
@@ -281,9 +281,10 @@ func (c *FactoryController) factoryMaySpill(settings FactoryHostSettings, now ti
 		if !fresh {
 			return false
 		}
+		usage = factoryUsageForModel(usage, model)
 		filtered := usage
 		if budget, ok := settings.ProviderBudgets[profile]; ok && budget.DailyShare && seam.day != nil {
-			if day, ok := seam.day(profile); ok && !day.Ignored {
+			if day, ok := seam.day(profile, model); ok && !day.Ignored {
 				skip := strings.ToLower(strings.TrimSpace(day.Window))
 				windows := make([]contract.UsageWindow, 0, len(usage.Windows))
 				for _, w := range usage.Windows {

@@ -112,14 +112,22 @@ func (d *planDays) observe(usage contract.ProviderUsage, now time.Time) {
 	var windows []fresh
 	for _, w := range usage.Windows {
 		label := strings.ToLower(strings.TrimSpace(w.Label))
-		if label != "week" && label != "month" {
+		key := label
+		base := label
+		if strings.HasSuffix(label, ", claude and gpt") {
+			base = strings.TrimSuffix(label, ", claude and gpt")
+			key = label
+		} else {
+			key = label
+		}
+		if base != "week" && base != "month" {
 			continue
 		}
 		reset, err := time.Parse(time.RFC3339, w.ResetAt)
 		if err != nil || !reset.After(now) {
 			continue
 		}
-		windows = append(windows, fresh{key: label, label: w.Label, reset: reset, used: w.Used})
+		windows = append(windows, fresh{key: key, label: w.Label, reset: reset, used: w.Used})
 	}
 	if len(windows) == 0 || usage.Provider == "" {
 		return
@@ -228,15 +236,39 @@ func (d *planDays) save() {
 }
 
 // tighterWindowLocked picks the window day answers: when a provider has both a
-// week and a month, the one with less room today. It answers the key and
-// whether there is a window at all.
-func (d *planDays) tighterWindowLocked(p planDayProvider, now time.Time) (string, planDayWindow, bool) {
+// week and a month, the one with less room today. When the provider reports
+// Antigravity's separate Claude and GPT windows and model names one quota
+// group, only that group's windows count. It answers the key and whether there
+// is a window at all.
+func (d *planDays) tighterWindowLocked(p planDayProvider, model string, now time.Time) (string, planDayWindow, bool) {
+	hasGroups := false
+	for key := range p.Windows {
+		if strings.HasSuffix(key, ", claude and gpt") {
+			hasGroups = true
+			break
+		}
+	}
+	wantGroup := ""
+	if hasGroups && model != "" {
+		wantGroup = factoryModelUsageGroup(model)
+	}
 	var bestKey string
 	var best planDayWindow
 	bestLeft := 0.0
 	found := false
 	for key, w := range p.Windows {
-		if key != "week" && key != "month" {
+		base := key
+		isClaude := strings.HasSuffix(key, ", claude and gpt")
+		if isClaude {
+			base = strings.TrimSuffix(key, ", claude and gpt")
+		}
+		if base != "week" && base != "month" {
+			continue
+		}
+		if wantGroup == "claude" && !isClaude {
+			continue
+		}
+		if wantGroup == "gemini" && isClaude {
 			continue
 		}
 		if !w.ResetAt.After(now) {
@@ -246,7 +278,7 @@ func (d *planDays) tighterWindowLocked(p planDayProvider, now time.Time) (string
 		}
 		day := planDayOf(w, p, now, d.loc)
 		left := day.Room - day.Today
-		if !found || left < bestLeft || (left == bestLeft && key == "week") {
+		if !found || left < bestLeft || (left == bestLeft && base == "week") {
 			bestKey, best, bestLeft, found = key, w, left, true
 		}
 	}
@@ -254,8 +286,9 @@ func (d *planDays) tighterWindowLocked(p planDayProvider, now time.Time) (string
 }
 
 // day answers how the provider's plan is spread now, with On and Used false.
-// When it has both a week and a month, it answers the one with less room.
-func (d *planDays) day(provider string, now time.Time) (contract.ProviderDay, bool) {
+// When it has both a week and a month, it answers the one with less room. A
+// model names the quota group whose windows count, or "" for all of them.
+func (d *planDays) day(provider, model string, now time.Time) (contract.ProviderDay, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	rec, ok := d.recs[provider]
@@ -263,7 +296,7 @@ func (d *planDays) day(provider string, now time.Time) (contract.ProviderDay, bo
 		return contract.ProviderDay{}, false
 	}
 	now = now.In(d.loc)
-	_, w, ok := d.tighterWindowLocked(rec, now)
+	_, w, ok := d.tighterWindowLocked(rec, model, now)
 	if !ok {
 		return contract.ProviderDay{}, false
 	}
@@ -282,7 +315,7 @@ func (d *planDays) choose(provider, action string, now time.Time) bool {
 		return false
 	}
 	now = now.In(d.loc)
-	_, w, ok := d.tighterWindowLocked(rec, now)
+	_, w, ok := d.tighterWindowLocked(rec, "", now)
 	if !ok {
 		d.mu.Unlock()
 		return false

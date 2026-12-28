@@ -252,7 +252,7 @@ func factorySelectPoolRoute(planned []factoryPlannedRoute, capacity map[string]f
 		if profile == "" {
 			continue
 		}
-		c := capacity[profile]
+		c := capacity[factoryPoolRouteCapacityKey(plan.Route)]
 		if c.Held || now.Before(c.Until) {
 			continue
 		}
@@ -310,15 +310,18 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 	// (priority routing R7), so its provider is read once before obsMu is taken.
 	marshalProvider := c.factoryMarshalTurnProvider()
 	out := map[string]factoryPoolCapacity{}
+	routeOf := map[string]FactoryProviderPoolRoute{}
 	factoryLocked(&c.obsMu, func() {
 		for _, route := range routes {
 			profile := factoryPoolRouteProfile(route)
 			if profile == "" {
 				continue
 			}
-			if _, ok := out[profile]; ok {
+			key := factoryPoolRouteCapacityKey(route)
+			if _, ok := out[key]; ok {
 				continue
 			}
+			routeOf[key] = route
 			budget := settings.ProviderBudgets[profile]
 			fullSpeed := budget.FullSpeedTurns
 			if fullSpeed == 0 {
@@ -335,11 +338,13 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 			if until, held := c.poolRoutePausedLocked(route, now); held && until.After(cap.Until) {
 				cap.Until = until
 			}
-			out[profile] = cap
+			out[key] = cap
 		}
 	})
-	for profile, cap := range out {
-		hold, ok := c.providerStop(settings, profile, tier, now)
+	for key, cap := range out {
+		route := routeOf[key]
+		profile := factoryPoolRouteProfile(route)
+		hold, ok := c.providerStop(settings, profile, factoryPoolRouteModel(route), tier, now)
 		if !ok {
 			continue
 		}
@@ -348,7 +353,7 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 		if !hold.until.IsZero() && hold.until.After(cap.Until) {
 			cap.Until = hold.until
 		}
-		out[profile] = cap
+		out[key] = cap
 	}
 	return out
 }

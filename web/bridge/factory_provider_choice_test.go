@@ -59,7 +59,7 @@ func TestPlanPoolRoutesByTier(t *testing.T) {
 		"beta":  {Turns: 4, FullSpeedTurns: 2, Kind: contract.FactoryProviderUnlimited},
 		"gamma": {Turns: 4, Kind: contract.FactoryProviderMetered, Priorities: []string{contract.FactoryPriorityLow}},
 	}
-	spill := func(string) bool { return true }
+	spill := func(string, string) bool { return true }
 	for _, tc := range []struct {
 		tier string
 		want []string
@@ -89,7 +89,7 @@ func TestPlanPoolRoutesWaitsForFullSpeed(t *testing.T) {
 		"alpha": {Turns: 4, Kind: contract.FactoryProviderMetered},
 		"beta":  {Turns: 4, FullSpeedTurns: 2, Kind: contract.FactoryProviderUnlimited},
 	}
-	spill := func(string) bool { return true }
+	spill := func(string, string) bool { return true }
 
 	if got, want := plannedNames(factoryPlanPoolRoutes(routes, budgets, contract.FactoryPriorityNormal, nil, true, spill)), []string{"beta/model (full speed)", "alpha/model"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("a waiting normal turn's plan = %v, want %v", got, want)
@@ -180,7 +180,7 @@ func TestMaySpill(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &FactoryController{}
 			c.SetPlanUsage(factoryPlanUsage{reading: tc.reading})
-			got := c.factoryMaySpill(tc.settings, now)("alpha")
+			got := c.factoryMaySpill(tc.settings, now)("alpha", "")
 			if got != tc.want {
 				t.Fatalf("may spill = %v, want %v", got, tc.want)
 			}
@@ -221,13 +221,13 @@ func TestPlanPoolRoutesFollowsAnOrder(t *testing.T) {
 		"beta":  {Turns: 4, FullSpeedTurns: 2, Kind: contract.FactoryProviderUnlimited},
 		"gamma": {Turns: 4, Kind: contract.FactoryProviderMetered},
 	}
-	spill := func(string) bool { return true }
-	noSpill := func(string) bool { return false }
+	spill := func(string, string) bool { return true }
+	noSpill := func(string, string) bool { return false }
 	for _, tc := range []struct {
 		name  string
 		tier  string
 		order []string
-		spill func(string) bool
+		spill func(string, string) bool
 		want  []string
 	}{
 		{
@@ -315,7 +315,7 @@ func TestAnOrderNamingNoApprovedRouteIsIgnored(t *testing.T) {
 		"alpha": {Turns: 2, Kind: contract.FactoryProviderMetered},
 		"beta":  {Turns: 2, Kind: contract.FactoryProviderUnlimited},
 	}
-	spill := func(string) bool { return true }
+	spill := func(string, string) bool { return true }
 	withOrder := plannedNames(factoryPlanPoolRoutes(routes, budgets, contract.FactoryPriorityNormal, []string{"gamma/model"}, false, spill))
 	without := plannedNames(factoryPlanPoolRoutes(routes, budgets, contract.FactoryPriorityNormal, nil, false, spill))
 	if !reflect.DeepEqual(withOrder, without) {

@@ -1413,7 +1413,7 @@ func (e *Engine) prompt(ctx context.Context, text string) promptEnd {
 
 	select {
 	case got := <-answered:
-		outcome, notice, err := e.endOfTurn(got.answer.StopReason, got.err, stderr)
+		outcome, notice, err := e.endOfTurn(ctx, got.answer.StopReason, got.err, stderr)
 		return promptEnd{outcome: outcome, notice: notice, err: err, usage: got.answer.Usage}
 	case name := <-stopCh:
 		// A limited turn used a tool that is not Marshal's: the turn is
@@ -1452,9 +1452,9 @@ func (e *Engine) prompt(ctx context.Context, text string) promptEnd {
 }
 
 // endOfTurn reads the answer to a prompt that was not cancelled.
-func (e *Engine) endOfTurn(stop string, err error, stderr func() string) (turnOutcome, string, error) {
+func (e *Engine) endOfTurn(ctx context.Context, stop string, err error, stderr func() string) (turnOutcome, string, error) {
 	if err != nil {
-		return e.lostTurn(err, stderr)
+		return e.lostTurn(ctx, err, stderr)
 	}
 	switch stop {
 	case "end_turn", "":
@@ -1473,13 +1473,17 @@ func (e *Engine) endOfTurn(stop string, err error, stderr func() string) (turnOu
 // lostTurn is a turn that did not end: either the agent answered with an error
 // (it is a failed turn, in the agent's own words) or the connection ended (the
 // turn's outcome is unknown).
-func (e *Engine) lostTurn(err error, stderr func() string) (turnOutcome, string, error) {
+func (e *Engine) lostTurn(ctx context.Context, err error, stderr func() string) (turnOutcome, string, error) {
 	if errors.Is(err, ErrSignIn) {
 		// The agent's user has to sign in to it, or its key has to be set
 		// again: either is done outside Marshal, so the connection is dropped
 		// and the next turn starts a process that reads what changed.
 		e.closeConn()
 		return turnLost, "", err
+	}
+	if limit := e.antigravityLimit(ctx, err); limit != nil {
+		limit.Limit.Agent = e.deps.Name
+		return turnLost, "", limit
 	}
 	if limit := limitOf(err, e.now, e.titleNow, e.modelOptionValue); limit != nil {
 		// The agent's account or service refused the turn for now: the agent

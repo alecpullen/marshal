@@ -317,7 +317,7 @@ func (f *Fleet) providerUsageDays(answer contract.ProviderUsageAnswer) contract.
 		if provider == "" {
 			continue
 		}
-		day, ok := f.planDays.day(provider, now)
+		day, ok := f.planDays.day(provider, "", now)
 		if !ok {
 			continue
 		}

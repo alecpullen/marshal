@@ -102,7 +102,7 @@ func TestPlanDayShareFollowsUse(t *testing.T) {
 	d.observe(planReading("codex", "week", 0.15, reset), day2)
 	d.observe(planReading("codex", "week", 0.25, reset), day2.Add(time.Hour))
 
-	day, ok := d.day("codex", day3)
+	day, ok := d.day("codex", "", day3)
 	if !ok {
 		t.Fatal("day answered no window")
 	}
@@ -131,7 +131,7 @@ func TestPlanDayMore(t *testing.T) {
 	if !d.choose("codex", contract.ProviderShareMore, now) {
 		t.Fatal("choose more refused twice")
 	}
-	day, ok := d.day("codex", now)
+	day, ok := d.day("codex", "", now)
 	if !ok {
 		t.Fatal("day answered no window")
 	}
@@ -142,7 +142,7 @@ func TestPlanDayMore(t *testing.T) {
 
 	next := planAt(loc, 2026, 12, 30, 9, 0)
 	d.observe(planReading("codex", "week", 0, reset), next)
-	tomorrow, _ := d.day("codex", next)
+	tomorrow, _ := d.day("codex", "", next)
 	if tomorrow.Added != 0 {
 		t.Fatalf("tomorrow Added = %d, want 0", tomorrow.Added)
 	}
@@ -158,11 +158,11 @@ func TestPlanDayIgnoreEndsAtTheReset(t *testing.T) {
 	if !d.choose("codex", contract.ProviderShareIgnore, now) {
 		t.Fatal("choose ignore refused")
 	}
-	day, _ := d.day("codex", now.Add(time.Hour))
+	day, _ := d.day("codex", "", now.Add(time.Hour))
 	if !day.Ignored {
 		t.Fatal("Ignored = false before the reset")
 	}
-	after, _ := d.day("codex", reset.Add(time.Minute))
+	after, _ := d.day("codex", "", reset.Add(time.Minute))
 	if after.Ignored {
 		t.Fatal("Ignored = true at the reset")
 	}
@@ -179,7 +179,7 @@ func TestPlanDayNewWindow(t *testing.T) {
 		passed := reset.Add(time.Hour)
 		newReset := planAt(loc, 2027, 1, 8, 11, 0)
 		d.observe(planReading("codex", "week", 0.1, newReset), passed)
-		day, _ := d.day("codex", passed)
+		day, _ := d.day("codex", "", passed)
 		if len(day.Past) != 0 {
 			t.Fatalf("Past = %+v, want none", day.Past)
 		}
@@ -191,7 +191,7 @@ func TestPlanDayNewWindow(t *testing.T) {
 		d.observe(planReading("codex", "week", 0.3, reset), now)
 		moved := reset.Add(24 * time.Hour)
 		d.observe(planReading("codex", "week", 0.1, moved), now.Add(time.Hour))
-		day, _ := d.day("codex", now.Add(time.Hour))
+		day, _ := d.day("codex", "", now.Add(time.Hour))
 		if len(day.Past) != 0 {
 			t.Fatalf("Past = %+v, want none", day.Past)
 		}
@@ -204,7 +204,7 @@ func TestPlanDayNewWindow(t *testing.T) {
 		d.observe(planReading("codex", "week", 0.2, reset), now.Add(time.Hour))
 		shifted := reset.Add(time.Minute)
 		d.observe(planReading("codex", "week", 0.2, shifted), now.Add(2*time.Hour))
-		day, _ := d.day("codex", now.Add(2*time.Hour))
+		day, _ := d.day("codex", "", now.Add(2*time.Hour))
 		if len(day.Past) != 0 {
 			t.Fatalf("Past = %+v, want none", day.Past)
 		}
@@ -218,7 +218,7 @@ func TestPlanDayFirstReading(t *testing.T) {
 	reset := planAt(loc, 2027, 1, 4, 11, 0)
 	now := planAt(loc, 2026, 12, 29, 9, 0)
 	d.observe(planReading("codex", "week", 0.4, reset), now)
-	day, ok := d.day("codex", now)
+	day, ok := d.day("codex", "", now)
 	if !ok {
 		t.Fatal("day answered no window")
 	}
@@ -239,7 +239,7 @@ func TestPlanDayPicksTheTighterWindow(t *testing.T) {
 			{Label: "month", Used: 0.2, ResetAt: monthReset.UTC().Format(time.RFC3339)},
 		},
 	}, now)
-	day, ok := d.day("codex", now)
+	day, ok := d.day("codex", "", now)
 	if !ok {
 		t.Fatal("day answered no window")
 	}
@@ -263,7 +263,7 @@ func TestPlanDaySkipsAPassedWindow(t *testing.T) {
 	}, now)
 
 	later := weekReset.Add(time.Minute)
-	day, ok := d.day("codex", later)
+	day, ok := d.day("codex", "", later)
 	if !ok {
 		t.Fatal("day answered no window")
 	}
@@ -273,7 +273,7 @@ func TestPlanDaySkipsAPassedWindow(t *testing.T) {
 	if !d.choose("codex", contract.ProviderShareIgnore, later) {
 		t.Fatal("choose ignore refused")
 	}
-	after, _ := d.day("codex", later)
+	after, _ := d.day("codex", "", later)
 	if !after.Ignored {
 		t.Fatal("Ignored = false after ignoring a provider whose week passed")
 	}
@@ -294,7 +294,7 @@ func TestPlanDaysSurviveARestart(t *testing.T) {
 	d.choose("codex", contract.ProviderShareMore, now.Add(time.Hour))
 
 	reopened := openPlanDays(dir, loc)
-	day, ok := reopened.day("codex", now.Add(2*time.Hour))
+	day, ok := reopened.day("codex", "", now.Add(2*time.Hour))
 	if !ok {
 		t.Fatal("day answered no window after a restart")
 	}
@@ -312,7 +312,7 @@ func TestPlanDaysDamagedFile(t *testing.T) {
 		t.Fatalf("write damaged ledger: %v", err)
 	}
 	d := openPlanDays(dir, loc)
-	if _, ok := d.day("codex", time.Now()); ok {
+	if _, ok := d.day("codex", "", time.Now()); ok {
 		t.Fatal("damaged ledger answered a window")
 	}
 	if _, err := os.Stat(path + ".damaged"); err != nil {

@@ -149,7 +149,8 @@ func factoryAgentProvider(agent, model string) string {
 }
 
 // factoryRoutePauses are the names a pause of any of which stops the role's
-// route: its provider, or its agent and its agent's model.
+// route: its provider, or its agent and its agent's model, and for Antigravity
+// also the model's own quota group.
 func factoryRoutePauses(i FactoryItem, role string) []string {
 	if len(i.Approvals) == 0 {
 		return nil
@@ -162,6 +163,9 @@ func factoryRoutePauses(i FactoryItem, role string) []string {
 		pauses := []string{factoryAgentProvider(agent.Agent, "")}
 		if model := agent.Options["model"]; model != "" {
 			pauses = append(pauses, factoryAgentProvider(agent.Agent, model))
+			if group := factoryAgentGroupPauseName(agent.Agent, model); group != "" {
+				pauses = append(pauses, group)
+			}
 		}
 		return pauses
 	}
@@ -169,6 +173,27 @@ func factoryRoutePauses(i FactoryItem, role string) []string {
 		return []string{provider}
 	}
 	return nil
+}
+
+// factoryRouteModel is the model part of the item's latest approval route for
+// role, or "" when the route names none.
+func factoryRouteModel(i FactoryItem, role string) string {
+	if len(i.Approvals) == 0 {
+		return ""
+	}
+	route := factoryUnsetRoute(factoryApprovedRoute(i.Approvals[len(i.Approvals)-1].Config, role))
+	if len(route) == 0 {
+		return ""
+	}
+	var read factoryRouteRead
+	if err := json.Unmarshal(route, &read); err != nil {
+		return ""
+	}
+	_, model, ok := parseBridgeModelRef(read.Model)
+	if !ok {
+		return ""
+	}
+	return model
 }
 
 func (e *FactoryProviderLimitedError) Error() string {
@@ -392,13 +417,33 @@ func factoryProviderBackoff(strikes int) time.Duration {
 // (subscription usage design U6, plan 4 decision 1): the provider has already
 // said when it will answer again, and asking it sooner only spends a turn on
 // the same refusal.
-func (c *FactoryController) pauseProvider(itemID string, limited *FactoryProviderLimitedError) time.Time {
+func (c *FactoryController) pauseProvider(itemID string, limited *FactoryProviderLimitedError) (until time.Time) {
 	now := c.now()
 	// The reading is consulted before the observation lock: the holder is the
 	// fleet's and is never asked for while obsMu is held.
 	resetWait, haveReset := c.providerResetWait(limited.Provider, now)
+	groupKey := factoryAntigravityGroupPauseFor(limited.Provider)
 	c.obsMu.Lock()
 	defer c.obsMu.Unlock()
+	defer func() {
+		if groupKey == "" {
+			return
+		}
+		// A pause of one of Antigravity's models pauses every model of the
+		// same quota group, and none of the other.
+		g := c.obs.providers[groupKey]
+		if g == nil || now.After(g.until.Add(factoryProviderPauseMax)) {
+			g = &factoryProviderPause{}
+			c.obs.providers[groupKey] = g
+		}
+		if until.After(g.until) {
+			g.until = until
+		}
+		if g.strikes < 1 {
+			g.strikes = 1
+		}
+		g.reason = factoryProviderReason(limited)
+	}()
 	if c.obs.providers == nil {
 		c.obs.providers = map[string]*factoryProviderPause{}
 	}
@@ -554,7 +599,7 @@ func (c *FactoryController) poolProviderWait(routes []FactoryProviderPoolRoute, 
 			continue
 		}
 		if until, held := c.poolRoutePausedLocked(route, now); held {
-			paused[profile] = until
+			paused[factoryPoolRouteCapacityKey(route)] = until
 		}
 	}
 	c.obsMu.Unlock()
@@ -567,13 +612,14 @@ func (c *FactoryController) poolProviderWait(routes []FactoryProviderPoolRoute, 
 		if profile == "" {
 			continue
 		}
-		if until, ok := paused[profile]; ok {
+		key := factoryPoolRouteCapacityKey(route)
+		if until, ok := paused[key]; ok {
 			if provider == "" || until.Before(earliest) {
 				provider, earliest = profile, until
 			}
 			continue
 		}
-		hold, stopped := c.providerStop(settings, profile, tier, now)
+		hold, stopped := c.providerStop(settings, profile, factoryPoolRouteModel(route), tier, now)
 		if stopped {
 			if provider == "" || (!hold.until.IsZero() && (earliest.IsZero() || hold.until.Before(earliest))) {
 				provider, earliest = profile, hold.until

@@ -93,10 +93,18 @@ func hookBackendName(cfg config.Config) string {
 }
 
 func (g *HookGate) canonicalRoot() string {
-	if g.Root == "" {
-		if g.State != nil {
+	// The session's active workspace root is authoritative and can move (a
+	// worktree binding, an interactive rebind), so read it live rather than
+	// relying on a root captured when the runner was built.
+	if g.State != nil {
+		if ws := g.State.Workspace(); ws.ActiveRoot != "" {
+			return trust.Canonicalize(ws.ActiveRoot)
+		}
+		if g.Root == "" {
 			return trust.Canonicalize(g.State.WorkingDir)
 		}
+	}
+	if g.Root == "" {
 		return ""
 	}
 	return trust.Canonicalize(g.Root)

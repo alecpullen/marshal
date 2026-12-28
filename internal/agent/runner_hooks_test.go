@@ -569,6 +569,30 @@ func TestToolEventBoundaries(t *testing.T) {
 		}
 	})
 
+	// Question halt stops the run instead of being downgraded to a blocked
+	// tool error.
+	t.Run("question-halt", func(t *testing.T) {
+		rec := &toolHookRecorder{pre: func(in hooks.Input) hooks.Output {
+			return hooks.Output{Decision: hooks.DecisionHalt, Reason: "stop now"}
+		}}
+		runner := newToolHookRunner(t, rec, registry.New())
+		_, err := runner.executeNativeQuestionAsk(context.Background(), schema.ToolCall{
+			ID: "q2", Name: "question.ask", Args: json.RawMessage(`{"questions":[{"question":"Proceed?"}]}`),
+		})
+		if err == nil || !strings.Contains(err.Error(), "halted by pre_tool_use hook") {
+			t.Fatalf("halted question err = %v, want halt error", err)
+		}
+		events, calls := rec.snapshot()
+		if calls != 1 {
+			t.Fatalf("hook calls = %d, want only the pre call", calls)
+		}
+		for _, in := range events {
+			if in.Event == hooks.EventPostToolUse || in.Event == hooks.EventPostToolUseFailure {
+				t.Fatalf("halted question emitted post event: %+v", in)
+			}
+		}
+	})
+
 	// Question path: a pre block prevents dispatch and posts nothing; an
 	// answered question posts exactly one post event.
 	t.Run("question-block", func(t *testing.T) {

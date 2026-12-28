@@ -547,6 +547,10 @@ type Runner struct {
 	// commands. It is captured lazily once per turn and never overwritten.
 	hookBaselineMu sync.Mutex
 	hookBaseline   string
+	// hookExecMu serializes external hook command launches (and their
+	// workspace scans) for this runner so concurrent evaluations never
+	// attribute one hook's writes to another entry.
+	hookExecMu sync.Mutex
 	// RecordHookWrite writes hook-observed paths into the session's file
 	// ledger with the hook actor. root is the runner's active workspace root
 	// the paths are relative to. Nil leaves file tracking untouched.

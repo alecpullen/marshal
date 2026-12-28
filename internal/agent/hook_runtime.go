@@ -93,26 +93,13 @@ func builtinVerificationReminder(ctx context.Context, in hooks.Input) (hooks.Out
 	if !hasChange {
 		return hooks.Output{}, nil
 	}
-	lastChangeStep := -1
-	if in.Changes.LastStep != nil {
-		lastChangeStep = *in.Changes.LastStep
-	}
 	fresh := false
-	if in.Verification != nil {
-		if in.Verification.AfterLastEdit != nil && *in.Verification.AfterLastEdit {
-			fresh = true
-		}
-		for _, c := range in.Verification.Checks {
-			if c.Superseded {
-				continue
-			}
-			if c.Outcome != outcomePassed && c.Outcome != outcomeFailed {
-				continue
-			}
-			if lastChangeStep >= 0 && c.Step > lastChangeStep {
-				fresh = true
-			}
-		}
+	if in.Verification != nil && in.Verification.AfterLastEdit != nil {
+		// Freshness is decided by the evidence ledger. A nil AfterLastEdit
+		// means freshness is unknown (for example after a failed workspace
+		// comparison), which is not fresh: never re-derive freshness from
+		// check rows here.
+		fresh = *in.Verification.AfterLastEdit
 	}
 	if fresh {
 		return hooks.Output{}, nil
@@ -173,6 +160,10 @@ func (x trackedExecutor) Run(ctx context.Context, e hooks.Entry, input []byte) (
 	if r == nil || r.State == nil {
 		return x.next.Run(ctx, e, input)
 	}
+	// Overlapping hook commands would attribute one command's workspace
+	// writes to the other, so a runner serializes its external launches.
+	r.hookExecMu.Lock()
+	defer r.hookExecMu.Unlock()
 	root := r.workspaceRoot()
 	before, beforeErr := scanWorkspaceFiles(root)
 	baseline, baselineErr := r.hookBaselineHash(ctx)
@@ -364,6 +355,29 @@ func (r *Runner) resetHookTurn() {
 	r.hookBaselineMu.Lock()
 	r.hookBaseline = ""
 	r.hookBaselineMu.Unlock()
+}
+
+// hookBatchNeedsSerial reports whether this runner's hook engine can launch
+// external commands for tool events. A native-only engine never runs commands
+// and never scans the workspace, so tool batches keep their parallelism; an
+// engine with an active external entry must serialize command-capable
+// batches so hook side-effect accounting cannot race.
+func (r *Runner) hookBatchNeedsSerial(ctx context.Context) bool {
+	if r.HookEngine == nil {
+		return false
+	}
+	eng, err := r.HookEngine(ctx)
+	if err != nil || eng == nil {
+		// Conservative: if the engine cannot be inspected, keep batches
+		// serial rather than risk racing an external hook.
+		return true
+	}
+	for _, entry := range eng.Catalog.Entries {
+		if entry.Active && entry.Source != "builtin" {
+			return true
+		}
+	}
+	return false
 }
 
 // hookInput converts the turn's ledger into an immutable v1 input. Draft prose

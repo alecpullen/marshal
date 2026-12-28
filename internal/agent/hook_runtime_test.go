@@ -83,6 +83,18 @@ func TestBuiltinHookMatrix(t *testing.T) {
 		t.Fatalf("unverified changes report = %+v", rep)
 	}
 
+	// Unknown freshness (nil AfterLastEdit, e.g. after a failed workspace
+	// comparison) is not fresh even when a passed row follows the last change.
+	uncertain := eng.Evaluate(context.Background(), turnEndInput(
+		&hooks.Changes{ModifiedFiles: []string{"a.go"}, LastStep: step(2)},
+		&hooks.Verification{Status: statusUnverified, AfterLastEdit: nil, Checks: []hooks.Check{
+			{Tool: "test.run", Command: "go test ./...", Outcome: outcomePassed, Step: 3},
+		}},
+	), hooks.State{})
+	if !hasFinding(uncertain, "verification-reminder") {
+		t.Fatalf("uncertain freshness findings = %v, want verification-reminder", findingIDs(uncertain))
+	}
+
 	// A completed pass after the last change silences the reminder.
 	passAfter := eng.Evaluate(context.Background(), turnEndInput(
 		&hooks.Changes{ModifiedFiles: []string{"a.go"}, LastStep: step(2)},

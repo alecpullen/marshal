@@ -1537,11 +1537,19 @@ func (r *Runner) executeNativeToolCalls(ctx context.Context, calls []schema.Tool
 		}
 		batch := append([]runSlot(nil), runBatch...)
 		runBatch = runBatch[:0]
-		// With the registry engine enabled a command-capable batch runs
-		// serially so hook side-effect accounting never races.
-		if r.HookEngine != nil {
+		// Only a command-capable hook engine needs serial batches: native
+		// built-ins never launch commands and keep parallel dispatch.
+		if r.hookBatchNeedsSerial(ctx) {
 			for _, slot := range batch {
 				action := actionForCall(slot.call)
+				if msgs, stop := r.admitToolCall(ctx, action); stop {
+					slots[slot.idx] = msgs
+					continue
+				}
+				if cerr := ctx.Err(); cerr != nil && !steeringStopped(ctx, cerr) {
+					slots[slot.idx] = r.unlaunchedCallResult(ctx, action, cerr)
+					continue
+				}
 				resultMsgs, err := r.executeToolCall(ctx, action)
 				slots[slot.idx] = r.settleDispatch(ctx, action, resultMsgs, err)
 			}
@@ -1696,6 +1704,9 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 		} else {
 			questionFeedback = report.Feedback
 		}
+		if report.Decision == hooks.DecisionHalt {
+			return schema.ChatMessage{}, fmt.Errorf("halted by pre_tool_use hook: %s", firstFindingReason(report))
+		}
 		if report.Decision == hooks.DecisionBlock || report.Blocked {
 			reason := firstFindingReason(report)
 			if reason == "" {
@@ -1703,9 +1714,6 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 			}
 			r.countToolCall(true, false)
 			return BuildNativeToolErrorMessage(call.Name, "blocked by pre_tool_use hook: "+reason, call.ID), nil
-		}
-		if report.Decision == hooks.DecisionHalt {
-			return schema.ChatMessage{}, fmt.Errorf("halted by pre_tool_use hook: %s", firstFindingReason(report))
 		}
 		if len(report.Rewrite) > 0 {
 			if err := native.ValidateQuestionAsk(report.Rewrite); err != nil {
@@ -1925,6 +1933,7 @@ func (r *Runner) executeActions(ctx context.Context, actions []ModelAction) ([]s
 	// Tool errors are recorded as error messages in the appropriate results
 	// slot so every tool call produces exactly one result batch.
 	if len(parallelIdx) > 0 {
+		serial := r.hookBatchNeedsSerial(ctx)
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, r.MaxParallelActions)
 		for _, idx := range parallelIdx {
@@ -1937,6 +1946,18 @@ func (r *Runner) executeActions(ctx context.Context, actions []ModelAction) ([]s
 			// phase does: the slot is settled rather than dispatched.
 			if cerr := ctx.Err(); cerr != nil && !steeringStopped(ctx, cerr) {
 				results[idx] = r.unlaunchedCallResult(ctx, act, cerr)
+				continue
+			}
+			if serial {
+				// A command-capable hook engine serializes this batch so
+				// external hook side-effect accounting never races; a
+				// native-only engine keeps the parallel path below.
+				msgs, err := r.executeToolCall(ctx, act)
+				if err != nil {
+					results[idx] = r.settleDispatch(ctx, act, msgs, err)
+				} else {
+					results[idx] = msgs
+				}
 				continue
 			}
 			// The semaphore wait is itself cancelable: a worker that would

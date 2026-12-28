@@ -1300,7 +1300,7 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		if database == nil || s == nil {
 			return nil
 		}
-		return filetrack.New(database.SQLDB(), s.SessionID())
+		return filetrack.New(database.SQLDB(), s.LedgerKey())
 	}
 	bindChildHooks := func(child *agent.Runner) {
 		bindChildRunnerHooks(child, gate, cfg, dataDir, homeDir, trackerAt)
@@ -2188,6 +2188,9 @@ func (s roleRunnerSpec) newRunner(role agent.AgentRole, scope swarm.RegistryScop
 	if s.childSession {
 		runnerState = session.New(s.state.Config, s.state.WorkingDir, time.Now(), session.Persistence{}, session.WithDepth(s.state.SubagentDepth()+1), session.WithSubagentMaxConcurrency(s.state.Config.Agent.MaxConcurrentSubagents), session.WithInteractionOwner(s.state, pipelineRoleCeiling(scope, route.CustomAgent)))
 		runnerState.ShareHookSession(s.state)
+		// A role child shares the conversation's file ledger; it has no
+		// session ID of its own.
+		runnerState.SetLedgerKey(s.state.SessionID())
 		// Pipeline children share the owner's live policy config and rules, but
 		// their authority is the bounded actor view above. No forced Auto: an
 		// owner who is not in Act/Auto simply cannot run the dispatch.
@@ -2497,6 +2500,9 @@ func buildPlanAuthorFactory(cfg config.Config, state *session.State, reg *regist
 		// attempt is rejected by the child's own depth guard.
 		childState := session.New(cfg, state.WorkingDir, time.Now(), session.Persistence{}, session.WithDepth(state.SubagentDepth()+1), session.WithSubagentMaxConcurrency(cfg.Agent.MaxConcurrentSubagents), session.WithInteractionOwner(state, interaction.Ceiling{Act: true}))
 		childState.ShareHookSession(state)
+		// The plan author shares the conversation's file ledger; it has no
+		// session ID of its own.
+		childState.SetLedgerKey(state.SessionID())
 		childPol := pol.Clone()
 		childPol.SetConfigSource(childState.PolicySnapshot)
 
@@ -2916,6 +2922,14 @@ func buildSubagentFactoryWithLock(cfg config.Config, parentState *session.State,
 		}
 		childState := session.New(parentState.Config, parentState.WorkingDir, time.Now(), session.Persistence{}, session.WithDepth(parentState.SubagentDepth()+1), session.WithSubagentMaxConcurrency(parentState.Config.Agent.MaxConcurrentSubagents), session.WithInteractionOwner(parentState, childCeiling))
 		childState.ShareHookSession(parentState)
+		// Hook-observed writes belong to the same ledger namespace this
+		// child's own tools use: the conversation's ledger for a shared
+		// child, the per-task namespace for an isolated one.
+		if req.Binding.Mode == subagentwork.ModeIsolated {
+			childState.SetLedgerKey(subagentLedgerNamespace(parentState, req))
+		} else {
+			childState.SetLedgerKey(parentState.SessionID())
+		}
 		// Seed the child with the parent's session context. Layer-aware
 		// project saves (config.SaveProjectConfig) compare against
 		// state.Layers(): a child without the snapshot silently regresses to

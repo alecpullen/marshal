@@ -195,9 +195,13 @@ func TestForgeTransportKeepsAQuietStream(t *testing.T) {
 // TestForgeClientHasHealthChecks pins the production client to the checks the
 // spec asks for.
 func TestForgeClientHasHealthChecks(t *testing.T) {
-	tr, ok := forgeHTTPClient.Transport.(*http.Transport)
+	conditional, ok := forgeHTTPClient.Transport.(*forgeConditional)
 	if !ok {
-		t.Fatalf("forgeHTTPClient.Transport = %T, want *http.Transport", forgeHTTPClient.Transport)
+		t.Fatalf("forgeHTTPClient.Transport = %T, want *forgeConditional", forgeHTTPClient.Transport)
+	}
+	tr, ok := conditional.next.(*http.Transport)
+	if !ok {
+		t.Fatalf("forgeConditional.next = %T, want *http.Transport", conditional.next)
 	}
 	if tr.HTTP2 == nil {
 		t.Fatal("forgeHTTPClient transport has no HTTP2 config")

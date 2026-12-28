@@ -199,7 +199,7 @@ var errForgeEntry = errors.New("bridge: repository forge entry unusable")
 // being reused until the kernel gives up on it.
 var forgeHTTPClient = &http.Client{
 	Timeout:   30 * time.Second,
-	Transport: forgeTransport(http2QuietCheck, http2PingWait, http2WriteStall),
+	Transport: newForgeConditional(forgeTransport(http2QuietCheck, http2PingWait, http2WriteStall)),
 }
 
 // ForgeFor builds the client for a repo, or reports why none applies.

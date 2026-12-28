@@ -1290,6 +1290,10 @@ class _GalleryState extends State<Gallery> {
             'build in that order.',
       ],
       notes: [PlanNote('Sign-in could not be checked.', warn: true)],
+      details: [
+        SizedBox(height: Space.s12),
+        Text('Who does it: By priority builds and reviews.'),
+      ],
       actions: [
         AskAction('Approve and start', onTap: _noop, primary: true),
         AskAction('Submit as drafts', onTap: _noop),

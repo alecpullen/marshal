@@ -275,6 +275,9 @@ const Map<String, String> clientCalls = {
       'seed',
   'factoryItemOverview':
       'requests only: an overview needs a journal the fixture does not seed',
+  'factoryPlanCheck':
+      'requests only: a plan check needs a repository the fixture does not '
+      'clone',
   'factoryWorkerProgress':
       'requests only: progress needs a factory worker the fixture never '
       'starts',

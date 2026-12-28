@@ -1547,7 +1547,7 @@ class _FloorScreenState extends State<FloorScreen> {
       if (controls.isNotEmpty)
         MenuChoice(
           'Factory controls',
-          'Approve together, change models, pause or resume',
+          'Review drafts, change models, pause or resume',
           onSelect: () => unawaited(_openPhoneControls(context, model)),
         ),
     ];
@@ -2200,9 +2200,8 @@ class _FloorScreenState extends State<FloorScreen> {
     final choices = <MenuChoice>[
       if (approve && together != null && _draftsOf(model).length >= 2)
         MenuChoice(
-          'Approve drafts together',
-          'Choose several drafts, set their needs, and approve them in one '
-              'action',
+          'Review drafts',
+          'Read the waiting drafts, and approve them one by one or together',
           onSelect: () => together(null),
         ),
       if (changeModels != null && model.changeableItems > 0)
@@ -2414,14 +2413,13 @@ class _FloorScreenState extends State<FloorScreen> {
               'to approve',
           waiting: _ageOf(group.at),
           waitingSince: null,
+          // Reading a draft starts nothing, so a paused factory still opens
+          // it; the review page says why it cannot be approved.
           actions: [
-            // Approving starts work, so a paused factory keeps the control where
-            // it is and says why it cannot start any (§9).
             AskAction(
               'Review the plans',
               primary: true,
-              onTap: model.paused ? null : () => approve(id),
-              note: model.paused ? pauseActionNote : null,
+              onTap: () => approve(id),
             ),
           ],
         ),
@@ -2437,8 +2435,7 @@ class _FloorScreenState extends State<FloorScreen> {
             AskAction(
               unsubmittedCount == 1 ? 'Review the draft' : 'Review the drafts',
               primary: true,
-              onTap: model.paused ? null : () => approve(null),
-              note: model.paused ? pauseActionNote : null,
+              onTap: () => approve(null),
             ),
           ],
         ),

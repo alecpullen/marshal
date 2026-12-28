@@ -1,7 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/model/thread_press.dart';
+
+import '../../support/review_screens.dart';
+
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/host.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
@@ -42,6 +49,60 @@ class _Silent extends TalkFixtureStore {
 }
 
 void main() {
+  testWidgets('a card of several plans says who does each', (t) async {
+    final script = TalkScript(
+      thread: talkReadyThread(
+        talkCard(ThreadReadyState.threadReadyOpen, crew: reviewCrew),
+      ),
+    );
+    await pumpThread(t, script);
+
+    expect(
+      find.text('By priority builds, By priority reviews'),
+      findsNWidgets(3),
+    );
+    await t.tap(find.text('Who does it').first);
+    await settle(t);
+
+    expect(find.text('Change'), findsNWidgets(2));
+    // Looking at them sends nothing.
+    expect(script.sent, isEmpty);
+  });
+
+  test('choosing who does a plan sends the card it was chosen on', () async {
+    final card = talkCard(
+      ThreadReadyState.threadReadyOpen,
+      fingerprint: 'shown',
+      crew: reviewCrew,
+    );
+    final script = TalkScript(thread: talkReadyThread(card));
+    final press = ThreadPress(
+      host: 'local',
+      threadId: 't-1',
+      clientFor: () => script.client('local'),
+      threads: script.threads,
+    );
+    addTearDown(press.dispose);
+
+    await press.chooseCrew(
+      card,
+      'k1',
+      const FactoryCrewCommand(implementer: FactoryCrewPick(pool: 'Night')),
+    );
+
+    expect(script.sent.single.path, '/api/threads/t-1/ready/card-1/crew');
+    expect(jsonDecode(jsonEncode(script.sent.single.body)), {
+      'key': 'k1',
+      'fingerprint': 'shown',
+      'crew': {
+        'implementer': {'pool': 'Night'},
+      },
+    });
+    // The card that comes back is the person's own change, not news.
+    expect(press.takeOwnChange(), isTrue);
+    expect(press.takeOwnChange(), isFalse);
+  });
+
   testWidgets('a press sends the fingerprint of the card on screen', (t) async {
     final script = TalkScript(
       thread: _with(

@@ -695,9 +695,11 @@ void main() {
     expect(find.text('Skip the review if everything passes'), findsNothing);
   });
 
-  testWidgets('approve waits for the switch', (tester) async {
+  testWidgets('the two switches of a draft send one change at a time', (
+    tester,
+  ) async {
     final gate = Completer<void>();
-    var approved = false;
+    var reviewed = 0;
     await pumpKit(
       tester,
       overviewScreen(
@@ -710,52 +712,12 @@ void main() {
         ),
         review: overviewReviewFixture(canChange: true),
         onSetReview: (_) => gate.future,
-        onApprove: () async => approved = true,
+        onReview: () => reviewed++,
       ),
       width: 1000,
       height: 2400,
     );
-    final cardToggle = find.descendant(
-      of: find.byType(AskCard),
-      matching: find.byType(Toggle),
-    );
-    await tester.tap(cardToggle);
-    await tester.pump();
-    await tester.tap(find.text('Approve and start'));
-    await tester.pump();
-    expect(approved, isFalse);
-    gate.complete();
-    await tester.pump();
-    await tester.pump();
-    await tester.tap(find.text('Approve and start'));
-    await tester.pump();
-    await tester.pump();
-    expect(approved, isTrue);
-  });
-
-  testWidgets('approve waits for the page switch too', (tester) async {
-    final gate = Completer<void>();
-    var approved = false;
-    await pumpKit(
-      tester,
-      overviewScreen(
-        OverviewStage.review,
-        item: factoryItem(
-          id: 'wo-overview',
-          title: 'A draft',
-          state: 'draft',
-          plan: '## Task 1: one\nDo it.\n',
-        ),
-        review: overviewReviewFixture(canChange: true),
-        onSetReview: (_) => gate.future,
-        onApprove: () async => approved = true,
-      ),
-      width: 1000,
-      height: 2400,
-    );
-    // On a draft the page draws the switch twice: in the approval card and in
-    // the page's Review part. The page's own switch gates the approval too,
-    // and while it sends neither switch can send a second change.
+    // The switch is drawn in the draft's card and in the page's Review part.
     expect(find.byType(OverviewReview), findsNWidgets(2));
     final pageToggle = find.descendant(
       of: find.byType(OverviewReview).last,
@@ -768,16 +730,12 @@ void main() {
       matching: find.byType(Toggle),
     );
     expect(tester.widget<Toggle>(cardToggle).onChanged, isNull);
-    await tester.tap(find.text('Approve and start'));
+    // Opening the review is not an approval, so it does not wait.
+    await tester.tap(find.widgetWithText(Btn, 'Review').first);
     await tester.pump();
-    expect(approved, isFalse);
+    expect(reviewed, 1);
     gate.complete();
     await tester.pump();
-    await tester.pump();
-    await tester.tap(find.text('Approve and start'));
-    await tester.pump();
-    await tester.pump();
-    expect(approved, isTrue);
   });
 
   testWidgets('a refused switch goes back and says why', (tester) async {

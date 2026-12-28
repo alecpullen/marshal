@@ -177,29 +177,13 @@ void main() {
     expect(sent, ['resume:the forge caught up']);
   });
 
-  testWidgets('a work-starting action says the factory is paused', (
-    tester,
-  ) async {
+  testWidgets('a paused factory still opens a draft to read', (tester) async {
     await pump(tester, paused: true);
 
-    // The approval ask is still offered, and cannot start the work it would
-    // start: the note says why (§9).
+    // Reading starts nothing; the review page is where approval says why it
+    // cannot start.
     final review = find.widgetWithText(Btn, 'Review the draft');
     expect(review, findsOneWidget);
-    expect(tester.widget<Btn>(review).onTap, isNull);
-    expect(
-      tester
-          .widgetList<Tip>(
-            find.ancestor(
-              of: find.descendant(
-                of: review,
-                matching: find.text('Review the draft'),
-              ),
-              matching: find.byType(Tip),
-            ),
-          )
-          .any((tip) => tip.message == pauseActionNote),
-      isTrue,
-    );
+    expect(tester.widget<Btn>(review).onTap, isNotNull);
   });
 }

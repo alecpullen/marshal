@@ -141,6 +141,101 @@ func factoryRoundFailedChecks(r FactoryRound) []FactoryCheck {
 	return failed
 }
 
+// factoryRoundUnfinishedChecks returns the checks on r's head that the forge
+// ended before they gave a result: completed with cancelled, timed_out or
+// startup_failure. A picture review is never one.
+func factoryRoundUnfinishedChecks(r FactoryRound) []FactoryCheck {
+	if r.CI == nil || r.HeadSHA == "" || r.CI.HeadSHA != r.HeadSHA {
+		return nil
+	}
+	var unfinished []FactoryCheck
+	for _, c := range r.CI.Checks {
+		if c.SHA != "" && c.SHA != r.HeadSHA {
+			continue
+		}
+		if factoryPictureCheck(c.Key) {
+			continue
+		}
+		if c.Status == "completed" && (c.Conclusion == "cancelled" || c.Conclusion == "timed_out" || c.Conclusion == "startup_failure") {
+			unfinished = append(unfinished, c)
+		}
+	}
+	return unfinished
+}
+
+// factoryRoundRerunnableChecks is what one re-run request may ask for: the
+// round's failed checks, then its unfinished ones.
+func factoryRoundRerunnableChecks(r FactoryRound) []FactoryCheck {
+	failed := factoryRoundFailedChecks(r)
+	unfinished := factoryRoundUnfinishedChecks(r)
+	out := make([]FactoryCheck, 0, len(failed)+len(unfinished))
+	out = append(out, failed...)
+	out = append(out, unfinished...)
+	return out
+}
+
+// factoryRoundConfirmBlockedCI decides what to do about a head whose checks are
+// blocked before a person is asked. wait means the item waits, for the run's
+// other jobs or for a re-run already requested; step "rerun" asks the forge to
+// run the unfinished checks again. Neither means the block stands: something
+// other than an unfinished check blocks the head, each unfinished check was
+// already re-run on it, or the forge cannot re-run.
+func factoryRoundConfirmBlockedCI(i *FactoryItem, r *FactoryRound, observed FactoryObservation, now time.Time) (wait bool, step string) {
+	if i == nil || r == nil || len(i.Approvals) == 0 {
+		return false, ""
+	}
+	unfinished := factoryRoundUnfinishedChecks(*r)
+	if len(unfinished) == 0 {
+		return false, ""
+	}
+	// Evaluate a copy of the round's checks in which every unfinished check
+	// passed: when that is still blocked or unavailable, something other than
+	// an unfinished check blocks the head, and the item stops as it does today.
+	ci := *r.CI
+	checks := make([]FactoryCheck, len(ci.Checks))
+	copy(checks, ci.Checks)
+	for n := range checks {
+		c := &checks[n]
+		if c.SHA != "" && c.SHA != r.HeadSHA {
+			continue
+		}
+		if c.Status == "completed" && (c.Conclusion == "cancelled" || c.Conclusion == "timed_out" || c.Conclusion == "startup_failure") {
+			c.Conclusion = "success"
+		}
+	}
+	ci.Checks = checks
+	expected, acknowledged := factoryRequiredChecks(*i)
+	if state, _ := EvaluateFactoryCI(ci, expected, acknowledged); state == "blocked" || state == "unavailable" {
+		return false, ""
+	}
+	conf := i.Approvals[len(i.Approvals)-1].Config
+	for _, c := range unfinished {
+		if rr, ok := factoryRoundRerun(*r, c.Key); ok && factoryRerunPending(rr, c, conf, now) {
+			i.State = "checking"
+			return true, ""
+		}
+	}
+	allRerun := true
+	for _, c := range unfinished {
+		if _, ok := factoryRoundRerun(*r, c.Key); !ok {
+			allRerun = false
+			break
+		}
+	}
+	if allRerun {
+		return false, ""
+	}
+	if !observed.CheckReRunnable || factoryRerunDeferredOut(*i) {
+		return false, ""
+	}
+	if factoryRoundChecksRunning(*r) {
+		i.State = "checking"
+		factoryNoteChecksWait(i, *r, conf, now)
+		return true, ""
+	}
+	return false, "rerun"
+}
+
 // factoryRoundRerun answers the re-run record for key on the round, if the
 // check was already re-run on this head.
 func factoryRoundRerun(r FactoryRound, key FactoryCheckKey) (FactoryCheckRerun, bool) {
@@ -3124,6 +3219,16 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					kind = "spawn"
 					role = "reviewer"
 				default:
+					if ciState == "blocked" {
+						wait, step := factoryRoundConfirmBlockedCI(&i, r, observed, now)
+						if wait {
+							return i, nil, nil
+						}
+						if step == "rerun" {
+							kind, role = "rerun", ""
+							break
+						}
+					}
 					// The reason is shared with factoryStopCause, which classifies
 					// it as `checks_blocked`: a cancelled, skipped or timed-out
 					// required check is not a forge that cannot be reached, and a
@@ -3219,6 +3324,16 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 						factoryNoteChecksWait(&i, *r, conf, now)
 						return i, nil, nil
 					case "blocked", "unavailable":
+						if ciState == "blocked" {
+							wait, step := factoryRoundConfirmBlockedCI(&i, r, observed, now)
+							if wait {
+								return i, nil, nil
+							}
+							if step == "rerun" {
+								kind, role = "rerun", ""
+								break
+							}
+						}
 						// A required check that was cancelled, skipped or timed out is
 						// not a repair the implementer can make, and it is the same
 						// question it was before the reviewer ran: a person is told the
@@ -3431,6 +3546,16 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					}
 					kind, role = "spawn", "reviewer"
 				default:
+					if ciState == "blocked" {
+						wait, step := factoryRoundConfirmBlockedCI(&i, r, observed, now)
+						if wait {
+							return i, nil, nil
+						}
+						if step == "rerun" {
+							kind, role = "rerun", ""
+							break
+						}
+					}
 					factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
 					return i, nil, nil
 				}
@@ -3501,6 +3626,16 @@ func deriveFactoryEffect(view factoryItemView, item FactoryItem, observed Factor
 					i.State = "checking"
 					return i, nil, nil
 				default:
+					if ciState == "blocked" {
+						wait, step := factoryRoundConfirmBlockedCI(&i, r, observed, now)
+						if wait {
+							return i, nil, nil
+						}
+						if step == "rerun" {
+							kind, role = "rerun", ""
+							break
+						}
+					}
 					factoryDecision(&i, "ci_unavailable", factoryChecksBlockedReason, now)
 					return i, nil, nil
 				}

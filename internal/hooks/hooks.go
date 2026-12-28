@@ -3,8 +3,10 @@ package hooks
 import "encoding/json"
 
 const (
-	EventPreToolUse = "pre_tool_use"
-	EventTurnEnd    = "turn_end"
+	EventPreToolUse         = "pre_tool_use"
+	EventPostToolUse        = "post_tool_use"
+	EventPostToolUseFailure = "post_tool_use_failure"
+	EventTurnEnd            = "turn_end"
 )
 
 type Decision string

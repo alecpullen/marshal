@@ -615,14 +615,23 @@ func merge(cfg *Config, file configFile) error {
 	if file.Hooks != nil {
 		set(&cfg.Hooks.FailClosed, file.Hooks.FailClosed)
 		if file.Hooks.Entries != nil {
+			// Any source replacement clears the legacy projection first, even
+			// when nothing survives the legacy filter below: an identified,
+			// extended, disabled, invalid or new-event definition must never
+			// leave an older flattened entry behind.
 			cfg.Hooks.Entries = nil
-			for _, entry := range file.Hooks.Entries {
-				var hc HookConfig
-				set(&hc.Event, entry.Event)
-				set(&hc.Matcher, entry.Matcher)
-				set(&hc.Command, entry.Command)
-				set(&hc.TimeoutMS, entry.TimeoutMS)
-				cfg.Hooks.Entries = append(cfg.Hooks.Entries, hc)
+			var rawEntries []any
+			if raw, ok := file.hooksRaw["entries"].([]any); ok {
+				rawEntries = raw
+			}
+			for i, entry := range file.Hooks.Entries {
+				var raw map[string]any
+				if i < len(rawEntries) {
+					raw, _ = rawEntries[i].(map[string]any)
+				}
+				if hc, ok := legacyProjectable(entry, raw); ok {
+					cfg.Hooks.Entries = append(cfg.Hooks.Entries, hc)
+				}
 			}
 		}
 	}

@@ -8,8 +8,6 @@ import (
 	"sync"
 
 	"marshal/internal/trust"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 // legacySubtaskIterationsDefault is the old implicit default for
@@ -156,8 +154,12 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 		return Layers{}, fmt.Errorf("normalize config %s: %w", userPath, err)
 	}
 	interactionNotices := append([]Diagnostic(nil), userNotices...)
+	userHookLayer, hasUserHookLayer := captureHookLayer(userNorm, "global", userPath)
 	if err := merge(&cfg, userNorm); err != nil {
 		return Layers{}, fmt.Errorf("merge config %s: %w", userPath, err)
+	}
+	if hasUserHookLayer {
+		cfg.Hooks.Layers = append(cfg.Hooks.Layers, userHookLayer)
 	}
 	// The legacy sections ([profile], [agent_profiles], [models.presets],
 	// [indexing] embedding_preset) are decoded into their own accumulator and
@@ -293,8 +295,12 @@ func LoadLayers(opts LoadOptions) (Layers, error) {
 			return Layers{}, fmt.Errorf("normalize config %s: %w", projectPath, nerr)
 		}
 		interactionNotices = append(interactionNotices, projectNotices...)
+		projectHookLayer, hasProjectHookLayer := captureHookLayer(projectNorm, "project", projectPath)
 		if err := merge(&cfg, projectNorm); err != nil {
 			return Layers{}, fmt.Errorf("merge config %s: %w", projectPath, err)
+		}
+		if hasProjectHookLayer {
+			cfg.Hooks.Layers = append(cfg.Hooks.Layers, projectHookLayer)
 		}
 		mergeLegacy(&legacy, projectNorm)
 		if err := validateInteractionTuple(cfg.Agent); err != nil {
@@ -792,7 +798,7 @@ func SaveUserConfigValue(path, dottedPath string, value any) error {
 	if err != nil {
 		return err
 	}
-	data, err := toml.Marshal(&canonical)
+	data, err := marshalConfigFile(&canonical)
 	if err != nil {
 		return fmt.Errorf("marshal user config: %w", err)
 	}

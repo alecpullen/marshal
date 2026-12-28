@@ -324,3 +324,43 @@ func entryActive(cat hooks.Catalog, source, id string) bool {
 	}
 	return false
 }
+
+func TestHookGateWorktreeIdentity(t *testing.T) {
+	project := t.TempDir()
+	worktree := filepath.Join(project, ".marshal", "worktrees", "feature")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := session.New(config.Default(), project, time.Unix(100, 0), session.Persistence{})
+	state.SetWorkspace(session.Workspace{ProjectRoot: project, ActiveRoot: worktree, Branch: "feature"})
+	gate := &HookGate{
+		Root:  trust.Canonicalize(project),
+		State: state,
+	}
+	if got, want := gate.identityRoot(), trust.Canonicalize(project); got != want {
+		t.Fatalf("identityRoot() = %q, want project root %q", got, want)
+	}
+	if got, want := gate.execRoot(), trust.Canonicalize(worktree); got != want {
+		t.Fatalf("execRoot() = %q, want active worktree %q", got, want)
+	}
+	// The project-root default entry directory follows the active workspace,
+	// while an explicit directory is used as written.
+	if got := hookExecDir(gate.execRoot(), gate.identityRoot(), hooks.Entry{Dir: gate.identityRoot()}); got != gate.execRoot() {
+		t.Fatalf("hookExecDir(project default) = %q, want execRoot %q", got, gate.execRoot())
+	}
+	if got := hookExecDir(gate.execRoot(), gate.identityRoot(), hooks.Entry{Dir: "/explicit"}); got != "/explicit" {
+		t.Fatalf("hookExecDir(explicit) = %q, want /explicit", got)
+	}
+	// A removed worktree recovers to the project root instead of pointing at
+	// a missing directory.
+	if err := os.RemoveAll(worktree); err != nil {
+		t.Fatal(err)
+	}
+	gate.State.SetWorkspace(session.Workspace{ProjectRoot: project, ActiveRoot: worktree, Branch: "feature"})
+	if got, want := gate.execRoot(), trust.Canonicalize(project); got != want {
+		t.Fatalf("execRoot() after worktree removal = %q, want %q", got, want)
+	}
+	if got, want := gate.identityRoot(), trust.Canonicalize(project); got != want {
+		t.Fatalf("identityRoot() after worktree removal = %q, want %q", got, want)
+	}
+}

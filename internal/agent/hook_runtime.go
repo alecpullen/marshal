@@ -320,17 +320,14 @@ func scanWorkspaceFiles(root string) (map[string]string, error) {
 }
 
 func diffWorkspaceFiles(before, after map[string]string) []string {
-	seen := map[string]bool{}
 	var changed []string
 	for p, h := range before {
 		if after[p] != h {
-			seen[p] = true
 			changed = append(changed, p)
 		}
 	}
 	for p := range after {
 		if _, ok := before[p]; !ok {
-			seen[p] = true
 			changed = append(changed, p)
 		}
 	}
@@ -388,7 +385,7 @@ func (r *Runner) hookInput(event string) hooks.Input {
 		in.SessionID = r.State.SessionID()
 		turnIndex := r.State.TurnIndex()
 		in.TurnIndex = &turnIndex
-		in.WorkDir = r.State.WorkingDir
+		in.WorkDir = r.workspaceRoot()
 	}
 	if event != hooks.EventTurnEnd {
 		return in
@@ -616,10 +613,15 @@ func (r *Runner) emitPostToolUse(ctx context.Context, toolName string, args json
 	}
 	report, err := r.evaluateHooks(ctx, in)
 	if err != nil {
+		notes := r.drainHookNotes()
 		if ctx.Err() != nil {
-			return "", r.hookWriteCount() > beforeSeq
+			return strings.Join(notes, "\n"), r.hookWriteCount() > beforeSeq
 		}
-		return fmt.Sprintf("warning: hook %s failed: %s", event, redact.Secrets(err.Error())), r.hookWriteCount() > beforeSeq
+		warn := fmt.Sprintf("warning: hook %s failed: %s", event, redact.Secrets(err.Error()))
+		if len(notes) > 0 {
+			warn = strings.Join(append([]string{warn}, notes...), "\n")
+		}
+		return warn, r.hookWriteCount() > beforeSeq
 	}
 	parts := []string{}
 	if report.Feedback != "" {

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -284,4 +285,47 @@ func BenchmarkBuiltinHookSilence(b *testing.B) {
 		}
 	}
 	b.ReportMetric(before, "allocs/op")
+}
+
+func TestHookBatchSerialSelection(t *testing.T) {
+	r := &Runner{}
+	if r.hookBatchNeedsSerial(context.Background()) {
+		t.Fatal("nil HookEngine must not serialize batches")
+	}
+	// Built-ins only: no external entry, so batches keep their parallelism.
+	r.HookEngine = func(context.Context) (*hooks.Engine, error) {
+		return builtinEngine(t, nil, true), nil
+	}
+	if r.hookBatchNeedsSerial(context.Background()) {
+		t.Fatal("built-ins-only engine must not serialize tool batches")
+	}
+	// An active external entry can launch a command and must serialize.
+	r.HookEngine = func(context.Context) (*hooks.Engine, error) {
+		cat := hooks.Catalog{Enabled: true, Limit: 1, Visibility: "normal", Entries: []hooks.Entry{{
+			Key:    hooks.Key{Source: "project", ID: "format"},
+			Active: true,
+		}}}
+		return &hooks.Engine{Catalog: cat}, nil
+	}
+	if !r.hookBatchNeedsSerial(context.Background()) {
+		t.Fatal("active external entry must serialize tool batches")
+	}
+	// An inactive external entry still keeps parallelism.
+	r.HookEngine = func(context.Context) (*hooks.Engine, error) {
+		cat := hooks.Catalog{Enabled: true, Limit: 1, Visibility: "normal", Entries: []hooks.Entry{{
+			Key:    hooks.Key{Source: "project", ID: "format"},
+			Active: false,
+		}}}
+		return &hooks.Engine{Catalog: cat}, nil
+	}
+	if r.hookBatchNeedsSerial(context.Background()) {
+		t.Fatal("inactive external entry must not serialize tool batches")
+	}
+	// Engine build failure is conservative.
+	r.HookEngine = func(context.Context) (*hooks.Engine, error) {
+		return nil, errors.New("broken")
+	}
+	if !r.hookBatchNeedsSerial(context.Background()) {
+		t.Fatal("engine build failure must serialize conservatively")
+	}
 }

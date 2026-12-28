@@ -92,15 +92,17 @@ func hookBackendName(cfg config.Config) string {
 	return "restricted"
 }
 
-func (g *HookGate) canonicalRoot() string {
-	// The session's active workspace root is authoritative and can move (a
-	// worktree binding, an interactive rebind), so read it live rather than
-	// relying on a root captured when the runner was built.
+// identityRoot is the project identity used for trust, consent records and
+// review fingerprints. It stays on the project root even when the session is
+// worktree-bound, so approvals granted at the project apply in its worktrees
+// and a worktree binding never changes a hook's fingerprint.
+func (g *HookGate) identityRoot() string {
 	if g.State != nil {
-		if ws := g.State.Workspace(); ws.ActiveRoot != "" {
-			return trust.Canonicalize(ws.ActiveRoot)
+		ws := g.State.Workspace()
+		if ws.ProjectRoot != "" {
+			return trust.Canonicalize(ws.ProjectRoot)
 		}
-		if g.Root == "" {
+		if g.State.WorkingDir != "" {
 			return trust.Canonicalize(g.State.WorkingDir)
 		}
 	}
@@ -108,6 +110,23 @@ func (g *HookGate) canonicalRoot() string {
 		return ""
 	}
 	return trust.Canonicalize(g.Root)
+}
+
+// execRoot is the directory hook commands run in, and that path matching and
+// workspace accounting resolve against: the session's active workspace root
+// (a worktree while isolated), read live and recovering a stale worktree to
+// the project root like the tools do.
+func (g *HookGate) execRoot() string {
+	if g.State != nil {
+		ws := g.State.EnsureWorkspaceRoot()
+		if ws.ActiveRoot != "" {
+			return trust.Canonicalize(ws.ActiveRoot)
+		}
+		if ws.ProjectRoot != "" {
+			return trust.Canonicalize(ws.ProjectRoot)
+		}
+	}
+	return g.identityRoot()
 }
 
 func entryReviewEvent(e hooks.Entry) string {
@@ -149,6 +168,16 @@ func entryReviewDir(root string, e hooks.Entry) string {
 		return e.Dir
 	}
 	return root
+}
+
+// hookExecDir maps an entry's reviewed directory onto the execution root: the
+// project-root default follows the session's active workspace (a worktree
+// while isolated), while an explicit directory is used as written.
+func hookExecDir(execRoot, projectRoot string, e hooks.Entry) string {
+	if e.Dir == "" || e.Dir == projectRoot {
+		return execRoot
+	}
+	return e.Dir
 }
 
 // inspectHook parses the entry's command, identifies a direct executable or
@@ -457,13 +486,13 @@ func (g *HookGate) loadPermanent() (map[trust.HookKey]trust.HookReview, error) {
 	if g.Store == nil {
 		return out, nil
 	}
-	records, err := g.Store.Hooks(g.canonicalRoot())
+	records, err := g.Store.Hooks(g.identityRoot())
 	if err != nil {
 		return nil, fmt.Errorf("read hook decisions: %w", err)
 	}
 	for _, rec := range records {
 		if rec.Review != nil {
-			out[trust.HookKey{Root: g.canonicalRoot(), Source: rec.Key.Source, ID: rec.Key.ID}] = *rec.Review
+			out[trust.HookKey{Root: g.identityRoot(), Source: rec.Key.Source, ID: rec.Key.ID}] = *rec.Review
 		}
 	}
 	return out, nil
@@ -483,7 +512,7 @@ func (g *HookGate) priorReview(key trust.HookKey, permanent map[trust.HookKey]tr
 // evaluateEntry computes one external entry's review and consent status.
 func (g *HookGate) evaluateEntry(entry hooks.Entry, baseActive bool, permanent map[trust.HookKey]trust.HookReview) hookEvaluation {
 	ev := hookEvaluation{}
-	review, bytes, err := inspectHook(g.canonicalRoot(), entry)
+	review, bytes, err := inspectHook(g.identityRoot(), entry)
 	if err != nil {
 		ev.inspectErr = err
 		ev.status = HookStatusInactive
@@ -501,7 +530,7 @@ func (g *HookGate) evaluateEntry(entry hooks.Entry, baseActive bool, permanent m
 		ev.dispatchable = baseActive
 		return ev
 	}
-	key := trust.HookKey{Root: g.canonicalRoot(), Source: entry.Source, ID: entry.ID}
+	key := trust.HookKey{Root: g.identityRoot(), Source: entry.Source, ID: entry.ID}
 	prior, ok := g.priorReview(key, permanent)
 	ev.previous = prior
 	ev.hasPrevious = ok
@@ -573,7 +602,7 @@ func (g *HookGate) Decide(items []HookReviewItem, permanent bool) error {
 	if g.Current == nil {
 		return errors.New("hook gate has no catalog source")
 	}
-	root := g.canonicalRoot()
+	root := g.identityRoot()
 	if root == "" {
 		return errors.New("hook gate has no project root")
 	}
@@ -775,7 +804,7 @@ func (g *HookGate) Run(ctx context.Context, entry hooks.Entry, input []byte) (ho
 			return hooks.Execution{}, hooks.ErrInactive
 		}
 		if g.Store != nil {
-			st, err := trust.StatusFor(g.Store, g.canonicalRoot())
+			st, err := trust.StatusFor(g.Store, g.identityRoot())
 			if err != nil {
 				return hooks.Execution{}, err
 			}
@@ -797,7 +826,9 @@ func (g *HookGate) Run(ctx context.Context, entry hooks.Entry, input []byte) (ho
 		return hooks.Execution{}, fmt.Errorf("hook script unavailable: %s", ev.review.Script)
 	}
 
-	dir := entryReviewDir(g.canonicalRoot(), *fresh)
+	execRoot := g.execRoot()
+	projectRoot := g.identityRoot()
+	dir := hookExecDir(execRoot, projectRoot, *fresh)
 	command := fresh.Definition.Command
 	if g.Authorizer == nil {
 		return hooks.Execution{}, errors.New("hook policy authorizer unavailable")
@@ -805,7 +836,7 @@ func (g *HookGate) Run(ctx context.Context, entry hooks.Entry, input []byte) (ho
 	facts := policy.ShellInput{
 		Command:       command,
 		Dir:           dir,
-		WorkspaceRoot: g.canonicalRoot(),
+		WorkspaceRoot: execRoot,
 		HomeDir:       os.Getenv("HOME"),
 		ScratchRoots:  []string{os.TempDir()},
 	}
@@ -864,7 +895,7 @@ func (g *HookGate) projectStoreTrusted() bool {
 	if g.Store == nil {
 		return false
 	}
-	st, err := trust.StatusFor(g.Store, g.canonicalRoot())
+	st, err := trust.StatusFor(g.Store, g.identityRoot())
 	return err == nil && st.Trusted
 }
 
@@ -885,7 +916,7 @@ func hookEnvironment() []string {
 // native registrations. An unreadable layer or decision store is an error, not
 // a silent default approval.
 func currentHookCatalog(gate *HookGate, homeDir string, native []hooks.Native) (hooks.Catalog, error) {
-	root := gate.canonicalRoot()
+	root := gate.identityRoot()
 	trusted := false
 	if gate.State != nil {
 		trusted = gate.State.Trusted()

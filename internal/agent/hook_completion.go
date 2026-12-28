@@ -176,7 +176,9 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 		}
 		notice := harnessNotice(p.Report.Feedback)
 		messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: notice, Volatile: true})
-		r.State.AddMessage(session.RoleSystem, notice, session.ContentTypePlain)
+		if r.State != nil {
+			r.State.AddMessage(session.RoleSystem, notice, session.ContentTypePlain)
+		}
 		task.Status = TaskStatusExecuting
 		task.Summary = ""
 		return messages, completionContinue, nil
@@ -188,7 +190,9 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 	r.hookMu.Unlock()
 	if feedback := strings.TrimSpace(p.Report.Feedback); feedback != "" {
 		task.Warnings = append(task.Warnings, feedback)
-		r.State.AddMessage(session.RoleSystem, "harness hook feedback (not a user request):\n"+feedback, session.ContentTypePlain)
+		if r.State != nil {
+			r.State.AddMessage(session.RoleSystem, "harness hook feedback (not a user request):\n"+feedback, session.ContentTypePlain)
+		}
 	}
 	return messages, completionAccept, nil
 }

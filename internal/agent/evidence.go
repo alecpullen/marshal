@@ -231,6 +231,10 @@ func (e *turnEvidence) recomputeLocked() {
 	switch {
 	case outstanding:
 		e.view.Status = statusFailed
+	case e.uncertain:
+		// Unknown freshness is never a clean classification: an unverifiable
+		// workspace reports unverified ahead of passed and not_applicable.
+		e.view.Status = statusUnverified
 	case hasChanges && !fresh:
 		e.view.Status = statusUnverified
 	case hasCompleted && fresh:

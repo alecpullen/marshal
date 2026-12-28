@@ -34,6 +34,14 @@ func loadFile(path string) (configFile, error) {
 	if err := toml.Unmarshal(data, &file); err != nil {
 		return configFile{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	// Keep the raw [hooks] table so captureHookLayer can report unknown keys
+	// rather than silently dropping them from the typed mirror.
+	var raw map[string]any
+	if len(data) > 0 && toml.Unmarshal(data, &raw) == nil {
+		if h, ok := raw["hooks"].(map[string]any); ok {
+			file.hooksRaw = h
+		}
+	}
 	return file, nil
 }
 

@@ -73,6 +73,9 @@ func SaveProjectConfig(path string, cfg Config, layers Layers) error {
 	// so it is never emitted into the project file.
 	stripProjectDaemonSecret(&file, cfg)
 	applyProjectLayer(&file, cfg, layers)
+	// Hooks are per-source: a project save writes only the project layer (or
+	// preserves what the file already carries), never the user's layer.
+	applyHookLayerForSave(&file, cfg.Hooks.Layers, "project")
 
 	data, err := toml.Marshal(&file)
 	if err != nil {
@@ -203,6 +206,9 @@ func SaveUserConfigSection(path string, cfg Config, baseline ...Config) error {
 		}
 	}
 	writeSections(&file, cfg, Default())
+	// Hooks are per-source: a user save writes only the user's layer, never a
+	// project layer carried in the merged config.
+	applyHookLayerForSave(&file, cfg.Hooks.Layers, "global")
 	// [providers] and the [models] tables are user-global only —
 	// SaveProjectConfig deliberately never calls writeGlobalSections.
 	//
@@ -567,7 +573,7 @@ func writeSections(file *configFile, cfg Config, def Config) {
 	if !reflect.DeepEqual(cfg.Diagnostics, def.Diagnostics) {
 		file.Diagnostics = &fileDiagnostics{Commands: cfg.Diagnostics.Commands}
 	}
-	if !reflect.DeepEqual(cfg.Hooks, def.Hooks) {
+	if len(cfg.Hooks.Layers) == 0 && !reflect.DeepEqual(cfg.Hooks, def.Hooks) {
 		entries := make([]fileHookEntry, 0, len(cfg.Hooks.Entries))
 		for _, h := range cfg.Hooks.Entries {
 			entries = append(entries, fileHookEntry{Event: strutil.Ptr(h.Event), Matcher: strutil.Ptr(h.Matcher), Command: strutil.Ptr(h.Command), TimeoutMS: strutil.Ptr(h.TimeoutMS)})

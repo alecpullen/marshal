@@ -1204,6 +1204,13 @@ func (a *factoryAPI) Command(ctx context.Context, id string, cmd FactoryCommand)
 			return FactoryItem{}, err
 		}
 	}
+	if cmd.Kind == "set_crew" {
+		conf, err := a.factoryResolveCrew(ctx, item, cmd.Crew, requestActor(ctx))
+		if err != nil {
+			return FactoryItem{}, err
+		}
+		cmd.CrewFreeze = conf
+	}
 	if cmd.Kind == "revision_follow_up_confirm" {
 		// A follow-up becomes a normal factory draft, so it passes the same
 		// preflight every handoff does before the journal records its intent.

@@ -1,0 +1,280 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// factoryCrewValid refuses a crew command that names no role, or a pick that
+// does not set exactly one of its fields.
+func factoryCrewValid(c *FactoryCrewCommand) error {
+	if c == nil || (c.Implementer == nil && c.Reviewer == nil && c.FollowUpReviewer == nil) {
+		return factoryInputRefusal("crew", "choose who builds or who reviews")
+	}
+	check := func(field string, p *FactoryCrewPick) error {
+		if p == nil {
+			return nil
+		}
+		set := 0
+		if p.Default {
+			set++
+		}
+		if strings.TrimSpace(p.Pool) != "" {
+			set++
+		}
+		if len(factoryUnsetRoute(p.Route)) > 0 {
+			set++
+		}
+		if set != 1 {
+			return factoryInputRefusal("crew."+field, "choose one of the project default, a provider list or a route")
+		}
+		return nil
+	}
+	if err := check("implementer", c.Implementer); err != nil {
+		return err
+	}
+	if err := check("reviewer", c.Reviewer); err != nil {
+		return err
+	}
+	if err := check("followUpReviewer", c.FollowUpReviewer); err != nil {
+		return err
+	}
+	if c.FollowUpReviewer != nil && strings.TrimSpace(c.FollowUpReviewer.Pool) != "" {
+		return factoryInputRefusal("crew.followUpReviewer", "a provider list reviews every round; choose it as the reviewer")
+	}
+	return nil
+}
+
+// factoryCrewCopy answers to with the crew fields of the roles asked for taken
+// from from: the implementer's pool and route, and the reviewer's pool, route
+// and follow-up route. It changes nothing else.
+func factoryCrewCopy(to, from FactoryConfig, implementer, reviewer bool) FactoryConfig {
+	if implementer {
+		to.ImplementerPool = from.ImplementerPool
+		to.ImplementerRouting = from.ImplementerRouting
+	}
+	if reviewer {
+		to.ReviewerPool = from.ReviewerPool
+		to.ReviewerRouting = from.ReviewerRouting
+		to.FollowUpReviewerRouting = from.FollowUpReviewerRouting
+	}
+	return to
+}
+
+// factoryCrewApply answers conf with the picks applied. defaults is what the
+// project would choose, from factoryCrewDefaults.
+func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) FactoryConfig {
+	if p := c.Implementer; p != nil {
+		switch {
+		case p.Default:
+			conf.ImplementerPool = defaults.ImplementerPool
+			conf.ImplementerRouting = defaults.ImplementerRouting
+		case strings.TrimSpace(p.Pool) != "":
+			conf.ImplementerPool = p.Pool
+			conf.ImplementerRouting = nil
+		default:
+			conf.ImplementerPool = ""
+			conf.ImplementerRouting = factoryUnsetRoute(p.Route)
+		}
+	}
+	if p := c.Reviewer; p != nil {
+		switch {
+		case p.Default:
+			conf.ReviewerPool = defaults.ReviewerPool
+			conf.ReviewerRouting = defaults.ReviewerRouting
+			conf.FollowUpReviewerRouting = defaults.FollowUpReviewerRouting
+		case strings.TrimSpace(p.Pool) != "":
+			conf.ReviewerPool = p.Pool
+			conf.FollowUpReviewerRouting = nil
+			route := factoryUnsetRoute(conf.ReviewerRouting)
+			_, isAgent := factoryAgentRouteOf(route)
+			if len(route) == 0 || isAgent {
+				def := factoryUnsetRoute(defaults.ReviewerRouting)
+				if _, defAgent := factoryAgentRouteOf(def); defAgent {
+					conf.ReviewerRouting = nil
+				} else {
+					conf.ReviewerRouting = defaults.ReviewerRouting
+				}
+			}
+		default:
+			conf.ReviewerPool = ""
+			conf.ReviewerRouting = factoryUnsetRoute(p.Route)
+			conf.FollowUpReviewerRouting = nil
+		}
+	}
+	if p := c.FollowUpReviewer; p != nil {
+		if p.Default {
+			conf.FollowUpReviewerRouting = nil
+		} else {
+			conf.FollowUpReviewerRouting = factoryUnsetRoute(p.Route)
+		}
+	}
+	return conf
+}
+
+// factoryCrewNeedsDefaults reports whether any pick needs the project's
+// defaults: a pick that gives a role back to them, or a reviewer pool whose
+// reviewer route has to fall back to the defaults.
+func factoryCrewNeedsDefaults(c *FactoryCrewCommand) bool {
+	if c == nil {
+		return false
+	}
+	if c.Implementer != nil && c.Implementer.Default {
+		return true
+	}
+	if c.Reviewer != nil {
+		if c.Reviewer.Default || strings.TrimSpace(c.Reviewer.Pool) != "" {
+			return true
+		}
+	}
+	if c.FollowUpReviewer != nil && c.FollowUpReviewer.Default {
+		return true
+	}
+	return false
+}
+
+// factoryCrewDefaults answers the crew fields the project's defaults give a
+// draft of this repository and project that names nobody.
+func (a *factoryAPI) factoryCrewDefaults(repoID, root string) (FactoryConfig, error) {
+	resolved, err := a.factoryResolveDefaults(FactoryCreate{Config: FactoryConfig{RepoID: repoID, ProjectRoot: root}})
+	if err != nil {
+		return FactoryConfig{}, err
+	}
+	return resolved.Config, nil
+}
+
+// factoryResolveCrew answers the configuration a set_crew leaves the draft with,
+// checked by the rules an approval applies to its routes. It refuses an item
+// that is not a draft before it reads any model configuration.
+func (a *factoryAPI) factoryResolveCrew(ctx context.Context, item FactoryItem, c *FactoryCrewCommand, by *Actor) (*FactoryConfig, error) {
+	if item.State != "draft" {
+		return nil, fmt.Errorf("%w: the item is %s, and only a draft's crew is set this way; change its route instead", ErrFactoryConflict, item.State)
+	}
+	if err := factoryCrewValid(c); err != nil {
+		return nil, err
+	}
+	var defaults FactoryConfig
+	if factoryCrewNeedsDefaults(c) {
+		conf := item.Draft.Config
+		repoID, root := conf.RepoID, conf.ProjectRoot
+		if repoID == "" {
+			repoID = item.RepoID
+		}
+		if root == "" {
+			root = item.ProjectRoot
+		}
+		var err error
+		defaults, err = a.factoryCrewDefaults(repoID, root)
+		if err != nil {
+			return nil, err
+		}
+	}
+	candidate := factoryCrewApply(factoryCloneConfig(item.Draft.Config), defaults, *c)
+	if err := a.factoryValidateRoutes(ctx, candidate); err != nil {
+		return nil, err
+	}
+	if err := a.factoryCheckRoutePeople(ctx, candidate, by); err != nil {
+		return nil, err
+	}
+	return &candidate, nil
+}
+
+// factoryApplySetCrew writes a person's choice onto a draft.
+func factoryApplySetCrew(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, now time.Time) error {
+	if p.authorized() {
+		return fmt.Errorf("%w: only a person may choose who builds and reviews a draft", ErrFactoryConflict)
+	}
+	if i.State != "draft" {
+		return fmt.Errorf("%w: the item is %s, and only a draft's crew is set this way; change its route instead", ErrFactoryConflict, i.State)
+	}
+	if c.Crew == nil || c.CrewFreeze == nil {
+		return fmt.Errorf("%w: a set_crew command needs a crew choice and its resolved configuration", ErrFactoryConflict)
+	}
+	implementer := c.Crew.Implementer != nil
+	reviewer := c.Crew.Reviewer != nil || c.Crew.FollowUpReviewer != nil
+	before := i.Draft.Config
+	after := factoryCrewCopy(before, *c.CrewFreeze, implementer, reviewer)
+	if factoryCrewConfigSame(before, after) {
+		return nil
+	}
+
+	implChanged := before.ImplementerPool != after.ImplementerPool ||
+		!bytes.Equal(factoryUnsetRoute(before.ImplementerRouting), factoryUnsetRoute(after.ImplementerRouting))
+	revChanged := before.ReviewerPool != after.ReviewerPool ||
+		!bytes.Equal(factoryUnsetRoute(before.ReviewerRouting), factoryUnsetRoute(after.ReviewerRouting))
+	follChanged := !bytes.Equal(factoryUnsetRoute(before.FollowUpReviewerRouting), factoryUnsetRoute(after.FollowUpReviewerRouting))
+
+	message := "builder " + factoryCrewChange(implChanged,
+		factoryCrewLabel(before.ImplementerPool, before.ImplementerRouting),
+		factoryCrewLabel(after.ImplementerPool, after.ImplementerRouting)) +
+		"; reviewer " + factoryCrewChange(revChanged,
+		factoryCrewLabel(before.ReviewerPool, before.ReviewerRouting),
+		factoryCrewLabel(after.ReviewerPool, after.ReviewerRouting))
+	if follChanged {
+		message += "; follow-up reviewer " + factoryCrewChange(true,
+			factoryRouteLabel(factoryUnsetRoute(before.FollowUpReviewerRouting)),
+			factoryRouteLabel(factoryUnsetRoute(after.FollowUpReviewerRouting)))
+	}
+
+	i.Draft.Config = after
+
+	choice := FactoryCrewChoice{By: p.journalledActor(), At: now}
+	if i.CrewChoice != nil {
+		choice.Implementer = i.CrewChoice.Implementer
+		choice.Reviewer = i.CrewChoice.Reviewer
+	}
+	if implementer {
+		choice.Implementer = !c.Crew.Implementer.Default
+	}
+	if reviewer {
+		chosen := false
+		if c.Crew.Reviewer != nil && !c.Crew.Reviewer.Default {
+			chosen = true
+		}
+		if c.Crew.FollowUpReviewer != nil && !c.Crew.FollowUpReviewer.Default {
+			chosen = true
+		}
+		choice.Reviewer = chosen
+	}
+	if !choice.Implementer && !choice.Reviewer {
+		i.CrewChoice = nil
+	} else {
+		i.CrewChoice = &choice
+	}
+
+	i.History = append(i.History, p.event("crew_changed", message, "", now))
+	return nil
+}
+
+// factoryCrewConfigSame reports whether two configurations state the same
+// crew: the same pools and routes for the implementer, the reviewer and the
+// follow-up reviewer.
+func factoryCrewConfigSame(a, b FactoryConfig) bool {
+	return a.ImplementerPool == b.ImplementerPool &&
+		bytes.Equal(factoryUnsetRoute(a.ImplementerRouting), factoryUnsetRoute(b.ImplementerRouting)) &&
+		a.ReviewerPool == b.ReviewerPool &&
+		bytes.Equal(factoryUnsetRoute(a.ReviewerRouting), factoryUnsetRoute(b.ReviewerRouting)) &&
+		bytes.Equal(factoryUnsetRoute(a.FollowUpReviewerRouting), factoryUnsetRoute(b.FollowUpReviewerRouting))
+}
+
+// factoryCrewChange names one role's move for the journal: "unchanged", or
+// "<old> -> <new>".
+func factoryCrewChange(changed bool, from, to string) string {
+	if !changed {
+		return "unchanged"
+	}
+	return from + " -> " + to
+}
+
+// factoryCrewLabel names one role's choice for the journal: "the pool <name>",
+// or factoryRouteLabel's words for a route.
+func factoryCrewLabel(pool string, route json.RawMessage) string {
+	if name := strings.TrimSpace(pool); name != "" {
+		return "the pool " + name
+	}
+	return factoryRouteLabel(factoryUnsetRoute(route))
+}

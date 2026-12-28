@@ -93,16 +93,16 @@ type MarshalUpdate struct {
 	At    time.Time `json:"at"`
 	Items []string  `json:"items,omitempty"`
 	Cause string    `json:"cause"` // "changes", "factory_stopped"
-	// Text is what Marshal wrote about it, at most 240 characters and one
-	// paragraph. "" while the turn runs, when it failed, and for an update from
-	// before this field.
+	// Text is what Marshal wrote about it, at most 240 characters — or 241 with
+	// a closing "…" when cut at a word — and one paragraph. "" while the turn
+	// runs, when it failed, and for an update from before this field.
 	Text string `json:"text,omitempty"`
 }
 
 // MarshalReply is the end of one turn a person's message started.
 type MarshalReply struct {
 	RequestID string    `json:"requestId"` // of the message
-	Text      string    `json:"text"`      // at most 600 characters
+	Text      string    `json:"text"`      // at most 600 characters, plus "…" when cut
 	At        time.Time `json:"at"`
 }
 

@@ -1,7 +1,10 @@
 package bridge
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -258,6 +261,42 @@ func TestReplyIsForFactoryWatchOnly(t *testing.T) {
 	}
 }
 
+// A dispatch that fails before the agent runs a turn leaves the previous
+// finished turn in session/turn's Last. Its words must not be stored as this
+// message's answer or this update's text.
+func TestFailedDispatchKeepsNoStaleWords(t *testing.T) {
+	fx := newWatcherFixture(t)
+	session := fx.watchConversation()
+	// Fixed answer to every session/turn read: the turn that finished before
+	// this dispatch, which the failed dispatch never replaces.
+	fx.fake.mu.Lock()
+	fx.fake.results["session/turn"] = map[string]any{"last": map[string]any{
+		"turnId": "turn-old", "stopReason": "end_turn", "finalMessage": "The previous answer.",
+	}}
+	fx.fake.mu.Unlock()
+
+	svc, err := fx.srv.coordinatorAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation, ok := fx.srv.coordinatorPrimaryConversation(svc)
+	if !ok {
+		t.Fatal("the primary conversation did not resolve")
+	}
+	dispatch := fx.srv.marshalReplyDispatch(conversation.Reg, session, "req-stale", func() {})
+	dispatch()
+	if _, watching := fx.state(); watching.Reply != nil {
+		t.Fatalf("a dispatch that ran no turn stored the previous turn's words: %+v", watching.Reply)
+	}
+	// The same guard on the update path: with session/turn still naming the
+	// turn before the read, the update gets no words.
+	store := svc.watch
+	fx.srv.marshalKeepUpdateText(store, "upd-stale", marshalTurnText(context.Background(), conversation.Reg, session, "turn-old"))
+	if _, watching := fx.state(); len(watching.Updates) > 0 && watching.Updates[0].Text != "" {
+		t.Fatalf("a stale turn gave the update words: %+v", watching.Updates[0])
+	}
+}
+
 func TestWatchStateKeepsWordsAcrossARestart(t *testing.T) {
 	fx := newWatcherFixture(t)
 	session := fx.watchConversation()
@@ -307,8 +346,40 @@ func (fx *watcherFixture) setTurnResult(result map[string]any) {
 	if fx.fake == nil {
 		fx.t.Fatal("the fixture has no conversation fake")
 	}
+	last, _ := result["last"].(map[string]any)
 	fx.fake.mu.Lock()
 	fx.fake.results["session/turn"] = result
+	// The fake agent runs no real turn, so it derives one from the prompts it
+	// received: before the first prompt session/turn answers an older finished
+	// turn, and after each prompt it answers that prompt's turn. That is what
+	// lets the bridge tell the dispatch's own turn from the one before it.
+	fx.fake.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method != "session/turn" {
+			return nil, nil, false
+		}
+		fx.fake.mu.Lock()
+		prompts := 0
+		for _, f := range fx.fake.frames {
+			if f.method == "session/prompt" {
+				prompts++
+			}
+		}
+		fx.fake.mu.Unlock()
+		if last == nil {
+			return result, nil, true
+		}
+		turn := make(map[string]any, len(last)+1)
+		for k, v := range last {
+			turn[k] = v
+		}
+		turn["turnId"] = "turn-" + strconv.Itoa(prompts)
+		if prompts == 0 {
+			turn["turnId"] = "turn-0"
+			turn["stopReason"] = "end_turn"
+			turn["finalMessage"] = "Words of the previous turn."
+		}
+		return map[string]any{"last": turn}, nil, true
+	}
 	fx.fake.mu.Unlock()
 }
 

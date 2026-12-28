@@ -303,8 +303,12 @@ func (s *Server) marshalSendUpdate(svc *coordinatorService, store *marshalWatchS
 	// Once it has ended, what Marshal said about it is kept beside the update.
 	if admission.dispatch != nil {
 		go func() {
+			before, ok := marshalTurnBefore(context.Background(), conversation.Reg, conversation.Session)
 			admission.dispatch()
-			text := marshalTurnText(context.Background(), conversation.Reg, conversation.Session)
+			if !ok {
+				return
+			}
+			text := marshalTurnText(context.Background(), conversation.Reg, conversation.Session, before)
 			s.marshalKeepUpdateText(store, id, text)
 		}()
 	}

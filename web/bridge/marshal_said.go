@@ -134,9 +134,34 @@ func marshalCutAtWord(s string, limit int) string {
 	return strings.TrimSpace(string(cut)) + "…"
 }
 
+// marshalTurnBefore notes the turn the session finished last before a dispatch
+// starts, so its words are kept only if the dispatch finished a different turn.
+// ok is false when the last turn cannot be read: an unread start cannot tell a
+// stale turn from the dispatch's own.
+func marshalTurnBefore(ctx context.Context, reg *Registry, sessionID string) (string, bool) {
+	if reg == nil || strings.TrimSpace(sessionID) == "" {
+		return "", false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, marshalTurnTextWait)
+	defer cancel()
+	state, err := reg.Turn(ctx, sessionID)
+	if err != nil {
+		return "", false
+	}
+	if state.Last == nil {
+		return "", true
+	}
+	return state.Last.TurnID, true
+}
+
 // marshalTurnText reads what the turn that just ended said, "" when it cannot
-// be read within ten seconds or the turn did not end normally.
-func marshalTurnText(ctx context.Context, reg *Registry, sessionID string) string {
+// be read within ten seconds, when the turn did not end normally, or when the
+// session's last finished turn is still the one beforeTurnID named (a dispatch
+// that failed before the agent ran a turn leaves the previous turn in Last).
+func marshalTurnText(ctx context.Context, reg *Registry, sessionID, beforeTurnID string) string {
 	if reg == nil || strings.TrimSpace(sessionID) == "" {
 		return ""
 	}
@@ -147,6 +172,9 @@ func marshalTurnText(ctx context.Context, reg *Registry, sessionID string) strin
 	defer cancel()
 	state, err := reg.Turn(ctx, sessionID)
 	if err != nil || state.Last == nil {
+		return ""
+	}
+	if state.Last.TurnID == beforeTurnID {
 		return ""
 	}
 	if state.Last.StopReason != "end_turn" {
@@ -198,8 +226,12 @@ func (s *Server) marshalReplyDispatch(reg *Registry, sessionID, requestID string
 		return dispatch
 	}
 	return func() {
+		before, ok := marshalTurnBefore(context.Background(), reg, sessionID)
 		dispatch()
-		text := marshalTurnText(context.Background(), reg, sessionID)
+		if !ok {
+			return
+		}
+		text := marshalTurnText(context.Background(), reg, sessionID, before)
 		plain := marshalPlainText(text, marshalReplyTextLimit)
 		if plain == "" {
 			return

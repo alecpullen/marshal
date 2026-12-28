@@ -27683,9 +27683,9 @@ class MarshalUpdate {
   final List<String>? items;
   /// "changes", "factory_stopped"
   final String cause;
-  /// Text is what Marshal wrote about it, at most 240 characters and one
-  /// paragraph. "" while the turn runs, when it failed, and for an update from
-  /// before this field.
+  /// Text is what Marshal wrote about it, at most 240 characters — or 241 with
+  /// a closing "…" when cut at a word — and one paragraph. "" while the turn
+  /// runs, when it failed, and for an update from before this field.
   final String? text;
 
   factory MarshalUpdate.fromJson(Map<String, dynamic> json) {
@@ -27726,7 +27726,7 @@ class MarshalReply {
 
   /// of the message
   final String requestID;
-  /// at most 600 characters
+  /// at most 600 characters, plus "…" when cut
   final String text;
   final String at;
 

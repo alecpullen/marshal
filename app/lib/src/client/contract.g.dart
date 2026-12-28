@@ -32031,17 +32031,55 @@ class ProjectCreation {
   }
 }
 
+/// RemovedProject is a project taken off this host's lists that can be added
+/// back.
+class RemovedProject {
+  const RemovedProject({
+    required this.root,
+    required this.removedAt,
+    required this.items,
+    required this.threads,
+  });
+
+  final String root;
+  final String removedAt;
+  /// Items and Threads count what comes back with it.
+  final int items;
+  final int threads;
+
+  factory RemovedProject.fromJson(Map<String, dynamic> json) {
+    return RemovedProject(
+      root: json['root'] as String,
+      removedAt: json['removedAt'] as String,
+      items: (json['items'] as num).toInt(),
+      threads: (json['threads'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['root'] = root;
+    json['removedAt'] = removedAt;
+    json['items'] = items;
+    json['threads'] = threads;
+    return json;
+  }
+}
+
 /// NewProjectOptions is GET /api/projects/new: where this host puts a new
 /// project, and the creations it remembers, newest first.
 class NewProjectOptions {
   const NewProjectOptions({
     required this.projectsDir,
     required this.creations,
+    required this.removed,
   });
 
   /// ProjectsDir is the host's projects folder, absolute.
   final String projectsDir;
   final List<ProjectCreation> creations;
+  /// Removed are the projects a person removed, newest first; never null.
+  final List<RemovedProject> removed;
 
   factory NewProjectOptions.fromJson(Map<String, dynamic> json) {
     return NewProjectOptions(
@@ -32049,6 +32087,10 @@ class NewProjectOptions {
       creations: _list(
         json['creations'],
         (value) => _object(value, ProjectCreation.fromJson),
+      ),
+      removed: _list(
+        json['removed'],
+        (value) => _object(value, RemovedProject.fromJson),
       ),
     );
   }
@@ -32059,6 +32101,158 @@ class NewProjectOptions {
     json['creations'] = [
       for (final value in creations) value.toJson(),
     ];
+    json['removed'] = [
+      for (final value in removed) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// ProjectRemovalItem is one unfinished work item in the way.
+class ProjectRemovalItem {
+  const ProjectRemovalItem({
+    required this.id,
+    required this.title,
+    required this.state,
+  });
+
+  final String id;
+  final String title;
+  final String state;
+
+  factory ProjectRemovalItem.fromJson(Map<String, dynamic> json) {
+    return ProjectRemovalItem(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      state: json['state'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    json['state'] = state;
+    return json;
+  }
+}
+
+/// ProjectRemovalRepo is a repository only this project uses.
+class ProjectRemovalRepo {
+  const ProjectRemovalRepo({
+    required this.id,
+    required this.url,
+    required this.hasToken,
+  });
+
+  final String id;
+  final String url;
+  /// HasToken says a saved token would be deleted with it.
+  final bool hasToken;
+
+  factory ProjectRemovalRepo.fromJson(Map<String, dynamic> json) {
+    return ProjectRemovalRepo(
+      id: json['id'] as String,
+      url: json['url'] as String,
+      hasToken: json['hasToken'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['url'] = url;
+    json['hasToken'] = hasToken;
+    return json;
+  }
+}
+
+/// ProjectRemoval says what removing a project would do.
+class ProjectRemoval {
+  const ProjectRemoval({
+    required this.root,
+    required this.openItems,
+    required this.agents,
+    required this.finishedItems,
+    required this.threads,
+    required this.accessEnds,
+    required this.repos,
+  });
+
+  final String root;
+  /// OpenItems block the removal. Empty means it may go ahead.
+  final List<ProjectRemovalItem> openItems;
+  /// the names of the agents it stops
+  final List<String> agents;
+  final int finishedItems;
+  final int threads;
+  /// AccessEnds says an outside app holds access that would be revoked.
+  final bool accessEnds;
+  final List<ProjectRemovalRepo> repos;
+
+  factory ProjectRemoval.fromJson(Map<String, dynamic> json) {
+    return ProjectRemoval(
+      root: json['root'] as String,
+      openItems: _list(
+        json['openItems'],
+        (value) => _object(value, ProjectRemovalItem.fromJson),
+      ),
+      agents: _list(
+        json['agents'],
+        (value) => value as String,
+      ),
+      finishedItems: (json['finishedItems'] as num).toInt(),
+      threads: (json['threads'] as num).toInt(),
+      accessEnds: json['accessEnds'] as bool,
+      repos: _list(
+        json['repos'],
+        (value) => _object(value, ProjectRemovalRepo.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['root'] = root;
+    json['openItems'] = [
+      for (final value in openItems) value.toJson(),
+    ];
+    json['agents'] = agents;
+    json['finishedItems'] = finishedItems;
+    json['threads'] = threads;
+    json['accessEnds'] = accessEnds;
+    json['repos'] = [
+      for (final value in repos) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// RemoveProjectRequest is the body of DELETE /api/projects.
+class RemoveProjectRequest {
+  const RemoveProjectRequest({
+    required this.root,
+    this.disconnect,
+  });
+
+  final String root;
+  /// Disconnect also removes the repositories ProjectRemoval.Repos lists,
+  /// and the tokens saved for them.
+  final bool? disconnect;
+
+  factory RemoveProjectRequest.fromJson(Map<String, dynamic> json) {
+    return RemoveProjectRequest(
+      root: json['root'] as String,
+      disconnect: json['disconnect'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['root'] = root;
+    if (disconnect != null) {
+      json['disconnect'] = disconnect;
+    }
     return json;
   }
 }

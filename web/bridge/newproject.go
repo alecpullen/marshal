@@ -165,6 +165,7 @@ func (s *Server) newProjectOptions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, contract.NewProjectOptions{
 		ProjectsDir: s.resolvedProjectsDir(),
 		Creations:   s.creations.list(),
+		Removed:     s.removedProjectViews(),
 	})
 }
 

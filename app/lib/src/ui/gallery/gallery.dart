@@ -148,6 +148,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('PrCard', _pulls()),
         ..._section('ThreadRow', _threads()),
         ..._section('TalkRow', _talkRows()),
+        ..._section('WatchBox', _watchBoxes()),
         ..._section('TurnPrompt', _turnPrompts()),
         ..._section('StepHeader', _stepHeaders()),
         ..._section('TaskCard', _taskCards()),
@@ -2022,6 +2023,51 @@ class _GalleryState extends State<Gallery> {
       ),
     ),
   ];
+
+  List<Widget> _watchBoxes() {
+    final e = Ember.resolve(Brightness.light);
+    return [
+      _narrow(
+        Layout.workList,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            WatchBox(
+              title: 'Factory watch',
+              line: 'Watching 13 items',
+              open: false,
+              onToggle: _noop,
+              onTap: _noop,
+            ),
+            const SizedBox(height: Space.s12),
+            WatchBox(
+              title: 'Factory watch',
+              line: 'Watching 13 items',
+              question: 'Which of two items should go first?',
+              open: false,
+              onToggle: _noop,
+              onTap: _noop,
+            ),
+            const SizedBox(height: Space.s12),
+            WatchBox(
+              title: 'Factory watch',
+              line: 'Watching 13 items',
+              open: true,
+              onToggle: _noop,
+              onTap: _noop,
+              child: Padding(
+                padding: const EdgeInsets.all(Space.s12),
+                child: Text(
+                  'The question, its answers, the updates and a message.',
+                  style: e.small,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
 
   List<Widget> _tabBarBottoms() => [
     _narrow(

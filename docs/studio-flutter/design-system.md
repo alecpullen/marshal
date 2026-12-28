@@ -238,6 +238,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `SplitBtn` | A button and its menu in one outline | The main part does what its label says, or what was asked last; the chevron opens a `Menu` of the other choices, with the current one marked. The two parts are one control high inside one border, split by a line; on a phone each still takes the 44 target. An empty `label` draws the icon alone, named by `semanticLabel`. It is a wide window's *New* control (see "The top bar above every page" in §10) |
 | `NewButton`, `NewScope`, `NewDirect` | A phone's *New* | One button with a plus, tooltip "New", that opens a `wide` `Menu` at its right edge: the page's own default first. It is a `TitleButton` (never primary) in a large title's row and an `IconBtn` in a compact `TopBar`, at the far end of the title's row. A `LargeTitleScaffold` under a `NewScope` ends its row with it. Where one thing is by far the likeliest, a `NewScope` carries a `NewDirect` in its place: `words` draws its label beside a plus (`Btn`), and a `TopBar` draws the plus alone when the title would have less than `Space.s32 * 4` left |
 | `TalkRow` | A thread with Marshal in the Marshal page's list | A status dot, the title, the age in `monoSm` and one line saying where it stands. The selected row is filled. Its menu (rename, close, delete) offers only what the daemon allows. A thread not started reads "New thread" and "Not started", with no age; the same row stands for an agent not started in the Agents list. `onIntent` is told once when the pointer has rested on it for `Motion.fast` or when it is pressed, whichever is first, and again only after the pointer leaves; it changes nothing on screen |
+| `WatchBox` | The Factory watch box above the Marshal page's list (`kit/watch_box.dart`) | A mark, the title, up to two lines and an arrow. The border is `attention` while there is a question and `border` otherwise, and the question shows under the line while closed. The title and the arrow are two controls, each 44 high on a phone: the title's tap opens the conversation, and the arrow opens and closes `child`, its tooltip "Show updates" or "Hide updates" and told to assistive technology. It opens with the motion of `row_motion.dart` and at once under Reduce Motion |
 | `Pill` | A small outlined chip | A fact or a setting, never an action that leaves the screen |
 | `ChoiceRow` | A setting that inherits, is on or is off | Its name, what it does, the value in force and where that value comes from, then Inherit / On / Off as plain buttons. The current choice is the one the value names; choosing it again changes nothing. Never a two-state toggle for a value that can inherit |
 | `Dot` | A status dot | The five statuses only; tooltip names the status |
@@ -1405,6 +1406,18 @@ sometimes a button.
 - **`PageBody(parentLabel:, onParent:)`** is a page opened from another in the
   same place: a wide window names the way back in the bar's path, and a phone
   draws Back.
+
+### The Factory watch box (added for the Marshal page)
+
+- **`WatchBox`** is the one box above the Marshal page's list that opens in
+  place. The border is `attention` while there is a question and `border`
+  otherwise. The title and the arrow are two controls, each 44 high on a phone:
+  the title's tap opens the conversation, and the arrow's tooltip is "Show
+  updates" or "Hide updates" and says the same to assistive technology. It
+  opens with the motion of `row_motion.dart`, and at once under Reduce Motion.
+- While closed it shows the question under its line, in `warn`. While open its
+  `child` is drawn under the header: the question, its answers, the updates and
+  the message field. A part with nothing to show is left out.
 
 ## 11. Enforcement
 

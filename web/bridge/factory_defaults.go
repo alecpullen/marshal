@@ -72,6 +72,11 @@ func (a *factoryAPI) factoryResolveDefaultsWithSources(req FactoryCreate) (Facto
 	req.Config.ImplementerRouting = factoryUnsetRoute(req.Config.ImplementerRouting)
 	req.Config.ReviewerRouting = factoryUnsetRoute(req.Config.ReviewerRouting)
 	req.Config.FollowUpReviewerRouting = factoryUnsetRoute(req.Config.FollowUpReviewerRouting)
+	// A handoff or a draft edit cannot say it follows a default: the field is
+	// true only when this daemon filled the role. Clear whatever came in before
+	// the layers below decide.
+	req.Config.ImplementerFollows = false
+	req.Config.ReviewerFollows = false
 	// What the request states itself, recorded once, before any layer runs.
 	sources := factoryRequestSources(req.Config)
 	if a == nil || a.fleet == nil || a.fleet.ws == nil {
@@ -126,7 +131,34 @@ func (a *factoryAPI) factoryResolveDefaultsWithSources(req FactoryCreate) (Facto
 	before := req.Config
 	req.Config = factoryApplyProjectAgentDefaults(req.Config, settings)
 	factoryRecordFilledSources(sources, before, req.Config, factorySourceProjectAgentDefaults)
+	req.Config = a.factoryApplyHostDefaultPools(req.Config)
 	return req, sources, nil
+}
+
+// factoryApplyHostDefaultPools fills a role the handoff and the project's
+// defaults both left open from the host's default pools, and marks the role as
+// following the default (model groups G5, G6).
+func (a *factoryAPI) factoryApplyHostDefaultPools(c FactoryConfig) FactoryConfig {
+	if a == nil || a.store == nil {
+		return c
+	}
+	settings, _, err := a.store.HostSettings()
+	if err != nil {
+		return c
+	}
+	if c.ImplementerPool == "" && len(c.ImplementerRouting) == 0 {
+		c.ImplementerFollows = true
+		if settings.DefaultImplementerPool != "" {
+			c.ImplementerPool = settings.DefaultImplementerPool
+		}
+	}
+	if c.ReviewerPool == "" && len(c.ReviewerRouting) == 0 && len(c.FollowUpReviewerRouting) == 0 {
+		c.ReviewerFollows = true
+		if settings.DefaultReviewerPool != "" {
+			c.ReviewerPool = settings.DefaultReviewerPool
+		}
+	}
+	return c
 }
 
 // The layers a resolved configuration field can come from. They are wire
@@ -336,6 +368,8 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 		c.HostID = d.HostID
 	}
 	if c.ImplementerPool == "" && len(c.ImplementerRouting) == 0 {
+		// The handoff left the implementer open, so it follows the default.
+		c.ImplementerFollows = true
 		// An implementer default pool fills only when the handoff states
 		// neither a pool nor a route; the pool wins over a default route
 		// below, which is left unset in the answer when the pool is taken
@@ -346,6 +380,8 @@ func factoryMergeDefaults(c FactoryConfig, d *FactoryDefaults) FactoryConfig {
 		c.ImplementerRouting = d.ImplementerRouting
 	}
 	if c.ReviewerPool == "" && len(c.ReviewerRouting) == 0 && len(c.FollowUpReviewerRouting) == 0 {
+		// The handoff left the reviewer open, so it follows the default.
+		c.ReviewerFollows = true
 		// A reviewer default pool fills only when the handoff states no pool,
 		// no reviewer route and no follow-up reviewer route (priority routing
 		// R12).

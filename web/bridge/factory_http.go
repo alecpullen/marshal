@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -41,6 +42,14 @@ type factoryAPI struct {
 	// the assessment as unavailable: an assessment that does not exist is a
 	// state the surfaces render, and it never starts a planner of its own.
 	assessor FactoryCompletionAssessor
+
+	// followRunMu keeps one followDefaults run at a time; followMu schedules
+	// follow loops, remembering a save that arrives while one runs.
+	followRunMu  sync.Mutex
+	followMu     sync.Mutex
+	followActive bool
+	followPend   bool
+	followAfter  func(time.Duration) <-chan time.Time
 }
 
 var errFactoryConfig = errors.New("factory configuration or capability unsupported")
@@ -87,6 +96,8 @@ func NewFactoryAPI(store *FactoryStore, controller *FactoryController, fleet *Fl
 	if store != nil && fleet != nil {
 		store.attachLiveSink(fleet.emit)
 	}
+	// A default saved just before a stop is applied once the factory starts.
+	api.scheduleFollow()
 	return api
 }
 
@@ -2185,6 +2196,9 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 			return
 		}
 		noteRequestChanges(r, settingsChanges("PUT /api/factory/host-settings", prev, settings))
+		if factoryRelevantHostChange(prev, settings) {
+			concrete.scheduleFollow()
+		}
 		var controller *FactoryController
 		if concrete.controller != nil {
 			controller = concrete.controller

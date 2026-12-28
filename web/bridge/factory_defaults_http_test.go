@@ -218,6 +218,8 @@ func TestFactoryCreateResolvesProjectDefaultsIntoStoredDraft(t *testing.T) {
 		MaxMerges:                6,
 		CIPollSeconds:            30,
 		CIWaitSeconds:            900,
+		ImplementerFollows:       true,
+		ReviewerFollows:          true,
 	}
 	sameFactoryConfig(t, item.Draft.Config, want)
 	stored, err := f.store.Get(item.ID)
@@ -258,6 +260,8 @@ func TestFactoryCreateHandoffOverridesDefault(t *testing.T) {
 		MaxMerges:                6,
 		CIPollSeconds:            30,
 		CIWaitSeconds:            900,
+		ImplementerFollows:       true,
+		ReviewerFollows:          true,
 	}
 	sameFactoryConfig(t, item.Draft.Config, want)
 }
@@ -1234,6 +1238,8 @@ func TestFactoryDefaultsEndToEnd(t *testing.T) {
 		MaxMerges:                6,
 		CIPollSeconds:            15,
 		CIWaitSeconds:            1800,
+		ImplementerFollows:       true,
+		ReviewerFollows:          true,
 	}
 	first := f.created(t, f.handoff("end-to-end-1", f.root))
 	if first.State != "draft" {
@@ -1269,6 +1275,8 @@ func TestFactoryDefaultsEndToEnd(t *testing.T) {
 		MaxMerges:                6,
 		CIPollSeconds:            15,
 		CIWaitSeconds:            1800,
+		ImplementerFollows:       true,
+		ReviewerFollows:          true,
 	}
 	second := f.created(t, f.handoff("end-to-end-2", f.root))
 	if second.Draft.Config.Workspace != "" {
@@ -1289,15 +1297,31 @@ func TestFactoryDefaultsEndToEnd(t *testing.T) {
 	if bytes.Equal(firstJSON, secondJSON) {
 		t.Fatalf("both drafts resolved to the same snapshot after the defaults changed: %s", firstJSON)
 	}
-	reread := doReq(t, f.srv, http.MethodGet, "/api/factory/items/"+first.ID, nil, f.headers())
-	if reread.Code != http.StatusOK {
-		t.Fatalf("get draft: status %d, body %s", reread.Code, reread.Body.String())
+	// The first draft follows the default, so a save of the project's defaults
+	// updates its following roles. Wait for the save's follow run to land
+	// before reading it.
+	rereadWant := firstWant
+	rereadWant.ImplementerRouting = secondWant.ImplementerRouting
+	rereadWant.ReviewerRouting = secondWant.ReviewerRouting
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		reread := doReq(t, f.srv, http.MethodGet, "/api/factory/items/"+first.ID, nil, f.headers())
+		if reread.Code != http.StatusOK {
+			t.Fatalf("get draft: status %d, body %s", reread.Code, reread.Body.String())
+		}
+		var rereadBody struct {
+			Item FactoryItem `json:"item"`
+		}
+		decodeBody(t, reread, &rereadBody)
+		if bytes.Equal(rereadBody.Item.Draft.Config.ImplementerRouting, rereadWant.ImplementerRouting) {
+			sameFactoryConfig(t, rereadBody.Item.Draft.Config, rereadWant)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the following draft never took the new default: %+v", rereadBody.Item.Draft.Config)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	var rereadBody struct {
-		Item FactoryItem `json:"item"`
-	}
-	decodeBody(t, reread, &rereadBody)
-	sameFactoryConfig(t, rereadBody.Item.Draft.Config, firstWant)
 
 	// A handoff that states one role's route outranks both project levels for
 	// that role alone: the reviewer still follows the project's profile.
@@ -1305,6 +1329,7 @@ func TestFactoryDefaultsEndToEnd(t *testing.T) {
 	override.Config.ImplementerRouting = json.RawMessage(`{"model":"test/model"}`)
 	overrideWant := secondWant
 	overrideWant.ImplementerRouting = json.RawMessage(`{"model":"test/model"}`)
+	overrideWant.ImplementerFollows = false
 	overridden := f.created(t, override)
 	sameFactoryConfig(t, overridden.Draft.Config, overrideWant)
 

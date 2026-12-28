@@ -76,12 +76,15 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 		case p.Default:
 			conf.ImplementerPool = defaults.ImplementerPool
 			conf.ImplementerRouting = defaults.ImplementerRouting
+			conf.ImplementerFollows = true
 		case strings.TrimSpace(p.Pool) != "":
 			conf.ImplementerPool = strings.TrimSpace(p.Pool)
 			conf.ImplementerRouting = nil
+			conf.ImplementerFollows = false
 		default:
 			conf.ImplementerPool = ""
 			conf.ImplementerRouting = factoryUnsetRoute(p.Route)
+			conf.ImplementerFollows = false
 		}
 	}
 	if p := c.Reviewer; p != nil {
@@ -90,9 +93,11 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 			conf.ReviewerPool = defaults.ReviewerPool
 			conf.ReviewerRouting = defaults.ReviewerRouting
 			conf.FollowUpReviewerRouting = defaults.FollowUpReviewerRouting
+			conf.ReviewerFollows = true
 		case strings.TrimSpace(p.Pool) != "":
 			conf.ReviewerPool = strings.TrimSpace(p.Pool)
 			conf.FollowUpReviewerRouting = nil
+			conf.ReviewerFollows = false
 			route := factoryUnsetRoute(conf.ReviewerRouting)
 			_, isAgent := factoryAgentRouteOf(route)
 			if len(route) == 0 || isAgent {
@@ -107,13 +112,18 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 			conf.ReviewerPool = ""
 			conf.ReviewerRouting = factoryUnsetRoute(p.Route)
 			conf.FollowUpReviewerRouting = nil
+			conf.ReviewerFollows = false
 		}
 	}
 	if p := c.FollowUpReviewer; p != nil {
 		if p.Default {
 			conf.FollowUpReviewerRouting = nil
+			if c.Reviewer == nil {
+				conf.ReviewerFollows = true
+			}
 		} else {
 			conf.FollowUpReviewerRouting = factoryUnsetRoute(p.Route)
+			conf.ReviewerFollows = false
 		}
 	}
 	return conf
@@ -342,13 +352,16 @@ func factoryOverviewCrew(item FactoryItem, conf FactoryConfig, defaults *Factory
 		out.FollowUpReviewer = &role
 	}
 	if defaults != nil {
-		out.Implementer.ProjectDefault = conf.ImplementerPool == defaults.ImplementerPool &&
-			factoryCrewRoutesEqual(conf.ImplementerRouting, defaults.ImplementerRouting)
-		out.Reviewer.ProjectDefault = conf.ReviewerPool == defaults.ReviewerPool &&
-			factoryCrewRoutesEqual(conf.ReviewerRouting, defaults.ReviewerRouting) &&
-			factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting)
+		out.Implementer.ProjectDefault = conf.ImplementerFollows ||
+			(conf.ImplementerPool == defaults.ImplementerPool &&
+				factoryCrewRoutesEqual(conf.ImplementerRouting, defaults.ImplementerRouting))
+		out.Reviewer.ProjectDefault = conf.ReviewerFollows ||
+			(conf.ReviewerPool == defaults.ReviewerPool &&
+				factoryCrewRoutesEqual(conf.ReviewerRouting, defaults.ReviewerRouting) &&
+				factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting))
 		if out.FollowUpReviewer != nil {
-			out.FollowUpReviewer.ProjectDefault = factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting)
+			out.FollowUpReviewer.ProjectDefault = conf.ReviewerFollows ||
+				factoryCrewRoutesEqual(conf.FollowUpReviewerRouting, defaults.FollowUpReviewerRouting)
 		}
 	}
 	if item.CrewChoice != nil {

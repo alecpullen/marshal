@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -141,6 +142,56 @@ func (c *Container) Run(ctx context.Context, req native.CommandRequest) (native.
 	return result, err
 }
 
+// runHook carries a hook through the container backend, preserving the
+// cancellation cleanup that force-removes a container left behind by a
+// cancelled or timed-out run.
+func (c *Container) runHook(ctx context.Context, inv hookInvocation) (native.CommandResult, error) {
+	if strings.TrimSpace(inv.command) == "" {
+		return native.CommandResult{Meta: metaFor(c.Capabilities(), c.cfg)}, errEmptyCommand
+	}
+	if strings.TrimSpace(inv.dir) == "" {
+		return native.CommandResult{Meta: metaFor(c.Capabilities(), c.cfg)}, errEmptyDir
+	}
+	workdir, err := resolveConfinedDir(inv.dir)
+	if err != nil {
+		return native.CommandResult{Meta: metaFor(c.Capabilities(), c.cfg)}, err
+	}
+	image := c.cfg.ContainerImage
+	if strings.TrimSpace(image) == "" {
+		image = defaultContainerImage
+	}
+	cidDir, err := os.MkdirTemp("", "marshal-sbx-")
+	if err != nil {
+		return native.CommandResult{Meta: metaFor(c.Capabilities(), c.cfg)}, err
+	}
+	defer os.RemoveAll(cidDir)
+	cidFile := filepath.Join(cidDir, "cid")
+
+	args, err := c.buildArgsWithOptions(inv.command, image, workdir, containerArgsOptions{
+		shellEnv:         inv.environment,
+		cidFile:          cidFile,
+		interactive:      true,
+		readOnlyMountSrc: inv.scriptSrc,
+		readOnlyMountDst: inv.scriptDst,
+	})
+	if err != nil {
+		return native.CommandResult{Meta: metaFor(c.Capabilities(), c.cfg)}, err
+	}
+	runCtx, cancel := runWithTimeout(ctx, inv.req)
+	defer cancel()
+
+	cmd := exec.Command(c.runtimePath, args...)
+	cmd.Env = c.buildContainerEnv()
+	if inv.stdin != nil {
+		cmd.Stdin = bytes.NewReader(inv.stdin)
+	}
+	result, err := executeCommand(runCtx, cmd, inv.req, metaFor(c.Capabilities(), c.cfg))
+	if runCtx.Err() != nil {
+		c.removeContainer(cidFile)
+	}
+	return result, err
+}
+
 // isTimeoutNotFound reports whether a container run failed because the
 // `timeout` command was not found in the image, so the CPU time limit was
 // not enforced. It requires both a "command not found" exit code (127)
@@ -269,13 +320,32 @@ func (c *Container) shellEnvironment() []string {
 // shellEnv keeps the legacy derivation from the configured allowlist and the
 // host process. A non-empty cidFile asks the runtime to record the container
 // ID there, which Run uses to force-remove the container on cancellation.
+type containerArgsOptions struct {
+	shellEnv         []string
+	cidFile          string
+	interactive      bool
+	readOnlyMountSrc string
+	readOnlyMountDst string
+}
+
 func (c *Container) buildArgsWithEnv(command, image, workdir string, shellEnv []string, cidFile string) ([]string, error) {
+	return c.buildArgsWithOptions(command, image, workdir, containerArgsOptions{shellEnv: shellEnv, cidFile: cidFile})
+}
+
+func (c *Container) buildArgsWithOptions(command, image, workdir string, opts containerArgsOptions) ([]string, error) {
+	shellEnv := opts.shellEnv
+	cidFile := opts.cidFile
 	args := []string{"run", "--rm"}
 
 	// --init puts a PID-1 reaper in the container so a stray grandchild that
 	// is reparented inside it is reaped instead of keeping the container (and
 	// its writes to the :rw workspace) alive after the command exits.
 	args = append(args, "--init")
+	if opts.interactive {
+		// Hook launches need stdin carried into the container, but never a
+		// TTY: the hook payload is a bounded JSON document, not a terminal.
+		args = append(args, "-i")
+	}
 	if cidFile != "" {
 		args = append(args, "--cidfile", cidFile)
 	}
@@ -310,6 +380,11 @@ func (c *Container) buildArgsWithEnv(command, image, workdir string, shellEnv []
 	// daemon binds the real directory and the in-container path matches -w.
 	args = append(args, "--read-only")
 	args = append(args, "--mount", fmt.Sprintf("type=bind,src=%s,dst=%s", mountSource(workdir), workdir))
+	if opts.readOnlyMountSrc != "" && opts.readOnlyMountDst != "" {
+		// A pinned hook script snapshot is mounted read-only so the container
+		// can execute the reviewed bytes but not alter them.
+		args = append(args, "--mount", fmt.Sprintf("type=bind,src=%s,dst=%s,readonly", mountSource(opts.readOnlyMountSrc), opts.readOnlyMountDst))
+	}
 	args = append(args, "-w", workdir)
 	args = append(args, "--user", "65534:65534") // nobody/nogroup: a non-root uid
 

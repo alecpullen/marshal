@@ -519,6 +519,17 @@ func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMe
 	for name, write := range updated {
 		next[name] = write.applyTo(next[name])
 	}
+	// An agent that runs from a folder of its own is given its main folder
+	// here; a client cannot choose it. One already saved keeps its folder.
+	made := map[string]bool{}
+	for name, agent := range next {
+		if !config.ExternalAgentOwnFolder(agent) || agent.Dir != "" {
+			continue
+		}
+		agent.Dir = config.ExternalAgentAccountPath(m.home, name, config.ExternalAgentMainAccount)
+		next[name] = agent
+		made[name] = true
+	}
 	// One bad entry saves none: every entry the write names is checked before
 	// the save, against the whole section it would leave behind.
 	validate := cfg
@@ -531,6 +542,15 @@ func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMe
 	for _, name := range names {
 		if _, err := validate.ExternalAgent(name); err != nil {
 			return nil, invalidParamsError("%v", err)
+		}
+	}
+	for name := range made {
+		dir := next[name].Dir
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, serverErrorf("make the agent's folder: %v", err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return nil, serverErrorf("make the agent's folder private: %v", err)
 		}
 	}
 	if err := config.SaveUserConfigExternalAgents(m.path(), next); err != nil {
@@ -627,7 +647,10 @@ func (m *ConfigManager) SetExternalAgentAccount(ctx context.Context, params json
 		m.reportWrite()
 		return map[string]any{}, nil
 	}
-	if config.ExternalAgentAccountDir(held) == "" {
+	if config.ExternalAgentOwnFolder(held) && p.Account == config.ExternalAgentMainAccount && !p.Remove {
+		return nil, invalidParamsError("account name %q is the agent's own sign-in", p.Account)
+	}
+	if config.ExternalAgentAccountDir(held) == "" && !config.ExternalAgentOwnFolder(held) {
 		return nil, invalidParamsError("external agent %q has no account sign-in folder", p.Name)
 	}
 	accounts := make(map[string]config.ExternalAgentAccount, len(held.Accounts)+1)
@@ -738,6 +761,15 @@ func (m *ConfigManager) ProbeExternalAgent(ctx context.Context, params json.RawM
 		}
 	}
 	answer := agentProbe(result)
+	if answer.NeedsSignIn {
+		if hint := agentSignInHint(name, agent); hint != "" {
+			if answer.Error == "" {
+				answer.Error = hint
+			} else {
+				answer.Error = strings.TrimSuffix(strings.TrimSpace(answer.Error), ".") + ". " + hint
+			}
+		}
+	}
 	// A program Marshal installed and someone has since changed is said first,
 	// and the agent is still run: several agents update themselves, and a test
 	// is how a person finds out whether the change left it working.
@@ -750,6 +782,28 @@ func (m *ConfigManager) ProbeExternalAgent(ctx context.Context, params json.RawM
 // changedProgramLine is what a test says first about an installed program that
 // is no longer the one Marshal unpacked.
 const changedProgramLine = "This program has changed since Marshal installed it.\n"
+
+// agentSignInHint is the command that signs an agent from a folder of its own
+// in, as a test of it tells the person.
+func agentSignInHint(name string, agent config.ExternalAgentConfig) string {
+	if !config.ExternalAgentOwnFolder(agent) {
+		return ""
+	}
+	agentName, account := config.SplitExternalAgent(name)
+	if agentName == "" {
+		if known, ok := extagent.CatalogFor(agent.Command); ok {
+			agentName = known.ID
+		}
+	}
+	if agentName == "" {
+		return ""
+	}
+	hint := "Sign in with: marshal agents login " + agentName
+	if account != "" {
+		hint += " " + account
+	}
+	return hint
+}
 
 // probeEntryFromConfig is the entry a config given whole would run: the given
 // fields over the configured entry that runs the same command, when there is

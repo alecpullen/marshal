@@ -1877,6 +1877,8 @@ type FactoryItem struct {
 	// ChecksWaived is the required checks a person let this item go on without,
 	// because its forge can never report them. (FactoryItem)
 	ChecksWaived []FactoryCheckKey `json:"checksWaived,omitempty"`
+	// CrewChoice is which roles of the draft a person chose. (FactoryItem)
+	CrewChoice *FactoryCrewChoice `json:"crewChoice,omitempty"`
 }
 
 // FactoryPlacement is the host the home placed an item on at its first spawn
@@ -1971,7 +1973,8 @@ type FactoryReviewStats struct {
 //     reads (a wait for checks, a conflict) or the last twenty entries, at most
 //     two hundred.
 //   - Proposals, and every free-text body (spec, plan, narration, finding
-//     bodies, log tails), are left out. Everything else is the item's own.
+//     bodies, log tails), are left out. CrewChoice is left out too: only the
+//     item's page reads it. Everything else is the item's own.
 //
 // Which field is here is decided by who reads it. The audit of
 // app/lib/src/model/, in the order a reader appears:
@@ -2235,6 +2238,12 @@ type FactoryCommand struct {
 	// Review is the structured payload of the `set_review` command: whether a
 	// review is skipped when everything passes.
 	Review *FactoryReviewCommand `json:"review,omitempty"`
+	// Crew is the structured payload of the `set_crew` command: who builds and
+	// who reviews a draft. Every other kind leaves it nil.
+	Crew *FactoryCrewCommand `json:"crew,omitempty"`
+	// CrewFreeze is the configuration a set_crew resolved outside the journal's
+	// lock. It is server-owned and never read from a request.
+	CrewFreeze *FactoryConfig `json:"-"`
 }
 
 // FactoryReviewCommand is the payload of a person's `set_review` command.

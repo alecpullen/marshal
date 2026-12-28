@@ -149,6 +149,15 @@ type (
 	FactoryPlanMatch = contract.FactoryPlanMatch
 	// FactoryReviewCommand is contract.FactoryReviewCommand.
 	FactoryReviewCommand = contract.FactoryReviewCommand
+	// FactoryCrewPick is contract.FactoryCrewPick: who one role of a draft is
+	// given to.
+	FactoryCrewPick = contract.FactoryCrewPick
+	// FactoryCrewCommand is contract.FactoryCrewCommand: the payload of the
+	// `set_crew` command.
+	FactoryCrewCommand = contract.FactoryCrewCommand
+	// FactoryCrewChoice is contract.FactoryCrewChoice: which roles of a draft
+	// a person chose.
+	FactoryCrewChoice = contract.FactoryCrewChoice
 	// FactoryStepReport is contract.FactoryStepReport.
 	FactoryStepReport = contract.FactoryStepReport
 	// FactoryStepCommit is contract.FactoryStepCommit.

@@ -15556,6 +15556,7 @@ class FactoryItem {
     this.verification,
     this.reviewChoice,
     this.checksWaived,
+    this.crewChoice,
   });
 
   final String id;
@@ -15667,6 +15668,8 @@ class FactoryItem {
   /// ChecksWaived is the required checks a person let this item go on without,
   /// because its forge can never report them. (FactoryItem)
   final List<FactoryCheckKey>? checksWaived;
+  /// CrewChoice is which roles of the draft a person chose. (FactoryItem)
+  final FactoryCrewChoice? crewChoice;
 
   factory FactoryItem.fromJson(Map<String, dynamic> json) {
     return FactoryItem(
@@ -15778,6 +15781,10 @@ class FactoryItem {
         json['checksWaived'],
         (value) => _object(value, FactoryCheckKey.fromJson),
       ),
+      crewChoice: _objectOrNull(
+        json['crewChoice'],
+        FactoryCrewChoice.fromJson,
+      ),
     );
   }
 
@@ -15875,6 +15882,9 @@ class FactoryItem {
       json['checksWaived'] = [
         for (final value in checksWaived!) value.toJson(),
       ];
+    }
+    if (crewChoice != null) {
+      json['crewChoice'] = crewChoice!.toJson();
     }
     return json;
   }
@@ -16147,7 +16157,8 @@ class FactoryReviewStats {
 ///     reads (a wait for checks, a conflict) or the last twenty entries, at most
 ///     two hundred.
 ///   - Proposals, and every free-text body (spec, plan, narration, finding
-///     bodies, log tails), are left out. Everything else is the item's own.
+///     bodies, log tails), are left out. CrewChoice is left out too: only the
+///     item's page reads it. Everything else is the item's own.
 ///
 /// Which field is here is decided by who reads it. The audit of
 /// app/lib/src/model/, in the order a reader appears:
@@ -16636,6 +16647,7 @@ class FactoryCommand {
     this.followUpReviewerRouting,
     this.move,
     this.review,
+    this.crew,
   });
 
   final String requestID;
@@ -16710,6 +16722,9 @@ class FactoryCommand {
   /// Review is the structured payload of the `set_review` command: whether a
   /// review is skipped when everything passes.
   final FactoryReviewCommand? review;
+  /// Crew is the structured payload of the `set_crew` command: who builds and
+  /// who reviews a draft. Every other kind leaves it nil.
+  final FactoryCrewCommand? crew;
 
   factory FactoryCommand.fromJson(Map<String, dynamic> json) {
     return FactoryCommand(
@@ -16763,6 +16778,10 @@ class FactoryCommand {
         json['review'],
         FactoryReviewCommand.fromJson,
       ),
+      crew: _objectOrNull(
+        json['crew'],
+        FactoryCrewCommand.fromJson,
+      ),
     );
   }
 
@@ -16814,6 +16833,9 @@ class FactoryCommand {
     }
     if (review != null) {
       json['review'] = review!.toJson();
+    }
+    if (crew != null) {
+      json['crew'] = crew!.toJson();
     }
     return json;
   }
@@ -20395,6 +20417,136 @@ class FactoryUsageReport {
   }
 }
 
+/// FactoryCrewPick is who one role of a draft is given to. Exactly one of its
+/// fields is set.
+class FactoryCrewPick {
+  const FactoryCrewPick({
+    this.default_,
+    this.pool,
+    this.route,
+  });
+
+  /// Default gives the role back to the project's own defaults.
+  final bool? default_;
+  /// Pool names a host provider pool.
+  final String? pool;
+  /// Route is a model route or an external agent's route.
+  final Object? route;
+
+  factory FactoryCrewPick.fromJson(Map<String, dynamic> json) {
+    return FactoryCrewPick(
+      default_: json['default'] as bool?,
+      pool: json['pool'] as String?,
+      route: json['route'],
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (default_ != null) {
+      json['default'] = default_;
+    }
+    if (pool != null) {
+      json['pool'] = pool;
+    }
+    if (route != null) {
+      json['route'] = route;
+    }
+    return json;
+  }
+}
+
+/// FactoryCrewCommand is the payload of a person's `set_crew` command. A role
+/// left nil stays as it is. Naming a reviewer without a follow-up reviewer gives
+/// them every review.
+class FactoryCrewCommand {
+  const FactoryCrewCommand({
+    this.implementer,
+    this.reviewer,
+    this.followUpReviewer,
+  });
+
+  final FactoryCrewPick? implementer;
+  final FactoryCrewPick? reviewer;
+  final FactoryCrewPick? followUpReviewer;
+
+  factory FactoryCrewCommand.fromJson(Map<String, dynamic> json) {
+    return FactoryCrewCommand(
+      implementer: _objectOrNull(
+        json['implementer'],
+        FactoryCrewPick.fromJson,
+      ),
+      reviewer: _objectOrNull(
+        json['reviewer'],
+        FactoryCrewPick.fromJson,
+      ),
+      followUpReviewer: _objectOrNull(
+        json['followUpReviewer'],
+        FactoryCrewPick.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (implementer != null) {
+      json['implementer'] = implementer!.toJson();
+    }
+    if (reviewer != null) {
+      json['reviewer'] = reviewer!.toJson();
+    }
+    if (followUpReviewer != null) {
+      json['followUpReviewer'] = followUpReviewer!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryCrewChoice records which roles of a draft a person chose, so a later
+/// rewrite of the draft keeps them.
+class FactoryCrewChoice {
+  const FactoryCrewChoice({
+    this.implementer,
+    this.reviewer,
+    this.by,
+    required this.at,
+  });
+
+  final bool? implementer;
+  /// Reviewer covers both reviewer roles: choosing a follow-up reviewer sets
+  /// it, so a rewrite protects the reviewer's route too.
+  final bool? reviewer;
+  final Actor? by;
+  final String at;
+
+  factory FactoryCrewChoice.fromJson(Map<String, dynamic> json) {
+    return FactoryCrewChoice(
+      implementer: json['implementer'] as bool?,
+      reviewer: json['reviewer'] as bool?,
+      by: _objectOrNull(
+        json['by'],
+        Actor.fromJson,
+      ),
+      at: json['at'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (implementer != null) {
+      json['implementer'] = implementer;
+    }
+    if (reviewer != null) {
+      json['reviewer'] = reviewer;
+    }
+    if (by != null) {
+      json['by'] = by!.toJson();
+    }
+    json['at'] = at;
+    return json;
+  }
+}
+
 /// FactoryHoldState is where a hold stands.
 enum FactoryHoldState {
   factoryHoldTaking('taking'),
@@ -20679,6 +20831,7 @@ class FactoryItemOverview {
     required this.rounds,
     required this.workers,
     this.review,
+    this.crew,
   });
 
   final String itemID;
@@ -20692,6 +20845,8 @@ class FactoryItemOverview {
   final List<FactoryOverviewWorker> workers;
   /// Review is the item's Review part. It is absent once the item is over.
   final FactoryOverviewReview? review;
+  /// Crew is who builds and who reviews. It is absent once the item is over.
+  final FactoryOverviewCrew? crew;
 
   factory FactoryItemOverview.fromJson(Map<String, dynamic> json) {
     return FactoryItemOverview(
@@ -20721,6 +20876,10 @@ class FactoryItemOverview {
         json['review'],
         FactoryOverviewReview.fromJson,
       ),
+      crew: _objectOrNull(
+        json['crew'],
+        FactoryOverviewCrew.fromJson,
+      ),
     );
   }
 
@@ -20745,6 +20904,141 @@ class FactoryItemOverview {
     ];
     if (review != null) {
       json['review'] = review!.toJson();
+    }
+    if (crew != null) {
+      json['crew'] = crew!.toJson();
+    }
+    return json;
+  }
+}
+
+/// FactoryOverviewCrew is who builds and who reviews an item.
+class FactoryOverviewCrew {
+  const FactoryOverviewCrew({
+    required this.implementer,
+    required this.reviewer,
+    this.followUpReviewer,
+    required this.canChange,
+    this.problem,
+    this.problemField,
+  });
+
+  final FactoryOverviewRole implementer;
+  final FactoryOverviewRole reviewer;
+  /// FollowUpReviewer is absent when the reviewer does every review or the
+  /// reviewer is a provider list.
+  final FactoryOverviewRole? followUpReviewer;
+  /// CanChange is true while the item is a draft. It has no omitempty, so
+  /// false reaches the Studio instead of being read as absent.
+  final bool canChange;
+  /// Problem is why the crew cannot run as it is set, in one sentence, and
+  /// ProblemField the configuration field at fault. Only a draft has them.
+  final String? problem;
+  final String? problemField;
+
+  factory FactoryOverviewCrew.fromJson(Map<String, dynamic> json) {
+    return FactoryOverviewCrew(
+      implementer: _object(
+        json['implementer'],
+        FactoryOverviewRole.fromJson,
+      ),
+      reviewer: _object(
+        json['reviewer'],
+        FactoryOverviewRole.fromJson,
+      ),
+      followUpReviewer: _objectOrNull(
+        json['followUpReviewer'],
+        FactoryOverviewRole.fromJson,
+      ),
+      canChange: json['canChange'] as bool,
+      problem: json['problem'] as String?,
+      problemField: json['problemField'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['implementer'] = implementer.toJson();
+    json['reviewer'] = reviewer.toJson();
+    if (followUpReviewer != null) {
+      json['followUpReviewer'] = followUpReviewer!.toJson();
+    }
+    json['canChange'] = canChange;
+    if (problem != null) {
+      json['problem'] = problem;
+    }
+    if (problemField != null) {
+      json['problemField'] = problemField;
+    }
+    return json;
+  }
+}
+
+/// FactoryOverviewRole is who one role is given to.
+class FactoryOverviewRole {
+  const FactoryOverviewRole({
+    required this.kind,
+    this.name,
+    this.thinking,
+    this.options,
+    this.routes,
+    this.projectDefault,
+    this.chosenByPerson,
+  });
+
+  /// Kind is pool, model, agent or none.
+  final String kind;
+  /// Name is the pool's name, the model's "&lt;provider&gt;/&lt;model&gt;" or the agent's.
+  final String? name;
+  /// Thinking is a model's effort, or empty for its own default.
+  final String? thinking;
+  /// Options are an agent's own options, by option id.
+  final Map<String, String>? options;
+  /// Routes are a pool's models in their order. Empty when the pool is gone.
+  final List<String>? routes;
+  /// ProjectDefault says the project's defaults would choose the same.
+  final bool? projectDefault;
+  /// ChosenByPerson says a person chose it for this draft.
+  final bool? chosenByPerson;
+
+  factory FactoryOverviewRole.fromJson(Map<String, dynamic> json) {
+    return FactoryOverviewRole(
+      kind: json['kind'] as String,
+      name: json['name'] as String?,
+      thinking: json['thinking'] as String?,
+      options: _mapOrNull(
+        json['options'],
+        (value) => value as String,
+      ),
+      routes: _listOrNull(
+        json['routes'],
+        (value) => value as String,
+      ),
+      projectDefault: json['projectDefault'] as bool?,
+      chosenByPerson: json['chosenByPerson'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['kind'] = kind;
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (thinking != null) {
+      json['thinking'] = thinking;
+    }
+    if (options != null) {
+      json['options'] = options!;
+    }
+    if (routes != null) {
+      json['routes'] = routes!;
+    }
+    if (projectDefault != null) {
+      json['projectDefault'] = projectDefault;
+    }
+    if (chosenByPerson != null) {
+      json['chosenByPerson'] = chosenByPerson;
     }
     return json;
   }

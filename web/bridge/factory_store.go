@@ -3244,7 +3244,11 @@ func (s *FactoryStore) ReplaceDraft(id, requestID string, expectedVersion uint64
 			}
 			i.Draft.Pictures = factoryClonePictures(draft.Pictures)
 		}
-		i.Draft.Config = draft.Config
+		crew := draft.Config
+		if i.CrewChoice != nil {
+			crew = factoryCrewCopy(crew, i.Draft.Config, i.CrewChoice.Implementer, i.CrewChoice.Reviewer)
+		}
+		i.Draft.Config = crew
 		i.Draft.Needs = factoryEdges(draft.Needs)
 		i.Draft.NotAlongside = factoryEdges(draft.NotAlongside)
 		// The priority is one value reported twice, like the title: a

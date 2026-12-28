@@ -257,19 +257,31 @@ class TalkDesk extends ChangeNotifier {
   /// The view of a thread's session, by host, thread and session.
   final _views = <String, ThreadViewState>{};
 
+  /// The view each thread last asked for, by host and thread: the one whose
+  /// text is the thread's. An earlier session's view can live on in [_views],
+  /// and a send settling on it must not overwrite what was typed since the
+  /// restart.
+  final _current = <String, ThreadViewState>{};
+
   /// The view of one thread's session: its unsent text, the messages on their
   /// way, and where it was being read. The desk owns it, so it outlives the
   /// page; a caller never disposes it. A thread given a new session gets a new
   /// view, with the text the thread had.
   ThreadViewState viewFor(String host, String threadId, String sessionId) {
-    final key = '$host/$threadId/$sessionId';
+    final threadKey = '$host/$threadId';
+    final key = '$threadKey/$sessionId';
     final existing = _views[key];
-    if (existing != null) return existing;
+    if (existing != null) {
+      _current[threadKey] = existing;
+      return existing;
+    }
     final view = ThreadViewState()..draft = drafts.of(host, threadId);
     var saved = view.draft;
+    _current[threadKey] = view;
     view.addListener(() {
       if (view.draft == saved) return;
       saved = view.draft;
+      if (!identical(_current[threadKey], view)) return;
       drafts.keep(host, threadId, saved);
     });
     return _views[key] = view;

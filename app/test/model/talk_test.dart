@@ -390,6 +390,47 @@ void main() {
     expect(desk.viewFor('local', 't-1', 's-2').draft, 'half a thought');
   });
 
+  test(
+    "an earlier session's send settling does not wipe the new session's text",
+    () async {
+      final thread = _asking();
+      final (fixture, bridge) = await start([thread]);
+      bridge.reply(
+        'POST',
+        '/api/threads/${thread.id}/messages',
+        FakeReply(
+          200,
+          body: jsonEncode(thread.toJson()),
+          delay: const Duration(milliseconds: 100),
+        ),
+      );
+      final kept = <String, String>{};
+      final desk = TalkDesk(
+        store: fixture.store,
+        clientFor: fixture.clientFor,
+        readPreference: (key) => kept[key],
+        writePreference: (key, value) => kept[key] = value,
+      );
+      addTearDown(desk.dispose);
+      final old = desk.viewFor('local', thread.id, 's-1');
+      final composer = desk.composerFor('local', thread, old);
+      old.draft = 'hello';
+      final sending = composer.send('hello');
+
+      // The agent's session was lost and a new one began; the person is
+      // already typing the next message.
+      final fresh = desk.viewFor('local', thread.id, 's-2');
+      fresh.draft = 'a new thought';
+      expect(desk.drafts.of('local', thread.id), 'a new thought');
+
+      await sending;
+      await settle();
+
+      expect(old.draft, isEmpty);
+      expect(desk.drafts.of('local', thread.id), 'a new thought');
+    },
+  );
+
   test('sending again from a new box repeats the request ID', () async {
     final thread = _asking();
     final (fixture, bridge) = await start([thread]);

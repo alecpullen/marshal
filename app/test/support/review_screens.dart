@@ -75,7 +75,7 @@ Widget reviewScreen({
   draft: DraftOnReview(
     id: 'wo-9',
     title: 'Search finds names with and without accents',
-    meta: 'From a conversation · shop · 3h ago',
+    meta: 'From a thread · shop · 3h ago',
     plan: _plan,
     spec: '# Search\n\nTwo spellings of one name are the same name.\n',
     crew: crew,

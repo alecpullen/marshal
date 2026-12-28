@@ -19,7 +19,7 @@ String? draftThreadID(FactoryItem item) {
   return null;
 }
 
-/// "From a conversation · Shop · 2d ago": where the draft came from, its
+/// "From a thread · Shop · 2d ago": where the draft came from, its
 /// project and how old it is.
 String draftMeta(FactoryItem item, DateTime now) {
   final created = DateTime.tryParse(item.createdAt);
@@ -31,7 +31,7 @@ String draftMeta(FactoryItem item, DateTime now) {
   final name = (actor?.name ?? '').trim();
   return [
     if (draftThreadID(item) != null)
-      'From a conversation'
+      'From a thread'
     else if (actor?.kind == 'client' && name.isNotEmpty)
       'Sent by $name'
     else if (item.draft.backlogEntryID?.isNotEmpty ?? false)

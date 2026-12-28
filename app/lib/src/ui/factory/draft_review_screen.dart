@@ -160,7 +160,7 @@ class DraftReviewScreen extends StatefulWidget {
 const _planTab = 'Plan';
 const _specTab = 'Spec';
 const _checksTab = 'Checks and models';
-const _talkTab = 'Conversation';
+const _talkTab = 'Thread';
 
 class _DraftReviewScreenState extends State<DraftReviewScreen> {
   late String _tab = widget.initialTab ?? _planTab;

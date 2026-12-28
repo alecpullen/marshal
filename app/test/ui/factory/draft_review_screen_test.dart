@@ -10,7 +10,7 @@ import '../../support/review_screens.dart';
 void main() {
   testWidgets('the tabs are those with something to show', (tester) async {
     await pumpKit(tester, reviewScreen(), width: 1200, height: 900);
-    for (final tab in ['Plan', 'Spec', 'Checks and models', 'Conversation']) {
+    for (final tab in ['Plan', 'Spec', 'Checks and models', 'Thread']) {
       expect(find.text(tab), findsOneWidget);
     }
     expect(find.text('Summary'), findsNothing);
@@ -26,7 +26,7 @@ void main() {
       width: 1200,
       height: 900,
     );
-    expect(find.text('Conversation'), findsNothing);
+    expect(find.text('Thread'), findsNothing);
   });
 
   testWidgets('a builder that cannot run is said on the plan', (tester) async {

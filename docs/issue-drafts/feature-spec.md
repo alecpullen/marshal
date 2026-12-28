@@ -33,7 +33,7 @@ decide, and approves on a page that shows everything that matters.
   - The person's choice stays when an agent rewrites the draft. An agent cannot change it.
 - **I5. Worth knowing** says what the draft waits for, how many tasks it has, what the plan check found and
   which issue it closes.
-- **I6. Tabs:** Summary, Plan, Spec, Issue and Conversation. A tab with nothing to show is left out.
+- **I6. Tabs:** Summary, Plan, Spec, Issue and Thread. A tab with nothing to show is left out.
 - **I7. Buttons:** *Approve and start*, *Ask for a change*, *Not now* and *Discard*. *Not now* moves to the
   next draft and changes nothing. The page steps through the waiting drafts without going back to the list.
 

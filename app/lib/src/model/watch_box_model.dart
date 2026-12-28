@@ -1,3 +1,5 @@
+// ignore_for_file: prefer_initializing_formals
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -24,7 +26,6 @@ class WatchBoxModel extends ChangeNotifier {
   }) : _watch = watch,
        _prompt = prompt,
        _steer = steer,
-       _read = read,
        _write = write {
     _open = read?.call(openKey(watch.host)) == '1';
     watch.addListener(_watchMoved);
@@ -39,7 +40,6 @@ class WatchBoxModel extends ChangeNotifier {
   final MarshalWatchModel _watch;
   final Future<void> Function(String sessionId, PromptRequest request) _prompt;
   final Future<void> Function(String sessionId, SteerRequest request) _steer;
-  final String? Function(String key)? _read;
   final void Function(String key, String value)? _write;
 
   bool _open = false;

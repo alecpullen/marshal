@@ -13,6 +13,7 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/marshal/marshal_place.dart';
 import 'package:marshal_app/src/ui/marshal/talk_list.dart';
 import 'package:marshal_app/src/ui/marshal/talk_page.dart';
+import 'package:marshal_app/src/ui/marshal/watch_card.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
@@ -173,10 +174,10 @@ void main() {
 
     expect(find.byType(MarshalPlace), findsOneWidget);
     expect(find.byType(TalkList), findsOneWidget);
-    final row = tester.widget<TalkRow>(
+    final row = tester.widget<WatchCard>(
       find.ancestor(
         of: find.text('Factory watch'),
-        matching: find.byType(TalkRow),
+        matching: find.byType(WatchCard),
       ),
     );
     expect(row.selected, isTrue);

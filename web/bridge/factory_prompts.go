@@ -847,6 +847,14 @@ func factoryReviewerVisualPromptFor(external bool) string {
 // asks for; a factory reviewer that loads it anyway is told here which wins.
 const factoryReviewerScopePrompt = "This is a factory review: the repository's review procedure is for a review a person asks for, and where the two differ this prompt wins.\n"
 
+// factoryReviewerSeedFilesPrompt tells a reviewer that the item's own folder
+// is the factory's: the plan, the spec and the approved inputs its first
+// commit wrote are in every diff, and no builder can take them out. It agrees
+// with factoryUnplannedPaths, which leaves the same folder out.
+func factoryReviewerSeedFilesPrompt(itemID string) string {
+	return "The factory's own first commit on this branch added docs/marshal-factory/" + itemID + "/ (the approved plan, the spec and their inputs), so those files are in the diff. That is expected. Do not report them as out of scope, leave them out when the plan says how many or which files change, and do not expect the pull request description to mention them. A later commit that changes one of them is still a finding.\n"
+}
+
 // factoryReviewSeveritiesPrompt tells a reviewer what the three severities
 // mean, and what each one does. Only blocking and should-fix findings send the
 // change back for repair (decision C1): a nit is recorded in the pull request
@@ -1460,6 +1468,7 @@ func buildFactoryPromptWithCheckout(item FactoryItem, effect FactoryEffect, unin
 		}
 		b.WriteString(factoryReviewerVisualPromptFor(externalReviewer))
 		b.WriteString(factoryReviewerScopePrompt)
+		b.WriteString(factoryReviewerSeedFilesPrompt(item.ID))
 		if !externalReviewer {
 			// An external agent is told nothing of children: Marshal's
 			// subagent settings never reach it (D7, V5).

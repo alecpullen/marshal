@@ -625,7 +625,12 @@ func TestFactoryOCRShadow(t *testing.T) {
 		if off.calls("session/ocr_review") != 0 || on.calls("session/ocr_review") != 1 {
 			t.Fatalf("ocr invocations off=%d shadow=%d, want 0 and 1", off.calls("session/ocr_review"), on.calls("session/ocr_review"))
 		}
-		if offPrompt, onPrompt := off.sentPrompt(t), on.sentPrompt(t); offPrompt != onPrompt {
+		// The two fixtures are separate items with their own ids, and the
+		// reviewer prompt names the item's factory folder, so each prompt is
+		// compared with its own item id stood in for by the same placeholder.
+		offPrompt := strings.ReplaceAll(off.sentPrompt(t), off.item.ID, "<item>")
+		onPrompt := strings.ReplaceAll(on.sentPrompt(t), on.item.ID, "<item>")
+		if offPrompt != onPrompt {
 			t.Fatalf("reviewer prompt changed under shadow:\noff: %s\non: %s", offPrompt, onPrompt)
 		}
 		offReport, _ := json.Marshal(offOut.Report)

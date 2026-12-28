@@ -105,6 +105,84 @@ class _AppearState extends State<Appear> with SingleTickerProviderStateMixin {
   );
 }
 
+/// A row that has just come to the end of a conversation: it fades in and
+/// rises by [rise] over `Motion.base`. It takes its full size from the first
+/// frame, so nothing around it moves.
+class Arrive extends StatefulWidget {
+  const Arrive({
+    super.key,
+    required this.child,
+    this.rise = Space.s8,
+    this.onDone,
+  });
+  final Widget child;
+  final double rise;
+
+  /// Told once it is at rest; at once under Reduce Motion.
+  final VoidCallback? onDone;
+
+  @override
+  State<Arrive> createState() => _ArriveState();
+}
+
+class _ArriveState extends State<Arrive> with SingleTickerProviderStateMixin {
+  late final AnimationController _shown = AnimationController(vsync: this);
+  late final CurvedAnimation _curve = CurvedAnimation(
+    parent: _shown,
+    curve: Motion.curve,
+  );
+  bool _started = false;
+  bool _done = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    final duration = Motion.of(context, Motion.base);
+    if (duration == Duration.zero) {
+      _shown.value = 1;
+      _finish();
+    } else {
+      _shown
+        ..duration = duration
+        ..addStatusListener((status) {
+          if (status == AnimationStatus.completed) _finish();
+        })
+        ..forward();
+    }
+  }
+
+  void _finish() {
+    if (_done) return;
+    _done = true;
+    final onDone = widget.onDone;
+    if (onDone == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => onDone());
+  }
+
+  @override
+  void dispose() {
+    _curve.dispose();
+    _shown.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: _curve,
+    alwaysIncludeSemantics: true,
+    child: AnimatedBuilder(
+      animation: _curve,
+      builder: (context, child) => Transform.translate(
+        offset: Offset(0, widget.rise * (1 - _curve.value)),
+        child: child,
+      ),
+      child: widget.child,
+    ),
+  );
+}
+
 /// What a disclosure holds: it opens and closes by size and opacity at
 /// [Motion.base] (design-system.md §9).
 ///

@@ -110,6 +110,7 @@ export 'split_frame.dart';
 export 'stage_marker.dart';
 export 'stage_strip.dart';
 export 'state_message.dart';
+export 'status_line.dart';
 export 'studio_bar.dart';
 export 'step_header.dart';
 export 'suggestion_menu.dart';

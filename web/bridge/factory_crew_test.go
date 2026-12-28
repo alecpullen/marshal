@@ -387,6 +387,45 @@ func TestCrewFollowUpDefaultKeepsReviewerChoice(t *testing.T) {
 	}
 }
 
+func TestCrewFollowUpDefaultLeavesReviewerFollowAlone(t *testing.T) {
+	route := json.RawMessage(`{"model":"test/default-reviewer"}`)
+	followUp := json.RawMessage(`{"model":"test/follow-up"}`)
+	defaults := FactoryConfig{ReviewerPool: "pilot", ReviewerRouting: route}
+
+	// A reviewer explicitly chosen with the same pool and route as the project
+	// default is still a chosen reviewer: giving only the follow-up route back
+	// to the default must not convert the role into a following one.
+	chosen := FactoryConfig{ReviewerPool: "pilot", ReviewerRouting: route, FollowUpReviewerRouting: followUp}
+	out := factoryCrewApply(chosen, defaults, FactoryCrewCommand{
+		FollowUpReviewer: &FactoryCrewPick{Default: true},
+	})
+	if len(factoryUnsetRoute(out.FollowUpReviewerRouting)) != 0 {
+		t.Fatalf("follow-up route = %s, want cleared", out.FollowUpReviewerRouting)
+	}
+	if out.ReviewerFollows {
+		t.Fatal("giving only the follow-up route back to the default marked a chosen reviewer as following")
+	}
+	if out.ReviewerPool != "pilot" || string(out.ReviewerRouting) != string(route) {
+		t.Fatalf("reviewer = pool %q route %s, want the chosen reviewer kept", out.ReviewerPool, out.ReviewerRouting)
+	}
+
+	// A reviewer that follows the default keeps following when a follow-up
+	// route is chosen for it.
+	following := FactoryConfig{ReviewerPool: "pilot", ReviewerRouting: route, ReviewerFollows: true}
+	out = factoryCrewApply(following, defaults, FactoryCrewCommand{
+		FollowUpReviewer: &FactoryCrewPick{Route: followUp},
+	})
+	if !out.ReviewerFollows {
+		t.Fatal("choosing a follow-up route cleared the reviewer role's follow flag")
+	}
+	if string(out.FollowUpReviewerRouting) != string(followUp) {
+		t.Fatalf("follow-up route = %s, want %s", out.FollowUpReviewerRouting, followUp)
+	}
+	if out.ReviewerPool != "pilot" || string(out.ReviewerRouting) != string(route) {
+		t.Fatalf("reviewer = pool %q route %s, want the default reviewer kept", out.ReviewerPool, out.ReviewerRouting)
+	}
+}
+
 func TestCrewSurvivesARewrite(t *testing.T) {
 	f, api := agentPoolFixture(t, ProjectSettings{FactoryDefaults: crewTestDefaults()},
 		true, []FactoryProviderPoolRoute{agentPoolAlpha}, nil)

@@ -118,19 +118,13 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 		}
 	}
 	if p := c.FollowUpReviewer; p != nil {
+		// The follow-up route is its own route: picking it or giving it back
+		// to the default never changes whether the reviewer role follows the
+		// default (G10).
 		if p.Default {
 			conf.FollowUpReviewerRouting = nil
-			if c.Reviewer == nil && (conf.ReviewerFollows ||
-				(conf.ReviewerPool == defaults.ReviewerPool &&
-					factoryCrewRoutesEqual(conf.ReviewerRouting, defaults.ReviewerRouting))) {
-				// Giving only the follow-up route back to the default does not
-				// give a chosen reviewer back: the reviewer role follows only
-				// when it already followed, or matches the default.
-				conf.ReviewerFollows = true
-			}
 		} else {
 			conf.FollowUpReviewerRouting = factoryUnsetRoute(p.Route)
-			conf.ReviewerFollows = false
 		}
 	}
 	return conf
@@ -150,12 +144,6 @@ func factoryCrewNeedsDefaults(c *FactoryCrewCommand) bool {
 		if c.Reviewer.Default || strings.TrimSpace(c.Reviewer.Pool) != "" {
 			return true
 		}
-	}
-	if c.FollowUpReviewer != nil && c.FollowUpReviewer.Default {
-		// The follow-up default checks whether the reviewer role already
-		// matches the project's defaults before it marks the role following,
-		// so it needs the real defaults, not a zero value.
-		return true
 	}
 	return false
 }

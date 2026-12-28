@@ -28,8 +28,10 @@ type FactoryCrewCommand struct {
 // FactoryCrewChoice records which roles of a draft a person chose, so a later
 // rewrite of the draft keeps them.
 type FactoryCrewChoice struct {
-	Implementer bool      `json:"implementer,omitempty"`
-	Reviewer    bool      `json:"reviewer,omitempty"`
-	By          *Actor    `json:"by,omitempty"`
-	At          time.Time `json:"at"`
+	Implementer bool `json:"implementer,omitempty"`
+	// Reviewer covers both reviewer roles: choosing a follow-up reviewer sets
+	// it, so a rewrite protects the reviewer's route too.
+	Reviewer bool      `json:"reviewer,omitempty"`
+	By       *Actor    `json:"by,omitempty"`
+	At       time.Time `json:"at"`
 }

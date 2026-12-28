@@ -19,9 +19,9 @@ export '../client/contract.g.dart'
         FactoryItemOverview,
         FactoryOverviewChanged,
         FactoryOverviewCrew,
-        FactoryOverviewRole,
         FactoryOverviewNow,
         FactoryOverviewReview,
+        FactoryOverviewRole,
         FactoryOverviewRound,
         FactoryOverviewStep,
         FactoryOverviewWorker;

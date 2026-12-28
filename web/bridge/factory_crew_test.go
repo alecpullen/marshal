@@ -322,6 +322,32 @@ func crewRewrite(t *testing.T, f *factoryDefaultsFixture, item FactoryItem, requ
 	return updated
 }
 
+func TestCrewFollowUpDefaultKeepsReviewerChoice(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	reviewer := json.RawMessage(`{"model":"test/chosen-reviewer"}`)
+	followUp := json.RawMessage(`{"model":"test/follow-up"}`)
+	item := FactoryItem{
+		ID: "item", Title: "the item", State: "draft",
+		Draft:      FactoryCreate{Config: FactoryConfig{ReviewerRouting: reviewer, FollowUpReviewerRouting: followUp}},
+		CrewChoice: &FactoryCrewChoice{Reviewer: true},
+	}
+	freeze := FactoryConfig{ReviewerRouting: reviewer}
+	cmd := FactoryCommand{
+		RequestID: "r1", Kind: "set_crew", CrewFreeze: &freeze,
+		Crew: &FactoryCrewCommand{FollowUpReviewer: &FactoryCrewPick{Default: true}},
+	}
+	p := &factoryPrincipal{Actor: contract.Actor{Kind: contract.ActorPerson, Name: "sam"}}
+	if err := factoryApplyCommandFrom(&item, cmd, p, false, nil, nil, nil, now); err != nil {
+		t.Fatalf("set_crew follow-up default = %v", err)
+	}
+	if len(factoryUnsetRoute(item.Draft.Config.FollowUpReviewerRouting)) != 0 {
+		t.Fatalf("follow-up route = %s, want cleared", item.Draft.Config.FollowUpReviewerRouting)
+	}
+	if item.CrewChoice == nil || !item.CrewChoice.Reviewer {
+		t.Fatalf("crew choice = %+v, want the reviewer still chosen", item.CrewChoice)
+	}
+}
+
 func TestCrewSurvivesARewrite(t *testing.T) {
 	f, api := agentPoolFixture(t, ProjectSettings{FactoryDefaults: crewTestDefaults()},
 		true, []FactoryProviderPoolRoute{agentPoolAlpha}, nil)

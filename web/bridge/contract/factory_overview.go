@@ -65,7 +65,8 @@ type FactoryItemOverview struct {
 type FactoryOverviewCrew struct {
 	Implementer FactoryOverviewRole `json:"implementer"`
 	Reviewer    FactoryOverviewRole `json:"reviewer"`
-	// FollowUpReviewer is absent when the reviewer does every review.
+	// FollowUpReviewer is absent when the reviewer does every review or the
+	// reviewer is a provider list.
 	FollowUpReviewer *FactoryOverviewRole `json:"followUpReviewer,omitempty"`
 	// CanChange is true while the item is a draft. It has no omitempty, so
 	// false reaches the Studio instead of being read as absent.

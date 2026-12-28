@@ -104,6 +104,7 @@ export 'search_button.dart';
 export 'segmented.dart';
 export 'segments.dart';
 export 'share_list.dart';
+export 'share_week.dart';
 export 'sheet.dart';
 export 'spark.dart';
 export 'split_btn.dart';

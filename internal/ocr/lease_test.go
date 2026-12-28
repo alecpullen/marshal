@@ -18,7 +18,7 @@ func runLeaseHelper(args []string) int {
 		return 2
 	}
 	mode, dir, out := args[0], args[1], args[2]
-	lease, err := AcquireLease(context.Background(), dir)
+	lease, err := AcquireLease(context.Background(), dir, 1)
 	if err != nil {
 		code := string(CodeOf(err))
 		if code == "" {
@@ -38,12 +38,68 @@ func runLeaseHelper(args []string) int {
 	return 0
 }
 
+func TestTheHostHasTwoSlots(t *testing.T) {
+	if !platformSupported() {
+		t.Skip("advisory file locks are unsupported on this platform")
+	}
+	state := filepath.Join(t.TempDir(), "ocr-state")
+	first, err := AcquireLease(context.Background(), state, 2)
+	if err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+	second, err := AcquireLease(context.Background(), state, 2)
+	if err != nil {
+		t.Fatalf("second claim: %v", err)
+	}
+	if _, err := AcquireLease(context.Background(), state, 2); CodeOf(err) != CodeBusy {
+		t.Fatalf("third claim = %v (code %q), want %q", err, CodeOf(err), CodeBusy)
+	}
+	if err := first.Release(); err != nil {
+		t.Fatalf("release first: %v", err)
+	}
+	third, err := AcquireLease(context.Background(), state, 2)
+	if err != nil {
+		t.Fatalf("claim after releasing the first: %v", err)
+	}
+	if err := third.Release(); err != nil {
+		t.Fatalf("release third: %v", err)
+	}
+	if err := second.Release(); err != nil {
+		t.Fatalf("release second: %v", err)
+	}
+	fourth, err := AcquireLease(context.Background(), state, 2)
+	if err != nil {
+		t.Fatalf("claim after releasing the second: %v", err)
+	}
+	if err := fourth.Release(); err != nil {
+		t.Fatalf("release fourth: %v", err)
+	}
+}
+
+func TestTheFirstSlotKeepsItsFile(t *testing.T) {
+	if !platformSupported() {
+		t.Skip("advisory file locks are unsupported on this platform")
+	}
+	state := filepath.Join(t.TempDir(), "ocr-state")
+	lease, err := AcquireLease(context.Background(), state, 2)
+	if err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+	defer lease.Release()
+	if _, err := os.Lstat(filepath.Join(state, "ocr-host.lock")); err != nil {
+		t.Fatalf("first slot did not use %s: %v", leaseFileName, err)
+	}
+	if _, err := os.Lstat(filepath.Join(state, "ocr-host-2.lock")); err == nil {
+		t.Fatal("first claim created the second slot's file")
+	}
+}
+
 func TestWaitLeaseTakesTheSlotWhenItIsFree(t *testing.T) {
 	if !platformSupported() {
 		t.Skip("advisory file locks are unsupported on this platform")
 	}
 	state := filepath.Join(t.TempDir(), "ocr-state")
-	lease, err := WaitLease(context.Background(), state, time.Second)
+	lease, err := WaitLease(context.Background(), state, 1, time.Second)
 	if err != nil {
 		t.Fatalf("WaitLease on a free slot: %v", err)
 	}
@@ -57,14 +113,14 @@ func TestWaitLeaseGivesUpAfterItsWait(t *testing.T) {
 		t.Skip("advisory file locks are unsupported on this platform")
 	}
 	state := filepath.Join(t.TempDir(), "ocr-state")
-	held, err := AcquireLease(context.Background(), state)
+	held, err := AcquireLease(context.Background(), state, 1)
 	if err != nil {
 		t.Fatalf("AcquireLease: %v", err)
 	}
 	defer held.Release()
 	const wait = 60 * time.Millisecond
 	start := time.Now()
-	_, err = WaitLease(context.Background(), state, wait)
+	_, err = WaitLease(context.Background(), state, 1, wait)
 	if CodeOf(err) != CodeBusy {
 		t.Fatalf("WaitLease while held = %v (code %q), want %q", err, CodeOf(err), CodeBusy)
 	}
@@ -78,7 +134,7 @@ func TestWaitLeaseStopsWhenCancelled(t *testing.T) {
 		t.Skip("advisory file locks are unsupported on this platform")
 	}
 	state := filepath.Join(t.TempDir(), "ocr-state")
-	held, err := AcquireLease(context.Background(), state)
+	held, err := AcquireLease(context.Background(), state, 1)
 	if err != nil {
 		t.Fatalf("AcquireLease: %v", err)
 	}
@@ -89,7 +145,7 @@ func TestWaitLeaseStopsWhenCancelled(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 		cancel()
 	}()
-	_, err = WaitLease(ctx, state, 5*time.Second)
+	_, err = WaitLease(ctx, state, 1, 5*time.Second)
 	if CodeOf(err) != CodeCancelled {
 		t.Fatalf("cancelled WaitLease = %v (code %q), want %q", err, CodeOf(err), CodeCancelled)
 	}
@@ -133,7 +189,7 @@ func TestOCRLease(t *testing.T) {
 		}
 
 		// This process gets busy too while the owner lives.
-		if _, err := AcquireLease(context.Background(), state); CodeOf(err) != CodeBusy {
+		if _, err := AcquireLease(context.Background(), state, 1); CodeOf(err) != CodeBusy {
 			t.Fatalf("in-process claim while held: %v, want busy", err)
 		}
 
@@ -143,7 +199,7 @@ func TestOCRLease(t *testing.T) {
 			t.Fatalf("kill holder: %v", err)
 		}
 		_, _ = holder.Process.Wait()
-		lease, err := AcquireLease(context.Background(), state)
+		lease, err := AcquireLease(context.Background(), state, 1)
 		if err != nil {
 			t.Fatalf("fresh claim after abrupt owner exit: %v", err)
 		}
@@ -156,15 +212,15 @@ func TestOCRLease(t *testing.T) {
 		state := filepath.Join(t.TempDir(), "ocr-state")
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if _, err := AcquireLease(ctx, state); CodeOf(err) != CodeCancelled {
+		if _, err := AcquireLease(ctx, state, 1); CodeOf(err) != CodeCancelled {
 			t.Fatalf("cancelled claim: err = %v (code %q), want %q", err, CodeOf(err), CodeCancelled)
 		}
-		lease, err := AcquireLease(context.Background(), state)
+		lease, err := AcquireLease(context.Background(), state, 1)
 		if err != nil {
 			t.Fatalf("fresh claim: %v", err)
 		}
 		defer lease.Release()
-		if _, err := AcquireLease(context.Background(), state); CodeOf(err) != CodeBusy {
+		if _, err := AcquireLease(context.Background(), state, 1); CodeOf(err) != CodeBusy {
 			t.Fatalf("second in-process claim: err = %v (code %q), want %q", err, CodeOf(err), CodeBusy)
 		}
 	})
@@ -174,7 +230,7 @@ func TestOCRLease(t *testing.T) {
 		if err := os.Chmod(unsafe, 0o777); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := AcquireLease(context.Background(), unsafe); err == nil {
+		if _, err := AcquireLease(context.Background(), unsafe, 1); err == nil {
 			t.Fatal("claimed a lease in a world-writable directory")
 		}
 
@@ -185,12 +241,12 @@ func TestOCRLease(t *testing.T) {
 		if err := os.Symlink(target, link); err != nil {
 			t.Skipf("symlink unsupported: %v", err)
 		}
-		if _, err := AcquireLease(context.Background(), link); err == nil {
+		if _, err := AcquireLease(context.Background(), link, 1); err == nil {
 			t.Fatal("claimed a lease through a symlinked state directory")
 		}
 
 		state := filepath.Join(t.TempDir(), "ocr-state")
-		lease, err := AcquireLease(context.Background(), state)
+		lease, err := AcquireLease(context.Background(), state, 1)
 		if err != nil {
 			t.Fatalf("AcquireLease: %v", err)
 		}

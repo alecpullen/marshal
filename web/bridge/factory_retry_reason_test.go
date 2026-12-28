@@ -198,6 +198,87 @@ func TestRequestRepairStampsItsGrantAndEventAtOneInstant(t *testing.T) {
 	}
 }
 
+// TestMarshalsRetryReasonIsANote pins design D1: a retry reason a built-in
+// Marshal session wrote is shown to the worker as that agent's note, never as
+// the person's instruction.
+func TestMarshalsRetryReasonIsANote(t *testing.T) {
+	reason := "PR #917 finished review and is clean; the stop is only that its checks could not be confirmed."
+	i := retryReasonItem(t, reason)
+	id := marshalScopedRequestID("instance-1", "project-1", "session-1", "worker-1", "retry-1")
+	i.Grants[len(i.Grants)-1].ID = id
+	effect := retryReasonStep(i)
+
+	section := factoryRetryReasonSection(i, effect)
+	if !strings.Contains(section, reason) {
+		t.Fatalf("the step is not shown Marshal's reason: %q", section)
+	}
+	if strings.Contains(section, "their instruction") {
+		t.Fatalf("Marshal's note is headed as the person's instruction: %q", section)
+	}
+	if strings.Contains(section, "Follow it") {
+		t.Fatalf("Marshal's note is given the weight of a person's order: %q", section)
+	}
+	if !strings.Contains(section, "Marshal, the factory's own agent") {
+		t.Fatalf("Marshal's reason is not shown as that agent's note: %q", section)
+	}
+}
+
+// TestMarshalsNoteKeepsTheFindings pins design D2: the note says what outranks
+// it, and a repair round after such a retry still lists the review's finding.
+func TestMarshalsNoteKeepsTheFindings(t *testing.T) {
+	reason := "PR #917 finished review and is clean; the stop is only that its checks could not be confirmed."
+	i := loopItem()
+	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
+	i.Grants = append(i.Grants, FactoryGrant{
+		ID:     marshalScopedRequestID("instance-1", "project-1", "session-1", "worker-1", "retry-1"),
+		Reason: reason,
+		At:     at,
+	})
+	i.Rounds = []FactoryRound{{
+		Number:  1,
+		HeadSHA: "head",
+		Review: &FactoryReport{
+			Outcome:  "complete",
+			Findings: []ReviewFinding{{Title: "broken API", Severity: "should-fix", Path: "web/bridge/a.go", Line: 4, Body: "the API is broken"}},
+		},
+	}}
+	effect := FactoryEffect{ID: "implement-2", Kind: "implement", WorkerRole: "implementer", Round: 2, CreatedAt: at.Add(time.Minute)}
+	prompt, err := BuildFactoryPrompt(i, effect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "Marshal, the factory's own agent") {
+		t.Fatalf("the repair prompt does not carry Marshal's note:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "broken API") {
+		t.Fatalf("Marshal's note displaced the review's should-fix finding:\n%s", prompt)
+	}
+}
+
+// TestAPersonsRetryAfterMarshalsIsAnInstruction pins design D3: a person's own
+// retry reason keeps its heading and weight even when Marshal retried before it.
+func TestAPersonsRetryAfterMarshalsIsAnInstruction(t *testing.T) {
+	i := retryReasonItem(t, "Marshal's own reason.")
+	at := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	i.Grants = []FactoryGrant{
+		i.Grants[0],
+		{ID: marshalScopedRequestID("instance-1", "project-1", "session-1", "worker-1", "retry-1"), Reason: "Marshal's own reason.", At: at},
+		{ID: "person-retry-1", Reason: "Please fix the failing check instead of retrying it.", At: at.Add(time.Minute)},
+	}
+	effect := FactoryEffect{ID: "implement-2", Kind: "implement", WorkerRole: "implementer", Round: 1, CreatedAt: at.Add(2 * time.Minute)}
+
+	section := factoryRetryReasonSection(i, effect)
+	if !strings.Contains(section, "The person retried this step, and their instruction for this step is:") {
+		t.Fatalf("the person's retry is not headed as their instruction: %q", section)
+	}
+	if !strings.Contains(section, "Please fix the failing check instead of retrying it.") {
+		t.Fatalf("the person's instruction is not shown: %q", section)
+	}
+	if strings.Contains(section, "Marshal's own reason.") {
+		t.Fatalf("Marshal's older note is shown instead of the person's instruction: %q", section)
+	}
+}
+
 // TestPromptIsUnchangedWithoutARetryReason pins the cache-stable side of it: an
 // item with no retry reason produces byte for byte the prompt it always did,
 // and the step before the retry is never shown a reason.

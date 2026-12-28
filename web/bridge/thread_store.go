@@ -78,6 +78,8 @@ type threadRecord struct {
 	NoticeText      string          `json:"noticeText,omitempty"`
 	NoticeSource    string          `json:"noticeSource,omitempty"`
 	StartedBy       *contract.Actor `json:"startedBy,omitempty"`
+	// Issue is the issue this thread plans, absent for a thread a person started.
+	Issue *contract.FactoryIssueRef `json:"issue,omitempty"`
 	// Sources are the folders the thread's session was last opened on, kept so
 	// a copy still being read is not removed.
 	Sources   []string  `json:"sources,omitempty"`
@@ -214,6 +216,18 @@ func threadFirstTitle(text string) string {
 // request made before (created is false). The folder is written in full under a
 // temporary name and renamed into place, so a thread never exists without its message.
 func (s *threadStore) Create(req contract.ThreadCreateRequest, by *contract.Actor) (threadRecord, bool, error) {
+	return s.create(req, by, nil, "")
+}
+
+// CreateForIssue is Create for a thread that plans an issue: it stores the
+// reference and the title with the thread.
+func (s *threadStore) CreateForIssue(req contract.ThreadCreateRequest, by *contract.Actor, issue FactoryIssueRef, title string) (threadRecord, error) {
+	ref := issue
+	rec, _, err := s.create(req, by, &ref, title)
+	return rec, err
+}
+
+func (s *threadStore) create(req contract.ThreadCreateRequest, by *contract.Actor, issue *contract.FactoryIssueRef, title string) (threadRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	requestID := strings.TrimSpace(req.Message.RequestID)
@@ -252,6 +266,12 @@ func (s *threadStore) Create(req contract.ThreadCreateRequest, by *contract.Acto
 		Revision:  1,
 		CreatedAt: now,
 		ActiveAt:  now,
+	}
+	if issue != nil {
+		ref := *issue
+		rec.Issue = &ref
+		rec.Title = title
+		rec.TitleByUser = true
 	}
 	if projectID := strings.TrimSpace(req.ProjectID); projectID != "" {
 		rec.ProjectIDs = []string{projectID}
@@ -295,6 +315,18 @@ func (s *threadStore) Create(req contract.ThreadCreateRequest, by *contract.Acto
 	return rec, true, nil
 }
 
+// ByRequest finds the thread a create request made.
+func (s *threadStore) ByRequest(requestID string) (threadRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, ok := s.requests[strings.TrimSpace(requestID)]
+	if !ok {
+		return threadRecord{}, false
+	}
+	rec, held := s.records[id]
+	return rec, held
+}
+
 func cloneThreadOptions(options map[string]string) map[string]string {
 	if len(options) == 0 {
 		return nil
@@ -326,6 +358,10 @@ func (s *threadStore) Update(id string, change func(*threadRecord) bool) (thread
 	if rec.StartedBy != nil {
 		by := *rec.StartedBy
 		next.StartedBy = &by
+	}
+	if rec.Issue != nil {
+		issue := *rec.Issue
+		next.Issue = &issue
 	}
 	if !change(&next) {
 		return rec, nil

@@ -198,17 +198,43 @@ func (c *FactoryController) choosePoolRoute(i FactoryItem, kind string, routes [
 	order := factoryPoolOrderFor(settings, poolName, tier)
 	planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, order, settings.WaitForFullSpeed, c.factoryMaySpill(settings, now))
 	capacity := c.factoryPoolCapacityFor(routes, items, settings, func() string { return tier }, now)
-	chosen, extra, found := factorySelectPoolRoute(planned, capacity, now)
+	shared, stayed := factoryShareOrder(planned, settings, c.factoryProviderRoom(settings, items, now), factoryLastPoolProvider(i, kind))
+	chosen, extra, found := factorySelectPoolRoute(shared, capacity, now)
 	if !found {
 		return FactoryProviderPoolRoute{}, "", false
 	}
+	chosenProfile := factoryPoolRouteProfile(chosen)
 	missed := ""
 	if len(planned) > 0 {
-		if first := factoryPoolRouteProfile(planned[0].Route); first != "" && first != factoryPoolRouteProfile(chosen) {
+		first := factoryPoolRouteProfile(planned[0].Route)
+		if first != "" && first != chosenProfile && !factoryPlannedRouteHasRoom(planned[0], capacity, now) {
 			missed = first
 		}
 	}
-	return chosen, factoryPoolChoiceReason(tier, missed, extra), true
+	reason = factoryPoolChoiceReason(tier, missed, extra)
+	if missed == "" && !extra && stayed != "" && stayed == chosenProfile {
+		reason = factoryPoolShareReason(tier, true)
+	} else if missed == "" && !extra {
+		if preChosen, _, ok := factorySelectPoolRoute(planned, capacity, now); ok && factoryPoolRouteProfile(preChosen) != chosenProfile {
+			reason = factoryPoolShareReason(tier, false)
+		}
+	}
+	return chosen, reason, true
+}
+
+// factoryLastPoolProvider is the provider of the item's newest completed turn
+// of kind that drew a pool route, or "" when it has none (G15).
+func factoryLastPoolProvider(i FactoryItem, kind string) string {
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := i.Effects[n]
+		if e.Kind != kind || e.Status != "completed" || e.PoolRoute == nil {
+			continue
+		}
+		if provider := factoryPoolRouteProfile(*e.PoolRoute); provider != "" {
+			return provider
+		}
+	}
+	return ""
 }
 
 // implementerMustMove reports whether the item's implementer is on an agent

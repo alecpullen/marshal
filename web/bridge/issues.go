@@ -2,8 +2,46 @@ package bridge
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"strings"
+
+	"marshal/web/bridge/contract"
 )
+
+// issueDigest answers the digest FactoryIssueRef holds. It ignores spaces at
+// either end and the difference between line endings.
+func issueDigest(title, body string) string {
+	title = strings.TrimSpace(title)
+	body = strings.TrimSpace(body)
+	title = strings.ReplaceAll(title, "\r\n", "\n")
+	title = strings.ReplaceAll(title, "\r", "\n")
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\r", "\n")
+	sum := sha256.Sum256([]byte(title + "\x00" + body))
+	return hex.EncodeToString(sum[:])
+}
+
+// repoIssueOf answers an issue as the wire shows it, with a nil time for a zero
+// one.
+func repoIssueOf(i Issue) contract.RepoIssue {
+	out := contract.RepoIssue{
+		Number:   i.Number,
+		Title:    i.Title,
+		Body:     i.Body,
+		URL:      i.URL,
+		Labels:   i.Labels,
+		Author:   i.Author,
+		Comments: i.Comments,
+		Closed:   i.Closed,
+	}
+	if !i.UpdatedAt.IsZero() {
+		updated := i.UpdatedAt
+		out.UpdatedAt = &updated
+	}
+	return out
+}
 
 // SubmitIssue turns one issue into a submission.
 //

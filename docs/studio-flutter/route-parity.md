@@ -148,6 +148,9 @@ until the work it names lands.
 | * | `/api/hosts/X/…` | — | dropped: the relayed transport prefixes every route; no method names it |
 | GET | `/api/inbox` | inbox |  |
 | GET | `/api/identity` | identity | who this daemon attributes the caller to; caller-scoped, so it names you where the daemon document names nobody |
+| GET | `/api/issue-plans?projectId=X` | issuePlans | a project's issues and where each one's plan stands |
+| POST | `/api/issue-plans` | planIssue | asks Marshal to plan an issue, or to plan it again |
+| POST | `/api/issue-plans/drop` | dropIssuePlan | drops an issue's plan and closes its planning thread |
 | GET | `/api/library/memory` | memory |  |
 | DELETE | `/api/library/memory/X` | deleteMemory |  |
 | POST | `/api/library/memory/X/confidence` | setMemoryConfidence |  |

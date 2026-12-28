@@ -323,6 +323,14 @@ const Map<String, String> clientCalls = {
       'requests only: an install downloads and verifies an archive from a '
       'network source',
   'issues': 'live/inspector_test.dart',
+  'issuePlans':
+      'requests only: the fixture reads issues from a forge it does not serve',
+  'planIssue':
+      'requests only: planning an issue starts a thread the fixture does not '
+      'run',
+  'dropIssuePlan':
+      'requests only: an issue record is per-project state the fixture does '
+      'not seed',
   'issueCoordinatorPeerGrant':
       'requests only: granting factory work needs an origin instance and a '
       'project on the destination the fixture does not hold',

@@ -153,7 +153,9 @@ class BridgeClient {
   /// DELETE /api/projects: removes a project, and answers the projects that
   /// remain. A refusal for open work answers 409 with a fresh
   /// [ProjectRemoval] in its body.
-  Future<List<ProjectStatus>> removeProject(RemoveProjectRequest request) async {
+  Future<List<ProjectStatus>> removeProject(
+    RemoveProjectRequest request,
+  ) async {
     final response = await _send(
       Request(method: 'DELETE', path: '/api/projects', body: request),
     );
@@ -616,6 +618,29 @@ class BridgeClient {
   Future<List<RepoIssue>> issues(String repoId) => _listOf(
     '/api/repos/${Uri.encodeComponent(repoId)}/issues',
     RepoIssue.fromJson,
+  );
+
+  /// GET /api/issue-plans: a project's issues and where each stands.
+  Future<IssuePlanList> issuePlans(String projectId) => _objectOf(
+    '/api/issue-plans',
+    IssuePlanList.fromJson,
+    query: {'projectId': projectId},
+  );
+
+  /// POST /api/issue-plans: asks Marshal to plan an issue.
+  Future<IssuePlanRow> planIssue(IssuePlanRequest request) => _objectOf(
+    '/api/issue-plans',
+    IssuePlanRow.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// POST /api/issue-plans/drop: drops an issue's plan.
+  Future<IssuePlanRow> dropIssuePlan(IssuePlanRequest request) => _objectOf(
+    '/api/issue-plans/drop',
+    IssuePlanRow.fromJson,
+    method: 'POST',
+    body: request,
   );
 
   /// GET /api/events?stream=fleet: the fleet stream, which the caller starts.

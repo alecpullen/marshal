@@ -62,6 +62,9 @@ func factoryStoredDraft(c FactoryCreate) FactoryCreate {
 	// the item, never part of the draft, so a draft read back from the journal
 	// carries none.
 	c.BriefAnswered = nil
+	// The issue reference is copied so a journal record and an answer never
+	// share a value.
+	c.Issue = factoryCloneIssue(c.Issue)
 	return c
 }
 

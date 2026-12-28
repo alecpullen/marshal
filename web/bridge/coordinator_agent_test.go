@@ -40,7 +40,7 @@ type coordinatorAgentFixture struct {
 	failures map[string]error
 }
 
-func newCoordinatorAgentFixture(t *testing.T) *coordinatorAgentFixture {
+func newCoordinatorAgentFixture(t *testing.T, opts ...any) *coordinatorAgentFixture {
 	t.Helper()
 	fx := &coordinatorAgentFixture{
 		t:        t,
@@ -77,7 +77,7 @@ func newCoordinatorAgentFixture(t *testing.T) *coordinatorAgentFixture {
 		fx.mu.Unlock()
 		return &Child{Transport: fake, Dir: root}, nil
 	}
-	fx.srv = NewServer(fx.f)
+	fx.srv = NewServer(fx.f, opts...)
 	fx.srv.SetDaemonInfo(testMarshalInstance(testMarshalPID, testMarshalStarted))
 	return fx
 }
@@ -608,7 +608,9 @@ func TestThreadListCarriesWhatFactoryWatchWaitsFor(t *testing.T) {
 // TestThreadListWithoutFactoryWatchHasNoWatch proves a daemon with no running
 // primary child answers no watch, and starts no child to find out.
 func TestThreadListWithoutFactoryWatchHasNoWatch(t *testing.T) {
-	fx := newCoordinatorAgentFixture(t)
+	// The home worker starts the primary task's child on its own first pass,
+	// whenever that comes. Without it, a child built here was built by the read.
+	fx := newCoordinatorAgentFixture(t, noCoordinatorWorker{})
 	task := fx.primary()
 	svc, err := fx.srv.coordinatorAvailable()
 	if err != nil {

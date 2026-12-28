@@ -35,6 +35,9 @@ func (factoryForgeStubs) GetIssue(context.Context, Repo, int, Credential) (Issue
 func (factoryForgeStubs) ListIssues(context.Context, Repo, IssueQuery, Credential) ([]Issue, error) {
 	panic("factory effect called Forge.ListIssues")
 }
+func (factoryForgeStubs) ListIssueComments(context.Context, Repo, Issue, int, Credential) ([]IssueComment, error) {
+	return nil, nil
+}
 func (factoryForgeStubs) CommentIssue(context.Context, Repo, int, string, Credential) error {
 	panic("factory effect called Forge.CommentIssue")
 }

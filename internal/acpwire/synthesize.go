@@ -271,10 +271,15 @@ type SynthesizeFinding struct {
 	OutsideRepair bool   `json:"outsideRepair,omitempty"`
 }
 
+// SynthesizeVerdictUnanswered is the verdict of an earlier finding the
+// reviewer's words do not mention. Fixed is false with it.
+const SynthesizeVerdictUnanswered = "unanswered"
+
 // SynthesizeFindingAnswer is a repeat review's answer about one earlier
 // finding: the id the repair review prompt gave it, and whether the repair
 // fixed it (design D5). Verdict is accepted or rejected when the implementer
-// disputed or deferred the finding, with the reviewer's reason; both are
+// disputed or deferred the finding, or SynthesizeVerdictUnanswered when the
+// reviewer's words do not mention it, with the reviewer's reason; both are
 // optional and appended after Fixed.
 type SynthesizeFindingAnswer struct {
 	ID      string `json:"id"`

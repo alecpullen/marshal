@@ -92,6 +92,9 @@ type (
 	// contract.FactoryVerificationProfileView: one host-advertised profile a
 	// draft or revision may select, without its command or path.
 	FactoryVerificationProfileView = contract.FactoryVerificationProfileView
+	// FactoryIssueRef is contract.FactoryIssueRef: the forge issue a draft was
+	// planned from.
+	FactoryIssueRef = contract.FactoryIssueRef
 	// FactoryCreate is contract.FactoryCreate.
 	FactoryCreate = contract.FactoryCreate
 	// FactoryApproval is contract.FactoryApproval.
@@ -737,12 +740,16 @@ func (p *factoryPrincipal) scoped(requestID string) string {
 	return factoryScopedRequestID(p.ClientID, requestID)
 }
 
+// marshalRequestPrefix begins the journal identity of every request a built-in
+// Marshal session sent.
+const marshalRequestPrefix = "marshal:"
+
 // marshalScopedRequestID is the journal identity of one built-in session's
 // request. The separator is a NUL, so no concatenation of two different scopes
 // can produce one identity.
 func marshalScopedRequestID(instanceID, projectID, sessionID, workerID, requestID string) string {
 	h := sha256.Sum256([]byte(strings.Join([]string{instanceID, projectID, sessionID, workerID, requestID}, "\x00")))
-	return "marshal:" + hex.EncodeToString(h[:])
+	return marshalRequestPrefix + hex.EncodeToString(h[:])
 }
 
 // principal is the journaled identity of one mutation a verified built-in

@@ -892,8 +892,9 @@ class _FloorListView extends StatelessWidget {
   /// Now's are.
   Color _groupColour(BuildContext context, FloorListGroup group) {
     final e = Ember.of(context);
-    if (group.rows.isEmpty) return e.muted;
-    final first = group.rows.first;
+    final own = group.ownRows;
+    if (own.isEmpty) return e.muted;
+    final first = own.first;
     return switch (first.group) {
       FloorWaitGroup.you => first.stopped ? e.err : e.warn,
       FloorWaitGroup.working => e.active,

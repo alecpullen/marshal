@@ -618,12 +618,11 @@ class StackMergeModel extends ChangeNotifier {
       final fromOffRow = _rows.any(
         (row) => _off.contains(row.itemID) && (row.blocked ?? '').trim() == why,
       );
-      if (!fromOffRow) {
-        // A stack of one cannot be pressed as a stack; leaving a row off the
-        // sheet is the one way it becomes an ordinary merge.
-        if (kept.length < 2 && _rows.length > 1) return null;
-        return why;
-      }
+      // A stack of one is pressed as that item's ordinary merge, so the
+      // preview's block on the stack as a stack ("The stack has only one
+      // item.") does not stop it; a kept row's own block was returned above.
+      if (kept.length < 2) return null;
+      if (!fromOffRow) return why;
     }
     return null;
   }

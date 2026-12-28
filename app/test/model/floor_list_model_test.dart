@@ -1738,6 +1738,7 @@ void main() {
       now,
     );
     final stacked = groups.where((group) => group.stacks.isNotEmpty).single;
+    expect(stacked.key, floorChecksGroupKey);
     expect(stacked.stacks.single.map((row) => row.order.item.id), [
       'item-base',
       'item-top',
@@ -1746,6 +1747,10 @@ void main() {
       'item-base',
       'item-top',
     ]);
+    // The group counts and colours by its own rows: the merged base the box
+    // brought in is neither counted in the heading nor colours it.
+    expect(stacked.ownRows.map((row) => row.order.item.id), ['item-top']);
+    expect(stacked.count, 1);
     // The phone's column grouping keeps the same box, and puts it under the
     // item that has not merged, not inside the folded *Merged today* group.
     final column = floorColumnGroups(groups)
@@ -1756,6 +1761,8 @@ void main() {
       'item-base',
       'item-top',
     ]);
+    expect(column.ownRows.map((row) => row.order.item.id), ['item-top']);
+    expect(column.count, 1);
   });
 
   test('a stack across two submissions stays in each programme', () {

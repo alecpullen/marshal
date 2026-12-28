@@ -1948,6 +1948,114 @@ Widget _nowPlanChange({StateKind? state}) => NowPlace(
   spendFor: (_) => null,
 );
 
+/// Now with a running stack selected: the pane draws its progress card in
+/// place of the completion ask, as the item's page does (factory-merge-stack
+/// M9).
+Widget _nowStack({StateKind? state}) {
+  const baseID = 'wo-base';
+  const topID = 'wo-top';
+  final items = [
+    contract.FactoryStackMergeItem(
+      itemID: baseID,
+      title: 'Search remembers its filters',
+      number: 16,
+    ),
+    contract.FactoryStackMergeItem(
+      itemID: topID,
+      title: 'Filters can be shared',
+      number: 17,
+    ),
+  ];
+  contract.FactoryCompletion completion(String stackState) =>
+      contract.FactoryCompletion.fromJson({
+        'status': 'open',
+        'stack': {
+          'id': 'stack-1',
+          'by': 'alice',
+          'at': shellNow.toIso8601String(),
+          'strategy': 'squash',
+          'items': [for (final each in items) each.toJson()],
+          'revision': 1,
+          'state': stackState,
+        },
+      });
+  final checks = [
+    for (var i = 0; i < 13; i++)
+      factoryCheck(
+        name: 'check-$i',
+        conclusion: i < 11 ? 'success' : 'pending',
+        status: i < 11 ? 'completed' : 'in_progress',
+      ),
+  ];
+  final base = factoryItem(
+    id: baseID,
+    title: 'Search remembers its filters',
+    state: 'closed',
+    prs: [factoryPR(number: 16, headSHA: 'head-a', state: 'merged')],
+    rounds: [factoryRound(number: 1, ci: factoryCI(checks: checks))],
+    completion: completion('merged'),
+    updatedAt: shellNow.subtract(const Duration(hours: 2)),
+  );
+  final top = factoryItem(
+    id: topID,
+    title: 'Filters can be shared',
+    state: 'ready',
+    needs: [baseID],
+    stack: _stackOf([baseID]),
+    prs: [
+      factoryPR(
+        number: 17,
+        headSHA: 'head-b',
+        baseRef: 'marshal/factory/8daf8119',
+      ),
+    ],
+    rounds: [factoryRound(number: 1, ci: factoryCI(checks: checks))],
+    completion: completion('waiting'),
+    updatedAt: shellNow.subtract(const Duration(hours: 1)),
+  );
+  final statuses = {
+    ('local', baseID): _nowStatus(baseID, waitingOn: 'none'),
+    ('local', topID): _nowStatus(topID, waitingOn: 'checks'),
+  };
+  final floor = buildFloorModel(
+    items: [(host: 'local', item: base), (host: 'local', item: top)],
+    independentAgents: const [],
+    hosts: const [],
+    needsYouCount: 0,
+    readyPullCount: 1,
+    statuses: statuses,
+    now: shellNow,
+  );
+  return NowPlace(
+    asks: const [],
+    orders: floor.allOrders,
+    statuses: statuses,
+    now: shellNow,
+    host: 'local',
+    id: topID,
+    spendToday: '\$4.20 today',
+    state: state,
+    onSelect: (_) {},
+    onAnswer: (_, _, {reply, answers}) async {},
+    itemAsksFor: (view, {required command, error}) => ItemAsks(
+      item: view,
+      now: shellNow,
+      conflict: error,
+      stackProgress: view.stackProgress,
+      onOpenItem: (_) {},
+      onStopStack: (_) async {},
+      onRetryWork: (_) async {},
+      onReconcile: ({bool stopped = false}) async {},
+    ),
+    onNewWork: () {},
+    onRetry: () {},
+    onOpenFullPage: (_) {},
+    onOpenActivity: (_) {},
+    modelFor: (_) => 'claude-sonnet-5-5',
+    spendFor: (_) => '\$0.62',
+  );
+}
+
 /// The schedules the Automations fixture lists: one that ran on a project, one
 /// paused on a registered repo, and one the bridge cannot run.
 SchedulesModel _schedulesFixture() => SchedulesModel.fixture(const [
@@ -5219,6 +5327,15 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _nowPlanChange(state: kind),
+    },
+  ),
+  // Now with a running stack selected: the progress card stands in place of
+  // the completion ask on the pane, the work pane and the palette too (M9).
+  ScreenCase(
+    name: 'now · a running stack',
+    ready: () => _nowStack(),
+    states: {
+      for (final kind in requiredStates) kind: () => _nowStack(state: kind),
     },
   ),
   // Work (D14): the whole shell with an item selected, and the plain list in

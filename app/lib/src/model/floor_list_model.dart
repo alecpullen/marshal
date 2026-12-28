@@ -231,6 +231,9 @@ FloorListGroup _queuedInRunOrder(FloorListGroup group, FloorModel model) {
           for (final row in stack) rebuilt[row] ?? row,
         ]),
     ]),
+    ownRows: List.unmodifiable([
+      for (final row in group.ownRows) rebuilt[row] ?? row,
+    ]),
   );
 }
 
@@ -261,6 +264,10 @@ FloorListGroup? _setGroup(FloorListGroup group, FloorSet set) {
     stacks: [
       for (final stack in group.stacks)
         if (stack.any(kept.contains)) stack,
+    ],
+    ownRows: [
+      for (final row in group.ownRows)
+        if (kept.contains(row)) row,
     ],
   );
 }
@@ -383,11 +390,21 @@ class FloorListGroup {
     this.progress = const [],
     this.mergedLine,
     this.stacks = const [],
+    this._ownRows,
   });
 
   /// The rows of [rows] that belong together as one stack, in merge order:
   /// ready items built on each other, and the items of a running stack.
   final List<List<FloorListRow>> stacks;
+
+  /// [rows] that belong to this group by their own wait group: a row a stack
+  /// brought in from another group is not one, so it does not colour the
+  /// heading or count in it.
+  final List<FloorListRow>? _ownRows;
+
+  /// The rows this group counts as its own: [rows] unless a stack carried a
+  /// row in from another group.
+  List<FloorListRow> get ownRows => _ownRows ?? rows;
 
   /// A stable key for folding: "you", "queued", `programme:<id>` and so on.
   final String key;
@@ -429,11 +446,15 @@ class FloorListGroup {
         for (final stack in stacks)
           if (stack.any(kept.contains)) stack,
       ],
+      ownRows: [
+        for (final row in ownRows)
+          if (kept.contains(row)) row,
+      ],
     );
   }
 
   /// How many items the group holds.
-  int get count => rows.length + unreadable.length;
+  int get count => ownRows.length + unreadable.length;
 }
 
 /// The Floor's one health line (D9): whether the factory is running, when
@@ -667,10 +688,12 @@ List<FloorListGroup> _withStacks(
     }
   }
   final originalIndex = <FloorListRow, int>{};
+  final originGroup = <FloorListRow, int>{};
   var at = 0;
-  for (final group in groups) {
+  for (final (groupIndex, group) in groups.indexed) {
     for (final row in group.rows) {
       originalIndex[row] = at++;
+      originGroup[row] = groupIndex;
     }
   }
   final clusterOf = <String, List<FloorListRow>>{};
@@ -733,6 +756,12 @@ List<FloorListGroup> _withStacks(
         progress: group.progress,
         mergedLine: group.mergedLine,
         stacks: List.unmodifiable(stacks),
+        // A stack that crossed groups brings a row from another one in: the
+        // heading counts and colours by the rows that belong here (M9).
+        ownRows: List.unmodifiable([
+          for (final row in rows)
+            if (originGroup[row] == index) row,
+        ]),
       ),
     );
   }
@@ -1496,6 +1525,12 @@ List<FloorListGroup> floorColumnGroups(List<FloorListGroup> groups) {
         rows: List.unmodifiable(held),
         unreadable: unreadable,
         stacks: List.unmodifiable(stacks),
+        // A stack's merged base carried into the working group is not one of
+        // the group's own rows: it does not colour the heading or count in it.
+        ownRows: List.unmodifiable([
+          for (final row in held)
+            if (cutOfRow(row) == key) row,
+        ]),
       ),
     ];
   }

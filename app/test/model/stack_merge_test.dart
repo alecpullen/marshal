@@ -573,6 +573,25 @@ void main() {
       expect(model.blocked, isNull);
     });
 
+    test('a preview that itself holds one row can still be pressed', () async {
+      FactoryStackMergeRequest? sent;
+      final model = StackMergeModel(
+        itemID: _a,
+        preview: (_) async =>
+            preview(blocked: 'The stack has only one item.', rows: [row(_a)]),
+        merge: (request) async {
+          sent = request;
+          return const FactoryStackMergeAnswer(id: 'stack-1', items: []);
+        },
+      );
+      addTearDown(model.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(model.kept.map((row) => row.itemID), [_a]);
+      expect(model.blocked, isNull);
+      expect(await model.press(), isTrue);
+      expect(sent!.items.single.itemID, _a);
+    });
+
     test('a 404 says to update Marshal and offers nothing', () async {
       final model = StackMergeModel(
         itemID: _b,

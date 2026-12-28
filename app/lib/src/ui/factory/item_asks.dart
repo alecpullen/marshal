@@ -20,6 +20,7 @@ import 'delivery_choice_sheet.dart';
 import 'merge_run_sheet.dart';
 import 'overview_sections.dart';
 import 'stack_merge_sheet.dart';
+import 'stack_progress_card.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
 import 'stop_confirm.dart';
@@ -150,6 +151,17 @@ ItemAsks nowItemAsks(
       itemID,
       runChoiceOf: (target) => askMergeRunChoice(context, target),
     ),
+    // While a stack runs the progress card speaks for the completion ask, as
+    // the item's page draws it (M9): Now, the Work pane, the palette and a
+    // talk draw the same card here.
+    stackProgress: view.stackProgress,
+    onStopStack: (stackID) => command(() async {
+      final client = store.clientFor(host);
+      if (client == null) return null;
+      await client.stopFactoryStack(stackID);
+      unawaited(store.refresh(host));
+      return null;
+    }),
   );
 }
 
@@ -221,6 +233,8 @@ class ItemAsks extends StatefulWidget {
     this.onDeliveryChoice,
     this.onOpenItem,
     this.stackMergeFor,
+    this.stackProgress,
+    this.onStopStack,
     this.omitCompletionAsk = false,
     this.controller,
     this.liftHeader = false,
@@ -395,6 +409,14 @@ class ItemAsks extends StatefulWidget {
   /// Builds the sheet's model for an item's stack: the preview, the style and
   /// the press. Null offers no stack action.
   final StackMergeModel Function(String itemID)? stackMergeFor;
+
+  /// Where a stack merge stands, drawn above the asks on surfaces that do not
+  /// draw the progress card themselves (Now, the Work pane, the palette and a
+  /// talk): the item's page draws its own card and leaves this null.
+  final StackProgress? stackProgress;
+
+  /// Ends the stack for what has not been sent (M10), from the card's button.
+  final Future<void> Function(String stackID)? onStopStack;
 
   /// Whether the completion ask is hidden because a stack merge is running
   /// and the progress card speaks for it; every other ask stays drawn.
@@ -829,13 +851,14 @@ class ItemAskController extends ChangeNotifier {
     final outcome = _w.outcome;
     final hasConflict = conflict != null && conflict.isNotEmpty;
     final hasOutcome = outcome != null && outcome.isNotEmpty;
-    if (asks.isEmpty &&
-        change == null &&
-        receipt == null &&
-        !hasConflict &&
-        !hasOutcome) {
-      return const SizedBox.shrink();
-    }
+    final stack = _shownStack;
+    final hasBody =
+        hasConflict ||
+        hasOutcome ||
+        asks.isNotEmpty ||
+        change != null ||
+        receipt != null;
+    if (!hasBody && stack == null) return const SizedBox.shrink();
     // A refusal for order is the bridge's sentence about branches; the Studio
     // says it with the needs the item records, and keeps the bridge's own
     // words below them (factory reliability 10).
@@ -846,6 +869,18 @@ class ItemAskController extends ChangeNotifier {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (stack != null) ...[
+          StackProgressCard(
+            progress: stack,
+            onOpenItem: _w.onOpenItem,
+            onStop:
+                stack.state == StackProgressState.running &&
+                    _w.onStopStack != null
+                ? () => unawaited(_w.onStopStack!(stack.id))
+                : null,
+          ),
+          if (hasBody) const SizedBox(height: Space.s16),
+        ],
         if (hasConflict) ...[
           Text(refusal?.words ?? conflict, style: e.small.tint(e.err)),
           if (refusal != null) ...[
@@ -1202,6 +1237,14 @@ class ItemAskController extends ChangeNotifier {
   bool get _drawsPlanChangeCard =>
       _w.drawsPlanChange && _w.item.planChange != null;
 
+  /// The stack progress this card draws above the asks, or null: the item's
+  /// page draws its own card and binds no [ItemAsks.stackProgress].
+  StackProgress? get _shownStack {
+    final stack = _w.stackProgress;
+    if (stack == null || _w.item.state == 'closed') return null;
+    return stack;
+  }
+
   /// The item's asks apart from a waiting plan change, which its own card
   /// draws and which never says why the item stopped. A controller that draws
   /// the card itself but has no proposals to draw keeps the generic ask.
@@ -1209,7 +1252,9 @@ class ItemAskController extends ChangeNotifier {
     for (final ask in _w.item.asks)
       if ((ask.kind != model.AskKind.planChange ||
               (_w.drawsPlanChange && _w.item.planChange == null)) &&
-          !(_w.omitCompletionAsk && ask.kind == model.AskKind.completion))
+          !((_w.omitCompletionAsk ||
+                  _shownStack?.state == StackProgressState.running) &&
+              ask.kind == model.AskKind.completion))
         ask,
   ];
 

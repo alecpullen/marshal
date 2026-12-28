@@ -111,11 +111,16 @@ func (c *FactoryController) planUsageSeam() factoryPlanUsage {
 // provider (decision 3). A host that never set one runs the default, and 100
 // turns the hold off.
 func (c *FactoryController) factoryProviderLimitPercent() int {
-	percent := factoryProviderLimitPercentDefault
-	if c != nil && c.store != nil {
-		if stored, _, err := c.store.HostSettings(); err == nil && stored.ProviderLimitPercent != 0 {
-			percent = stored.ProviderLimitPercent
-		}
+	return factoryProviderLimitPercentFor(c.factoryHostSettings())
+}
+
+// factoryProviderLimitPercentFor is the host's threshold from the settings it
+// already read: a host that never set one runs the default, and 100 turns the
+// hold off.
+func factoryProviderLimitPercentFor(settings FactoryHostSettings) int {
+	percent := settings.ProviderLimitPercent
+	if percent == 0 {
+		percent = factoryProviderLimitPercentDefault
 	}
 	if percent < factoryProviderLimitMinPercent {
 		percent = factoryProviderLimitMinPercent
@@ -124,6 +129,12 @@ func (c *FactoryController) factoryProviderLimitPercent() int {
 		percent = factoryProviderLimitMaxPercent
 	}
 	return percent
+}
+
+// providerShareUsed reports whether today's share is used for an ordinary
+// factory turn. It is the one rule the hold and the status answer share.
+func providerShareUsed(day contract.ProviderDay) bool {
+	return !day.Ignored && day.DaysLeft > 1 && day.Today >= day.Room-0.0005
 }
 
 // factoryProviderHold is why a provider keeps the item's next worker turn from
@@ -178,7 +189,7 @@ func (c *FactoryController) itemTier(i FactoryItem) func() string {
 // item.
 func (c *FactoryController) providerStop(settings FactoryHostSettings, provider string, tier func() string, now time.Time) (factoryProviderHold, bool) {
 	seam := c.planUsageSeam()
-	percent := c.factoryProviderLimitPercent()
+	percent := factoryProviderLimitPercentFor(settings)
 	if percent < factoryProviderLimitMaxPercent && seam.reading != nil {
 		if usage, fresh := seam.reading(provider); fresh {
 			if hold, ok := factoryProviderWindow(usage, provider, float64(percent)/100, now); ok {
@@ -191,10 +202,7 @@ func (c *FactoryController) providerStop(settings FactoryHostSettings, provider 
 		return factoryProviderHold{}, false
 	}
 	day, ok := seam.day(provider)
-	if !ok || day.Ignored || day.DaysLeft <= 1 {
-		return factoryProviderHold{}, false
-	}
-	if day.Today < day.Room-0.0005 {
+	if !ok || !providerShareUsed(day) {
 		return factoryProviderHold{}, false
 	}
 	if tier != nil && tier() == contract.FactoryPriorityUrgent && !settings.UrgentKeepsShare {

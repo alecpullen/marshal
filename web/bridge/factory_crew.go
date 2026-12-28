@@ -77,7 +77,7 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 			conf.ImplementerPool = defaults.ImplementerPool
 			conf.ImplementerRouting = defaults.ImplementerRouting
 		case strings.TrimSpace(p.Pool) != "":
-			conf.ImplementerPool = p.Pool
+			conf.ImplementerPool = strings.TrimSpace(p.Pool)
 			conf.ImplementerRouting = nil
 		default:
 			conf.ImplementerPool = ""
@@ -91,7 +91,7 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 			conf.ReviewerRouting = defaults.ReviewerRouting
 			conf.FollowUpReviewerRouting = defaults.FollowUpReviewerRouting
 		case strings.TrimSpace(p.Pool) != "":
-			conf.ReviewerPool = p.Pool
+			conf.ReviewerPool = strings.TrimSpace(p.Pool)
 			conf.FollowUpReviewerRouting = nil
 			route := factoryUnsetRoute(conf.ReviewerRouting)
 			_, isAgent := factoryAgentRouteOf(route)
@@ -133,9 +133,6 @@ func factoryCrewNeedsDefaults(c *FactoryCrewCommand) bool {
 		if c.Reviewer.Default || strings.TrimSpace(c.Reviewer.Pool) != "" {
 			return true
 		}
-	}
-	if c.FollowUpReviewer != nil && c.FollowUpReviewer.Default {
-		return true
 	}
 	return false
 }
@@ -233,15 +230,11 @@ func factoryApplySetCrew(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, 
 	if implementer {
 		choice.Implementer = !c.Crew.Implementer.Default
 	}
-	if reviewer {
-		chosen := false
-		if c.Crew.Reviewer != nil && !c.Crew.Reviewer.Default {
-			chosen = true
-		}
-		if c.Crew.FollowUpReviewer != nil && !c.Crew.FollowUpReviewer.Default {
-			chosen = true
-		}
-		choice.Reviewer = chosen
+	if c.Crew.Reviewer != nil {
+		choice.Reviewer = !c.Crew.Reviewer.Default
+	}
+	if c.Crew.FollowUpReviewer != nil && !c.Crew.FollowUpReviewer.Default {
+		choice.Reviewer = true
 	}
 	if !choice.Implementer && !choice.Reviewer {
 		i.CrewChoice = nil

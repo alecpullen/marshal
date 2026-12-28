@@ -20513,6 +20513,8 @@ class FactoryCrewChoice {
   });
 
   final bool? implementer;
+  /// Reviewer covers both reviewer roles: choosing a follow-up reviewer sets
+  /// it, so a rewrite protects the reviewer's route too.
   final bool? reviewer;
   final Actor? by;
   final String at;
@@ -20923,7 +20925,8 @@ class FactoryOverviewCrew {
 
   final FactoryOverviewRole implementer;
   final FactoryOverviewRole reviewer;
-  /// FollowUpReviewer is absent when the reviewer does every review.
+  /// FollowUpReviewer is absent when the reviewer does every review or the
+  /// reviewer is a provider list.
   final FactoryOverviewRole? followUpReviewer;
   /// CanChange is true while the item is a draft. It has no omitempty, so
   /// false reaches the Studio instead of being read as absent.

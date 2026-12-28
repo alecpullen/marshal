@@ -627,6 +627,9 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 	// being checked is seen by the state check below and never overwritten.
 	release := svc.lockThread(rec.ID)
 	defer release()
+	if stored, qerr := svc.store.Questions(rec.ID); qerr == nil && stored.Open != nil {
+		return contract.ThreadReady{}, threadReadyInvalid("Your questions are not answered yet. Wait for the answers, or take the questions back with an empty thread_ask.")
+	}
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return contract.ThreadReady{}, threadReadyInvalid("The card needs a title.")

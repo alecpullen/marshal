@@ -1084,6 +1084,12 @@ func (s *Server) threadView(rec threadRecord) contract.Thread {
 		if docs, derr := svc.store.Documents(rec.ID); derr == nil {
 			view.Documents = len(docs)
 		}
+		if !rec.Closed {
+			if stored, qerr := svc.store.Questions(rec.ID); qerr == nil && stored.Open != nil {
+				open := *stored.Open
+				view.Questions = &open
+			}
+		}
 	}
 	view.Ready = s.threadReadyView(rec)
 	items := s.threadItemsFor(rec.ID)
@@ -1124,6 +1130,15 @@ func (s *Server) threadState(rec threadRecord) (contract.ThreadState, string) {
 				}
 				return contract.ThreadAsking, "Waiting for your approval"
 			}
+		}
+	}
+	if svc, err := s.threadAvailable(); err == nil {
+		if stored, qerr := svc.store.Questions(rec.ID); qerr == nil && stored.Open != nil {
+			n := len(stored.Open.Questions)
+			if n == 1 {
+				return contract.ThreadAsking, "1 question for you"
+			}
+			return contract.ThreadAsking, fmt.Sprintf("%d questions for you", n)
 		}
 	}
 	if rec.Failure != "" {

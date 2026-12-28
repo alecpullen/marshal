@@ -140,6 +140,60 @@ func TestAChosenModelIsLeftAlone(t *testing.T) {
 	}
 }
 
+func TestFollowDoesNotJournalAModelConfigReadFailure(t *testing.T) {
+	f, api := newFollowFixture(t, &FactoryDefaults{
+		TargetBranch:    "main",
+		HostID:          "local",
+		ImplementerPool: "pilot",
+		ReviewerRouting: json.RawMessage(`{"model":"test/model"}`),
+	})
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes: 4,
+		ProviderPools: []FactoryProviderPool{{
+			Name:   "pilot",
+			Routes: []FactoryProviderPoolRoute{{Model: "alpha/model"}},
+		}},
+	}, ""); err != nil {
+		t.Fatalf("seed host settings: %v", err)
+	}
+	item := followDraft(t, f, "create-read-fail", nil)
+	item = followApprove(t, f, item, "sam@example.com", "approve-read-fail")
+	if err := f.fleet.ws.PutProjectSettings(f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		TargetBranch:    "main",
+		HostID:          "local",
+		ImplementerPool: "pilot",
+		ReviewerRouting: json.RawMessage(`{"model":"test/later"}`),
+	}}); err != nil {
+		t.Fatalf("change defaults: %v", err)
+	}
+	f.agent.refusals = map[string]*childError{"config/get": {Code: -32603, Message: "no configuration"}}
+	changed, waiting, err := api.followDefaults(context.Background())
+	if err == nil {
+		t.Fatal("followDefaults = nil error with the model configuration unreadable")
+	}
+	if changed != 0 || waiting != 1 {
+		t.Fatalf("follow = changed %d waiting %d err %v, want one waiting", changed, waiting, err)
+	}
+	got, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range got.History {
+		if ev.Kind == factoryFollowRefusalKind {
+			t.Fatalf("a model configuration read failure was journaled as a refusal: %+v", ev)
+		}
+	}
+	if len(got.Approvals) != 1 {
+		t.Fatalf("approvals = %d, want the item untouched", len(got.Approvals))
+	}
+
+	f.agent.refusals = nil
+	changed, waiting, err = api.followDefaults(context.Background())
+	if err != nil || changed != 1 || waiting != 0 {
+		t.Fatalf("after config is readable = changed %d waiting %d err %v, want it changed", changed, waiting, err)
+	}
+}
+
 func TestFollowWritesEachItemOnce(t *testing.T) {
 	f, api := newFollowFixture(t, followPinnedDefaults(`{"model":"test/model"}`, `{"model":"test/model"}`))
 	item := followDraft(t, f, "create-once", nil)

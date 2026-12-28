@@ -59,11 +59,13 @@ func factoryCrewCopy(to, from FactoryConfig, implementer, reviewer bool) Factory
 	if implementer {
 		to.ImplementerPool = from.ImplementerPool
 		to.ImplementerRouting = from.ImplementerRouting
+		to.ImplementerFollows = from.ImplementerFollows
 	}
 	if reviewer {
 		to.ReviewerPool = from.ReviewerPool
 		to.ReviewerRouting = from.ReviewerRouting
 		to.FollowUpReviewerRouting = from.FollowUpReviewerRouting
+		to.ReviewerFollows = from.ReviewerFollows
 	}
 	return to
 }
@@ -118,7 +120,12 @@ func factoryCrewApply(conf, defaults FactoryConfig, c FactoryCrewCommand) Factor
 	if p := c.FollowUpReviewer; p != nil {
 		if p.Default {
 			conf.FollowUpReviewerRouting = nil
-			if c.Reviewer == nil {
+			if c.Reviewer == nil && (conf.ReviewerFollows ||
+				(conf.ReviewerPool == defaults.ReviewerPool &&
+					factoryCrewRoutesEqual(conf.ReviewerRouting, defaults.ReviewerRouting))) {
+				// Giving only the follow-up route back to the default does not
+				// give a chosen reviewer back: the reviewer role follows only
+				// when it already followed, or matches the default.
 				conf.ReviewerFollows = true
 			}
 		} else {
@@ -295,9 +302,11 @@ func factoryApplySetCrew(i *FactoryItem, c FactoryCommand, p *factoryPrincipal, 
 func factoryCrewConfigSame(a, b FactoryConfig) bool {
 	return a.ImplementerPool == b.ImplementerPool &&
 		bytes.Equal(factoryUnsetRoute(a.ImplementerRouting), factoryUnsetRoute(b.ImplementerRouting)) &&
+		a.ImplementerFollows == b.ImplementerFollows &&
 		a.ReviewerPool == b.ReviewerPool &&
 		bytes.Equal(factoryUnsetRoute(a.ReviewerRouting), factoryUnsetRoute(b.ReviewerRouting)) &&
-		bytes.Equal(factoryUnsetRoute(a.FollowUpReviewerRouting), factoryUnsetRoute(b.FollowUpReviewerRouting))
+		bytes.Equal(factoryUnsetRoute(a.FollowUpReviewerRouting), factoryUnsetRoute(b.FollowUpReviewerRouting)) &&
+		a.ReviewerFollows == b.ReviewerFollows
 }
 
 // factoryCrewChange names one role's move for the journal: "unchanged", or

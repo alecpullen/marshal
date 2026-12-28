@@ -36,7 +36,7 @@ func (s *Server) modelsGet(w http.ResponseWriter, r *http.Request) {
 // the same provider lists modelsGet serves.
 func (s *Server) modelsSimilar(w http.ResponseWriter, r *http.Request) {
 	model := r.URL.Query().Get("model")
-	if _, _, ok := splitModelRef(model); !ok {
+	if _, _, ok := parseBridgeModelRef(model); !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "model must be <provider>/<model>"})
 		return
 	}

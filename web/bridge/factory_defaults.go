@@ -73,8 +73,8 @@ func (a *factoryAPI) factoryResolveDefaultsWithSources(req FactoryCreate) (Facto
 	req.Config.ReviewerRouting = factoryUnsetRoute(req.Config.ReviewerRouting)
 	req.Config.FollowUpReviewerRouting = factoryUnsetRoute(req.Config.FollowUpReviewerRouting)
 	// A handoff or a draft edit cannot say it follows a default: the field is
-	// true only when this daemon filled the role. Clear whatever came in before
-	// the layers below decide.
+	// true only when this daemon left the role open to the default. Clear
+	// whatever came in before the layers below decide.
 	req.Config.ImplementerFollows = false
 	req.Config.ReviewerFollows = false
 	// What the request states itself, recorded once, before any layer runs.
@@ -131,13 +131,17 @@ func (a *factoryAPI) factoryResolveDefaultsWithSources(req FactoryCreate) (Facto
 	before := req.Config
 	req.Config = factoryApplyProjectAgentDefaults(req.Config, settings)
 	factoryRecordFilledSources(sources, before, req.Config, factorySourceProjectAgentDefaults)
+	before = req.Config
 	req.Config = a.factoryApplyHostDefaultPools(req.Config)
+	factoryRecordFilledSources(sources, before, req.Config, factorySourceHostDefaults)
 	return req, sources, nil
 }
 
 // factoryApplyHostDefaultPools fills a role the handoff and the project's
 // defaults both left open from the host's default pools, and marks the role as
-// following the default (model groups G5, G6).
+// following the default (model groups G5, G6). It marks the role following
+// even when the host names no default pool, so a host default added later
+// reaches the item.
 func (a *factoryAPI) factoryApplyHostDefaultPools(c FactoryConfig) FactoryConfig {
 	if a == nil || a.store == nil {
 		return c
@@ -167,6 +171,7 @@ const (
 	factorySourceRequest                = "request"
 	factorySourceProjectFactoryDefaults = "projectFactoryDefaults"
 	factorySourceProjectAgentDefaults   = "projectAgentDefaults"
+	factorySourceHostDefaults           = "hostDefaults"
 	factorySourceUnset                  = "unset"
 )
 

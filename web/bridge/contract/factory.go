@@ -2450,7 +2450,7 @@ type FactoryRefusalView struct {
 // Key is a submission's plan key, and is empty for a create or a replacement.
 // Config is the resolved configuration with the host's project root blanked,
 // and Sources names the layer each inheritable field came from: `request`,
-// `projectFactoryDefaults`, `projectAgentDefaults` or `unset`. Needs and
+// `projectFactoryDefaults`, `projectAgentDefaults`, `hostDefaults` or `unset`. Needs and
 // NotAlongside are the edges as they would be written: an item id, or
 // `key:<key>` for another plan of the same submission, which a dry run cannot
 // resolve to an id because nothing has been written.
@@ -2499,7 +2499,8 @@ type FactoryDryRunResult struct {
 // layer that filled it.
 //
 // Source is the vocabulary a dry run reports, so a client reads one set of
-// words from both: `projectFactoryDefaults`, `projectAgentDefaults` or `unset`.
+// words from both: `projectFactoryDefaults`, `projectAgentDefaults`,
+// `hostDefaults` or `unset`.
 // Value is absent when no layer states the field, which is exactly the case a
 // draft has to fill itself (FactoryRequiredField). A stored default that does
 // not validate is reported with Problem instead of a value: the sentence is the

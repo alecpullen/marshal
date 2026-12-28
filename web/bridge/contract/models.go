@@ -218,9 +218,9 @@ type ProbeResult struct {
 // How a ModelMatch resembles the model it was asked for, best first.
 const (
 	ModelMatchBuild   = "build"   // the same release, by the provider's own word
-	ModelMatchName    = "name"    // the same name, and no release to compare
-	ModelMatchOther   = "other"   // the same model in another release
 	ModelMatchVariant = "variant" // a fast, free or changed version of it
+	ModelMatchOther   = "other"   // the same model in another release
+	ModelMatchName    = "name"    // the same name, and no release to compare
 	ModelMatchNear    = "near"    // a similar name
 )
 

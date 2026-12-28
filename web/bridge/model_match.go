@@ -110,7 +110,7 @@ func matchRank(kind string) int {
 // similarModels are the models of the other providers that may be model, best
 // first, then by reference. At most two for each provider.
 func similarModels(model string, discovered map[string][]contract.DiscoveredModel) []contract.ModelMatch {
-	provider, id, ok := splitModelRef(model)
+	provider, id, ok := parseBridgeModelRef(model)
 	if !ok {
 		return nil
 	}
@@ -166,16 +166,6 @@ func similarModels(model string, discovered map[string][]contract.DiscoveredMode
 		return all[i].Model < all[j].Model
 	})
 	return all
-}
-
-// splitModelRef splits a canonical "<provider>/<model>" reference. A model id
-// may itself hold slashes, so the provider ends at the first one.
-func splitModelRef(ref string) (provider, id string, ok bool) {
-	i := strings.Index(ref, "/")
-	if i <= 0 || i == len(ref)-1 {
-		return "", "", false
-	}
-	return ref[:i], ref[i+1:], true
 }
 
 func discoveredBuild(discovered map[string][]contract.DiscoveredModel, provider, id string) string {

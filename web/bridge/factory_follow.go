@@ -67,12 +67,25 @@ func (a *factoryAPI) followLoop() {
 		_, waiting, err := a.followDefaults(context.Background())
 		if err != nil && waiting == 0 {
 			a.followMu.Lock()
+			if a.followPend {
+				// A save arrived during the failed run; do that work instead
+				// of dropping it.
+				a.followPend = false
+				a.followMu.Unlock()
+				continue
+			}
 			a.followActive = false
-			a.followPend = false
 			a.followMu.Unlock()
 			return
 		}
 		if waiting > 0 {
+			a.followMu.Lock()
+			if a.followPend {
+				a.followPend = false
+				a.followMu.Unlock()
+				continue
+			}
+			a.followMu.Unlock()
 			wait := a.followAfter
 			if wait == nil {
 				wait = time.After
@@ -133,6 +146,26 @@ func (a *factoryAPI) followDefaults(ctx context.Context) (changed, waiting int, 
 	var defaultsCache = map[string]FactoryConfig{}
 	var defaultsErrCache = map[string]error{}
 
+	// fail counts an item as waiting and keeps a non-conflict write failure
+	// as the run's error, so the bulk request that triggered the run reports
+	// it rather than answering as though the write happened.
+	fail := func(uerr error) {
+		waiting++
+		if !errors.Is(uerr, ErrFactoryConflict) && err == nil {
+			err = uerr
+		}
+	}
+	refuse := func(item FactoryItem, message string) {
+		n, werr := a.recordFollowRefusal(c, item, message)
+		if werr != nil {
+			fail(werr)
+			return
+		}
+		if n {
+			changed++
+		}
+	}
+
 	for _, item := range items {
 		switch item.State {
 		case "closed", "stopped", "discarded", "merged":
@@ -170,13 +203,7 @@ func (a *factoryAPI) followDefaults(ctx context.Context) (changed, waiting int, 
 			}
 		}
 		if derr := defaultsErrCache[key]; derr != nil {
-			if n, werr := a.recordFollowRefusal(c, item, derr.Error()); werr != nil {
-				if errors.Is(werr, ErrFactoryConflict) {
-					waiting++
-				}
-			} else if n {
-				changed++
-			}
+			refuse(item, derr.Error())
 			continue
 		}
 
@@ -194,9 +221,7 @@ func (a *factoryAPI) followDefaults(ctx context.Context) (changed, waiting int, 
 				return nil
 			})
 			if uerr != nil {
-				if errors.Is(uerr, ErrFactoryConflict) {
-					waiting++
-				}
+				fail(uerr)
 				continue
 			}
 			changed++
@@ -213,21 +238,15 @@ func (a *factoryAPI) followDefaults(ctx context.Context) (changed, waiting int, 
 		if strings.TrimSpace(nextConf.ImplementerPool) != "" || strings.TrimSpace(nextConf.ReviewerPool) != "" {
 			mc, mcErr := readModelConfig()
 			if mcErr != nil {
-				if n, werr := a.recordFollowRefusal(c, item, mcErr.Error()); werr != nil {
-					waiting++
-				} else if n {
-					changed++
-				}
+				// A model-configuration read failure is not a refusal of the
+				// new default: never journal it as one. Wait and retry.
+				fail(mcErr)
 				continue
 			}
 			var ferr error
 			implRoutes, revRoutes, ferr = a.factoryFreezeProviderPoolsWith(ctx, nextConf, factoryItemApproverActor(item), mc, &hostSettings)
 			if ferr != nil {
-				if n, werr := a.recordFollowRefusal(c, item, ferr.Error()); werr != nil {
-					waiting++
-				} else if n {
-					changed++
-				}
+				refuse(item, ferr.Error())
 				continue
 			}
 		}
@@ -263,14 +282,12 @@ func (a *factoryAPI) followDefaults(ctx context.Context) (changed, waiting int, 
 			return nil
 		})
 		if uerr != nil {
-			if errors.Is(uerr, ErrFactoryConflict) {
-				waiting++
-			}
+			fail(uerr)
 			continue
 		}
 		changed++
 	}
-	return changed, waiting, nil
+	return changed, waiting, err
 }
 
 // factoryItemHasUncertainEffect reports whether any of the item's effects is
@@ -405,8 +422,13 @@ func factoryPoolRoutesLabel(routes []FactoryProviderPoolRoute) string {
 }
 
 // factoryFollowBulkDefaults resolves the default routes of the items a bulk
-// default change touched, before its request answers.
+// default change touched, before its request answers. The pass outlives the
+// request's cancellation: a client that disconnects must not leave half the
+// scope unwritten or journal refusals for a read that was only cancelled.
 func (a *factoryAPI) factoryFollowBulkDefaults(ctx context.Context) error {
-	_, _, err := a.followDefaults(ctx)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _, err := a.followDefaults(context.WithoutCancel(ctx))
 	return err
 }

@@ -301,3 +301,66 @@ func TestCrewRefusesAModelTheHostDoesNotServe(t *testing.T) {
 		t.Fatalf("the refused command changed the draft: %+v", stored.Draft.Config)
 	}
 }
+
+func crewRewrite(t *testing.T, f *factoryDefaultsFixture, item FactoryItem, requestID string, edit func(*FactoryCreate)) FactoryItem {
+	t.Helper()
+	req := item.Draft
+	req.RequestID = requestID
+	req.SubmissionID = ""
+	if edit != nil {
+		edit(&req)
+	}
+	p := factoryPrincipal{
+		Actor:    contract.Actor{Kind: contract.ActorPerson, Name: "sam"},
+		ClientID: "client-1", ProjectID: "project-1", Action: factoryCapabilityEditDraft, RequestID: requestID,
+	}
+	updated, err := f.store.ReplaceDraft(item.ID, requestID, item.Version, req, req, nil, p, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("replace draft: %v", err)
+	}
+	return updated
+}
+
+func TestCrewSurvivesARewrite(t *testing.T) {
+	f, api := agentPoolFixture(t, ProjectSettings{FactoryDefaults: crewTestDefaults()},
+		true, []FactoryProviderPoolRoute{agentPoolAlpha}, nil)
+	item := crewTestDraft(t, f, "create-1", func(req *FactoryCreate) {
+		req.Config.ImplementerRouting = json.RawMessage(`{"model":"test/old-builder"}`)
+		req.Config.ReviewerRouting = json.RawMessage(`{"model":"test/old-reviewer"}`)
+	})
+	chosen, err := api.Command(context.Background(), item.ID, FactoryCommand{
+		RequestID: "crew-1", Kind: "set_crew", ExpectedVersion: item.Version,
+		Crew: &FactoryCrewCommand{Reviewer: &FactoryCrewPick{Route: json.RawMessage(`{"model":"test/chosen-reviewer"}`)}},
+	})
+	if err != nil {
+		t.Fatalf("set_crew: %v", err)
+	}
+	rewritten := crewRewrite(t, f, chosen, "rewrite-1", func(req *FactoryCreate) {
+		req.Config.ImplementerRouting = json.RawMessage(`{"model":"test/new-builder"}`)
+		req.Config.ReviewerRouting = json.RawMessage(`{"model":"test/new-reviewer"}`)
+	})
+	var impl, rev factoryRouteRead
+	if err := json.Unmarshal(rewritten.Draft.Config.ImplementerRouting, &impl); err != nil || impl.Model != "test/new-builder" {
+		t.Fatalf("implementer = %s (%v), want the replacement's builder", rewritten.Draft.Config.ImplementerRouting, err)
+	}
+	if err := json.Unmarshal(rewritten.Draft.Config.ReviewerRouting, &rev); err != nil || rev.Model != "test/chosen-reviewer" {
+		t.Fatalf("reviewer = %s (%v), want the person's chosen reviewer kept", rewritten.Draft.Config.ReviewerRouting, err)
+	}
+}
+
+func TestCrewRewriteWithoutAChoice(t *testing.T) {
+	f, _ := agentPoolFixture(t, ProjectSettings{FactoryDefaults: crewTestDefaults()},
+		true, []FactoryProviderPoolRoute{agentPoolAlpha}, nil)
+	item := crewTestDraft(t, f, "create-1", nil)
+	rewritten := crewRewrite(t, f, item, "rewrite-1", func(req *FactoryCreate) {
+		req.Config.ImplementerRouting = json.RawMessage(`{"model":"test/new-builder"}`)
+		req.Config.ReviewerRouting = json.RawMessage(`{"model":"test/new-reviewer"}`)
+	})
+	var impl, rev factoryRouteRead
+	if err := json.Unmarshal(rewritten.Draft.Config.ImplementerRouting, &impl); err != nil || impl.Model != "test/new-builder" {
+		t.Fatalf("implementer = %s (%v), want the replacement's builder", rewritten.Draft.Config.ImplementerRouting, err)
+	}
+	if err := json.Unmarshal(rewritten.Draft.Config.ReviewerRouting, &rev); err != nil || rev.Model != "test/new-reviewer" {
+		t.Fatalf("reviewer = %s (%v), want the replacement's reviewer", rewritten.Draft.Config.ReviewerRouting, err)
+	}
+}

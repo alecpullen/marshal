@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -498,9 +499,13 @@ func TestThreadAnswersRepeat(t *testing.T) {
 	if after.AnsweredID != before.AnsweredID || after.AnsweredDigest != before.AnsweredDigest {
 		t.Fatalf("repeat changed the answered record: %+v -> %+v", before, after)
 	}
-	pending, ok, err := fx.threads().store.Pending(rec.ID)
-	if err != nil || !ok || pending.RequestID != threadAnswerIDPrefix+set {
-		t.Fatalf("pending after repeat = (%+v, %v, %v)", pending, ok, err)
+	// The first turn is already on its way and delivery may have drained the
+	// waiting slot; what a repeat must not do is compose a second message.
+	if after.Outbox != nil {
+		t.Fatalf("repeat left an outbox = %+v, want none", after.Outbox)
+	}
+	if after.AnsweredID != set {
+		t.Fatalf("answered id = %q, want %q", after.AnsweredID, set)
 	}
 
 	other := contract.ThreadAnswersRequest{Answers: []contract.ThreadQuestionAnswer{
@@ -794,6 +799,32 @@ func TestAnswersAreTheDaemonsWords(t *testing.T) {
 	for i := range want {
 		if ids[i] != want[i] {
 			t.Fatalf("decision order = %v, want %v", ids, want)
+		}
+	}
+}
+
+func TestBriefWithAnswersHoldsAtMostTwentyDecisions(t *testing.T) {
+	brief := &FactoryBrief{}
+	for i := 0; i < factoryBriefDecisions; i++ {
+		brief.Decisions = append(brief.Decisions, FactoryBriefDecision{
+			ID:       fmt.Sprintf("own-%02d", i),
+			Question: "Own?",
+			Answer:   "Yes",
+		})
+	}
+	decisions := map[string]threadAnswered{}
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("asked-%02d", i)
+		decisions[id] = threadAnswered{Question: "Asked?", Answer: "This", Order: i}
+	}
+	out := threadBriefWithAnswers(brief, decisions)
+	if len(out.Decisions) != factoryBriefDecisions {
+		t.Fatalf("decisions = %d, want %d", len(out.Decisions), factoryBriefDecisions)
+	}
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("asked-%02d", i)
+		if out.Decisions[i].ID != id || out.Decisions[i].Source != FactoryBriefAnswered {
+			t.Fatalf("decision %d = %+v, want the person's answer %q first", i, out.Decisions[i], id)
 		}
 	}
 }

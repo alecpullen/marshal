@@ -325,17 +325,7 @@ func (s *Server) threadAnswerSet(rec threadRecord, set string, req contract.Thre
 		if _, ok := questionByID[id]; !ok {
 			return fmt.Errorf("%w: the set has no question %q", errThreadInput, id)
 		}
-		forms := 0
-		if a.Choice != nil {
-			forms++
-		}
-		if strings.TrimSpace(a.Text) != "" {
-			forms++
-		}
-		if a.Decide {
-			forms++
-		}
-		if forms > 1 {
+		if answerForms(a) > 1 {
 			return fmt.Errorf("%w: answer %q gives more than one of choice, text and decide", errThreadInput, id)
 		}
 		answerByID[id] = a
@@ -381,7 +371,7 @@ func (s *Server) threadAnswerSet(rec threadRecord, set string, req contract.Thre
 		}
 		create := FactoryCreate{PictureUploads: uploads}
 		if err := api.factoryStorePictures(&create); err != nil {
-			return fmt.Errorf("%w: %s", errThreadInput, err.Error())
+			return err
 		}
 		storedPictures = create.Pictures
 	}
@@ -597,6 +587,11 @@ func threadBriefWithAnswers(brief *FactoryBrief, decisions map[string]threadAnsw
 	answered := map[string]bool{}
 	var list []FactoryBriefDecision
 	for _, item := range threadOrderedAnswers(decisions) {
+		// A brief holds at most factoryBriefDecisions decisions. The person's
+		// answers come first and stay; the agent's own assumptions give way.
+		if len(list) >= factoryBriefDecisions {
+			break
+		}
 		answered[item.ID] = true
 		source := FactoryBriefAnswered
 		if item.Answer.Assumed {
@@ -612,6 +607,9 @@ func threadBriefWithAnswers(brief *FactoryBrief, decisions map[string]threadAnsw
 		})
 	}
 	for _, own := range out.Decisions {
+		if len(list) >= factoryBriefDecisions {
+			break
+		}
 		if answered[own.ID] {
 			continue
 		}

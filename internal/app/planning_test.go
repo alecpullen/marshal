@@ -419,7 +419,7 @@ func TestPlanningPrompt(t *testing.T) {
 		"factory_create_draft",
 		"A dry run needs the settings the card would fill in: config.repoId from factory_defaults and, when the project states no workspace, config.native true.",
 		"Leave config out of thread_ready unless the person chose something: the card uses the project's settings.",
-		"When it is refused because models or checks are missing, ask the person that one question with question.ask, then call it again.",
+		"When it is refused because models or checks are missing, ask the person that one question — with thread_ask when nobody is in the talk, and question.ask otherwise — then call it again.",
 		"Never end with a refused card and no question.",
 		"Give each plan a brief: the problem, what changes, what the person will notice, what is left out and the main risk, in plain words and without file names. List as decisions what you chose without asking.",
 		"Shaping a request",

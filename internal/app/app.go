@@ -1605,6 +1605,21 @@ func buildAgentRunnerWithLock(ctx context.Context, cfg config.Config, state *ses
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("register agent.steer: %w", err)
 	}
 	runner := agent.NewRunner(resolvedProvider, reg, pol, state, route.Preset.Model)
+	if fileTracker != nil {
+		runner.RecordHookWrite = func(paths []string) {
+			for _, p := range paths {
+				full := filepath.FromSlash(p)
+				if !filepath.IsAbs(full) {
+					full = filepath.Join(state.WorkingDir, full)
+				}
+				at := time.Now()
+				if info, err := os.Stat(full); err == nil {
+					at = info.ModTime()
+				}
+				_ = fileTracker.RecordWrite(full, at, filetrack.Actor{ID: "hook", Label: "a hook"})
+			}
+		}
+	}
 	runner.WriteGate = writeLock
 	// Send now: this is the conversation's ROOT/general runner, the one turn
 	// every operation beneath it belongs to, so it is the only runner built
@@ -3509,6 +3524,7 @@ func reloadAgentRuntime(ctx context.Context, cfg config.Config, rt *Runtime) err
 	if rt.State.Trusted() && len(cfg.Hooks.Entries) > 0 {
 		newRunner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
 	}
+	rt.configureHooks(newRunner, hooksReleased)
 	// Copy in-place fields. When the startup provider build failed there is
 	// no live runner to mutate — adopt the rebuilt one wholesale (mirroring
 	// the startRuntime hook wiring) so the session can recover via /connect

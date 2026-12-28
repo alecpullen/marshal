@@ -63,6 +63,9 @@ type conn struct {
 	title    string
 	api      *rpc.Conn
 	handlers connHandlers
+	// serverName is what this engine calls Marshal's MCP server for this
+	// agent: ThreadServer, or a name of its own for one that renames it.
+	serverName string
 
 	mu      sync.Mutex
 	session string // the session the engine is on, "" until it has one
@@ -77,7 +80,7 @@ type conn struct {
 // newConn starts reading t, which speaks the named agent's ACP, and answers
 // what it sends through h.
 func newConn(t rpc.Transport, title string, h connHandlers) *conn {
-	c := &conn{title: title, handlers: h}
+	c := &conn{title: title, handlers: h, serverName: ThreadServer}
 	c.api = rpc.NewConn(t, rpc.Handlers{Notify: c.notify, Request: c.request})
 	return c
 }
@@ -132,12 +135,12 @@ func (c *conn) newSession(ctx context.Context, cwd string, limits *Limits, serve
 	// Marshal did not name.
 	params := map[string]any{"cwd": dir, "mcpServers": []any{}}
 	if limits != nil {
-		if err := limits.sessionParams(kind, params); err != nil {
+		if err := limits.sessionParams(kind, c.serverName, params); err != nil {
 			return sessionResult{}, err
 		}
 	} else {
 		if server != nil {
-			server.serverParams(params)
+			server.serverParams(c.serverName, params)
 		}
 		if c.worker {
 			workerParams(kind, params)
@@ -167,12 +170,12 @@ func (c *conn) loadSession(ctx context.Context, id, cwd string, limits *Limits, 
 
 	params := map[string]any{"sessionId": id, "cwd": dir, "mcpServers": []any{}}
 	if limits != nil {
-		if err := limits.sessionParams(kind, params); err != nil {
+		if err := limits.sessionParams(kind, c.serverName, params); err != nil {
 			return sessionResult{}, err
 		}
 	} else {
 		if server != nil {
-			server.serverParams(params)
+			server.serverParams(c.serverName, params)
 		}
 		if c.worker {
 			workerParams(kind, params)

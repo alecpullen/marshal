@@ -34,6 +34,13 @@ type permits struct {
 	// known is the call as the transcript has described it so far. A request
 	// may carry only part of it.
 	known func(toolCallID string) (toolCall, bool)
+	// allowRead, when set, allows a read Marshal makes itself, without the
+	// session's rules or the person: Antigravity reading a tool's description
+	// in its own folder.
+	allowRead func(toolCall) bool
+	// adjustCall, when set, finishes reading the request's call after the
+	// known one is folded in: Antigravity names its MCP calls itself.
+	adjustCall func(toolCallUpdate, *toolCall)
 
 	auth *policy.Authorizer
 
@@ -165,6 +172,13 @@ func (p *permits) permission(ctx context.Context, raw json.RawMessage) (any, err
 		return refusePermission(req.Options), nil
 	}
 
+	// A read Marshal makes itself is allowed without asking.
+	if p.allowRead != nil && p.allowRead(call) {
+		if option, ok := optionOfKind(req.Options, "allow_once"); ok {
+			return selectPermission(option), nil
+		}
+	}
+
 	verdict := p.decide(ctx, call)
 	switch verdict.decision {
 	case policy.DecisionDeny:
@@ -231,6 +245,9 @@ func (p *permits) call(u toolCallUpdate) toolCall {
 		if _, diff := renderContent(u.Content); diff != "" {
 			call.Diff = diff
 		}
+	}
+	if p.adjustCall != nil {
+		p.adjustCall(u, &call)
 	}
 	return call
 }

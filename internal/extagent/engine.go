@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -151,9 +152,15 @@ type Engine struct {
 	agentMode string
 
 	// kind is the limits form the configured agent's catalog entry takes
-	// ("claude" for claude-agent-acp). Guarded by mu: ensure writes it and
-	// the connection's permission handler reads it.
+	// ("claude" for claude-agent-acp, "antigravity" for agy). Guarded by mu:
+	// ensure writes it and the connection's permission handler reads it.
 	kind string
+
+	// serverName is what this engine calls Marshal's MCP server for an agent
+	// that renames a client's server: "marshal-" and eight random hexadecimal
+	// digits, made once and used for the engine's whole life. Other agents are
+	// given ThreadServer.
+	serverName string
 
 	// stopCh carries the name of a tool a limited turn tried to use that is not
 	// Marshal's. stopped guards one stop per turn, and both are guarded by mu.
@@ -202,6 +209,7 @@ func New(d Deps, opts ...Option) *Engine {
 		now:         now,
 		log:         logger,
 		cancelBound: defaultCancelBound,
+		serverName:  newServerName(),
 	}
 	e.closedCtx, e.closedCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
@@ -217,7 +225,45 @@ func New(d Deps, opts ...Option) *Engine {
 		}
 		return tr.known(toolCallID)
 	})
+	e.permits.allowRead = e.antigravityReadAllowed
+	e.permits.adjustCall = e.adjustPermissionCall
 	return e
+}
+
+// adjustPermissionCall finishes reading an Antigravity permission request's
+// call: a foreign server's MCP call is titled with its server and tool, even
+// when the request itself carries only the agent's own title for it.
+func (e *Engine) adjustPermissionCall(u toolCallUpdate, call *toolCall) {
+	e.mu.Lock()
+	kind, server := e.kind, e.serverName
+	e.mu.Unlock()
+	if kind != "antigravity" {
+		return
+	}
+	name, title := antigravityCallName(u, server, call.Name)
+	if title == "" {
+		if tr := e.transcript(); tr != nil {
+			if known, ok := tr.known(u.ToolCallID); ok {
+				title = known.Title
+			}
+		}
+	}
+	if name != "" {
+		call.Name = name
+	}
+	if title != "" {
+		call.Title = title
+	}
+}
+
+// serverNameFor is what this engine calls Marshal's MCP server for an agent of
+// kind: a name of its own for Antigravity, which renames a client's server a
+// project or the person already has; ThreadServer for every other.
+func (e *Engine) serverNameFor(kind string) string {
+	if kind == "antigravity" {
+		return e.serverName
+	}
+	return ThreadServer
 }
 
 // Run runs one turn, then one more for each text queued while it ran.
@@ -393,6 +439,9 @@ func (e *Engine) ensure(ctx context.Context) error {
 		// take even with no server, and the reuse test below asks the same
 		// question on a worker's turn and a person's (hasWorkerForm).
 		kind = found.Limits
+		if kind == "" && found.ID == "antigravity" {
+			kind = "antigravity"
+		}
 	}
 
 	binding, ok, err := e.load()
@@ -487,6 +536,7 @@ func (e *Engine) ensure(ctx context.Context) error {
 	}
 	c := newConn(transport, title, e.handlers())
 	c.worker = worker
+	c.serverName = e.serverNameFor(kind)
 
 	// initialize is bounded by the engine's own lifetime as well as its caller:
 	// a close aborts it, rather than waiting out the 60-second bound with a
@@ -915,6 +965,7 @@ func (e *Engine) turn(ctx context.Context, text string) (turnOutcome, error) {
 	e.mu.Lock()
 	tr.kind = e.kind
 	e.mu.Unlock()
+	tr.serverName = e.serverNameFor(tr.kind)
 	tr.limited = e.deps.Limits != nil
 	tr.marshal = tr.limited || e.deps.Server != nil
 	if tr.limited {
@@ -1558,14 +1609,7 @@ func (e *Engine) limitedPermission(raw json.RawMessage) (any, error) {
 	e.mu.Lock()
 	kind := e.kind
 	e.mu.Unlock()
-	name := toolName(kind, req.ToolCall.Meta)
-	if name == "" {
-		if tr := e.transcript(); tr != nil {
-			if call, ok := tr.known(req.ToolCall.ToolCallID); ok {
-				name = call.Name
-			}
-		}
-	}
+	name := e.permissionToolName(kind, req.ToolCall)
 	if marshalTool(name) {
 		if option, ok := optionOfKind(req.Options, "allow_once"); ok {
 			return selectPermission(option), nil
@@ -1574,6 +1618,27 @@ func (e *Engine) limitedPermission(raw json.RawMessage) (any, error) {
 	}
 	e.stopForTool(name)
 	return refusePermission(req.Options), nil
+}
+
+// permissionToolName is the name the permission request's tool call carries
+// for an agent of kind: from the adapter's _meta for Claude, from the update's
+// own name and rawInput for Antigravity, and from what the transcript knows
+// otherwise.
+func (e *Engine) permissionToolName(kind string, tc toolCallUpdate) string {
+	if name := toolName(kind, tc.Meta); name != "" {
+		return name
+	}
+	current := ""
+	if tr := e.transcript(); tr != nil {
+		if call, ok := tr.known(tc.ToolCallID); ok {
+			current = call.Name
+		}
+	}
+	if kind == "antigravity" {
+		name, _ := antigravityCallName(tc, e.serverName, current)
+		return name
+	}
+	return current
 }
 
 // marshalPermission answers a permission request for one of Marshal's own
@@ -1589,14 +1654,7 @@ func (e *Engine) marshalPermission(raw json.RawMessage) (any, bool) {
 	e.mu.Lock()
 	kind := e.kind
 	e.mu.Unlock()
-	name := toolName(kind, req.ToolCall.Meta)
-	if name == "" {
-		if tr := e.transcript(); tr != nil {
-			if call, ok := tr.known(req.ToolCall.ToolCallID); ok {
-				name = call.Name
-			}
-		}
-	}
+	name := e.permissionToolName(kind, req.ToolCall)
 	if !marshalTool(name) {
 		return nil, false
 	}
@@ -1604,6 +1662,59 @@ func (e *Engine) marshalPermission(raw json.RawMessage) (any, bool) {
 		return selectPermission(option), true
 	}
 	return cancelledPermission(), true
+}
+
+// antigravityReadAllowed reports whether call is a read of the file that
+// describes one of Marshal's tools to Antigravity: exactly one location,
+// inside the folder Marshal gave the agent for its server's tool descriptions,
+// and not through a symbolic link.
+func (e *Engine) antigravityReadAllowed(call toolCall) bool {
+	if call.Kind != "read" || len(call.Paths) != 1 {
+		return false
+	}
+	e.mu.Lock()
+	kind, cfg, name := e.kind, e.cfg, e.serverName
+	e.mu.Unlock()
+	if kind != "antigravity" || cfg.Dir == "" {
+		return false
+	}
+	base := filepath.Join(cfg.Dir, ".gemini", "antigravity-cli", "mcp", name)
+	return pathInsideWithoutLinks(base, call.Paths[0])
+}
+
+// pathInsideWithoutLinks reports whether path is inside base and every part
+// from base down to path is a real folder or file, not a symbolic link.
+func pathInsideWithoutLinks(base, path string) bool {
+	if path == "" || !filepath.IsAbs(base) || !filepath.IsAbs(path) {
+		return false
+	}
+	clean := filepath.Clean(path)
+	rel, err := filepath.Rel(base, clean)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	parts := []string{base}
+	cur := base
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		parts = append(parts, cur)
+	}
+	for _, p := range parts {
+		info, err := os.Lstat(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // noticeOnce writes a system message into the session unless the same sentence

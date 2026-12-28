@@ -36,14 +36,16 @@ const marshalStudioToolPrefix = "mcp.marshal-studio."
 
 // serverParams adds the one MCP server an ordinary session is given to a
 // session/new or session/load call's params, and no _meta: the agent keeps its
-// own tools, and only the server is Marshal's.
-func (s *Server) serverParams(params map[string]any) {
+// own tools, and only the server is Marshal's. serverName is what this engine
+// calls the server: ThreadServer for most agents, a name of its own for one
+// that renames a client's server.
+func (s *Server) serverParams(serverName string, params map[string]any) {
 	args := s.Args
 	if args == nil {
 		args = []string{}
 	}
 	params["mcpServers"] = []any{map[string]any{
-		"name": ThreadServer, "command": s.Command, "args": args, "env": []any{},
+		"name": serverName, "command": s.Command, "args": args, "env": []any{},
 	}}
 }
 

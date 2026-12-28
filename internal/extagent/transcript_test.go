@@ -382,6 +382,71 @@ func TestRawInputCommandReadsCommandLine(t *testing.T) {
 	}
 }
 
+// TestMarshalsToolIsKnownForAntigravity: an Antigravity MCP call is read from
+// the update's own name and rawInput, with the exact body the trial saw.
+func TestMarshalsToolIsKnownForAntigravity(t *testing.T) {
+	f := newFixture(t)
+	f.tr.kind = "antigravity"
+	f.tr.serverName = "marshal"
+	f.tr.marshal = true
+	f.update(t, map[string]any{
+		"sessionUpdate": "tool_call",
+		"toolCallId":    "c1",
+		"name":          "call_mcp_tool",
+		"kind":          "execute",
+		"title":         "Call tool",
+		"rawInput": map[string]any{
+			"Arguments":  map[string]any{},
+			"ServerName": "marshal",
+			"ToolName":   "marshal_probe",
+		},
+	})
+
+	active := f.st.ActiveToolCalls()
+	if len(active) != 1 {
+		t.Fatalf("%d active calls, want 1", len(active))
+	}
+	if active[0].Name != "marshal_probe" {
+		t.Fatalf("active call name = %q, want marshal_probe", active[0].Name)
+	}
+	f.endCall(t, "c1", "completed", nil)
+	log := f.st.AuditLog()
+	if len(log) != 1 || log[0].ToolName != "marshal_probe" {
+		t.Fatalf("audit rows = %+v, want one marshal_probe row", log)
+	}
+}
+
+// TestAntigravityStepsAreThePlan: update_steps carries the agent's own list,
+// shown as the session's plan, with done read as completed.
+func TestAntigravityStepsAreThePlan(t *testing.T) {
+	f := newFixture(t)
+	f.tr.kind = "antigravity"
+	f.update(t, map[string]any{
+		"sessionUpdate": "update_steps",
+		"steps": []any{
+			map[string]any{"status": "done", "title": "One"},
+			map[string]any{"status": "in_progress", "title": "Two"},
+			map[string]any{"status": "pending", "title": "Three"},
+		},
+	})
+	want := []struct {
+		id, content, status string
+	}{
+		{"0", "One", "completed"},
+		{"1", "Two", "in_progress"},
+		{"2", "Three", "pending"},
+	}
+	todos := f.st.Todos()
+	if len(todos) != len(want) {
+		t.Fatalf("%d todos, want %d: %+v", len(todos), len(want), todos)
+	}
+	for i, w := range want {
+		if todos[i].ID != w.id || todos[i].Content != w.content || todos[i].Status != w.status {
+			t.Errorf("todo %d = %+v, want %+v", i, todos[i], w)
+		}
+	}
+}
+
 // TestAPlanBecomesTodos: the agent's plan is the session's task list.
 func TestAPlanBecomesTodos(t *testing.T) {
 	f := newFixture(t)

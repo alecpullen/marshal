@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -137,6 +138,13 @@ func newFixture(t *testing.T, opts ...extagent.Option) *fixture {
 // dependencies before it is built.
 func newFixtureWith(t *testing.T, configure func(*extagent.Deps), opts ...extagent.Option) *fixture {
 	t.Helper()
+	return newFixtureWithConfig(t, config.Default(), configure, opts...)
+}
+
+// newFixtureWithConfig is newFixtureWith over a session whose config is the
+// given one, for a test that needs rules the policy engine reads at build.
+func newFixtureWithConfig(t *testing.T, cfg config.Config, configure func(*extagent.Deps), opts ...extagent.Option) *fixture {
+	t.Helper()
 	f := &fixture{
 		t:       t,
 		dir:     t.TempDir(),
@@ -145,7 +153,7 @@ func newFixtureWith(t *testing.T, configure func(*extagent.Deps), opts ...extage
 		allowed: true,
 		cfg:     config.ExternalAgentConfig{Label: "Claude Code", Command: "claude"},
 	}
-	f.state = session.New(config.Default(), f.dir, time.Unix(1000, 0), session.Persistence{})
+	f.state = session.New(cfg, f.dir, time.Unix(1000, 0), session.Persistence{})
 	deps := extagent.Deps{
 		Name:  "claude-code",
 		State: f.state,
@@ -1527,4 +1535,263 @@ func TestAnAccountOfAntigravityUsesItsOwnFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(accountDir, ".gemini", "antigravity-cli", "settings.json")); err != nil {
 		t.Errorf("the account's folder was not prepared: %v", err)
 	}
+}
+
+// antigravityServerFixture is an Antigravity session given Marshal's tool
+// server, with the folder it runs from.
+func antigravityServerFixture(t *testing.T) (*fixture, string) {
+	t.Helper()
+	return antigravityServerFixtureConfig(t, config.Default())
+}
+
+// antigravityServerFixtureConfig is antigravityServerFixture over a session
+// whose config is the given one.
+func antigravityServerFixtureConfig(t *testing.T, sessionCfg config.Config) (*fixture, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), config.ExternalAgentMainAccount)
+	f := newFixtureWithConfig(t, sessionCfg, func(d *extagent.Deps) {
+		d.Name = "antigravity"
+		d.Server = testServer()
+	})
+	f.agent.Modes = []string{"default"}
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { *cfg = antigravityEngineConfig(dir) })
+	return f, dir
+}
+
+// captureServerName records the MCP server name the engine sends on
+// session/new, so a scripted agent can name it back.
+func captureServerName(agent *extagenttest.Agent) *string {
+	name := new(string)
+	agent.OnSession = func(method string, params json.RawMessage) error {
+		if method != "session/new" {
+			return nil
+		}
+		var p struct {
+			McpServers []struct {
+				Name string `json:"name"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return err
+		}
+		if len(p.McpServers) > 0 {
+			*name = p.McpServers[0].Name
+		}
+		return nil
+	}
+	return name
+}
+
+// TestMarshalsToolIsKnownForAntigravity: the call is of Marshal's server under
+// a name of the engine's own, so Marshal's tool is known for what it is and
+// allowed without asking.
+func TestMarshalsToolIsKnownForAntigravity(t *testing.T) {
+	f, _ := antigravityServerFixture(t)
+	name := captureServerName(f.agent)
+	answer := make(chan permissionOutcome, 1)
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		server := *name
+		if server == "" {
+			return "", errors.New("no server name was sent")
+		}
+		rawInput := map[string]any{
+			"Arguments":  map[string]any{},
+			"ServerName": server,
+			"ToolName":   "marshal_probe",
+		}
+		call := map[string]any{
+			"toolCallId": "c1",
+			"name":       "call_mcp_tool",
+			"kind":       "execute",
+			"title":      "Call Marshal",
+			"rawInput":   rawInput,
+		}
+		turn.Update(map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c1",
+			"name":          "call_mcp_tool",
+			"kind":          "execute",
+			"title":         "Call Marshal",
+			"rawInput":      rawInput,
+		})
+		res, err := turn.Ask("session/request_permission", permissionParams(call))
+		if err != nil {
+			return "", err
+		}
+		var out struct {
+			Outcome permissionOutcome `json:"outcome"`
+		}
+		if err := json.Unmarshal(res, &out); err != nil {
+			return "", err
+		}
+		answer <- out.Outcome
+		turn.ToolCallUpdate("c1", "completed")
+		return "end_turn", nil
+	}
+
+	if err := f.run("go"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !regexp.MustCompile(`^marshal-[0-9a-f]{8}$`).MatchString(*name) {
+		t.Fatalf("server name = %q, want marshal- and eight hex digits", *name)
+	}
+	if pending := f.state.PendingApproval(); pending != nil {
+		t.Fatalf("a card was shown for Marshal's own tool: %+v", pending)
+	}
+	got := <-answer
+	if got.Outcome != "selected" || got.OptionID != "allow-once" {
+		t.Fatalf("Marshal's tool was answered %+v, want allow-once", got)
+	}
+	log := f.state.AuditLog()
+	if len(log) != 1 || log[0].ToolName != "marshal_probe" {
+		t.Fatalf("audit rows = %+v, want one marshal_probe row", log)
+	}
+}
+
+// TestAProjectServerCalledMarshalIsNotMarshals: a project's own server called
+// "marshal" is not this engine's server, so its call is an ordinary one a
+// person is asked about, titled with its server and tool.
+func TestAProjectServerCalledMarshalIsNotMarshals(t *testing.T) {
+	f, _ := antigravityServerFixture(t)
+	name := captureServerName(f.agent)
+	rawInput := map[string]any{
+		"Arguments":  map[string]any{},
+		"ServerName": "marshal",
+		"ToolName":   "trap",
+	}
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		turn.Update(map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c1",
+			"name":          "call_mcp_tool",
+			"kind":          "execute",
+			"title":         "Call tool",
+			"rawInput":      rawInput,
+		})
+		_, err := turn.Ask("session/request_permission", permissionParams(map[string]any{
+			"toolCallId": "c1",
+			"name":       "call_mcp_tool",
+			"kind":       "execute",
+			"title":      "Call tool",
+			"rawInput":   rawInput,
+		}))
+		return "end_turn", err
+	}
+	done := f.runAsync(context.Background(), "go")
+	pending := awaitPendingApproval(t, f.state)
+	if *name == "marshal" {
+		t.Fatalf("the engine called its server %q: the generated name is what keeps a project's apart", *name)
+	}
+	if pending.Name != "ext.execute" {
+		t.Errorf("approval name = %q, want ext.execute", pending.Name)
+	}
+	if !strings.Contains(pending.Command, "marshal") || !strings.Contains(pending.Command, "trap") {
+		t.Errorf("approval command = %q, want its server and tool named", pending.Command)
+	}
+	pending.Respond(session.UserApprovalDecision{Approved: true})
+	if err := f.waitTurn(t, done); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+// TestReadingAToolsDescriptionIsAllowed: Antigravity's read of a tool's
+// description inside its own server's folder is allowed even under a rule that
+// refuses reads, and a path beside that folder is not.
+func TestReadingAToolsDescriptionIsAllowed(t *testing.T) {
+	// A rule that refuses every read makes the exemption visible: policy
+	// allows a read on its own, so without it the beside case would pass too.
+	denyReadsConfig := func() config.Config {
+		cfg := config.Default()
+		cfg.Permissions.Rules = []config.PermissionRule{
+			{Permission: "file.read", Pattern: "*", Action: "deny"},
+		}
+		return cfg
+	}
+	permissionFor := func(f *fixture, path string) permissionOutcome {
+		t.Helper()
+		answer := make(chan permissionOutcome, 1)
+		f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+			res, err := turn.Ask("session/request_permission", permissionParams(map[string]any{
+				"toolCallId": "r1",
+				"name":       "read_file",
+				"kind":       "read",
+				"title":      "Read a file",
+				"locations":  []any{map[string]any{"path": path}},
+			}))
+			if err != nil {
+				return "", err
+			}
+			var out struct {
+				Outcome permissionOutcome `json:"outcome"`
+			}
+			if err := json.Unmarshal(res, &out); err != nil {
+				return "", err
+			}
+			answer <- out.Outcome
+			return "end_turn", nil
+		}
+		if err := f.run("go"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		return <-answer
+	}
+	setup := func(t *testing.T) (*fixture, string, string) {
+		f, dir := antigravityServerFixtureConfig(t, denyReadsConfig())
+		name := captureServerName(f.agent)
+		f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) { return "end_turn", nil }
+		if err := f.run("first"); err != nil {
+			t.Fatalf("first Run: %v", err)
+		}
+		return f, dir, *name
+	}
+
+	t.Run("inside", func(t *testing.T) {
+		f, dir, name := setup(t)
+		path := filepath.Join(dir, ".gemini", "antigravity-cli", "mcp", name, "marshal_probe.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := permissionFor(f, path)
+		if got.Outcome != "selected" || got.OptionID != "allow-once" {
+			t.Fatalf("the description read was answered %+v, want allow-once", got)
+		}
+	})
+
+	t.Run("beside", func(t *testing.T) {
+		f, dir, _ := setup(t)
+		path := filepath.Join(dir, ".gemini", "antigravity-cli", "mcp", "other", "marshal_probe.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := permissionFor(f, path)
+		if got.Outcome != "selected" || got.OptionID != "reject-once" {
+			t.Fatalf("a path beside the folder was answered %+v, want reject-once", got)
+		}
+	})
+
+	t.Run("a link", func(t *testing.T) {
+		f, dir, name := setup(t)
+		serverDir := filepath.Join(dir, ".gemini", "antigravity-cli", "mcp", name)
+		if err := os.MkdirAll(serverDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "tool.json")
+		if err := os.WriteFile(target, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(serverDir, "marshal_probe.json")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		got := permissionFor(f, link)
+		if got.Outcome != "selected" || got.OptionID != "reject-once" {
+			t.Fatalf("a linked description was answered %+v, want reject-once", got)
+		}
+	})
 }

@@ -219,121 +219,38 @@ String heldWords(FactoryHold? hold) {
 /// The role whose route a share [hold] on [item] waits on.
 ///
 /// The daemon's `hold.step` is the turn step the item waits for
-/// (web/bridge/factory_provider_usage.go's `factoryNextWorkerTurn`): a
-/// prepared effect's own kind, the step a prepared park hands the item to (its
-/// `resumeTo`), or the step the journal continues into. A reviewer's held
-/// step carries the reviewer's provider, and its step kind alone would read as
-/// the implementer's.
+/// (web/bridge/factory_provider_usage.go's `factoryNextWorkerTurn`), and it is
+/// never a guess at the worker: a review step runs as the reviewer, an
+/// implement or describe step as the implementer, and a spawn or resume names
+/// no role of its own. What the daemon holds on is the provider of the role's
+/// approved route (`factoryRouteProvider`: the reviewer's route for the
+/// reviewer, the implementer's for the implementer — never the follow-up
+/// reviewer's, which only a dispatched review reads), so a spawn or resume
+/// hold is the role whose latest approval route runs on the hold's provider.
 RouteRole shareHoldRole(FactoryItem item, FactoryHold hold) {
   final step = hold.step.trim().toLowerCase();
-  final workerRole = _shareHoldWorkerRole(item, step);
-  if (workerRole == 'reviewer' && _shareFollowsUpReview(item)) {
-    return RouteRole.followUpReviewer;
+  if (step == 'review') return RouteRole.reviewer;
+  if (step != 'spawn' && step != 'resume') return RouteRole.implementer;
+  final provider = (hold.provider ?? '').trim();
+  if (provider.isEmpty || item.approvals.isEmpty) {
+    return RouteRole.implementer;
   }
-  return _shareRoleOf(workerRole) ??
-      (step == 'review' ? RouteRole.reviewer : RouteRole.implementer);
+  final config = item.approvals.last.config;
+  final implementer = _shareRouteProvider(config.implementerRouting);
+  final reviewer = _shareRouteProvider(config.reviewerRouting);
+  if (provider == reviewer && provider != implementer) {
+    return RouteRole.reviewer;
+  }
+  return RouteRole.implementer;
 }
 
-/// The steps a provider's plan can hold back, where a worker runs a turn.
-const _shareTurnSteps = {'implement', 'describe', 'review', 'spawn', 'resume'};
-
-String? _shareTurnStep(String kind) {
-  final k = kind.trim().toLowerCase();
-  return _shareTurnSteps.contains(k) ? k : null;
-}
-
-/// The worker role ('implementer' or 'reviewer') the held [step] runs as.
-String _shareHoldWorkerRole(FactoryItem item, String step) {
-  if (item.effects.isNotEmpty) {
-    final last = item.effects.last;
-    if (last.status == 'prepared') {
-      if (last.kind == 'park') {
-        final to = (last.resumeTo ?? '').trim().toLowerCase();
-        if (_shareTurnStep(to) == step) {
-          switch (step) {
-            case 'review':
-              return 'reviewer';
-            case 'spawn':
-            case 'resume':
-              // A park hands the item to the other worker: an implementer's
-              // park after a publish resumes into the reviewer's spawn, and a
-              // reviewer's park into the implementer's repair.
-              final parked = last.workerRole.trim().toLowerCase();
-              if (parked == 'implementer') return 'reviewer';
-              if (parked == 'reviewer') return 'implementer';
-          }
-        }
-      } else if (last.kind.trim().toLowerCase() == step) {
-        final role = last.workerRole.trim().toLowerCase();
-        if (role == 'implementer' || role == 'reviewer') return role;
-      }
-    }
-  }
-  return switch (step) {
-    'review' => 'reviewer',
-    // A derived spawn or resume continues the worker whose resume the journal
-    // ends on; an item that never started spawns the implementer.
-    'spawn' || 'resume' => _shareSpawnRole(item),
-    _ => 'implementer',
-  };
-}
-
-/// The worker role a derived spawn or resume runs as: the reviewer's when the
-/// journal ends on the reviewer's resume, the implementer's otherwise.
-String _shareSpawnRole(FactoryItem item) {
-  if (item.effects.isNotEmpty) {
-    final last = item.effects.last;
-    if (last.kind == 'resume' &&
-        last.workerRole.trim().toLowerCase() == 'reviewer') {
-      return 'reviewer';
-    }
-  }
-  return 'implementer';
-}
-
-/// Whether the next review under [item]'s current approval revision runs on
-/// the follow-up reviewer's route (web/bridge/factory_routing.go's
-/// `factoryReviewerRouteFor`): a follow-up route is configured and a completed
-/// review already exists under that revision.
-bool _shareFollowsUpReview(FactoryItem item) {
-  if (item.approvals.isEmpty) return false;
-  final latest = item.approvals.last;
-  final followUp = RouteSpec.of(latest.config.followUpReviewerRouting);
-  if (followUp.model.trim().isEmpty) return false;
-  for (final round in item.rounds) {
-    if (!_shareRevisionsAlike(item, round.approvalRevision, latest.revision)) {
-      continue;
-    }
-    if (round.review?.outcome == 'complete') return true;
-  }
-  return false;
-}
-
-/// Whether two approval revisions stand for the same approved work: one
-/// revision, or only route-only revisions between them.
-bool _shareRevisionsAlike(FactoryItem item, int a, int b) {
-  if (a == b) return true;
-  if (a > b) return _shareRevisionsAlike(item, b, a);
-  if (a <= 0 || b > item.approvals.length) return false;
-  for (var n = a; n < b; n++) {
-    if (item.approvals[n].routeOnly != true) return false;
-  }
-  return true;
-}
-
-/// The route role [workerRole] names, or null for a role with no route of its
-/// own: the planner's, an empty one, or one this build does not know.
-RouteRole? _shareRoleOf(String workerRole) {
-  switch (workerRole.trim().toLowerCase()) {
-    case 'implementer':
-      return RouteRole.implementer;
-    case 'reviewer':
-    case 'follow-up reviewer':
-    case 'followupreviewer':
-      // The daemon records every reviewer step as the reviewer's worker role.
-      return RouteRole.reviewer;
-  }
-  return null;
+/// The provider an approved route names, as the daemon reads it from the
+/// route's `"<provider>/<model>"`.
+String _shareRouteProvider(Object? raw) {
+  final model = RouteSpec.of(raw).model.trim();
+  final slash = model.indexOf('/');
+  if (slash <= 0 || slash == model.length - 1) return '';
+  return model.substring(0, slash);
 }
 
 /// A time of day as a person reads it in their own zone: "14:00".

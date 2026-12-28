@@ -2855,25 +2855,63 @@ void main() {
       });
     }
 
-    // A reviewer's held spawn carries the reviewer's provider, though the step
-    // kind alone would read as the implementer's.
+    FactoryHold holdFor(String step, String provider) => FactoryHold(
+      reason: 'provider_limit',
+      step: step,
+      provider: provider,
+      until: '2026-12-30T00:00:00Z',
+      share: true,
+    );
+    FactoryApproval approval({
+      String implementer = 'ollama-cloud/qwen',
+      String reviewer = 'anthropic/claude-x',
+      String followUp = '',
+    }) => FactoryApproval.fromJson({
+      ...factoryApproval().toJson(),
+      'config': {
+        ...factoryApproval().config.toJson(),
+        'implementerRouting': {'model': implementer},
+        'reviewerRouting': {'model': reviewer},
+        'followUpReviewerRouting': followUp.isEmpty
+            ? null
+            : {'model': followUp},
+      },
+    });
+    final routed = itemWith(effect(), approvals: [approval()]);
+
+    // The daemon holds a reviewer's spawn on the reviewer's route provider,
+    // and an implementer's spawn on the implementer's.
     expect(
-      shareHoldRole(itemWith(effect()), shareHold('spawn')),
+      shareHoldRole(routed, holdFor('spawn', 'anthropic')),
       RouteRole.reviewer,
     );
-    // A prepared park's step is the step it hands the item to (its resumeTo):
-    // an implementer park after a publish resumes into the reviewer's spawn.
+    expect(
+      shareHoldRole(routed, holdFor('spawn', 'ollama-cloud')),
+      RouteRole.implementer,
+    );
+    expect(
+      shareHoldRole(routed, holdFor('resume', 'anthropic')),
+      RouteRole.reviewer,
+    );
+    // A prepared park is read through the destination step's provider too: a
+    // reviewer provider is the reviewer's turn, whatever the park's own role.
     expect(
       shareHoldRole(
-        itemWith(effect(kind: 'park', role: 'implementer', resumeTo: 'spawn')),
-        shareHold('spawn'),
+        itemWith(
+          effect(kind: 'park', role: 'implementer', resumeTo: 'spawn'),
+          approvals: [approval()],
+        ),
+        holdFor('spawn', 'anthropic'),
       ),
       RouteRole.reviewer,
     );
     expect(
       shareHoldRole(
-        itemWith(effect(kind: 'park', role: 'reviewer', resumeTo: 'implement')),
-        shareHold('implement'),
+        itemWith(
+          effect(kind: 'park', role: 'reviewer', resumeTo: 'implement'),
+          approvals: [approval()],
+        ),
+        holdFor('implement', 'ollama-cloud'),
       ),
       RouteRole.implementer,
     );
@@ -2882,19 +2920,14 @@ void main() {
       shareHoldRole(itemWith(null), shareHold('review')),
       RouteRole.reviewer,
     );
+    // No approval to match against leaves the step's own worker: implementer.
     expect(
-      shareHoldRole(itemWith(effect(role: 'implementer')), shareHold('spawn')),
+      shareHoldRole(itemWith(effect()), holdFor('spawn', 'anthropic')),
       RouteRole.implementer,
     );
-    // A follow-up review runs on the follow-up route once a completed review
-    // exists under the approval revision and that route is configured.
-    final approval = FactoryApproval.fromJson({
-      ...factoryApproval().toJson(),
-      'config': {
-        ...factoryApproval().config.toJson(),
-        'followUpReviewerRouting': {'model': 'ollama-cloud/kimi-k3'},
-      },
-    });
+    // The hold is on the reviewer's route even after a completed review with a
+    // follow-up route configured: the daemon only reads the follow-up route
+    // when it dispatches a review, never when it computes the hold.
     final reviewed = FactoryRound.fromJson({
       ...factoryRound().toJson(),
       'number': 1,
@@ -2913,15 +2946,11 @@ void main() {
     });
     expect(
       shareHoldRole(
-        itemWith(null, approvals: [approval], rounds: [reviewed]),
-        shareHold('review'),
-      ),
-      RouteRole.followUpReviewer,
-    );
-    // Without the follow-up route configured the reviewer's own route stands.
-    expect(
-      shareHoldRole(
-        itemWith(null, approvals: [factoryApproval()], rounds: [reviewed]),
+        itemWith(
+          null,
+          approvals: [approval(followUp: 'ollama-cloud/kimi-k3')],
+          rounds: [reviewed],
+        ),
         shareHold('review'),
       ),
       RouteRole.reviewer,

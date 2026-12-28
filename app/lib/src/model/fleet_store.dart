@@ -718,6 +718,7 @@ class FleetStore extends ChangeNotifier {
       }),
       gaps: stream.gaps.listen((_) {
         if (_disposed || !_isCurrentOwner(owner)) return;
+        _missed(owner.name);
         unawaited(refresh(owner.name));
       }),
       state: stream.state,
@@ -750,8 +751,26 @@ class FleetStore extends ChangeNotifier {
     wiring.streamState = now;
     if ((now == StreamState.live && before != StreamState.live) ||
         (now == StreamState.stopped && (wiring.bootstrap?.isActive ?? false))) {
+      if (now == StreamState.live) {
+        if (wiring.wasLive) _missed(host);
+        wiring.wasLive = true;
+      }
       unawaited(refresh(host));
     }
+  }
+
+  /// The stream may have lost deltas that only say to read something again.
+  /// The snapshot does not carry what those name, so each is treated as having
+  /// moved.
+  void _missed(String host) {
+    _state(host)
+      ..threadsSeq += 1
+      ..marshalWatchSeq += 1
+      ..schedulesSeq += 1;
+    for (final listener in [..._schedulesListeners]) {
+      listener(host);
+    }
+    notifyListeners();
   }
 
   /// Applies one event from [host]'s stream.
@@ -1373,7 +1392,8 @@ class _HostState {
 /// The listeners one host's stream has in the store.
 class _HostWiring {
   _HostWiring({required this.events, required this.gaps, required this.state})
-    : streamState = state.value;
+    : streamState = state.value,
+      wasLive = state.value == StreamState.live;
 
   final StreamSubscription<StreamEvent> events;
   final StreamSubscription<void> gaps;
@@ -1384,6 +1404,9 @@ class _HostWiring {
 
   /// The stream's state as of the last notification.
   StreamState streamState;
+
+  /// Whether the stream has been live, so that the next time is a return.
+  bool wasLive;
 
   /// Fallback for a fleet stream that has not sent its first line.
   Timer? bootstrap;

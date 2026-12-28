@@ -176,6 +176,26 @@ func TestSSEOverflowSendsNudge(t *testing.T) {
 	}
 }
 
+// A daemon that restarted numbers its stream afresh. A page that comes back
+// with its old position must be told to start over, and must then get every
+// live event, although their ids are lower than the position it brought.
+func TestSSEPositionAheadOfTheLogStartsOver(t *testing.T) {
+	l := NewEventLog()
+	if _, err := l.Append("s1", map[string]any{"n": 1}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	_, rd, _ := startSSE(t, l, "/api/events?sessionId=s1&lastEventId=5000")
+	if ev := readSSEEvent(t, rd); ev.data != `{"type":"replay_overflow"}` {
+		t.Fatalf("first event = %+v, want the nudge", ev)
+	}
+	if _, err := l.Append("s1", map[string]any{"n": 2}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if ev := readSSEEvent(t, rd); ev.id != "2" {
+		t.Fatalf("live event = %+v, want id 2", ev)
+	}
+}
+
 func TestSSEHeartbeat(t *testing.T) {
 	l := NewEventLog()
 	l.HeartbeatInterval = 20 * time.Millisecond

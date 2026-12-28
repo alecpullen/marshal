@@ -50,8 +50,8 @@ void main() {
     String? id = 't-1',
     bool fresh = true,
   }) => jsonEncode({
-    if (host != null) 'host': host,
-    if (id != null) 'thread': id,
+    'host': ?host,
+    'thread': ?id,
     'new': id == null,
     'at': marshalNow
         .subtract(

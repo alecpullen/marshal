@@ -62,21 +62,20 @@ class TalkPlaceHost extends StatelessWidget {
           // there, it opens on what the bare place opens on (marshal-page P1
           // to P4); while those threads are still being read, it says so.
           if (split) {
-            final next = desk.returning.destination();
-            if (next != null && navigation.replace != null) {
+            final replace = navigation.replace;
+            final next = replace == null ? null : desk.returning.destination();
+            if (replace != null && next != null) {
               WidgetsBinding.instance.addPostFrameCallback(
-                (_) => navigation.replace!(next),
+                (_) => replace(next),
               );
               return const SizedBox.shrink();
             }
             return SplitFrame(
               list: list,
-              page: next != null
-                  ? const SizedBox.shrink()
-                  : const Padding(
-                      padding: EdgeInsets.all(Layout.pageSide),
-                      child: StateMessage.loading(),
-                    ),
+              page: const Padding(
+                padding: EdgeInsets.all(Layout.pageSide),
+                child: StateMessage.loading(),
+              ),
             );
           }
           final compact = MediaQuery.sizeOf(context).width < Layout.narrow;

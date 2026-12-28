@@ -443,11 +443,13 @@ Below `Layout.narrow` there is no panel: the Studio is a phone app (D15–D18).
   an item's page has) and *Factory controls* (a sheet of the present choices),
   and is left
   out when there are none. Holding a queued row offers its moves.
-- **Marshal** opens on Factory watch, with the list of threads beside it where
-  there is room and at `/marshal/threads` on a phone. A thread, an earlier talk
-  and a thread's documents are pushed, usually with the tab bar; its bar has
-  *New thread* and, on Factory watch, *Threads* (with a count while threads
-  wait).
+- **Marshal** opens on the last page open on this device when it is less than 30
+  minutes old, and a new thread otherwise (marshal-page P1 to P5). The list of
+  threads stands beside it where there is room, and at `/marshal/threads` on a
+  phone; the Marshal tab pressed again and Back from a thread open the list. A
+  thread, Factory watch, an earlier talk and a thread's documents are pushed,
+  usually with the tab bar; its bar has *New thread* and, on Factory watch,
+  *Threads* (with a count while threads wait).
 - A work item, an agent, Settings, Library and Automations are pushed
   over the tabs, with a way back and no tab bar. A project's composer keeps the
   bar. Settings' sections are one menu beside the host switcher.

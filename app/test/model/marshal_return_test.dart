@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/marshal_return.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/threads_model.dart';

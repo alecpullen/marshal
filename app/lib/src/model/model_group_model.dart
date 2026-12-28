@@ -8,6 +8,14 @@ import '../client/contract.g.dart';
 import 'inference_model.dart';
 import 'model_words.dart';
 
+export '../client/contract.g.dart'
+    show
+        FactoryGroupModel,
+        FactoryModelGroup,
+        FactoryPoolGroup,
+        ModelMatch,
+        ModelMatches;
+
 /// One provider's place in a group, as the page shows it.
 @immutable
 class GroupMember {
@@ -81,17 +89,15 @@ typedef MatchRow = ({
 /// Why [match] may be the same model as [asked], in one line.
 String matchWords(ModelMatch match, String asked) {
   final model = match.model;
-  final name =
-      (match.name ?? '').trim().isNotEmpty
-          ? match.name!.trim()
-          : modelDisplayName(modelName(model));
+  final name = (match.name ?? '').trim().isNotEmpty
+      ? match.name!.trim()
+      : modelDisplayName(modelName(model));
   final build = (match.build ?? '').trim();
   final differs = match.differs ?? const <String>[];
-  final shownBuild =
-      build.isNotEmpty
-          ? build
-          : differs.where((part) => RegExp(r'^\d').hasMatch(part)).firstOrNull ??
-              '';
+  final shownBuild = build.isNotEmpty
+      ? build
+      : differs.where((part) => RegExp(r'^\d').hasMatch(part)).firstOrNull ??
+            '';
   switch (match.match) {
     case 'build':
       return 'Same build: the provider calls it '
@@ -103,11 +109,10 @@ String matchWords(ModelMatch match, String asked) {
           ? 'Another build'
           : 'Another build, $shownBuild';
     case 'variant':
-      final word =
-          differs
-              .where((part) => !RegExp(r'^\d').hasMatch(part))
-              .join(' ')
-              .trim();
+      final word = differs
+          .where((part) => !RegExp(r'^\d').hasMatch(part))
+          .join(' ')
+          .trim();
       final version = word.isEmpty ? 'fast' : word;
       return build.isEmpty
           ? 'The $version version'
@@ -150,13 +155,14 @@ List<MatchRow> matchRows(
   }
   final indexed = rows.indexed.toList()
     ..sort((a, b) {
-      final rank = _matchRank(
-        matches.matches.firstWhere((m) => m.model == a.$2.model).match,
-      ).compareTo(
-        _matchRank(
-          matches.matches.firstWhere((m) => m.model == b.$2.model).match,
-        ),
-      );
+      final rank =
+          _matchRank(
+            matches.matches.firstWhere((m) => m.model == a.$2.model).match,
+          ).compareTo(
+            _matchRank(
+              matches.matches.firstWhere((m) => m.model == b.$2.model).match,
+            ),
+          );
       return rank != 0 ? rank : a.$1.compareTo(b.$1);
     });
   return [for (final (_, row) in indexed) row];

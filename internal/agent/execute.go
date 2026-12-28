@@ -962,6 +962,9 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 	var lastHookOut hooks.Output
 	var originalApprovedArgs json.RawMessage
 	var toolWasRewritten bool
+	var enginePreEvaluated bool
+	var engineFeedback string
+	var engineReports []hooks.Report
 	// One invocation identity per logical tool attempt (the model's tool
 	// call). A rewrite or an edit discards the proof and re-evaluates, so it
 	// can never ride on the earlier decision.
@@ -1024,8 +1027,46 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 		// actually executed after a rewrite.
 		preHookArgs := args
 		endHook := timing.measure(&timing.hooks)
-		rewrittenArgs, hookOut, hookErr := r.runPreToolUseHook(ctx, toolName, args)
+		var rewrittenArgs json.RawMessage
+		var hookOut hooks.Output
+		var hookErr error
+		if r.HookEngine != nil {
+			// Evaluate pre_tool_use once after ordinary approval. A rewrite is
+			// revalidated through schema, policy, authorizer and admission by
+			// the next loop iteration, never by another engine pass.
+			if !enginePreEvaluated {
+				enginePreEvaluated = true
+				report, err := r.enginePreToolUse(ctx, toolName, args)
+				engineReports = append(engineReports, report)
+				if err != nil {
+					hookErr = err
+				} else {
+					engineFeedback = report.Feedback
+					hookOut = hooks.Output{
+						Decision:  report.Decision,
+						Reason:    firstFindingReason(report),
+						Rewrite:   append(json.RawMessage(nil), report.Rewrite...),
+						Message:   report.Feedback,
+						HookCount: len(report.Findings),
+					}
+					if len(report.Rewrite) > 0 {
+						rewrittenArgs = append(json.RawMessage(nil), report.Rewrite...)
+					}
+					if hookOut.Decision == hooks.DecisionBlock && hookOut.Reason == "" {
+						hookOut.Reason = "blocked by pre_tool_use hook"
+					}
+					if hookOut.Decision == hooks.DecisionHalt && hookOut.Reason == "" {
+						hookOut.Reason = "halted by pre_tool_use hook"
+					}
+				}
+			}
+		} else {
+			rewrittenArgs, hookOut, hookErr = r.runPreToolUseHook(ctx, toolName, args)
+		}
 		endHook()
+		if hookErr != nil && r.HookEngine != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		lastHookOut = hookOut
 		if hookErr != nil {
 			event := registry.NewAuditEvent(r.Now(), tool, registry.ToolCall{Name: toolName, Args: args}, registry.ToolResult{}, registry.ApprovalDenied, fmt.Errorf("blocked by pre_tool_use hook: %s", hookErr.Error()))
@@ -1158,6 +1199,21 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 	// partial evidence. Refusals and cache hits return above and never reach
 	// the handler, so they are not executions.
 	r.observeEvidence(r.observationFor(ctx, toolName, args, argsMap, result, execErr, start))
+	var postFeedback string
+	var hookChangedWork bool
+	if r.HookEngine != nil {
+		postFeedback, hookChangedWork = r.emitPostToolUse(ctx, toolName, args, result, execErr, start)
+	} else {
+		r.drainHookNotes()
+	}
+	engineAudit := engineHookAudit(engineReports...)
+	combinedFeedback := engineFeedback
+	if postFeedback != "" {
+		if combinedFeedback != "" {
+			combinedFeedback += "\n"
+		}
+		combinedFeedback += postFeedback
+	}
 	if len(result.FilesChanged) > 0 {
 		r.noteProgressChange()
 	}
@@ -1183,6 +1239,7 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 		event := registry.NewAuditEvent(r.Now(), tool, call, result, approval, execErr)
 		event.Duration = time.Since(start)
 		event.Hooks = hookAuditMetadata(lastHookOut)
+		event.Hooks = append(event.Hooks, engineAudit...)
 		event.OriginalArgs = originalApprovedArgs
 		event.Rewritten = toolWasRewritten
 		r.logToolCall(callID, event)
@@ -1228,6 +1285,7 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 		// because a model that re-sends the same edit instead of reading is the
 		// loop this costs one line of context to break.
 		msg.Content += neverReadEditHint(toolName, args, execErr, tier)
+		msg.Content = attachHookFeedback(msg.Content, combinedFeedback)
 		return []schema.ChatMessage{msg}, nil
 	}
 
@@ -1249,18 +1307,19 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 	// A tool that mutated anything invalidates every cached read: serving
 	// pre-write content as current is worse than paying for the re-read.
 	// Deliberately blunt — path-scoped invalidation can come later.
-	if tool.Risk != registry.RiskReadOnly {
+	if tool.Risk != registry.RiskReadOnly || hookChangedWork {
 		r.State.ClearToolCache()
 		if r.CacheInvalidator != nil {
 			r.CacheInvalidator()
 		}
 	}
-	if tool.Cacheable {
+	if tool.Cacheable && !hookChangedWork {
 		r.State.SetTurnToolResult(toolName, normalizedArgs, summarized)
 	}
 	event := registry.NewAuditEvent(r.Now(), tool, call, summarized, approval, nil)
 	event.Duration = time.Since(start)
 	event.Hooks = hookAuditMetadata(lastHookOut)
+	event.Hooks = append(event.Hooks, engineAudit...)
 	event.OriginalArgs = originalApprovedArgs
 	event.Rewritten = toolWasRewritten
 	r.logToolCall(callID, event)
@@ -1277,6 +1336,7 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 	r.trackerMu.Unlock()
 	msg.Content += repeatReminder(count, toolName, string(normalizedArgs))
 	msg.Content += r.todoNudge()
+	msg.Content = attachHookFeedback(msg.Content, combinedFeedback)
 	r.countToolCall(false, false)
 	return []schema.ChatMessage{msg}, nil
 }
@@ -1464,6 +1524,16 @@ func (r *Runner) executeNativeToolCalls(ctx context.Context, calls []schema.Tool
 		}
 		batch := append([]runSlot(nil), runBatch...)
 		runBatch = runBatch[:0]
+		// With the registry engine enabled a command-capable batch runs
+		// serially so hook side-effect accounting never races.
+		if r.HookEngine != nil {
+			for _, slot := range batch {
+				action := actionForCall(slot.call)
+				resultMsgs, err := r.executeToolCall(ctx, action)
+				slots[slot.idx] = r.settleDispatch(ctx, action, resultMsgs, err)
+			}
+			return
+		}
 		results := make([][]schema.ChatMessage, len(batch))
 		errs := make([]error, len(batch))
 		var wg sync.WaitGroup
@@ -1598,6 +1668,60 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 		r.countToolCall(true, false)
 		return BuildNativeToolErrorMessage(call.Name, "arguments are not valid JSON", call.ID), nil
 	}
+	questionStart := time.Now()
+	questionFeedback := ""
+	var questionReports []hooks.Report
+	if r.HookEngine != nil {
+		report, preErr := r.enginePreToolUse(ctx, call.Name, call.Args)
+		questionReports = append(questionReports, report)
+		if preErr != nil {
+			if ctx.Err() != nil {
+				return schema.ChatMessage{}, ctx.Err()
+			}
+			r.countToolCall(true, false)
+			return BuildNativeToolErrorMessage(call.Name, "blocked by pre_tool_use hook: "+preErr.Error(), call.ID), nil
+		}
+		questionFeedback = report.Feedback
+		if report.Decision == hooks.DecisionBlock || report.Blocked {
+			reason := firstFindingReason(report)
+			if reason == "" {
+				reason = "blocked by pre_tool_use hook"
+			}
+			r.countToolCall(true, false)
+			return BuildNativeToolErrorMessage(call.Name, "blocked by pre_tool_use hook: "+reason, call.ID), nil
+		}
+		if report.Decision == hooks.DecisionHalt {
+			return schema.ChatMessage{}, fmt.Errorf("halted by pre_tool_use hook: %s", firstFindingReason(report))
+		}
+		if len(report.Rewrite) > 0 {
+			if err := native.ValidateQuestionAsk(report.Rewrite); err != nil {
+				r.countToolCall(true, false)
+				r.noteInvalidArgs()
+				return BuildNativeToolErrorMessage(call.Name, err.Error(), call.ID), nil
+			}
+			call.Args = append(json.RawMessage(nil), report.Rewrite...)
+			payload.Questions = nil
+			if err := json.Unmarshal(call.Args, &payload); err != nil {
+				r.countToolCall(true, false)
+				return BuildNativeToolErrorMessage(call.Name, "arguments are not valid JSON", call.ID), nil
+			}
+		}
+	}
+	emitQuestionPost := func(msg schema.ChatMessage) schema.ChatMessage {
+		if r.HookEngine == nil {
+			return msg
+		}
+		feedback, _ := r.emitPostToolUse(ctx, call.Name, call.Args, registry.ToolResult{Summary: msg.Content, Content: msg.Content}, nil, questionStart)
+		if questionFeedback != "" {
+			if feedback != "" {
+				feedback = questionFeedback + "\n" + feedback
+			} else {
+				feedback = questionFeedback
+			}
+		}
+		msg.Content = attachHookFeedback(msg.Content, feedback)
+		return msg
+	}
 	endQuestions := timing.measure(&timing.questions)
 	answers, waitErr := r.requestQuestions(ctx, payload.Questions)
 	endQuestions()
@@ -1637,9 +1761,23 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 		r.trackerMu.Lock()
 		r.tracker.recordIdle("question.ask declined")
 		r.trackerMu.Unlock()
-		return schema.ChatMessage{Role: schema.RoleTool, ToolCallID: call.ID, Content: "The user declined to answer every question. Proceed with your best judgment."}, nil
+		msg := schema.ChatMessage{Role: schema.RoleTool, ToolCallID: call.ID, Content: "The user declined to answer every question. Proceed with your best judgment."}
+		r.emitQuestionAudit(questionReports)
+		return emitQuestionPost(msg), nil
 	}
-	return schema.ChatMessage{Role: schema.RoleTool, ToolCallID: call.ID, Content: strings.Join(parts, "\n")}, nil
+	r.emitQuestionAudit(questionReports)
+	return emitQuestionPost(schema.ChatMessage{Role: schema.RoleTool, ToolCallID: call.ID, Content: strings.Join(parts, "\n")}), nil
+}
+
+func (r *Runner) emitQuestionAudit(reports []hooks.Report) {
+	if len(reports) == 0 {
+		return
+	}
+	r.logToolCall("question.ask", registry.AuditEvent{
+		Timestamp: r.Now(),
+		ToolName:  "question.ask",
+		Hooks:     engineHookAudit(reports...),
+	})
 }
 
 // rejectedQuestionAsk charges a question.ask the runner refused before it ever

@@ -2,12 +2,22 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"marshal/internal/hooks"
+	"marshal/internal/redact"
+	"marshal/internal/tools/registry"
 )
 
 // HookEngine builds a fresh authority-bound engine for one evaluation. It
@@ -159,7 +169,182 @@ func (x trackedExecutor) Run(ctx context.Context, e hooks.Entry, input []byte) (
 	if x.next == nil {
 		return hooks.Execution{}, errors.New("hook executor unavailable")
 	}
-	return x.next.Run(ctx, e, input)
+	r := x.runner
+	if r == nil || r.State == nil {
+		return x.next.Run(ctx, e, input)
+	}
+	root := r.workspaceRoot()
+	before, beforeErr := scanWorkspaceFiles(root)
+	baseline, baselineErr := r.hookBaselineHash(ctx)
+
+	ex, runErr := x.next.Run(ctx, e, input)
+
+	after, afterErr := scanWorkspaceFiles(root)
+	comparisonErr := beforeErr
+	if comparisonErr == nil {
+		comparisonErr = afterErr
+	}
+	if comparisonErr == nil {
+		comparisonErr = baselineErr
+	}
+	var changed []string
+	if beforeErr == nil && afterErr == nil {
+		changed = diffWorkspaceFiles(before, after)
+	}
+	diffText := ""
+	if r.Snapshotter != nil && baseline != "" {
+		diff, diffErr := r.Snapshotter.Diff(ctx, baseline)
+		if diffErr != nil {
+			if comparisonErr == nil {
+				comparisonErr = diffErr
+			}
+		} else {
+			diffText = diff
+		}
+	}
+	if comparisonErr != nil {
+		if r.State != nil {
+			r.State.ClearToolCache()
+		}
+		if r.CacheInvalidator != nil {
+			r.CacheInvalidator()
+		}
+		r.markEvidenceUncertain()
+		r.addHookNote(fmt.Sprintf("warning: hook %s workspace comparison failed; file state is uncertain: %v", e.ID, comparisonErr))
+	}
+	if len(changed) > 0 {
+		// A hook action's write is observed as a hook write even when the
+		// command itself failed: the files really changed.
+		r.observeEvidence(Observation{
+			Step:         int(r.curStep),
+			Tool:         "hook",
+			Dir:          root,
+			Workspace:    root,
+			Started:      true,
+			Completed:    true,
+			Success:      true,
+			ContextKnown: true,
+			HookWrite:    true,
+			Paths:        changed,
+		})
+		if r.State != nil {
+			r.State.ClearToolCache()
+		}
+		if r.CacheInvalidator != nil {
+			r.CacheInvalidator()
+		}
+		if r.RecordHookWrite != nil {
+			r.RecordHookWrite(changed)
+		}
+		r.hookMu.Lock()
+		r.hookWriteSeq++
+		r.hookMu.Unlock()
+		r.addHookNote(fmt.Sprintf("harness note: hook %s changed workspace files: %s", e.ID, strings.Join(changed, ", ")))
+		if diffText != "" {
+			r.addHookNote("workspace diff since the turn baseline:\n" + diffText)
+		}
+	}
+	return ex, runErr
+}
+
+func (r *Runner) addHookNote(note string) {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return
+	}
+	r.hookNotesMu.Lock()
+	r.hookNotes = append(r.hookNotes, note)
+	r.hookNotesMu.Unlock()
+}
+
+func (r *Runner) drainHookNotes() []string {
+	r.hookNotesMu.Lock()
+	defer r.hookNotesMu.Unlock()
+	if len(r.hookNotes) == 0 {
+		return nil
+	}
+	out := append([]string(nil), r.hookNotes...)
+	r.hookNotes = nil
+	return out
+}
+
+// hookBaselineHash captures the turn's rollback baseline once, lazily. A
+// previous baseline is reused so an earlier backup is never overwritten.
+func (r *Runner) hookBaselineHash(ctx context.Context) (string, error) {
+	if r.Snapshotter == nil {
+		return "", nil
+	}
+	r.hookBaselineMu.Lock()
+	defer r.hookBaselineMu.Unlock()
+	if r.hookBaseline != "" {
+		return r.hookBaseline, nil
+	}
+	hash, err := r.Snapshotter.Track(ctx)
+	if err != nil {
+		return "", err
+	}
+	if hash != "" {
+		r.hookBaseline = hash
+	}
+	return hash, nil
+}
+
+func scanWorkspaceFiles(root string) (map[string]string, error) {
+	if root == "" {
+		return nil, errors.New("no workspace root")
+	}
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		out[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func diffWorkspaceFiles(before, after map[string]string) []string {
+	seen := map[string]bool{}
+	var changed []string
+	for p, h := range before {
+		if after[p] != h {
+			seen[p] = true
+			changed = append(changed, p)
+		}
+	}
+	for p := range after {
+		if _, ok := before[p]; !ok {
+			seen[p] = true
+			changed = append(changed, p)
+		}
+	}
+	sort.Strings(changed)
+	return changed
 }
 
 // resetHookTurn clears the per-turn hook continuation state and activity. It
@@ -170,7 +355,14 @@ func (r *Runner) resetHookTurn() {
 	r.hookState = hooks.State{}
 	r.hookActivity = nil
 	r.hookLimit = 1
+	r.hookWriteSeq = 0
 	r.hookMu.Unlock()
+	r.hookNotesMu.Lock()
+	r.hookNotes = nil
+	r.hookNotesMu.Unlock()
+	r.hookBaselineMu.Lock()
+	r.hookBaseline = ""
+	r.hookBaselineMu.Unlock()
 }
 
 // hookInput converts the turn's ledger into an immutable v1 input. Draft prose
@@ -260,6 +452,11 @@ func (r *Runner) evaluateHooks(ctx context.Context, in hooks.Input) (hooks.Repor
 	if engine == nil {
 		return hooks.Report{}, errors.New("hook engine unavailable")
 	}
+	if engine.Executor != nil {
+		if _, ok := engine.Executor.(trackedExecutor); !ok {
+			engine.Executor = trackedExecutor{runner: r, next: engine.Executor}
+		}
+	}
 	limit := engine.Catalog.Limit
 	if limit <= 0 {
 		limit = 1
@@ -286,6 +483,193 @@ func (r *Runner) evaluateHooks(ctx context.Context, in hooks.Input) (hooks.Repor
 		return report, context.Canceled
 	}
 	return report, nil
+}
+
+// toolTargetPaths resolves the tool arguments' candidate paths to
+// workspace-relative slash-separated names using the tool's own target logic.
+func (r *Runner) toolTargetPaths(toolName string, args json.RawMessage) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal(args, &m); err != nil {
+		return nil
+	}
+	raw := referencedPathsForTool(toolName, m)
+	if len(raw) == 0 {
+		return nil
+	}
+	root := r.workspaceRoot()
+	if root == "" && r.State != nil {
+		root = r.State.WorkingDir
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range raw {
+		if p == "" {
+			continue
+		}
+		abs := p
+		if !filepath.IsAbs(abs) && root != "" {
+			abs = filepath.Join(root, p)
+		}
+		if root == "" {
+			abs = filepath.Clean(abs)
+		}
+		rel := filepath.ToSlash(abs)
+		if root != "" {
+			if rp, err := filepath.Rel(root, abs); err == nil {
+				if rp == ".." || strings.HasPrefix(rp, ".."+string(filepath.Separator)) {
+					continue
+				}
+				rel = filepath.ToSlash(rp)
+			}
+		}
+		if rel == "." || seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		out = append(out, rel)
+	}
+	return out
+}
+
+// enginePreToolUse evaluates the pre_tool_use event once for a call.
+func (r *Runner) enginePreToolUse(ctx context.Context, toolName string, args json.RawMessage) (hooks.Report, error) {
+	in := r.hookInput(hooks.EventPreToolUse)
+	in.ToolName = toolName
+	in.Args = append(json.RawMessage(nil), args...)
+	in.Paths = r.toolTargetPaths(toolName, args)
+	return r.evaluateHooks(ctx, in)
+}
+
+// firstFindingReason returns the first finding's redacted reason.
+func firstFindingReason(report hooks.Report) string {
+	for _, f := range report.Findings {
+		if f.Failure != "" {
+			return redact.Secrets(f.Failure)
+		}
+		if f.Output.Reason != "" {
+			return redact.Secrets(f.Output.Reason)
+		}
+	}
+	return ""
+}
+
+// emitPostToolUse sends exactly one post event after an actual handler
+// return. Cancellation, cache hits and refusals never reach it.
+func (r *Runner) emitPostToolUse(ctx context.Context, toolName string, args json.RawMessage, result registry.ToolResult, execErr error, started time.Time) (string, bool) {
+	if r.HookEngine == nil {
+		return "", false
+	}
+	if !observationCompleted(ctx, execErr) {
+		return "", false
+	}
+	beforeSeq := r.hookWriteCount()
+	event := hooks.EventPostToolUse
+	success := execErr == nil && result.Error == "" && (result.CommandExitCode == nil || *result.CommandExitCode == 0)
+	if !success {
+		event = hooks.EventPostToolUseFailure
+	}
+	in := r.hookInput(event)
+	in.ToolName = toolName
+	in.Args = append(json.RawMessage(nil), args...)
+	in.Paths = r.toolTargetPaths(toolName, args)
+	durationMS := time.Since(started).Milliseconds()
+	errStr := result.Error
+	if execErr != nil {
+		errStr = execErr.Error()
+	}
+	output := result.Content
+	if output == "" {
+		output = result.Summary
+	}
+	in.Result = &hooks.Result{
+		Success:       success,
+		DurationMS:    &durationMS,
+		ExitCode:      copyInt(result.CommandExitCode),
+		Error:         errStr,
+		Output:        output,
+		ModifiedFiles: append([]string(nil), result.FilesChanged...),
+	}
+	report, err := r.evaluateHooks(ctx, in)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", r.hookWriteCount() > beforeSeq
+		}
+		return fmt.Sprintf("warning: hook %s failed: %s", event, redact.Secrets(err.Error())), r.hookWriteCount() > beforeSeq
+	}
+	parts := []string{}
+	if report.Feedback != "" {
+		parts = append(parts, report.Feedback)
+	}
+	parts = append(parts, r.drainHookNotes()...)
+	return strings.Join(parts, "\n"), r.hookWriteCount() > beforeSeq
+}
+
+func (r *Runner) hookWriteCount() uint64 {
+	r.hookMu.Lock()
+	defer r.hookMu.Unlock()
+	return r.hookWriteSeq
+}
+
+// attachHookFeedback labels and caps harness feedback on a tool result. It
+// never enters the session transcript or history.
+func attachHookFeedback(content, feedback string) string {
+	feedback = strings.TrimSpace(feedback)
+	if feedback == "" {
+		return content
+	}
+	const maxFeedback = 4096
+	label := "harness hook feedback (not a user request):\n"
+	if len(label)+len(feedback) > maxFeedback {
+		limit := maxFeedback - len(label)
+		if limit < 0 {
+			limit = 0
+		}
+		cut := limit
+		for cut > 0 && !utf8.RuneStart(feedback[cut]) {
+			cut--
+		}
+		feedback = feedback[:cut] + "\n… (truncated)"
+	}
+	if content == "" {
+		return label + feedback
+	}
+	return content + "\n\n" + label + feedback
+}
+
+// engineHookAudit renders redacted activity and findings for the audit log.
+func engineHookAudit(reports ...hooks.Report) []registry.HookMetadata {
+	var out []registry.HookMetadata
+	for _, rep := range reports {
+		for _, a := range rep.Activity {
+			out = append(out, registry.HookMetadata{
+				Event:    a.Event,
+				Decision: a.Category,
+				Reason:   redact.Secrets(a.Reason),
+			})
+		}
+		for _, f := range rep.Findings {
+			m := registry.HookMetadata{Rewrote: len(f.Output.Rewrite) > 0}
+			switch {
+			case f.Failure != "":
+				m.Decision = "error"
+				m.Reason = redact.Secrets(f.Failure)
+			case f.Output.Decision != "":
+				m.Decision = string(f.Output.Decision)
+				m.Reason = redact.Secrets(f.Output.Reason)
+			case f.Output.Continue:
+				m.Decision = "continue"
+				m.Reason = redact.Secrets(f.Output.Message)
+			default:
+				m.Decision = "message"
+				m.Reason = redact.Secrets(f.Output.Message)
+			}
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // hookActivitySnapshot returns a copy of the turn's recorded hook activity.

@@ -156,6 +156,17 @@ func (e *turnEvidence) observe(o Observation) {
 	e.recomputeLocked()
 }
 
+// setUncertain marks freshness unknown for the remainder of the turn.
+func (e *turnEvidence) setUncertain() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.uncertain = true
+	e.recomputeLocked()
+}
+
 // snapshot returns a deep copy, never aliasing mutable slices or pointers.
 func (e *turnEvidence) snapshot() Evidence {
 	if e == nil {
@@ -433,6 +444,15 @@ func (r *Runner) observeEvidence(o Observation) {
 	if e != nil {
 		e.observe(o)
 	}
+}
+
+// markEvidenceUncertain records that workspace comparison failed, so the turn
+// never claims a clean or verified tree.
+func (r *Runner) markEvidenceUncertain() {
+	r.evidenceMu.Lock()
+	e := r.evidence
+	r.evidenceMu.Unlock()
+	e.setUncertain()
 }
 
 // evidenceSnapshot returns an isolated copy of the current turn's evidence.

@@ -537,6 +537,19 @@ type Runner struct {
 	hookState    hooks.State
 	hookActivity []hooks.Activity
 	hookLimit    int
+	// hookNotes carries harness feedback (diffs, warnings) produced during one
+	// tool call's hook evaluation. It is drained into that call's result.
+	hookNotesMu sync.Mutex
+	hookNotes   []string
+	// hookWriteSeq counts hook-observed workspace writes in this turn.
+	hookWriteSeq uint64
+	// hookBaseline is the turn's rollback baseline hash used around hook
+	// commands. It is captured lazily once per turn and never overwritten.
+	hookBaselineMu sync.Mutex
+	hookBaseline   string
+	// RecordHookWrite writes hook-observed paths into the session's file
+	// ledger with the hook actor. Nil leaves file tracking untouched.
+	RecordHookWrite func(paths []string)
 
 	// TitleManager, when set, is invoked at the start of every user turn to
 	// generate the initial title or re-title when the user explicitly starts

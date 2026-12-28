@@ -258,7 +258,7 @@ func (s *Server) threadReadySubmissions(rec threadRecord, ready threadReadyRecor
 			Needs:              append([]string(nil), plan.Needs...),
 			NotAlongside:       append([]string(nil), plan.NotAlongside...),
 			AcceptanceCriteria: criteria,
-			CrewChoice:         factoryCrewChoiceOf(chosen.Crew, chosen.By, chosen.At),
+			CrewChoice:         threadReadyCrewChoiceOf(chosen),
 		}
 		group := groups[plan.ProjectID]
 		if group == nil {
@@ -926,19 +926,17 @@ func (s *Server) threadReadyMake(ctx context.Context, rec threadRecord, title st
 			continue
 		}
 		if chosen, held := keptCrew[p.key]; held {
-			if factoryCrewChoiceOf(chosen.Crew, chosen.By, chosen.At) != nil {
-				api, ok := s.factory.(*factoryAPI)
-				if !ok || api == nil {
-					problems = append(problems, fmt.Sprintf("Plan %q: the factory is unavailable.", p.key))
-					continue
-				}
-				crewConf, cerr := api.factoryCrewConfig(ctx, prepared.Config, &chosen.Crew, chosen.By)
-				if cerr != nil {
-					problems = append(problems, fmt.Sprintf("Plan %q: the person chose who works on it, and that cannot run now: %s Ask them.", p.key, threadReadyProblemText(cerr)))
-					continue
-				}
-				prepared.Config = *crewConf
+			api, ok := s.factory.(*factoryAPI)
+			if !ok || api == nil {
+				problems = append(problems, fmt.Sprintf("Plan %q: the factory is unavailable.", p.key))
+				continue
 			}
+			crewConf, cerr := api.factoryCrewConfig(ctx, prepared.Config, &chosen.Crew, chosen.By)
+			if cerr != nil {
+				problems = append(problems, fmt.Sprintf("Plan %q: the person chose who works on it, and that cannot run now: %s Ask them.", p.key, threadReadyProblemText(cerr)))
+				continue
+			}
+			prepared.Config = *crewConf
 		}
 		resolved[at] = prepared
 		checked[at].config = prepared.Config

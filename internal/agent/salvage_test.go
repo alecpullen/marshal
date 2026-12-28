@@ -190,6 +190,8 @@ func TestBrokenToolMarkupIsRecognised(t *testing.T) {
 				closeTag("|DSML| calls"),
 		},
 		{"unclosed tool_call with cut JSON", "<tool_call>\n{\"name\": \"file.read\", \"arguments\": {\"path\": \"src/"},
+		{"function_calls only block", "<function_calls>\n" + closeTag("function_calls")},
+		{"lone closing function_calls", closeTag("function_calls")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

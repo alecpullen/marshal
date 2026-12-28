@@ -229,7 +229,7 @@ func isBrokenToolMarkup(text string) bool {
 		switch {
 		case t.dsml:
 			baseMarker = true
-		case t.kind == "tool_call":
+		case t.kind == "tool_call" || t.kind == "function_calls":
 			baseMarker = true
 		case t.kind == "invoke" || t.kind == "parameter":
 			invokeParam++

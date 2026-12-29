@@ -89,16 +89,29 @@ func AcceptProjectTrustAt(root, dataDir, reviewed string, decision trust.Decisio
 }
 
 // TrustPrompt is the trust prompt's whole answer: the directory whose trust
-// decision is pending, "" when none is, and whether a trust applies to the
-// running session in place. A settled prompt names no directory.
+// decision is pending, "" when none is, whether a trust applies to the running
+// session in place, and the project's executable hooks awaiting review even
+// before folder trust. A settled prompt names no directory.
 func (h *Host) TrustPrompt() acpwire.TrustPromptResult {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	dir := h.deps.TrustPrompt
 	if h.trustSettled {
 		dir = ""
 	}
-	return acpwire.TrustPromptResult{Dir: dir, InPlace: dir != "" && h.deps.ApplyTrust != nil}
+	inPlace := dir != "" && h.deps.ApplyTrust != nil
+	trustHooks := h.deps.TrustHooks
+	h.mu.Unlock()
+	res := acpwire.TrustPromptResult{Dir: dir, InPlace: inPlace}
+	if trustHooks != nil {
+		hooks, err := trustHooks()
+		if err != nil {
+			// Discovery failure reports unavailable without granting hooks.
+			res.Hooks = []acpwire.HookInfo{{State: "unavailable", Reason: err.Error()}}
+		} else {
+			res.Hooks = hooks
+		}
+	}
+	return res
 }
 
 // ProjectTrust reports the session's project trust as the engine decides it:
@@ -130,6 +143,14 @@ func (h *Host) ProjectTrust(ctx context.Context) (acpwire.TrustStatus, error) {
 // A permanent trust is applied to the running session in place through the
 // same path the prompt's trust uses.
 func (h *Host) AcceptProjectTrust(ctx context.Context, reviewed string, decision acpwire.TrustDecision) (acpwire.TrustAcceptResult, error) {
+	return h.AcceptProjectTrustWithHooks(ctx, reviewed, decision, nil)
+}
+
+// AcceptProjectTrustWithHooks is AcceptProjectTrust with the explicit hook
+// selections the operator made on the same trust screen. Every selection is
+// validated against current fingerprints before anything is recorded; a
+// selection-free request keeps the legacy callback path.
+func (h *Host) AcceptProjectTrustWithHooks(ctx context.Context, reviewed string, decision acpwire.TrustDecision, selections []acpwire.HookSelection) (acpwire.TrustAcceptResult, error) {
 	switch decision {
 	case acpwire.TrustPermanent, acpwire.TrustDecline:
 	case acpwire.TrustSession:
@@ -144,11 +165,22 @@ func (h *Host) AcceptProjectTrust(ctx context.Context, reviewed string, decision
 
 	h.mu.Lock()
 	accept := h.deps.AcceptProjectTrust
+	acceptHooks := h.deps.AcceptWithHooks
+	trustHooks := h.deps.TrustHooks
 	h.mu.Unlock()
-	if accept == nil {
+	if len(selections) == 0 {
+		if accept == nil {
+			return acpwire.TrustAcceptResult{}, errNoProjectTrust
+		}
+		return accept(ctx, reviewed, trust.Decision(decision))
+	}
+	if err := validateHookSelections(trustHooks, selections); err != nil {
+		return acpwire.TrustAcceptResult{}, err
+	}
+	if acceptHooks == nil {
 		return acpwire.TrustAcceptResult{}, errNoProjectTrust
 	}
-	return accept(ctx, reviewed, trust.Decision(decision))
+	return acceptHooks(ctx, reviewed, trust.Decision(decision), selections)
 }
 
 // DecideTrust records the user's trust decision for dir. Only the directory
@@ -157,12 +189,25 @@ func (h *Host) AcceptProjectTrust(ctx context.Context, reviewed string, decision
 // place: a trust calls it once and settles the prompt, a decline changes
 // nothing, and a failure leaves the prompt pending.
 func (h *Host) DecideTrust(ctx context.Context, dir string, decision acpwire.TrustDecision) error {
+	return h.DecideTrustWithHooks(ctx, dir, decision, nil)
+}
+
+// DecideTrustWithHooks is DecideTrust with the explicit hook selections shown
+// on the same prompt. Every selection is validated against current
+// fingerprints before any callback runs and no callback is invoked while a
+// host lock is held. A request with no selections keeps the legacy callback
+// path exactly.
+func (h *Host) DecideTrustWithHooks(ctx context.Context, dir string, decision acpwire.TrustDecision, selections []acpwire.HookSelection) error {
 	h.mu.Lock()
 	pending := h.deps.TrustPrompt
 	decide := h.deps.DecideTrust
 	apply := h.deps.ApplyTrust
+	applyHooks := h.deps.ApplyTrustWithHooks
+	trustHooks := h.deps.TrustHooks
 	h.mu.Unlock()
-	if pending == "" || (decide == nil && apply == nil) {
+	legacyAvailable := decide != nil || apply != nil
+	available := legacyAvailable || (len(selections) > 0 && applyHooks != nil)
+	if pending == "" || !available {
 		return errNoTrustDecision
 	}
 	if dir != pending {
@@ -172,6 +217,41 @@ func (h *Host) DecideTrust(ctx context.Context, dir string, decision acpwire.Tru
 	case acpwire.TrustPermanent, acpwire.TrustSession, acpwire.TrustDecline:
 	default:
 		return fmt.Errorf("inproc: unknown trust decision %q", decision)
+	}
+
+	if len(selections) > 0 {
+		if err := validateHookSelections(trustHooks, selections); err != nil {
+			return err
+		}
+		if applyHooks == nil {
+			return fmt.Errorf("inproc: no trust path serves hook selections")
+		}
+		// An explicit decline still persists the displayed hook declines, but
+		// the folder prompt stays pending so the session asks again.
+		if decision == acpwire.TrustDecline {
+			return applyHooks(ctx, trust.Decision(decision), selections)
+		}
+		h.trustMu.Lock()
+		h.mu.Lock()
+		settled := h.trustSettled
+		h.mu.Unlock()
+		h.trustMu.Unlock()
+		if settled {
+			return nil
+		}
+		if err := applyHooks(ctx, trust.Decision(decision), selections); err != nil {
+			return err
+		}
+		h.trustMu.Lock()
+		defer h.trustMu.Unlock()
+		h.mu.Lock()
+		h.trustSettled = true
+		h.mu.Unlock()
+		return nil
+	}
+
+	if !legacyAvailable {
+		return errNoTrustDecision
 	}
 	if apply == nil {
 		decide(trust.Decision(decision))

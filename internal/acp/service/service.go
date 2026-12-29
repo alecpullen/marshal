@@ -157,6 +157,21 @@ type Deps struct {
 	// no longer matches comes back with Changed and no error. Nil means the
 	// session serves no project trust.
 	AcceptProjectTrust func(ctx context.Context, reviewed string, decision trust.Decision) (acpwire.TrustAcceptResult, error)
+	// ManageHooks is the runtime's one hook management dispatch (§8). Nil
+	// means the session serves no hook management.
+	ManageHooks func(ctx context.Context, req acpwire.HooksRequest) (acpwire.HooksReply, error)
+	// TrustHooks lists the project's executable hooks for the trust prompt,
+	// even before folder trust. An error reports unavailable without granting
+	// anything.
+	TrustHooks func() ([]acpwire.HookInfo, error)
+	// ApplyTrustWithHooks applies a trust decision together with the explicit
+	// hook selections shown beside it. The legacy ApplyTrust serves requests
+	// that carry no selections.
+	ApplyTrustWithHooks func(ctx context.Context, decision trust.Decision, selections []acpwire.HookSelection) error
+	// AcceptWithHooks records a permanent trust or decline together with its
+	// explicit hook selections; the legacy AcceptProjectTrust serves requests
+	// that carry none.
+	AcceptWithHooks func(ctx context.Context, reviewed string, decision trust.Decision, selections []acpwire.HookSelection) (acpwire.TrustAcceptResult, error)
 	// Tools reads the runtime's current tool names; false while the runtime
 	// has no runner or no registry. Nil means the session has no tools.
 	Tools func() ([]string, bool)
@@ -352,6 +367,9 @@ type Session struct {
 	// matching call fails.
 	setInteraction func(interaction.Patch) (interaction.State, error)
 	setEffort      func(string) (string, error)
+
+	// manageHooks is Deps.ManageHooks: the runtime's hook management dispatch.
+	manageHooks func(context.Context, acpwire.HooksRequest) (acpwire.HooksReply, error)
 
 	// runner, review, runAgent, suggest and verifyProposal are the runtime's
 	// calls. Nil means the matching call fails.

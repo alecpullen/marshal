@@ -254,15 +254,15 @@ func (m *Model) applyNewSession(name string, oldCount int, sess acpclient.Sessio
 
 	// Drop per-message UI state that belongs to the old session.
 	m.viewStack = nil
-	// Hook state is keyed by turn ID, which restarts per conversation: reset
-	// focus, expansion, the pending notice, retry flags and visibility so the
-	// new conversation never inherits the old one's.
+	// Hook state keyed by turn ID belongs to the old conversation, because
+	// turn IDs restart per conversation. The mirrored visibility is the
+	// user-global hooks.visibility preference, not per-conversation state, so
+	// it stays across the replacement.
 	m.hookFocusTurn = ""
 	m.hookFocusAction = 0
 	m.hookExpanded = nil
 	m.hookPendingSet = ""
 	m.hookRetryPending = nil
-	m.hookVisibility = ""
 	// The command list follows the session, so the popup's cache of it does
 	// too: a replacement may report a different set.
 	if m.cmdPopup != nil {

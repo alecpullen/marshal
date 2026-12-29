@@ -551,6 +551,49 @@ func TestHooksStaleRefresh(t *testing.T) {
 	}
 }
 
+// TestHooksRefreshFromFilter pins that the stale-banner key works from the
+// panel's default filter focus, not only from the list focus.
+func TestHooksRefreshFromFilter(t *testing.T) {
+	rec := &hooksRecorder{}
+	rec.reply = func(req acpwire.HooksRequest) acpwire.HooksReply {
+		return acpwire.HooksReply{Revision: "rev1", Visibility: "normal", Items: hookSampleItems()}
+	}
+	m := newHooksTestModel(t, rec)
+	m = openHooksPanel(t, m)
+	p := m.dock.Panel().(*hooksPanel)
+	if p.listFocus != 0 {
+		t.Fatalf("panel should start with the filter focused, got %d", p.listFocus)
+	}
+	before := len(rec.requests())
+	m, cmd := hookSendKey(t, m, "ctrl+r")
+	m = settleCalls(t, m, cmd)
+	reqs := rec.requests()
+	if len(reqs) <= before || reqs[len(reqs)-1].Action != "list" {
+		t.Fatalf("ctrl+r from the filter sent no list request: %+v", reqs)
+	}
+}
+
+// TestHooksFormSeedsGlobal pins that a global save starts from the user's
+// current global settings instead of hard-coded defaults.
+func TestHooksFormSeedsGlobal(t *testing.T) {
+	rec := &hooksRecorder{}
+	rec.reply = func(req acpwire.HooksRequest) acpwire.HooksReply {
+		return acpwire.HooksReply{Revision: "rev1", Enabled: false, Visibility: "minimal", MaxContinuations: 3, Items: hookSampleItems()}
+	}
+	m := newHooksTestModel(t, rec)
+	m = openHooksPanel(t, m)
+	p := m.dock.Panel().(*hooksPanel)
+	p.openForm(&acpwire.HookInfo{Source: "global", ID: "g",
+		Definition: acpwire.HookDefinition{ID: "g", Event: "turn_end", Command: "./g.sh"}})
+	if p.form.values["masterEnabled"] != "false" || p.form.values["visibility"] != "minimal" || p.form.values["maxContinuations"] != "3" {
+		t.Fatalf("form seeded global settings from defaults: %+v", p.form.values)
+	}
+	req := p.form.request("rev1", "save")
+	if req == nil || req.Enabled == nil || *req.Enabled || req.Visibility != "minimal" || req.MaxContinuations == nil || *req.MaxContinuations != 3 {
+		t.Fatalf("global save would overwrite the user's settings: %+v", req)
+	}
+}
+
 // TestHooksDetailActionsVisible pins that the focused detail action is on
 // screen in a narrow dock.
 func TestHooksDetailActionsVisible(t *testing.T) {

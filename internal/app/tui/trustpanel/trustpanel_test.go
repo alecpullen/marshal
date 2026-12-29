@@ -124,10 +124,59 @@ func TestHookTrustClipping(t *testing.T) {
 	// With details open the focused row stays after scrolling the details.
 	p.detailScroll = 4
 	out = p.View(80, 12)
-	for _, want := range []string{"3) Don't trust", "guard"} {
+	for _, want := range []string{"3) Don't trust", "[ ] project:guard"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("height 12 missing %q:\n%s", want, out)
 		}
+	}
+}
+
+// TestHookTrustFocusNotScrolledAway pins that scrolling the details and then
+// tabbing onto the hook rows never leaves the focused row above the window: a
+// Space on an unseen row would approve something the person cannot see.
+func TestHookTrustFocusNotScrolledAway(t *testing.T) {
+	p := NewWithHooks(trustHookPrompt(), nil)
+	p.detailsOpen = true
+	p.focus = focusDetails
+	for i := 0; i < 40; i++ {
+		press(p, "down")
+	}
+	// Tab from details reaches the hook rows; the focused row is cursor 0.
+	press(p, "tab")
+	if p.focus != focusHooks || p.hookCursor != 0 {
+		t.Fatalf("focus = %d cursor = %d, want hook rows at 0", p.focus, p.hookCursor)
+	}
+	out := p.View(80, 9)
+	if !strings.Contains(out, "[ ] project:lint") {
+		t.Fatalf("focused hook row scrolled out of view:\n%s", out)
+	}
+	if !strings.Contains(out, "3) Don't trust") {
+		t.Fatalf("choices clipped:\n%s", out)
+	}
+}
+
+// TestHookTrustUnselectableScrolls pins that named but unselectable hooks stay
+// reachable in a short terminal instead of being cut off with no way to scroll.
+func TestHookTrustUnselectableScrolls(t *testing.T) {
+	prompt := acpwire.TrustPromptResult{Dir: "/repo", Hooks: []acpwire.HookInfo{
+		{Source: "project", ID: "lint", State: "unavailable", Reason: "script missing"},
+		{Source: "project", ID: "guard", State: "unavailable", Reason: "script missing"},
+	}}
+	p := NewWithHooks(prompt, nil)
+	out := p.View(80, 9)
+	if strings.Contains(out, "project:guard") {
+		t.Fatalf("test needs the second hook below the cut:\n%s", out)
+	}
+	press(p, "tab")
+	for i := 0; i < 8; i++ {
+		press(p, "down")
+	}
+	out = p.View(80, 9)
+	if !strings.Contains(out, "project:guard") {
+		t.Fatalf("second unselectable hook could not be scrolled into view:\n%s", out)
+	}
+	if !strings.Contains(out, "3) Don't trust") {
+		t.Fatalf("choices clipped while scrolling:\n%s", out)
 	}
 }
 

@@ -306,10 +306,15 @@ func (p *hooksPanel) Update(msg tea.Msg) tea.Cmd {
 
 func (p *hooksPanel) updateList(k tea.KeyPressMsg) tea.Cmd {
 	key := k.String()
+	if key == "ctrl+r" {
+		// Refresh works from either focus area; the search field would
+		// otherwise swallow it, while the stale banner names the key.
+		return p.refreshCmd()
+	}
 	if p.listFocus == 0 {
 		switch key {
 		case "esc":
-			return func() tea.Msg { return hooksClosedMsg{} }
+			return p.closeCmd()
 		case "enter":
 			p.listFocus = 1
 			p.filter.Blur()
@@ -330,8 +335,6 @@ func (p *hooksPanel) updateList(k tea.KeyPressMsg) tea.Cmd {
 		p.listFocus = 0
 		p.filter.Focus()
 		return nil
-	case "ctrl+r":
-		return p.refreshCmd()
 	case "up", "k":
 		if p.cursor > 0 {
 			p.cursor--
@@ -796,7 +799,7 @@ func (p *hooksPanel) updateSample(k tea.KeyPressMsg) tea.Cmd {
 
 // Form layout and values.
 
-func newHooksForm(info *acpwire.HookInfo, scope string) *hooksForm {
+func newHooksForm(info *acpwire.HookInfo, scope string, last *acpwire.HooksReply) *hooksForm {
 	f := &hooksForm{values: map[string]string{}, input: textfield.New()}
 	f.input.SetVirtualCursor(true)
 	if info != nil {
@@ -840,9 +843,23 @@ func newHooksForm(info *acpwire.HookInfo, scope string) *hooksForm {
 		scope = "project"
 	}
 	f.values["scope"] = scope
-	f.values["masterEnabled"] = "true"
-	f.values["visibility"] = "normal"
-	f.values["maxContinuations"] = "1"
+	// Seed the user-global settings from the panel's last reply: saving a
+	// global entry writes all three to the user layer, so showing defaults as
+	// if they were current would silently re-enable a disabled master switch
+	// or reset the user's visibility and continuation limit.
+	master, visibility, maxCont := "true", "normal", "1"
+	if last != nil {
+		master = strconv.FormatBool(last.Enabled)
+		if last.Visibility != "" {
+			visibility = last.Visibility
+		}
+		if last.MaxContinuations > 0 {
+			maxCont = strconv.Itoa(last.MaxContinuations)
+		}
+	}
+	f.values["masterEnabled"] = master
+	f.values["visibility"] = visibility
+	f.values["maxContinuations"] = maxCont
 	f.rebuild()
 	f.focus = 0
 	f.syncInput()
@@ -911,7 +928,7 @@ func (p *hooksPanel) openForm(info *acpwire.HookInfo) {
 	if info != nil {
 		scope = info.Source
 	}
-	p.form = newHooksForm(info, scope)
+	p.form = newHooksForm(info, scope, p.last)
 	p.push(hooksPageForm)
 }
 

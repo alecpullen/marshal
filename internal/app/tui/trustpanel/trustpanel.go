@@ -203,7 +203,31 @@ func (p *Panel) Update(msg tea.Msg) tea.Cmd {
 		return choose(acpwire.TrustDecline)
 	}
 
-	if len(p.hooks) == 0 || !p.hasCommands() {
+	if len(p.hooks) == 0 {
+		return p.updateChoices(key, choose)
+	}
+	if !p.hasCommands() {
+		// Named but unselectable hooks still draw their rows: they carry the
+		// reason the hook cannot run. Keep those rows focusable and
+		// scrollable even though nothing on them can be toggled.
+		switch key {
+		case "tab":
+			p.advanceFocus(1)
+			return nil
+		case "shift+tab":
+			p.advanceFocus(-1)
+			return nil
+		}
+		if p.focus == focusDetails {
+			switch key {
+			case "down", "j":
+				p.scrollDetails(1)
+				return nil
+			case "up", "k":
+				p.scrollDetails(-1)
+				return nil
+			}
+		}
 		return p.updateChoices(key, choose)
 	}
 
@@ -283,20 +307,22 @@ func (p *Panel) updateChoices(key string, choose func(acpwire.TrustDecision) tea
 }
 
 func (p *Panel) scrollDetails(delta int) {
-	rows := len(p.hooks) * 3
-	if rows < 1 {
-		rows = 1
-	}
+	// The offset is in rendered lines; View clamps it to the lines it builds.
 	p.detailScroll += delta
 	if p.detailScroll < 0 {
 		p.detailScroll = 0
 	}
-	if p.detailScroll > rows-1 {
-		p.detailScroll = rows - 1
-	}
 }
 
 func (p *Panel) advanceFocus(delta int) {
+	if !p.hasCommands() {
+		if p.focus == focusChoices {
+			p.focus = focusDetails
+		} else {
+			p.focus = focusChoices
+		}
+		return
+	}
 	order := []int{focusChoices, focusMaster, focusDetails}
 	if p.detailsOpen {
 		order = append(order, focusHooks)
@@ -358,7 +384,7 @@ func (p *Panel) View(width, maxHeight int) string {
 	}
 
 	var top []string
-	focusLine := 0
+	focusLine := -1
 	// Header names the count and each command briefly.
 	var names []string
 	for _, h := range p.hooks {
@@ -388,9 +414,16 @@ func (p *Panel) View(width, maxHeight int) string {
 		detailsStyle := lipgloss.NewStyle().Foreground(th.FGDefault)
 		if p.focus == focusDetails {
 			detailsStyle = detailsStyle.Bold(true)
-			focusLine = len(top)
 		}
 		top = append(top, fmt.Sprintf("%s %s    %s", master, masterStyle.Render("Enable this project's executable hooks"), detailsStyle.Render(detailsMark)))
+	} else {
+		// Nothing on the section can be toggled, but the rows explain why the
+		// hook cannot run; they stay drawn and scrollable under a heading.
+		headStyle := lipgloss.NewStyle().Foreground(th.FGDefault)
+		if p.focus == focusDetails {
+			headStyle = headStyle.Bold(true)
+		}
+		top = append(top, "  "+headStyle.Render("▾ Details"))
 	}
 
 	if p.detailsOpen || !p.hasCommands() {
@@ -414,11 +447,20 @@ func (p *Panel) View(width, maxHeight int) string {
 	}
 	if len(top) > avail {
 		start := 0
-		if focusLine >= avail {
-			start = focusLine - avail + 1
+		if focusLine >= 0 {
+			// Keep the focused control or row on screen.
+			if focusLine >= avail {
+				start = focusLine - avail + 1
+			}
+		} else if p.detailsOpen || !p.hasCommands() {
+			// Scrolling the details moves the window; the choices stay pinned.
+			start = p.detailScroll
 		}
 		if start+avail > len(top) {
 			start = len(top) - avail
+		}
+		if start < 0 {
+			start = 0
 		}
 		top = top[start : start+avail]
 	}
@@ -431,15 +473,12 @@ func (p *Panel) View(width, maxHeight int) string {
 		content, pw, min(len(lines)+2, maxHeight), true, th)
 }
 
-// renderDetails returns the inline hook rows and the line index of the
-// focused hook row (-1 when no hook row is focused or the rows are capped).
+// renderDetails returns every inline hook row and the line index of the
+// focused hook row (-1 when no hook row is focused). View windows the rows so
+// the focused one is never left above the cut.
 func (p *Panel) renderDetails(th theme.Theme) ([]string, int) {
 	var lines []string
 	focusAt := -1
-	start := p.detailScroll
-	if start > len(p.hooks)*4 {
-		start = len(p.hooks) * 4
-	}
 	for i, h := range p.hooks {
 		before := len(lines)
 		box := "  "
@@ -493,16 +532,7 @@ func (p *Panel) renderDetails(th theme.Theme) ([]string, int) {
 			lines = append(lines, strutil.ShowControls("    filters: "+nonEmpty(h.Definition.Matcher, "*")+" paths="+nonEmpty(strings.Join(h.Definition.Paths, ","), "(any)")))
 		}
 	}
-	if start > len(lines) {
-		start = len(lines)
-	}
-	if focusAt >= 0 {
-		focusAt -= start
-		if focusAt < 0 {
-			focusAt = -1
-		}
-	}
-	return lines[start:], focusAt
+	return lines, focusAt
 }
 
 func shortEvent(event string) string {

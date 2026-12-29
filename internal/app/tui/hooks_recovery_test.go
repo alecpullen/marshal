@@ -229,9 +229,12 @@ func TestHooksSessionReset(t *testing.T) {
 	m.hookVisibility = "detailed"
 	m.applyNewSession("", 0, m.sess, nil)
 	if m.hookFocusTurn != "" || m.hookFocusAction != 0 || m.hookExpanded != nil ||
-		m.hookPendingSet != "" || m.hookRetryPending != nil || m.hookVisibility != "" {
-		t.Fatalf("hook state survived session replacement: focus=%q action=%d expanded=%v pending=%q retry=%v visibility=%q",
-			m.hookFocusTurn, m.hookFocusAction, m.hookExpanded, m.hookPendingSet, m.hookRetryPending, m.hookVisibility)
+		m.hookPendingSet != "" || m.hookRetryPending != nil {
+		t.Fatalf("hook state survived session replacement: focus=%q action=%d expanded=%v pending=%q retry=%v",
+			m.hookFocusTurn, m.hookFocusAction, m.hookExpanded, m.hookPendingSet, m.hookRetryPending)
+	}
+	if m.hookVisibility != "detailed" {
+		t.Fatalf("user-global visibility was reset by a session replacement: %q", m.hookVisibility)
 	}
 
 	// Pending notice: only a list reply updates the set; an inspect reply

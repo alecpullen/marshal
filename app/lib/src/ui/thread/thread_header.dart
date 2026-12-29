@@ -289,10 +289,7 @@ class ThreadHeader extends StatelessWidget {
     // same reason as the detail level: the bar's second row would wrap and
     // push the thread's strip and composer out of the window.
     if (onHooks != null && !narrow) ...[
-      Btn(
-        hooksReviewCount > 0 ? 'Hooks · $hooksReviewCount review' : 'Hooks',
-        onTap: onHooks,
-      ),
+      Btn(_hooksLabel(hooksReviewCount), onTap: onHooks),
       const SizedBox(width: Space.s6),
     ],
     IconBtn(
@@ -315,9 +312,7 @@ class ThreadHeader extends StatelessWidget {
         choices: [
           if (onHooks != null && narrow)
             MenuChoice(
-              hooksReviewCount > 0
-                  ? 'Hooks · $hooksReviewCount review'
-                  : 'Hooks',
+              _hooksLabel(hooksReviewCount),
               'Review, edit and manage hooks',
               onSelect: onHooks!,
             ),
@@ -374,6 +369,11 @@ class ThreadHeader extends StatelessWidget {
             IconBtn(Glyphs.ellipsis, tooltip: 'More actions', onTap: toggle),
       ),
   ];
+
+  /// The Hooks control's words, with the waiting review count pluralised.
+  static String _hooksLabel(int count) => count > 0
+      ? 'Hooks · $count ${count == 1 ? 'review' : 'reviews'}'
+      : 'Hooks';
 
   /// The plan's handoff, wide enough for its own button: faint, with the why
   /// it cannot be pressed as its tooltip, while a reason stands (§7).

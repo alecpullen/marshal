@@ -195,6 +195,7 @@ void main() {
           'stale': true,
         }, 409),
       );
+      // A stale 409 body carries the `stale` flag the transport parses.
 
       final answer = const HookTrustDecision(
         project: '/home/u/alpha',
@@ -217,11 +218,49 @@ void main() {
       expect(bridge.requests, hasLength(1));
       final body =
           jsonDecode(bridge.requests.single.body) as Map<String, dynamic>;
+      expect(body['project'], '/home/u/alpha');
+      expect(body['daemon'], 'unix:/tmp/d.sock');
       expect(body['decision'], 'trust_permanent');
       expect(body['fingerprint'], 'fp-1');
       expect(body['hookSelections'], hasLength(1));
     },
   );
+
+  test('owner decision returns the settled review on 200', () async {
+    bridge.reply(
+      'POST',
+      '/api/projects/trust',
+      _json({
+        'project': '/home/u/alpha',
+        'daemon': 'unix:/tmp/d.sock',
+        'state': 'trusted',
+        'hasConfig': true,
+        'fingerprint': 'fp-1',
+        'files': <Object?>[],
+        'hooks': <Object?>[],
+        'stale': false,
+      }),
+    );
+
+    final review = await client.decideProjectTrust(
+      const HookTrustDecision(
+        project: '/home/u/alpha',
+        daemon: 'unix:/tmp/d.sock',
+        fingerprint: 'fp-1',
+        decision: 'dont_trust',
+      ),
+    );
+
+    expect(review['state'], 'trusted');
+    expect(review['stale'], isFalse);
+    expect(bridge.requests, hasLength(1));
+    final body =
+        jsonDecode(bridge.requests.single.body) as Map<String, dynamic>;
+    expect(body['project'], '/home/u/alpha');
+    expect(body['daemon'], 'unix:/tmp/d.sock');
+    expect(body['decision'], 'dont_trust');
+    expect(body.containsKey('hookSelections'), isFalse);
+  });
 
   test('owner foreign-daemon conflict is a failure, not a review', () async {
     bridge.reply(

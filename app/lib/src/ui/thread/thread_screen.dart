@@ -370,20 +370,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   HooksModel? _hooksListening;
 
-  static const _hookReviewStates = {'needs_approval', 'changed'};
-
-  int get _hooksReviewCount {
-    final hooks = widget.hooks;
-    if (hooks == null) return 0;
-    return hooks.hooks
-        .where(
-          (h) =>
-              _hookReviewStates.contains(h.state) ||
-              (h.approval ?? '').toLowerCase().contains('need') ||
-              (h.approval ?? '').toLowerCase().contains('changed'),
-        )
-        .length;
-  }
+  int get _hooksReviewCount => widget.hooks?.reviewCount ?? 0;
 
   void _hooksMoved() {
     if (!mounted) return;
@@ -440,6 +427,11 @@ class _ThreadScreenState extends State<ThreadScreen> {
   void didUpdateWidget(ThreadScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     _bindHooks();
+    if (oldWidget.thread.id != widget.thread.id ||
+        oldWidget.thread.host != widget.thread.host) {
+      // A different thread shows its transcript, not the previous one's pane.
+      _hooksOpen = false;
+    }
     if (oldWidget.hooks != widget.hooks &&
         widget.hooks != null &&
         widget.hooks!.listing == null &&

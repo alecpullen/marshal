@@ -121,16 +121,22 @@ class _HooksPaneState extends State<HooksPane> {
         return;
       }
     }
+    // Without a source the key can never match a hook, so select nothing and
+    // leave the list on screen rather than a header for an unresolvable row.
+    if (source == null) {
+      if (_selectedKey != null || _activityTab || _editing) _clearSelection();
+      return;
+    }
     _returnFocus = FocusManager.instance.primaryFocus ?? _searchFocus;
     setState(() {
       _activityTab = false;
-      _selectedKey = source == null ? ': $id' : '$source:$id';
+      _selectedKey = '$source:$id';
       _editing = false;
       _confirmTest = false;
       _showDraft = false;
       _editorError = null;
     });
-    if (source != null) unawaited(_model.inspect(source, id));
+    unawaited(_model.inspect(source, id));
   }
 
   @override
@@ -167,13 +173,7 @@ class _HooksPaneState extends State<HooksPane> {
     _ => state.isEmpty ? 'Unknown' : state,
   };
 
-  bool _isReview(HookInfo hook) {
-    const states = {'needs_approval', 'changed'};
-    final approval = (hook.approval ?? '').trim().toLowerCase();
-    return states.contains(hook.state) ||
-        approval.contains('need') ||
-        approval.contains('changed');
-  }
+  bool _isReview(HookInfo hook) => isHookReview(hook);
 
   String _sampleFor(String? event) => jsonEncode({
     'version': 1,
@@ -384,7 +384,7 @@ class _HooksPaneState extends State<HooksPane> {
         onKeyEvent: (node, event) {
           if (event is KeyDownEvent &&
               event.logicalKey == LogicalKeyboardKey.escape &&
-              _selectedKey != null) {
+              (_selectedKey != null || _editing)) {
             _back();
             return KeyEventResult.handled;
           }
@@ -432,6 +432,8 @@ class _HooksPaneState extends State<HooksPane> {
                   _activityView(context)
                 else if (selected != null)
                   _detailView(context, selected)
+                else if (_editing)
+                  _editorView(context, null)
                 else
                   _listView(context),
               ],
@@ -470,7 +472,11 @@ class _HooksPaneState extends State<HooksPane> {
     final e = Ember.of(context);
     final model = _model;
     final shown = _inspectedFor(selected) ?? selected;
-    final title = shown == null ? 'Hooks' : _nameOf(shown);
+    final title = _editing && selected == null
+        ? 'New hook'
+        : shown == null
+        ? 'Hooks'
+        : _nameOf(shown);
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Space.s8,
@@ -483,7 +489,7 @@ class _HooksPaneState extends State<HooksPane> {
         children: [
           Row(
             children: [
-              if (_selectedKey != null) ...[
+              if (_selectedKey != null || _editing) ...[
                 IconBtn(Glyphs.back, tooltip: 'Back to hooks', onTap: _back),
                 const SizedBox(width: Space.s4),
               ],
@@ -494,7 +500,7 @@ class _HooksPaneState extends State<HooksPane> {
                 tooltip: 'Refresh hooks',
                 onTap: model.busy ? null : () => unawaited(model.list()),
               ),
-              if (!_activityTab && _selectedKey == null) ...[
+              if (!_activityTab && _selectedKey == null && !_editing) ...[
                 const SizedBox(width: Space.s4),
                 Btn(
                   'New hook',
@@ -653,20 +659,11 @@ class _HooksPaneState extends State<HooksPane> {
             matches(h))
           h,
     ];
-    final other = [
-      for (final h in all)
-        if (h.source != 'builtin' &&
-            h.source != 'global' &&
-            h.source != 'project' &&
-            !_isReview(h) &&
-            matches(h))
-          h,
-    ];
     final groups = [
       ('Needs review', review),
       ('Built-in', builtin),
       ('Global', global),
-      ('Project', [...project, ...other]),
+      ('Project', project),
     ];
     final shown = groups.fold<int>(0, (sum, g) => sum + g.$2.length);
     return Column(

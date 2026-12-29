@@ -697,11 +697,14 @@ class BridgeClient {
       final response = await _transport.send(
         Request(method: 'POST', path: '/api/projects/trust', body: answer),
       );
+      if (!response.ok) {
+        throw bridgeFailure(response.status, response.body);
+      }
       return _object(response);
     } on BridgeFailure catch (failure) {
       // A stale review is answered 409 with the replacement review as the
       // body. A foreign daemon's 409 is an error object without one.
-      if (failure.status == 409) {
+      if (failure.status == 409 && failure.stale) {
         try {
           final decoded = jsonDecode(failure.message);
           if (decoded is Map<String, dynamic> &&

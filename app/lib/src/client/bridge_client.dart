@@ -669,6 +669,57 @@ class BridgeClient {
     MergeRequest(commitMessage: commitMessage ?? ''),
   );
 
+  /// POST /api/agents/{id}/hooks: one hook management action on the agent's
+  /// session. Structured failures travel in [HooksReply.errorCode] on a 200;
+  /// transport and decode failures are thrown.
+  Future<HooksReply> hooks(String agentId, HooksRequest request) => _objectOf(
+    '/api/agents/${Uri.encodeComponent(agentId)}/hooks',
+    HooksReply.fromJson,
+    method: 'POST',
+    body: request,
+  );
+
+  /// GET /api/projects/trust?project=…: the owner's review of a registered
+  /// project's trust, including the executable hooks shown beside it.
+  Future<Map<String, dynamic>> projectTrust(String root) => _objectOf(
+    '/api/projects/trust',
+    (json) => json,
+    query: {'project': root},
+  );
+
+  /// POST /api/projects/trust: settles the owner's review. A 409 carrying a
+  /// replacement review is returned as that review, not an error; a foreign
+  /// daemon's 409 (or any other failure) is thrown.
+  Future<Map<String, dynamic>> decideProjectTrust(
+    HookTrustDecision answer,
+  ) async {
+    try {
+      final response = await _transport.send(
+        Request(method: 'POST', path: '/api/projects/trust', body: answer),
+      );
+      if (!response.ok) {
+        throw bridgeFailure(response.status, response.body);
+      }
+      return _object(response);
+    } on BridgeFailure catch (failure) {
+      // A stale review is answered 409 with the replacement review as the
+      // body. A foreign daemon's 409 is an error object without one.
+      if (failure.status == 409 && failure.stale) {
+        try {
+          final decoded = jsonDecode(failure.message);
+          if (decoded is Map<String, dynamic> &&
+              decoded['stale'] == true &&
+              decoded['project'] is String) {
+            return decoded;
+          }
+        } catch (_) {
+          // Not a review: the bridge's failure stands.
+        }
+      }
+      rethrow;
+    }
+  }
+
   /// POST /api/factory/items: create a work item from a handoff review. The
   /// route answers `{"item": {...}}`, and 201 the first time.
   Future<FactoryItem> createFactoryItem(FactoryCreate draft) async {

@@ -17,6 +17,14 @@
 /// seeded bridge and asserts what came back.
 const Map<String, String> clientCalls = {
   'access': 'live/fleet_test.dart',
+  'hooks':
+      'requests only: the fixture runs no agent session to serve hook '
+      'management',
+  'projectTrust':
+      'requests only: the owner trust review needs a registered project, '
+      'which the fixture does not hold',
+  'decideProjectTrust':
+      'requests only: settles folder trust in the host trust store',
   'closeBacklogNotes':
       'requests only: the backlog store is per-project state the fixture '
       'does not seed',

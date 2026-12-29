@@ -1468,6 +1468,13 @@ func (r *Registry) RecallQuote(ctx context.Context, id string, body json.RawMess
 	return r.call(ctx, id, "session/recall_quote", "recall_quote", params)
 }
 
+// Hooks proxies session/hooks: the owning session's hook management service.
+// The request travels as the one typed body the agent's management seam takes;
+// nothing but that request is read from the caller.
+func (r *Registry) Hooks(ctx context.Context, id string, req contract.HooksRequest) (json.RawMessage, error) {
+	return r.call(ctx, id, "session/hooks", "hooks", map[string]any{"request": req})
+}
+
 // StackNode proxies session/stack_node: one node's wire form and full detail.
 func (r *Registry) StackNode(ctx context.Context, id, nodeID string, subagentID int64) (json.RawMessage, error) {
 	params := map[string]any{"nodeId": nodeID}

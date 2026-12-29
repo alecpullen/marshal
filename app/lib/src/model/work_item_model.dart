@@ -2968,24 +2968,28 @@ List<WorkItemTurn> workItemTurnsOf(
     bool? followsField,
     List<FactoryProviderPoolRoute>? poolRoutes,
   ) {
-    final found = newestPoolRouteOf(item, kind);
     final spec = RouteSpec.of(routing);
+    final chosen = spec.agent.isNotEmpty || spec.model.isNotEmpty;
+    // An exact choice wins over a pool route an earlier approval recorded.
+    final found = chosen
+        ? null
+        : newestPoolRouteOf(item, kind, revision: approval?.revision);
     final String value;
     var provider = '';
     var reason = '';
-    if (found != null) {
+    if (spec.agent.isNotEmpty) {
+      value = spec.label;
+    } else if (spec.model.isNotEmpty) {
+      value = _turnValue(spec.model, spec.thinking);
+      final id = providerOfModel(spec.model);
+      if (id.isNotEmpty) provider = providerDisplayName(id);
+    } else if (found != null) {
       final said = found.reason.trim();
       reason = said.isEmpty
           ? ''
           : '${said[0].toUpperCase()}${said.substring(1)}';
       value = _turnValue(found.route.model, found.route.thinking ?? '');
       final id = providerOfModel(found.route.model);
-      if (id.isNotEmpty) provider = providerDisplayName(id);
-    } else if (spec.agent.isNotEmpty) {
-      value = spec.label;
-    } else if (spec.model.isNotEmpty) {
-      value = _turnValue(spec.model, spec.thinking);
-      final id = providerOfModel(spec.model);
       if (id.isNotEmpty) provider = providerDisplayName(id);
     } else if (poolName.isNotEmpty) {
       final first = poolRoutes?.firstOrNull;
@@ -3001,13 +3005,11 @@ List<WorkItemTurn> workItemTurnsOf(
     } else {
       return null;
     }
-    // A chosen route writes `false` with omitempty, so an absent flag reads
-    // the way FactoryStore.defaultReach reads it: chosen when the config
-    // names a model or agent, or when nothing follows.
-    final follows =
-        followsField ??
-        (found != null ||
-            (spec.model.isEmpty && spec.agent.isEmpty && poolName.isNotEmpty));
+    // The daemon writes `true` when a role follows the default and omits the
+    // flag (Go's omitempty) when a person chose a pool or a model (G6), so an
+    // absent flag means chosen whenever the config names something; an item
+    // naming nothing at all follows the default.
+    final follows = followsField ?? (!chosen && poolName.isEmpty);
     if (!follows) {
       reason = 'Chosen for this item. A new default does not change it.';
     } else if (found == null && kind == 'review' && poolName.isNotEmpty) {
@@ -3055,13 +3057,18 @@ List<WorkItemTurn> workItemTurnsOf(
 /// choose.
 ({FactoryProviderPoolRoute route, String reason})? newestPoolRouteOf(
   FactoryItem item,
-  String kind,
-) {
+  String kind, {
+  int? revision,
+}) {
   for (final effect in item.effects.reversed) {
     final route = effect.poolRoute;
     if (effect.kind != kind || route == null || route.model.isEmpty) {
       continue;
     }
+    // A pool route recorded under an earlier approval no longer says which
+    // route the item runs on: a route change appends an approval and leaves
+    // the old effect in the journal.
+    if (revision != null && effect.approvalRevision != revision) continue;
     return (route: route, reason: effect.poolReason ?? '');
   }
   return null;
@@ -4849,6 +4856,7 @@ class WorkItemView {
     this.criteria = const [],
     required this.workerID,
     required this.revision,
+    this.routeChangeBlocked = false,
     required this.baseHash,
     this.branch = '',
     this.createdAt,
@@ -5091,6 +5099,8 @@ class WorkItemView {
       questionChoices: questionChoicesOf(item),
       workerID: workerIDOf(item),
       revision: approval?.revision ?? 0,
+      routeChangeBlocked: (item.proposals ?? const <FactoryRevisionProposal>[])
+          .any((p) => p.status == 'authorized' && p.routing == 'amend'),
       baseHash: approval?.planHash ?? '',
       branch: item.branch,
       createdAt: DateTime.tryParse(item.createdAt) ?? lastActiveOfItem(item),
@@ -5465,6 +5475,10 @@ class WorkItemView {
   /// a proposal that names a base the item no longer holds is refused rather
   /// than rebased.
   final int revision;
+
+  /// Whether an authorized amendment waits for its safe boundary, so a route
+  /// change is refused until it activates or is superseded.
+  final bool routeChangeBlocked;
   final String baseHash;
 
   /// The branch the item's work is on: what the property column names.

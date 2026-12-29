@@ -4517,4 +4517,21 @@ void main() {
       throwsArgumentError,
     );
   });
+
+  test('giving a default back names no item with empty ids', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    expect(
+      () => factory.followDefault('local', RouteRole.implementer, const []),
+      throwsArgumentError,
+    );
+  });
 }

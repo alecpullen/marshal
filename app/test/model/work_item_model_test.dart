@@ -3381,6 +3381,77 @@ void main() {
       'Chosen for this item. A new default does not change it.',
     );
   });
+
+  test('an item with a chosen pool does not follow', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    // The wire omits `false` (omitempty): a chosen pool writes no flag.
+    config.remove('implementerFollows');
+    config['implementerPool'] = 'builds';
+    config['implementerRouting'] = null;
+    final item = FactoryItem.fromJson(raw);
+    final turns = workItemTurnsOf(item, item.draft.config);
+    expect(turns.single.follows, isFalse);
+    expect(
+      turns.single.reason,
+      'Chosen for this item. A new default does not change it.',
+    );
+  });
+
+  test('a chosen model wins over an earlier turn on a pool', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    config['implementerRouting'] = {
+      'model': 'opencode-go/deepseek-v4.1-flash',
+      'thinking': 'low',
+    };
+    final approval = factoryApproval(revision: 2).toJson();
+    (approval['config'] as Map).addAll(config);
+    raw['approvals'] = [approval];
+    final effect = factoryEffect(
+      'implement',
+      poolModel: 'openscale.so/deepseek-v4.1-flash',
+      poolReason: 'normal priority',
+    ).toJson();
+    effect['approvalRevision'] = 1;
+    raw['effects'] = [effect];
+    final item = FactoryItem.fromJson(raw);
+    final turns = workItemTurnsOf(item, item.approvals.last.config);
+    expect(
+      turns.single.value,
+      'DeepSeek V4.1 Flash on Opencode Go, low effort',
+    );
+    expect(turns.single.follows, isFalse);
+    expect(
+      turns.single.reason,
+      'Chosen for this item. A new default does not change it.',
+    );
+  });
+
+  test('a pool route from an earlier approval is not the item route', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    config['implementerFollows'] = true;
+    config['implementerPool'] = 'builds';
+    final approval = factoryApproval(revision: 2).toJson();
+    (approval['config'] as Map).addAll(config);
+    approval['implementerPoolRoutes'] = [
+      {'model': 'ollama-cloud/deepseek-v4.1-flash'},
+    ];
+    raw['approvals'] = [approval];
+    final effect = factoryEffect(
+      'implement',
+      poolModel: 'openscale.so/deepseek-v4.1-flash',
+      poolReason: 'normal priority',
+    ).toJson();
+    effect['approvalRevision'] = 1;
+    raw['effects'] = [effect];
+    final item = FactoryItem.fromJson(raw);
+    final turns = workItemTurnsOf(item, item.approvals.last.config);
+    expect(turns.single.follows, isTrue);
+    expect(turns.single.provider, 'Ollama Cloud');
+    expect(turns.single.reason, 'Project default.');
+  });
 }
 
 /// The completion a merged work item reaches: the merge batch the bridge

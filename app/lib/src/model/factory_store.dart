@@ -581,8 +581,12 @@ class FactoryStore extends ChangeNotifier {
                       : config.reviewerPool) ??
                   '')
               .trim();
+      // The daemon writes `true` when a role follows the default and omits
+      // the flag (Go's omitempty) when a person chose a pool or a model, so an
+      // absent flag is chosen whenever the config names something; a role
+      // naming nothing at all follows the default.
       final follows =
-          flag ?? (spec.model.isEmpty && spec.agent.isEmpty && pool.isNotEmpty);
+          flag ?? (spec.model.isEmpty && spec.agent.isEmpty && pool.isEmpty);
       if (!follows) {
         own++;
         continue;
@@ -611,6 +615,13 @@ class FactoryStore extends ChangeNotifier {
         'a follow-up reviewer has no host default role',
       );
     }
+    if (ids.isEmpty) {
+      throw ArgumentError.value(
+        ids,
+        'ids',
+        'names no item to give back to the default',
+      );
+    }
     final result = await changeRoutes(
       host,
       FactoryRouteChangeRequest(
@@ -623,6 +634,26 @@ class FactoryStore extends ChangeNotifier {
       ),
     );
     return RouteChangeReport.of(result);
+  }
+
+  /// Gives a role of [ids] back to the default, throwing the refusal in the
+  /// daemon's words when the change did not land. A screen reads this so no
+  /// widget builds a transport failure.
+  Future<void> giveDefault(
+    String host,
+    RouteRole role,
+    List<String> ids,
+  ) async {
+    final report = await followDefault(host, role, ids);
+    if (report.refused > 0) {
+      throw BridgeFailure(
+        0,
+        report.refusals.firstOrNull?.reason ?? 'The bridge refused it',
+      );
+    }
+    if (report.skipped > 0) {
+      throw BridgeFailure(0, 'This item cannot take a route change now.');
+    }
   }
 
   /// The early warnings the bridge served on one item.

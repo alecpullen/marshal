@@ -1666,7 +1666,10 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final e = Ember.of(context);
     const fixed = {'draft', 'stopping', 'stopped', 'closed', 'discarded'};
     final canChange =
-        widget.onChangeModel != null && !fixed.contains(item.state);
+        widget.onChangeModel != null &&
+        !fixed.contains(item.state) &&
+        item.revision > 0 &&
+        !item.routeChangeBlocked;
     return [
       const Label('Who does the work'),
       const SizedBox(height: Space.s8),

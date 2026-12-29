@@ -590,6 +590,7 @@ class InferenceSection extends StatelessWidget {
             models: group.models,
             inOrder: value ? null : true,
           ),
+          was: group.name,
         ),
       ),
       onKeep: (row) =>
@@ -605,6 +606,7 @@ class InferenceSection extends StatelessWidget {
                       if (i != row) m,
                   ],
                 ),
+                was: group.name,
               ),
             )
           : null,

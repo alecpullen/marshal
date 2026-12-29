@@ -788,9 +788,59 @@ void main() {
       'Builds use it by default',
     );
     await model.deleteGroup('DeepSeek V4.1 Flash');
-    expect(bridge.stored.modelGroups, isEmpty);
-    expect(bridge.stored.providerPools, isEmpty);
-    expect(bridge.stored.defaultImplementerPool, isNull);
+    expect(model.refusal, 'Builds use it by default');
+    expect(bridge.stored.modelGroups, hasLength(1));
+    expect(bridge.stored.providerPools, hasLength(1));
+    expect(bridge.stored.defaultImplementerPool, 'factory');
+  });
+
+  test('a new group cannot take a name another group has', () async {
+    bridge.settings['modelGroups'] = [
+      {
+        'name': 'DeepSeek V4.1 Flash',
+        'models': [
+          {'model': _ollama},
+        ],
+      },
+    ];
+    await model.load();
+    await model.saveGroup(
+      const FactoryModelGroup(
+        name: 'DeepSeek V4.1 Flash',
+        models: [FactoryGroupModel(model: _openscale)],
+      ),
+    );
+    expect(model.refusal, contains('already exists'));
+    expect(bridge.writes, isEmpty);
+    expect(bridge.stored.modelGroups!.single.models.single.model, _ollama);
+  });
+
+  test('a renamed group cannot take a name another group has', () async {
+    bridge.settings['modelGroups'] = [
+      {
+        'name': 'One',
+        'models': [
+          {'model': _ollama},
+        ],
+      },
+      {
+        'name': 'Two',
+        'models': [
+          {'model': _openscale},
+        ],
+      },
+    ];
+    await model.load();
+    await model.saveGroup(
+      const FactoryModelGroup(
+        name: 'Two',
+        models: [FactoryGroupModel(model: _ollama)],
+      ),
+      was: 'One',
+    );
+    expect(model.refusal, contains('already exists'));
+    expect(bridge.writes, isEmpty);
+    expect(bridge.stored.modelGroups!.map((g) => g.name), ['One', 'Two']);
   });
 
   test('steps say what is shared', () async {
@@ -862,7 +912,7 @@ void main() {
     expect(model.refusal, 'That group does not exist any more.');
     expect(bridge.writes, isEmpty);
     await model.acceptBuild('gone', _ollama);
-    expect(model.refusal, startsWith('The provider does not say'));
+    expect(model.refusal, 'This group no longer has that model.');
     expect(bridge.writes, isEmpty);
   });
 }

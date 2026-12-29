@@ -61,11 +61,26 @@ class _ItemModelSheetBody extends StatefulWidget {
 }
 
 class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
-  late bool _follows = widget.follows;
-  late String _model = widget.follows ? '' : widget.current;
-  late String _thinking = widget.follows ? '' : widget.currentThinking;
+  late bool _follows;
+  late String _model;
+  late String _thinking;
   bool _saving = false;
   String? _refusal;
+
+  @override
+  void initState() {
+    super.initState();
+    _follows = widget.follows;
+    _model = widget.follows ? '' : widget.current;
+    // A stored effort the chosen model no longer offers is not seeded, so
+    // the sheet never shows *Default* while saving a stale level.
+    final levels = _model.isEmpty
+        ? const <String>[]
+        : thinkingLevelsFor(widget.models, _model);
+    _thinking = !widget.follows && levels.contains(widget.currentThinking)
+        ? widget.currentThinking
+        : '';
+  }
 
   List<String> get _levels => _model.isEmpty
       ? const <String>[]

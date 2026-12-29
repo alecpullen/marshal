@@ -171,6 +171,11 @@ void main() {
     } else {
       config['reviewerPool'] = 'reviews';
     }
+    // An approved item reads its approval's configuration, and a route change
+    // is admitted only on an approved item.
+    final approval = factoryApproval().toJson();
+    (approval['config'] as Map).addAll(config);
+    raw['approvals'] = [approval];
     return FactoryItem.fromJson(raw);
   }
 

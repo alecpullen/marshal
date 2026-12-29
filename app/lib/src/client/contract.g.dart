@@ -9417,6 +9417,7 @@ class ExternalAgent {
     this.accountOf,
     this.person,
     this.ownerOnly,
+    this.personal,
   });
 
   /// Label is the name the person gave it; Title is what it is, which the
@@ -9461,6 +9462,8 @@ class ExternalAgent {
   final String? person;
   /// OwnerOnly says only Person may send messages on this sign-in.
   final bool? ownerOnly;
+  /// Personal says only its owner should use it, by its maker's terms.
+  final bool? personal;
 
   factory ExternalAgent.fromJson(Map<String, dynamic> json) {
     return ExternalAgent(
@@ -9505,6 +9508,7 @@ class ExternalAgent {
       accountOf: json['accountOf'] as String?,
       person: json['person'] as String?,
       ownerOnly: json['ownerOnly'] as bool?,
+      personal: json['personal'] as bool?,
     );
   }
 
@@ -9574,6 +9578,9 @@ class ExternalAgent {
     }
     if (ownerOnly != null) {
       json['ownerOnly'] = ownerOnly;
+    }
+    if (personal != null) {
+      json['personal'] = personal;
     }
     return json;
   }
@@ -9727,6 +9734,7 @@ class DetectedAgent {
     this.keys,
     this.ownSignIn,
     this.docs,
+    this.personal,
     required this.installed,
     this.missing,
   });
@@ -9744,6 +9752,8 @@ class DetectedAgent {
   final List<String>? keys;
   final bool? ownSignIn;
   final String? docs;
+  /// Personal says only its owner should use it, by its maker's terms.
+  final bool? personal;
   /// Installed says the programs it needs are on this machine. Missing names
   /// the ones that are not.
   final bool installed;
@@ -9769,6 +9779,7 @@ class DetectedAgent {
       ),
       ownSignIn: json['ownSignIn'] as bool?,
       docs: json['docs'] as String?,
+      personal: json['personal'] as bool?,
       installed: json['installed'] as bool,
       missing: _listOrNull(
         json['missing'],
@@ -9808,6 +9819,9 @@ class DetectedAgent {
     }
     if (docs != null) {
       json['docs'] = docs;
+    }
+    if (personal != null) {
+      json['personal'] = personal;
     }
     json['installed'] = installed;
     if (missing != null) {

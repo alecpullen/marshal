@@ -1120,3 +1120,87 @@ func TestAgentOptionsOnMarshalStartRefused(t *testing.T) {
 		}
 	}
 }
+
+// personalAgentsAnswer is the external agents answer for a host with
+// Antigravity detected as personal and Claude Agent as open.
+func personalAgentsAnswer() map[string]any {
+	return map[string]any{
+		"agents": map[string]any{
+			"claude": map[string]any{"command": "claude-agent-acp", "title": "Claude Agent", "personal": false},
+		},
+		"detected": []map[string]any{
+			{"id": "antigravity", "title": "Antigravity", "command": "agy", "personal": true, "installed": true},
+			{"id": "codex", "title": "Codex", "command": "codex-acp", "personal": false, "installed": true},
+		},
+		"projects": []any{},
+		"keyStore": "keychain",
+	}
+}
+
+func TestAddingAPersonalAgentLimitsItToWhoAddedIt(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	s.SetWebIdentity(WebIdentity{Network: "unix", Header: "X-Auth-User"})
+	agent.results["config/external_agents"] = personalAgentsAnswer()
+
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents", map[string]any{
+		"agents": map[string]any{
+			"antigravity": map[string]any{"label": "Antigravity", "command": "agy"},
+		},
+		"owners": map[string]any{"antigravity": "mallory@example.com"},
+	}, map[string]string{"X-Auth-User": "sam@example.com"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	sent := sentParams(t, agent, "config/set_external_agents")
+	if len(sent) != 1 {
+		t.Fatalf("set_external_agents sent %d times", len(sent))
+	}
+	owners, _ := sent[0]["owners"].(map[string]any)
+	if owners["antigravity"] != "sam@example.com" {
+		t.Errorf("owners = %v, want antigravity owned by sam@example.com (not the client's value)", sent[0]["owners"])
+	}
+}
+
+func TestAddingItWithNobodyKnownHasNoLimit(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	s.SetWebIdentity(WebIdentity{Network: "unix", Header: "X-Auth-User"})
+	agent.results["config/external_agents"] = personalAgentsAnswer()
+
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents", map[string]any{
+		"agents": map[string]any{
+			"antigravity": map[string]any{"label": "Antigravity", "command": "agy"},
+		},
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	sent := sentParams(t, agent, "config/set_external_agents")
+	if len(sent) != 1 {
+		t.Fatalf("set_external_agents sent %d times", len(sent))
+	}
+	if _, ok := sent[0]["owners"]; ok {
+		t.Errorf("owners = %v, want none when nobody is known", sent[0]["owners"])
+	}
+}
+
+func TestClaudeAgentIsStillOpen(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	s.SetWebIdentity(WebIdentity{Network: "unix", Header: "X-Auth-User"})
+	agent.results["config/external_agents"] = personalAgentsAnswer()
+
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents", map[string]any{
+		"agents": map[string]any{
+			"claude": map[string]any{"label": "Claude", "command": "claude-agent-acp"},
+		},
+	}, map[string]string{"X-Auth-User": "sam@example.com"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	sent := sentParams(t, agent, "config/set_external_agents")
+	if len(sent) != 1 {
+		t.Fatalf("set_external_agents sent %d times", len(sent))
+	}
+	if _, ok := sent[0]["owners"]; ok {
+		t.Errorf("owners = %v, want Claude Agent to stay open", sent[0]["owners"])
+	}
+}

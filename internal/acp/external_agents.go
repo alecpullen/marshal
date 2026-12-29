@@ -115,6 +115,8 @@ type externalAgentView struct {
 	Person string `json:"person,omitempty"`
 	// OwnerOnly says only Person may send messages on this sign-in.
 	OwnerOnly bool `json:"ownerOnly,omitempty"`
+	// Personal says only its owner should use it, by its maker's terms.
+	Personal bool `json:"personal,omitempty"`
 }
 
 // detectedAgentView is one known agent as this machine has it.
@@ -131,8 +133,10 @@ type detectedAgentView struct {
 	Keys       []string `json:"keys,omitempty"`
 	OwnSignIn  bool     `json:"ownSignIn,omitempty"`
 	Docs       string   `json:"docs,omitempty"`
-	Installed  bool     `json:"installed"`
-	Missing    []string `json:"missing,omitempty"` // the programs that are not
+	// Personal says only its owner should use it, by its maker's terms.
+	Personal  bool     `json:"personal,omitempty"`
+	Installed bool     `json:"installed"`
+	Missing   []string `json:"missing,omitempty"` // the programs that are not
 }
 
 // externalAgentWrite is one agent as config/set_external_agents and
@@ -152,7 +156,7 @@ type externalAgentWrite struct {
 
 // externalAgentWriteKeys are the keys config/set_external_agents refuses: the
 // read-only facts of a view, and the two fields only their own methods write.
-var externalAgentWriteKeys = []string{"env", "secrets", "title", "envNames", "keys", "ownSignIn", "signIn", "problem", "version", "changed", "options", "plans", "plansProblem"}
+var externalAgentWriteKeys = []string{"env", "secrets", "title", "envNames", "keys", "ownSignIn", "signIn", "problem", "version", "changed", "options", "plans", "plansProblem", "personal"}
 
 // externalAgentToWrite is one configured entry as a write.
 func externalAgentToWrite(a config.ExternalAgentConfig) externalAgentWrite {
@@ -378,6 +382,7 @@ func (m *ConfigManager) externalAgentView(cfg config.Config, name string, agent 
 		view.Keys = known.Keys
 		view.OwnSignIn = known.OwnSignIn
 		view.SignIn = known.SignIn
+		view.Personal = known.Personal
 	} else {
 		view.SignIn = agent.Command
 	}
@@ -445,6 +450,7 @@ func (m *ConfigManager) detectedAgentViews(cfg config.Config) []detectedAgentVie
 			AskMode: known.AskMode, ActMode: known.ActMode,
 			SignIn: known.SignIn, Keys: known.Keys, OwnSignIn: known.OwnSignIn,
 			Docs:      known.Docs,
+			Personal:  known.Personal,
 			Installed: known.CommandPath != "" && (known.Program == "" || known.ProgramPath != ""),
 		}
 		if known.CommandPath == "" {
@@ -479,6 +485,9 @@ func (m *ConfigManager) projectAllowed(root string) (bool, error) {
 func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
 		Agents map[string]json.RawMessage `json:"agents"`
+		// Owners names, for entries this write adds, the person they are
+		// limited to with the limit on.
+		Owners map[string]string `json:"owners"`
 	}
 	if err := decodeParams(params, &p, "config/set_external_agents"); err != nil {
 		return nil, invalidParamsError("%v", err)
@@ -518,6 +527,21 @@ func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMe
 	}
 	for name, write := range updated {
 		next[name] = write.applyTo(next[name])
+	}
+	// A new entry whose owner is named is limited to that person from the
+	// moment it is added.
+	for name := range updated {
+		if _, existed := cfg.ExternalAgents[name]; existed {
+			continue
+		}
+		owner := strings.TrimSpace(p.Owners[name])
+		if owner == "" {
+			continue
+		}
+		agent := next[name]
+		agent.Person = owner
+		agent.OwnerOnly = true
+		next[name] = agent
 	}
 	// An agent that runs from a folder of its own is given its main folder
 	// here; a client cannot choose it. One already saved keeps its folder.

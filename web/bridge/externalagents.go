@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -301,6 +302,12 @@ func (s *Server) externalAgentsPut(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A client cannot name an owner: only the person this request is
+	// attributed to is saved as the owner of a personal agent it adds.
+	delete(params, "owners")
+	if owners := s.personalAgentOwners(r.Context(), params); len(owners) > 0 {
+		params["owners"] = owners
+	}
 	s.fleet.routingMu.Lock()
 	raw, err := s.fleet.controlCall(r.Context(), "config/set_external_agents", params, false)
 	s.fleet.routingMu.Unlock()
@@ -312,6 +319,66 @@ func (s *Server) externalAgentsPut(w http.ResponseWriter, r *http.Request) {
 	// that could hold what one holds.
 	s.fleet.auditf(AuditEvent{Event: AuditExternalAgentsChanged, OwnerID: DefaultOwnerID})
 	writeRaw(w, raw)
+}
+
+// personalAgentOwners answers, for each entry params adds that is of a personal
+// agent (one whose maker forbids sharing a sign-in), the login of the person
+// who asked for it, so the daemon can limit it to them in the same write. It
+// answers nil when the request names no person, or when the current entries
+// cannot be read.
+func (s *Server) personalAgentOwners(ctx context.Context, params map[string]any) map[string]string {
+	actor := requestActor(ctx)
+	if actor == nil || actor.Kind != ActorPerson || strings.TrimSpace(actor.Name) == "" {
+		return nil
+	}
+	rawAgents, ok := params["agents"].(json.RawMessage)
+	if !ok || len(rawAgents) == 0 {
+		return nil
+	}
+	var writes map[string]json.RawMessage
+	if err := json.Unmarshal(rawAgents, &writes); err != nil {
+		return nil
+	}
+	raw, err := s.fleet.controlCall(ctx, "config/external_agents", map[string]any{}, false)
+	if err != nil {
+		return nil
+	}
+	var answer contract.ExternalAgents
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return nil
+	}
+	personalCommand := map[string]bool{}
+	for _, detected := range answer.Detected {
+		if detected.Personal {
+			personalCommand[detected.Command] = true
+		}
+	}
+	for _, entry := range answer.Agents {
+		if entry.Personal {
+			personalCommand[filepath.Base(strings.TrimSpace(entry.Command))] = true
+		}
+	}
+	owners := map[string]string{}
+	for name, rawWrite := range writes {
+		if strings.Contains(name, "@") || string(rawWrite) == "null" {
+			continue
+		}
+		if _, exists := answer.Agents[name]; exists {
+			continue
+		}
+		var write struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(rawWrite, &write); err != nil {
+			continue
+		}
+		command := filepath.Base(strings.TrimSpace(write.Command))
+		if command == "" || command == "." || !personalCommand[command] {
+			continue
+		}
+		owners[name] = actor.Name
+	}
+	return owners
 }
 
 // externalAgentProbe answers POST /api/external-agents/probe: a name, or a

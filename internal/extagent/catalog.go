@@ -27,6 +27,9 @@ type Known struct {
 	// Usage is how the agent's own program reports plan usage: "claude" for
 	// Claude Code. Empty means it does not.
 	Usage string
+	// Personal says the maker's terms forbid sharing one sign-in between
+	// people, so a new entry is limited to its owner.
+	Personal bool
 }
 
 // Catalog is every known agent, in the order it is offered.
@@ -66,6 +69,7 @@ func Catalog() []Known {
 			SignIn:    "agy acp --login",
 			Docs:      "https://antigravity.google/docs/cli",
 			Usage:     "antigravity",
+			Personal:  true,
 		},
 		{
 			ID:          "codex",

@@ -715,3 +715,91 @@ func TestProbeNamesTheSignInCommand(t *testing.T) {
 		t.Errorf("error = %q, want the sign-in command named", answer.Error)
 	}
 }
+
+// TestPersonalAgentsAreReported: Antigravity is personal by its maker's terms
+// and Claude Agent is not, in both the detected and the configured views.
+func TestPersonalAgentsAreReported(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	m.detect = func() []extagent.Detected {
+		return extagent.Detect(func(string) (string, error) { return "", os.ErrNotExist })
+	}
+	res := cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	foundAntigravity := false
+	for _, detected := range res.Detected {
+		if detected.ID == "antigravity" {
+			foundAntigravity = true
+			if !detected.Personal {
+				t.Error("detected antigravity is not personal")
+			}
+		}
+		if detected.ID == "claude" && detected.Personal {
+			t.Error("detected claude is personal")
+		}
+	}
+	if !foundAntigravity {
+		t.Fatal("antigravity was not detected")
+	}
+
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"antigravity":{"command":"agy","args":["acp"],"askMode":"default","actMode":"default"},"claude":{"command":"claude-agent-acp"}}}`)
+	res = cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	if !res.Agents["antigravity"].Personal {
+		t.Error("configured antigravity is not personal")
+	}
+	if res.Agents["claude"].Personal {
+		t.Error("configured claude is personal")
+	}
+}
+
+// TestAddingAPersonalAgentLimitsItToWhoAddedIt: a write that names an owner for
+// a new entry saves that person with the limit on, in the same write.
+func TestAddingAPersonalAgentLimitsItToWhoAddedIt(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"antigravity":{"command":"agy","args":["acp"],"askMode":"default","actMode":"default"}},"owners":{"antigravity":"sam@example.com"}}`)
+
+	agent := loadedAgents(t, m)["antigravity"]
+	if agent.Person != "sam@example.com" || !agent.OwnerOnly {
+		t.Fatalf("antigravity = person %q ownerOnly %v, want sam@example.com and limited", agent.Person, agent.OwnerOnly)
+	}
+	res := cfgCall(t, m.ExternalAgents, `{}`).(externalAgentsResult)
+	if view := res.Agents["antigravity"]; view.Person != "sam@example.com" || !view.OwnerOnly {
+		t.Errorf("view = person %q ownerOnly %v, want the owner limit reported", view.Person, view.OwnerOnly)
+	}
+
+	// Its owner may turn the limit off, as for any agent.
+	cfgCall(t, m.SetExternalAgentAccount, `{"name":"antigravity","ownerOnly":false}`)
+	agent = loadedAgents(t, m)["antigravity"]
+	if agent.Person != "sam@example.com" || agent.OwnerOnly {
+		t.Fatalf("after turning it off: person %q ownerOnly %v", agent.Person, agent.OwnerOnly)
+	}
+}
+
+// TestAddingItWithNobodyKnownHasNoLimit: without an owner named, a new entry is
+// added without the limit.
+func TestAddingItWithNobodyKnownHasNoLimit(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"antigravity":{"command":"agy","args":["acp"],"askMode":"default","actMode":"default"}}}`)
+	agent := loadedAgents(t, m)["antigravity"]
+	if agent.Person != "" || agent.OwnerOnly {
+		t.Fatalf("antigravity = person %q ownerOnly %v, want no limit", agent.Person, agent.OwnerOnly)
+	}
+}
+
+// TestClaudeAgentIsStillOpen: an existing personal entry keeps its owner and is
+// not rewritten by a later write, and Claude is not personal at all.
+func TestClaudeAgentIsStillOpen(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	if _, ok := func() (extagent.Known, bool) {
+		return extagent.CatalogFor("claude-agent-acp")
+	}(); !ok {
+		t.Fatal("claude-agent-acp is not in the catalog")
+	}
+	known, _ := extagent.CatalogFor("claude-agent-acp")
+	if known.Personal {
+		t.Fatal("Claude Agent is marked personal")
+	}
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"claude":{"command":"claude-agent-acp"}}}`)
+	agent := loadedAgents(t, m)["claude"]
+	if agent.Person != "" || agent.OwnerOnly {
+		t.Fatalf("claude = person %q ownerOnly %v, want it open", agent.Person, agent.OwnerOnly)
+	}
+}

@@ -715,7 +715,31 @@ func (a *factoryAPI) factoryFreezeProviderPoolsWith(ctx context.Context, c Facto
 	// An agent route runs on the approver's own account of that agent when the
 	// project says so (provider lists L4): the route is written with that
 	// account's name. An account the approver lacks leaves the route out, and
-	// a pool left with none answers the last such refusal.
+	// a pool left with none answers the last such refusal. A sign-in limited
+	// to someone else is left out for work its owner did not approve.
+	var (
+		agentList     map[string]contract.ExternalAgent
+		agentListRead bool
+	)
+	loadAgents := func() (map[string]contract.ExternalAgent, error) {
+		if agentListRead {
+			return agentList, nil
+		}
+		agentListRead = true
+		if a.fleet == nil {
+			return nil, nil
+		}
+		raw, err := a.fleet.controlCall(ctx, "config/external_agents", map[string]any{"root": c.ProjectRoot}, false)
+		if err != nil {
+			return nil, err
+		}
+		var answer contract.ExternalAgents
+		if err := json.Unmarshal(raw, &answer); err != nil {
+			return nil, fmt.Errorf("bridge: decode the external agents answer: %w", err)
+		}
+		agentList = answer.Agents
+		return agentList, nil
+	}
 	approverRoutes := func(routes []FactoryProviderPoolRoute) ([]FactoryProviderPoolRoute, error) {
 		out := make([]FactoryProviderPoolRoute, 0, len(routes))
 		var refusal error
@@ -740,6 +764,16 @@ func (a *factoryAPI) factoryFreezeProviderPoolsWith(ctx context.Context, c Facto
 			if changed {
 				if chosen, ok := factoryAgentRouteOf(moved.ImplementerRouting); ok {
 					route.Model = factoryAgentProvider(chosen.Agent, agent.Options["model"])
+				}
+			}
+			if finalAgent, ok := factoryPoolAgentRoute(route); ok {
+				agents, err := loadAgents()
+				if err != nil {
+					return nil, err
+				}
+				if ownerRefusal := factoryAgentOwnerRefusal(agents, finalAgent.Agent, by); ownerRefusal != nil {
+					refusal = ownerRefusal
+					continue
 				}
 			}
 			out = append(out, route)

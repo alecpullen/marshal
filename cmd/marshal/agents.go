@@ -205,7 +205,10 @@ func runAgentsAccount(args []string, stdout io.Writer) error {
 		return fmt.Errorf("marshal agents account %s: %w", verb, err)
 	}
 	held := cfg.ExternalAgents[agentName]
-	if config.ExternalAgentAccountDir(held) == "" {
+	if config.ExternalAgentOwnFolder(held) && accountName == config.ExternalAgentMainAccount && verb != "remove" {
+		return fmt.Errorf("marshal agents account %s: account name %q is the agent's own sign-in", verb, accountName)
+	}
+	if config.ExternalAgentAccountDir(held) == "" && !config.ExternalAgentOwnFolder(held) {
 		return fmt.Errorf("marshal agents account %s: external agent %q has no account sign-in folder", verb, agentName)
 	}
 	next := make(map[string]config.ExternalAgentConfig, len(cfg.ExternalAgents))
@@ -289,26 +292,32 @@ func runAgentsLogin(ctx context.Context, args []string, stdin io.Reader, stdout,
 	}
 	resolved, err := cfg.ExternalAgent(fullName)
 	if err != nil {
+		if _, ok := cfg.ExternalAgents[agentName]; !ok {
+			return fmt.Errorf("marshal agents login: external agent %q is not added yet. Add it in Settings › External agents, then sign in", agentName)
+		}
 		return fmt.Errorf("marshal agents login: %w", err)
 	}
 	known, ok := extagent.CatalogFor(resolved.Command)
 	if !ok || known.SignIn == "" {
 		return fmt.Errorf("marshal agents login: Marshal knows no sign-in program for %q", fullName)
 	}
-	fields := strings.Fields(known.SignIn)
-	if len(fields) == 0 {
+	if err := extagent.PrepareFolder(resolved); err != nil {
+		return fmt.Errorf("marshal agents login: %w", err)
+	}
+	program, args := extagent.SignInCommand(known, resolved)
+	if program == "" {
 		return fmt.Errorf("marshal agents login: Marshal knows no sign-in program for %q", fullName)
 	}
 	// The entry may name its own copy of the program. Signing in runs that copy,
 	// the one Marshal starts the agent with, and not the first one on PATH.
-	program, err := extagent.ResolveProgram(resolved, resolved.Title(fullName))
+	resolvedProgram, err := extagent.ResolveProgram(resolved, resolved.Title(fullName))
 	if err != nil {
 		return fmt.Errorf("marshal agents login: %w", err)
 	}
-	if program == "" {
-		program = fields[0]
+	if resolvedProgram != "" {
+		program = resolvedProgram
 	}
-	cmd := exec.CommandContext(ctx, program, fields[1:]...)
+	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	env := os.Environ()
 	if dirVar := config.ExternalAgentAccountDir(resolved); dirVar != "" {

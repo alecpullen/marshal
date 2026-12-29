@@ -254,7 +254,11 @@ type State struct {
 	now        func() time.Time
 	db         *db.DB
 	sessionID  string
-	logger     *slog.Logger
+	// ledgerKey names this state's file ledger when it differs from the
+	// session ID. Child sessions carry no session ID of their own; their
+	// ledger namespace is derived from the child's role instead.
+	ledgerKey string
+	logger    *slog.Logger
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -688,6 +692,10 @@ type State struct {
 	parentOf   map[int64]int64
 	childrenOf map[int64][]int64
 	msgByID    map[int64]Message
+	// hookTurns holds the branch-scoped hook turn records keyed by stable turn
+	// id. Each record keeps its public view and private recovery payload;
+	// guarded by mu. See hook_turn.go.
+	hookTurns map[string]*hookTurnRecord
 	// dbIDToImID maps a persisted DB message id to the in-memory id
 	// allocated for it at cold start. Only used during loadFromDB and set
 	// to nil when the load completes. Holding s.mu around accesses.
@@ -1152,6 +1160,7 @@ func New(cfg config.Config, workingDir string, now time.Time, p Persistence, opt
 		parentOf:               make(map[int64]int64),
 		childrenOf:             make(map[int64][]int64),
 		msgByID:                make(map[int64]Message),
+		hookTurns:              make(map[string]*hookTurnRecord),
 		dbIDToImID:             make(map[int64]int64),
 		nextMsgID:              1,
 		nextStepSeq:            1,
@@ -1187,6 +1196,31 @@ func New(cfg config.Config, workingDir string, now time.Time, p Persistence, opt
 
 func (s *State) SessionID() string { return s.sessionID }
 
+// LedgerKey returns the file ledger namespace for this state: the explicit
+// child-role namespace when set, otherwise the session ID.
+func (s *State) LedgerKey() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ledgerKey != "" {
+		return s.ledgerKey
+	}
+	return s.sessionID
+}
+
+// SetLedgerKey sets the file ledger namespace for a child state that has no
+// session ID of its own.
+func (s *State) SetLedgerKey(key string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.ledgerKey = key
+	s.mu.Unlock()
+}
+
 // discardLogger is allocated once and reused for all State instances that
 // don't have an explicit logger set. Avoids allocating a new slog.Logger
 // on every Logger() call.
@@ -1219,6 +1253,7 @@ func (s *State) SetTrusted(trusted bool) {
 	s.mu.Unlock()
 	if revoked != nil {
 		revoked.Close()
+
 	}
 }
 

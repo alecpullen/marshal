@@ -334,6 +334,7 @@ func (s *State) loadFromDB() {
 		}
 	}
 	s.loadStepsLocked(idMap)
+	s.loadHookTurnsLocked()
 	s.loadJobExitsLocked()
 
 	// Restore todos from session_state so a resumed session continues the
@@ -816,6 +817,7 @@ func (s *State) Rewind(turnMsgID int64) int64 {
 		}
 	}
 	s.rebuildActiveBranch()
+	s.refreshHookTurnsLocked()
 	if s.persistenceEnabled() {
 		if err := s.db.SetBranchLeaf(s.sessionID, s.leafDBID); err != nil {
 			s.logger.Error("set branch leaf failed", "error", err, "session_id", s.sessionID, "leaf", s.leafDBID)
@@ -852,6 +854,7 @@ func (s *State) SwitchBranch(leafID int64) {
 	}
 	s.leafDBID = leafDBID
 	s.rebuildActiveBranch()
+	s.refreshHookTurnsLocked()
 	s.mu.Unlock()
 
 	if s.persistenceEnabled() {

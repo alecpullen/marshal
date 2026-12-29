@@ -2764,6 +2764,7 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// Publish the hook gate only after the runner build succeeded.
 	if err == nil {
 		rt.HookGate = hookGate
+		rt.configureHooks(runner, hooksReleased)
 	}
 	// The runtime owns the ledger from here on: its Close closes it with
 	// the project database, so the startup failure defer must not.
@@ -3550,6 +3551,7 @@ func (rt *Runtime) newSessionLocked(name string, replacing bool) (*session.State
 	rt.mu.Lock()
 	oldState := rt.State
 	rt.HookGate = newHookGate
+	rt.configureHooks(newRunner, hooksReleased)
 	rt.mu.Unlock()
 	if oldState != nil {
 		oldState.BeginQuiesce()

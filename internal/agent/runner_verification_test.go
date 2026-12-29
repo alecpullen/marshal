@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"marshal/internal/agent/agenttest"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
+	"marshal/internal/hooks"
 	"marshal/internal/llm/routing"
 	"marshal/internal/llm/schema"
 	"marshal/internal/tools/policy"
@@ -419,5 +422,89 @@ func TestPresetVerificationGateFalseOverridesGlobal(t *testing.T) {
 	}
 	if transcriptContains(state, "have not verified") {
 		t.Fatal("preset verification_gate=false must override the global gate")
+	}
+}
+
+type countingBlockExecutor struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (e *countingBlockExecutor) Run(ctx context.Context, entry hooks.Entry, input []byte) (hooks.Execution, error) {
+	e.mu.Lock()
+	e.calls++
+	call := e.calls
+	e.mu.Unlock()
+	if call == 1 {
+		return hooks.Execution{Stdout: []byte(`{}`)}, nil
+	}
+	code := 1
+	return hooks.Execution{Stdout: []byte(`{}`), ExitCode: &code}, errors.New("required check failed")
+}
+
+func TestRequiredCompletionWins(t *testing.T) {
+	state := newTestState(t)
+	p := &agenttest.ScriptedProvider{
+		Responses: []string{"draft one", "draft two"},
+		ToolCalls: [][]schema.ToolCall{nil, nil},
+	}
+	runner := NewRunner(p, registry.New(), policy.NewEngine(&config.Config{}, nil), state, "test-model")
+	runner.NativeTools = true
+	runner.SetForceClass(string(ClassQuestion))
+	exec := &countingBlockExecutor{}
+	reminder := hooks.Native{
+		Metadata: hooks.Metadata{ID: "reminder", Name: "reminder", Event: hooks.EventTurnEnd, Default: true, OnError: "warn", InterventionLimit: 1},
+		Handle: func(ctx context.Context, in hooks.Input) (hooks.Output, error) {
+			return hooks.Output{Continue: true, Message: "please correct the answer"}, nil
+		},
+	}
+	runner.HookEngine = func(ctx context.Context) (*hooks.Engine, error) {
+		layers := []config.HookLayer{
+			{Source: "global", MaxContinuations: hookInt(1)},
+			{Source: "project", Entries: []config.HookDefinition{{
+				ID: "required", Event: hooks.EventTurnEnd, Command: "required", DataAccess: "summary", OnError: "block",
+			}}},
+		}
+		natives := []hooks.Native{reminder}
+		cat := hooks.Resolve(layers, natives, nil, true, state.WorkingDir, state.WorkingDir)
+		return &hooks.Engine{Catalog: cat, Native: natives, Executor: exec}, nil
+	}
+
+	task, err := runner.RunTask(context.Background(), "finish the work")
+	if !errors.Is(err, ErrCompletionBlocked) {
+		t.Fatalf("RunTask err = %v, want ErrCompletionBlocked", err)
+	}
+	if task.Status != TaskStatusBlocked {
+		t.Fatalf("task status = %q, want blocked", task.Status)
+	}
+	if task.Summary != "" {
+		t.Fatalf("blocked task published summary %q", task.Summary)
+	}
+	if len(p.Requests) != 2 {
+		t.Fatalf("model requests = %d, want 2 (continuation then blocked draft)", len(p.Requests))
+	}
+	st := runner.hookStateSnapshot()
+	if st.Used != 1 {
+		t.Fatalf("hook state used = %d, want 1 (blocked draft spends nothing)", st.Used)
+	}
+	if exec.calls != 2 {
+		t.Fatalf("required executor calls = %d, want 2", exec.calls)
+	}
+	if runner.pendingProposal == nil || runner.pendingProposal.Answer != "draft two" {
+		t.Fatalf("pending proposal = %+v, want stashed draft two", runner.pendingProposal)
+	}
+	report := runner.pendingProposal.Report
+	if !report.Blocked || len(report.Findings) < 2 {
+		t.Fatalf("blocked report = %+v, want required failure and correction findings", report)
+	}
+	// The blocked draft is never accepted or published as a final answer, and
+	// the correction finding was retained even though the budget was exhausted.
+	for _, msg := range state.Messages() {
+		if msg.Role != session.RoleAssistant {
+			continue
+		}
+		if msg.Final || strings.Contains(msg.Content, "draft two") {
+			t.Fatalf("blocked draft was published as a final assistant message: %+v", msg)
+		}
 	}
 }

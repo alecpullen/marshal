@@ -527,6 +527,48 @@ type Runner struct {
 	// nil disables hook execution.
 	HookRunner HookRunner
 
+	// HookEngine, when set, builds a fresh authority-bound registry engine for
+	// each lifecycle evaluation. When it fails, the legacy HookRunner is never
+	// used as a fallback. Nil keeps the legacy path.
+	HookEngine HookEngine
+	// hookState is the per-turn continuation budget state. hookMu guards it,
+	// the recorded activity and the resolved continuation limit.
+	hookMu       sync.Mutex
+	hookState    hooks.State
+	hookActivity []hooks.Activity
+	hookLimit    int
+	// hookNotes carries harness feedback (diffs, warnings) produced during one
+	// tool call's hook evaluation. It is drained into that call's result.
+	hookNotesMu sync.Mutex
+	hookNotes   []string
+	// hookWriteSeq counts hook-observed workspace writes in this turn.
+	hookWriteSeq uint64
+	// hookBaseline is the turn's rollback baseline hash used around hook
+	// commands. It is captured lazily once per turn and never overwritten.
+	hookBaselineMu sync.Mutex
+	hookBaseline   string
+	// hookExecMu serializes external hook command launches (and their
+	// workspace scans) for this runner so concurrent evaluations never
+	// attribute one hook's writes to another entry.
+	hookExecMu sync.Mutex
+	// RecordHookWrite writes hook-observed paths into the session's file
+	// ledger with the hook actor. root is the runner's active workspace root
+	// the paths are relative to. Nil leaves file tracking untouched.
+	RecordHookWrite func(root string, paths []string)
+	// pendingProposal holds the draft a blocked completion kept for retry or
+	// recovery, with its report, state and input. Guarded by hookMu.
+	pendingProposal *proposal
+	// hookTurnID and hookTurnUserMsgID anchor the current turn's hook records
+	// to the originating user message. hookTurnRevision is the last committed
+	// revision of that turn's record. Guarded by hookMu.
+	hookTurnID        string
+	hookTurnUserMsgID int64
+	hookTurnRevision  int64
+	// hookRecoverMu serializes a blocked retry for this runner; a concurrent
+	// retry answers busy. hookStoreMu serializes checkpoint writes.
+	hookRecoverMu sync.Mutex
+	hookStoreMu   sync.Mutex
+
 	// TitleManager, when set, is invoked at the start of every user turn to
 	// generate the initial title or re-title when the user explicitly starts
 	// a new task. The call is armed at turn start and issued once the main
@@ -1088,6 +1130,7 @@ func (r *Runner) copyReloadable(other *Runner) {
 	// these, reloads keep stale TitleManager/Classifier closures bound to
 	// the old route.
 	r.HookRunner = other.HookRunner
+	r.HookEngine = other.HookEngine
 	r.TitleManager = other.TitleManager
 	r.Classifier = other.Classifier
 
@@ -1724,6 +1767,10 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	// The evidence ledger is per user turn: a fresh goal starts a fresh
 	// ordered record. Compaction and retry loops never reach this line.
 	r.resetTurnEvidence()
+	r.resetHookTurn()
+	// The hook turn anchor is the user prompt just published above; resetHookTurn
+	// cleared any previous turn's identity, so capture the new one now.
+	r.setHookTurnAnchor()
 
 	// The stale-todo clock starts with the turn, so a list carried in from an
 	// earlier session is judged from now rather than from when it was written.
@@ -2466,31 +2513,47 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 					messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: intentNudgeMessage})
 					continue
 				}
-				// Verification gate: a turn that changed something should have
-				// verified those changes before finishing. One nudge per turn;
-				// a repeat final is accepted normally below. Opt-in: skipped
-				// entirely unless enabled globally or for this preset.
-				needsVerification := false
-				var lastMutation callEntry
-				if gateOn {
-					lastMutation, needsVerification = r.unverifiedMutation()
-				}
-				if needsVerification && !verificationNudgeSent {
-					verificationNudgeSent = true
-					budget.overhead++
-					countIterations()
-					msg := fmt.Sprintf(verificationNudgeMessage, lastMutation.name, SummarizeToolArgs(lastMutation.name, json.RawMessage(lastMutation.args)))
-					r.State.AddMessage(session.RoleSystem, msg, session.ContentTypePlain)
-					messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: msg})
-					continue
-				}
-				task.Summary = res.Text
-				task.Status = TaskStatusCompleted
-				if next, continued, err := runTurnEnd(messages, task, res.Text, res.Reasoning); err != nil {
-					return task, r.failTurn(task, err)
-				} else if continued {
-					messages = next
-					continue
+				if r.HookEngine != nil {
+					next, outcome, cerr := r.runCompletion(ctx, messages, task, res.Text, res.Text, res.Reasoning)
+					if cerr != nil {
+						if errors.Is(cerr, ErrCompletionBlocked) {
+							return task, cerr
+						}
+						return task, r.failTurn(task, cerr)
+					}
+					if outcome == completionContinue {
+						messages = next
+						continue
+					}
+					task.Summary = res.Text
+					task.Status = TaskStatusCompleted
+				} else {
+					// Verification gate: a turn that changed something should have
+					// verified those changes before finishing. One nudge per turn;
+					// a repeat final is accepted normally below. Opt-in: skipped
+					// entirely unless enabled globally or for this preset.
+					needsVerification := false
+					var lastMutation callEntry
+					if gateOn {
+						lastMutation, needsVerification = r.unverifiedMutation()
+					}
+					if needsVerification && !verificationNudgeSent {
+						verificationNudgeSent = true
+						budget.overhead++
+						countIterations()
+						msg := fmt.Sprintf(verificationNudgeMessage, lastMutation.name, SummarizeToolArgs(lastMutation.name, json.RawMessage(lastMutation.args)))
+						r.State.AddMessage(session.RoleSystem, msg, session.ContentTypePlain)
+						messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: msg})
+						continue
+					}
+					task.Summary = res.Text
+					task.Status = TaskStatusCompleted
+					if next, continued, err := runTurnEnd(messages, task, res.Text, res.Reasoning); err != nil {
+						return task, r.failTurn(task, err)
+					} else if continued {
+						messages = next
+						continue
+					}
 				}
 				if toolCallCountThisTurn == 0 && task.Class != ClassQuestion {
 					// Zero-tool-call grounding: already nudged once and still
@@ -2771,31 +2834,49 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: groundingNudgeMessage})
 				continue
 			}
-			// Verification gate, same rule as the native path. Opt-in: skipped
-			// entirely unless enabled globally or for this preset.
-			needsVerification := false
-			var lastMutation callEntry
-			if gateOn {
-				lastMutation, needsVerification = r.unverifiedMutation()
-			}
-			if needsVerification && !verificationNudgeSent {
-				verificationNudgeSent = true
-				budget.overhead++
-				countIterations()
-				msg := fmt.Sprintf(verificationNudgeMessage, lastMutation.name, SummarizeToolArgs(lastMutation.name, json.RawMessage(lastMutation.args)))
-				r.State.AddMessage(session.RoleSystem, msg, session.ContentTypePlain)
-				messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: msg})
-				continue
-			}
-			task.Summary = action.Content
-			task.Status = TaskStatusCompleted
-			// The raw envelope turn is already on the wire above, so the
-			// continuation needs no extra assistant message.
-			if next, continued, err := runTurnEnd(messages, task, "", nil); err != nil {
-				return task, r.failTurn(task, err)
-			} else if continued {
-				messages = next
-				continue
+			if r.HookEngine != nil {
+				// The raw envelope turn is already on the wire above; only the
+				// proposal decision runs here.
+				next, outcome, cerr := r.runCompletion(ctx, messages, task, action.Content, "", nil)
+				if cerr != nil {
+					if errors.Is(cerr, ErrCompletionBlocked) {
+						return task, cerr
+					}
+					return task, r.failTurn(task, cerr)
+				}
+				if outcome == completionContinue {
+					messages = next
+					continue
+				}
+				task.Summary = action.Content
+				task.Status = TaskStatusCompleted
+			} else {
+				// Verification gate, same rule as the native path. Opt-in: skipped
+				// entirely unless enabled globally or for this preset.
+				needsVerification := false
+				var lastMutation callEntry
+				if gateOn {
+					lastMutation, needsVerification = r.unverifiedMutation()
+				}
+				if needsVerification && !verificationNudgeSent {
+					verificationNudgeSent = true
+					budget.overhead++
+					countIterations()
+					msg := fmt.Sprintf(verificationNudgeMessage, lastMutation.name, SummarizeToolArgs(lastMutation.name, json.RawMessage(lastMutation.args)))
+					r.State.AddMessage(session.RoleSystem, msg, session.ContentTypePlain)
+					messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: msg})
+					continue
+				}
+				task.Summary = action.Content
+				task.Status = TaskStatusCompleted
+				// The raw envelope turn is already on the wire above, so the
+				// continuation needs no extra assistant message.
+				if next, continued, err := runTurnEnd(messages, task, "", nil); err != nil {
+					return task, r.failTurn(task, err)
+				} else if continued {
+					messages = next
+					continue
+				}
 			}
 			if toolCallCountThisTurn == 0 && task.Class != ClassQuestion {
 				// Zero-tool-call grounding only; an unverified-after-nudge

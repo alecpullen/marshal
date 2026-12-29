@@ -604,3 +604,114 @@ func TestExternalAgentsSayWhetherTheyPlan(t *testing.T) {
 		t.Fatalf("gone plans = %v, problem = %q", v.Plans, v.PlansProblem)
 	}
 }
+
+// TestAddingAntigravityGivesItAFolder: an agent Marshal runs from a folder of
+// its own is given its main folder, private, when it is added.
+func TestAddingAntigravityGivesItAFolder(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"antigravity":{"label":"Antigravity","command":"agy","args":["acp"],"askMode":"default","actMode":"default"}}}`)
+
+	agent := loadedAgents(t, m)["antigravity"]
+	want := config.ExternalAgentAccountPath(m.home, "antigravity", config.ExternalAgentMainAccount)
+	if agent.Dir != want {
+		t.Fatalf("Dir = %q, want %q", agent.Dir, want)
+	}
+	info, err := os.Stat(want)
+	if err != nil {
+		t.Fatalf("stat the folder: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Errorf("folder mode = %o, want 700", perm)
+	}
+
+	// Removing the entry leaves its folder behind.
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"antigravity":null}}`)
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("removing the entry removed its folder: %v", err)
+	}
+}
+
+// TestAClientCannotChooseTheFolder: a dir a client sends is ignored; Marshal's
+// own path is the folder.
+func TestAClientCannotChooseTheFolder(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	chosen := filepath.Join(t.TempDir(), "chosen")
+	cfgCall(t, m.SetExternalAgents,
+		`{"agents":{"antigravity":{"command":"agy","args":["acp"],"askMode":"default","actMode":"default","dir":"`+chosen+`"}}}`)
+
+	agent := loadedAgents(t, m)["antigravity"]
+	want := config.ExternalAgentAccountPath(m.home, "antigravity", config.ExternalAgentMainAccount)
+	if agent.Dir != want {
+		t.Fatalf("Dir = %q, want Marshal's %q", agent.Dir, want)
+	}
+	if _, err := os.Stat(chosen); err == nil {
+		t.Fatalf("the client's folder %q was made", chosen)
+	}
+}
+
+// TestMainIsNotAnAccountName: an added account of an agent with a folder of
+// its own may not take the main folder's name.
+func TestMainIsNotAnAccountName(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"antigravity":{"command":"agy","args":["acp"],"askMode":"default","actMode":"default"}}}`)
+
+	err := cfgErr(t, m.SetExternalAgentAccount, `{"name":"antigravity","account":"main"}`)
+	if !strings.Contains(err.Error(), "own sign-in") {
+		t.Fatalf("error = %v, want it to say main is the agent's own sign-in", err)
+	}
+
+	// Another name works, and its folder is the account's own.
+	cfgCall(t, m.SetExternalAgentAccount, `{"name":"antigravity","account":"sam","label":"Sam"}`)
+	held := loadedAgents(t, m)["antigravity"]
+	account, ok := held.Accounts["sam"]
+	if !ok {
+		t.Fatalf("accounts = %v, want sam", held.Accounts)
+	}
+	if want := config.ExternalAgentAccountPath(m.home, "antigravity", "sam"); account.Dir != want {
+		t.Fatalf("account Dir = %q, want %q", account.Dir, want)
+	}
+}
+
+// TestProbeOfAnUnsavedAntigravityUsesMainFolder: a test of an agent not added
+// yet uses the main folder adding it would give it, so the folder is ready.
+func TestProbeOfAnUnsavedAntigravityUsesMainFolder(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	var got config.ExternalAgentConfig
+	m.probeAgent = func(_ context.Context, _ string, agent config.ExternalAgentConfig, _ []string) (extagent.ProbeResult, error) {
+		got = agent
+		return extagent.ProbeResult{Name: "Antigravity"}, nil
+	}
+
+	cfgCall(t, m.ProbeExternalAgent, `{"config":{"label":"Antigravity","command":"agy","args":["acp"],"askMode":"default","actMode":"default"}}`)
+	want := config.ExternalAgentAccountPath(m.home, "antigravity", config.ExternalAgentMainAccount)
+	if got.Dir != want {
+		t.Fatalf("probed Dir = %q, want Marshal's main folder %q", got.Dir, want)
+	}
+}
+
+// TestProbeNamesTheSignInCommand: a test of an agent that needs its sign-in
+// says the command that signs it in.
+func TestProbeNamesTheSignInCommand(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	dir := config.ExternalAgentAccountPath(m.home, "antigravity", config.ExternalAgentMainAccount)
+	seedExternalAgents(t, m, map[string]config.ExternalAgentConfig{
+		"antigravity": {
+			Label: "Antigravity", Command: "agy", Args: []string{"acp"},
+			AskMode: "default", ActMode: "default", Dir: dir,
+		},
+	})
+	m.probeAgent = func(context.Context, string, config.ExternalAgentConfig, []string) (extagent.ProbeResult, error) {
+		return extagent.ProbeResult{NeedsSignIn: true, Error: "Authentication required"}, nil
+	}
+
+	answer := cfgCall(t, m.ProbeExternalAgent, `{"name":"antigravity"}`).(agentProbeAnswer)
+	if !answer.NeedsSignIn {
+		t.Fatalf("the probe did not report the sign-in: %q", answer.Error)
+	}
+	if !strings.Contains(answer.Error, "Authentication required") {
+		t.Errorf("error = %q, want the agent's own words", answer.Error)
+	}
+	if !strings.Contains(answer.Error, "Sign in with: marshal agents login antigravity") {
+		t.Errorf("error = %q, want the sign-in command named", answer.Error)
+	}
+}

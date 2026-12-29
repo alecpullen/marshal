@@ -396,6 +396,11 @@ func Resolve(layers []config.HookLayer, native []Native, personal map[Key]bool, 
 				Description: meta.Description,
 				Event:       meta.Event,
 				OnError:     meta.OnError,
+				// Native handlers receive the typed event directly; the full
+				// access marker lets a compiled pre_tool_use handler rewrite
+				// arguments through the same validation path as an external
+				// full-access entry.
+				DataAccess: "full",
 			},
 		}
 		switch {

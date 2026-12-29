@@ -45,6 +45,7 @@ type Check struct {
 	Duration    *time.Duration
 	Exit        *int
 	Outstanding bool
+	Superseded  bool
 }
 
 // Change records a mutation, including those with unknown paths.
@@ -89,6 +90,9 @@ type turnEvidence struct {
 	lastChangeStep  int
 	lastAttemptSeq  int
 	lastAttemptStep int
+	// uncertain records that workspace comparison failed, so freshness can
+	// never be claimed as a definite value for the remainder of the turn.
+	uncertain bool
 }
 
 // observe appends one fact, or ignores an irrelevant invocation.
@@ -138,6 +142,7 @@ func (e *turnEvidence) observe(o Observation) {
 			for i := range e.view.Checks {
 				if i < len(e.keys) && e.keys[i] == key && e.view.Checks[i].Outstanding {
 					e.view.Checks[i].Outstanding = false
+					e.view.Checks[i].Superseded = true
 				}
 			}
 		}
@@ -151,6 +156,17 @@ func (e *turnEvidence) observe(o Observation) {
 			e.lastAttemptStep = o.Step
 		}
 	}
+	e.recomputeLocked()
+}
+
+// setUncertain marks freshness unknown for the remainder of the turn.
+func (e *turnEvidence) setUncertain() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.uncertain = true
 	e.recomputeLocked()
 }
 
@@ -187,6 +203,7 @@ func (e *turnEvidence) snapshot() Evidence {
 				Duration:    copyDuration(c.Duration),
 				Exit:        copyInt(c.Exit),
 				Outstanding: c.Outstanding,
+				Superseded:  c.Superseded,
 			}
 		}
 	}
@@ -205,14 +222,19 @@ func (e *turnEvidence) recomputeLocked() {
 	}
 	// An attempt must follow the latest known change. A check in the same
 	// step as a change may have begun before the write, so it does not count
-	// as fresh either.
-	fresh := e.lastAttemptSeq > e.lastChangeSeq && e.lastAttemptStep > e.lastChangeStep
+	// as fresh either. An uncertain comparison makes freshness unknown: the
+	// view reports a nil pointer and never claims the tree passed.
+	fresh := !e.uncertain && e.lastAttemptSeq > e.lastChangeSeq && e.lastAttemptStep > e.lastChangeStep
 	hasChanges := len(e.view.Changes) > 0
 	hasCompleted := e.lastAttemptSeq > 0
 
 	switch {
 	case outstanding:
 		e.view.Status = statusFailed
+	case e.uncertain:
+		// Unknown freshness is never a clean classification: an unverifiable
+		// workspace reports unverified ahead of passed and not_applicable.
+		e.view.Status = statusUnverified
 	case hasChanges && !fresh:
 		e.view.Status = statusUnverified
 	case hasCompleted && fresh:
@@ -221,8 +243,12 @@ func (e *turnEvidence) recomputeLocked() {
 		e.view.Status = statusNotApplicable
 	}
 
-	b := fresh
-	e.view.AfterLastEdit = &b
+	if e.uncertain {
+		e.view.AfterLastEdit = nil
+	} else {
+		b := fresh
+		e.view.AfterLastEdit = &b
+	}
 }
 
 // observationOutcome classifies one settled invocation. Nonzero exit fails
@@ -430,6 +456,15 @@ func (r *Runner) observeEvidence(o Observation) {
 	if e != nil {
 		e.observe(o)
 	}
+}
+
+// markEvidenceUncertain records that workspace comparison failed, so the turn
+// never claims a clean or verified tree.
+func (r *Runner) markEvidenceUncertain() {
+	r.evidenceMu.Lock()
+	e := r.evidence
+	r.evidenceMu.Unlock()
+	e.setUncertain()
 }
 
 // evidenceSnapshot returns an isolated copy of the current turn's evidence.

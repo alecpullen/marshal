@@ -2,16 +2,51 @@ package extagent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"marshal/internal/acpclient/rpc"
+	"marshal/internal/app/config"
 )
 
 // ThreadServer is the name of the one MCP server a limited agent is given.
 const ThreadServer = "marshal"
+
+// serverNamePrefix is what Marshal's server is called for an agent that
+// renames a client's server when a project or the person already has one.
+const serverNamePrefix = "marshal-"
+
+// newServerName is a fresh name for Marshal's server, made for each engine:
+// "marshal-" and eight random hexadecimal digits.
+func newServerName() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%s%08x", serverNamePrefix, uint32(time.Now().UnixNano()))
+	}
+	return serverNamePrefix + hex.EncodeToString(b[:])
+}
+
+// agentKind is the form this agent's catalog entry takes for the engine: its
+// limits form when it has one, else its catalog id for an agent Marshal must
+// name specially ("antigravity"), else "".
+func agentKind(cfg config.ExternalAgentConfig) string {
+	found, ok := CatalogFor(cfg.Command)
+	if !ok {
+		return ""
+	}
+	if found.Limits != "" {
+		return found.Limits
+	}
+	if found.ID == "antigravity" {
+		return "antigravity"
+	}
+	return ""
+}
 
 // Limits is what a session is held to: no tools of the agent's own, and Marshal's over
 // one MCP server. It is sent at each session/new and each session/load.
@@ -36,11 +71,11 @@ var claudeOwnTools = []string{
 
 // sessionParams adds the limits to a session/new or session/load call's params
 // in the form kind's adapter takes. An unknown kind is ErrNotLimited.
-func (l Limits) sessionParams(kind string, params map[string]any) error {
+func (l Limits) sessionParams(kind, serverName string, params map[string]any) error {
 	switch kind {
 	case "claude":
 		params["mcpServers"] = []any{map[string]any{
-			"name": ThreadServer, "command": l.Command, "args": l.Args, "env": []any{},
+			"name": serverName, "command": l.Command, "args": l.Args, "env": []any{},
 		}}
 		params["_meta"] = map[string]any{"claudeCode": map[string]any{"options": map[string]any{
 			"tools":           []string{},
@@ -93,6 +128,40 @@ func toolName(kind string, meta json.RawMessage) string {
 		return ""
 	}
 	return read.ClaudeCode.ToolName
+}
+
+// antigravityCallName reads an Antigravity update's own tool name: its "name",
+// and for call_mcp_tool the ServerName and ToolName in rawInput. A call of
+// this engine's server answers the canonical name "mcp__marshal__<tool>" the
+// rest of the code knows; a foreign server's call answers its own name and a
+// title naming its server and tool. current is the name the call already has,
+// used when an update omits its own.
+func antigravityCallName(update toolCallUpdate, server, current string) (name, title string) {
+	tool := current
+	if update.Name != nil && *update.Name != "" {
+		tool = *update.Name
+	}
+	if tool != "call_mcp_tool" {
+		return tool, ""
+	}
+	var raw struct {
+		ServerName string `json:"ServerName"`
+		ToolName   string `json:"ToolName"`
+	}
+	usable := len(update.RawInput) > 0 && json.Unmarshal(update.RawInput, &raw) == nil &&
+		raw.ServerName != "" && raw.ToolName != ""
+	if !usable {
+		// An update that repeats call_mcp_tool without a usable rawInput cannot
+		// re-resolve a call already named: keep the name it resolved to.
+		if current != "" && current != "call_mcp_tool" {
+			return current, ""
+		}
+		return tool, ""
+	}
+	if raw.ServerName == server {
+		return "mcp__" + ThreadServer + "__" + raw.ToolName, ""
+	}
+	return tool, raw.ServerName + ": " + raw.ToolName
 }
 
 // marshalTool reports whether name is one of the thread server's tools.

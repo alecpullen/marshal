@@ -127,6 +127,9 @@ class ThinkingPeek extends StatelessWidget {
           child: ClipRect(
             child: OverflowBox(
               alignment: Alignment.bottomLeft,
+              // Loose in both directions: a short thought takes only its
+              // own height and rests at the bottom, clear of the fade.
+              minHeight: 0,
               maxHeight: double.infinity,
               child: Text(_tail(text), style: style),
             ),
@@ -203,7 +206,7 @@ class ThoughtLine extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final preview = !open && thoughts.length == 1
-        ? _firstLine(thoughts.first.text)
+        ? previewOf(thoughts.first.text)
         : null;
     final head = Row(
       children: [
@@ -289,8 +292,9 @@ class ThoughtLine extends StatelessWidget {
     );
   }
 
-  /// The first line of a thought that says something.
-  static String? _firstLine(String text) {
+  /// The first line of a thought that says something: what the closed line
+  /// shows as its preview.
+  static String? previewOf(String text) {
     for (final line in text.split('\n')) {
       final trimmed = line.trim();
       if (trimmed.isNotEmpty) return trimmed;

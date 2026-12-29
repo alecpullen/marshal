@@ -538,7 +538,7 @@ func (h *agentHost) projectNote(ctx context.Context, params json.RawMessage) (an
 // is in the data directory the child was started with, so the answer is the
 // engine's own decision for this checkout and no caller can redirect it.
 func (h *agentHost) projectTrust(ctx context.Context, params json.RawMessage) (any, error) {
-	return service.ProjectTrustAt(h.projectRoot, h.dataDir)
+	return app.ProjectHookTrustAt(h.projectRoot, h.dataDir)
 }
 
 // projectTrustAccept answers project/trust_accept: the owner's permanent trust
@@ -554,7 +554,7 @@ func (h *agentHost) projectTrustAccept(ctx context.Context, params json.RawMessa
 	if err := decodeParams(params, &p, acpwire.MethodProjectTrustAccept); err != nil {
 		return nil, invalidParamsError("%v", err)
 	}
-	result, err := service.AcceptProjectTrustAt(h.projectRoot, h.dataDir, p.Fingerprint, trust.Decision(p.Decision))
+	result, err := app.AcceptProjectHookTrustAt(h.projectRoot, h.dataDir, p.Fingerprint, trust.Decision(p.Decision), p.HookSelections)
 	if err != nil {
 		return nil, err
 	}
@@ -916,6 +916,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	})
 	registerTranscript(srv, turns, sheets, manager.Service)
 	registerRecall(srv, manager.Service)
+	registerHooks(srv, manager.Service)
 	registerRequests(srv, requests)
 
 	// The settings manager serves the user's and the session's config, the

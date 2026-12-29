@@ -435,8 +435,8 @@ func (r *Runner) checkpoint(ctx context.Context, p *proposal, phase string) erro
 	if r.State == nil {
 		return nil
 	}
-	r.hookRecoverMu.Lock()
-	defer r.hookRecoverMu.Unlock()
+	r.hookStoreMu.Lock()
+	defer r.hookStoreMu.Unlock()
 
 	turnID, userMsgID := r.currentHookTurn()
 	if turnID == "" {

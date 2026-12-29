@@ -564,9 +564,10 @@ type Runner struct {
 	hookTurnID        string
 	hookTurnUserMsgID int64
 	hookTurnRevision  int64
-	// hookRecoverMu serializes checkpoint writes and a blocked retry for this
-	// runner; a concurrent retry answers busy.
+	// hookRecoverMu serializes a blocked retry for this runner; a concurrent
+	// retry answers busy. hookStoreMu serializes checkpoint writes.
 	hookRecoverMu sync.Mutex
+	hookStoreMu   sync.Mutex
 
 	// TitleManager, when set, is invoked at the start of every user turn to
 	// generate the initial title or re-title when the user explicitly starts

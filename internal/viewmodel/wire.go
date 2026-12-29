@@ -1,6 +1,7 @@
 package viewmodel
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -78,6 +79,11 @@ func wireNode(n *Node, workdir string) acpwire.WireNode {
 	w := acpwire.WireNode{ID: n.ID.Key, Kind: n.Kind.String(), Live: n.Live, Version: versionHex(n.Version)}
 	for _, c := range n.Children {
 		w.Children = append(w.Children, c.ID.Key)
+	}
+	if n.Kind == KindTurn {
+		w.HookEvidence = n.HookEvidence
+		w.HookActivity = n.HookActivity
+		w.BlockedCompletion = n.BlockedCompletion
 	}
 	switch {
 	case n.Receipt != nil:
@@ -247,6 +253,177 @@ func runEventKind(k session.RunEventKind) string {
 		return runEventKinds[k]
 	}
 	return "unknown"
+}
+
+// raw hook turn records as the agent persists them.
+type rawHookCheck struct {
+	Tool           string   `json:"tool"`
+	Identity       string   `json:"identity"`
+	DisplayCommand string   `json:"displayCommand"`
+	Directory      string   `json:"directory"`
+	Outcome        string   `json:"outcome"`
+	Step           int      `json:"step"`
+	DurationMS     *int64   `json:"durationMs"`
+	ExitCode       *int     `json:"exitCode"`
+	Superseded     bool     `json:"superseded"`
+	Paths          []string `json:"paths"`
+	PathsKnown     bool     `json:"pathsKnown"`
+}
+
+type rawHookEvidence struct {
+	Version      int            `json:"version"`
+	Unavailable  bool           `json:"unavailable"`
+	Summary      string         `json:"summary"`
+	Freshness    string         `json:"freshness"`
+	Checks       []rawHookCheck `json:"checks"`
+	ChangesSince []string       `json:"changesSince"`
+	ChangesKnown bool           `json:"changesKnown"`
+}
+
+type rawHookActivity struct {
+	TurnID       string `json:"turnId"`
+	ID           string `json:"id"`
+	Source       string `json:"source"`
+	Event        string `json:"event"`
+	Time         string `json:"time"`
+	Category     string `json:"category"`
+	Reason       string `json:"reason"`
+	Intervention bool   `json:"intervention"`
+	Step         int    `json:"step"`
+	DurationMS   int    `json:"durationMs"`
+	Used         int    `json:"used"`
+	Limit        int    `json:"limit"`
+}
+
+type rawHookBlocked struct {
+	Unavailable bool   `json:"unavailable"`
+	TurnID      string `json:"turnId"`
+	Cause       string `json:"cause"`
+	Draft       string `json:"draft"`
+	Freshness   string `json:"freshness"`
+	Failed      []struct {
+		Source string `json:"source"`
+		ID     string `json:"id"`
+	} `json:"failed"`
+	PreservedChanges []string `json:"preservedChanges"`
+	ChangesKnown     bool     `json:"changesKnown"`
+	CanRetry         bool     `json:"canRetry"`
+}
+
+// decodeHookTurn projects one retained turn's public records into wire types.
+// Only safe displays and §8 activity are exposed; the draft travels only under
+// blockedCompletion.
+func decodeHookTurn(view session.HookTurnView) (*acpwire.HookEvidence, []acpwire.HookActivity, *acpwire.BlockedCompletion) {
+	var evidence *acpwire.HookEvidence
+	if len(view.Evidence) > 0 && string(view.Evidence) != "null" {
+		var raw rawHookEvidence
+		if err := json.Unmarshal(view.Evidence, &raw); err == nil {
+			if raw.Unavailable {
+				evidence = &acpwire.HookEvidence{Summary: "unavailable", Freshness: "unknown", ChangesKnown: false}
+			} else {
+				ev := &acpwire.HookEvidence{
+					Summary: raw.Summary, Freshness: raw.Freshness,
+					ChangesSince: raw.ChangesSince, ChangesKnown: raw.ChangesKnown,
+				}
+				for _, c := range raw.Checks {
+					check := acpwire.HookCheck{
+						Tool: c.Tool, Identity: c.Identity, DisplayCommand: c.DisplayCommand,
+						Directory: c.Directory, Outcome: c.Outcome, Step: c.Step,
+						ExitCode: c.ExitCode, Superseded: c.Superseded,
+						Paths: c.Paths, PathsKnown: c.PathsKnown,
+					}
+					if c.DurationMS != nil {
+						d := int(*c.DurationMS)
+						check.DurationMS = &d
+					}
+					ev.Checks = append(ev.Checks, check)
+				}
+				ev.Summary = evidenceSummary(ev)
+				evidence = ev
+			}
+		}
+	}
+
+	var activity []acpwire.HookActivity
+	if len(view.Activity) > 0 && string(view.Activity) != "null" {
+		var list []rawHookActivity
+		if err := json.Unmarshal(view.Activity, &list); err == nil {
+			for _, a := range list {
+				when := a.Time
+				if t, err := time.Parse(time.RFC3339Nano, when); err == nil {
+					when = t.UTC().Format(time.RFC3339Nano)
+				}
+				activity = append(activity, acpwire.HookActivity{
+					TurnID: a.TurnID, ID: a.ID, Source: a.Source, Event: a.Event,
+					Time: when, Category: a.Category, Reason: a.Reason,
+					Intervention: a.Intervention, Step: a.Step,
+					DurationMS: a.DurationMS, Used: a.Used, Limit: a.Limit,
+				})
+			}
+		}
+	}
+
+	var blocked *acpwire.BlockedCompletion
+	if len(view.Blocked) > 0 && string(view.Blocked) != "null" {
+		var raw rawHookBlocked
+		if err := json.Unmarshal(view.Blocked, &raw); err == nil {
+			if raw.Unavailable {
+				blocked = &acpwire.BlockedCompletion{CanRetry: false, ChangesKnown: false}
+			} else {
+				bc := &acpwire.BlockedCompletion{
+					TurnID: raw.TurnID, Cause: raw.Cause, Draft: raw.Draft,
+					Freshness: raw.Freshness, PreservedChanges: raw.PreservedChanges,
+					ChangesKnown: raw.ChangesKnown, CanRetry: raw.CanRetry,
+				}
+				for _, f := range raw.Failed {
+					bc.Failed = append(bc.Failed, acpwire.HookSelection{Source: f.Source, ID: f.ID})
+				}
+				blocked = bc
+			}
+		}
+	}
+	return evidence, activity, blocked
+}
+
+// evidenceSummary keeps the stored summary when it is one of §2's four
+// priorities, otherwise derives it from the ordered check history.
+func evidenceSummary(ev *acpwire.HookEvidence) string {
+	switch ev.Summary {
+	case "failed", "unverified", "passed", "not_applicable":
+		if ev.Summary != "" {
+			return ev.Summary
+		}
+	}
+	for _, c := range ev.Checks {
+		if !c.Superseded && c.Outcome == "failed" {
+			return "failed"
+		}
+	}
+	if ev.Freshness != "fresh" && (len(ev.ChangesSince) > 0 || !ev.ChangesKnown) {
+		return "unverified"
+	}
+	for _, c := range ev.Checks {
+		if !c.Superseded && c.Outcome == "passed" {
+			if len(ev.ChangesSince) > 0 {
+				return "unverified"
+			}
+			return "passed"
+		}
+	}
+	return "not_applicable"
+}
+
+// versionOfHookTurn hashes the turn's retained hook payload so a memo notices
+// a changed blocked state, activity or evidence.
+func versionOfHookTurn(n *Node) uint64 {
+	data, _ := json.Marshal(struct {
+		E *acpwire.HookEvidence
+		A []acpwire.HookActivity
+		B *acpwire.BlockedCompletion
+	}{n.HookEvidence, n.HookActivity, n.BlockedCompletion})
+	b := newHash()
+	b.h.Write(data)
+	return b.sum()
 }
 
 // ms is t as Unix milliseconds, 0 for the zero time.

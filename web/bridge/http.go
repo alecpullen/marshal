@@ -787,6 +787,10 @@ func (s *Server) routes() {
 	// the host (docs/studio-flutter/new-project.md).
 	s.newProjectRoutes()
 	s.mux.HandleFunc("GET /api/agents", s.listAgents)
+	// Hook management (§8): one session's management service, addressed to its
+	// owning session (an agent alias or a session id). Owner-sensitive actions
+	// are gated like the project trust owner action.
+	s.mux.HandleFunc("POST /api/agents/{id}/hooks", s.agentHooks)
 	s.mux.HandleFunc("GET /api/inbox", s.inbox)
 	// Who is asking, and whether this listener can believe the answer
 	// (who-did-what D1, D2). It is caller-scoped: the name it reports is the
@@ -2615,6 +2619,62 @@ func (s *Server) sessionRecallQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRaw(w, result)
+}
+
+// agentHooks proxies session/hooks: one session's hook management service.
+// The agent is addressed by alias or session id, and every action is answered
+// by the owning session; the bridge decodes the body so only the typed
+// request crosses to the child. Actions that change the host's hooks or
+// consent state are owner actions: the socket always serves them, and a
+// network listener serves them only when provisioning enabled the owner action
+// (trustOwner, as project trust does).
+func (s *Server) agentHooks(w http.ResponseWriter, r *http.Request) {
+	raw, err := readBoundedBody(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	var body contract.HooksRequest
+	if err := decodeInto(raw, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	if hooksOwnerAction(body.Action) && !s.hooksOwnerAllowed(r) {
+		trustOwnerOff(w)
+		return
+	}
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	result, err := reg.Hooks(r.Context(), sessionID, body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeRaw(w, result)
+}
+
+// hooksOwnerAction reports whether action changes the host's hook
+// configuration or consent state, and so needs the owner.
+func hooksOwnerAction(action string) bool {
+	switch action {
+	case "save", "toggle", "review", "test", "retry":
+		return true
+	}
+	return false
+}
+
+// hooksOwnerAllowed reports whether r may perform an owner-sensitive hook
+// action: the socket's caller is the owner, and a network listener answers
+// only when provisioning enabled the owner action, the same gate project trust
+// uses.
+func (s *Server) hooksOwnerAllowed(r *http.Request) bool {
+	if actor, ok := ActorFrom(r.Context()); ok && actor.Kind == ActorOwner {
+		return true
+	}
+	return s.trustOwner
 }
 
 // sessionNode proxies one node's full detail.

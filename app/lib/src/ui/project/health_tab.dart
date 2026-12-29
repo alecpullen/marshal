@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../model/age.dart';
+import '../../model/hooks_model.dart';
 import '../../model/project_model.dart';
 import '../kit/kit.dart';
 
@@ -90,55 +91,62 @@ class HealthTab extends StatelessWidget {
         'test: ${health.verifyTest.trim()}',
     ];
     final workspace = health.workspace;
-    return Rows([
-      RowItem(
-        name: 'Verify gate',
-        description: commands.isEmpty
-            ? 'What runs before a change is ready'
-            : commands.join(' · '),
-        value: gate,
-      ),
-      for (final mirror in health.mirrors)
-        RowItem(
-          name: 'Mirror ${mirror.repoID}',
-          description: mirror.present
-              ? 'Fetched ${_age(mirror.ageSeconds)} ago'
-              : 'The repository has no mirror yet',
-          value: mirror.present
-              ? (mirror.head.isEmpty ? 'Present' : mirror.head)
-              : 'Missing',
-          mono: mirror.head.isNotEmpty,
-        ),
-      RowItem(
-        name: 'Retained workspaces',
-        description: health.orphans.isEmpty
-            ? 'Every workspace belongs to an agent'
-            : health.orphans.join(' · '),
-        value: health.orphans.isEmpty ? 'None' : '${health.orphans.length}',
-      ),
-      RowItem(
-        name: 'Folder trust',
-        description: 'Whether this project may run its own config',
-        value: _trustWord(health.trust),
-      ),
-      if (workspace != null)
-        RowItem(
-          name: 'Default workspace',
-          description: _workspaceWords(workspace),
-          value: workspace.resolves
-              ? (workspace.built ? 'Ready' : 'Not built')
-              : 'Does not resolve',
-        ),
-      RowItem(
-        name: 'Forge connection',
-        description: model.discovery == null
-            ? 'Run discovery to check it'
-            : 'The forge ${model.discovery!.forge} answered',
-        value: model.discovery == null
-            ? 'Not checked'
-            : _statusWord(model.discovery!.status),
-      ),
-    ]);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Rows([
+          RowItem(
+            name: 'Verify gate',
+            description: commands.isEmpty
+                ? 'What runs before a change is ready'
+                : commands.join(' · '),
+            value: gate,
+          ),
+          for (final mirror in health.mirrors)
+            RowItem(
+              name: 'Mirror ${mirror.repoID}',
+              description: mirror.present
+                  ? 'Fetched ${_age(mirror.ageSeconds)} ago'
+                  : 'The repository has no mirror yet',
+              value: mirror.present
+                  ? (mirror.head.isEmpty ? 'Present' : mirror.head)
+                  : 'Missing',
+              mono: mirror.head.isNotEmpty,
+            ),
+          RowItem(
+            name: 'Retained workspaces',
+            description: health.orphans.isEmpty
+                ? 'Every workspace belongs to an agent'
+                : health.orphans.join(' · '),
+            value: health.orphans.isEmpty ? 'None' : '${health.orphans.length}',
+          ),
+          RowItem(
+            name: 'Folder trust',
+            description: 'Whether this project may run its own config',
+            value: _trustWord(health.trust),
+          ),
+          if (workspace != null)
+            RowItem(
+              name: 'Default workspace',
+              description: _workspaceWords(workspace),
+              value: workspace.resolves
+                  ? (workspace.built ? 'Ready' : 'Not built')
+                  : 'Does not resolve',
+            ),
+          RowItem(
+            name: 'Forge connection',
+            description: model.discovery == null
+                ? 'Run discovery to check it'
+                : 'The forge ${model.discovery!.forge} answered',
+            value: model.discovery == null
+                ? 'Not checked'
+                : _statusWord(model.discovery!.status),
+          ),
+        ]),
+        const SizedBox(height: Space.s16),
+        _TrustSection(model: model),
+      ],
+    );
   }
 
   /// The discovery action and what it needs: a repository to probe.
@@ -258,7 +266,10 @@ class HealthTab extends StatelessWidget {
     );
   }
 
-  void _loadHealth() => unawaited(model.loadHealth());
+  void _loadHealth() {
+    unawaited(model.loadHealth());
+    unawaited(model.loadTrust());
+  }
 
   static String _statusWord(String status) =>
       status.trim().isEmpty ? 'Unknown' : status.trim();
@@ -320,5 +331,375 @@ class HealthTab extends StatelessWidget {
         note: 'Not built yet',
       ),
     };
+  }
+}
+
+/// The owner's folder-trust review beside the Healthy tab's trust row: the
+/// files the revision covers, the project's executable hooks and the
+/// permanent decision. Session-only trust stays with the terminal that made
+/// it, so it is never offered here.
+class _TrustSection extends StatelessWidget {
+  const _TrustSection({required this.model});
+
+  final ProjectModel model;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return AnimatedBuilder(
+      animation: model,
+      builder: (context, _) {
+        final review = model.trustReview;
+        if (review == null) {
+          if (model.trustBusy) return const StateMessage.loading(lines: 2);
+          if (model.trustError != null) {
+            return StateMessage.error(
+              message: model.trustError!,
+              retry: StateAction(
+                'Read the review again',
+                onTap: () => unawaited(model.loadTrust()),
+              ),
+            );
+          }
+          return Text(
+            'This host does not offer folder-trust decisions from Studio. '
+            'Use the terminal on the host that owns this project.',
+            style: e.small.tint(e.muted),
+          );
+        }
+        final unavailable = review['unavailable'];
+        if (unavailable is String && unavailable.trim().isNotEmpty) {
+          return StateMessage.unreadable(
+            what: 'Folder trust',
+            reason: unavailable.trim(),
+            action: StateAction(
+              'Read the review again',
+              onTap: () => unawaited(model.loadTrust()),
+            ),
+          );
+        }
+        // Hook scripts live outside the project config, so a script edit
+        // changes a hook's fingerprint while the project fingerprint and
+        // state stay the same. The key carries every hook identity and
+        // fingerprint so a refreshed review always resets the choices,
+        // never approving changed bytes unseen.
+        final hooksKey = model.trustHooks
+            .map((h) => '${h.source}:${h.id}:${h.fingerprint ?? ''}')
+            .join(',');
+        final key =
+            '${review['project']}|${review['fingerprint']}|'
+            '${review['stale']}|${review['state']}|$hooksKey';
+        return KeyedSubtree(
+          key: ValueKey(key),
+          child: _TrustReview(model: model, review: review),
+        );
+      },
+    );
+  }
+}
+
+class _TrustReview extends StatefulWidget {
+  const _TrustReview({required this.model, required this.review});
+
+  final ProjectModel model;
+  final Map<String, dynamic> review;
+
+  @override
+  State<_TrustReview> createState() => _TrustReviewState();
+}
+
+class _TrustReviewState extends State<_TrustReview> {
+  /// The executable-hooks master starts unchecked: trusting a project never
+  /// implies consent for its commands.
+  bool _hooksEnabled = false;
+
+  /// The hooks explicitly chosen for approval.
+  final _selected = <String>{};
+
+  static String _key(HookInfo hook) => '${hook.source}:${hook.id}';
+
+  static String _name(HookInfo hook) {
+    final name = hook.definition.name?.trim() ?? '';
+    return name.isNotEmpty ? name : hook.id;
+  }
+
+  static String _word(Object? state) => switch (state) {
+    'trusted' => 'Trusted',
+    'untrusted' => 'Not trusted',
+    'na' => 'Not applicable',
+    'unavailable' => 'Unavailable',
+    _ => '${state ?? ''}',
+  };
+
+  static bool _reviewable(HookInfo hook) =>
+      (hook.fingerprint ?? '').trim().isNotEmpty;
+
+  static bool _placeholder(HookInfo hook) =>
+      hook.source.trim().isEmpty && hook.id.trim().isEmpty;
+
+  static String _approval(HookInfo hook) =>
+      (hook.approval ?? '').trim().toLowerCase();
+
+  /// An unchanged approval (or a previously approved hook whose script is
+  /// unavailable) keeps its stored consent unless the owner selects it again:
+  /// emitting `decline` for it would revoke consent the owner never changed.
+  static bool _keepsApproval(HookInfo hook) {
+    final approval = _approval(hook);
+    return approval == 'approved' || approval == 'unavailable';
+  }
+
+  Future<void> _decide(bool permanent) async {
+    if (permanent) {
+      // A hook whose command or script cannot be inspected carries no
+      // fingerprint, and the host rejects any selection that has one. Omit
+      // it from the batch: it stays unapproved and never blocks trusting the
+      // project forever.
+      //
+      // Duplicate (source, id) entries are one identity to the host, which
+      // rejects a batch naming the same hook twice. Keep the last occurrence,
+      // matching the host's own by-key map.
+      final byKey = <String, HookInfo>{};
+      for (final hook in widget.model.trustHooks) {
+        if (_reviewable(hook)) byKey[_key(hook)] = hook;
+      }
+      final selections = <HookSelection>[];
+      for (final hook in byKey.values) {
+        final selected = _hooksEnabled && _selected.contains(_key(hook));
+        if (!selected && _keepsApproval(hook)) continue;
+        selections.add(
+          HookSelection(
+            source: hook.source,
+            id: hook.id,
+            fingerprint: hook.fingerprint!,
+            decision: selected ? 'approve' : 'decline',
+          ),
+        );
+      }
+      await widget.model.decideTrust(true, selections);
+    } else {
+      await widget.model.decideTrust(false, const []);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    final model = widget.model;
+    final review = widget.review;
+    final rawFiles = review['files'];
+    final files = [
+      if (rawFiles is List)
+        for (final value in rawFiles)
+          if (value is Map<String, dynamic>)
+            (
+              path: value['path'] is String ? value['path'] as String : '',
+              kind: value['kind'] is String ? value['kind'] as String : '',
+              digest: value['sha256'] is String
+                  ? value['sha256'] as String
+                  : '',
+            ),
+    ];
+    final placeholders = [
+      for (final hook in model.trustHooks)
+        if (_placeholder(hook)) hook,
+    ];
+    final namedHooks = [
+      for (final hook in model.trustHooks)
+        if (!_placeholder(hook)) hook,
+    ];
+    final reviewable = [
+      for (final hook in namedHooks)
+        if (_reviewable(hook)) hook,
+    ];
+    final uninspectable = [
+      for (final hook in namedHooks)
+        if (!_reviewable(hook)) hook,
+    ];
+    final busy = model.trustBusy;
+    final fingerprint = review['fingerprint'] is String
+        ? review['fingerprint'] as String
+        : '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Label(
+          'Folder trust · files',
+          count: files.isEmpty ? null : files.length,
+        ),
+        const SizedBox(height: Space.s8),
+        Rows([
+          RowItem(
+            name: 'Reviewed state',
+            description: fingerprint.isEmpty
+                ? 'No revision fingerprint was reported'
+                : 'Fingerprint ${fingerprint.length > 12 ? fingerprint.substring(0, 12) : fingerprint}',
+            value: _word(review['state']),
+          ),
+          for (final file in files)
+            RowItem(
+              name: file.path.isEmpty ? 'Unnamed file' : file.path,
+              description: [
+                if (file.kind.isNotEmpty) 'Kind ${file.kind}',
+                file.digest.isEmpty
+                    ? 'No digest reported'
+                    : 'Digest ${file.digest.length > 12 ? file.digest.substring(0, 12) : file.digest}',
+              ].join(' · '),
+              value: 'Included',
+              mono: true,
+            ),
+        ]),
+        if (files.isEmpty) ...[
+          const SizedBox(height: Space.s8),
+          Text(
+            'No project files are covered by this review.',
+            style: e.small.tint(e.muted),
+          ),
+        ],
+        if (model.trustHooks.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          if (namedHooks.isNotEmpty)
+            Text(
+              '${namedHooks.length} '
+              '${namedHooks.length == 1 ? 'command' : 'commands'}: '
+              '${namedHooks.map((h) {
+                final event = (h.definition.event ?? '').trim();
+                return event.isEmpty ? _name(h) : '${_name(h)}/$event';
+              }).join(' · ')}',
+              style: e.small.tint(e.muted),
+            ),
+          if (placeholders.isNotEmpty) ...[
+            const SizedBox(height: Space.s8),
+            Text(
+              'Hook review unavailable: '
+              '${placeholders.map((h) {
+                final reason = (h.reason ?? '').trim();
+                return reason.isEmpty ? '$h' : reason;
+              }).join(' · ')}',
+              style: e.small.tint(e.warn),
+            ),
+          ],
+          if (reviewable.isNotEmpty) ...[
+            const SizedBox(height: Space.s12),
+            OptionList(
+              several: true,
+              chosen: _hooksEnabled ? const {0} : const <int>{},
+              onChoose: busy
+                  ? null
+                  : (_) => setState(() => _hooksEnabled = !_hooksEnabled),
+              options: [
+                const OptionItem(
+                  "Enable this project's executable hooks",
+                  description:
+                      'Off unless you select commands below. Trusting the '
+                      'project alone leaves them disabled.',
+                ),
+              ],
+            ),
+            if (_hooksEnabled) ...[
+              const SizedBox(height: Space.s12),
+              Wrap(
+                spacing: Space.s8,
+                runSpacing: Space.s8,
+                children: [
+                  Btn(
+                    'Select all',
+                    onTap: busy
+                        ? null
+                        : () => setState(
+                            () => _selected.addAll(reviewable.map(_key)),
+                          ),
+                  ),
+                  Btn(
+                    'Select none',
+                    onTap: busy ? null : () => setState(_selected.clear),
+                  ),
+                ],
+              ),
+              const SizedBox(height: Space.s8),
+              OptionList(
+                several: true,
+                chosen: {
+                  for (final (i, hook) in reviewable.indexed)
+                    if (_selected.contains(_key(hook))) i,
+                },
+                onChoose: busy
+                    ? null
+                    : (index) {
+                        final hook = reviewable[index];
+                        setState(() {
+                          if (!_selected.remove(_key(hook))) {
+                            _selected.add(_key(hook));
+                          }
+                        });
+                      },
+                options: [
+                  for (final hook in reviewable)
+                    OptionItem(
+                      _name(hook),
+                      description: [
+                        '${hook.source} · ${hook.definition.event ?? ''}',
+                        if ((hook.approval ?? '').trim().isNotEmpty)
+                          'approval ${hook.approval!.trim()}',
+                        'access ${(hook.definition.dataAccess ?? '').trim().isNotEmpty ? hook.definition.dataAccess!.trim() : 'summary'}',
+                        'policy ${(hook.definition.onError ?? '').trim().isNotEmpty ? hook.definition.onError!.trim() : 'warn'}',
+                        if ((hook.definition.command ?? '').trim().isNotEmpty)
+                          'command ${hook.definition.command!.trim()}'
+                        else if ((hook.scriptPath ?? '').trim().isNotEmpty)
+                          'script ${hook.scriptPath!.trim()}',
+                        if ((hook.workingDirectory ?? '').trim().isNotEmpty)
+                          'cwd ${hook.workingDirectory!.trim()}',
+                      ].join(' · '),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: Space.s8),
+            Text(
+              'Reviewing a hook does not pin transitive imports, interpreters '
+              'or tools its script calls.',
+              style: e.small.tint(e.muted),
+            ),
+          ],
+          if (uninspectable.isNotEmpty) ...[
+            const SizedBox(height: Space.s8),
+            Text(
+              'Cannot be reviewed from Studio: '
+              '${uninspectable.map(_name).join(' · ')}. '
+              'Existing approvals keep their failure policy; hooks that were '
+              'never approved stay off.',
+              style: e.small.tint(e.warn),
+            ),
+          ],
+        ],
+        if (model.trustError != null) ...[
+          const SizedBox(height: Space.s12),
+          Text(model.trustError!, style: e.small.tint(e.err)),
+        ],
+        const SizedBox(height: Space.s12),
+        Wrap(
+          spacing: Space.s8,
+          runSpacing: Space.s8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Btn.primary(
+              'Trust permanently',
+              reason: busy ? 'Wait for the decision to finish' : null,
+              onTap: busy ? null : () => unawaited(_decide(true)),
+            ),
+            Btn(
+              "Don't trust",
+              reason: busy ? 'Wait for the decision to finish' : null,
+              onTap: busy ? null : () => unawaited(_decide(false)),
+            ),
+            Text(
+              busy
+                  ? 'Saving the decision…'
+                  : 'Terminal-only trust: use the terminal',
+              style: e.small.tint(e.muted),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 }

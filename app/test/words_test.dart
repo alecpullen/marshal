@@ -69,6 +69,7 @@ const _searchHistory = <String, Set<String>>{
 
 const _unseen = <String, Set<String>>{
   'lib/src/model/composer_model.dart': {'session'},
+  'lib/src/model/hooks_model.dart': {'session'},
   'lib/src/model/fleet_store.dart': {'sessions'},
   'lib/src/model/marshal_reference.dart': {'worker/session'},
   'lib/src/model/place.dart': {

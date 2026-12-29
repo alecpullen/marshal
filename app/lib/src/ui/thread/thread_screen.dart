@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../model/child_thread_model.dart';
 import '../../model/fleet_store.dart' show FleetStore, describeFailure;
+import '../../model/hooks_model.dart';
 import '../../model/inbox_model.dart' as asks_model;
 import '../../model/inspector_state.dart';
 import '../../model/place.dart';
@@ -24,6 +25,7 @@ import '../pulls/pull_facts.dart';
 import '../recall/recall_panel.dart';
 import '../scope/studio_scope.dart';
 import 'child_panel.dart';
+import 'hooks_pane.dart';
 import 'reconnecting_line.dart';
 import 'review_head.dart';
 import 'session_progress.dart';
@@ -129,6 +131,7 @@ class ThreadScreen extends StatefulWidget {
     required this.thread,
     required this.store,
     required this.view,
+    this.hooks,
     this.branch,
     this.environment,
     this.composer,
@@ -176,6 +179,10 @@ class ThreadScreen extends StatefulWidget {
 
   /// The user's choices for this thread.
   final ThreadViewState view;
+
+  /// The agent's hook management model, when its host offers one. Null leaves
+  /// the header without Hooks and the transcript without hook actions.
+  final HooksModel? hooks;
 
   /// The branch the thread works on, when the fleet reports one.
   final String? branch;
@@ -358,9 +365,72 @@ class _ThreadScreenState extends State<ThreadScreen> {
   /// one, which is the child's own sheet by the time a pop would run.
   ModalRoute<void>? _inspectorRoute;
 
+  /// Whether the Hooks pane stands in place of the transcript.
+  bool _hooksOpen = false;
+
+  HooksModel? _hooksListening;
+  int _hooksReviewSeen = 0;
+
+  int get _hooksReviewCount => widget.hooks?.reviewCount ?? 0;
+
+  void _hooksMoved() {
+    if (!mounted) return;
+    final request = widget.hooks?.openRequest;
+    final count = _hooksReviewCount;
+    if (request == null && count == _hooksReviewSeen) return;
+    _hooksReviewSeen = count;
+    setState(() {
+      // A transcript management link asks for the pane: open it on the list
+      // or on the hook it names (the pane consumes the request itself).
+      if (request != null) _hooksOpen = true;
+    });
+    if (request != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _noteBlockedTurn();
+      });
+    }
+  }
+
+  /// Tells the hooks model which blocked turn the thread's transcript holds,
+  /// so opening the pane reads its blocked completion (list replies never
+  /// carry one).
+  void _noteBlockedTurn() {
+    final hooks = widget.hooks;
+    if (hooks == null) return;
+    String? turn;
+    for (final root in widget.store.roots) {
+      final blocked = widget.store.node(root)?.blockedCompletion;
+      final id = (blocked?.turnID ?? '').trim();
+      if (blocked != null && id.isNotEmpty) {
+        turn = id;
+        break;
+      }
+    }
+    hooks.noteBlockedTurn(turn);
+  }
+
+  void _toggleHooks() {
+    final opening = !_hooksOpen;
+    if (opening) _noteBlockedTurn();
+    setState(() => _hooksOpen = opening);
+  }
+
+  void _bindHooks() {
+    final hooks = widget.hooks;
+    if (identical(hooks, _hooksListening)) return;
+    _hooksListening?.removeListener(_hooksMoved);
+    _hooksListening = hooks;
+    _hooksListening?.addListener(_hooksMoved);
+  }
+
   @override
   void initState() {
     super.initState();
+    _bindHooks();
+    final hooks = widget.hooks;
+    if (hooks != null && hooks.listing == null && !hooks.busy) {
+      unawaited(hooks.list());
+    }
     _normalizeInspector();
     // The place's screen owns the keyboard (F9 decision 6). The shell's
     // shortcut anchor autofocuses too, and a scope grants focus to the first
@@ -389,6 +459,18 @@ class _ThreadScreenState extends State<ThreadScreen> {
   @override
   void didUpdateWidget(ThreadScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _bindHooks();
+    if (oldWidget.thread.id != widget.thread.id ||
+        oldWidget.thread.host != widget.thread.host) {
+      // A different thread shows its transcript, not the previous one's pane.
+      _hooksOpen = false;
+    }
+    if (oldWidget.hooks != widget.hooks &&
+        widget.hooks != null &&
+        widget.hooks!.listing == null &&
+        !widget.hooks!.busy) {
+      unawaited(widget.hooks!.list());
+    }
     if (!identical(oldWidget.inspector, widget.inspector) ||
         oldWidget.thread.kind != widget.thread.kind) {
       widget.inspector?.normalizeFor(widget.thread.kind, notify: false);
@@ -443,6 +525,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   @override
   void dispose() {
+    _hooksListening?.removeListener(_hooksMoved);
     _fleet?.removeListener(_hostsMoved);
     // The Recall sheet closes with the thread: quoting only ever wrote the
     // unsent draft, so nothing is left behind to land anywhere else.
@@ -725,6 +808,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
             density: widget.view.density,
             onDensityChanged: (level) => widget.view.density = level,
             onShare: widget.onShare,
+            onHooks: widget.hooks == null ? null : _toggleHooks,
+            hooksReviewCount: _hooksReviewCount,
             onStop: widget.onStop,
             // A live child can be cancelled from the same menu (agent
             // control, decision 2): after the acknowledgement it is
@@ -760,7 +845,11 @@ class _ThreadScreenState extends State<ThreadScreen> {
         if (_deleteFailure != null) _failureLine(_deleteFailure!),
         const Hairline(),
         if (widget.child != null) _childBand(widget.child!),
-        Expanded(child: _body(context, store, loading: loading)),
+        Expanded(
+          child: _hooksOpen && widget.hooks != null
+              ? HooksPane(model: widget.hooks!)
+              : _body(context, store, loading: loading),
+        ),
       ],
     );
   }
@@ -781,7 +870,6 @@ class _ThreadScreenState extends State<ThreadScreen> {
       StackStatus.loading || StackStatus.ready => null,
       StackStatus.unsupported => StateMessage.unavailable(
         host: widget.thread.host,
-        lastSeen: 'now',
       ),
       StackStatus.error => StateMessage.error(
         // The bridge's own words when it refused for a reason it named — a
@@ -1145,6 +1233,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                             : TranscriptKind.coding,
                         store: store,
                         view: widget.view,
+                        hooks: widget.hooks,
                         selection: _selection,
                         // A child's screen draws the child's transcript: the parent's
                         // asks belong to the parent's conversation (decision 1).

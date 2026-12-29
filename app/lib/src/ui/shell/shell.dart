@@ -4014,6 +4014,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       // thread's host and project; the dialog may then move to another
       // host (spec D10, P8 plan 2 decision 6).
       shareFor: widget.services.fleet.shareFor,
+      hooksFor: widget.services.fleet.hooksFor,
       inspectorFor: widget.services.fleet.inspectorFor,
       // The handoff this thread is the source of (agent-first Studio,
       // tasks 7-8): what its work was handed to, and the result reported
@@ -4253,6 +4254,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         emptyMessage: emptyMessage,
         composerFor: widget.services.compose.composerFor,
         agentOptionsFor: widget.services.compose.agentOptionsFor,
+        hooksFor: widget.services.fleet.hooksFor,
+        shareFor: widget.services.fleet.shareFor,
         now: widget.services.fleet.store.now,
         density: widget.services.preferences.density,
         pulls: widget.services.attention.pulls,

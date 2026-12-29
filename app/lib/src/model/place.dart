@@ -751,10 +751,13 @@ Place _placeOf(List<String> parts) {
           ? Place(PlaceKind.thread, host: parts[1], id: parts[2])
           : _unknown;
     case marshalSegment:
-      // `/marshal` is Factory watch and the threads beside it, with no task
-      // named; `/marshal/threads` is the list as a page of its own on a narrow
-      // window. `/marshal/<task>` names a task and asks the hosts which one
-      // holds it; `/marshal/<host>/<task>` names the host as well;
+      // `/marshal` with nothing after it is the bare place: it opens on the
+      // last Marshal page this device showed within 30 minutes, or a new
+      // thread (marshal-page P1, P2). `/marshal/threads` is the list as a page
+      // of its own on a narrow window, and resolves like the bare place where
+      // the list stands beside it. `/marshal/<task>` names a task and asks the
+      // hosts which one holds it; `/marshal/<host>/<task>` names the host as
+      // well;
       // `/marshal/new/<draft>` is a draft New opened, which is no task yet,
       // and `/marshal/<host>/new/<draft>` is a draft started for a host
       // already known (Ask Marshal on a Floor item). `new` is a host's

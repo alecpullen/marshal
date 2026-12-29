@@ -65,9 +65,9 @@ class TalkPlaceHost extends StatelessWidget {
             final replace = navigation.replace;
             final next = replace == null ? null : desk.returning.destination();
             if (replace != null && next != null) {
-              WidgetsBinding.instance.addPostFrameCallback(
-                (_) => replace(next),
-              );
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (place == const Place.threads()) replace(next);
+              });
               return const SizedBox.shrink();
             }
             return SplitFrame(

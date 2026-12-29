@@ -239,6 +239,12 @@ void main() {
     await tester.pump();
     final hiddenAt = stored[marshalLastKey];
 
+    // A fleet or thread update rebuilds the Studio while hidden: the page is
+    // still not being seen, so nothing restamps it.
+    fixture.store.notifyListeners();
+    await settle(tester);
+    expect(stored[marshalLastKey], hiddenAt);
+
     // Hours hidden: the minute tick must not keep rewriting the stamp.
     fixture.clock.advance(const Duration(minutes: 31));
     await tester.pump(const Duration(minutes: 31));

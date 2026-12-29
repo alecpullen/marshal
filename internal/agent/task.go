@@ -13,6 +13,7 @@ const (
 	TaskStatusExecuting TaskStatus = "executing"
 	TaskStatusCompleted TaskStatus = "completed"
 	TaskStatusFailed    TaskStatus = "failed"
+	TaskStatusBlocked   TaskStatus = "blocked"
 )
 
 type TaskClass string
@@ -34,6 +35,9 @@ type Task struct {
 	Summary        string
 	StartedAt      time.Time
 	SalvagedReason string // non-empty when the final answer was forced under budget pressure
+	// Warnings carries hook warnings and unmet requests preserved on an
+	// accepted answer.
+	Warnings []string
 }
 
 func NewTask(goal string, startedAt time.Time) *Task {

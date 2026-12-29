@@ -565,6 +565,18 @@
     "body": []
   },
   {
+    "method": "decideProjectTrust",
+    "http": "POST",
+    "path": "/api/projects/trust",
+    "query": [],
+    "body": [
+      "daemon",
+      "decision",
+      "fingerprint",
+      "project"
+    ]
+  },
+  {
     "method": "deleteBacklogEntry",
     "http": "DELETE",
     "path": "/api/factory/backlog/entry-1",
@@ -1242,6 +1254,15 @@
     ]
   },
   {
+    "method": "hooks",
+    "http": "POST",
+    "path": "/api/agents/agent-1/hooks",
+    "query": [],
+    "body": [
+      "action"
+    ]
+  },
+  {
     "method": "hosts",
     "http": "GET",
     "path": "/api/hosts",
@@ -1714,6 +1735,15 @@
     "path": "/api/projects/settings",
     "query": [
       "root"
+    ],
+    "body": []
+  },
+  {
+    "method": "projectTrust",
+    "http": "GET",
+    "path": "/api/projects/trust",
+    "query": [
+      "project"
     ],
     "body": []
   },

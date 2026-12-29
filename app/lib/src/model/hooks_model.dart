@@ -1,5 +1,9 @@
 import 'dart:async';
 
+// The fixture constructor's named parameters assign private fields, which
+// Dart cannot spell as initializing formals.
+// ignore_for_file: prefer_initializing_formals
+
 import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
@@ -35,9 +39,32 @@ const _hookWrites = {'save', 'toggle', 'review', 'test', 'retry'};
 /// It is one model per (host, agent): nothing in it is shared between hosts,
 /// so approvals for one agent never appear on another.
 class HooksModel extends ChangeNotifier {
-  HooksModel(this._client, this.agentId);
+  HooksModel(BridgeClient client, this.agentId) : _client = client;
 
-  final BridgeClient _client;
+  /// A model holding fixture state for screen tests and the gallery: it
+  /// sends nothing and notifies no one.
+  HooksModel.fixture({
+    String agentId = 'fixture',
+    HooksReply? listing,
+    HooksReply? detail,
+    HooksReply? result,
+    bool busy = false,
+    bool stale = false,
+    bool unavailable = false,
+    String? error,
+    String? errorCode,
+  }) : _client = null,
+       agentId = agentId,
+       _listing = listing,
+       _detail = detail,
+       _result = result,
+       _busy = busy,
+       _stale = stale,
+       _unavailable = unavailable,
+       _error = error,
+       _errorCode = errorCode;
+
+  final BridgeClient? _client;
 
   /// The agent whose session serves these actions.
   final String agentId;
@@ -93,7 +120,9 @@ class HooksModel extends ChangeNotifier {
       _result?.activity ?? _listing?.activity ?? const [];
   HookTotals? get totals => _result?.totals ?? _listing?.totals;
   BlockedCompletion? get blockedCompletion =>
-      _result?.blockedCompletion ?? _listing?.blockedCompletion ?? _detail?.blockedCompletion;
+      _result?.blockedCompletion ??
+      _listing?.blockedCompletion ??
+      _detail?.blockedCompletion;
 
   /// Sends one management action. A second call while one is in flight is
   /// ignored, and an answer after [dispose] changes nothing and notifies
@@ -105,6 +134,8 @@ class HooksModel extends ChangeNotifier {
       _notify();
       return;
     }
+    final client = _client;
+    if (client == null) return;
     final prepared = _prepare(request);
     _busy = true;
     _error = null;
@@ -113,7 +144,7 @@ class HooksModel extends ChangeNotifier {
     _notify();
     HooksReply reply;
     try {
-      reply = await _client.hooks(agentId, prepared);
+      reply = await client.hooks(agentId, prepared);
     } catch (error) {
       if (_disposed) return;
       _error = describeFailure(error);
@@ -133,7 +164,7 @@ class HooksModel extends ChangeNotifier {
         final item = _detail?.items?.firstOrNull;
         if (item != null) {
           try {
-            final detail = await _client.hooks(
+            final detail = await client.hooks(
               agentId,
               HooksRequest(action: 'inspect', source: item.source, id: item.id),
             );
@@ -272,9 +303,8 @@ class HooksModel extends ChangeNotifier {
     HooksRequest(action: 'validate', scope: scope, definition: definition),
   );
 
-  Future<void> save(String scope, HookDefinition definition) => send(
-    HooksRequest(action: 'save', scope: scope, definition: definition),
-  );
+  Future<void> save(String scope, HookDefinition definition) =>
+      send(HooksRequest(action: 'save', scope: scope, definition: definition));
 
   Future<void> saveGlobal({
     bool? enabled,
@@ -334,22 +364,18 @@ class HooksModel extends ChangeNotifier {
     required String id,
     required String eventJson,
   }) => send(
-    HooksRequest(
-      action: 'test',
-      source: source,
-      id: id,
-      eventJSON: eventJson,
-    ),
+    HooksRequest(action: 'test', source: source, id: id, eventJSON: eventJson),
   );
 
-  Future<void> loadActivity({String? turnID, String? source, String? id}) => send(
-    HooksRequest(
-      action: 'activity',
-      turnID: turnID,
-      source: source,
-      id: id,
-    ),
-  );
+  Future<void> loadActivity({String? turnID, String? source, String? id}) =>
+      send(
+        HooksRequest(
+          action: 'activity',
+          turnID: turnID,
+          source: source,
+          id: id,
+        ),
+      );
 
   Future<void> retry({String? turnID}) =>
       send(HooksRequest(action: 'retry', turnID: turnID));

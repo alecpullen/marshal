@@ -157,7 +157,11 @@ void main() {
             'canRun': false,
             'canWrite': true,
             'fingerprint': 'hfp-1',
-            'definition': {'id': 'fmt', 'event': 'post_tool_use', 'command': 'fmt'},
+            'definition': {
+              'id': 'fmt',
+              'event': 'post_tool_use',
+              'command': 'fmt',
+            },
           },
         ],
       }),
@@ -167,56 +171,57 @@ void main() {
 
     final recorded = bridge.requests.single;
     expect(recorded.method, 'GET');
-    expect(
-      recorded.uri,
-      '/api/projects/trust?project=%2Fhome%2Fu%2Falpha',
-    );
+    expect(recorded.uri, '/api/projects/trust?project=%2Fhome%2Fu%2Falpha');
     expect(review['project'], '/home/u/alpha');
     final hooks = review['hooks'] as List<dynamic>;
     expect(hooks, hasLength(1));
   });
 
-  test('owner stale returns the replacement review without resubmitting', () async {
-    bridge.reply(
-      'POST',
-      '/api/projects/trust',
-      _json({
-        'project': '/home/u/alpha',
-        'daemon': 'unix:/tmp/d.sock',
-        'state': 'untrusted',
-        'hasConfig': true,
-        'fingerprint': 'fp-2',
-        'files': [
-          {'path': 'AGENTS.md', 'digest': 'changed'},
+  test(
+    'owner stale returns the replacement review without resubmitting',
+    () async {
+      bridge.reply(
+        'POST',
+        '/api/projects/trust',
+        _json({
+          'project': '/home/u/alpha',
+          'daemon': 'unix:/tmp/d.sock',
+          'state': 'untrusted',
+          'hasConfig': true,
+          'fingerprint': 'fp-2',
+          'files': [
+            {'path': 'AGENTS.md', 'digest': 'changed'},
+          ],
+          'stale': true,
+        }, 409),
+      );
+
+      final answer = const HookTrustDecision(
+        project: '/home/u/alpha',
+        daemon: 'unix:/tmp/d.sock',
+        fingerprint: 'fp-1',
+        decision: 'trust_permanent',
+        hookSelections: [
+          HookSelection(
+            source: 'project',
+            id: 'fmt',
+            fingerprint: 'hfp-1',
+            decision: 'approve',
+          ),
         ],
-        'stale': true,
-      }, 409),
-    );
+      );
+      final review = await client.decideProjectTrust(answer);
 
-    final answer = const HookTrustDecision(
-      project: '/home/u/alpha',
-      daemon: 'unix:/tmp/d.sock',
-      fingerprint: 'fp-1',
-      decision: 'trust_permanent',
-      hookSelections: [
-        HookSelection(
-          source: 'project',
-          id: 'fmt',
-          fingerprint: 'hfp-1',
-          decision: 'approve',
-        ),
-      ],
-    );
-    final review = await client.decideProjectTrust(answer);
-
-    expect(review['stale'], isTrue);
-    expect(review['fingerprint'], 'fp-2');
-    expect(bridge.requests, hasLength(1));
-    final body = jsonDecode(bridge.requests.single.body) as Map<String, dynamic>;
-    expect(body['decision'], 'trust_permanent');
-    expect(body['fingerprint'], 'fp-1');
-    expect(body['hookSelections'], hasLength(1));
-  });
+      expect(review['stale'], isTrue);
+      expect(review['fingerprint'], 'fp-2');
+      expect(bridge.requests, hasLength(1));
+      final body =
+          jsonDecode(bridge.requests.single.body) as Map<String, dynamic>;
+      expect(body['decision'], 'trust_permanent');
+      expect(body['fingerprint'], 'fp-1');
+      expect(body['hookSelections'], hasLength(1));
+    },
+  );
 
   test('owner foreign-daemon conflict is a failure, not a review', () async {
     bridge.reply(
@@ -237,11 +242,7 @@ void main() {
       throwsA(
         isA<BridgeFailure>()
             .having((f) => f.status, 'status', 409)
-            .having(
-              (f) => f.message,
-              'message',
-              contains('another daemon'),
-            ),
+            .having((f) => f.message, 'message', contains('another daemon')),
       ),
     );
     expect(bridge.requests, hasLength(1));

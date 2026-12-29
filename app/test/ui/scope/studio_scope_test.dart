@@ -113,6 +113,8 @@ void main() {
       'general',
       // Added for transcript-opens-fast: reads a conversation ahead of its page.
       'warm',
+      // Added for hooks: builds a thread's Hooks model on its host.
+      'hooksFor',
     };
 
     final fields = RegExp(

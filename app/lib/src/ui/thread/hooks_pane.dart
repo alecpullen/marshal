@@ -856,7 +856,7 @@ class _HooksPaneState extends State<HooksPane> {
           RowItem(
             name: 'Last result',
             description: last == null
-                ? 'This hook has not run in this session yet'
+                ? 'This hook has not run in this thread yet'
                 : 'Matched: ${last.matched ? 'yes' : 'no'}'
                       '${last.category?.trim().isNotEmpty == true ? ' · ${last.category}' : ''}',
             value: last == null
@@ -1422,7 +1422,7 @@ class _HooksPaneState extends State<HooksPane> {
     }
     if (activity.isEmpty) {
       return StateMessage.empty(
-        message: 'No retained hook activity for this session.',
+        message: 'No retained hook activity for this thread.',
         action: StateAction(
           'Read activity again',
           onTap: () => unawaited(model.loadActivity()),

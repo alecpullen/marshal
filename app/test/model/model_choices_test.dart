@@ -312,4 +312,47 @@ void main() {
       expect(defaultThinkingLevels.last, 'max');
     });
   });
+
+  test(
+    'an agent\'s Claude model is in every picker and never a suggestion',
+    () {
+      const choices = [
+        ModelChoice(
+          ref: 'agent:antigravity/gemini-4-carbon',
+          provider: 'agent:antigravity',
+          model: 'gemini-4-carbon',
+        ),
+        ModelChoice(
+          ref: 'agent:antigravity/claude-sonnet-4',
+          provider: 'agent:antigravity',
+          model: 'claude-sonnet-4',
+        ),
+        ModelChoice(
+          ref: 'agent:antigravity/gpt-x',
+          provider: 'agent:antigravity',
+          model: 'gpt-x',
+        ),
+      ];
+      expect(pickerModelChoices(choices).map((c) => c.model), [
+        'gemini-4-carbon',
+        'claude-sonnet-4',
+        'gpt-x',
+      ]);
+      expect(suggestedModelChoices(choices).map((c) => c.model), [
+        'gemini-4-carbon',
+        'gpt-x',
+      ]);
+      expect(isAgentClaudeModel(choices[1]), isTrue);
+      expect(isAgentClaudeModel(choices[2]), isFalse);
+      expect(
+        isAgentClaudeModelRef('agent:antigravity/claude-sonnet-4'),
+        isTrue,
+      );
+      expect(
+        isAgentClaudeModelRef('agent:antigravity/gemini-4-carbon'),
+        isFalse,
+      );
+      expect(isAgentClaudeModelRef('provider/claude-sonnet-4'), isFalse);
+    },
+  );
 }

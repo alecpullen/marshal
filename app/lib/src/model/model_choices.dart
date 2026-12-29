@@ -298,6 +298,33 @@ List<ModelChoice> modelChoicesOf(ModelsConfig config) {
   return List.unmodifiable([for (final ref in refs) byRef[ref]!]);
 }
 
+/// Whether [choice] is one of an external agent's Claude models: a model whose
+/// id starts with claude- on an agent provider. It is listed in every picker,
+/// and never suggested, recommended or made a default.
+bool isAgentClaudeModel(ModelChoice choice) =>
+    choice.provider.startsWith('agent:') &&
+    choice.model.toLowerCase().startsWith('claude-');
+
+/// The choices every picker lists: all of them, an external agent's Claude
+/// models included.
+List<ModelChoice> pickerModelChoices(Iterable<ModelChoice> choices) =>
+    List.unmodifiable(choices);
+
+/// The choices a suggestion, a recommendation or a default may name: the same
+/// list without an external agent's Claude models.
+List<ModelChoice> suggestedModelChoices(Iterable<ModelChoice> choices) =>
+    List.unmodifiable([
+      for (final choice in choices)
+        if (!isAgentClaudeModel(choice)) choice,
+    ]);
+
+/// The same rule for a model reference string.
+bool isAgentClaudeModelRef(String ref) {
+  final (provider, model) = ModelChoice.split(ref);
+  return provider.startsWith('agent:') &&
+      model.toLowerCase().startsWith('claude-');
+}
+
 /// The thinking levels to offer for [modelRef]: the ones the model advertises,
 /// or [defaultThinkingLevels] when it advertises none — or when the list has
 /// never seen the model at all.

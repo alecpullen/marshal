@@ -4186,6 +4186,93 @@ Widget _inferencePanel({StateKind? state, contract.ProviderDay? day}) {
 /// [plans] is the plan-usage readings the Connections and Usage sections draw
 /// (usage UI design §2.6): null is a build with no plan reader, which must
 /// draw no meter at all.
+
+/// An agent's detail opened on its first frame, so a registered case renders
+/// the sheet in one of its states: signed in, not signed in, or a sign-in
+/// owned by someone else.
+class _OpenedAgentDetail extends StatefulWidget {
+  const _OpenedAgentDetail({
+    required this.model,
+    required this.row,
+    this.result,
+  });
+
+  final AgentsModel model;
+  final AgentRow row;
+  final AgentTest? result;
+
+  @override
+  State<_OpenedAgentDetail> createState() => _OpenedAgentDetailState();
+}
+
+class _OpenedAgentDetailState extends State<_OpenedAgentDetail> {
+  bool _opened = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _opened) return;
+      _opened = true;
+      openAgentDetail(context, widget.model, widget.row);
+      final result = widget.result;
+      if (result != null) widget.model.seedResult(result);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AgentsSection(model: widget.model);
+}
+
+AgentRow _antigravityDetailRow({bool ownedByOther = false}) => AgentRow(
+  kind: AgentRowKind.configured,
+  id: 'antigravity',
+  title: 'Antigravity',
+  description: 'agy acp',
+  value: 'Ready',
+  commandLine: 'agy acp',
+  askMode: 'default',
+  actMode: 'default',
+  signIn: 'agy acp --login',
+  keys: const [],
+  ownSignIn: true,
+  personal: true,
+  ownerOnly: ownedByOther,
+  person: ownedByOther ? 'sam@example.com' : '',
+);
+
+Widget _agentDetailScreen(String which, {StateKind? state}) {
+  final owned = which == 'owned by someone else';
+  final row = _antigravityDetailRow(ownedByOther: owned);
+  final result = owned
+      ? null
+      : which == 'not signed in'
+      ? const AgentTest(
+          name: 'Antigravity',
+          version: '1.6.4',
+          modes: [('default', 'Default'), ('auto', 'Auto')],
+          needsSignIn: true,
+          error: 'Run agy acp --login and sign in first.',
+        )
+      : const AgentTest(
+          name: 'Antigravity',
+          version: '1.6.4',
+          programPath: '/usr/local/bin/agy',
+          modes: [('default', 'Default'), ('auto', 'Auto')],
+        );
+  final model = AgentsModel.fixture([row], result: result);
+  if (state != null) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(Space.s20),
+      child: AgentsSection(model: model, state: state),
+    );
+  }
+  return SingleChildScrollView(
+    padding: const EdgeInsets.all(Space.s20),
+    child: _OpenedAgentDetail(model: model, row: row, result: result),
+  );
+}
+
 Widget _settings({
   int section = 0,
   StateKind? state,
@@ -8532,6 +8619,19 @@ final screens = <ScreenCase>[
         kind: () => _settings(section: 5, state: kind),
     },
   ),
+  for (final which in const [
+    'signed in',
+    'not signed in',
+    'owned by someone else',
+  ])
+    ScreenCase(
+      name: 'settings · agents detail · $which',
+      ready: () => _agentDetailScreen(which),
+      states: {
+        for (final kind in requiredStates)
+          kind: () => _agentDetailScreen(which, state: kind),
+      },
+    ),
   for (final (what, limited) in const [('', false), (' · limited', true)])
     ScreenCase(
       name: 'settings · agents · accounts$what',

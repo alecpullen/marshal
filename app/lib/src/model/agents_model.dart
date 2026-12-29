@@ -87,6 +87,15 @@ class AgentCommandError implements Exception {
   return (words.first, List.unmodifiable(words.skip(1)));
 }
 
+/// Whether [row] is Antigravity, by its catalog id or the program it runs.
+bool isAntigravityAgent(AgentRow row) {
+  if (row.id == 'antigravity' || row.title.toLowerCase() == 'antigravity') {
+    return true;
+  }
+  final command = row.commandLine.trim().split(RegExp(r'\s+')).first;
+  return command.split(RegExp(r'[/\\]')).last == 'agy';
+}
+
 /// One row of Settings › External agents, immutable (plan 2 Task 9).
 ///
 /// What it holds is what a save writes, in the model's own terms, so `ui/`
@@ -113,6 +122,9 @@ class AgentRow {
     this.secrets = const [],
     this.keys = const [],
     this.ownSignIn = false,
+    this.personal = false,
+    this.ownerOnly = false,
+    this.person = '',
     this.installed = true,
     this.version = '',
     this.changed = false,
@@ -166,6 +178,16 @@ class AgentRow {
   /// secret for it.
   final bool ownSignIn;
 
+  /// The maker's terms forbid sharing one sign-in between people, so only its
+  /// owner can use it.
+  final bool personal;
+
+  /// Only the recorded person may use this sign-in.
+  final bool ownerOnly;
+
+  /// The login of the person whose sign-in it is, when known.
+  final String person;
+
   /// A detected row whose programs are on this machine. A configured or
   /// project row is one Marshal holds, so it is always true.
   final bool installed;
@@ -205,6 +227,9 @@ class AgentRow {
     secrets: secrets,
     keys: keys,
     ownSignIn: ownSignIn,
+    personal: personal,
+    ownerOnly: ownerOnly,
+    person: person,
     installed: installed,
     version: version,
     changed: changed,
@@ -281,10 +306,13 @@ class AgentsModel extends SectionModel<AgentRow> {
 
   /// A section with rows and no bridge, for the gallery and the screens the
   /// enforcement tests pump. A write on it says so rather than pretending.
-  AgentsModel.fixture(List<AgentRow> rows) : _bridge = null, _fixture = rows {
+  AgentsModel.fixture(List<AgentRow> rows, {AgentTest? result})
+    : _bridge = null,
+      _fixture = rows {
     // The rows are there before the first read, as every fixture section's
     // are: a screen pumped with one draws its rows, not its empty state.
     replaceItems(rows);
+    if (result != null) _result = result;
   }
 
   /// What the section says when this daemon's marshal cannot run external
@@ -384,6 +412,9 @@ class AgentsModel extends SectionModel<AgentRow> {
       secrets: row.secrets,
       keys: row.keys,
       ownSignIn: row.ownSignIn,
+      personal: row.personal,
+      ownerOnly: row.ownerOnly,
+      person: row.person,
     );
   }
 
@@ -503,6 +534,9 @@ class AgentsModel extends SectionModel<AgentRow> {
     secrets: const [],
     keys: detected.keys,
     ownSignIn: detected.ownSignIn,
+    personal: detected.personal,
+    ownerOnly: detected.ownerOnly,
+    person: detected.person,
     installed: false,
   );
 
@@ -605,6 +639,9 @@ class AgentsModel extends SectionModel<AgentRow> {
       secrets: List.unmodifiable(agent.secrets ?? const []),
       keys: List.unmodifiable(agent.keys ?? const []),
       ownSignIn: agent.ownSignIn ?? false,
+      personal: agent.personal ?? false,
+      ownerOnly: agent.ownerOnly ?? false,
+      person: agent.person ?? '',
       version: version,
       changed: agent.changed ?? false,
     );
@@ -633,6 +670,7 @@ class AgentsModel extends SectionModel<AgentRow> {
       secrets: const [],
       keys: List.unmodifiable(agent.keys ?? const []),
       ownSignIn: agent.ownSignIn ?? false,
+      personal: agent.personal ?? false,
       installed: agent.installed,
     );
   }
@@ -710,6 +748,9 @@ class AgentsModel extends SectionModel<AgentRow> {
     secrets: List.unmodifiable(names),
     keys: held.keys,
     ownSignIn: held.ownSignIn,
+    personal: held.personal,
+    ownerOnly: held.ownerOnly,
+    person: held.person,
     installed: held.installed,
     version: held.version,
     changed: held.changed,
@@ -742,6 +783,20 @@ class AgentsModel extends SectionModel<AgentRow> {
       super.change(updated);
     }
   }
+
+  /// Shows one test answer in the open detail: what a screen fixture seeds so
+  /// the signed-in and not-signed-in states render.
+  void seedResult(AgentTest result) {
+    _result = result;
+    notifyListeners();
+  }
+
+  /// Whether the host holds an Antigravity agent: its own entry or an account
+  /// of it. A project's detail says it starts the project's own Antigravity
+  /// servers only when one is allowed there.
+  bool get hasAntigravity => items.any(
+    (row) => row.kind != AgentRowKind.project && isAntigravityAgent(row),
+  );
 
   /// The edit's own terms, so a test can tell whether it is still the edit it
   /// was made for.

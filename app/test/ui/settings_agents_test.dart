@@ -54,6 +54,9 @@ Map<String, dynamic> _agent(
   String actMode = 'default',
   String signIn = 'agent',
   bool ownSignIn = false,
+  bool personal = false,
+  bool ownerOnly = false,
+  String person = '',
   String problem = '',
   String version = '',
   bool changed = false,
@@ -69,6 +72,9 @@ Map<String, dynamic> _agent(
   if (keys.isNotEmpty) 'keys': keys,
   if (problem.isNotEmpty) 'problem': problem,
   if (ownSignIn) 'ownSignIn': true,
+  if (personal) 'personal': true,
+  if (ownerOnly) 'ownerOnly': true,
+  if (person.isNotEmpty) 'person': person,
   if (signIn.isNotEmpty) 'signIn': signIn,
   if (version.isNotEmpty) 'version': version,
   if (changed) 'changed': true,
@@ -689,6 +695,122 @@ void main() {
       find.text(
         'Its files are deleted. Agents that ran on it can still be read. They '
         'cannot run another turn.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a personal agent states its terms and its own folder', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/external-agents': Response(
+        status: 200,
+        body: jsonEncode(
+          _answer(
+            agents: {
+              'antigravity': _agent(
+                'Antigravity',
+                command: 'agy',
+                args: ['acp'],
+                signIn: 'agy acp --login',
+                ownSignIn: true,
+                personal: true,
+                ownerOnly: true,
+                person: 'sam@example.com',
+              ),
+            },
+          ),
+        ),
+      ),
+    });
+    final model = await read(transport);
+    await pump(tester, AgentsSection(model: model));
+    await tapAt(tester, find.text('Antigravity'));
+
+    expect(
+      find.text(
+        "Google's terms do not let people share one account, so only its "
+        'owner can use it.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Only sam@example.com can use it.'), findsOneWidget);
+    expect(
+      find.text(
+        'It runs from a folder of its own, with none of your own '
+        'Antigravity rules. Sign in once with:',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('marshal agents login antigravity'), findsOneWidget);
+  });
+
+  testWidgets('Claude Agent does not carry Antigravity\'s sentences', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/external-agents': Response(
+        status: 200,
+        body: jsonEncode(
+          _answer(
+            agents: {
+              'claude': _agent(
+                'Claude Agent',
+                command: 'claude-agent-acp',
+                signIn: 'claude',
+                ownSignIn: true,
+              ),
+            },
+          ),
+        ),
+      ),
+    });
+    final model = await read(transport);
+    await pump(tester, AgentsSection(model: model));
+    await tapAt(tester, find.text('Claude Agent'));
+
+    expect(find.textContaining('Google\'s terms'), findsNothing);
+    expect(
+      find.textContaining('marshal agents login antigravity'),
+      findsNothing,
+    );
+    expect(
+      find.textContaining('none of your own Antigravity rules'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('an allowed project names Antigravity\'s own servers', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/external-agents': Response(
+        status: 200,
+        body: jsonEncode(
+          _answer(
+            agents: {
+              'antigravity': _agent(
+                'Antigravity',
+                command: 'agy',
+                args: ['acp'],
+                personal: true,
+                ownSignIn: true,
+              ),
+            },
+            projects: ['/home/u/marshal'],
+          ),
+        ),
+      ),
+    });
+    final model = await read(transport);
+    await pump(tester, AgentsSection(model: model));
+    await tapAt(tester, find.text('marshal'));
+
+    expect(
+      find.text(
+        'Antigravity also starts the servers this project lists in '
+        '.agents/mcp_config.json.',
       ),
       findsOneWidget,
     );

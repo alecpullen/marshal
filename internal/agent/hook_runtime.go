@@ -92,9 +92,9 @@ func (r *Runner) resolveHookEngine(ctx context.Context) (*hooks.Engine, error) {
 	return r.nativeHookEngine(ctx)
 }
 
-// setLegacyRouteGate records the resolved route preset's explicit legacy
+// SetLegacyRouteGate records the resolved route preset's explicit legacy
 // verification_gate preference for this turn.
-func (r *Runner) setLegacyRouteGate(gate *bool) {
+func (r *Runner) SetLegacyRouteGate(gate *bool) {
 	r.hookMu.Lock()
 	defer r.hookMu.Unlock()
 	if gate == nil {
@@ -103,6 +103,18 @@ func (r *Runner) setLegacyRouteGate(gate *bool) {
 	}
 	v := *gate
 	r.legacyRouteGate = &v
+}
+
+// RouteVerificationGate returns a copy of the resolved route preset's explicit
+// legacy verification_gate preference for the current turn, or nil.
+func (r *Runner) RouteVerificationGate() *bool {
+	r.hookMu.Lock()
+	defer r.hookMu.Unlock()
+	if r.legacyRouteGate == nil {
+		return nil
+	}
+	v := *r.legacyRouteGate
+	return &v
 }
 
 // nativeHookEngine builds the direct-runner engine: compiled built-ins with
@@ -152,13 +164,19 @@ func legacyAdapterEngine(r *Runner) *hooks.Engine {
 			TurnIndex: turnIndex,
 			WorkDir:   in.WorkDir,
 		})
-		if err != nil {
-			if out.Decision == hooks.DecisionBlock || out.Decision == hooks.DecisionHalt {
-				if out.Reason == "" {
+		if out.Decision == hooks.DecisionBlock || out.Decision == hooks.DecisionHalt {
+			if out.Reason == "" {
+				if err != nil {
 					out.Reason = err.Error()
+				} else if out.Decision == hooks.DecisionBlock {
+					out.Reason = "blocked by legacy hook"
+				} else {
+					out.Reason = "halted by legacy hook"
 				}
-				return out, nil
 			}
+			return out, nil
+		}
+		if err != nil {
 			return out, err
 		}
 		return out, nil
@@ -713,11 +731,14 @@ func firstFindingReason(report hooks.Report) string {
 // emitPostToolUse sends exactly one post event after an actual handler
 // return. Cancellation, cache hits and refusals never reach it.
 func (r *Runner) emitPostToolUse(ctx context.Context, toolName string, args json.RawMessage, result registry.ToolResult, execErr error, started time.Time) (string, bool) {
+	if !observationCompleted(ctx, execErr) {
+		if r.HooksDisabled {
+			return strings.Join(r.drainHookNotes(), "\n"), false
+		}
+		return "", false
+	}
 	if r.HooksDisabled {
 		return strings.Join(r.drainHookNotes(), "\n"), false
-	}
-	if !observationCompleted(ctx, execErr) {
-		return "", false
 	}
 	beforeSeq := r.hookWriteCount()
 	event := hooks.EventPostToolUse

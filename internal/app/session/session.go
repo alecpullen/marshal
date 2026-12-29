@@ -1278,6 +1278,21 @@ func (s *State) HookSession() *trust.HookSession {
 	return s.hookSession
 }
 
+// AdoptHookSession installs a session-only hook decision set owned by a
+// caller whose session outlives one runtime (embedded mode's trust reload).
+// A shared child keeps resolving through its owner instead.
+func (s *State) AdoptHookSession(session *trust.HookSession) {
+	if s == nil || session == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hookShared {
+		return
+	}
+	s.hookSession = session
+}
+
 // ShareHookSession makes this state use parent's session-only hook decisions
 // so the views and child agents of one session see the same grants. Sharing
 // applies only within the same canonical project and the same session

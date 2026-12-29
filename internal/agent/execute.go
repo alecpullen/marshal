@@ -1054,13 +1054,6 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 			hookErr = nil
 		}
 		lastHookOut = hookOut
-		if hookErr != nil {
-			event := registry.NewAuditEvent(r.Now(), tool, registry.ToolCall{Name: toolName, Args: args}, registry.ToolResult{}, registry.ApprovalDenied, fmt.Errorf("blocked by pre_tool_use hook: %s", hookErr.Error()))
-			event.Hooks = hookAuditMetadata(hookOut)
-			r.logToolCall(toolCallID, event)
-			r.countToolCall(true, false)
-			return []schema.ChatMessage{r.buildToolErrorMessage(toolName, "blocked by pre_tool_use hook: "+hookErr.Error(), toolCallID)}, nil
-		}
 		if hookOut.Decision == hooks.DecisionBlock {
 			event := registry.NewAuditEvent(r.Now(), tool, registry.ToolCall{Name: toolName, Args: args}, registry.ToolResult{}, registry.ApprovalDenied, fmt.Errorf("blocked by pre_tool_use hook: %s", hookOut.Reason))
 			event.Hooks = hookAuditMetadata(hookOut)

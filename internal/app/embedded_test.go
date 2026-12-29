@@ -58,6 +58,50 @@ func TestNewEmbeddedResolvesOptionsOnce(t *testing.T) {
 	}
 }
 
+// TestEmbeddedKeepsSessionHookDecisionsAcrossReload pins that the runtime a
+// trust reload builds adopts the embedded session's session-only hook
+// decisions instead of dropping them with the old state.
+func TestEmbeddedKeepsSessionHookDecisionsAcrossReload(t *testing.T) {
+	embedded, err := NewEmbedded(context.Background(),
+		WithNow(func() time.Time { return time.Unix(100, 0) }),
+		WithConfigLoader(func(config.LoadOptions) (config.Config, error) {
+			cfg := config.Default()
+			cfg.Skills.Autoload = nil
+			return cfg, nil
+		}),
+		WithWorkingDir(t.TempDir()),
+		WithHomeDir(t.TempDir()),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
+	)
+	if err != nil {
+		t.Fatalf("NewEmbedded: %v", err)
+	}
+	defer embedded.Close(context.Background())
+	ctx := context.Background()
+	rt, err := embedded.Start(ctx)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	key := trust.HookKey{Source: "project", ID: "fmt"}
+	if err := rt.State.HookSession().Decide(map[trust.HookKey]trust.HookReview{
+		key: {Fingerprint: "fp", Approved: true},
+	}); err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	embedded.Resume(rt.SessionID)
+	rt, err = embedded.Start(ctx)
+	if err != nil {
+		t.Fatalf("Start after Resume: %v", err)
+	}
+	got, ok := rt.State.HookSession().Lookup(key)
+	if !ok || !got.Approved || got.Fingerprint != "fp" {
+		t.Fatalf("session hook decision lost across runtime replacement: %+v (present %v)", got, ok)
+	}
+	if err := embedded.Finish(nil); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+}
+
 // TestServiceDepsServesTheRuntime pins what the runtime hands the client
 // seam's service: the runtime's state, tools, reload path and work, and no
 // trust prompt of its own (P3 R1).

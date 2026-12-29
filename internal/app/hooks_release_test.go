@@ -191,6 +191,38 @@ func TestHooksReleased(t *testing.T) {
 		}
 	})
 
+	// A resolved model preset's verification_gate = false stays a legacy
+	// opt-out on the production path, below explicit new builtin settings.
+	t.Run("route-preset-opt-out", func(t *testing.T) {
+		root, home, dataDir := releaseEnv(t)
+		state := session.New(config.Default(), root, time.Unix(100, 0), session.Persistence{})
+		state.SetTrusted(true)
+		rt, _ := releaseGateRuntime(t, state, root, home, dataDir)
+		runner := gateTestRunner(state, &agenttest.ScriptedProvider{})
+		rt.configureHooks(runner, hooksReleased)
+		off := false
+		runner.SetLegacyRouteGate(&off)
+		eng, err := runner.HookEngine(context.Background())
+		if err != nil {
+			t.Fatalf("HookEngine: %v", err)
+		}
+		if entryActive(eng.Catalog, "builtin", "verification-reminder") {
+			t.Fatal("route preset verification_gate = false did not opt out of the reminder")
+		}
+		if !entryActive(eng.Catalog, "builtin", "unresolved-verification-failures") {
+			t.Fatal("route preset opt-out disabled the failure check too")
+		}
+		writeConfig(t, filepath.Join(home, ".config", "marshal", "config.toml"),
+			"[hooks.builtin.verification-reminder]\nenabled = true\n")
+		eng, err = runner.HookEngine(context.Background())
+		if err != nil {
+			t.Fatalf("HookEngine with explicit setting: %v", err)
+		}
+		if !entryActive(eng.Catalog, "builtin", "verification-reminder") {
+			t.Fatal("explicit builtin setting did not win over the legacy route opt-out")
+		}
+	})
+
 	// An old anonymous project hook never launches on the strength of folder
 	// trust alone; it becomes dispatchable only after hook approval.
 	t.Run("anonymous-rewrite-after-approval", func(t *testing.T) {

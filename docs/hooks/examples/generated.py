@@ -13,6 +13,30 @@ def inside(root, target):
         return False
 
 
+def relative_paths(root, rel):
+    """Return the lexical and real in-workspace relative paths for rel.
+
+    A symlink inside the workspace may alias a generated file under another
+    name, so both the authored path and the resolved target are checked.
+    Returns (paths, error_reason).
+    """
+    lexical = posixpath.normpath(rel.replace(os.sep, "/"))
+    target = os.path.realpath(os.path.join(root, rel))
+    if not inside(root, target):
+        return None, "symlink"
+    real_rel = posixpath.normpath(os.path.relpath(target, root).replace(os.sep, "/"))
+    return (lexical, real_rel), None
+
+
+def is_generated(norm):
+    parts = [p for p in norm.split("/") if p and p != "."]
+    return (
+        ".." in parts
+        or any(p in ("generated", "gen") for p in parts)
+        or norm.endswith(".gen.go")
+    )
+
+
 def main():
     try:
         event = json.load(sys.stdin)
@@ -34,16 +58,14 @@ def main():
             "reason": "Refuse a write outside the workspace."
         }))
         return 0
-    target = os.path.realpath(os.path.join(root, rel))
-    if not inside(root, target):
+    paths, error = relative_paths(root, rel)
+    if error == "symlink":
         print(json.dumps({
             "decision": "block",
             "reason": "Refuse a write through a symlink outside the workspace."
         }))
         return 0
-    norm = posixpath.normpath(rel.replace(os.sep, "/"))
-    parts = [p for p in norm.split("/") if p and p != "."]
-    if ".." in parts or any(p in ("generated", "gen") for p in parts) or norm.endswith(".gen.go"):
+    if any(is_generated(p) for p in paths):
         print(json.dumps({
             "decision": "block",
             "reason": "Generate this file from its source or edit the source template instead."

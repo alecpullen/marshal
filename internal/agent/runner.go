@@ -1691,7 +1691,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	}
 	phases.begin("route")
 	turnProvider, turnModel, route := r.resolveRoute(ctx, task)
-	r.setLegacyRouteGate(route.Preset.VerificationGate)
+	r.SetLegacyRouteGate(route.Preset.VerificationGate)
 	phases.end()
 	// A turn with no provider at all cannot make a single call: report it here,
 	// explicitly, instead of dereferencing nil in the capability and name reads

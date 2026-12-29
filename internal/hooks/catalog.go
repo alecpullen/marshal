@@ -857,13 +857,20 @@ func matchToolAlternative(pattern, value string) bool {
 	if pattern == "" || pattern == "*" {
 		return true
 	}
-	// Legacy alias: hooks written for the retired model-facing
-	// file.write_patch tool keep matching its successor.
-	if pattern == "file.write_patch" && value == "file.edit" {
-		return true
-	}
+	// Legacy alias: the retired model-facing file.write_patch tool and its
+	// successor file.edit are the same matchable operation, whichever side
+	// of the comparison names the old spelling.
+	pattern = canonicalToolAlias(pattern)
+	value = canonicalToolAlias(value)
 	ok, err := filepath.Match(pattern, value)
 	return err == nil && ok
+}
+
+func canonicalToolAlias(name string) string {
+	if name == "file.write_patch" {
+		return "file.edit"
+	}
+	return name
 }
 
 // pathMatch matches a workspace-relative slash-separated path against a

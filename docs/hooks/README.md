@@ -34,16 +34,17 @@ permissions, trust, sandboxing, hard limits and factory gates intact.
 
 ## Failure conditions
 
-A valid negative finding (for example `{"decision":"block"}`) is a successful
+A valid negative finding (for example
+`{"decision":"block","reason":"Protected configuration."}`) is a successful
 execution. Execution errors are: a missing executable, launch failure, timeout,
 crash, nonzero exit, malformed or oversized response, wrong types, incompatible
 combinations, unknown decisions, out-of-event actions and invalid rewrites.
 
 Capture is bounded at **64 KiB per stream per invocation** (the former legacy
-limit was 1 MiB). Oversized stdout is rejected without parsing a prefix;
-stderr is bounded and marked truncated. Streams are drained concurrently,
-descendants are cancelled and wait/cleanup is bounded. User cancellation wins
-over policy and produces no reminder or retry.
+limit was 1 MiB). Oversized stdout is rejected without parsing a prefix; stderr
+is bounded (its overflow is recorded internally and never becomes a decision).
+Streams are drained concurrently, descendants are cancelled and wait/cleanup are
+bounded. User cancellation wins over policy and produces no reminder or retry.
 
 | `on_error` | Before a tool | After success or failure | At completion |
 |---|---|---|---|
@@ -74,10 +75,14 @@ or approval, and are kept in host-owned state rather than tracked files.
 
 Entries match event first, then tool matcher and paths, before anything launches.
 Tool matchers keep `filepath.Match` semantics, with empty or `*` matching all
-tools, `|` for alternatives and the `file.write_patch` alias for `file.edit`.
-The path filters use workspace-relative slash-separated names; `**` matches zero
-or more directory levels, and exclusion wins per path. An entry with filters and
-no known paths does not match. `turn_end` has no tool matcher.
+tools, `|` for alternatives and the `file.write_patch` alias for `file.edit`
+(whichever spelling appears in the matcher or the tool name). The `paths` and
+`exclude` filters use workspace-relative slash-separated names; `**` matches
+zero or more directory levels, and exclusion wins per path. Path filters match
+the lexical tool target, so a hook that must catch in-workspace symlink aliases
+should omit the filter and check the resolved path in the command. An entry
+with filters and no known paths does not match. `turn_end` has no tool matcher.
+Entry fields omitted by configuration default to a 5000 ms `timeout_ms`.
 
 Dispatch order is: native handlers in registry order, then global entries in
 file order, then project entries in file order. Each remaining handler is
@@ -129,7 +134,10 @@ All completion hooks share one continuation budget per turn (`max_continuations`
 default 1). A unit is spent only when a continuation is actually dispatched,
 not when a draft is blocked. Retry, reconnect and compaction never reset it.
 When the budget is spent, completion is accepted with visible outstanding
-evidence unless an enforcement failure prevents acceptance.
+evidence unless an enforcement failure prevents acceptance or a completion hook
+changed the workspace while the draft was being assessed; that stale draft
+blocks so the agent must propose a fresh answer rather than have an obsolete one
+accepted.
 
 Consent records live in user-owned host state, keyed by canonical project
 identity, source and ID, with the decision, a versioned fingerprint and the
@@ -222,8 +230,9 @@ auto-bypasses an enforcement failure or retries in a loop.
 - **`validate` reports an error** — malformed patterns, unknown events,
   unsupported settings and invalid policy combinations (for example
   `on_error = "block"` on a post event) are rejected before execution.
-- **`test` says `invalid`** — the event file must be one UTF-8 JSON object with
-  `version: 1` and a known event.
+- **`test` rejects the event file** — it must be one UTF-8 JSON object with
+  `version: 1` and a known event; invalid input exits nonzero with the parse
+  error on stderr.
 
 ## Runnable examples
 
@@ -233,11 +242,16 @@ with scripts beside it:
 | Hook | Event | What it demonstrates |
 |---|---|---|
 | `format-go` | `post_tool_use` | Formats a validated in-workspace Go target after a successful edit |
-| `deny-generated` | `pre_tool_use` | Denies generated-file writes before dispatch |
-| `protect-config` | `pre_tool_use` | Denies protected-config writes and symlink escapes before dispatch |
+| `deny-generated` | `pre_tool_use` | Denies generated-file writes before dispatch (`on_error = "block"`) |
+| `protect-config` | `pre_tool_use` | Denies protected-config writes and symlink aliases before dispatch (`on_error = "block"`) |
 | `failure-diagnostics` | `post_tool_use_failure` | Returns concise diagnostic feedback on a failed tool |
 | `contract-check` | `turn_end` | Requests a continuation on stale fixture bindings |
-| `completion-notify` | `turn_end` | Records a local notification marker without network |
+| `completion-notify` | `turn_end` | Records a local notification marker in the user state directory without network |
 
 Install them in a repository's `.marshal/` directory, trust the folder, approve
 the entries, then run them with `marshal hooks test <id> --event-file FILE`.
+The two protective pre-tool examples use `on_error = "block"` so a missing
+interpreter, timeout or malformed reply refuses the write instead of failing
+open; the notification marker goes to `$HOME/.local/state/marshal/` rather than
+the workspace, because a `turn_end` write inside the workspace would make its
+own draft stale.

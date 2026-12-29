@@ -94,6 +94,8 @@ func TestScriptedHooksConsent(t *testing.T) {
 		{Text: "first turn done"},
 		{ToolName: "file.write", ToolArgs: mustJSON(t, map[string]string{"path": "b.go", "content": "package b\n"})},
 		{Text: "second turn done"},
+		{ToolName: "file.write", ToolArgs: mustJSON(t, map[string]string{"path": "c.go", "content": "package c\n"})},
+		{Text: "third turn done"},
 	})
 	env := isolatedAgentEnv(t, p.URL())
 	// Silence the default completion built-ins so each scripted turn is one
@@ -223,8 +225,46 @@ func TestScriptedHooksConsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForHooksScreen(t, sess2, "declined sibling", "project:mark-two", "approval: declined")
+	if err := sess2.SendKey("esc"); err != nil {
+		t.Fatal(err)
+	}
+	waitForViewport(t, sess2, 30*time.Second, "hooks panel closed after reattach", func(scr screen.Screen) bool {
+		return !strings.Contains(scr.Content, "╭─ Hooks")
+	})
+
+	// First turn: the unchanged approval still runs after the restart.
+	if err := sess2.Send("first turn"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("enter"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "first turn settled", "first turn done")
+	hooksWaitFor(t, 15*time.Second, "unchanged approved hook marker", func() bool {
+		return markerCount(t, oneLog) == 1
+	})
+	if markerCount(t, twoLog) != 0 {
+		t.Fatal("declined sibling ran on the unchanged restart")
+	}
 
 	// Change the approved script bytes while the panel is open and refresh.
+	if err := sess2.Send("/hooks"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("enter"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "hooks panel for change", "Hooks", "Search:")
+	if err := sess2.SendKey("enter"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("down"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("down"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "hooks list for change", "project:mark-one")
 	changed := markerScript("hook-one.log", "one-changed")
 	if err := os.WriteFile(filepath.Join(workDir, ".marshal", "hooks", "one.py"), []byte(changed), 0o755); err != nil {
 		t.Fatal(err)
@@ -244,16 +284,16 @@ func TestScriptedHooksConsent(t *testing.T) {
 			strings.Contains(scr.Content, "project:mark-one")
 	})
 
-	// First turn: the changed script is paused and the declined sibling stays
+	// Second turn: the changed script is paused and the declined sibling stays
 	// off, so neither launches.
-	if err := sess2.Send("first turn"); err != nil {
+	if err := sess2.Send("second turn"); err != nil {
 		t.Fatal(err)
 	}
 	if err := sess2.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	waitForHooksScreen(t, sess2, "first turn settled", "first turn done")
-	if markerCount(t, oneLog) != 0 {
+	waitForHooksScreen(t, sess2, "second turn settled", "second turn done")
+	if markerCount(t, oneLog) != 1 {
 		t.Fatal("changed script executed under its old approval")
 	}
 	if markerCount(t, twoLog) != 0 {
@@ -287,17 +327,17 @@ func TestScriptedHooksConsent(t *testing.T) {
 		return !strings.Contains(scr.Content, "╭─ Hooks")
 	})
 
-	// Second turn: the reapproved hook runs exactly once; the declined
+	// Third turn: the reapproved hook runs exactly once more; the declined
 	// sibling still never runs.
-	if err := sess2.Send("second turn"); err != nil {
+	if err := sess2.Send("third turn"); err != nil {
 		t.Fatal(err)
 	}
 	if err := sess2.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	waitForHooksScreen(t, sess2, "second turn settled", "second turn done")
+	waitForHooksScreen(t, sess2, "third turn settled", "third turn done")
 	hooksWaitFor(t, 15*time.Second, "reapproved hook marker", func() bool {
-		return markerCount(t, oneLog) == 1
+		return markerCount(t, oneLog) == 2
 	})
 	if markerCount(t, twoLog) != 0 {
 		t.Fatal("declined sibling ran after another turn")
@@ -308,14 +348,15 @@ func TestScriptedHooksConsent(t *testing.T) {
 // hooksJourneyClient is a minimal ACP driver over stdio plus a separate
 // viewer connection over the child's viewer socket.
 type hooksJourneyClient struct {
-	cmd      *exec.Cmd
-	conn     *rpc.Conn
-	viewer   *rpc.Host
-	viewerS  *rpc.Session
-	session  string
-	stderr   bytes.Buffer
-	workDir  string
-	stopOnce bool
+	cmd        *exec.Cmd
+	conn       *rpc.Conn
+	viewer     *rpc.Host
+	viewerS    *rpc.Session
+	viewerSock string
+	viewerConn net.Conn
+	session    string
+	stderr     bytes.Buffer
+	workDir    string
 }
 
 func startHooksACPChild(t *testing.T, bin, workDir string, env []string, viewerSock string) *hooksJourneyClient {
@@ -331,7 +372,7 @@ func startHooksACPChild(t *testing.T, bin, workDir string, env []string, viewerS
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &hooksJourneyClient{cmd: cmd, workDir: workDir}
+	c := &hooksJourneyClient{cmd: cmd, workDir: workDir, viewerSock: viewerSock}
 	cmd.Stderr = &c.stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start acp child: %v", err)
@@ -388,7 +429,58 @@ func startHooksACPChild(t *testing.T, bin, workDir string, env []string, viewerS
 	}
 	c.viewer = viewerHost
 	c.viewerS = viewerSession
+	c.viewerConn = netConn
 	return c
+}
+
+// reconnectViewer drops the existing viewer connection and attaches a fresh
+// one to the same session, exercising the reconnect path that restores turn
+// state from the session rather than the old client.
+func (c *hooksJourneyClient) reconnectViewer(t *testing.T) {
+	t.Helper()
+	if c.viewer != nil {
+		_ = c.viewer.Close()
+	}
+	if c.viewerConn != nil {
+		_ = c.viewerConn.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	deadline := time.Now().Add(10 * time.Second)
+	var netConn net.Conn
+	for {
+		var err error
+		netConn, err = net.Dial("unix", c.viewerSock)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("dial viewer socket %s: %v\n%s", c.viewerSock, err, c.stderr.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	host, err := rpc.Dial(ctx, rpc.NewStream(netConn, netConn, rpc.MaxFrameBytes), rpc.DialOptions{})
+	if err != nil {
+		t.Fatalf("dial viewer rpc: %v", err)
+	}
+	sess, err := host.Attach(ctx, c.session)
+	if err != nil {
+		t.Fatalf("viewer reattach %s: %v", c.session, err)
+	}
+	c.viewer = host
+	c.viewerS = sess
+	c.viewerConn = netConn
+}
+
+func (c *hooksJourneyClient) closeViewer() {
+	if c.viewer != nil {
+		_ = c.viewer.Close()
+		c.viewer = nil
+	}
+	if c.viewerConn != nil {
+		_ = c.viewerConn.Close()
+		c.viewerConn = nil
+	}
 }
 
 func (c *hooksJourneyClient) prompt(ctx context.Context, text string) error {
@@ -439,12 +531,15 @@ func TestScriptedHooksRecovery(t *testing.T) {
 	workDir := t.TempDir()
 	outsideDir := t.TempDir()
 	fixturePath := filepath.Join(outsideDir, "external.ok")
+	invocations := filepath.Join(outsideDir, "invocations.log")
 
 	p := newFixtureProvider(t, []scriptedReply{{Text: "Draft answer from the model."}})
 	env := isolatedAgentEnv(t, p.URL())
 
 	script := "import json, os, sys\n" +
 		"json.load(sys.stdin)\n" +
+		"with open(" + jsonQuote(invocations) + ", 'a', encoding='utf-8') as fh:\n" +
+		"    fh.write('run\\n')\n" +
 		"fixture = " + jsonQuote(fixturePath) + "\n" +
 		"if not os.path.isfile(fixture):\n" +
 		"    sys.stderr.write('required check fixture is missing\\n')\n" +
@@ -483,20 +578,16 @@ func TestScriptedHooksRecovery(t *testing.T) {
 		t.Fatalf("AcceptProjectHookTrustAt: %v", err)
 	}
 
-	sockDir, err := os.MkdirTemp("", "hooksjourney")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	sock := filepath.Join(sockDir, "v.sock")
+	sock := filepath.Join(t.TempDir(), "v.sock")
 	c := startHooksACPChild(t, bin, workDir, env.Env, sock)
+	t.Cleanup(c.closeViewer)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	draft := "Draft answer from the model."
 	promptErr := c.prompt(ctx, "finish the task")
 	if promptErr == nil {
-		t.Log("prompt returned nil error for a blocked completion; asserting wire state")
+		t.Fatal("blocked completion returned a successful prompt result")
 	}
 	if n := p.CompletionCount(); n != 1 {
 		t.Fatalf("model completion requests = %d, want 1", n)
@@ -533,15 +624,49 @@ func TestScriptedHooksRecovery(t *testing.T) {
 		if node.Message != nil && node.Message.Final && strings.Contains(node.Message.Content, draft) {
 			t.Fatalf("blocked draft was published as an accepted final: %+v", node.Message)
 		}
+		if node.Message != nil && strings.Contains(node.Message.Content, "Turn failed:") {
+			t.Fatalf("blocked completion wrote a failed-turn note: %+v", node.Message)
+		}
+	}
+	if got := markerCount(t, invocations); got != 1 {
+		t.Fatalf("required-check invocations after block = %d, want 1", got)
 	}
 
-	// A retry before the external condition is fixed stays blocked and spends
-	// no model call. (A failed retry is a deliberate new evaluation; the
-	// recovery this journey proves fixes the external condition and retries.)
-	// Fix only the external fixture condition and retry. No model call is
-	// spent and the same draft becomes the one final answer.
+	// A retry before the external condition is fixed stays blocked, re-runs
+	// only the failed check and spends no model call.
+	failedRetry, err := c.hooks(ctx, acpwire.HooksRequest{Action: "retry", TurnID: blocked.TurnID})
+	if err != nil {
+		t.Fatalf("retry before fix: %v", err)
+	}
+	if failedRetry.ErrorCode != "execution" {
+		t.Fatalf("retry before fix = %+v, want execution error", failedRetry)
+	}
+	if failedRetry.BlockedCompletion == nil || !failedRetry.BlockedCompletion.CanRetry {
+		t.Fatalf("failed retry lost the blocked completion: %+v", failedRetry.BlockedCompletion)
+	}
+	if got := markerCount(t, invocations); got != 2 {
+		t.Fatalf("required-check invocations after failed retry = %d, want 2 (re-run)", got)
+	}
+	if n := p.CompletionCount(); n != 1 {
+		t.Fatalf("failed retry spent %d additional model calls, want 0", n-1)
+	}
+
+	// Fix only the external fixture condition, reconnect a fresh viewer (the
+	// restored session still carries the blocked draft), then retry. No model
+	// call is spent and the same draft becomes the one final answer.
 	if err := os.WriteFile(fixturePath, []byte("ok\n"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	c.reconnectViewer(t)
+	reconnected := c.viewerStackSnapshot(t)
+	var restored *acpwire.BlockedCompletion
+	for i := range reconnected.Nodes {
+		if reconnected.Nodes[i].BlockedCompletion != nil {
+			restored = reconnected.Nodes[i].BlockedCompletion
+		}
+	}
+	if restored == nil || restored.Draft != draft || !restored.CanRetry {
+		t.Fatalf("reconnected viewer did not restore the blocked draft: %+v", restored)
 	}
 	reply, err := c.hooks(ctx, acpwire.HooksRequest{Action: "retry", TurnID: blocked.TurnID})
 	if err != nil {
@@ -550,19 +675,18 @@ func TestScriptedHooksRecovery(t *testing.T) {
 	if reply.ErrorCode != "" {
 		t.Fatalf("retry after fix failed: %+v", reply)
 	}
+	if got := markerCount(t, invocations); got != 3 {
+		t.Fatalf("required-check invocations after retry = %d, want 3 (re-run)", got)
+	}
 	if n := p.CompletionCount(); n != 1 {
 		t.Fatalf("retry spent %d additional model calls, want 0", n-1)
 	}
 
-	// Reconnecting (a fresh viewer) still sees the one accepted final answer
-	// and no blocked completion.
 	snap = c.viewerStackSnapshot(t)
 	finalCount := 0
 	for _, node := range snap.Nodes {
 		if node.BlockedCompletion != nil {
-			// The wire may retain the historical blocked projection on the
-			// turn root; the accepted final is what must exist exactly once.
-			continue
+			t.Fatalf("blocked completion remained after an accepted retry: %+v", node.BlockedCompletion)
 		}
 		if node.Message != nil && node.Message.Final && node.Message.Content == draft {
 			finalCount++

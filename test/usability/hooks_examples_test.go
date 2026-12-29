@@ -347,7 +347,7 @@ func TestHookExamples(t *testing.T) {
 	os.Remove(stale)
 
 	// 6. notify: turn_end records a local notification marker, no network.
-	notifyLog := filepath.Join(root, ".marshal", "notifications.log")
+	notifyLog := filepath.Join(home, ".local", "state", "marshal", "hooks-notifications.log")
 	notifyEvent := writeHookExampleEvent(t, t.TempDir(), "notify", map[string]any{
 		"event": "turn_end", "changes": map[string]any{"modified_files": []string{}},
 	})

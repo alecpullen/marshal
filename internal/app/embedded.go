@@ -58,6 +58,10 @@ type Embedded struct {
 	// leaseRetry is how often a runtime retries a held refresh lease; zero
 	// means oauthLeaseRetry. Tests shorten it.
 	leaseRetry time.Duration
+
+	// hookSession holds this embedded session's session-only hook decisions
+	// across the runtime reload a trust decision triggers.
+	hookSession *trust.HookSession
 }
 
 // NewEmbedded applies opts once, after embedded mode's defaults (the
@@ -88,7 +92,7 @@ func NewEmbedded(ctx context.Context, opts ...Option) (*Embedded, error) {
 	}
 	runOpts.deferTrustPrompt = true
 
-	e := &Embedded{ctx: ctx}
+	e := &Embedded{ctx: ctx, hookSession: trust.NewHookSession()}
 
 	// Resolve the credential/OAuth dependency ONCE, at the outer construction
 	// boundary: an explicitly nil injection is rejected here, and an omitted
@@ -180,6 +184,7 @@ func (e *Embedded) Start(ctx context.Context) (*Runtime, error) {
 		return nil, err
 	}
 	e.rt = rt
+	rt.State.AdoptHookSession(e.hookSession)
 	e.workingDir = rt.WorkingDir
 	logger := rt.Logger
 

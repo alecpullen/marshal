@@ -29,7 +29,6 @@ Every event carries:
 | `session_id` | string | Session identifier (omitted when unavailable) |
 | `turn_index` | integer | Turn index (omitted when unavailable) |
 | `work_dir` | string | Active workspace root (omitted when unavailable) |
-| `step` | integer | Step index when known |
 
 Consumers must ignore unknown additive fields; incompatible changes require a
 new version.
@@ -48,8 +47,7 @@ Sent before a proposed tool call is dispatched, after ordinary approval.
   "turn_index": 4,
   "work_dir": "/projects/app",
   "tool_name": "file.edit",
-  "args": {"path": "internal/agent/runner.go"},
-  "paths": ["internal/agent/runner.go"]
+  "args": {"path": "internal/agent/runner.go"}
 }
 ```
 

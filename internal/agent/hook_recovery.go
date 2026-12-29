@@ -798,6 +798,10 @@ func (r *Runner) retryEngine(ctx context.Context) (*hooks.Engine, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if r.HooksDisabled {
+		// A deliberate disable removes every hook requirement on reevaluation.
+		return &hooks.Engine{}, nil
+	}
 	engine, err := r.resolveHookEngine(ctx)
 	if err != nil {
 		return nil, err

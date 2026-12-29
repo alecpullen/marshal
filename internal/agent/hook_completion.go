@@ -26,6 +26,11 @@ type proposal struct {
 // accepted answer.
 var ErrCompletionBlocked = errors.New("completion blocked")
 
+// ErrCompletionNotRecorded marks a blocked completion whose state could not
+// be checkpointed. Callers that suppress the failed-turn note use it to keep
+// a record of the turn when no blocked projection was stored.
+var ErrCompletionNotRecorded = errors.New("blocked completion state not recorded")
+
 // hookStateSnapshot returns a deep copy of the turn's continuation state.
 func (r *Runner) hookStateSnapshot() hooks.State {
 	r.hookMu.Lock()
@@ -170,14 +175,16 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 		r.hookMu.Lock()
 		r.pendingProposal = &p
 		r.hookMu.Unlock()
+		blockedErr := ErrCompletionBlocked
 		if err := r.checkpoint(ctx, &p, "blocked"); err != nil {
 			// Stay blocked and surface the storage failure instead of losing
 			// the draft or pretending the turn settled.
 			task.Warnings = append(task.Warnings, "warning: hook checkpoint could not be stored: "+redact.Secrets(err.Error()))
+			blockedErr = errors.Join(ErrCompletionBlocked, ErrCompletionNotRecorded)
 		}
 		task.Status = TaskStatusBlocked
 		task.Summary = ""
-		return messages, completionBlocked, ErrCompletionBlocked
+		return messages, completionBlocked, blockedErr
 	}
 	if changedDuringAssessment && !p.Report.Continue {
 		// A completion automation changed the workspace while this proposal
@@ -200,12 +207,14 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 			r.hookMu.Lock()
 			r.pendingProposal = &p
 			r.hookMu.Unlock()
+			blockedErr := ErrCompletionBlocked
 			if err := r.checkpoint(ctx, &p, "blocked"); err != nil {
 				task.Warnings = append(task.Warnings, "warning: hook checkpoint could not be stored: "+redact.Secrets(err.Error()))
+				blockedErr = errors.Join(ErrCompletionBlocked, ErrCompletionNotRecorded)
 			}
 			task.Status = TaskStatusBlocked
 			task.Summary = ""
-			return messages, completionBlocked, ErrCompletionBlocked
+			return messages, completionBlocked, blockedErr
 		}
 		p.Report.Continue = true
 	}

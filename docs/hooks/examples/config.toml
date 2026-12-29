@@ -6,7 +6,7 @@ id = "format-go"
 name = "Format Go files"
 description = "Format a validated in-workspace Go target after a successful edit."
 event = "post_tool_use"
-matcher = "file.edit|file.write"
+matcher = "file.edit|file.write|file.write_patch"
 paths = ["**/*.go"]
 command = "python3 .marshal/hooks/format.py"
 timeout_ms = 3000
@@ -19,26 +19,24 @@ id = "deny-generated"
 name = "Protect generated files"
 description = "Deny generated-file writes before dispatch."
 event = "pre_tool_use"
-matcher = "file.edit|file.write"
-paths = ["**/generated/**", "**/*.gen.go"]
+matcher = "file.edit|file.write|file.write_patch"
 command = "python3 .marshal/hooks/generated.py"
 timeout_ms = 3000
 enabled = true
 data_access = "summary"
-on_error = "warn"
+on_error = "block"
 
 [[hooks.entries]]
 id = "protect-config"
 name = "Protect project config"
 description = "Deny protected-config writes before dispatch."
 event = "pre_tool_use"
-matcher = "file.edit|file.write"
-paths = [".marshal/config.toml"]
+matcher = "file.edit|file.write|file.write_patch"
 command = "python3 .marshal/hooks/protected.py"
 timeout_ms = 3000
 enabled = true
 data_access = "summary"
-on_error = "warn"
+on_error = "block"
 
 [[hooks.entries]]
 id = "failure-diagnostics"

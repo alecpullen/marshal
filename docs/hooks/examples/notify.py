@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""turn_end example: record a local notification marker without network."""
+"""turn_end example: record a local notification marker without network.
+
+The marker lives in the user's state directory, not the workspace: a turn_end
+hook that writes inside the workspace makes its own proposed answer stale and
+arms the verification reminder for a file the agent never changed.
+"""
 import json
 import os
 import sys
-
-
-def inside(root, target):
-    try:
-        return os.path.commonpath([root, target]) == root
-    except ValueError:
-        return False
 
 
 def main():
@@ -20,17 +18,15 @@ def main():
     if event.get("event") != "turn_end":
         print("{}")
         return 0
-    work = event.get("work_dir") or os.getcwd()
-    root = os.path.realpath(work)
-    path = os.path.join(root, ".marshal", "notifications.log")
-    real = os.path.realpath(path)
-    if not inside(root, real):
+    home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
+    if not home:
         print(json.dumps({
-            "message": "Refusing to write the notification marker outside the workspace."
+            "message": "No home directory is available; the notification marker was not written."
         }))
         return 0
-    os.makedirs(os.path.dirname(real), exist_ok=True)
-    with open(real, "a", encoding="utf-8") as fh:
+    path = os.path.join(home, ".local", "state", "marshal", "hooks-notifications.log")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
         fh.write("turn completed\n")
     print("{}")
     return 0

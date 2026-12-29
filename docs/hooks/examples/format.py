@@ -45,9 +45,15 @@ def main():
             continue
         if not target.endswith(".go") or not os.path.isfile(target):
             continue
-        proc = subprocess.run(
-            ["gofmt", "-w", target], capture_output=True, text=True, timeout=2
-        )
+        try:
+            proc = subprocess.run(
+                ["gofmt", "-w", target], capture_output=True, text=True
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(json.dumps({
+                "message": "gofmt could not run for " + rel + ": " + str(exc)[:200]
+            }))
+            return 0
         if proc.returncode != 0:
             print(json.dumps({
                 "message": "gofmt failed for " + rel + ": " + proc.stderr.strip()[:200]

@@ -54,6 +54,10 @@ type HookGate struct {
 	Backend         sandbox.Sandbox
 	Authorizer      *policy.Authorizer
 	Current         func([]hooks.Native) (hooks.Catalog, error)
+	// RouteGate reports the resolved route preset's explicit legacy
+	// verification_gate preference for the current turn, or nil when the
+	// preset sets none. It is a legacy opt-out below explicit new settings.
+	RouteGate func() *bool
 }
 
 type hookReviewDefinition struct {
@@ -1303,6 +1307,31 @@ func currentHookCatalog(gate *HookGate, homeDir string, native []hooks.Native) (
 	if err != nil {
 		return hooks.Catalog{}, err
 	}
+	hookLayers := append([]config.HookLayer(nil), layers.Merged.Hooks.Layers...)
+	if gate.RouteGate != nil {
+		if routeGate := gate.RouteGate(); routeGate != nil {
+			v := *routeGate
+			// The resolved route preference is the legacy per-model gate: it
+			// beats the file-level legacy verification_gate, while explicit
+			// new [hooks.builtin] settings still win in hooks.Resolve.
+			for i := range hookLayers {
+				if hookLayers[i].Source == "project" {
+					hookLayers[i].VerificationGate = nil
+				}
+			}
+			replaced := false
+			for i := range hookLayers {
+				if hookLayers[i].Source == "global" {
+					hookLayers[i].VerificationGate = &v
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				hookLayers = append(hookLayers, config.HookLayer{Source: "global", VerificationGate: &v})
+			}
+		}
+	}
 	personal := map[hooks.Key]bool{}
 	if gate.Store != nil {
 		records, err := gate.Store.Hooks(root)
@@ -1315,5 +1344,5 @@ func currentHookCatalog(gate *HookGate, homeDir string, native []hooks.Native) (
 			}
 		}
 	}
-	return hooks.Resolve(layers.Merged.Hooks.Layers, native, personal, trusted, root, root), nil
+	return hooks.Resolve(hookLayers, native, personal, trusted, root, root), nil
 }

@@ -496,8 +496,7 @@ Future<void> main([List<String> args = const []]) async {
       // A thread's Hooks pane manages its agent's hooks on the client that
       // reaches its host: one model per (host, agent), so two hosts with the
       // same agent ID never share approvals.
-      hooksFor: (host, agentId) =>
-          HooksModel(_clientFor(hosts, host), agentId),
+      hooksFor: (host, agentId) => HooksModel(_clientFor(hosts, host), agentId),
       // A thread's inspector reads the five models its tabs draw on the
       // client that reaches its host (F9 decision 4). A thread's id is
       // both its agent id and its session id, and the root is the project

@@ -24,6 +24,8 @@ class ThreadHeader extends StatelessWidget {
     this.runningCount,
     this.onShowSubagents,
     this.onShare,
+    this.onHooks,
+    this.hooksReviewCount = 0,
     this.onStop,
     this.onHold,
     this.held = false,
@@ -57,6 +59,13 @@ class ThreadHeader extends StatelessWidget {
   /// Shares a read-only status link for this thread. The icon is drawn faint
   /// when this is null, and its tooltip names the action either way.
   final VoidCallback? onShare;
+
+  /// Opens the thread's Hooks pane. Null hides the action.
+  final VoidCallback? onHooks;
+
+  /// How many hook definitions are waiting for review: one grouped count, not
+  /// a blocking prompt.
+  final int hooksReviewCount;
 
   /// Stops the thread. Null hides the action.
   final VoidCallback? onStop;
@@ -274,6 +283,13 @@ class ThreadHeader extends StatelessWidget {
     // layout it is an item of the menu, where there is room for it.
     if (thread.planning && !narrow) ...[
       _handToFactory(),
+      const SizedBox(width: Space.s6),
+    ],
+    if (onHooks != null) ...[
+      Btn(
+        hooksReviewCount > 0 ? 'Hooks · $hooksReviewCount review' : 'Hooks',
+        onTap: onHooks,
+      ),
       const SizedBox(width: Space.s6),
     ],
     IconBtn(

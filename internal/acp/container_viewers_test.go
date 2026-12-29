@@ -103,6 +103,10 @@ var containerViewerRefusals = []string{
 	"session/plugins_install_discard",
 	"session/plugins_remove",
 
+	// Hook management changes the host's hook definitions and consent state,
+	// so it is a settings write a containerized viewer does not reach.
+	"session/hooks",
+
 	// The connection's own cancel is a notification the server handles on its
 	// read goroutine rather than through a handler, so it is no acpclient.Methods
 	// Session row and TestEverySessionScreenMethodIsClassified cannot see it. It

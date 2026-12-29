@@ -21,6 +21,7 @@ var Methods = []Method{
 	{Iface: "Host", Name: "NewSession", ACP: "session/new", Exists: true},
 	{Iface: "Host", Name: "TrustPrompt", ACP: "trust/prompt", Exists: true},
 	{Iface: "Host", Name: "DecideTrust", ACP: "trust/decide", Exists: true},
+	{Iface: "Host", Name: "DecideTrustWithHooks", ACP: "trust/decide", Exists: true},
 	{Iface: "Host", Name: "ProjectTrust", ACP: "trust/status", Exists: true},
 	{Iface: "Host", Name: "AcceptProjectTrust", ACP: "trust/accept", Exists: true},
 	{Iface: "Host", Name: "ListSessions", ACP: "session/list", Exists: true},
@@ -166,4 +167,5 @@ var Methods = []Method{
 	{Iface: "Session", Name: "Recall", ACP: "session/recall", Exists: true},
 	{Iface: "Session", Name: "RecallContext", ACP: "session/recall_context", Exists: true},
 	{Iface: "Session", Name: "RecallQuote", ACP: "session/recall_quote", Exists: true},
+	{Iface: "Session", Name: "Hooks", ACP: "session/hooks", Exists: true},
 }

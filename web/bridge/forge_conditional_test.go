@@ -111,6 +111,47 @@ func TestAnUnchangedAnswerIsServedFromMemory(t *testing.T) {
 	}
 }
 
+func TestA304WithoutARememberedAnswerIsAskedAgain(t *testing.T) {
+	const etag = `"v1"`
+	var requests, conditional int32
+	var c *forgeConditional
+	key := forgeConditionalKey(conditionalRequest(t, "/repos/o/r/pulls", "Bearer token-a"))
+	c, _, _ = conditionalGitHubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&requests, 1)
+		if r.Header.Get("If-None-Match") == etag {
+			atomic.AddInt32(&conditional, 1)
+			if n == 2 {
+				// The answer was forgotten between the request and its 304.
+				c.maybeForget(key, &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}})
+			}
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		io.WriteString(w, "the answer")
+	})
+	first, err := c.RoundTrip(conditionalRequest(t, "/repos/o/r/pulls", "Bearer token-a"))
+	if err != nil {
+		t.Fatalf("first request: %v", err)
+	}
+	if got := readConditionalBody(t, first); got != "the answer" {
+		t.Fatalf("first body = %q", got)
+	}
+	second, err := c.RoundTrip(conditionalRequest(t, "/repos/o/r/pulls", "Bearer token-a"))
+	if err != nil {
+		t.Fatalf("second request: %v", err)
+	}
+	if second.StatusCode != http.StatusOK {
+		t.Fatalf("second status = %d, want 200, not the caller-unreadable 304", second.StatusCode)
+	}
+	if got := readConditionalBody(t, second); got != "the answer" {
+		t.Fatalf("second body = %q, want the re-asked answer", got)
+	}
+	if requests != 3 || conditional != 1 {
+		t.Fatalf("requests = %d, conditional = %d, want 3 and 1", requests, conditional)
+	}
+}
+
 func TestAChangedAnswerReplacesTheOld(t *testing.T) {
 	var version atomic.Int32
 	version.Store(1)

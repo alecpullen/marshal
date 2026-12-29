@@ -409,6 +409,40 @@ func TestAPermanentFailureStillAsksAtOnce(t *testing.T) {
 	}
 }
 
+func TestCheckAgainReplaysAfterItSucceeded(t *testing.T) {
+	clock := newResilienceClock()
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := forgeWaitItem(t, s, "check-replay", func(dst *FactoryItem) {
+		dst.State = "recovering"
+		dst.Decision = &FactoryDecision{ID: "old-decision", Kind: "recovery", Reason: "the old question"}
+	})
+	c := NewFactoryController(s, &forgeWaitTestEffects{name: "GitHub"}, clock.now)
+	cmd := FactoryCommand{Kind: "reconcile", RequestID: "check-replay-command", ExpectedVersion: item.Version}
+	first, err := c.Command(context.Background(), item.ID, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Version == item.Version {
+		t.Fatalf("the first Check again did not move the item: %+v", first)
+	}
+	replayed, err := c.Command(context.Background(), item.ID, cmd)
+	if err != nil {
+		t.Fatalf("a retried Check again was refused: %v", err)
+	}
+	if replayed.Version != first.Version {
+		t.Fatalf("replayed version = %d, want the first call's %d", replayed.Version, first.Version)
+	}
+	a, _ := json.Marshal(replayed)
+	b, _ := json.Marshal(first)
+	if string(a) != string(b) {
+		t.Fatalf("the replayed item differs from the one the first call produced:\n got %s\nwant %s", a, b)
+	}
+}
+
 func TestCheckAgainDuringARateLimitSaysWhen(t *testing.T) {
 	clock := newResilienceClock()
 	s, err := OpenFactoryStore(t.TempDir())
@@ -422,7 +456,7 @@ func TestCheckAgainDuringARateLimitSaysWhen(t *testing.T) {
 	})
 	effects := &forgeWaitTestEffects{name: "GitHub", observeErr: forgeWaitRateLimit(clock.now())}
 	c := NewFactoryController(s, effects, clock.now)
-	_, err = c.Command(context.Background(), item.ID, FactoryCommand{Kind: "reconcile", RequestID: "check-limited", ExpectedVersion: item.Version})
+	_, err = c.Command(context.Background(), item.ID, FactoryCommand{Kind: "reconcile", RequestID: "check-limited-command", ExpectedVersion: item.Version})
 	if err == nil {
 		t.Fatal("Check again during a rate limit succeeded")
 	}

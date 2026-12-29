@@ -10851,6 +10851,16 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 		if err != nil {
 			return FactoryItem{}, err
 		}
+		// A retried request is answered by the item the first one produced,
+		// even though its reconciliation moved the item past the version the
+		// request named: the replay is checked before the version.
+		if replayed, ok, rerr := c.store.ReplayCommand(itemID, cmd.RequestID, cmd.ExpectedVersion, raw); ok {
+			if rerr != nil {
+				return FactoryItem{}, rerr
+			}
+			c.noteItem(replayed)
+			return replayed, nil
+		}
 		if before.Version != cmd.ExpectedVersion {
 			return FactoryItem{}, &factoryStaleError{current: before.Version, expected: cmd.ExpectedVersion}
 		}
@@ -10864,7 +10874,7 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 		if rerr != nil {
 			return result, rerr
 		}
-		saved, uerr := c.store.Update(itemID, cmd.RequestID, result.Version, raw, func(dst *FactoryItem) error { return nil }, c.now())
+		saved, uerr := c.store.UpdateCommand(itemID, cmd.RequestID, result.Version, cmd.ExpectedVersion, raw, func(dst *FactoryItem) error { return nil }, c.now())
 		if uerr != nil {
 			return result, uerr
 		}

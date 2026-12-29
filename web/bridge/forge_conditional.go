@@ -85,7 +85,7 @@ func (f *forgeConditional) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 	switch {
 	case resp.StatusCode == http.StatusNotModified:
-		return f.fromRemembered(key, resp)
+		return f.fromRemembered(req, key, resp)
 	case resp.StatusCode == http.StatusOK:
 		return f.remember(key, resp)
 	}
@@ -170,7 +170,7 @@ func (f *forgeConditional) touchLocked(key string) {
 	f.order = append([]string{key}, f.order...)
 }
 
-func (f *forgeConditional) fromRemembered(key string, resp *http.Response) (*http.Response, error) {
+func (f *forgeConditional) fromRemembered(req *http.Request, key string, resp *http.Response) (*http.Response, error) {
 	f.mu.Lock()
 	entry, ok := f.entries[key]
 	var etag string
@@ -183,7 +183,19 @@ func (f *forgeConditional) fromRemembered(key string, resp *http.Response) (*htt
 	f.mu.Unlock()
 	resp.Body.Close()
 	if !ok {
-		return resp, nil
+		// The remembered answer was evicted or forgotten between the request
+		// and its 304. The caller never set If-None-Match, so it cannot read a
+		// 304: ask again unconditionally and pass on what comes back.
+		unconditional := req.Clone(req.Context())
+		unconditional.Header.Del("If-None-Match")
+		retried, err := f.next.RoundTrip(unconditional)
+		if err != nil {
+			return nil, err
+		}
+		if retried.StatusCode == http.StatusOK {
+			return f.remember(key, retried)
+		}
+		return retried, nil
 	}
 	resp.StatusCode = http.StatusOK
 	resp.Status = "200 OK"

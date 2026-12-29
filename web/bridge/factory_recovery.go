@@ -269,8 +269,7 @@ func (c *FactoryController) forgeWaitRecord(id string) (factoryForgeWaitRecord, 
 	return rec, ok
 }
 
-// forgeWaitingIDs is a snapshot of the items waiting for the forge, in the
-// order they were recorded.
+// forgeWaitingIDs is a snapshot of the items waiting for the forge.
 func (c *FactoryController) forgeWaitingIDs() []string {
 	c.obsMu.Lock()
 	defer c.obsMu.Unlock()

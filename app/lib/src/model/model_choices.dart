@@ -140,10 +140,22 @@ class RouteSpec {
       final ordered = <String>[];
       final optionModel = options['model'];
       if (optionModel != null) ordered.add(optionModel);
-      final effort = options['effort'];
+      String? effort;
+      for (final id in const ['effort', 'thought_level']) {
+        final value = options[id];
+        if (value != null) {
+          effort = value;
+          break;
+        }
+      }
       if (effort != null) ordered.add(effort);
       final rest =
-          options.keys.where((id) => id != 'model' && id != 'effort').toList()
+          options.keys
+              .where(
+                (id) =>
+                    id != 'model' && id != 'effort' && id != 'thought_level',
+              )
+              .toList()
             ..sort();
       for (final id in rest) {
         ordered.add(options[id]!);

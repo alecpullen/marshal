@@ -797,12 +797,106 @@ func (e *Engine) loadChoices() error {
 			choices = stored
 		}
 	}
+	if normalized, changed := normalizeChoiceIDs(e.knownOptions(), choices); changed {
+		if err := e.saveChoices(normalized); err != nil {
+			return err
+		}
+		choices = normalized
+	}
 
 	e.mu.Lock()
 	if !e.choicesRead {
 		e.choices = choices
 		e.choicesRead = true
 	}
+	e.mu.Unlock()
+	return nil
+}
+
+// knownOptions is the options known without loading the saved choices: the
+// live ones, or the remembered ones before the agent has run.
+func (e *Engine) knownOptions() []acpwire.AgentOption {
+	e.mu.Lock()
+	options := slices.Clone(e.options)
+	e.mu.Unlock()
+	if len(options) == 0 && e.deps.Seen != nil && e.deps.Resolve != nil {
+		if cfg, err := e.deps.Resolve(); err == nil {
+			options = e.deps.Seen.Get(e.deps.Name, cfg.Command, cfg.Args)
+		}
+	}
+	return options
+}
+
+// choiceOptionID is the option a choice is stored under: "effort" goes to the
+// agent's one thought_level option when the agent offers no option called
+// "effort". Every other id is itself.
+func choiceOptionID(options []acpwire.AgentOption, id string) string {
+	if id != "effort" {
+		return id
+	}
+	for _, option := range options {
+		if option.ID == "effort" {
+			return id
+		}
+	}
+	match, count := "", 0
+	for _, option := range options {
+		if option.Category == "thought_level" {
+			match = option.ID
+			count++
+		}
+	}
+	if count == 1 && match != "" {
+		return match
+	}
+	return id
+}
+
+// normalizeChoiceIDs moves a stored "effort" choice to the agent's own
+// thinking-level option id when the agent offers no "effort" option.
+func normalizeChoiceIDs(options []acpwire.AgentOption, choices map[string]string) (map[string]string, bool) {
+	if len(options) == 0 || len(choices) == 0 {
+		return choices, false
+	}
+	id := choiceOptionID(options, "effort")
+	if id == "effort" {
+		return choices, false
+	}
+	value, ok := choices["effort"]
+	if !ok {
+		return choices, false
+	}
+	normalized := make(map[string]string, len(choices))
+	for k, v := range choices {
+		if k == "effort" {
+			continue
+		}
+		normalized[k] = v
+	}
+	if _, exists := normalized[id]; !exists {
+		normalized[id] = value
+	}
+	return normalized, true
+}
+
+// normalizeStoredChoices moves a saved "effort" choice to the agent's own
+// thinking-level option id, saving it under the agent's id.
+func (e *Engine) normalizeStoredChoices(options []acpwire.AgentOption) error {
+	e.choicesMu.Lock()
+	defer e.choicesMu.Unlock()
+	e.mu.Lock()
+	current := e.copyChoicesLocked()
+	e.mu.Unlock()
+	normalized, changed := normalizeChoiceIDs(options, current)
+	if !changed {
+		return nil
+	}
+	if err := e.saveChoices(normalized); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.choices = normalized
+	e.choicesRead = true
 	e.mu.Unlock()
 	return nil
 }
@@ -861,6 +955,8 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 	defer e.choicesMu.Unlock()
 
 	offered, choices := e.offeredNow()
+	requestedID := id
+	id = choiceOptionID(offered, id)
 	var option *acpwire.AgentOption
 	for i := range offered {
 		if offered[i].ID == id {
@@ -870,7 +966,7 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 	}
 	if option == nil {
 		return nil, &session.OptionRefusal{
-			Message: fmt.Sprintf("%s does not offer an option %q", e.optionTitleNow(), id),
+			Message: fmt.Sprintf("%s does not offer an option %q", e.optionTitleNow(), requestedID),
 		}
 	}
 	known := false
@@ -1163,6 +1259,9 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 	// dropped. An agent that has said nothing about its options yet (an answer
 	// that carried only the mode, say) keeps the choices: silence about the
 	// agent options is not the agent withdrawing them.
+	if err := e.normalizeStoredChoices(options); err != nil {
+		return err
+	}
 	dropped, err := e.dropUnoffered(options)
 	if err != nil {
 		return err

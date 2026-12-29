@@ -153,6 +153,24 @@ void main() {
         ).label,
         'claude (haiku, low, read-only)',
       );
+      expect(
+        const RouteSpec(
+          agent: 'claude',
+          options: {'model': 'haiku', 'thought_level': 'low'},
+        ).label,
+        'claude (haiku, low)',
+      );
+      expect(
+        const RouteSpec(
+          agent: 'antigravity',
+          options: {
+            'model': 'gemini-4-carbon',
+            'thought_level': 'high',
+            'sandbox': 'read-only',
+          },
+        ).label,
+        'antigravity (gemini-4-carbon, high, read-only)',
+      );
     });
 
     test('choosing a model replaces the agent', () {

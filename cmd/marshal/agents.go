@@ -205,7 +205,7 @@ func runAgentsAccount(args []string, stdout io.Writer) error {
 		return fmt.Errorf("marshal agents account %s: %w", verb, err)
 	}
 	held := cfg.ExternalAgents[agentName]
-	if config.ExternalAgentOwnFolder(held) && accountName == config.ExternalAgentMainAccount {
+	if config.ExternalAgentOwnFolder(held) && accountName == config.ExternalAgentMainAccount && verb != "remove" {
 		return fmt.Errorf("marshal agents account %s: account name %q is the agent's own sign-in", verb, accountName)
 	}
 	if config.ExternalAgentAccountDir(held) == "" && !config.ExternalAgentOwnFolder(held) {

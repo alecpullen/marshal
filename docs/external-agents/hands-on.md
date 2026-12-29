@@ -46,10 +46,11 @@ is checked where it happens.
 
 ## Before the table: what is not yet known
 
-The live check has not been run either, so no agent has been shown to ask before
-it acts. A catalog row belongs there only when rows 3 and 5 of
-[live-check.md](live-check.md) pass for it, and all four — Claude Agent, Codex,
-Gemini CLI and OpenCode — are offered pending that check. Rows 1 to 10 below are
+The live check has not been run for most agents either, so no agent has been
+shown to ask before it acts by a full run. A catalog row belongs there only when
+rows 3 and 5 of [live-check.md](live-check.md) pass for it, and all five —
+Claude Agent, Antigravity, Codex, Gemini CLI and OpenCode — are offered pending
+that check; Antigravity's trial covered row 3 but not row 5. Rows 1 to 10 below are
 written for Claude. If a live-check row fails for an agent, that is a result: it
 is recorded there, and the catalog is corrected. This page is not adjusted to
 match.

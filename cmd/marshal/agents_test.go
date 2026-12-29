@@ -380,3 +380,22 @@ func TestAccountAddRefusesMainForAntigravity(t *testing.T) {
 		t.Fatalf("account add antigravity sam: %v", err)
 	}
 }
+
+// TestAccountRemoveMainSaysNoAccount: removing main, which can never have been
+// added as an account, says the agent has no such account.
+func TestAccountRemoveMainSaysNoAccount(t *testing.T) {
+	home := isolateHome(t)
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"antigravity": {
+			Label: "Antigravity", Command: "agy", Args: []string{"acp"},
+			AskMode: "default", ActMode: "default",
+			Dir: config.ExternalAgentAccountPath(home, "antigravity", config.ExternalAgentMainAccount),
+		},
+	}); err != nil {
+		t.Fatalf("seed external agents: %v", err)
+	}
+	_, _, err := runAgentsCmd(t, "account", "remove", "antigravity", "main")
+	if err == nil || !strings.Contains(err.Error(), `has no account "main"`) {
+		t.Fatalf("account remove main = %v, want no account named main", err)
+	}
+}

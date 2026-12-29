@@ -138,7 +138,7 @@ func toolName(kind string, meta json.RawMessage) string {
 // used when an update omits its own.
 func antigravityCallName(update toolCallUpdate, server, current string) (name, title string) {
 	tool := current
-	if update.Name != nil {
+	if update.Name != nil && *update.Name != "" {
 		tool = *update.Name
 	}
 	if tool != "call_mcp_tool" {
@@ -148,10 +148,14 @@ func antigravityCallName(update toolCallUpdate, server, current string) (name, t
 		ServerName string `json:"ServerName"`
 		ToolName   string `json:"ToolName"`
 	}
-	if len(update.RawInput) == 0 || json.Unmarshal(update.RawInput, &raw) != nil {
-		return tool, ""
-	}
-	if raw.ServerName == "" || raw.ToolName == "" {
+	usable := len(update.RawInput) > 0 && json.Unmarshal(update.RawInput, &raw) == nil &&
+		raw.ServerName != "" && raw.ToolName != ""
+	if !usable {
+		// An update that repeats call_mcp_tool without a usable rawInput cannot
+		// re-resolve a call already named: keep the name it resolved to.
+		if current != "" && current != "call_mcp_tool" {
+			return current, ""
+		}
 		return tool, ""
 	}
 	if raw.ServerName == server {

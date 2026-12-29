@@ -296,7 +296,8 @@ names what that plan creates.
 ### Plan 2 — Agents in Studio
 
 [Written](plans/2026-12-01-ea-2-studio-plan.md). It settled that an agent's key is
-kept in the keychain and Claude takes none, that four agents are known, that a test opens a session and sends no prompt, that the composer asks D5's
+kept in the keychain and Claude takes none, that a fixed set of agents is known
+(five since Antigravity was added), that a test opens a session and sends no prompt, that the composer asks D5's
 question, and that only a person's own start uses an external agent.
 
 Implemented: the five `config/*` methods and the six `/api/external-agents`

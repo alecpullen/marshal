@@ -672,6 +672,23 @@ func TestMainIsNotAnAccountName(t *testing.T) {
 	}
 }
 
+// TestProbeOfAnUnsavedAntigravityUsesMainFolder: a test of an agent not added
+// yet uses the main folder adding it would give it, so the folder is ready.
+func TestProbeOfAnUnsavedAntigravityUsesMainFolder(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	var got config.ExternalAgentConfig
+	m.probeAgent = func(_ context.Context, _ string, agent config.ExternalAgentConfig, _ []string) (extagent.ProbeResult, error) {
+		got = agent
+		return extagent.ProbeResult{Name: "Antigravity"}, nil
+	}
+
+	cfgCall(t, m.ProbeExternalAgent, `{"config":{"label":"Antigravity","command":"agy","args":["acp"],"askMode":"default","actMode":"default"}}`)
+	want := config.ExternalAgentAccountPath(m.home, "antigravity", config.ExternalAgentMainAccount)
+	if got.Dir != want {
+		t.Fatalf("probed Dir = %q, want Marshal's main folder %q", got.Dir, want)
+	}
+}
+
 // TestProbeNamesTheSignInCommand: a test of an agent that needs its sign-in
 // says the command that signs it in.
 func TestProbeNamesTheSignInCommand(t *testing.T) {

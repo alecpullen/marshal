@@ -1648,6 +1648,69 @@ func TestMarshalsToolIsKnownForAntigravity(t *testing.T) {
 	}
 }
 
+// TestARepeatedCallMCPToolIsStillMarshalsTool: a permission request that
+// repeats call_mcp_tool without rawInput, after the call resolved to one of
+// Marshal's tools, still recognises it and needs no card.
+func TestARepeatedCallMCPToolIsStillMarshalsTool(t *testing.T) {
+	f, _ := antigravityServerFixture(t)
+	name := captureServerName(f.agent)
+	answer := make(chan permissionOutcome, 1)
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		server := *name
+		if server == "" {
+			return "", errors.New("no server name was sent")
+		}
+		turn.Update(map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c1",
+			"name":          "call_mcp_tool",
+			"kind":          "execute",
+			"title":         "Call Marshal",
+			"rawInput": map[string]any{
+				"Arguments":  map[string]any{},
+				"ServerName": server,
+				"ToolName":   "marshal_probe",
+			},
+		})
+		// The completion update repeats the agent's own tool name and nothing
+		// else, and so does the permission request.
+		turn.Update(map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "c1",
+			"name":          "call_mcp_tool",
+		})
+		res, err := turn.Ask("session/request_permission", permissionParams(map[string]any{
+			"toolCallId": "c1",
+			"name":       "call_mcp_tool",
+			"kind":       "execute",
+			"title":      "Call Marshal",
+		}))
+		if err != nil {
+			return "", err
+		}
+		var out struct {
+			Outcome permissionOutcome `json:"outcome"`
+		}
+		if err := json.Unmarshal(res, &out); err != nil {
+			return "", err
+		}
+		answer <- out.Outcome
+		turn.ToolCallUpdate("c1", "completed")
+		return "end_turn", nil
+	}
+
+	if err := f.run("go"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if pending := f.state.PendingApproval(); pending != nil {
+		t.Fatalf("a card was shown for Marshal's own tool: %+v", pending)
+	}
+	got := <-answer
+	if got.Outcome != "selected" || got.OptionID != "allow-once" {
+		t.Fatalf("Marshal's tool was answered %+v, want allow-once", got)
+	}
+}
+
 // TestAProjectServerCalledMarshalIsNotMarshals: a project's own server called
 // "marshal" is not this engine's server, so its call is an ordinary one a
 // person is asked about, titled with its server and tool.

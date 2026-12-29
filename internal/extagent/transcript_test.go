@@ -416,6 +416,32 @@ func TestMarshalsToolIsKnownForAntigravity(t *testing.T) {
 	}
 }
 
+// TestARepeatedCallMCPToolKeepsTheResolvedName: an update repeating
+// call_mcp_tool without rawInput does not undo the name the call resolved to.
+func TestARepeatedCallMCPToolKeepsTheResolvedName(t *testing.T) {
+	f := newFixture(t)
+	f.tr.kind = "antigravity"
+	f.tr.serverName = "marshal"
+	f.tr.marshal = true
+	f.update(t, map[string]any{
+		"sessionUpdate": "tool_call",
+		"toolCallId":    "c1",
+		"name":          "call_mcp_tool",
+		"kind":          "execute",
+		"title":         "Call tool",
+		"rawInput": map[string]any{
+			"Arguments":  map[string]any{},
+			"ServerName": "marshal",
+			"ToolName":   "marshal_probe",
+		},
+	})
+	f.endCall(t, "c1", "completed", map[string]any{"name": "call_mcp_tool"})
+	log := f.st.AuditLog()
+	if len(log) != 1 || log[0].ToolName != "marshal_probe" {
+		t.Fatalf("audit rows = %+v, want one marshal_probe row", log)
+	}
+}
+
 // TestAntigravityStepsAreThePlan: update_steps carries the agent's own list,
 // shown as the session's plan, with done read as completed.
 func TestAntigravityStepsAreThePlan(t *testing.T) {

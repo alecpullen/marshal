@@ -741,6 +741,19 @@ func (m *ConfigManager) ProbeExternalAgent(ctx context.Context, params json.RawM
 			return nil, invalidParamsError("%v", err)
 		}
 	}
+	if config.ExternalAgentOwnFolder(agent) && agent.Dir == "" {
+		// An agent not added yet has no folder on disk: test it in the main
+		// folder that adding it would give it.
+		folderName := name
+		if folderName == "" {
+			if known, ok := extagent.CatalogFor(agent.Command); ok {
+				folderName = known.ID
+			}
+		}
+		if folderName != "" {
+			agent.Dir = config.ExternalAgentAccountPath(m.home, folderName, config.ExternalAgentMainAccount)
+		}
+	}
 	var values []string
 	if len(agent.Secrets) > 0 && name != "" && extagent.TakesSecrets(agent) {
 		// A key that cannot be read is the agent's answer, not a protocol

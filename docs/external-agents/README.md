@@ -110,9 +110,10 @@ Adding a found agent is two presses: its row, which opens it as the catalog
 describes it, then **Add**. That fills a name, the command and the modes the
 catalog knows. **Custom agent** is the same sheet with the fields empty, for a
 command of your own. The catalog holds five agents — Claude Agent, Antigravity,
-Codex, Gemini CLI and OpenCode — and offers all of them pending the live check:
-a row belongs there only when rows 3 and 5 of [live-check.md](live-check.md)
-pass for it, and that check has not been run.
+Codex, Gemini CLI and OpenCode — and offers them all pending the live check: a
+row belongs there only when rows 3 and 5 of [live-check.md](live-check.md) pass
+for it. Antigravity's column records what its trial covered; rows 2 and 5 are
+still `not run` there, and no other agent's check has been run.
 
 **Test** starts the agent, opens one session and sends no prompt
 (`POST /api/external-agents/probe`, bounded at 60 seconds, one test at a time).

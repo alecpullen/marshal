@@ -28,6 +28,8 @@ type Config struct {
 	Height     int
 	WorkDir    string
 	Env        []string
+	// Args are the program's arguments (nil runs it with none).
+	Args       []string
 	HumanDelay time.Duration
 }
 
@@ -77,7 +79,7 @@ func New(cfg Config) (*Session, error) {
 		cfg.Height = 24
 	}
 
-	cmd := exec.Command(cfg.BinaryPath)
+	cmd := exec.Command(cfg.BinaryPath, cfg.Args...)
 	if cfg.WorkDir != "" {
 		cmd.Dir = cfg.WorkDir
 	}

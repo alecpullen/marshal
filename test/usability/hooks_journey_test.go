@@ -3,7 +3,10 @@ package usability
 import (
 	"bytes"
 	"context"
+	"io"
+	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,9 +17,11 @@ import (
 	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
 	"marshal/internal/app"
+	"marshal/internal/daemon"
 	"marshal/internal/trust"
 	"marshal/test/usability/harness"
 	"marshal/test/usability/screen"
+	"marshal/web/bridge"
 )
 
 func hooksViewport(t *testing.T, sess *harness.Session) string {
@@ -34,6 +39,61 @@ func waitForHooksScreen(t *testing.T, sess *harness.Session, what string, substr
 		}
 		return true
 	})
+}
+
+// focusedHooksRow returns the hooks panel row the list cursor is drawn on.
+// The transcript can carry its own "▸" lines, so the row must also carry a
+// hook identity (source:ID) to count.
+func focusedHooksRow(scr screen.Screen) string {
+	for _, line := range scr.Lines {
+		if !strings.Contains(line, "▸ ") {
+			continue
+		}
+		if strings.Contains(line, "builtin:") || strings.Contains(line, "global:") ||
+			strings.Contains(line, "project:") || strings.Contains(line, "(unavailable)") {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
+// focusHooksRow moves the hooks panel's list cursor onto the row carrying
+// label, reading the focused row before every press so the number of visible
+// rows at 80x24 never matters.
+func focusHooksRow(t *testing.T, sess *harness.Session, label, what string) {
+	t.Helper()
+	waitForViewport(t, sess, 30*time.Second, what+" list loaded", func(scr screen.Screen) bool {
+		return focusedHooksRow(scr) != ""
+	})
+	const maxMoves = 30
+	// Return to the top first: a refresh can keep a lower row selected while a
+	// needs-review item appears above it.
+	for moves := 0; moves < maxMoves; moves++ {
+		before := focusedHooksRow(snapshotScreen(t, sess))
+		if err := sess.SendKey("up"); err != nil {
+			t.Fatalf("%s: SendKey(up): %v", what, err)
+		}
+		if !waitUntil(t, sess, time.Second, func(scr screen.Screen) bool {
+			return focusedHooksRow(scr) != before
+		}) {
+			break
+		}
+	}
+	for moves := 0; moves <= maxMoves; moves++ {
+		before := focusedHooksRow(snapshotScreen(t, sess))
+		if strings.Contains(before, label) {
+			return
+		}
+		if err := sess.SendKey("down"); err != nil {
+			t.Fatalf("%s: SendKey(down): %v", what, err)
+		}
+		if !waitUntil(t, sess, time.Second, func(scr screen.Screen) bool {
+			return focusedHooksRow(scr) != before
+		}) {
+			t.Fatalf("%s: no row labelled %q (focused row: %q)", what, label, before)
+		}
+	}
+	t.Fatalf("%s: no row labelled %q within %d cursor moves", what, label, maxMoves)
 }
 
 func writeHookJourneyProject(t *testing.T, workDir string, scripts map[string]string, entries []string) {
@@ -80,6 +140,215 @@ func markerCount(t *testing.T, path string) int {
 	return n
 }
 
+// initHookGitRepo makes dir a git repository with one commit, so the daemon's
+// project child serves a repository root as it does in production.
+func initHookGitRepo(t *testing.T, dir string) {
+	t.Helper()
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"-c", "user.email=test@example.com", "-c", "user.name=Test",
+			"commit", "-q", "--allow-empty", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+	}
+}
+
+// hookDaemon is one local-profile daemon inside the test process: a real
+// bridge on the isolated home's daemon socket, with the real marshal binary as
+// its project child. A plain `marshal` TUI launched through the harness
+// attaches to it, so the same session the TUI drives is served by the project
+// child's ACP viewer and can be read through a second viewer connection.
+type hookDaemon struct {
+	t       *testing.T
+	socket  string
+	workDir string
+	fleet   *bridge.Fleet
+	srv     *http.Server
+	client  *daemon.Client
+}
+
+func startHookDaemon(t *testing.T, bin, workDir string, env childEnv) *hookDaemon {
+	t.Helper()
+	dataDir := filepath.Join(env.HomeDir, ".local", "share", "marshal")
+	daemonDir := filepath.Join(dataDir, "daemon")
+	stateDir := filepath.Join(daemonDir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatalf("create daemon state dir: %v", err)
+	}
+	ws := bridge.NewWorkspace(filepath.Join(daemonDir, "fleet.json"))
+	if _, err := ws.Load(); err != nil {
+		t.Fatalf("load daemon workspace: %v", err)
+	}
+	if err := ws.AddProject(workDir); err != nil {
+		t.Fatalf("register project %s: %v", workDir, err)
+	}
+	fleet := bridge.NewFleet(ws, bin, nil, stateDir, bridge.Limits{}, "test")
+	// The project child gets the isolated home, config and test-owned provider
+	// the TUI runs with, never the developer's environment.
+	fleet.SetProjectEnv(&bridge.ProjectEnv{Base: env.Env, Home: env.HomeDir})
+	store, err := bridge.OpenFactoryStore(filepath.Join(stateDir, "factory"))
+	if err != nil {
+		fleet.Close()
+		t.Fatalf("open factory store: %v", err)
+	}
+	factoryAPI := bridge.NewFactoryAPI(store, bridge.NewFactoryController(store, nil, nil), fleet)
+	api := bridge.NewServer(fleet, factoryAPI)
+	socket := filepath.Join(daemonDir, "marshal.sock")
+	api.SetDaemonInfo(bridge.DaemonInfo{
+		Version:   "test",
+		Profile:   "local",
+		PID:       os.Getpid(),
+		StartedAt: time.Now().UnixMilli(),
+		Socket:    socket,
+	})
+	ln, err := bridge.ListenLocal(socket)
+	if err != nil {
+		fleet.Close()
+		t.Fatalf("listen on daemon socket %s: %v", socket, err)
+	}
+	srv := &http.Server{Handler: api.SocketHandler()}
+	go func() {
+		_ = srv.Serve(bridge.PeerChecked(ln, os.Getuid(), slog.New(slog.NewTextHandler(io.Discard, nil))))
+	}()
+	d := &hookDaemon{
+		t:       t,
+		socket:  socket,
+		workDir: workDir,
+		fleet:   fleet,
+		srv:     srv,
+		client:  daemon.NewClient(socket),
+	}
+	t.Cleanup(func() {
+		_ = srv.Close()
+		fleet.Close()
+	})
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_, err := d.client.Info(ctx)
+		cancel()
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("daemon did not answer on %s: %v", socket, err)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return d
+}
+
+// sessionID waits for the daemon to list a session of workDir's project child
+// and returns its ID: the session the TUI attached to.
+func (d *hookDaemon) sessionID() string {
+	d.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var lastErr error
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		info, err := d.client.Info(ctx)
+		cancel()
+		lastErr = err
+		if err == nil {
+			for _, child := range info.Children {
+				if child.Root != d.workDir {
+					continue
+				}
+				for _, session := range child.Sessions {
+					if session.ID != "" {
+						return session.ID
+					}
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			d.t.Fatalf("no daemon session for %s (last error: %v)", d.workDir, lastErr)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// hookDaemonViewer is a viewer connection into a daemon session, read for wire
+// evidence rather than screen prose.
+type hookDaemonViewer struct {
+	conn io.ReadWriteCloser
+	host *rpc.Host
+	sess *rpc.Session
+}
+
+func (d *hookDaemon) attachViewer(t *testing.T, sessionID string) *hookDaemonViewer {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	att, err := d.client.Attach(ctx, d.workDir, sessionID)
+	if err != nil {
+		t.Fatalf("attach a viewer to session %s: %v", sessionID, err)
+	}
+	host, err := rpc.Dial(ctx, rpc.NewStream(att.Conn, att.Conn, rpc.MaxFrameBytes), rpc.DialOptions{})
+	if err != nil {
+		_ = att.Conn.Close()
+		t.Fatalf("dial the attached viewer: %v", err)
+	}
+	sess, err := host.Attach(ctx, att.SessionID)
+	if err != nil {
+		_ = host.Close()
+		t.Fatalf("attach session %s on the viewer: %v", att.SessionID, err)
+	}
+	v := &hookDaemonViewer{conn: att.Conn, host: host, sess: sess}
+	t.Cleanup(v.close)
+	return v
+}
+
+func (v *hookDaemonViewer) close() {
+	if v.host != nil {
+		_ = v.host.Close()
+		v.host = nil
+	}
+	if v.conn != nil {
+		_ = v.conn.Close()
+		v.conn = nil
+	}
+}
+
+func (v *hookDaemonViewer) snapshot(t *testing.T) acpwire.StackSnapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := v.sess.Sync(ctx); err != nil {
+		t.Fatalf("viewer sync: %v", err)
+	}
+	return v.sess.Stack(0, false)
+}
+
+// wireCarriesFinal reports whether the session's viewer stack carries text as
+// an accepted final message.
+func wireCarriesFinal(snap acpwire.StackSnapshot, text string) bool {
+	for _, node := range snap.Nodes {
+		if node.Message != nil && node.Message.Final && node.Message.Content == text {
+			return true
+		}
+	}
+	return false
+}
+
+// wireHookActivity counts the recorded evaluations of hook id on the viewer's
+// wire.
+func wireHookActivity(snap acpwire.StackSnapshot, id string) int {
+	count := 0
+	for _, node := range snap.Nodes {
+		for _, activity := range node.HookActivity {
+			if activity.ID == id {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 // TestScriptedHooksConsent drives folder trust and /hooks at 80x24 with the
 // real binary: the initial hook choice is unchecked, one hook is approved and
 // its sibling declined, the decisions survive a restart, changing the approved
@@ -100,15 +369,7 @@ func TestScriptedHooksConsent(t *testing.T) {
 	env := isolatedAgentEnv(t, p.URL())
 	// Silence the default completion built-ins so each scripted turn is one
 	// tool call and one final answer; this journey tests hook consent.
-	userCfg := filepath.Join(env.HomeDir, ".config", "marshal", "config.toml")
-	if data, err := os.ReadFile(userCfg); err != nil {
-		t.Fatal(err)
-	} else {
-		data = append(data, []byte("\n[hooks.builtin.verification-reminder]\nenabled = false\n\n[hooks.builtin.unresolved-verification-failures]\nenabled = false\n")...)
-		if err := os.WriteFile(userCfg, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	disableBuiltinCompletionHooks(t, env.HomeDir)
 
 	writeHookJourneyProject(t, workDir,
 		map[string]string{
@@ -119,6 +380,8 @@ func TestScriptedHooksConsent(t *testing.T) {
 			"[[hooks.entries]]\nid = \"mark-one\"\nname = \"Mark one\"\nevent = \"post_tool_use\"\nmatcher = \"file.write\"\ncommand = \"python3 .marshal/hooks/one.py\"\ntimeout_ms = 3000\ndata_access = \"summary\"\non_error = \"warn\"\n",
 			"[[hooks.entries]]\nid = \"mark-two\"\nname = \"Mark two\"\nevent = \"post_tool_use\"\nmatcher = \"file.write\"\ncommand = \"python3 .marshal/hooks/two.py\"\ntimeout_ms = 3000\ndata_access = \"summary\"\non_error = \"warn\"\n",
 		})
+	initHookGitRepo(t, workDir)
+	daemon := startHookDaemon(t, bin, workDir, env)
 
 	// First launch: folder trust lists the two executable hooks with the
 	// master choice initially unchecked.
@@ -167,6 +430,9 @@ func TestScriptedHooksConsent(t *testing.T) {
 			strings.Contains(scr.Content, "❯") &&
 			!strings.Contains(scr.Content, "untrusted")
 	})
+	// The session is the daemon's: its ID names the same session the TUI is
+	// driving, for the reattach below and the ACP viewer connection.
+	sessionID := daemon.sessionID()
 	_ = sess.Close()
 
 	// The permanent decisions are on disk: one approved, sibling declined.
@@ -193,15 +459,19 @@ func TestScriptedHooksConsent(t *testing.T) {
 		t.Fatal("trusting the project launched a hook before any turn")
 	}
 
-	// Reattach: the approved script is unchanged and still runs, then change
-	// its content and check the grouped review pauses it.
+	// Reattach: `marshal attach <session>` rejoins the same daemon session,
+	// and a second viewer connection reads the same session's wire state. The
+	// approved script is unchanged and still runs, then change its content and
+	// check the grouped review pauses it.
 	sess2, err := harness.New(harness.Config{
-		BinaryPath: bin, Width: 80, Height: 24, WorkDir: workDir, Env: env.Env,
+		BinaryPath: bin, Args: []string{"attach", sessionID},
+		Width: 80, Height: 24, WorkDir: workDir, Env: env.Env,
 	})
 	if err != nil {
 		t.Fatalf("harness.New second session: %v", err)
 	}
 	defer sess2.Close()
+	viewer := daemon.attachViewer(t, sessionID)
 
 	waitForHooksScreen(t, sess2, "idle composer after reattach", "❯")
 	if err := sess2.Send("/hooks"); err != nil {
@@ -214,16 +484,9 @@ func TestScriptedHooksConsent(t *testing.T) {
 	if err := sess2.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sess2.SendKey("down"); err != nil {
-		t.Fatal(err)
-	}
-	if err := sess2.SendKey("down"); err != nil {
-		t.Fatal(err)
-	}
+	focusHooksRow(t, sess2, "project:mark-one", "hooks list")
 	waitForHooksScreen(t, sess2, "hooks list", "project:mark-one", "approval: approved")
-	if err := sess2.SendKey("down"); err != nil {
-		t.Fatal(err)
-	}
+	focusHooksRow(t, sess2, "project:mark-two", "hooks list")
 	waitForHooksScreen(t, sess2, "declined sibling", "project:mark-two", "approval: declined")
 	if err := sess2.SendKey("esc"); err != nil {
 		t.Fatal(err)
@@ -246,6 +509,12 @@ func TestScriptedHooksConsent(t *testing.T) {
 	if markerCount(t, twoLog) != 0 {
 		t.Fatal("declined sibling ran on the unchanged restart")
 	}
+	// The same session read through its ACP viewer carries the accepted final
+	// and the recorded hook evaluation: wire evidence, not screen prose.
+	hooksWaitFor(t, 15*time.Second, "first turn and hook evaluation on the ACP viewer wire", func() bool {
+		snap := viewer.snapshot(t)
+		return wireCarriesFinal(snap, "first turn done") && wireHookActivity(snap, "mark-one") >= 1
+	})
 
 	// Change the approved script bytes while the panel is open and refresh.
 	if err := sess2.Send("/hooks"); err != nil {
@@ -258,13 +527,7 @@ func TestScriptedHooksConsent(t *testing.T) {
 	if err := sess2.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sess2.SendKey("down"); err != nil {
-		t.Fatal(err)
-	}
-	if err := sess2.SendKey("down"); err != nil {
-		t.Fatal(err)
-	}
-	waitForHooksScreen(t, sess2, "hooks list for change", "project:mark-one")
+	focusHooksRow(t, sess2, "project:mark-one", "hooks list for change")
 	changed := markerScript("hook-one.log", "one-changed")
 	if err := os.WriteFile(filepath.Join(workDir, ".marshal", "hooks", "one.py"), []byte(changed), 0o755); err != nil {
 		t.Fatal(err)
@@ -272,7 +535,11 @@ func TestScriptedHooksConsent(t *testing.T) {
 	if err := sess2.SendKey("ctrl+r"); err != nil {
 		t.Fatal(err)
 	}
-	waitForHooksScreen(t, sess2, "changed hook listed", "Hooks need review (1)", "project:mark-one")
+	// The refreshed list puts the changed definition behind review; the
+	// grouped notice itself is a transcript note that the open panel hides, so
+	// it is asserted after the panel closes below.
+	focusHooksRow(t, sess2, "project:mark-one", "changed hook review")
+	waitForHooksScreen(t, sess2, "changed hook paused pending approval", "project:mark-one", "changed pending approval")
 	if err := sess2.SendKey("esc"); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +578,7 @@ func TestScriptedHooksConsent(t *testing.T) {
 	if err := sess2.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	waitForHooksScreen(t, sess2, "hooks list again", "project:mark-one")
+	focusHooksRow(t, sess2, "project:mark-one", "hooks list again")
 	if err := sess2.Send("r"); err != nil {
 		t.Fatal(err)
 	}
@@ -342,6 +609,10 @@ func TestScriptedHooksConsent(t *testing.T) {
 	if markerCount(t, twoLog) != 0 {
 		t.Fatal("declined sibling ran after another turn")
 	}
+	hooksWaitFor(t, 15*time.Second, "third turn and reapproved hook on the ACP viewer wire", func() bool {
+		snap := viewer.snapshot(t)
+		return wireCarriesFinal(snap, "third turn done") && wireHookActivity(snap, "mark-one") >= 2
+	})
 	p.AssertNoUnexpectedRequests(t)
 }
 

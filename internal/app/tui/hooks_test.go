@@ -589,8 +589,17 @@ func TestHooksFormSeedsGlobal(t *testing.T) {
 		t.Fatalf("form seeded global settings from defaults: %+v", p.form.values)
 	}
 	req := p.form.request("rev1", "save")
-	if req == nil || req.Enabled == nil || *req.Enabled || req.Visibility != "minimal" || req.MaxContinuations == nil || *req.MaxContinuations != 3 {
-		t.Fatalf("global save would overwrite the user's settings: %+v", req)
+	if req == nil {
+		t.Fatal("save produced no request")
+	}
+	if req.Enabled != nil || req.Visibility != "" || req.MaxContinuations != nil {
+		t.Fatalf("unchanged global settings must not be written: %+v", req)
+	}
+	// A setting the user does change is sent.
+	p.form.values["visibility"] = "detailed"
+	req = p.form.request("rev1", "save")
+	if req == nil || req.Visibility != "detailed" || req.Enabled != nil || req.MaxContinuations != nil {
+		t.Fatalf("changed visibility should be sent alone: %+v", req)
 	}
 }
 

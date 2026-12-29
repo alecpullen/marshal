@@ -59,6 +59,10 @@ type hooksFormField struct {
 
 type hooksForm struct {
 	values map[string]string
+	// seeded holds the user-global settings as they were read when the form
+	// opened. A save sends a global field only when the user changed it, so
+	// saving an entry never rewrites settings the person did not touch.
+	seeded map[string]string
 	focus  int
 	input  textfield.Model
 	key    string
@@ -358,6 +362,10 @@ func (p *hooksPanel) updateList(k tea.KeyPressMsg) tea.Cmd {
 			return p.toggle(p.visible[p.cursor])
 		}
 	case "n":
+		if p.busy {
+			p.err = "A request is still in flight; wait for it to finish."
+			return nil
+		}
 		p.openForm(nil)
 	case "a":
 		if p.busy {
@@ -860,6 +868,11 @@ func newHooksForm(info *acpwire.HookInfo, scope string, last *acpwire.HooksReply
 	f.values["masterEnabled"] = master
 	f.values["visibility"] = visibility
 	f.values["maxContinuations"] = maxCont
+	f.seeded = map[string]string{
+		"masterEnabled":    master,
+		"visibility":       visibility,
+		"maxContinuations": maxCont,
+	}
 	f.rebuild()
 	f.focus = 0
 	f.syncInput()
@@ -1074,12 +1087,21 @@ func (f *hooksForm) request(revision, action string) *acpwire.HooksRequest {
 		req.Action = "save"
 	}
 	if scope == "global" {
-		if v, ok := parseBool(f.values["masterEnabled"]); ok {
-			req.Enabled = &v
+		// Send only what the user changed: the reply's Enabled is the
+		// effective switch (which a trusted project may influence), so
+		// writing it back unchanged could turn a project preference global.
+		if f.values["masterEnabled"] != f.seeded["masterEnabled"] {
+			if v, ok := parseBool(f.values["masterEnabled"]); ok {
+				req.Enabled = &v
+			}
 		}
-		req.Visibility = f.values["visibility"]
-		if mc, err := strconv.Atoi(strings.TrimSpace(f.values["maxContinuations"])); err == nil {
-			req.MaxContinuations = &mc
+		if f.values["visibility"] != f.seeded["visibility"] {
+			req.Visibility = f.values["visibility"]
+		}
+		if f.values["maxContinuations"] != f.seeded["maxContinuations"] {
+			if mc, err := strconv.Atoi(strings.TrimSpace(f.values["maxContinuations"])); err == nil {
+				req.MaxContinuations = &mc
+			}
 		}
 	}
 	f.values["formError"] = ""

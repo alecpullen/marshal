@@ -685,17 +685,32 @@ func (w *Workspace) Load() (string, error) {
 		w.projectIdentities[id.Root] = id
 	}
 	// A root that is both listed and removed is listed: removal no longer
-	// hides it, so the removal record is stale and dropped.
+	// hides it, so the removal record is stale and dropped. Roots are
+	// compared cleaned, because a listed project may carry a spelling a
+	// person or a terminal wrote differently from its removal record.
 	listedRoots := make(map[string]bool, len(w.projects))
 	for _, root := range w.projects {
-		listedRoots[root] = true
+		listedRoots[filepath.Clean(root)] = true
 	}
 	w.removedProjects = make(map[string]removedProject, len(f.RemovedProjects))
+	removedKeys := make(map[string]string, len(f.RemovedProjects))
 	for _, rp := range f.RemovedProjects {
-		if rp.Root == "" || listedRoots[rp.Root] {
+		if rp.Root == "" {
 			continue
 		}
+		clean := filepath.Clean(rp.Root)
+		if listedRoots[clean] {
+			continue
+		}
+		if prevKey, ok := removedKeys[clean]; ok {
+			// Two records for the same folder: keep the newest removal.
+			if prev := w.removedProjects[prevKey]; !rp.RemovedAt.After(prev.RemovedAt) {
+				continue
+			}
+			delete(w.removedProjects, prevKey)
+		}
 		w.removedProjects[rp.Root] = rp
+		removedKeys[clean] = rp.Root
 	}
 	// Every registered project has an ID, and no unregistered one does. A
 	// first run on an older file mints what is missing and writes it before
@@ -1024,13 +1039,32 @@ func (w *Workspace) AddProject(root string) error {
 	return w.addProjectLocked(root)
 }
 
+// removedProjectKeyLocked finds the removed record for root, comparing roots
+// cleaned: a removal records the workspace's spelling, while a project may be
+// added back through a spelling a client or folder chooser wrote differently.
+func (w *Workspace) removedProjectKeyLocked(root string) (string, bool) {
+	clean := filepath.Clean(root)
+	for key := range w.removedProjects {
+		if filepath.Clean(key) == clean {
+			return key, true
+		}
+	}
+	return "", false
+}
+
 func (w *Workspace) addProjectLocked(root string) error {
 	registered := false
+	cleanRoot := filepath.Clean(root)
 	for _, p := range w.projects {
 		// Registering a project again keeps the ID it already has: the
-		// grant an operator wrote against it must survive a re-add.
-		if p == root {
+		// grant an operator wrote against it must survive a re-add. Roots
+		// are compared cleaned, and an existing spelling is kept so the
+		// project's identity and settings stay attached to it.
+		if filepath.Clean(p) == cleanRoot {
 			registered = true
+			if p != root {
+				root = p
+			}
 			break
 		}
 	}
@@ -1040,8 +1074,9 @@ func (w *Workspace) addProjectLocked(root string) error {
 	// Adding a removed project back restores the id and settings it was
 	// removed with (remove-project R7). Grants are not restored:
 	// revokeProjectGrantsLocked dropped them for good.
-	if rec, removed := w.removedProjects[root]; removed {
-		delete(w.removedProjects, root)
+	if removedKey, removed := w.removedProjectKeyLocked(root); removed {
+		rec := w.removedProjects[removedKey]
+		delete(w.removedProjects, removedKey)
 		prevID, hadID := w.projectIdentities[root]
 		prevSettings, hadSettings := w.projectSettings[root]
 		if !hadID && rec.ID != "" {
@@ -1051,7 +1086,7 @@ func (w *Workspace) addProjectLocked(root string) error {
 			w.projectSettings[root] = *rec.Settings
 		}
 		if err := w.save(); err != nil {
-			w.removedProjects[root] = rec
+			w.removedProjects[removedKey] = rec
 			if hadID {
 				w.projectIdentities[root] = prevID
 			} else {
@@ -1158,8 +1193,17 @@ func (w *Workspace) RemovedProjects() []removedProject {
 }
 
 func (w *Workspace) RemoveProject(root string) error {
+	root = filepath.Clean(root)
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// Use the spelling the project is listed with, so its identity, settings,
+	// agents and grants are the ones dropped.
+	for _, p := range w.projects {
+		if filepath.Clean(p) == root {
+			root = p
+			break
+		}
+	}
 	for _, a := range w.agents {
 		if a.Project == root && a.FactoryItemID != "" {
 			return fmt.Errorf("%w: factory worker %s must be removed through its work item before project deletion", ErrFactoryConflict, a.ID)

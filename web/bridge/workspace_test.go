@@ -1378,7 +1378,8 @@ func TestRegisteringARemovedProjectMatchesItsSpellingCleaned(t *testing.T) {
 	for _, tc := range []struct{ listed, register string }{
 		{"/home/u/repo/", "/home/u/repo"},
 		{"/home/u/repo", "/home/u/repo/"},
-		{"/home/u/repo/", "/home/u/repo"},
+		{"/home/u/repo/./", "/home/u/repo"},
+		{"/home/u/repo", "/home/u/repo/."},
 	} {
 		path := filepath.Join(t.TempDir(), "fleet.json")
 		w := NewWorkspace(path)
@@ -1400,5 +1401,80 @@ func TestRegisteringARemovedProjectMatchesItsSpellingCleaned(t *testing.T) {
 		if got := w.RemovedProjects(); len(got) != 1 {
 			t.Fatalf("%+v: removed record changed: %+v", tc, got)
 		}
+	}
+}
+
+// TestAddingBackARemovedProjectWithAnotherSpellingKeepsItsIDAndSettings: a
+// workspace file can list a project with a non-canonical spelling (an older
+// file, or a client that posted the path as typed). Removing it and adding it
+// back through the clean spelling restores its id and settings and drops the
+// record, rather than minting a second id and leaving a stale removal.
+func TestAddingBackARemovedProjectWithAnotherSpellingKeepsItsIDAndSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	legacy := `{"version":12,"projects":["/home/u/repo/"],` +
+		`"projectIdentities":[{"id":"pid-1","root":"/home/u/repo/"}],` +
+		`"projectSettings":{"/home/u/repo/":{"workspace":"svc@2"}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorkspace(path)
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RemoveProject("/home/u/repo"); err != nil {
+		t.Fatalf("RemoveProject: %v", err)
+	}
+	if got := w.Projects(); len(got) != 0 {
+		t.Fatalf("project still listed: %v", got)
+	}
+	if got := w.RemovedProjects(); len(got) != 1 || got[0].ID != "pid-1" {
+		t.Fatalf("removed record = %+v", got)
+	}
+	if err := w.AddProject("/home/u/repo"); err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+	if got, ok := w.ProjectID("/home/u/repo"); !ok || got != "pid-1" {
+		t.Fatalf("restored id = (%q, %v), want pid-1", got, ok)
+	}
+	if ps := w.ProjectSettingsFor("/home/u/repo"); ps.Workspace != "svc@2" {
+		t.Fatalf("restored settings = %+v", ps)
+	}
+	if got := w.RemovedProjects(); len(got) != 0 {
+		t.Fatalf("added-back project is still recorded as removed: %+v", got)
+	}
+	reloaded := NewWorkspace(path)
+	if _, err := reloaded.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := reloaded.ProjectID("/home/u/repo"); !ok || got != "pid-1" {
+		t.Fatalf("id after restart = (%q, %v), want pid-1", got, ok)
+	}
+	if got := reloaded.RemovedProjects(); len(got) != 0 {
+		t.Fatalf("removed record after restart = %+v", got)
+	}
+}
+
+// TestLoadingDropsARemovedRecordForAListedRootSpelledDifferently: a root that
+// is both listed and removed is listed, whatever spelling either side carries.
+func TestLoadingDropsARemovedRecordForAListedRootSpelledDifferently(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	file := `{"version":12,"projects":["/home/u/repo/"],` +
+		`"projectIdentities":[{"id":"pid-1","root":"/home/u/repo/"}],` +
+		`"removedProjects":[{"root":"/home/u/repo","id":"pid-old","removedAt":"2026-12-01T00:00:00Z"}]}`
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorkspace(path)
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Projects(); len(got) != 1 || filepath.Clean(got[0]) != "/home/u/repo" {
+		t.Fatalf("projects = %v, want the listed root", got)
+	}
+	if got := w.RemovedProjects(); len(got) != 0 {
+		t.Fatalf("stale removal record survived the load: %+v", got)
+	}
+	if got, ok := w.ProjectID("/home/u/repo/"); !ok || got != "pid-1" {
+		t.Fatalf("listed project identity = (%q, %v)", got, ok)
 	}
 }

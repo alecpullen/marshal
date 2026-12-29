@@ -1077,6 +1077,40 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
        _projectOfAgent = projectOfAgent,
        _now = now ?? DateTime.now;
 
+  /// A model holding fixture state for screen tests and the gallery.
+  factory ProjectModel.fixture({
+    required String root,
+    required String name,
+    ProjectHealthView? health,
+    Map<String, dynamic>? trustReview,
+    List<HookInfo>? trustHooks,
+    bool trustBusy = false,
+    String? trustError,
+    String? healthError,
+    bool healthLoading = false,
+    DateTime Function()? now,
+  }) {
+    final model = ProjectModel(
+      root: root,
+      name: name,
+      read: () async => ProjectSettingsVersion(
+        settings: const ProjectSettings(intake: ProjectIntake()),
+        etag: '',
+      ),
+      write: (settings, etag) async =>
+          ProjectSettingsVersion(settings: settings, etag: etag ?? ''),
+      now: now,
+    );
+    model._health = health;
+    model._trustReview = trustReview;
+    model._trustHooks = trustHooks ?? const [];
+    model._trustBusy = trustBusy;
+    model._trustError = trustError;
+    model._healthError = healthError;
+    model._healthLoading = healthLoading;
+    return model;
+  }
+
   /// The project's root, its id everywhere else in the app.
   final String root;
 
@@ -1668,7 +1702,9 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     final write = _writeTrust;
     final review = _trustReview;
     if (write == null || review == null || _trustBusy) return;
-    final project = review['project'] is String ? review['project'] as String : '';
+    final project = review['project'] is String
+        ? review['project'] as String
+        : '';
     final daemon = review['daemon'] is String ? review['daemon'] as String : '';
     final fingerprint = review['fingerprint'] is String
         ? review['fingerprint'] as String

@@ -175,12 +175,46 @@ func (h *Host) AcceptProjectTrustWithHooks(ctx context.Context, reviewed string,
 		return accept(ctx, reviewed, trust.Decision(decision))
 	}
 	if err := validateHookSelections(trustHooks, selections); err != nil {
+		if errors.Is(err, errHookSelectionStale) {
+			// The review moved since it was displayed: record nothing and
+			// answer the same Changed contract with refreshed hooks as the
+			// project-child path, so the client re-renders the new review.
+			return acpwire.TrustAcceptResult{Status: h.refreshedTrustStatus(ctx, trustHooks), Changed: true}, nil
+		}
 		return acpwire.TrustAcceptResult{}, err
 	}
 	if acceptHooks == nil {
 		return acpwire.TrustAcceptResult{}, errNoProjectTrust
 	}
 	return acceptHooks(ctx, reviewed, trust.Decision(decision), selections)
+}
+
+// refreshedTrustStatus builds the current folder status with its executable
+// hooks for a changed-review answer. A folder read failure leaves the folder
+// fields empty rather than inventing trust; the hook list still refreshes.
+func (h *Host) refreshedTrustStatus(ctx context.Context, trustHooks func() ([]acpwire.HookInfo, error)) acpwire.TrustStatus {
+	status := acpwire.TrustStatus{}
+	if read := h.projectTrustReader(); read != nil {
+		if s, err := read(ctx); err == nil {
+			status = s
+		}
+	}
+	if trustHooks != nil {
+		hooks, herr := trustHooks()
+		if herr != nil {
+			status.Hooks = []acpwire.HookInfo{{State: "unavailable", Reason: herr.Error()}}
+		} else {
+			status.Hooks = hooks
+		}
+	}
+	return status
+}
+
+// projectTrustReader returns the session's project trust reader, if wired.
+func (h *Host) projectTrustReader() func(context.Context) (acpwire.TrustStatus, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.deps.ProjectTrust
 }
 
 // DecideTrust records the user's trust decision for dir. Only the directory

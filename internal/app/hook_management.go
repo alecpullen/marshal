@@ -49,6 +49,13 @@ type hookContext struct {
 	store     *trust.Store
 	native    []hooks.Native
 	depthBase string
+	// fromRuntime marks a context built from a Runtime; the runtime-owned
+	// configuration and hook gate below are snapshotted under rt.mu once, so
+	// a concurrent config reload or session swap cannot race this call into
+	// reading a retired gate, config or state.
+	fromRuntime bool
+	rtGate      *HookGate
+	rtConfig    config.Config
 }
 
 // resolveHookContext builds the management context for rt, or a headless host
@@ -61,7 +68,6 @@ func resolveHookContext(rt *Runtime) (*hookContext, error) {
 		ctx.homeDir = rt.HomeDir
 		ctx.root = trust.Canonicalize(rt.WorkingDir)
 		ctx.execRoot = ctx.root
-		ctx.dataDir = rt.DataDir
 		if ctx.homeDir == "" {
 			home, err := os.UserHomeDir()
 			if err != nil {
@@ -69,10 +75,20 @@ func resolveHookContext(rt *Runtime) (*hookContext, error) {
 			}
 			ctx.homeDir = home
 		}
-		if ctx.dataDir == "" {
-			ctx.dataDir = config.DataDir(ctx.homeDir)
+		ctx.dataDir = rt.hookDataDir()
+		rt.mu.Lock()
+		state := rt.State
+		cfg := rt.Config
+		var rtGate *HookGate
+		if rt.HookGate != nil {
+			cp := *rt.HookGate
+			rtGate = &cp
 		}
-		ctx.state = rt.currentState()
+		rt.mu.Unlock()
+		ctx.fromRuntime = true
+		ctx.rtGate = rtGate
+		ctx.rtConfig = cfg
+		ctx.state = state
 		if ctx.state != nil {
 			if ws := ctx.state.EnsureWorkspaceRoot(); ws.ActiveRoot != "" {
 				ctx.execRoot = trust.Canonicalize(ws.ActiveRoot)
@@ -118,6 +134,15 @@ func resolveHookContext(rt *Runtime) (*hookContext, error) {
 	return ctx, nil
 }
 
+// hookDataDir is the one data directory the runtime's trust and hook state use.
+// An explicit Runtime.DataDir wins; otherwise the configured home-based path.
+func (rt *Runtime) hookDataDir() string {
+	if rt != nil && rt.DataDir != "" {
+		return rt.DataDir
+	}
+	return config.DataDir(rt.HomeDir)
+}
+
 // loadHookLayers reads global and project hook definitions without consulting
 // or writing trust. Trust is applied separately as the bool passed to Resolve.
 func loadHookLayers(home, root string) ([]config.HookLayer, error) {
@@ -138,8 +163,8 @@ func loadHookLayers(home, root string) ([]config.HookLayer, error) {
 // the same sandbox, policy and trust rules.
 func (c *hookContext) gate() *HookGate {
 	var g *HookGate
-	if c.runtime != nil && c.runtime.HookGate != nil {
-		cp := *c.runtime.HookGate
+	if c.rtGate != nil {
+		cp := *c.rtGate
 		g = &cp
 	} else {
 		g = &HookGate{}
@@ -147,8 +172,8 @@ func (c *hookContext) gate() *HookGate {
 	g.Root = c.root
 	g.Store = c.store
 	g.State = c.state
-	if c.runtime != nil {
-		g.RequiredBackend = hookBackendName(c.runtime.Config)
+	if c.fromRuntime {
+		g.RequiredBackend = hookBackendName(c.rtConfig)
 	}
 	layers := c.layers
 	root := c.root
@@ -183,10 +208,10 @@ func (c *hookContext) ensureExecAuth(g *HookGate) error {
 		return nil
 	}
 	cfg := config.Default()
-	if c.runtime != nil {
-		cfg = c.runtime.Config
+	if c.fromRuntime {
+		cfg = c.rtConfig
 	}
-	if c.runtime == nil {
+	if !c.fromRuntime {
 		loaded, _, err := config.LoadWithLayers(config.LoadOptions{
 			HomeDir: c.homeDir, WorkingDir: c.root,
 			TrustResolver: trust.FixedResolver{Decision: trust.DecisionTrustSession},
@@ -256,8 +281,11 @@ func (c *hookContext) refresh() error {
 		return err
 	}
 	c.layers = layers
-	if c.runtime != nil && c.runtime.State != nil {
-		c.trusted = c.runtime.State.Trusted()
+	if c.runtime != nil {
+		if st := c.runtime.currentState(); st != nil {
+			c.state = st
+			c.trusted = st.Trusted()
+		}
 	}
 	return nil
 }
@@ -368,9 +396,6 @@ func hookInfoState(entry hooks.Entry, evStatus string, trusted bool) string {
 }
 
 func approvalWord(entry hooks.Entry, evStatus string, prior trust.HookReview) string {
-	if entry.Source == "builtin" {
-		return "native"
-	}
 	switch evStatus {
 	case HookStatusPending:
 		return "pending"
@@ -405,6 +430,7 @@ func (c *hookContext) buildHookInfo(g *HookGate, entry hooks.Entry, item *HookRe
 	}
 	if entry.Source == "builtin" {
 		info.Fingerprint = entry.Fingerprint
+		info.Approval = "native"
 	}
 	if entry.Source == "builtin" {
 		info.Behaviour = "native"
@@ -972,18 +998,18 @@ func (c *hookContext) validateAction(ctx context.Context, req acpwire.HooksReque
 	if source != "" && source != "global" && source != "project" && source != "builtin" {
 		problems = append(problems, fmt.Sprintf("unknown scope %q", source))
 	}
+	effectiveSource := source
+	if effectiveSource == "" && req.Definition != nil {
+		effectiveSource = "project"
+	}
 	if req.Definition != nil {
-		defSource := source
-		if defSource == "" {
-			defSource = "project"
-		}
-		if defSource == "global" || defSource == "project" || defSource == "builtin" {
+		if effectiveSource == "global" || effectiveSource == "project" || effectiveSource == "builtin" {
 			def := wireToConfigDef(*req.Definition)
-			layer := config.HookLayer{Source: defSource, Entries: []config.HookDefinition{def}}
+			layer := config.HookLayer{Source: effectiveSource, Entries: []config.HookDefinition{def}}
 			problems = append(problems, config.ValidateHooks(layer)...)
 		}
 	}
-	if source == "project" {
+	if effectiveSource == "project" {
 		if req.Visibility != "" {
 			problems = append(problems, "hooks.visibility is user-global only")
 		}
@@ -1244,7 +1270,7 @@ func (c *hookContext) reviewAction(ctx context.Context, req acpwire.HooksRequest
 	selected, err := selectReviewItems(items, req.HookSelections)
 	if err != nil {
 		code := "invalid"
-		if strings.Contains(err.Error(), "changed since") {
+		if errors.Is(err, errHookSelectionStale) {
 			code = "changed"
 		}
 		return hookErrReply(code, err.Error()), nil
@@ -1714,8 +1740,11 @@ func AcceptProjectHookTrustAt(root, dataDir, reviewed string, decision trust.Dec
 	}
 	if decision == trust.DecisionDontTrust {
 		if len(selected) > 0 {
-			if err := g.Decide(selected, true); err != nil {
-				return failed(err)
+			hookWriteMu.Lock()
+			derr := g.Decide(selected, true)
+			hookWriteMu.Unlock()
+			if derr != nil {
+				return failed(derr)
 			}
 		}
 		status, err := ProjectHookTrustAt(root, dataDir)
@@ -1753,8 +1782,11 @@ func AcceptProjectHookTrustAt(root, dataDir, reviewed string, decision trust.Dec
 			result.Changed = true
 			return result, nil
 		}
-		if err := freshGate.Decide(freshSelected, true); err != nil {
-			return result, err
+		hookWriteMu.Lock()
+		derr := freshGate.Decide(freshSelected, true)
+		hookWriteMu.Unlock()
+		if derr != nil {
+			return result, derr
 		}
 	}
 	refreshed, herr := ProjectHookTrustAt(root, dataDir)
@@ -1787,7 +1819,10 @@ func (rt *Runtime) applyTrustWithHooks(ctx context.Context, decision trust.Decis
 	g := c.gate()
 	permanent := decision != trust.DecisionTrustSession
 	if len(selections) > 0 {
-		if err := c.applyHookSelections(g, selections, permanent); err != nil {
+		hookWriteMu.Lock()
+		err := c.applyHookSelections(g, selections, permanent)
+		hookWriteMu.Unlock()
+		if err != nil {
 			return err
 		}
 	}
@@ -1813,7 +1848,7 @@ func (rt *Runtime) acceptProjectTrustWithHooks(ctx context.Context, reviewed str
 		// Selection-free requests keep the legacy behaviour exactly: hook
 		// discovery does not run, so an unparseable config cannot turn a
 		// decline into a discovery error.
-		store := trust.NewStore(config.DataDir(rt.HomeDir))
+		store := trust.NewStore(rt.hookDataDir())
 		if decision == trust.DecisionDontTrust {
 			status, err := rt.projectTrustStatus(ctx)
 			return acpwire.TrustAcceptResult{Status: status}, err
@@ -1847,14 +1882,17 @@ func (rt *Runtime) acceptProjectTrustWithHooks(ctx context.Context, reviewed str
 	}
 	if decision == trust.DecisionDontTrust {
 		if len(selected) > 0 {
-			if err := g.Decide(selected, true); err != nil {
-				return acpwire.TrustAcceptResult{}, err
+			hookWriteMu.Lock()
+			derr := g.Decide(selected, true)
+			hookWriteMu.Unlock()
+			if derr != nil {
+				return acpwire.TrustAcceptResult{}, derr
 			}
 		}
 		status, err := rt.projectTrustStatusWithHooks(ctx)
 		return acpwire.TrustAcceptResult{Status: status}, err
 	}
-	store := trust.NewStore(config.DataDir(rt.HomeDir))
+	store := trust.NewStore(rt.hookDataDir())
 	after, err := trust.Accept(store, rt.WorkingDir, reviewed)
 	result := acpwire.TrustAcceptResult{Status: trustStatusWire(after)}
 	if errors.Is(err, trust.ErrReviewChanged) {
@@ -1887,8 +1925,11 @@ func (rt *Runtime) acceptProjectTrustWithHooks(ctx context.Context, reviewed str
 			}
 			return result, nil
 		}
-		if err := freshGate.Decide(freshSelected, true); err != nil {
-			return result, err
+		hookWriteMu.Lock()
+		derr := freshGate.Decide(freshSelected, true)
+		hookWriteMu.Unlock()
+		if derr != nil {
+			return result, derr
 		}
 	}
 	if err := rt.putTrustInForce(ctx); err != nil {

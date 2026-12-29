@@ -50,7 +50,7 @@ func (rt *Runtime) applyClientTrust(ctx context.Context, decision trust.Decision
 	if decision == trust.DecisionTrustPermanent {
 		abs := trust.Canonicalize(rt.WorkingDir)
 		hash, _ := trust.ConfigHashFor(rt.WorkingDir)
-		if err := trust.NewStore(config.DataDir(rt.HomeDir)).SetTrust(abs, true, hash); err != nil {
+		if err := trust.NewStore(rt.hookDataDir()).SetTrust(abs, true, hash); err != nil {
 			return rt.trustNotApplied(fmt.Errorf("record the trust: %w", err))
 		}
 	}
@@ -72,7 +72,7 @@ func (rt *Runtime) applyClientTrust(ctx context.Context, decision trust.Decision
 // returned rather than reported as "untrusted": the caller shows it as
 // unavailable, which is the truth.
 func (rt *Runtime) projectTrustStatus(ctx context.Context) (acpwire.TrustStatus, error) {
-	store := trust.NewStore(config.DataDir(rt.HomeDir))
+	store := trust.NewStore(rt.hookDataDir())
 	status, err := trust.StatusFor(store, rt.WorkingDir)
 	if err != nil {
 		return acpwire.TrustStatus{}, err

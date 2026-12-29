@@ -151,6 +151,44 @@ func TestHookTrustDeclineAfterSettled(t *testing.T) {
 	}
 }
 
+func TestHookTrustAcceptStaleSelection(t *testing.T) {
+	dir := t.TempDir()
+	fresh := []acpwire.HookInfo{
+		{Source: "project", ID: "fmt", Fingerprint: "fp-new"},
+	}
+	var accepted int
+	host, sess := New(Deps{
+		State:      trustState(t),
+		TrustHooks: func() ([]acpwire.HookInfo, error) { return fresh, nil },
+		ProjectTrust: func(context.Context) (acpwire.TrustStatus, error) {
+			return acpwire.TrustStatus{Root: dir, Reviewed: "rev-2"}, nil
+		},
+		AcceptWithHooks: func(context.Context, string, trust.Decision, []acpwire.HookSelection) (acpwire.TrustAcceptResult, error) {
+			accepted++
+			return acpwire.TrustAcceptResult{}, nil
+		},
+	})
+	t.Cleanup(sess.Release)
+
+	// A stale fingerprint records nothing and answers Changed with the
+	// refreshed folder status and hook list, as the project-child path does.
+	res, err := host.AcceptProjectTrustWithHooks(context.Background(), dir, acpwire.TrustPermanent, []acpwire.HookSelection{
+		{Source: "project", ID: "fmt", Fingerprint: "fp-old", Decision: "approve"},
+	})
+	if err != nil {
+		t.Fatalf("stale accept = %v", err)
+	}
+	if accepted != 0 {
+		t.Fatalf("stale accept invoked the callback %d times", accepted)
+	}
+	if !res.Changed {
+		t.Fatalf("stale accept Changed = false: %+v", res)
+	}
+	if res.Status.Reviewed != "rev-2" || len(res.Status.Hooks) != 1 || res.Status.Hooks[0].Fingerprint != "fp-new" {
+		t.Fatalf("refreshed status = %+v", res.Status)
+	}
+}
+
 func TestHooksClosed(t *testing.T) {
 	called := false
 	host, sess := New(Deps{

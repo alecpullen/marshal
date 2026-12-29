@@ -475,6 +475,15 @@ func TestHooksValidateSettingsAndOrder(t *testing.T) {
 	if err != nil || sw.ErrorCode != "invalid" {
 		t.Fatalf("project save with master switch = %+v, %v", sw, err)
 	}
+	// A definition with no scope defaults to the project layer, so user-global
+	// settings on the same validate request must be rejected too.
+	defVis, err := rt.manageHooks(ctx, acpwire.HooksRequest{
+		Action: "validate", Visibility: "detailed",
+		Definition: &acpwire.HookDefinition{ID: "fmt", Event: "post_tool_use", Command: "echo fmt"},
+	})
+	if err != nil || defVis.ErrorCode != "invalid" {
+		t.Fatalf("validate project-default definition with visibility = %+v, %v", defVis, err)
+	}
 
 	// An inactive uninspectable hook is never reported as approved.
 	if got := approvalWord(hooksEntryForTest("project"), HookStatusInactive, trust.HookReview{}); got != "unapproved" {
@@ -488,6 +497,25 @@ func TestHooksValidateSettingsAndOrder(t *testing.T) {
 		if ids[i] != want[i] {
 			t.Fatalf("sortTurnIDs = %v, want %v", ids, want)
 		}
+	}
+}
+
+func TestHooksSelectionFreeDeclineIgnoresConfig(t *testing.T) {
+	root, home, dataDir := hookMgmtSetup(t)
+	// A project config that cannot be parsed must not turn a legacy
+	// selection-free decline into a discovery error: no hook discovery runs.
+	writeConfig(t, filepath.Join(root, ".marshal", "config.toml"), "[agent\nbroken toml")
+	rt := hookMgmtRuntime(t, root, home, dataDir, false)
+
+	res, err := rt.acceptProjectTrustWithHooks(context.Background(), "reviewed-rev", trust.DecisionDontTrust, nil)
+	if err != nil {
+		t.Fatalf("selection-free decline = %v", err)
+	}
+	if res.Changed {
+		t.Fatalf("selection-free decline unexpectedly changed: %+v", res)
+	}
+	if res.Status.Trusted {
+		t.Fatalf("decline reported trusted: %+v", res.Status)
 	}
 }
 

@@ -1179,6 +1179,10 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	// daemon_draining rather than reaching a handler that starts a run (durable
 	// restart, plan 2 task 2).
 	h.fenceDrainMethod(srv, acpwire.MethodCommand)
+	// session/hooks can retry a blocked completion, which starts agent work
+	// of its own once the release gate admits execution: fence it by name too
+	// so a retry submitted after a drain cannot start outside the gate.
+	h.fenceDrainMethod(srv, acpwire.MethodHooks)
 
 	// Follow-ups doc item #5: this used to overwrite the manager's
 	// single canceller on every connection, so a turn that outlived a

@@ -22,6 +22,11 @@ func (s *Session) Hooks(ctx context.Context, req acpwire.HooksRequest) (acpwire.
 	return s.manageHooks(ctx, req)
 }
 
+// errHookSelectionStale marks a selection whose hook definition or fingerprint
+// no longer matches the current review. The trust/accept path maps it to the
+// Changed response carrying a refreshed status, like the project-child path.
+var errHookSelectionStale = errors.New("inproc: hook selection stale")
+
 // validateHookSelections checks every displayed selection against the current
 // definitions and fingerprints before anything is recorded. One stale or
 // invalid selection rejects the whole batch, and omitted hooks are never
@@ -58,10 +63,10 @@ func validateHookSelections(trustHooks func() ([]acpwire.HookInfo, error), selec
 		seen[key] = true
 		info, ok := byKey[key]
 		if !ok {
-			return fmt.Errorf("inproc: hook %s:%s is no longer defined", sel.Source, sel.ID)
+			return fmt.Errorf("%w: hook %s:%s is no longer defined", errHookSelectionStale, sel.Source, sel.ID)
 		}
 		if info.Fingerprint == "" || info.Fingerprint != sel.Fingerprint {
-			return fmt.Errorf("inproc: hook %s:%s changed since it was reviewed", sel.Source, sel.ID)
+			return fmt.Errorf("%w: hook %s:%s changed since it was reviewed", errHookSelectionStale, sel.Source, sel.ID)
 		}
 	}
 	return nil

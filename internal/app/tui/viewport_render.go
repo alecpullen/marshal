@@ -216,6 +216,12 @@ func (m *Model) refreshViewport() {
 			addBlock(blockKey{node: wireID(w)}, out, m.blockTarget(w), subs)
 			nextTight = false // never leaks onto a later block, even if this one was empty
 		}
+		// The hook projection of a turn travels on the turn root and is
+		// rendered beside the answer, keyed by the turn's stable ID so it
+		// survives redraws even when the turn has no final node.
+		if hb := m.renderHookBlock(turn, width); hb != "" {
+			addBlock(blockKey{name: "hooks:" + turn.ID}, hb, nil, nil)
+		}
 	}
 	if facts.reconnect != "" {
 		addBlock(blockKey{name: "reconnect"}, renderReconnectNotice(facts.reconnect, m.activeSpinnerFrame(acpwire.ActivityReconnecting), width), nil, nil)
@@ -604,7 +610,10 @@ func (m *Model) contentSignature(roots []string, facts viewFacts, width int, the
 				live = true
 			}
 		}
+		fmt.Fprintf(h, "hk%s|%t|%t|%t|%s|", turn.ID, m.hookTurnExpanded(turn.ID),
+			m.hookFocusTurn == turn.ID, m.hookRetryPending[turn.ID], hookTurnSignature(turn))
 	}
+	fmt.Fprintf(h, "hv%s|hf%s|%d|", m.hookVisibilityOrNormal(), m.hookFocusTurn, m.hookFocusAction)
 	// Entries for nodes that are gone must be pruned, so their count counts.
 	fmt.Fprintf(h, "ro%d|rr%d|cl%d|", len(m.regionOffset), len(m.regionRows), len(m.callers))
 	if live {

@@ -124,18 +124,40 @@ class HooksModel extends ChangeNotifier {
       _listing?.blockedCompletion ??
       _detail?.blockedCompletion;
 
+  /// A request from a transcript widget for the Hooks pane to open (and,
+  /// when [id] is set, show that hook). The screen listens and opens the pane,
+  /// which consumes this with [clearOpenRequest].
+  ({String? source, String? id})? _openRequest;
+  int _openGeneration = 0;
+
+  ({String? source, String? id})? get openRequest => _openRequest;
+
+  /// Bumped on every [requestOpen], so a pane already on screen can tell a
+  /// fresh request from the one it consumed.
+  int get openGeneration => _openGeneration;
+
+  void requestOpen({String? source, String? id}) {
+    _openRequest = (source: source, id: id);
+    _openGeneration++;
+    _notify();
+  }
+
+  void clearOpenRequest() {
+    _openRequest = null;
+  }
+
   /// Sends one management action. A second call while one is in flight is
   /// ignored, and an answer after [dispose] changes nothing and notifies
   /// nobody.
   Future<void> send(HooksRequest request) async {
     if (_busy || _disposed) return;
+    final client = _client;
+    if (client == null) return;
     if (_stale && _hookWrites.contains(request.action)) {
       _error = 'The hooks changed. Refresh before changing them.';
       _notify();
       return;
     }
-    final client = _client;
-    if (client == null) return;
     final prepared = _prepare(request);
     _busy = true;
     _error = null;
@@ -221,7 +243,10 @@ class HooksModel extends ChangeNotifier {
     _error = null;
     _errorCode = null;
     _unavailable = false;
-    _stale = false;
+    // Only a list replaces the authoritative view, so only a list lifts the
+    // stale gate. A successful inspect or preview leaves writes inhibited
+    // until the list itself is refreshed.
+    if (action == 'list') _stale = false;
     switch (action) {
       case 'list':
       case 'save':
@@ -253,16 +278,44 @@ class HooksModel extends ChangeNotifier {
             );
           }
         }
+      case 'retry':
+        _result = reply;
+        // A retry that no longer reports a blocked completion cleared it: the
+        // listing and detail copies must not keep the old card alive through
+        // the getter's fallback.
+        if (reply.blockedCompletion == null) {
+          if (_listing != null) {
+            _listing = _copy(_listing!, clearBlocked: true);
+          }
+          if (_detail != null) {
+            _detail = _copy(_detail!, clearBlocked: true);
+          }
+        }
       case 'preview':
       case 'test':
       case 'activity':
-      case 'retry':
         _result = reply;
       default:
         if (reply.items != null) _listing = reply;
         if (reply.result != null) _result = reply;
     }
   }
+
+  static HooksReply _copy(HooksReply reply, {bool clearBlocked = false}) =>
+      HooksReply(
+        revision: reply.revision,
+        visibility: reply.visibility,
+        errorCode: reply.errorCode,
+        reason: reply.reason,
+        enabled: reply.enabled,
+        maxContinuations: reply.maxContinuations,
+        items: reply.items,
+        diagnostics: reply.diagnostics,
+        result: reply.result,
+        activity: reply.activity,
+        totals: reply.totals,
+        blockedCompletion: clearBlocked ? null : reply.blockedCompletion,
+      );
 
   /// Fills the current revision on writes and the blocked turn on retry.
   HooksRequest _prepare(HooksRequest request) {

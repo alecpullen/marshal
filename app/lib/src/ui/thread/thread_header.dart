@@ -285,7 +285,10 @@ class ThreadHeader extends StatelessWidget {
       _handToFactory(),
       const SizedBox(width: Space.s6),
     ],
-    if (onHooks != null) ...[
+    // On the narrow layout the Hooks action is an item of the menu, for the
+    // same reason as the detail level: the bar's second row would wrap and
+    // push the thread's strip and composer out of the window.
+    if (onHooks != null && !narrow) ...[
       Btn(
         hooksReviewCount > 0 ? 'Hooks · $hooksReviewCount review' : 'Hooks',
         onTap: onHooks,
@@ -306,9 +309,18 @@ class ThreadHeader extends StatelessWidget {
         onCancelSubagent != null ||
         onDelete != null ||
         (thread.planning && narrow) ||
+        (onHooks != null && narrow) ||
         (inBar && narrow && onDensityChanged != null))
       Menu(
         choices: [
+          if (onHooks != null && narrow)
+            MenuChoice(
+              hooksReviewCount > 0
+                  ? 'Hooks · $hooksReviewCount review'
+                  : 'Hooks',
+              'Review, edit and manage hooks',
+              onSelect: onHooks!,
+            ),
           if (inBar && narrow && onDensityChanged != null)
             for (final level in Density.values)
               MenuChoice(

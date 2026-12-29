@@ -144,6 +144,109 @@ void main() {
   });
 
   test(
+    'a successful inspect or preview does not lift the stale gate',
+    () async {
+      final (bridge, client) = await newBridge();
+      final model = HooksModel(client, 'a-1');
+      addTearDown(model.dispose);
+
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(_listReply(revision: 'r1', items: [_hook()])),
+      );
+      await model.list();
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r2',
+          'errorCode': 'changed',
+          'reason': 'hook configuration changed since it was read',
+        }),
+      );
+      await model.list();
+      expect(model.stale, isTrue);
+
+      // A read succeeds, but the listing it was made against is still stale.
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'revision': 'r2',
+          'enabled': true,
+          'maxContinuations': 1,
+          'items': [_hook(state: 'enabled')],
+        }),
+      );
+      await model.inspect('project', 'fmt');
+      expect(model.error, isNull);
+      expect(model.stale, isTrue);
+
+      final before = bridge.requests.length;
+      await model.toggle(source: 'project', id: 'fmt', enabled: true);
+      expect(bridge.requests, hasLength(before));
+      expect(model.stale, isTrue);
+
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(
+          _listReply(
+            revision: 'r2',
+            items: [_hook(state: 'enabled')],
+          ),
+        ),
+      );
+      await model.list();
+      expect(model.stale, isFalse);
+    },
+  );
+
+  test(
+    'a successful retry that clears the block removes the blocked card',
+    () async {
+      final (bridge, client) = await newBridge();
+      final model = HooksModel(client, 'a-1');
+      addTearDown(model.dispose);
+
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(
+          _listReply(
+            blocked: {
+              'turnId': 'turn-4',
+              'cause': 'hook blocked completion',
+              'changesKnown': true,
+              'canRetry': true,
+            },
+          ),
+        ),
+      );
+      await model.list();
+      expect(model.blockedCompletion, isNotNull);
+
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r2',
+          'items': [_hook(state: 'enabled')],
+        }),
+      );
+      await model.retry(turnID: 'turn-4');
+
+      expect(model.error, isNull);
+      expect(model.blockedCompletion, isNull);
+    },
+  );
+
+  test(
     'a stale list after changed prevents a toggle until refreshed',
     () async {
       final (bridge, client) = await newBridge();
@@ -370,7 +473,7 @@ void main() {
     ProjectModel model({
       required Future<Map<String, dynamic>> Function() read,
       required Future<Map<String, dynamic>> Function(HookTrustDecision) write,
-      Future<void> Function()? readHealth,
+      Future<ProjectHealth> Function()? readHealth,
     }) => ProjectModel(
       root: '/home/u/alpha',
       name: 'alpha',
@@ -380,13 +483,15 @@ void main() {
       ),
       write: (settings, etag) async =>
           ProjectSettingsVersion(settings: settings, etag: 'v2'),
-      readHealth: () async => ProjectHealth.fromJson({
-        'gateRunnable': 'yes',
-        'mirrorFresh': <Object?>[],
-        'orphanWorktrees': <Object?>[],
-        'trust': 'trusted',
-        'verify': {'build': '', 'test': ''},
-      }),
+      readHealth:
+          readHealth ??
+          () async => ProjectHealth.fromJson({
+            'gateRunnable': 'yes',
+            'mirrorFresh': <Object?>[],
+            'orphanWorktrees': <Object?>[],
+            'trust': 'trusted',
+            'verify': {'build': '', 'test': ''},
+          }),
       readTrust: read,
       writeTrust: write,
     );
@@ -394,15 +499,12 @@ void main() {
     test('a permanent subset sends one approval and one explicit decline with both fingerprints', () async {
       final sent = <HookTrustDecision>[];
       var healthReads = 0;
-      final m = ProjectModel(
-        root: '/home/u/alpha',
-        name: 'alpha',
-        read: () async => ProjectSettingsVersion(
-          settings: const ProjectSettings(intake: ProjectIntake()),
-          etag: 'v1',
-        ),
-        write: (settings, etag) async =>
-            ProjectSettingsVersion(settings: settings, etag: 'v2'),
+      final m = model(
+        read: () async => review(),
+        write: (answer) async {
+          sent.add(answer);
+          return review(fingerprint: 'fp-next', state: 'trusted');
+        },
         readHealth: () async {
           healthReads++;
           return ProjectHealth.fromJson({
@@ -412,11 +514,6 @@ void main() {
             'trust': 'trusted',
             'verify': {'build': '', 'test': ''},
           });
-        },
-        readTrust: () async => review(),
-        writeTrust: (answer) async {
-          sent.add(answer);
-          return review(fingerprint: 'fp-next', state: 'trusted');
         },
       );
       addTearDown(m.dispose);
@@ -505,9 +602,60 @@ void main() {
 
         expect(m.trustReview!['fingerprint'], 'fp-2');
         expect(m.trustHooks.single.fingerprint, 'fp-new');
-        expect(m.trustError, contains('choose again'));
+        expect(m.trustReview!['stale'], isTrue);
+        expect(m.trustError, isNotNull);
       },
     );
+
+    test('a decision before the review is read sends nothing', () async {
+      final sent = <HookTrustDecision>[];
+      final m = model(
+        read: () async => review(),
+        write: (answer) async {
+          sent.add(answer);
+          return review();
+        },
+      );
+      addTearDown(m.dispose);
+
+      await m.decideTrust(true, const []);
+      expect(sent, isEmpty);
+      expect(m.trustError, isNull);
+    });
+
+    test('a second decision while one is in flight is ignored', () async {
+      final sent = <HookTrustDecision>[];
+      final m = model(
+        read: () async => review(),
+        write: (answer) async {
+          sent.add(answer);
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          return review();
+        },
+      );
+      addTearDown(m.dispose);
+
+      await m.loadTrust();
+      final first = m.decideTrust(true, const []);
+      final second = m.decideTrust(true, const []);
+      expect(m.trustBusy, isTrue);
+      await Future.wait([first, second]);
+      expect(sent, hasLength(1));
+      expect(m.trustBusy, isFalse);
+    });
+
+    test('a review read failure is absorbed into trustError', () async {
+      final m = model(
+        read: () async => throw BridgeFailure(500, '{"error":"store locked"}'),
+        write: (answer) async => review(),
+      );
+      addTearDown(m.dispose);
+
+      await m.loadTrust();
+      expect(m.trustError, 'store locked');
+      expect(m.trustReview, isNull);
+      expect(m.trustBusy, isFalse);
+    });
 
     test('a write failure is absorbed into trustError', () async {
       final m = model(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -25,6 +26,7 @@ Map<String, dynamic> _hookJson({
   String source = 'project',
   String id = 'fmt',
   String name = 'Format Go files',
+  String description = '',
   String state = 'enabled',
   String event = 'post_tool_use',
   String command = '.marshal/hooks/fmt.sh',
@@ -32,6 +34,7 @@ Map<String, dynamic> _hookJson({
   Map<String, dynamic>? previous,
   String? scriptDiff,
   String approval = 'approved',
+  bool enabled = true,
 }) => {
   'source': source,
   'id': id,
@@ -61,13 +64,14 @@ Map<String, dynamic> _hookJson({
   'definition': {
     'id': id,
     'name': name,
+    if (description.isNotEmpty) 'description': description,
     'event': event,
     'matcher': 'file.edit|file.write',
     'command': command,
     'dataAccess': 'summary',
     'onError': 'warn',
     'timeoutMs': 3000,
-    'enabled': true,
+    'enabled': enabled,
   },
   'previous': ?previous,
 };
@@ -106,15 +110,21 @@ HookInfo _hook({
   String event = 'post_tool_use',
   String command = '.marshal/hooks/fmt.sh',
   String approval = 'approved',
+  String? fingerprint,
+  String description = '',
+  bool enabled = true,
 }) => HookInfo.fromJson(
   _hookJson(
     source: source,
     id: id,
     name: name,
+    description: description,
     state: state,
     event: event,
     command: command,
     approval: approval,
+    fingerprint: fingerprint,
+    enabled: enabled,
   ),
 );
 
@@ -159,8 +169,8 @@ void main() {
       'hasConfig': true,
       'fingerprint': 'fp-1',
       'files': [
-        {'path': 'AGENTS.md', 'digest': 'a'},
-        {'path': '.marshal/config.toml', 'digest': 'b'},
+        {'path': 'AGENTS.md', 'kind': 'config', 'sha256': 'a'},
+        {'path': '.marshal/config.toml', 'kind': 'config', 'sha256': 'b'},
       ],
       'hooks': [for (final hook in hooks) hook.toJson()],
     },
@@ -201,7 +211,7 @@ void main() {
             'fingerprint': 'fp-2',
             'stale': true,
             'files': [
-              {'path': 'AGENTS.md', 'digest': 'changed'},
+              {'path': 'AGENTS.md', 'kind': 'config', 'sha256': 'changed'},
             ],
             'hooks': [
               _hookJson(
@@ -303,7 +313,7 @@ void main() {
         'hasConfig': true,
         'fingerprint': 'fp-1',
         'files': [
-          {'path': 'AGENTS.md', 'digest': 'a'},
+          {'path': 'AGENTS.md', 'kind': 'config', 'sha256': 'a'},
         ],
         'hooks': <Object?>[],
       },
@@ -660,10 +670,17 @@ void main() {
       ],
     });
 
+    final models = <HooksModel>[];
+    addTearDown(() {
+      for (final model in models) {
+        model.dispose();
+      }
+    });
     Future<void> render(String visibility) async {
       final model = HooksModel.fixture(
         listing: _listing(items: const [], visibility: visibility),
       );
+      models.add(model);
       await tester.pumpWidget(
         EmberApp(
           brightness: Brightness.light,
@@ -794,5 +811,553 @@ void main() {
     expect(find.text('Blocked completion'), findsOneWidget);
     expect(find.text('turn is not retryable now'), findsWidgets);
     expect(bridge.requests, hasLength(2));
+  });
+
+  testWidgets(
+    'folder trust shows sha256 digests and skips uninspectable hooks',
+    (tester) async {
+      final sent = <HookTrustDecision>[];
+      final model = trustModel(
+        hooks: [
+          _hook(id: 'fmt', state: 'needs_approval', approval: 'needs review'),
+          _hook(
+            id: 'broken',
+            name: 'Broken hook',
+            state: 'unavailable',
+            approval: 'unavailable',
+            fingerprint: '',
+          ),
+        ],
+        write: (answer) async {
+          sent.add(answer);
+          return {
+            'project': '/home/u/alpha',
+            'daemon': 'unix:/tmp/d.sock',
+            'state': 'trusted',
+            'hasConfig': true,
+            'fingerprint': 'fp-2',
+            'files': <Object?>[],
+            'hooks': <Object?>[],
+          };
+        },
+      );
+      addTearDown(model.dispose);
+      await model.loadTrust();
+      await model.loadHealth();
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: SingleChildScrollView(
+            padding: const EdgeInsets.all(Space.s16),
+            child: HealthTab(model: model),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.textContaining('Kind config'), findsWidgets);
+      expect(find.textContaining('Digest a'), findsOneWidget);
+      expect(find.textContaining('Digest b'), findsOneWidget);
+      expect(find.textContaining('No digest reported'), findsNothing);
+      expect(
+        find.textContaining('Cannot be reviewed from Studio'),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(
+        find.text("Enable this project's executable hooks"),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Enable this project's executable hooks"));
+      await tester.pump();
+      await tester.ensureVisible(find.text('Select all'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Select all'));
+      await tester.pump();
+      await tester.ensureVisible(find.text('Trust permanently'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Trust permanently'));
+      await settleIo(tester);
+
+      expect(sent, hasLength(1));
+      expect(sent.single.hookSelections, hasLength(1));
+      expect(sent.single.hookSelections!.single.id, 'fmt');
+      expect(sent.single.hookSelections!.single.decision, 'approve');
+    },
+  );
+
+  testWidgets(
+    'a refreshed review with a changed hook fingerprint resets choices',
+    (tester) async {
+      var hookFingerprint = 'fp-old';
+      final model = ProjectModel(
+        root: '/home/u/alpha',
+        name: 'alpha',
+        read: () async => const ProjectSettingsVersion(
+          settings: ProjectSettings(intake: ProjectIntake()),
+          etag: 'v1',
+        ),
+        write: (settings, etag) async =>
+            ProjectSettingsVersion(settings: settings, etag: etag ?? 'v1'),
+        now: () => DateTime.utc(2026, 11, 17, 4, 12),
+        readHealth: () async => ProjectHealth.fromJson({
+          'gateRunnable': 'yes',
+          'mirrorFresh': <Object?>[],
+          'orphanWorktrees': <Object?>[],
+          'trust': 'untrusted',
+          'verify': {'build': '', 'test': ''},
+        }),
+        readTrust: () async => {
+          'project': '/home/u/alpha',
+          'daemon': 'unix:/tmp/d.sock',
+          'state': 'untrusted',
+          'hasConfig': true,
+          'fingerprint': 'fp-1',
+          'files': [
+            {'path': 'AGENTS.md', 'kind': 'config', 'sha256': 'a'},
+          ],
+          'hooks': [
+            _hookJson(
+              id: 'fmt',
+              state: 'needs_approval',
+              approval: 'needs review',
+              fingerprint: hookFingerprint,
+            ),
+          ],
+        },
+        writeTrust: (answer) async => {
+          'project': '/home/u/alpha',
+          'daemon': 'unix:/tmp/d.sock',
+          'state': 'trusted',
+          'hasConfig': true,
+          'fingerprint': 'fp-1',
+          'files': <Object?>[],
+          'hooks': <Object?>[],
+        },
+      );
+      addTearDown(model.dispose);
+      await model.loadTrust();
+      await model.loadHealth();
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: SingleChildScrollView(
+            padding: const EdgeInsets.all(Space.s16),
+            child: HealthTab(model: model),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.ensureVisible(
+        find.text("Enable this project's executable hooks"),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Enable this project's executable hooks"));
+      await tester.pump();
+      await tester.ensureVisible(find.text('Select all'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Select all'));
+      await tester.pump();
+      expect(find.text('Select all'), findsOneWidget);
+
+      // Same project fingerprint and state, but the hook's script changed.
+      hookFingerprint = 'fp-new';
+      await model.loadTrust();
+      await tester.pump();
+
+      expect(find.text('Select all'), findsNothing);
+      expect(
+        find.text("Enable this project's executable hooks"),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets('pane shows a denied reason above an existing listing', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson()])),
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'errorCode': 'denied',
+        'reason': 'personal overrides are disabled',
+      }),
+    );
+    unawaited(model.toggle(source: 'project', id: 'fmt', enabled: true));
+    await settleIo(tester);
+
+    expect(find.text('personal overrides are disabled'), findsWidgets);
+    expect(
+      find.textContaining('Hook management is not available'),
+      findsOneWidget,
+    );
+    expect(find.text('Format Go files'), findsOneWidget);
+  });
+
+  testWidgets('bulk decline only touches the hooks the search shows', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(
+        _listReply(
+          items: [
+            _hookJson(
+              id: 'fmt',
+              name: 'Format Go files',
+              state: 'changed',
+              approval: 'needs review',
+              fingerprint: 'fp-fmt',
+            ),
+            _hookJson(
+              id: 'lint',
+              name: 'Lint changed files',
+              state: 'changed',
+              approval: 'needs review',
+              fingerprint: 'fp-lint',
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+
+    await tester.enterText(find.byType(EditableText).first, 'lint');
+    await tester.pump();
+    expect(find.text('Lint changed files'), findsOneWidget);
+    expect(find.text('Format Go files'), findsNothing);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson(id: 'lint')])),
+    );
+    await tester.tap(find.text('Decline all'));
+    await settleIo(tester);
+
+    final body = jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
+    final selections = body['hookSelections'] as List<dynamic>;
+    expect(selections, hasLength(1));
+    final only = selections.single as Map<String, dynamic>;
+    expect(only['id'], 'lint');
+    expect(only['decision'], 'decline');
+  });
+
+  testWidgets('editing a disabled hook preserves its description and state', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    final original = _hookJson(
+      id: 'fmt',
+      name: 'Format Go files',
+      state: 'disabled',
+      description: 'Keeps the tree tidy',
+      enabled: false,
+    );
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [original])),
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [original])),
+    );
+    await tester.tap(find.text('Format Go files'));
+    await settleIo(tester);
+    await tester.tap(find.text('Edit'));
+    await tester.pump();
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [original])),
+    );
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [original])),
+    );
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [original])),
+    );
+    await tester.ensureVisible(find.text('Save hook'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save hook'));
+    await settleIo(tester);
+    await settleIo(tester);
+
+    final writes = [
+      for (final request in bridge.requests)
+        if ((jsonDecode(request.body) as Map<String, dynamic>)['action'] ==
+                'validate' ||
+            (jsonDecode(request.body) as Map<String, dynamic>)['action'] ==
+                'save')
+          jsonDecode(request.body) as Map<String, dynamic>,
+    ];
+    expect(writes.map((w) => w['action']), ['validate', 'save']);
+    for (final write in writes) {
+      final definition = write['definition'] as Map<String, dynamic>;
+      expect(definition['description'], 'Keeps the tree tidy');
+      expect(definition['enabled'], isFalse);
+    }
+    expect(find.text('Save hook'), findsNothing);
+  });
+
+  testWidgets('detail never shows an earlier hook for a different selection', (
+    tester,
+  ) async {
+    final first = _hook(
+      id: 'fmt',
+      name: 'Format Go files',
+      command: '.marshal/hooks/fmt.sh',
+    );
+    final second = _hook(
+      id: 'lint',
+      name: 'Lint changed files',
+      command: '.marshal/hooks/lint.sh',
+    );
+    final model = HooksModel.fixture(
+      listing: _listing(items: [first, second]),
+      detail: HooksReply.fromJson({
+        'revision': 'r-fixture',
+        'visibility': 'normal',
+        'enabled': true,
+        'maxContinuations': 1,
+        'items': [first.toJson()],
+      }),
+    );
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Lint changed files'));
+    await tester.pump();
+
+    expect(find.text('Inspect'), findsOneWidget);
+    expect(find.text('Lint changed files'), findsOneWidget);
+    expect(find.text('Format Go files'), findsNothing);
+    expect(find.textContaining('.marshal/hooks/lint.sh'), findsWidgets);
+  });
+
+  testWidgets('global settings save master, visibility and limit', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson()])),
+    );
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        ..._listReply(items: [_hookJson()]),
+        'visibility': 'detailed',
+      }),
+    );
+    await tester.ensureVisible(find.text('detailed'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('detailed'));
+    await settleIo(tester);
+    var body = jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
+    expect(body['action'], 'save');
+    expect(body['scope'], 'global');
+    expect(body['visibility'], 'detailed');
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        ..._listReply(items: [_hookJson()]),
+        'visibility': 'detailed',
+        'maxContinuations': 3,
+      }),
+    );
+    await tester.ensureVisible(find.text('3'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3'));
+    await settleIo(tester);
+    body = jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
+    expect(body['action'], 'save');
+    expect(body['scope'], 'global');
+    expect(body['maxContinuations'], 3);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        ..._listReply(items: [_hookJson()]),
+        'enabled': false,
+        'visibility': 'detailed',
+        'maxContinuations': 3,
+      }),
+    );
+    await tester.tap(find.byType(Toggle));
+    await settleIo(tester);
+    body = jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
+    expect(body['action'], 'save');
+    expect(body['scope'], 'global');
+    expect(body['enabled'], isFalse);
+  });
+
+  testWidgets('unavailable state names the reason without broken age copy', (
+    tester,
+  ) async {
+    final model = HooksModel.fixture(
+      unavailable: true,
+      error: 'a containerized agent cannot manage hooks',
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      find.text('a containerized agent cannot manage hooks'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('now ago'), findsNothing);
+  });
+
+  testWidgets('a management request selects the named hook', (tester) async {
+    final first = _hook(id: 'fmt', name: 'Format Go files');
+    final second = _hook(
+      id: 'lint',
+      name: 'Lint changed files',
+      command: '.marshal/hooks/lint.sh',
+    );
+    final model = HooksModel.fixture(listing: _listing(items: [first, second]));
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Inspect'), findsNothing);
+    model.requestOpen(source: 'project', id: 'lint');
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Inspect'), findsOneWidget);
+    expect(find.text('Lint changed files'), findsOneWidget);
+
+    model.requestOpen();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Inspect'), findsNothing);
+    expect(find.text('Format Go files'), findsOneWidget);
+  });
+
+  testWidgets('a transcript management link asks for the hooks pane', (
+    tester,
+  ) async {
+    final model = HooksModel.fixture(
+      listing: _listing(
+        items: [_hook(id: 'lint', name: 'Lint changed files')],
+      ),
+    );
+    addTearDown(model.dispose);
+    final turn = WireNode.fromJson({
+      'id': 'turn-4',
+      'kind': 'turn',
+      'children': ['m-1'],
+      'blockedCompletion': {
+        'turnId': 'turn-4',
+        'cause': 'project:lint timed out',
+        'freshness': 'changed',
+        'failed': [
+          {'source': 'project', 'id': 'lint', 'fingerprint': 'fp-1'},
+        ],
+        'changesKnown': true,
+        'canRetry': true,
+      },
+    });
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Padding(
+          padding: const EdgeInsets.all(Space.s16),
+          child: HookTurn(turn: turn, hooks: model),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('View hook'));
+    expect(model.openRequest?.source, 'project');
+    expect(model.openRequest?.id, 'lint');
+
+    await tester.tap(find.text('Manage hooks'));
+    expect(model.openRequest?.id, isNull);
   });
 }

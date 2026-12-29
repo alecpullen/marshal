@@ -23,7 +23,9 @@ matcher = "file.edit|file.write|file.write_patch"
 command = "python3 .marshal/hooks/generated.py"
 timeout_ms = 3000
 enabled = true
-data_access = "summary"
+# Full access is needed to read file.write_patch payloads for their target
+# paths; summary access carries only known path keys, not the patch body.
+data_access = "full"
 on_error = "block"
 
 [[hooks.entries]]
@@ -35,7 +37,9 @@ matcher = "file.edit|file.write|file.write_patch"
 command = "python3 .marshal/hooks/protected.py"
 timeout_ms = 3000
 enabled = true
-data_access = "summary"
+# Full access is needed to read file.write_patch payloads for their target
+# paths; summary access carries only known path keys, not the patch body.
+data_access = "full"
 on_error = "block"
 
 [[hooks.entries]]

@@ -13,7 +13,8 @@ command exits zero for a normal decision (including a valid negative finding)
 and nonzero only for an execution error.
 
 Marshal captures at most 64 KiB of each stream per invocation. Oversized stdout
-is rejected without parsing a prefix; oversized stderr is truncated and marked.
+is rejected without parsing a prefix; oversized stderr is truncated (its
+overflow is recorded internally and never becomes a decision).
 A missing executable, launch failure, timeout, crash, nonzero exit, malformed
 or oversized response and invalid action all follow the entry's `on_error`
 policy (`warn` by default, `block` where allowed).

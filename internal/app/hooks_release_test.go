@@ -223,6 +223,37 @@ func TestHooksReleased(t *testing.T) {
 		}
 	})
 
+	// A reload adopts the rebuilt runner's hook engine onto the live runner.
+	// The route-preset opt-out recorded on the live runner each turn must
+	// still reach that adopted engine rather than staying bound to the rebuilt
+	// runner that never runs a turn.
+	t.Run("route-preset-opt-out-survives-reload", func(t *testing.T) {
+		root, home, dataDir := releaseEnv(t)
+		state := session.New(config.Default(), root, time.Unix(100, 0), session.Persistence{})
+		state.SetTrusted(true)
+		rt, _ := releaseGateRuntime(t, state, root, home, dataDir)
+		live := gateTestRunner(state, &agenttest.ScriptedProvider{})
+		rt.configureHooks(live, hooksReleased)
+
+		// The rebuilt runner a config reload builds before adoption.
+		rebuilt := gateTestRunner(state, &agenttest.ScriptedProvider{})
+		rt.configureHooks(rebuilt, hooksReleased)
+		live.CopyFrom(rebuilt)
+
+		off := false
+		live.SetLegacyRouteGate(&off)
+		eng, err := live.HookEngine(context.Background())
+		if err != nil {
+			t.Fatalf("HookEngine: %v", err)
+		}
+		if entryActive(eng.Catalog, "builtin", "verification-reminder") {
+			t.Fatal("route preset verification_gate = false was lost across reload")
+		}
+		if !entryActive(eng.Catalog, "builtin", "unresolved-verification-failures") {
+			t.Fatal("route preset opt-out disabled the failure check too after reload")
+		}
+	})
+
 	// An old anonymous project hook never launches on the strength of folder
 	// trust alone; it becomes dispatchable only after hook approval.
 	t.Run("anonymous-rewrite-after-approval", func(t *testing.T) {

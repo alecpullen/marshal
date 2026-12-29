@@ -252,6 +252,9 @@ Install them in a repository's `.marshal/` directory, trust the folder, approve
 the entries, then run them with `marshal hooks test <id> --event-file FILE`.
 The two protective pre-tool examples use `on_error = "block"` so a missing
 interpreter, timeout or malformed reply refuses the write instead of failing
-open; the notification marker goes to `$HOME/.local/state/marshal/` rather than
-the workspace, because a `turn_end` write inside the workspace would make its
-own draft stale.
+open. They use `data_access = "full"` because a `file.write_patch` payload
+carries its target paths in the patch body, which `summary` access does not
+include; both scripts parse `File:` headers and unified-diff `---`/`+++` paths
+and refuse a write whose target cannot be resolved. The notification marker
+goes to `$HOME/.local/state/marshal/` rather than the workspace, because a
+`turn_end` write inside the workspace would make its own draft stale.

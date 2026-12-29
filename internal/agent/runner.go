@@ -538,10 +538,13 @@ type Runner struct {
 	hookState    hooks.State
 	hookActivity []hooks.Activity
 	hookLimit    int
-	// legacyRouteGate is the resolved route preset's explicit legacy
+	// legacyRouteGate holds the resolved route preset's explicit legacy
 	// verification_gate preference for this turn, kept below explicit new
-	// hook settings. Nil means the preset said nothing.
-	legacyRouteGate *bool
+	// hook settings. The cell is shared with the hook engine closure built on
+	// this runner, and copyReloadable carries the pointer to the live runner,
+	// so a reload never leaves that closure reading a rebuilt runner's unset
+	// preference. Nil means the preset said nothing.
+	legacyRouteGate *hookRouteGateCell
 	// hookNotes carries harness feedback (diffs, warnings) produced during one
 	// tool call's hook evaluation. It is drained into that call's result.
 	hookNotesMu sync.Mutex
@@ -1137,6 +1140,13 @@ func (r *Runner) copyReloadable(other *Runner) {
 	r.HookRunner = other.HookRunner
 	r.HookEngine = other.HookEngine
 	r.HooksDisabled = other.HooksDisabled
+	// Carry the shared route-gate cell so the engine closure the rebuilt
+	// runner carries reads the preference the live runner records each turn.
+	r.hookMu.Lock()
+	if other.legacyRouteGate != nil {
+		r.legacyRouteGate = other.legacyRouteGate
+	}
+	r.hookMu.Unlock()
 	r.TitleManager = other.TitleManager
 	r.Classifier = other.Classifier
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"marshal/internal/acp/service"
+	"marshal/internal/acpwire"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/trust"
@@ -96,6 +97,20 @@ func TestEmbeddedKeepsSessionHookDecisionsAcrossReload(t *testing.T) {
 	got, ok := rt.State.HookSession().Lookup(key)
 	if !ok || !got.Approved || got.Fingerprint != "fp" {
 		t.Fatalf("session hook decision lost across runtime replacement: %+v (present %v)", got, ok)
+	}
+
+	// A cancelled trust request must not record its selections, matching the
+	// runtime path's context guard.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := embedded.applyTrustWithHooks(cancelled, trust.DecisionTrustPermanent, []acpwire.HookSelection{
+		{Source: "project", ID: "fmt", Fingerprint: "fp", Decision: "approve"},
+	}); err == nil {
+		t.Fatal("applyTrustWithHooks with a cancelled context returned nil")
+	}
+	// A trust decision with no live runtime is an error, not a silent success.
+	if err := (&Embedded{}).applyTrustWithHooks(ctx, trust.DecisionTrustPermanent, nil); err == nil {
+		t.Fatal("applyTrustWithHooks without a runtime returned nil")
 	}
 	if err := embedded.Finish(nil); err != nil {
 		t.Fatalf("Finish: %v", err)

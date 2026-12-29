@@ -285,11 +285,15 @@ func (e *Embedded) SessionDeps(ctx context.Context) service.Deps {
 // before applying the folder decision. A trust with no selections keeps the
 // legacy DecideTrust path.
 func (e *Embedded) applyTrustWithHooks(ctx context.Context, decision trust.Decision, selections []acpwire.HookSelection) error {
-	if e.rt == nil {
-		return nil
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	rt := e.rt
+	if rt == nil {
+		return errors.New("inproc: no active session serves the trust decision")
 	}
 	if len(selections) > 0 {
-		c, err := resolveHookContext(e.rt)
+		c, err := resolveHookContext(rt)
 		if err != nil {
 			return err
 		}

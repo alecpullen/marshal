@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -92,29 +93,67 @@ func (r *Runner) resolveHookEngine(ctx context.Context) (*hooks.Engine, error) {
 	return r.nativeHookEngine(ctx)
 }
 
-// SetLegacyRouteGate records the resolved route preset's explicit legacy
-// verification_gate preference for this turn.
-func (r *Runner) SetLegacyRouteGate(gate *bool) {
-	r.hookMu.Lock()
-	defer r.hookMu.Unlock()
+// hookRouteGateCell is a reload-surviving holder for the resolved route
+// preset's explicit legacy verification_gate preference. The runner's hook
+// engine closure reads it; copyReloadable carries the pointer from the
+// rebuilt runner to the live one, so SetLegacyRouteGate on the live runner is
+// what both see after a config reload.
+type hookRouteGateCell struct {
+	mu   sync.Mutex
+	gate *bool
+}
+
+func (c *hookRouteGateCell) set(gate *bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if gate == nil {
-		r.legacyRouteGate = nil
+		c.gate = nil
 		return
 	}
 	v := *gate
-	r.legacyRouteGate = &v
+	c.gate = &v
+}
+
+func (c *hookRouteGateCell) get() *bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gate == nil {
+		return nil
+	}
+	v := *c.gate
+	return &v
+}
+
+// routeGateCell returns this runner's shared route-gate holder, creating it
+// on first use.
+func (r *Runner) routeGateCell() *hookRouteGateCell {
+	r.hookMu.Lock()
+	defer r.hookMu.Unlock()
+	if r.legacyRouteGate == nil {
+		r.legacyRouteGate = &hookRouteGateCell{}
+	}
+	return r.legacyRouteGate
+}
+
+// SetLegacyRouteGate records the resolved route preset's explicit legacy
+// verification_gate preference for this turn.
+func (r *Runner) SetLegacyRouteGate(gate *bool) {
+	r.routeGateCell().set(gate)
 }
 
 // RouteVerificationGate returns a copy of the resolved route preset's explicit
 // legacy verification_gate preference for the current turn, or nil.
 func (r *Runner) RouteVerificationGate() *bool {
-	r.hookMu.Lock()
-	defer r.hookMu.Unlock()
-	if r.legacyRouteGate == nil {
-		return nil
-	}
-	v := *r.legacyRouteGate
-	return &v
+	return r.routeGateCell().get()
+}
+
+// RouteGateReader returns a stable reader for this runner's legacy route
+// verification_gate preference. It is safe to retain inside a hook engine
+// closure across a config reload: copyReloadable carries the shared cell to
+// the live runner, so a preference the live runner records is what the reader
+// sees.
+func (r *Runner) RouteGateReader() func() *bool {
+	return r.routeGateCell().get
 }
 
 // nativeHookEngine builds the direct-runner engine: compiled built-ins with
@@ -128,9 +167,7 @@ func (r *Runner) nativeHookEngine(ctx context.Context) (*hooks.Engine, error) {
 	if r.State != nil && r.State.WorkingDir != "" {
 		root = r.State.WorkingDir
 	}
-	r.hookMu.Lock()
-	routeGate := r.legacyRouteGate
-	r.hookMu.Unlock()
+	routeGate := r.RouteVerificationGate()
 	var layers []config.HookLayer
 	if routeGate != nil {
 		v := *routeGate

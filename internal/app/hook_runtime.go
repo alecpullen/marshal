@@ -68,7 +68,7 @@ func configureRunnerHooks(r *agent.Runner, enabled bool, baseGate *HookGate, cfg
 		gate.Store = trust.NewStore(dataDir)
 	}
 	home := homeDir
-	gate.RouteGate = r.RouteVerificationGate
+	gate.RouteGate = r.RouteGateReader()
 	gate.Current = func(native []hooks.Native) (hooks.Catalog, error) {
 		return currentHookCatalog(gate, home, native)
 	}

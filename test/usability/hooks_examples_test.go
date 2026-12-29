@@ -261,6 +261,26 @@ func TestHookExamples(t *testing.T) {
 	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision == "block" {
 		t.Fatalf("normal path was blocked: code %d reply %+v", code, reply)
 	}
+	// Envelope patch writes carry their target in the patch body, not in a
+	// path argument; the guard must still see it.
+	generatedPatchEvent := writeHookExampleEvent(t, t.TempDir(), "generated-patch", map[string]any{
+		"event": "pre_tool_use", "tool_name": "file.write_patch",
+		"args": map[string]any{"patch": "File: internal/generated/api.go\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n"},
+	})
+	reply, code, _ = hookExampleReply(t, bin, root, env,
+		"test", "project:deny-generated", "--event-file", generatedPatchEvent)
+	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision != "block" {
+		t.Fatalf("generated patch test = code %d reply %+v", code, reply)
+	}
+	normalPatchEvent := writeHookExampleEvent(t, t.TempDir(), "generated-patch-ok", map[string]any{
+		"event": "pre_tool_use", "tool_name": "file.write_patch",
+		"args": map[string]any{"patch": "File: internal/app/main.go\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n"},
+	})
+	reply, code, _ = hookExampleReply(t, bin, root, env,
+		"test", "project:deny-generated", "--event-file", normalPatchEvent)
+	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision == "block" {
+		t.Fatalf("normal patch was blocked: code %d reply %+v", code, reply)
+	}
 
 	// 3. protected: pre_tool_use denies protected config and symlink escape.
 	protectedEvent := writeHookExampleEvent(t, t.TempDir(), "protected", map[string]any{
@@ -271,6 +291,26 @@ func TestHookExamples(t *testing.T) {
 		"test", "project:protect-config", "--event-file", protectedEvent)
 	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision != "block" {
 		t.Fatalf("protected test = code %d reply %+v", code, reply)
+	}
+	// An envelope patch to the protected config is refused too, including a
+	// unified-diff patch body.
+	protectedPatchEvent := writeHookExampleEvent(t, t.TempDir(), "protected-patch", map[string]any{
+		"event": "pre_tool_use", "tool_name": "file.write_patch",
+		"args": map[string]any{"patch": "--- a/.marshal/config.toml\n+++ b/.marshal/config.toml\n@@ -1 +1 @@\n-old\n+new\n"},
+	})
+	reply, code, _ = hookExampleReply(t, bin, root, env,
+		"test", "project:protect-config", "--event-file", protectedPatchEvent)
+	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision != "block" {
+		t.Fatalf("protected patch test = code %d reply %+v", code, reply)
+	}
+	protectedNormalPatchEvent := writeHookExampleEvent(t, t.TempDir(), "protected-patch-ok", map[string]any{
+		"event": "pre_tool_use", "tool_name": "file.write_patch",
+		"args": map[string]any{"patch": "File: internal/app/main.go\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n"},
+	})
+	reply, code, _ = hookExampleReply(t, bin, root, env,
+		"test", "project:protect-config", "--event-file", protectedNormalPatchEvent)
+	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision == "block" {
+		t.Fatalf("normal protected patch was blocked: code %d reply %+v", code, reply)
 	}
 	// The scripts themselves refuse a symlink that resolves outside the
 	// workspace, even when the path is otherwise inside it.

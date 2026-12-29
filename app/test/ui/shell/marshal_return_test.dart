@@ -183,6 +183,19 @@ void main() {
     });
   }
 
+  testWidgets('the list address with a query opens what the page opens on', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      stored: {marshalLastKey: last()},
+      place: const Place.threads().withQuery(const {'w': 'docked'}),
+    );
+
+    expect(shownThread(tester), 't-1');
+    expect(find.byType(MarshalPlace), findsNothing);
+  });
+
   testWidgets('coming back later opens a new thread', (tester) async {
     await open(tester, stored: {marshalLastKey: last(fresh: false)});
 

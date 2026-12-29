@@ -69,6 +69,7 @@ import 'src/model/now_model.dart' show nowGroups;
 import 'src/model/place_host.dart' show placeHost, readOwner;
 import 'src/model/tray_glance.dart';
 import 'src/model/plan_handoff_model.dart';
+import 'src/model/hooks_model.dart';
 import 'src/model/project_friction_model.dart';
 import 'src/model/project_model.dart';
 import 'src/model/project_recall_model.dart';
@@ -490,6 +491,11 @@ Future<void> main([List<String> args = const []]) async {
       // thread's id is its agent id, which the route takes.
       shareFor: (host, agentId) =>
           ShareModel(_clientFor(hosts, host), agentId: agentId),
+      // A thread's Hooks pane manages its agent's hooks on the client that
+      // reaches its host: one model per (host, agent), so two hosts with the
+      // same agent ID never share approvals.
+      hooksFor: (host, agentId) =>
+          HooksModel(_clientFor(hosts, host), agentId),
       // A thread's inspector reads the five models its tabs draw on the
       // client that reaches its host (F9 decision 4). A thread's id is
       // both its agent id and its session id, and the root is the project
@@ -963,6 +969,8 @@ Future<void> main([List<String> args = const []]) async {
           write: (settings, etag) =>
               client.putProjectSettings(root, settings, etag: etag),
           readHealth: () => client.projectHealth(root),
+          readTrust: () => client.projectTrust(root),
+          writeTrust: client.decideProjectTrust,
           readRuns: () async => [
             for (final run in await client.runs())
               if (run.project == root) run,

@@ -1,0 +1,366 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../client/bridge_client.dart';
+import '../client/contract.g.dart';
+import '../client/transport.dart' show BridgeUnreachable;
+import 'fleet_store.dart' show describeFailure;
+
+// The generated hook wire types reach the UI through this model, as the
+// transcript's wire types reach it through stack_store.dart.
+export '../client/contract.g.dart'
+    show
+        BlockedCompletion,
+        HookActivity,
+        HookCheck,
+        HookDefinition,
+        HookEvidence,
+        HookInfo,
+        HookResult,
+        HookSelection,
+        HookTotals,
+        HooksReply,
+        HooksRequest,
+        HookTrustDecision;
+
+/// Actions that change the host's hook configuration or consent state. While
+/// the model holds a stale view, these are not sent until a list refreshes it.
+const _hookWrites = {'save', 'toggle', 'review', 'test', 'retry'};
+
+/// One agent's hook management state (§8): the list, the inspected hook, the
+/// result of a preview, test, activity read or retry, and whether the view is
+/// stale or unavailable.
+///
+/// It is one model per (host, agent): nothing in it is shared between hosts,
+/// so approvals for one agent never appear on another.
+class HooksModel extends ChangeNotifier {
+  HooksModel(this._client, this.agentId);
+
+  final BridgeClient _client;
+
+  /// The agent whose session serves these actions.
+  final String agentId;
+
+  HooksReply? _listing;
+  HooksReply? _detail;
+  HooksReply? _result;
+  bool _busy = false;
+  bool _stale = false;
+  bool _unavailable = false;
+  String? _error;
+  String? _errorCode;
+  bool _disposed = false;
+
+  /// The last authoritative list.
+  HooksReply? get listing => _listing;
+
+  /// The last inspected hook.
+  HooksReply? get detail => _detail;
+
+  /// The last preview, test, activity or retry answer.
+  HooksReply? get result => _result;
+
+  /// True while one action is in flight.
+  bool get busy => _busy;
+
+  /// True when the held list may no longer be authoritative (configuration
+  /// changed, or the connection was lost): writes wait for a refresh.
+  bool get stale => _stale;
+
+  /// True when the last action was refused as unavailable or denied.
+  bool get unavailable => _unavailable;
+
+  /// The last failure, in plain words.
+  String? get error => _error;
+
+  /// The structured error code of the last failed action, or null.
+  String? get errorCode => _errorCode;
+
+  String? get revision =>
+      _listing?.revision ?? _detail?.revision ?? _result?.revision;
+  bool get enabled => _listing?.enabled ?? _result?.enabled ?? true;
+  String get visibility =>
+      _listing?.visibility ?? _result?.visibility ?? 'normal';
+  int get maxContinuations =>
+      _listing?.maxContinuations ?? _result?.maxContinuations ?? 1;
+  List<HookInfo> get hooks => _listing?.items ?? const [];
+  List<String> get diagnostics => _listing?.diagnostics ?? const [];
+
+  HookInfo? get inspected => _detail?.items?.firstOrNull;
+
+  List<HookActivity> get activity =>
+      _result?.activity ?? _listing?.activity ?? const [];
+  HookTotals? get totals => _result?.totals ?? _listing?.totals;
+  BlockedCompletion? get blockedCompletion =>
+      _result?.blockedCompletion ?? _listing?.blockedCompletion ?? _detail?.blockedCompletion;
+
+  /// Sends one management action. A second call while one is in flight is
+  /// ignored, and an answer after [dispose] changes nothing and notifies
+  /// nobody.
+  Future<void> send(HooksRequest request) async {
+    if (_busy || _disposed) return;
+    if (_stale && _hookWrites.contains(request.action)) {
+      _error = 'The hooks changed. Refresh before changing them.';
+      _notify();
+      return;
+    }
+    final prepared = _prepare(request);
+    _busy = true;
+    _error = null;
+    _errorCode = null;
+    _unavailable = false;
+    _notify();
+    HooksReply reply;
+    try {
+      reply = await _client.hooks(agentId, prepared);
+    } catch (error) {
+      if (_disposed) return;
+      _error = describeFailure(error);
+      _errorCode = null;
+      _unavailable = error is BridgeUnreachable;
+      if (error is BridgeUnreachable) _stale = true;
+      _busy = false;
+      _notify();
+      return;
+    }
+    if (_disposed) return;
+    _apply(prepared.action, reply);
+    if (reply.errorCode == null || reply.errorCode!.isEmpty) {
+      if (prepared.action == 'save' ||
+          prepared.action == 'toggle' ||
+          prepared.action == 'review') {
+        final item = _detail?.items?.firstOrNull;
+        if (item != null) {
+          try {
+            final detail = await _client.hooks(
+              agentId,
+              HooksRequest(action: 'inspect', source: item.source, id: item.id),
+            );
+            if (_disposed) return;
+            if (detail.errorCode == null || detail.errorCode!.isEmpty) {
+              _detail = detail;
+            }
+          } catch (_) {
+            // The write itself succeeded; the inspected copy stays as read.
+          }
+        }
+      }
+    }
+    if (_disposed) return;
+    _busy = false;
+    _notify();
+  }
+
+  void _apply(String action, HooksReply reply) {
+    final code = reply.errorCode?.trim() ?? '';
+    final isResultAction =
+        action == 'preview' ||
+        action == 'test' ||
+        action == 'activity' ||
+        action == 'retry';
+    if (code.isNotEmpty) {
+      _errorCode = code;
+      _unavailable = code == 'unavailable' || code == 'denied';
+      final reason = reply.reason?.trim() ?? '';
+      final diagnostics = reply.diagnostics ?? const <String>[];
+      _error = reason.isNotEmpty
+          ? reason
+          : diagnostics.isNotEmpty
+          ? diagnostics.join('\n')
+          : 'The hook action failed ($code).';
+      if (code == 'changed') _stale = true;
+      // A test failure still carries its execution result; a retry failure
+      // still carries the blocked-completion card. Neither is thrown away.
+      if (isResultAction) {
+        if (action == 'retry' &&
+            reply.blockedCompletion == null &&
+            _result?.blockedCompletion != null) {
+          return;
+        }
+        if (reply.result != null ||
+            reply.activity != null ||
+            reply.blockedCompletion != null ||
+            action == 'retry') {
+          _result = reply;
+        }
+      }
+      return;
+    }
+    _error = null;
+    _errorCode = null;
+    _unavailable = false;
+    _stale = false;
+    switch (action) {
+      case 'list':
+      case 'save':
+      case 'toggle':
+      case 'review':
+        _listing = reply;
+      case 'inspect':
+        _detail = reply;
+        if (reply.items?.isNotEmpty == true) {
+          final item = reply.items!.first;
+          final items = _listing?.items;
+          if (items != null) {
+            _listing = HooksReply(
+              revision: reply.revision ?? _listing?.revision,
+              visibility: reply.visibility ?? _listing?.visibility,
+              enabled: reply.enabled,
+              maxContinuations: reply.maxContinuations,
+              items: [
+                for (final existing in items)
+                  if (existing.source == item.source && existing.id == item.id)
+                    item
+                  else
+                    existing,
+              ],
+              diagnostics: reply.diagnostics ?? _listing?.diagnostics,
+              activity: _listing?.activity,
+              totals: _listing?.totals,
+              blockedCompletion: _listing?.blockedCompletion,
+            );
+          }
+        }
+      case 'preview':
+      case 'test':
+      case 'activity':
+      case 'retry':
+        _result = reply;
+      default:
+        if (reply.items != null) _listing = reply;
+        if (reply.result != null) _result = reply;
+    }
+  }
+
+  /// Fills the current revision on writes and the blocked turn on retry.
+  HooksRequest _prepare(HooksRequest request) {
+    final rev = request.revision ?? revision;
+    final action = request.action;
+    final needsRev =
+        action == 'save' ||
+        action == 'toggle' ||
+        action == 'review' ||
+        action == 'retry';
+    final turn = request.turnID ?? blockedCompletion?.turnID;
+    if ((!needsRev || rev == null || request.revision != null) &&
+        (action != 'retry' || request.turnID != null)) {
+      return request;
+    }
+    return HooksRequest(
+      action: action,
+      source: request.source,
+      id: request.id,
+      scope: request.scope,
+      revision: request.revision ?? (needsRev ? rev : null),
+      turnID: request.turnID ?? (action == 'retry' ? turn : null),
+      eventJSON: request.eventJSON,
+      definition: request.definition,
+      enabled: request.enabled,
+      visibility: request.visibility,
+      maxContinuations: request.maxContinuations,
+      hookSelections: request.hookSelections,
+    );
+  }
+
+  Future<void> list() => send(const HooksRequest(action: 'list'));
+
+  Future<void> inspect(String source, String id) =>
+      send(HooksRequest(action: 'inspect', source: source, id: id));
+
+  Future<void> validate(String scope, HookDefinition definition) => send(
+    HooksRequest(action: 'validate', scope: scope, definition: definition),
+  );
+
+  Future<void> save(String scope, HookDefinition definition) => send(
+    HooksRequest(action: 'save', scope: scope, definition: definition),
+  );
+
+  Future<void> saveGlobal({
+    bool? enabled,
+    String? visibility,
+    int? maxContinuations,
+  }) => send(
+    HooksRequest(
+      action: 'save',
+      scope: 'global',
+      enabled: enabled,
+      visibility: visibility,
+      maxContinuations: maxContinuations,
+    ),
+  );
+
+  Future<void> toggle({
+    required String source,
+    required String id,
+    required bool enabled,
+    String scope = 'personal',
+  }) => send(
+    HooksRequest(
+      action: 'toggle',
+      source: source,
+      id: id,
+      scope: scope,
+      enabled: enabled,
+    ),
+  );
+
+  Future<void> review(
+    List<HookSelection> selections, {
+    bool permanent = true,
+  }) => send(
+    HooksRequest(
+      action: 'review',
+      scope: permanent ? 'permanent' : 'session',
+      hookSelections: selections,
+    ),
+  );
+
+  Future<void> preview({
+    required String source,
+    required String id,
+    required String eventJson,
+  }) => send(
+    HooksRequest(
+      action: 'preview',
+      source: source,
+      id: id,
+      eventJSON: eventJson,
+    ),
+  );
+
+  Future<void> test({
+    required String source,
+    required String id,
+    required String eventJson,
+  }) => send(
+    HooksRequest(
+      action: 'test',
+      source: source,
+      id: id,
+      eventJSON: eventJson,
+    ),
+  );
+
+  Future<void> loadActivity({String? turnID, String? source, String? id}) => send(
+    HooksRequest(
+      action: 'activity',
+      turnID: turnID,
+      source: source,
+      id: id,
+    ),
+  );
+
+  Future<void> retry({String? turnID}) =>
+      send(HooksRequest(action: 'retry', turnID: turnID));
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}

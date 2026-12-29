@@ -1042,6 +1042,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     )
     write,
     Future<ProjectHealth> Function()? readHealth,
+    Future<Map<String, dynamic>> Function()? readTrust,
+    Future<Map<String, dynamic>> Function(HookTrustDecision)? writeTrust,
     Future<List<RunListEntry>> Function()? readRuns,
     Future<DiscoveryReport> Function(String repoID)? discover,
     Future<List<Schedule>> Function()? readSchedules,
@@ -1059,6 +1061,8 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   }) : _read = read,
        _write = write,
        _readHealth = readHealth,
+       _readTrust = readTrust,
+       _writeTrust = writeTrust,
        _readRuns = readRuns,
        _discover = discover,
        _readSchedules = readSchedules,
@@ -1089,6 +1093,12 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// The health report's reader. Null leaves the Health tab saying that it
   /// cannot read one rather than drawing an empty report.
   final Future<ProjectHealth> Function()? _readHealth;
+
+  /// The owner review of this project's trust, and its writer. Both are
+  /// optional: a host that wires neither leaves the Health tab with the plain
+  /// trust row and no decision controls.
+  final Future<Map<String, dynamic>> Function()? _readTrust;
+  final Future<Map<String, dynamic>> Function(HookTrustDecision)? _writeTrust;
 
   /// The run list's reader. Null leaves the Work tab's runs section saying
   /// that it is not read here.
@@ -1149,6 +1159,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   ProjectHealthView? _health;
   bool _healthLoading = false;
   String? _healthError;
+  Map<String, dynamic>? _trustReview;
+  List<HookInfo> _trustHooks = const [];
+  bool _trustBusy = false;
+  String? _trustError;
   List<ProjectRun> _runs = const [];
   bool _runsLoading = false;
   String? _runsError;
@@ -1244,6 +1258,14 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   ProjectHealthView? get health => _health;
   bool get healthLoading => _healthLoading;
   String? get healthError => _healthError;
+
+  /// The owner review read from `GET /api/projects/trust`, or null.
+  Map<String, dynamic>? get trustReview => _trustReview;
+
+  /// The executable hooks the review covers, in review order.
+  List<HookInfo> get trustHooks => _trustHooks;
+  bool get trustBusy => _trustBusy;
+  String? get trustError => _trustError;
 
   /// The project's plan runs, as `GET /api/runs` lists them.
   List<ProjectRun> get runs => _runs;
@@ -1610,6 +1632,96 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       _healthLoading = false;
       notifyListeners();
     }
+  }
+
+  /// Reads the owner review of this project's trust and executable hooks.
+  Future<void> loadTrust() async {
+    final read = _readTrust;
+    if (read == null || _trustBusy) return;
+    _trustBusy = true;
+    _trustError = null;
+    notifyListeners();
+    try {
+      final review = await read();
+      if (_disposed) return;
+      _trustReview = review;
+      _trustHooks = _hooksFrom(review);
+    } catch (error) {
+      if (_disposed) return;
+      _trustError = describeFailure(error);
+    } finally {
+      if (!_disposed) {
+        _trustBusy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Settles the review: [permanent] is trust or a refusal, never session-only
+  /// (that stays with the terminal that made it). Selections are sent only on
+  /// permanent trust; a decline strips them. A stale 409 replaces the review
+  /// and requires fresh choices.
+  Future<void> decideTrust(
+    bool permanent,
+    List<HookSelection> selections,
+  ) async {
+    final write = _writeTrust;
+    final review = _trustReview;
+    if (write == null || review == null || _trustBusy) return;
+    final project = review['project'] is String ? review['project'] as String : '';
+    final daemon = review['daemon'] is String ? review['daemon'] as String : '';
+    final fingerprint = review['fingerprint'] is String
+        ? review['fingerprint'] as String
+        : '';
+    if (project.isEmpty) {
+      _trustError = 'The review names no registered project.';
+      notifyListeners();
+      return;
+    }
+    _trustBusy = true;
+    _trustError = null;
+    notifyListeners();
+    try {
+      final next = await write(
+        HookTrustDecision(
+          project: project,
+          daemon: daemon,
+          fingerprint: fingerprint,
+          decision: permanent ? 'trust_permanent' : 'dont_trust',
+          hookSelections: permanent && selections.isNotEmpty
+              ? List.unmodifiable(selections)
+              : null,
+        ),
+      );
+      if (_disposed) return;
+      _trustReview = next;
+      _trustHooks = _hooksFrom(next);
+      if (next['stale'] == true) {
+        _trustError =
+            'The project changed since it was reviewed. Check the new files '
+            'and choose again.';
+      } else {
+        _trustError = null;
+        await loadHealth();
+      }
+    } catch (error) {
+      if (_disposed) return;
+      _trustError = describeFailure(error);
+    } finally {
+      if (!_disposed) {
+        _trustBusy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  static List<HookInfo> _hooksFrom(Map<String, dynamic> review) {
+    final raw = review['hooks'];
+    if (raw is! List) return const [];
+    return [
+      for (final value in raw)
+        if (value is Map<String, dynamic>) HookInfo.fromJson(value),
+    ];
   }
 
   /// Reads the project's plan runs.

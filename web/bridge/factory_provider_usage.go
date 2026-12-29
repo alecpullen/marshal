@@ -87,12 +87,23 @@ func factoryUsageHasGroupWindows(usage contract.ProviderUsage) bool {
 	return false
 }
 
+// factoryUsageIsGrouped reports whether a reading's windows belong to
+// Antigravity's quota groups: it carries Claude and GPT windows, or names an
+// Antigravity provider at all (whose plain windows are Gemini's).
+func factoryUsageIsGrouped(usage contract.ProviderUsage) bool {
+	if factoryUsageHasGroupWindows(usage) {
+		return true
+	}
+	base, _, _ := factoryAgentProviderParts(usage.Provider)
+	return factoryAntigravityAgent(strings.TrimPrefix(base, factoryPoolAgentPrefix))
+}
+
 // factoryUsageForModel reads a usage reading as it applies to one model: a
 // Claude and GPT window counts only for those models, and the plain windows
 // only for the others. A reading without group windows, or a check that names
 // no model, is judged as it was.
 func factoryUsageForModel(usage contract.ProviderUsage, model string) contract.ProviderUsage {
-	if model == "" || !factoryUsageHasGroupWindows(usage) {
+	if model == "" || !factoryUsageIsGrouped(usage) {
 		return usage
 	}
 	wantClaude := factoryModelUsageGroup(model) == "claude"

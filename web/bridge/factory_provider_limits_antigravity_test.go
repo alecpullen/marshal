@@ -117,6 +117,45 @@ func TestAntigravityPoolOrderUsesTheModelsGroup(t *testing.T) {
 	}
 }
 
+// TestAntigravitySpillTreatsAMissingGroupAsUnknown: a reading with only one
+// group's windows says nothing about the other group, so an ordinary turn is
+// not spilled onto it (D3).
+func TestAntigravitySpillTreatsAMissingGroupAsUnknown(t *testing.T) {
+	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	reset := now.Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	claudeOnly := contract.ProviderUsage{
+		Provider: "agent:antigravity",
+		Windows: []contract.UsageWindow{
+			{Label: "5 hours, Claude and GPT", Used: 0.1, ResetAt: reset},
+			{Label: "week, Claude and GPT", Used: 0.1, ResetAt: reset},
+		},
+		ObservedAt: now.UTC().Format(time.RFC3339),
+	}
+	stub := newPlanUsageStub(claudeOnly)
+	c := NewFactoryController(nil, nil, func() time.Time { return now })
+	c.SetPlanUsage(stub.seam())
+	spill := c.factoryMaySpill(FactoryHostSettings{}, now)
+	if spill("agent:antigravity", "gemini-4-carbon") {
+		t.Error("the Gemini model may spill, though the reading says nothing about its group")
+	}
+	if !spill("agent:antigravity", "claude-sonnet-4") {
+		t.Error("the Claude model may not spill, though its own group's windows are under the spill percentage")
+	}
+
+	geminiOnly := contract.ProviderUsage{
+		Provider: "agent:antigravity",
+		Windows: []contract.UsageWindow{
+			{Label: "5 hours", Used: 0.1, ResetAt: reset},
+			{Label: "week", Used: 0.1, ResetAt: reset},
+		},
+		ObservedAt: now.UTC().Format(time.RFC3339),
+	}
+	stub.set(geminiOnly)
+	if spill("agent:antigravity", "claude-sonnet-4") {
+		t.Error("the Claude model may spill, though the reading says nothing about its group")
+	}
+}
+
 func TestAntigravityPauseHoldsEveryModelOfItsGroupOnly(t *testing.T) {
 	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	c := NewFactoryController(nil, nil, func() time.Time { return now })

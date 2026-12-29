@@ -281,7 +281,13 @@ func (c *FactoryController) factoryMaySpill(settings FactoryHostSettings, now ti
 		if !fresh {
 			return false
 		}
+		grouped := factoryUsageIsGrouped(usage)
 		usage = factoryUsageForModel(usage, model)
+		if grouped && len(usage.Windows) == 0 {
+			// The reading has quota groups but says nothing about this model's
+			// group: its plan is unknown, so it is not spent on ordinary work.
+			return false
+		}
 		filtered := usage
 		if budget, ok := settings.ProviderBudgets[profile]; ok && budget.DailyShare && seam.day != nil {
 			if day, ok := seam.day(profile, model); ok && !day.Ignored {

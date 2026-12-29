@@ -306,3 +306,96 @@ func TestAccountAddOwnerOnly(t *testing.T) {
 		t.Fatalf("account = %+v, want the owner limit cleared", account)
 	}
 }
+
+// TestLoginRunsAntigravitysSignIn: `marshal agents login antigravity` prepares
+// the agent's folder and runs its sign-in with the folder as an argument.
+func TestLoginRunsAntigravitysSignIn(t *testing.T) {
+	home := isolateHome(t)
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "seen")
+	script := "#!/bin/sh\n" +
+		"echo \"$#|$*\" > " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write the fake program: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	dir := config.ExternalAgentAccountPath(home, "antigravity", config.ExternalAgentMainAccount)
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"antigravity": {
+			Label: "Antigravity", Command: "agy", Args: []string{"acp"},
+			AskMode: "default", ActMode: "default", Dir: dir,
+		},
+	}); err != nil {
+		t.Fatalf("seed the config: %v", err)
+	}
+
+	if _, _, err := runAgentsCmd(t, "login", "antigravity"); err != nil {
+		t.Fatalf("agents login antigravity: %v", err)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the sign-in program did not run: %v", err)
+	}
+	want := "4|acp --login --gemini-dir " + filepath.Join(dir, ".gemini")
+	if got := strings.TrimSpace(string(data)); got != want {
+		t.Fatalf("the program saw %q, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".gemini", "antigravity-cli", "settings.json")); err != nil {
+		t.Errorf("the folder was not prepared: %v", err)
+	}
+}
+
+// TestLoginRefusesAnUnaddedAgent: an entry that is not added yet is told how
+// to add it.
+func TestLoginRefusesAnUnaddedAgent(t *testing.T) {
+	isolateHome(t)
+	_, _, err := runAgentsCmd(t, "login", "antigravity")
+	if err == nil {
+		t.Fatal("agents login antigravity succeeded with no entry")
+	}
+	if !strings.Contains(err.Error(), "not added yet") || !strings.Contains(err.Error(), "Settings › External agents") {
+		t.Fatalf("error = %q, want the way to add it", err)
+	}
+}
+
+// TestAccountAddRefusesMainForAntigravity: an account of an agent with its own
+// folder may not take the main folder's name.
+func TestAccountAddRefusesMainForAntigravity(t *testing.T) {
+	home := isolateHome(t)
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"antigravity": {
+			Label: "Antigravity", Command: "agy", Args: []string{"acp"},
+			AskMode: "default", ActMode: "default",
+			Dir: config.ExternalAgentAccountPath(home, "antigravity", config.ExternalAgentMainAccount),
+		},
+	}); err != nil {
+		t.Fatalf("seed external agents: %v", err)
+	}
+	_, _, err := runAgentsCmd(t, "account", "add", "antigravity", "main")
+	if err == nil || !strings.Contains(err.Error(), "own sign-in") {
+		t.Fatalf("account add main = %v, want it refused as the agent's own sign-in", err)
+	}
+	if _, _, err := runAgentsCmd(t, "account", "add", "antigravity", "sam"); err != nil {
+		t.Fatalf("account add antigravity sam: %v", err)
+	}
+}
+
+// TestAccountRemoveMainSaysNoAccount: removing main, which can never have been
+// added as an account, says the agent has no such account.
+func TestAccountRemoveMainSaysNoAccount(t *testing.T) {
+	home := isolateHome(t)
+	if err := config.SaveUserConfigExternalAgents(config.UserConfigPath(home), map[string]config.ExternalAgentConfig{
+		"antigravity": {
+			Label: "Antigravity", Command: "agy", Args: []string{"acp"},
+			AskMode: "default", ActMode: "default",
+			Dir: config.ExternalAgentAccountPath(home, "antigravity", config.ExternalAgentMainAccount),
+		},
+	}); err != nil {
+		t.Fatalf("seed external agents: %v", err)
+	}
+	_, _, err := runAgentsCmd(t, "account", "remove", "antigravity", "main")
+	if err == nil || !strings.Contains(err.Error(), `has no account "main"`) {
+		t.Fatalf("account remove main = %v, want no account named main", err)
+	}
+}

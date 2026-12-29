@@ -50,6 +50,9 @@ type transcript struct {
 	onOptions func([]acpwire.AgentOption)
 	// kind is the agent's limits form, used to read its _meta tool name.
 	kind string
+	// serverName is what this engine calls Marshal's MCP server, used to read
+	// an Antigravity MCP call's server name.
+	serverName string
 	// limited reports that this turn is held to Marshal's tools: a call that is
 	// not one of them is reported to onViolation.
 	limited     bool
@@ -169,6 +172,7 @@ type toolCallUpdate struct {
 	ToolCallID string             `json:"toolCallId"`
 	Title      *string            `json:"title"`
 	Kind       *string            `json:"kind"`
+	Name       *string            `json:"name"`
 	Status     *string            `json:"status"`
 	Content    []toolContentBlock `json:"content"`
 	Locations  []toolLocation     `json:"locations"`
@@ -230,16 +234,36 @@ func (t *transcript) update(raw json.RawMessage) {
 		t.toolUpdate(u)
 	case "plan":
 		var u struct {
-			Entries []struct {
-				Content string `json:"content"`
-				Status  string `json:"status"`
-			} `json:"entries"`
+			Entries []planEntry `json:"entries"`
 		}
 		if err := json.Unmarshal(raw, &u); err != nil {
 			t.dropped(envelope.SessionUpdate, err)
 			return
 		}
 		t.setPlan(u.Entries)
+	case "update_steps":
+		var u struct {
+			Steps []struct {
+				Title  string `json:"title"`
+				Status string `json:"status"`
+			} `json:"steps"`
+		}
+		if err := json.Unmarshal(raw, &u); err != nil {
+			t.dropped(envelope.SessionUpdate, err)
+			return
+		}
+		if u.Steps == nil {
+			return
+		}
+		entries := make([]planEntry, 0, len(u.Steps))
+		for _, step := range u.Steps {
+			status := step.Status
+			if status == "done" {
+				status = "completed"
+			}
+			entries = append(entries, planEntry{Content: step.Title, Status: status})
+		}
+		t.setPlan(entries)
 	case "usage_update":
 		var u struct {
 			Used int `json:"used"`
@@ -300,13 +324,17 @@ func (t *transcript) dropped(kind string, err error) {
 	t.logger.Debug("external agent: dropped an update that did not decode", "update", kind, "error", err)
 }
 
+// planEntry is one entry of an agent's plan, in either the ACP plan form or
+// Antigravity's update_steps form.
+type planEntry struct {
+	Content string `json:"content"`
+	Status  string `json:"status"`
+}
+
 // setPlan makes the agent's plan the session's task list: one todo per entry,
 // its content, its status passed through when this session knows it, and its
 // index as the id.
-func (t *transcript) setPlan(entries []struct {
-	Content string `json:"content"`
-	Status  string `json:"status"`
-}) {
+func (t *transcript) setPlan(entries []planEntry) {
 	todos := make([]db.TodoItem, 0, len(entries))
 	for i, entry := range entries {
 		status := entry.Status
@@ -431,12 +459,24 @@ func (t *transcript) toolUpdate(u toolCallUpdate) {
 		t.order = append(t.order, u.ToolCallID)
 	}
 	cs.call.ID = u.ToolCallID
+	cs.merge(u)
 	if u.Meta != nil {
 		if named := toolName(t.kind, u.Meta); named != "" {
 			cs.call.Name = named
 		}
 	}
-	cs.merge(u)
+	// Antigravity names its MCP calls itself: read the tool's name from the
+	// update, and title a foreign server's call with its server and tool.
+	if t.kind == "antigravity" {
+		if named, title := antigravityCallName(u, t.serverName, cs.call.Name); named != "" || title != "" {
+			if named != "" {
+				cs.call.Name = named
+			}
+			if title != "" {
+				cs.call.Title = title
+			}
+		}
+	}
 
 	if newCall {
 		if t.limited && t.onViolation != nil && !marshalTool(cs.call.Name) {
@@ -506,7 +546,9 @@ func (c *callState) merge(u toolCallUpdate) {
 	}
 }
 
-// rawInputCommand is rawInput's "command", when it is a string.
+// rawInputCommand is rawInput's "command", and its "CommandLine" when the
+// adapter names it so (Antigravity). A value that is not a string counts as
+// absent; two that disagree answer nothing, so a person is asked.
 func rawInputCommand(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
@@ -515,8 +557,20 @@ func rawInputCommand(raw json.RawMessage) string {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return ""
 	}
-	command, _ := m["command"].(string)
-	return command
+	command, hasCommand := m["command"].(string)
+	commandLine, hasCommandLine := m["CommandLine"].(string)
+	switch {
+	case hasCommand && hasCommandLine:
+		if command != commandLine {
+			return ""
+		}
+		return command
+	case hasCommand:
+		return command
+	case hasCommandLine:
+		return commandLine
+	}
+	return ""
 }
 
 // path is the call's first location.

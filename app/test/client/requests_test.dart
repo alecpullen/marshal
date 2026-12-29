@@ -502,6 +502,10 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   );
   await r.call('stopPullFix', () => c.stopPullFix('pull-1'));
   await r.call('mergeAgent', () => c.mergeAgent('agent-1'));
+  await r.call(
+    'hooks',
+    () => c.hooks('agent-1', const HooksRequest(action: 'list')),
+  );
 
   // The factory and the working drafts (F6).
   await r.call(
@@ -1344,6 +1348,18 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     ),
   );
   await r.call('projectHealth', () => c.projectHealth(root));
+  await r.call('projectTrust', () => c.projectTrust(root));
+  await r.call(
+    'decideProjectTrust',
+    () => c.decideProjectTrust(
+      const HookTrustDecision(
+        project: root,
+        daemon: 'daemon-1',
+        fingerprint: 'fp-1',
+        decision: 'trust_permanent',
+      ),
+    ),
+  );
   await r.call('discoverRepo', () => c.discoverRepo('repo-1'));
 
   // Runs and the coordinator's tasks.

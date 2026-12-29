@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -56,8 +55,8 @@ Map<String, dynamic> _listReply({
   'visibility': 'normal',
   'enabled': true,
   'maxContinuations': 1,
-  if (items != null) 'items': items,
-  if (blocked != null) 'blockedCompletion': blocked,
+  'items': ?items,
+  'blockedCompletion': ?blocked,
 };
 
 void main() {
@@ -69,47 +68,55 @@ void main() {
     return (box.bridge, BridgeClient(box.transport));
   }
 
-  test('independent hosts with the same hook ID never share approvals', () async {
-    final (bridgeA, clientA) = await newBridge();
-    final (bridgeB, clientB) = await newBridge();
-    final a = HooksModel(clientA, 'a-1');
-    final b = HooksModel(clientB, 'a-1');
-    addTearDown(a.dispose);
-    addTearDown(b.dispose);
+  test(
+    'independent hosts with the same hook ID never share approvals',
+    () async {
+      final (bridgeA, clientA) = await newBridge();
+      final (bridgeB, clientB) = await newBridge();
+      final a = HooksModel(clientA, 'a-1');
+      final b = HooksModel(clientB, 'a-1');
+      addTearDown(a.dispose);
+      addTearDown(b.dispose);
 
-    bridgeA.reply(
-      'POST',
-      '/api/agents/a-1/hooks',
-      _json(_listReply(items: [_hook()])),
-    );
-    bridgeB.reply(
-      'POST',
-      '/api/agents/a-1/hooks',
-      _json(_listReply(items: [_hook()])),
-    );
+      bridgeA.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(_listReply(items: [_hook()])),
+      );
+      bridgeB.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(_listReply(items: [_hook()])),
+      );
 
-    await a.list();
-    await b.list();
-    bridgeA.reply(
-      'POST',
-      '/api/agents/a-1/hooks',
-      _json(_listReply(revision: 'r2', items: [_hook(state: 'enabled')])),
-    );
-    await a.review(const [
-      HookSelection(
-        source: 'project',
-        id: 'fmt',
-        fingerprint: 'fp-1',
-        decision: 'approve',
-      ),
-    ]);
+      await a.list();
+      await b.list();
+      bridgeA.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(
+          _listReply(
+            revision: 'r2',
+            items: [_hook(state: 'enabled')],
+          ),
+        ),
+      );
+      await a.review(const [
+        HookSelection(
+          source: 'project',
+          id: 'fmt',
+          fingerprint: 'fp-1',
+          decision: 'approve',
+        ),
+      ]);
 
-    expect(a.hooks.single.state, 'enabled');
-    expect(b.hooks.single.state, 'needs_approval');
-    expect(bridgeA.requests, hasLength(2));
-    expect(bridgeB.requests, hasLength(1));
-    expect(bridgeB.requests.single.body, contains('"action":"list"'));
-  });
+      expect(a.hooks.single.state, 'enabled');
+      expect(b.hooks.single.state, 'needs_approval');
+      expect(bridgeA.requests, hasLength(2));
+      expect(bridgeB.requests, hasLength(1));
+      expect(bridgeB.requests.single.body, contains('"action":"list"'));
+    },
+  );
 
   test('a reply after disposal changes nothing and notifies nobody', () async {
     final (bridge, client) = await newBridge();
@@ -136,111 +143,132 @@ void main() {
     expect(model.listing, isNull);
   });
 
-  test('a stale list after changed prevents a toggle until refreshed', () async {
-    final (bridge, client) = await newBridge();
-    final model = HooksModel(client, 'a-1');
-    addTearDown(model.dispose);
+  test(
+    'a stale list after changed prevents a toggle until refreshed',
+    () async {
+      final (bridge, client) = await newBridge();
+      final model = HooksModel(client, 'a-1');
+      addTearDown(model.dispose);
 
-    bridge.reply(
-      'POST',
-      '/api/agents/a-1/hooks',
-      _json(_listReply(revision: 'r1', items: [_hook()])),
-    );
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(_listReply(revision: 'r1', items: [_hook()])),
+      );
 
-    await model.list();
-    expect(model.hooks, hasLength(1));
-    bridge.reply(
-      'POST',
-      '/api/agents/a-1/hooks',
-      _json({
-        'enabled': true,
-        'maxContinuations': 1,
-        'revision': 'r2',
-        'errorCode': 'changed',
-        'reason': 'hook configuration changed since it was read',
-      }),
-    );
-    await model.list();
-    expect(model.stale, isTrue);
-    expect(model.error, contains('changed since it was read'));
+      await model.list();
+      expect(model.hooks, hasLength(1));
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r2',
+          'errorCode': 'changed',
+          'reason': 'hook configuration changed since it was read',
+        }),
+      );
+      await model.list();
+      expect(model.stale, isTrue);
+      expect(model.error, contains('changed since it was read'));
 
-    await model.toggle(source: 'project', id: 'fmt', enabled: true);
-    expect(bridge.requests, hasLength(2));
-    expect(model.stale, isTrue);
+      await model.toggle(source: 'project', id: 'fmt', enabled: true);
+      expect(bridge.requests, hasLength(2));
+      expect(model.stale, isTrue);
 
-    bridge.reply(
-      'POST',
-      '/api/agents/a-1/hooks',
-      _json(_listReply(revision: 'r2', items: [_hook(state: 'enabled')])),
-    );
-    await model.list();
-    expect(model.stale, isFalse);
-    expect(model.listing!.revision, 'r2');
-
-    bridge.reply(
-      'POST',
-      '/api/agents/a-1/hooks',
-      _json(_listReply(revision: 'r3', items: [_hook(state: 'disabled')])),
-    );
-    await model.toggle(source: 'project', id: 'fmt', enabled: true);
-    expect(bridge.requests, hasLength(4));
-    final toggleBody =
-        jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
-    expect(toggleBody['action'], 'toggle');
-    expect(toggleBody['revision'], 'r2');
-  });
-
-  test('a double retry submit issues one call and fills turn and revision', () async {
-    final (bridge, client) = await newBridge();
-    final model = HooksModel(client, 'a-1');
-    addTearDown(model.dispose);
-
-    bridge.reply(
-      'POST',
-      '/api/agents/a-1/hooks',
-      _json(
-        _listReply(
-          revision: 'r1',
-          items: [_hook(state: 'enabled')],
-          blocked: {
-            'turnId': 'turn-4',
-            'cause': 'hook blocked completion',
-            'draft': 'DRAFT',
-            'changesKnown': true,
-            'canRetry': true,
-          },
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(
+          _listReply(
+            revision: 'r2',
+            items: [_hook(state: 'enabled')],
+          ),
         ),
-      ),
-    );
+      );
+      await model.list();
+      expect(model.stale, isFalse);
+      expect(model.listing!.revision, 'r2');
 
-    await model.list();
-    bridge.reply(
-      'POST',
-      '/api/agents/a-1/hooks',
-      _json({
-        'enabled': true,
-        'maxContinuations': 1,
-        'revision': 'r1',
-        'blockedCompletion': {
-          'turnId': 'turn-4',
-          'cause': 'hook blocked completion',
-          'draft': 'DRAFT',
-          'changesKnown': true,
-          'canRetry': false,
-        },
-      }, 200, const Duration(milliseconds: 40)),
-    );
-    final first = model.retry();
-    final second = model.retry();
-    await Future.wait([first, second]);
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(
+          _listReply(
+            revision: 'r3',
+            items: [_hook(state: 'disabled')],
+          ),
+        ),
+      );
+      await model.toggle(source: 'project', id: 'fmt', enabled: true);
+      expect(bridge.requests, hasLength(4));
+      final toggleBody =
+          jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
+      expect(toggleBody['action'], 'toggle');
+      expect(toggleBody['revision'], 'r2');
+    },
+  );
 
-    expect(bridge.requests, hasLength(2));
-    final retry = jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
-    expect(retry['action'], 'retry');
-    expect(retry['turnId'], 'turn-4');
-    expect(retry['revision'], 'r1');
-    expect(model.blockedCompletion!.canRetry, isFalse);
-  });
+  test(
+    'a double retry submit issues one call and fills turn and revision',
+    () async {
+      final (bridge, client) = await newBridge();
+      final model = HooksModel(client, 'a-1');
+      addTearDown(model.dispose);
+
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(
+          _listReply(
+            revision: 'r1',
+            items: [_hook(state: 'enabled')],
+            blocked: {
+              'turnId': 'turn-4',
+              'cause': 'hook blocked completion',
+              'draft': 'DRAFT',
+              'changesKnown': true,
+              'canRetry': true,
+            },
+          ),
+        ),
+      );
+
+      await model.list();
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(
+          {
+            'enabled': true,
+            'maxContinuations': 1,
+            'revision': 'r1',
+            'blockedCompletion': {
+              'turnId': 'turn-4',
+              'cause': 'hook blocked completion',
+              'draft': 'DRAFT',
+              'changesKnown': true,
+              'canRetry': false,
+            },
+          },
+          200,
+          const Duration(milliseconds: 40),
+        ),
+      );
+      final first = model.retry();
+      final second = model.retry();
+      await Future.wait([first, second]);
+
+      expect(bridge.requests, hasLength(2));
+      final retry =
+          jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
+      expect(retry['action'], 'retry');
+      expect(retry['turnId'], 'turn-4');
+      expect(retry['revision'], 'r1');
+      expect(model.blockedCompletion!.canRetry, isFalse);
+    },
+  );
 
   test('retry refusal keeps the blocked card and its reason', () async {
     final (bridge, client) = await newBridge();
@@ -313,7 +341,8 @@ void main() {
     expect(model.error, 'hook exited 2');
     expect(model.errorCode, 'execution');
     expect(model.result!.result!.exitCode, 2);
-    final body = jsonDecode(bridge.requests.single.body) as Map<String, dynamic>;
+    final body =
+        jsonDecode(bridge.requests.single.body) as Map<String, dynamic>;
     expect(body['eventJson'], '{"version":1,"event":"turn_end"}');
   });
 
@@ -333,7 +362,8 @@ void main() {
         {'path': 'AGENTS.md', 'digest': 'a'},
         {'path': '.marshal/config.toml', 'digest': 'b'},
       ],
-      'hooks': hooks ?? [_hook(id: 'fmt'), _hook(id: 'lint', fingerprint: 'fp-2')],
+      'hooks':
+          hooks ?? [_hook(id: 'fmt'), _hook(id: 'lint', fingerprint: 'fp-2')],
       'stale': stale,
     };
 
@@ -450,31 +480,34 @@ void main() {
       expect(sent.single.hookSelections, isNull);
     });
 
-    test('a stale 409 replaces the review and requires fresh choices', () async {
-      final m = model(
-        read: () async => review(),
-        write: (answer) async => review(
-          fingerprint: 'fp-2',
-          stale: true,
-          hooks: [_hook(id: 'fmt', fingerprint: 'fp-new')],
-        ),
-      );
-      addTearDown(m.dispose);
+    test(
+      'a stale 409 replaces the review and requires fresh choices',
+      () async {
+        final m = model(
+          read: () async => review(),
+          write: (answer) async => review(
+            fingerprint: 'fp-2',
+            stale: true,
+            hooks: [_hook(id: 'fmt', fingerprint: 'fp-new')],
+          ),
+        );
+        addTearDown(m.dispose);
 
-      await m.loadTrust();
-      await m.decideTrust(true, const [
-        HookSelection(
-          source: 'project',
-          id: 'fmt',
-          fingerprint: 'fp-1',
-          decision: 'approve',
-        ),
-      ]);
+        await m.loadTrust();
+        await m.decideTrust(true, const [
+          HookSelection(
+            source: 'project',
+            id: 'fmt',
+            fingerprint: 'fp-1',
+            decision: 'approve',
+          ),
+        ]);
 
-      expect(m.trustReview!['fingerprint'], 'fp-2');
-      expect(m.trustHooks.single.fingerprint, 'fp-new');
-      expect(m.trustError, contains('choose again'));
-    });
+        expect(m.trustReview!['fingerprint'], 'fp-2');
+        expect(m.trustHooks.single.fingerprint, 'fp-new');
+        expect(m.trustError, contains('choose again'));
+      },
+    );
 
     test('a write failure is absorbed into trustError', () async {
       final m = model(

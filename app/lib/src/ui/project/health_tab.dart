@@ -600,7 +600,9 @@ class _TrustReviewState extends State<_TrustReview> {
               onTap: busy ? null : () => unawaited(_decide(false)),
             ),
             Text(
-              busy ? 'Saving the decision…' : 'Session only: use terminal',
+              busy
+                  ? 'Saving the decision…'
+                  : 'Terminal-only trust: use the terminal',
               style: e.small.tint(e.muted),
             ),
           ],

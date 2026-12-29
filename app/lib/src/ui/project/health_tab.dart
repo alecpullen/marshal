@@ -144,7 +144,7 @@ class HealthTab extends StatelessWidget {
           ),
         ]),
         const SizedBox(height: Space.s16),
-        _TrustSection(model: model, now: _now),
+        _TrustSection(model: model),
       ],
     );
   }
@@ -339,10 +339,9 @@ class HealthTab extends StatelessWidget {
 /// permanent decision. Session-only trust stays with the terminal that made
 /// it, so it is never offered here.
 class _TrustSection extends StatelessWidget {
-  const _TrustSection({required this.model, required this.now});
+  const _TrustSection({required this.model});
 
   final ProjectModel model;
-  final DateTime now;
 
   @override
   Widget build(BuildContext context) {
@@ -526,83 +525,86 @@ class _TrustReviewState extends State<_TrustReview> {
             style: e.small.tint(e.muted),
           ),
         ],
-        if (hooks.isNotEmpty) ...[
+        if (model.trustHooks.isNotEmpty) ...[
           const SizedBox(height: Space.s16),
           Text(
-            '${hooks.length} '
-            '${hooks.length == 1 ? 'command' : 'commands'}: '
-            '${hooks.map((h) => '${_name(h)}/${h.definition.event ?? 'event'}').join(' · ')}',
+            '${model.trustHooks.length} '
+            '${model.trustHooks.length == 1 ? 'command' : 'commands'}: '
+            '${model.trustHooks.map((h) => '${_name(h)}/${h.definition.event ?? 'event'}').join(' · ')}',
             style: e.small.tint(e.muted),
           ),
-          const SizedBox(height: Space.s12),
-          OptionList(
-            several: true,
-            chosen: _hooksEnabled ? const {0} : const <int>{},
-            onChoose: busy
-                ? null
-                : (_) => setState(() => _hooksEnabled = !_hooksEnabled),
-            options: [
-              const OptionItem(
-                "Enable this project's executable hooks",
-                description:
-                    'Off unless you select commands below. Trusting the '
-                    'project alone leaves them disabled.',
-              ),
-            ],
-          ),
-          if (_hooksEnabled) ...[
+          if (hooks.isNotEmpty) ...[
             const SizedBox(height: Space.s12),
-            Wrap(
-              spacing: Space.s8,
-              runSpacing: Space.s8,
-              children: [
-                Btn(
-                  'Select all',
-                  onTap: busy
-                      ? null
-                      : () => setState(() => _selected.addAll(hooks.map(_key))),
-                ),
-                Btn(
-                  'Select none',
-                  onTap: busy ? null : () => setState(_selected.clear),
-                ),
-              ],
-            ),
-            const SizedBox(height: Space.s8),
             OptionList(
               several: true,
-              chosen: {
-                for (final (i, hook) in hooks.indexed)
-                  if (_selected.contains(_key(hook))) i,
-              },
+              chosen: _hooksEnabled ? const {0} : const <int>{},
               onChoose: busy
                   ? null
-                  : (index) {
-                      final hook = hooks[index];
-                      setState(() {
-                        if (!_selected.remove(_key(hook))) {
-                          _selected.add(_key(hook));
-                        }
-                      });
-                    },
+                  : (_) => setState(() => _hooksEnabled = !_hooksEnabled),
               options: [
-                for (final hook in hooks)
-                  OptionItem(
-                    _name(hook),
-                    description: [
-                      '${hook.source} · ${hook.definition.event ?? ''}',
-                      'access ${hook.definition.dataAccess?.trim().isNotEmpty == true ? hook.definition.dataAccess : 'summary'}',
-                      'policy ${hook.definition.onError?.trim().isNotEmpty == true ? hook.definition.onError : 'warn'}',
-                      if ((hook.definition.command ?? '').trim().isNotEmpty)
-                        'command ${hook.definition.command!.trim()}'
-                      else if ((hook.scriptPath ?? '').trim().isNotEmpty)
-                        'script ${hook.scriptPath!.trim()}',
-                      if ((hook.workingDirectory ?? '').trim().isNotEmpty)
-                        'cwd ${hook.workingDirectory!.trim()}',
-                    ].join(' · '),
-                  ),
+                const OptionItem(
+                  "Enable this project's executable hooks",
+                  description:
+                      'Off unless you select commands below. Trusting the '
+                      'project alone leaves them disabled.',
+                ),
               ],
             ),
+            if (_hooksEnabled) ...[
+              const SizedBox(height: Space.s12),
+              Wrap(
+                spacing: Space.s8,
+                runSpacing: Space.s8,
+                children: [
+                  Btn(
+                    'Select all',
+                    onTap: busy
+                        ? null
+                        : () =>
+                              setState(() => _selected.addAll(hooks.map(_key))),
+                  ),
+                  Btn(
+                    'Select none',
+                    onTap: busy ? null : () => setState(_selected.clear),
+                  ),
+                ],
+              ),
+              const SizedBox(height: Space.s8),
+              OptionList(
+                several: true,
+                chosen: {
+                  for (final (i, hook) in hooks.indexed)
+                    if (_selected.contains(_key(hook))) i,
+                },
+                onChoose: busy
+                    ? null
+                    : (index) {
+                        final hook = hooks[index];
+                        setState(() {
+                          if (!_selected.remove(_key(hook))) {
+                            _selected.add(_key(hook));
+                          }
+                        });
+                      },
+                options: [
+                  for (final hook in hooks)
+                    OptionItem(
+                      _name(hook),
+                      description: [
+                        '${hook.source} · ${hook.definition.event ?? ''}',
+                        'access ${hook.definition.dataAccess?.trim().isNotEmpty == true ? hook.definition.dataAccess : 'summary'}',
+                        'policy ${hook.definition.onError?.trim().isNotEmpty == true ? hook.definition.onError : 'warn'}',
+                        if ((hook.definition.command ?? '').trim().isNotEmpty)
+                          'command ${hook.definition.command!.trim()}'
+                        else if ((hook.scriptPath ?? '').trim().isNotEmpty)
+                          'script ${hook.scriptPath!.trim()}',
+                        if ((hook.workingDirectory ?? '').trim().isNotEmpty)
+                          'cwd ${hook.workingDirectory!.trim()}',
+                      ].join(' · '),
+                    ),
+                ],
+              ),
+            ],
           ],
           if (uninspectable.isNotEmpty) ...[
             const SizedBox(height: Space.s8),

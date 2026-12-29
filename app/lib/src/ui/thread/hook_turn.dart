@@ -97,6 +97,11 @@ class _HookTurnBodyState extends State<_HookTurnBody> {
         if (_showActivity(record)) record,
     ];
     final blocked = widget.turn.blockedCompletion;
+    if (evidence == null && activity.isEmpty && blocked == null) {
+      // Everything this turn recorded was filtered out by the visibility
+      // mode: draw no padded empty column.
+      return const SizedBox.shrink();
+    }
     final visibility = _visibility;
     final checks = evidence?.checks ?? const <HookCheck>[];
     return Padding(
@@ -184,7 +189,9 @@ class _HookTurnBodyState extends State<_HookTurnBody> {
                 '${record.intervention ? '  ·  intervened' : ''}'
                 '${visibility == 'detailed' ? '  ·  step ${record.step}  ·  ${record.durationMS} ms  ·  budget ${record.used}/${record.limit}' : ''}',
                 style: e.small.tint(
-                  record.category == 'error' || record.category == 'timeout'
+                  (record.category ?? '').trim().toLowerCase() == 'error' ||
+                          (record.category ?? '').trim().toLowerCase() ==
+                              'timeout'
                       ? e.err
                       : e.muted,
                 ),

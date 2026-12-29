@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
-import '../client/transport.dart' show BridgeUnreachable;
+import '../client/transport.dart' show BridgeUnreachable, Unauthorized;
 import 'fleet_store.dart' show describeFailure;
 
 // The generated hook wire types reach the UI through this model, as the
@@ -31,6 +31,17 @@ export '../client/contract.g.dart'
 /// Actions that change the host's hook configuration or consent state. While
 /// the model holds a stale view, these are not sent until a list refreshes it.
 const _hookWrites = {'save', 'toggle', 'review', 'test', 'retry'};
+
+/// Whether a hook waits for the owner's review: a changed or new definition,
+/// or an approval word that says so. Shared by the thread header's count and
+/// the pane's "Needs review" group so the two never disagree.
+bool isHookReview(HookInfo hook) {
+  const states = {'needs_approval', 'changed'};
+  final approval = (hook.approval ?? '').trim().toLowerCase();
+  return states.contains(hook.state) ||
+      approval.contains('need') ||
+      approval.contains('changed');
+}
 
 /// One agent's hook management state (§8): the list, the inspected hook, the
 /// result of a preview, test, activity read or retry, and whether the view is
@@ -114,6 +125,9 @@ class HooksModel extends ChangeNotifier {
   List<HookInfo> get hooks => _listing?.items ?? const [];
   List<String> get diagnostics => _listing?.diagnostics ?? const [];
 
+  /// How many listed hooks wait for the owner's review.
+  int get reviewCount => hooks.where(isHookReview).length;
+
   HookInfo? get inspected => _detail?.items?.firstOrNull;
 
   List<HookActivity> get activity =>
@@ -155,6 +169,8 @@ class HooksModel extends ChangeNotifier {
     if (client == null) return;
     if (_stale && _hookWrites.contains(request.action)) {
       _error = 'The hooks changed. Refresh before changing them.';
+      _errorCode = 'changed';
+      _unavailable = false;
       _notify();
       return;
     }
@@ -170,7 +186,7 @@ class HooksModel extends ChangeNotifier {
     } catch (error) {
       if (_disposed) return;
       _error = describeFailure(error);
-      _errorCode = null;
+      _errorCode = error is Unauthorized ? 'unauthorized' : null;
       _unavailable = error is BridgeUnreachable;
       if (error is BridgeUnreachable) _stale = true;
       _busy = false;

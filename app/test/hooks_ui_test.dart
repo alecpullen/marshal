@@ -1360,4 +1360,95 @@ void main() {
     await tester.tap(find.text('Manage hooks'));
     expect(model.openRequest?.id, isNull);
   });
+
+  testWidgets('New hook opens the editor and Back returns to the list', (
+    tester,
+  ) async {
+    final model = HooksModel.fixture(
+      listing: _listing(
+        items: [_hook(id: 'fmt', name: 'Format Go files')],
+      ),
+    );
+    addTearDown(model.dispose);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('New hook'));
+    await tester.pump();
+
+    expect(find.text('Save hook'), findsOneWidget);
+    expect(find.text('Validate'), findsOneWidget);
+    expect(find.text('Scope'), findsOneWidget);
+    // The list row is gone: the editor stands in its place.
+    expect(find.textContaining('project:fmt'), findsNothing);
+
+    await tester.tap(find.byTooltip('Back to hooks'));
+    await tester.pump();
+    expect(find.text('Save hook'), findsNothing);
+    expect(find.text('Format Go files'), findsOneWidget);
+  });
+
+  testWidgets(
+    'a project whose only hooks cannot be inspected still shows them',
+    (tester) async {
+      final sent = <HookTrustDecision>[];
+      final model = trustModel(
+        hooks: [
+          _hook(
+            id: 'broken',
+            name: 'Broken hook',
+            state: 'unavailable',
+            approval: 'unavailable',
+            fingerprint: '',
+          ),
+        ],
+        write: (answer) async {
+          sent.add(answer);
+          return {
+            'project': '/home/u/alpha',
+            'daemon': 'unix:/tmp/d.sock',
+            'state': 'trusted',
+            'hasConfig': true,
+            'fingerprint': 'fp-2',
+            'files': <Object?>[],
+            'hooks': <Object?>[],
+          };
+        },
+      );
+      addTearDown(model.dispose);
+      await model.loadTrust();
+      await model.loadHealth();
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: SingleChildScrollView(
+            padding: const EdgeInsets.all(Space.s16),
+            child: HealthTab(model: model),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.textContaining('1 command:'), findsOneWidget);
+      expect(
+        find.textContaining('Cannot be reviewed from Studio'),
+        findsOneWidget,
+      );
+      expect(find.text("Enable this project's executable hooks"), findsNothing);
+
+      await tester.ensureVisible(find.text('Trust permanently'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Trust permanently'));
+      await settleIo(tester);
+
+      expect(sent, hasLength(1));
+      expect(sent.single.hookSelections ?? const <HookSelection>[], isEmpty);
+    },
+  );
 }

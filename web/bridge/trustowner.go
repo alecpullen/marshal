@@ -3,6 +3,8 @@ package bridge
 import (
 	"context"
 	"net/http"
+
+	"marshal/web/bridge/contract"
 )
 
 // trustOwnerPath is the browser owner action that reviews and settles a
@@ -41,6 +43,9 @@ type trustReview struct {
 	NeedsReview bool `json:"needsReview,omitempty"`
 	// Files are the files the revision covers.
 	Files []trustFile `json:"files,omitempty"`
+	// Hooks are the project's executable hooks shown for review and consent
+	// on the same trust screen.
+	Hooks []contract.HookInfo `json:"hooks,omitempty"`
 	// Stale reports that the decision was refused because the project changed
 	// since the review: the rest of the answer is the new review.
 	Stale bool `json:"stale,omitempty"`
@@ -96,6 +101,7 @@ func (s *Server) reviewTrustProject(ctx context.Context, project string) (trustR
 	review.Reviewed = status.Reviewed
 	review.NeedsReview = status.HasConfig && status.NeedsPrompt
 	review.Files = status.Files
+	review.Hooks = status.Hooks
 	return review, nil
 }
 
@@ -146,12 +152,7 @@ func (s *Server) settleProjectTrust(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not a daemon"})
 		return
 	}
-	var body struct {
-		Project     string `json:"project"`
-		Daemon      string `json:"daemon"`
-		Fingerprint string `json:"fingerprint"`
-		Decision    string `json:"decision"`
-	}
+	var body contract.HookTrustDecision
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -176,7 +177,7 @@ func (s *Server) settleProjectTrust(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := s.fleet.projectTrustAccept(r.Context(), body.Project, body.Fingerprint, body.Decision)
+	result, err := s.fleet.projectTrustAccept(r.Context(), body.Project, body.Fingerprint, body.Decision, body.HookSelections)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -191,6 +192,7 @@ func (s *Server) settleProjectTrust(w http.ResponseWriter, r *http.Request) {
 		Reviewed:    result.Status.Reviewed,
 		NeedsReview: result.Status.HasConfig && result.Status.NeedsPrompt,
 		Files:       result.Status.Files,
+		Hooks:       result.Status.Hooks,
 		Stale:       result.Changed,
 	}
 	if result.Changed {

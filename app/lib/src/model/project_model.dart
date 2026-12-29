@@ -1299,6 +1299,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   /// The owner review read from `GET /api/projects/trust`, or null.
   Map<String, dynamic>? get trustReview => _trustReview;
 
+  /// Whether this host can write a trust decision; a read-only host shows
+  /// the review without offering buttons that do nothing.
+  bool get trustDecidable => _writeTrust != null;
+
   /// The executable hooks the review covers, in review order.
   List<HookInfo> get trustHooks => _trustHooks;
   bool get trustBusy => _trustBusy;
@@ -1763,10 +1767,16 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
   static List<HookInfo> _hooksFrom(Map<String, dynamic> review) {
     final raw = review['hooks'];
     if (raw is! List) return const [];
-    return [
-      for (final value in raw)
-        if (value is Map<String, dynamic>) HookInfo.fromJson(value),
-    ];
+    final hooks = <HookInfo>[];
+    for (final value in raw) {
+      if (value is! Map<String, dynamic>) continue;
+      try {
+        hooks.add(HookInfo.fromJson(value));
+      } catch (_) {
+        // One malformed entry must not hide the rest of the review.
+      }
+    }
+    return hooks;
   }
 
   /// Reads the project's plan runs.

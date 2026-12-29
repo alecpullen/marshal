@@ -38,9 +38,7 @@ const _hookWrites = {'save', 'toggle', 'review', 'test', 'retry'};
 bool isHookReview(HookInfo hook) {
   const states = {'needs_approval', 'changed'};
   final approval = (hook.approval ?? '').trim().toLowerCase();
-  return states.contains(hook.state) ||
-      approval.contains('need') ||
-      approval.contains('changed');
+  return states.contains(hook.state) || approval == 'changed';
 }
 
 /// One agent's hook management state (§8): the list, the inspected hook, the
@@ -160,6 +158,12 @@ class HooksModel extends ChangeNotifier {
     final next = (turnID ?? '').trim().isEmpty ? null : turnID!.trim();
     if (next == _blockedTurnID) return;
     _blockedTurnID = next;
+    // The transcript is authoritative: a block that is gone (or a different
+    // turn's block) must not linger as a card and a Retry button.
+    final held = blockedCompletion;
+    if (held != null && (next == null || held.turnID.trim() != next)) {
+      _clearBlocked();
+    }
     _notify();
   }
 
@@ -301,18 +305,18 @@ class HooksModel extends ChangeNotifier {
                 reply.result != null ||
                 reply.activity != null ||
                 reply.totals != null) {
-              _result = _mergeResult(_result, reply, action);
+              _result = _mergeResult(_result, reply, action, request);
             }
           case 'test':
           case 'preview':
             if (reply.result != null) {
-              _result = _mergeResult(_result, reply, action);
+              _result = _mergeResult(_result, reply, action, request);
             }
           case 'activity':
             if (reply.activity != null ||
                 reply.totals != null ||
                 reply.blockedCompletion != null) {
-              _result = _mergeResult(_result, reply, action);
+              _result = _mergeResult(_result, reply, action, request);
             }
         }
       }
@@ -359,7 +363,7 @@ class HooksModel extends ChangeNotifier {
           }
         }
       case 'retry':
-        _result = _mergeResult(_result, reply, 'retry');
+        _result = _mergeResult(_result, reply, 'retry', request);
         // A retry that no longer reports a blocked completion cleared it: the
         // listing and detail copies must not keep the old card alive through
         // the getter's fallback.
@@ -374,11 +378,11 @@ class HooksModel extends ChangeNotifier {
       case 'preview':
       case 'test':
       case 'activity':
-        _result = _mergeResult(_result, reply, action);
+        _result = _mergeResult(_result, reply, action, request);
       default:
         if (reply.items != null) _listing = reply;
         if (reply.result != null) {
-          _result = _mergeResult(_result, reply, action);
+          _result = _mergeResult(_result, reply, action, request);
         }
     }
   }
@@ -396,8 +400,9 @@ class HooksModel extends ChangeNotifier {
   static HooksReply _mergeResult(
     HooksReply? previous,
     HooksReply reply,
-    String action,
-  ) {
+    String action, [
+    HooksRequest? request,
+  ]) {
     final old = previous;
     var result = old?.result;
     var activity = old?.activity;
@@ -408,8 +413,20 @@ class HooksModel extends ChangeNotifier {
       case 'test':
         result = reply.result ?? result;
       case 'activity':
-        activity = reply.activity ?? const [];
-        totals = reply.totals ?? totals;
+        final incoming = reply.activity ?? const <HookActivity>[];
+        final scoped = (request?.turnID ?? '').trim().isNotEmpty;
+        if (scoped && activity != null) {
+          // A turn-scoped read is a subset of the retained activity: merging
+          // it keeps a full read, its totals and the Activity tab intact.
+          activity = _mergeActivity(activity, incoming);
+        } else {
+          activity = incoming;
+          // A scoped read's totals count one turn, not the retained records,
+          // so they only fill in when no full read has supplied totals.
+          if (!scoped || totals == null) {
+            totals = reply.totals ?? totals;
+          }
+        }
         blocked = reply.blockedCompletion ?? blocked;
       case 'retry':
         blocked = reply.blockedCompletion;
@@ -433,6 +450,22 @@ class HooksModel extends ChangeNotifier {
       totals: totals,
       blockedCompletion: blocked,
     );
+  }
+
+  /// Joins two activity lists by `(turnId, id, event, step)`, keeping a
+  /// later record for the same key in its original position.
+  static List<HookActivity> _mergeActivity(
+    List<HookActivity> existing,
+    List<HookActivity> incoming,
+  ) {
+    String keyOf(HookActivity a) => '${a.turnID}|${a.id}|${a.event}|${a.step}';
+    final map = <String, HookActivity>{
+      for (final record in existing) keyOf(record): record,
+    };
+    for (final record in incoming) {
+      map[keyOf(record)] = record;
+    }
+    return map.values.toList();
   }
 
   static HooksReply _copy(HooksReply reply, {bool clearBlocked = false}) =>

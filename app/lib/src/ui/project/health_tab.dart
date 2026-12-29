@@ -413,8 +413,19 @@ class _TrustReviewState extends State<_TrustReview> {
   /// implies consent for its commands.
   bool _hooksEnabled = false;
 
-  /// The hooks explicitly chosen for approval.
+  /// The hooks explicitly chosen for approval. Already-approved hooks start
+  /// ticked, so unticking one means decline rather than "keep unchanged".
   final _selected = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    for (final hook in widget.model.trustHooks) {
+      if (_reviewable(hook) && _keepsApproval(hook)) {
+        _selected.add(_key(hook));
+      }
+    }
+  }
 
   static String _key(HookInfo hook) => '${hook.source}:${hook.id}';
 
@@ -441,8 +452,9 @@ class _TrustReviewState extends State<_TrustReview> {
       (hook.approval ?? '').trim().toLowerCase();
 
   /// An unchanged approval (or a previously approved hook whose script is
-  /// unavailable) keeps its stored consent unless the owner selects it again:
+  /// unavailable) keeps its stored consent while the hooks master is off:
   /// emitting `decline` for it would revoke consent the owner never changed.
+  /// With the master on, it starts ticked and unticking it declines it.
   static bool _keepsApproval(HookInfo hook) {
     final approval = _approval(hook);
     return approval == 'approved' || approval == 'unavailable';
@@ -464,8 +476,10 @@ class _TrustReviewState extends State<_TrustReview> {
       }
       final selections = <HookSelection>[];
       for (final hook in byKey.values) {
+        // With the master off, an unchanged approval is left as it is (no
+        // selection at all) rather than silently declined.
+        if (!_hooksEnabled && _keepsApproval(hook)) continue;
         final selected = _hooksEnabled && _selected.contains(_key(hook));
-        if (!selected && _keepsApproval(hook)) continue;
         selections.add(
           HookSelection(
             source: hook.source,
@@ -573,7 +587,7 @@ class _TrustReviewState extends State<_TrustReview> {
               'Hook review unavailable: '
               '${placeholders.map((h) {
                 final reason = (h.reason ?? '').trim();
-                return reason.isEmpty ? '$h' : reason;
+                return reason.isEmpty ? 'Hook review unavailable' : reason;
               }).join(' · ')}',
               style: e.small.tint(e.warn),
             ),
@@ -683,13 +697,25 @@ class _TrustReviewState extends State<_TrustReview> {
           children: [
             Btn.primary(
               'Trust permanently',
-              reason: busy ? 'Wait for the decision to finish' : null,
-              onTap: busy ? null : () => unawaited(_decide(true)),
+              reason: !model.trustDecidable
+                  ? 'This host does not accept trust decisions'
+                  : busy
+                  ? 'Wait for the decision to finish'
+                  : null,
+              onTap: busy || !model.trustDecidable
+                  ? null
+                  : () => unawaited(_decide(true)),
             ),
             Btn(
               "Don't trust",
-              reason: busy ? 'Wait for the decision to finish' : null,
-              onTap: busy ? null : () => unawaited(_decide(false)),
+              reason: !model.trustDecidable
+                  ? 'This host does not accept trust decisions'
+                  : busy
+                  ? 'Wait for the decision to finish'
+                  : null,
+              onTap: busy || !model.trustDecidable
+                  ? null
+                  : () => unawaited(_decide(false)),
             ),
             Text(
               busy

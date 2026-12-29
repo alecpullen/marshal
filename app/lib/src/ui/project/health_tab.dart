@@ -434,24 +434,47 @@ class _TrustReviewState extends State<_TrustReview> {
   static bool _reviewable(HookInfo hook) =>
       (hook.fingerprint ?? '').trim().isNotEmpty;
 
+  static bool _placeholder(HookInfo hook) =>
+      hook.source.trim().isEmpty && hook.id.trim().isEmpty;
+
+  static String _approval(HookInfo hook) =>
+      (hook.approval ?? '').trim().toLowerCase();
+
+  /// An unchanged approval (or a previously approved hook whose script is
+  /// unavailable) keeps its stored consent unless the owner selects it again:
+  /// emitting `decline` for it would revoke consent the owner never changed.
+  static bool _keepsApproval(HookInfo hook) {
+    final approval = _approval(hook);
+    return approval == 'approved' || approval == 'unavailable';
+  }
+
   Future<void> _decide(bool permanent) async {
     if (permanent) {
       // A hook whose command or script cannot be inspected carries no
       // fingerprint, and the host rejects any selection that has one. Omit
       // it from the batch: it stays unapproved and never blocks trusting the
       // project forever.
-      final selections = [
-        for (final hook in widget.model.trustHooks)
-          if (_reviewable(hook))
-            HookSelection(
-              source: hook.source,
-              id: hook.id,
-              fingerprint: hook.fingerprint!,
-              decision: _hooksEnabled && _selected.contains(_key(hook))
-                  ? 'approve'
-                  : 'decline',
-            ),
-      ];
+      //
+      // Duplicate (source, id) entries are one identity to the host, which
+      // rejects a batch naming the same hook twice. Keep the last occurrence,
+      // matching the host's own by-key map.
+      final byKey = <String, HookInfo>{};
+      for (final hook in widget.model.trustHooks) {
+        if (_reviewable(hook)) byKey[_key(hook)] = hook;
+      }
+      final selections = <HookSelection>[];
+      for (final hook in byKey.values) {
+        final selected = _hooksEnabled && _selected.contains(_key(hook));
+        if (!selected && _keepsApproval(hook)) continue;
+        selections.add(
+          HookSelection(
+            source: hook.source,
+            id: hook.id,
+            fingerprint: hook.fingerprint!,
+            decision: selected ? 'approve' : 'decline',
+          ),
+        );
+      }
       await widget.model.decideTrust(true, selections);
     } else {
       await widget.model.decideTrust(false, const []);
@@ -476,15 +499,22 @@ class _TrustReviewState extends State<_TrustReview> {
                   : '',
             ),
     ];
-    final reviewable = [
+    final placeholders = [
       for (final hook in model.trustHooks)
+        if (_placeholder(hook)) hook,
+    ];
+    final namedHooks = [
+      for (final hook in model.trustHooks)
+        if (!_placeholder(hook)) hook,
+    ];
+    final reviewable = [
+      for (final hook in namedHooks)
         if (_reviewable(hook)) hook,
     ];
     final uninspectable = [
-      for (final hook in model.trustHooks)
+      for (final hook in namedHooks)
         if (!_reviewable(hook)) hook,
     ];
-    final hooks = reviewable;
     final busy = model.trustBusy;
     final fingerprint = review['fingerprint'] is String
         ? review['fingerprint'] as String
@@ -527,13 +557,28 @@ class _TrustReviewState extends State<_TrustReview> {
         ],
         if (model.trustHooks.isNotEmpty) ...[
           const SizedBox(height: Space.s16),
-          Text(
-            '${model.trustHooks.length} '
-            '${model.trustHooks.length == 1 ? 'command' : 'commands'}: '
-            '${model.trustHooks.map((h) => '${_name(h)}/${h.definition.event ?? 'event'}').join(' · ')}',
-            style: e.small.tint(e.muted),
-          ),
-          if (hooks.isNotEmpty) ...[
+          if (namedHooks.isNotEmpty)
+            Text(
+              '${namedHooks.length} '
+              '${namedHooks.length == 1 ? 'command' : 'commands'}: '
+              '${namedHooks.map((h) {
+                final event = (h.definition.event ?? '').trim();
+                return event.isEmpty ? _name(h) : '${_name(h)}/$event';
+              }).join(' · ')}',
+              style: e.small.tint(e.muted),
+            ),
+          if (placeholders.isNotEmpty) ...[
+            const SizedBox(height: Space.s8),
+            Text(
+              'Hook review unavailable: '
+              '${placeholders.map((h) {
+                final reason = (h.reason ?? '').trim();
+                return reason.isEmpty ? '$h' : reason;
+              }).join(' · ')}',
+              style: e.small.tint(e.warn),
+            ),
+          ],
+          if (reviewable.isNotEmpty) ...[
             const SizedBox(height: Space.s12),
             OptionList(
               several: true,
@@ -560,8 +605,9 @@ class _TrustReviewState extends State<_TrustReview> {
                     'Select all',
                     onTap: busy
                         ? null
-                        : () =>
-                              setState(() => _selected.addAll(hooks.map(_key))),
+                        : () => setState(
+                            () => _selected.addAll(reviewable.map(_key)),
+                          ),
                   ),
                   Btn(
                     'Select none',
@@ -573,13 +619,13 @@ class _TrustReviewState extends State<_TrustReview> {
               OptionList(
                 several: true,
                 chosen: {
-                  for (final (i, hook) in hooks.indexed)
+                  for (final (i, hook) in reviewable.indexed)
                     if (_selected.contains(_key(hook))) i,
                 },
                 onChoose: busy
                     ? null
                     : (index) {
-                        final hook = hooks[index];
+                        final hook = reviewable[index];
                         setState(() {
                           if (!_selected.remove(_key(hook))) {
                             _selected.add(_key(hook));
@@ -587,13 +633,15 @@ class _TrustReviewState extends State<_TrustReview> {
                         });
                       },
                 options: [
-                  for (final hook in hooks)
+                  for (final hook in reviewable)
                     OptionItem(
                       _name(hook),
                       description: [
                         '${hook.source} · ${hook.definition.event ?? ''}',
-                        'access ${hook.definition.dataAccess?.trim().isNotEmpty == true ? hook.definition.dataAccess : 'summary'}',
-                        'policy ${hook.definition.onError?.trim().isNotEmpty == true ? hook.definition.onError : 'warn'}',
+                        if ((hook.approval ?? '').trim().isNotEmpty)
+                          'approval ${hook.approval!.trim()}',
+                        'access ${(hook.definition.dataAccess ?? '').trim().isNotEmpty ? hook.definition.dataAccess!.trim() : 'summary'}',
+                        'policy ${(hook.definition.onError ?? '').trim().isNotEmpty ? hook.definition.onError!.trim() : 'warn'}',
                         if ((hook.definition.command ?? '').trim().isNotEmpty)
                           'command ${hook.definition.command!.trim()}'
                         else if ((hook.scriptPath ?? '').trim().isNotEmpty)
@@ -605,21 +653,23 @@ class _TrustReviewState extends State<_TrustReview> {
                 ],
               ),
             ],
+            const SizedBox(height: Space.s8),
+            Text(
+              'Reviewing a hook does not pin transitive imports, interpreters '
+              'or tools its script calls.',
+              style: e.small.tint(e.muted),
+            ),
           ],
           if (uninspectable.isNotEmpty) ...[
             const SizedBox(height: Space.s8),
             Text(
-              'Cannot be reviewed from Studio and stay off: '
-              '${uninspectable.map(_name).join(' · ')}',
+              'Cannot be reviewed from Studio: '
+              '${uninspectable.map(_name).join(' · ')}. '
+              'Existing approvals keep their failure policy; hooks that were '
+              'never approved stay off.',
               style: e.small.tint(e.warn),
             ),
           ],
-          const SizedBox(height: Space.s8),
-          Text(
-            'Reviewing a hook does not pin transitive imports, interpreters '
-            'or tools its script calls.',
-            style: e.small.tint(e.muted),
-          ),
         ],
         if (model.trustError != null) ...[
           const SizedBox(height: Space.s12),

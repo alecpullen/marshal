@@ -4254,6 +4254,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         emptyMessage: emptyMessage,
         composerFor: widget.services.compose.composerFor,
         agentOptionsFor: widget.services.compose.agentOptionsFor,
+        hooksFor: widget.services.fleet.hooksFor,
+        shareFor: widget.services.fleet.shareFor,
         now: widget.services.fleet.store.now,
         density: widget.services.preferences.density,
         pulls: widget.services.attention.pulls,

@@ -18410,7 +18410,7 @@ Widget _folderTrustScreen({StateKind? state, bool noCommands = false}) {
       verifyBuild: 'go build ./...',
       verifyTest: 'go test ./...',
     ),
-    trustReview: noCommands ? {...review, 'hooks': <Object?>[]} : review,
+    trustReview: review,
     trustError: state == StateKind.error
         ? 'The review could not be read.'
         : null,
@@ -18503,7 +18503,6 @@ HookInfo _hookInfoFixture({
 
 HooksReply _hooksListingFixture({
   List<HookInfo>? items,
-  Map<String, dynamic>? blocked,
   String visibility = 'normal',
 }) => HooksReply.fromJson({
   'revision': 'r-fixture',
@@ -18511,6 +18510,25 @@ HooksReply _hooksListingFixture({
   'enabled': true,
   'maxContinuations': 1,
   'items': [for (final hook in items ?? const <HookInfo>[]) hook.toJson()],
+});
+
+/// An activity reply as the host shapes it: retained activity and, only when
+/// a turn id was named, the blocked completion for that turn.
+HooksReply _hooksActivityFixture({
+  Map<String, dynamic>? blocked,
+  String visibility = 'normal',
+}) => HooksReply.fromJson({
+  'revision': 'r-fixture',
+  'visibility': visibility,
+  'enabled': true,
+  'maxContinuations': 1,
+  'activity': <Object?>[],
+  'totals': {
+    'count': 0,
+    'failures': 0,
+    'timeouts': 0,
+    'subsequentlyVerified': 0,
+  },
   'blockedCompletion': ?blocked,
 });
 
@@ -18589,7 +18607,10 @@ Widget _hooksScreen({StateKind? state, bool blocked = false}) {
       model = HooksModel.fixture(listing: _hooksListingFixture(items: []));
     case StateKind.stale:
       model = HooksModel.fixture(
-        listing: _hooksListingFixture(items: baseItems, blocked: blockedJson),
+        listing: _hooksListingFixture(items: baseItems),
+        result: blockedJson == null
+            ? null
+            : _hooksActivityFixture(blocked: blockedJson),
         stale: true,
         error: 'hook configuration changed since it was read',
       );
@@ -18608,10 +18629,16 @@ Widget _hooksScreen({StateKind? state, bool blocked = false}) {
     case StateKind.planned:
       model = HooksModel.fixture(
         listing: _hooksListingFixture(items: baseItems),
+        result: blockedJson == null
+            ? null
+            : _hooksActivityFixture(blocked: blockedJson),
       );
     case null:
       model = HooksModel.fixture(
-        listing: _hooksListingFixture(items: baseItems, blocked: blockedJson),
+        listing: _hooksListingFixture(items: baseItems),
+        result: blockedJson == null
+            ? null
+            : _hooksActivityFixture(blocked: blockedJson),
       );
   }
   return HooksPane(model: model);

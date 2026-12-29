@@ -215,18 +215,32 @@ void main() {
       bridge.reply(
         'POST',
         '/api/agents/a-1/hooks',
-        _json(
-          _listReply(
-            blocked: {
-              'turnId': 'turn-4',
-              'cause': 'hook blocked completion',
-              'changesKnown': true,
-              'canRetry': true,
-            },
-          ),
-        ),
+        _json(_listReply(items: [_hook(state: 'enabled')])),
       );
       await model.list();
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r1',
+          'activity': <Object?>[],
+          'totals': {
+            'count': 0,
+            'failures': 0,
+            'timeouts': 0,
+            'subsequentlyVerified': 0,
+          },
+          'blockedCompletion': {
+            'turnId': 'turn-4',
+            'cause': 'hook blocked completion',
+            'changesKnown': true,
+            'canRetry': true,
+          },
+        }),
+      );
+      await model.loadActivity(turnID: 'turn-4');
       expect(model.blockedCompletion, isNotNull);
 
       bridge.reply(
@@ -245,6 +259,167 @@ void main() {
       expect(model.blockedCompletion, isNull);
     },
   );
+
+  test('retry invalid clears a block that is no longer there', () async {
+    final (bridge, client) = await newBridge();
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': <Object?>[],
+        'totals': {
+          'count': 0,
+          'failures': 0,
+          'timeouts': 0,
+          'subsequentlyVerified': 0,
+        },
+        'blockedCompletion': {
+          'turnId': 'turn-4',
+          'cause': 'hook blocked completion',
+          'changesKnown': true,
+          'canRetry': true,
+        },
+      }),
+    );
+    await model.loadActivity(turnID: 'turn-4');
+    expect(model.blockedCompletion, isNotNull);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'errorCode': 'invalid',
+        'reason': 'turn is not blocked',
+      }),
+    );
+    await model.retry(turnID: 'turn-4');
+
+    expect(model.errorCode, 'invalid');
+    expect(model.blockedCompletion, isNull);
+  });
+
+  test(
+    'activity and preview replies keep their disjoint result fields',
+    () async {
+      final (bridge, client) = await newBridge();
+      final model = HooksModel(client, 'a-1');
+      addTearDown(model.dispose);
+
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r1',
+          'result': {
+            'matched': true,
+            'decision': 'allow',
+            'category': 'preview',
+          },
+        }),
+      );
+      await model.preview(
+        source: 'project',
+        id: 'fmt',
+        eventJson: '{"version":1,"event":"turn_end"}',
+      );
+      expect(model.result?.result?.decision, 'allow');
+
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r1',
+          'activity': [
+            {
+              'turnId': 'turn-1',
+              'id': 'fmt',
+              'source': 'project',
+              'event': 'post_tool_use',
+              'time': '2026-11-17T04:10:00Z',
+              'category': 'pass',
+              'reason': 'formatted',
+              'intervention': false,
+              'step': 2,
+              'durationMs': 12,
+              'used': 0,
+              'limit': 1,
+            },
+          ],
+          'totals': {
+            'count': 1,
+            'failures': 0,
+            'timeouts': 0,
+            'subsequentlyVerified': 0,
+          },
+        }),
+      );
+      await model.loadActivity();
+      expect(model.activity, hasLength(1));
+      expect(model.totals?.count, 1);
+      // Loading activity did not erase the sample result.
+      expect(model.result?.result?.decision, 'allow');
+    },
+  );
+
+  test('a per-hook denied test does not mark the agent unavailable', () async {
+    final (bridge, client) = await newBridge();
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'errorCode': 'denied',
+        'reason': 'hook is not enabled or approved',
+      }),
+    );
+    await model.test(
+      source: 'project',
+      id: 'fmt',
+      eventJson: '{"version":1,"event":"turn_end"}',
+    );
+
+    expect(model.errorCode, 'denied');
+    expect(model.errorAction, 'test');
+    expect(model.errorKey, 'project:fmt');
+    expect(model.unavailable, isFalse);
+  });
+
+  test('a submit while busy reports the drop and sends nothing', () async {
+    final (bridge, client) = await newBridge();
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(
+        _listReply(items: [_hook()]),
+        200,
+        const Duration(milliseconds: 40),
+      ),
+    );
+    final first = model.submit(const HooksRequest(action: 'list'));
+    final second = model.submit(const HooksRequest(action: 'list'));
+    expect(await second, isFalse);
+    expect(await first, isTrue);
+    expect(bridge.requests, hasLength(1));
+  });
 
   test(
     'a stale list after changed prevents a toggle until refreshed',
@@ -327,18 +502,35 @@ void main() {
           _listReply(
             revision: 'r1',
             items: [_hook(state: 'enabled')],
-            blocked: {
-              'turnId': 'turn-4',
-              'cause': 'hook blocked completion',
-              'draft': 'DRAFT',
-              'changesKnown': true,
-              'canRetry': true,
-            },
           ),
         ),
       );
 
       await model.list();
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r1',
+          'activity': <Object?>[],
+          'totals': {
+            'count': 0,
+            'failures': 0,
+            'timeouts': 0,
+            'subsequentlyVerified': 0,
+          },
+          'blockedCompletion': {
+            'turnId': 'turn-4',
+            'cause': 'hook blocked completion',
+            'draft': 'DRAFT',
+            'changesKnown': true,
+            'canRetry': true,
+          },
+        }),
+      );
+      await model.loadActivity(turnID: 'turn-4');
       bridge.reply(
         'POST',
         '/api/agents/a-1/hooks',
@@ -363,7 +555,7 @@ void main() {
       final second = model.retry();
       await Future.wait([first, second]);
 
-      expect(bridge.requests, hasLength(2));
+      expect(bridge.requests, hasLength(3));
       final retry =
           jsonDecode(bridge.requests.last.body) as Map<String, dynamic>;
       expect(retry['action'], 'retry');
@@ -381,19 +573,27 @@ void main() {
     bridge.reply(
       'POST',
       '/api/agents/a-1/hooks',
-      _json(
-        _listReply(
-          blocked: {
-            'turnId': 'turn-1',
-            'cause': 'required check failed',
-            'changesKnown': true,
-            'canRetry': true,
-          },
-        ),
-      ),
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': <Object?>[],
+        'totals': {
+          'count': 0,
+          'failures': 0,
+          'timeouts': 0,
+          'subsequentlyVerified': 0,
+        },
+        'blockedCompletion': {
+          'turnId': 'turn-1',
+          'cause': 'required check failed',
+          'changesKnown': true,
+          'canRetry': true,
+        },
+      }),
     );
 
-    await model.list();
+    await model.loadActivity(turnID: 'turn-1');
     bridge.reply(
       'POST',
       '/api/agents/a-1/hooks',

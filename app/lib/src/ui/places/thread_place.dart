@@ -666,9 +666,10 @@ class ThreadPlaceState extends State<ThreadPlace> {
     _options = widget.agentOptionsFor?.call(widget.thread);
     unawaited(_options?.refresh());
     _share = widget.shareFor?.call(widget.thread.host, widget.thread.id);
-    // A child or parked conversation is not the agent's own parent view, so
-    // no parent Hooks actions are built for it.
-    if (widget.subagent == null && widget.emptyMessage == null) {
+    // A child is not the agent's own parent view, so no parent Hooks actions
+    // are built for it. A live worker session (which carries an emptyMessage
+    // for its waiting transcript) is its own conversation and keeps them.
+    if (widget.subagent == null) {
       _hooks = widget.hooksFor?.call(widget.thread.host, widget.thread.id);
     }
     // The handoff this thread is the source of: read once here, and its answer
@@ -694,11 +695,15 @@ class ThreadPlaceState extends State<ThreadPlace> {
   @override
   void didUpdateWidget(ThreadPlace oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.thread.host != widget.thread.host ||
-        oldWidget.thread.id != widget.thread.id) {
+    final targetChanged =
+        oldWidget.thread.host != widget.thread.host ||
+        oldWidget.thread.id != widget.thread.id ||
+        oldWidget.subagent != widget.subagent ||
+        oldWidget.hooksFor != widget.hooksFor;
+    if (targetChanged) {
       _hooks?.dispose();
       _hooks = null;
-      if (widget.subagent == null && widget.emptyMessage == null) {
+      if (widget.subagent == null) {
         _hooks = widget.hooksFor?.call(widget.thread.host, widget.thread.id);
       }
     }

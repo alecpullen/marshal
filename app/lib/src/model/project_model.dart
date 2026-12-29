@@ -1717,6 +1717,12 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
       notifyListeners();
       return;
     }
+    // A review read for another root must not settle this project's trust.
+    if (root.trim().isNotEmpty && project != root) {
+      _trustError = 'The review names a different project: $project';
+      notifyListeners();
+      return;
+    }
     _trustBusy = true;
     _trustError = null;
     notifyListeners();

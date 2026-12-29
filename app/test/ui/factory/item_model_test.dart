@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/client/transport.dart' show BridgeFailure;
+import 'package:marshal_app/src/model/item_overview_store.dart';
 import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/model/work_item_model.dart' as wmodel;
 import 'package:marshal_app/src/ui/factory/item_model_sheet.dart';
@@ -199,6 +200,53 @@ void main() {
     raw['approvals'] = [approval];
     return FactoryItem.fromJson(raw);
   }
+
+  ItemOverviewView overviewOf(String title) => ItemOverviewView(
+    status: ItemOverviewStatus.ready,
+    data: FactoryItemOverview.fromJson({
+      'itemId': 'x',
+      'now': {
+        'kind': 'working',
+        'title': title,
+        'since': '2026-12-24T12:00:00Z',
+      },
+      'steps': const [],
+      'rounds': const [],
+      'workers': const [],
+      'decisionsChange': false,
+    }),
+  );
+
+  testWidgets('a working state that is not a turn keeps its words', (
+    tester,
+  ) async {
+    final item = itemWith();
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: wmodel.WorkItemView.of('local', item),
+        overview: overviewOf('Fixing the failed checks'),
+        onChangeModel: (_, _) {},
+      ),
+      height: 1800,
+    );
+    expect(find.text('Fixing the failed checks'), findsOneWidget);
+    expect(find.text('Building on Opencode Go'), findsNothing);
+  });
+
+  testWidgets('a running turn heading names its provider', (tester) async {
+    final item = itemWith();
+    await pumpKit(
+      tester,
+      WorkItemScreen(
+        item: wmodel.WorkItemView.of('local', item),
+        overview: overviewOf('Building the change'),
+        onChangeModel: (_, _) {},
+      ),
+      height: 1800,
+    );
+    expect(find.text('Building on Opencode Go'), findsOneWidget);
+  });
 
   testWidgets('an ended item offers no change', (tester) async {
     final item = itemWith(state: 'closed');

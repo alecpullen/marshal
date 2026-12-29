@@ -63,8 +63,8 @@ class _DefaultRoleSheetBodyState extends State<_DefaultRoleSheetBody> {
       _thinking = role.thinking;
     }
     // An unset default, or one naming a plain pool, keeps nothing selected: a
-    // group is chosen only when the person chooses one.
-    if (!_levels.contains(_thinking)) _thinking = '';
+    // group is chosen only when the person chooses one, and a stored effort
+    // stays as stored so re-confirming the default does not rewrite its pool.
   }
 
   List<ModelChoice> get _choices {
@@ -94,6 +94,15 @@ class _DefaultRoleSheetBodyState extends State<_DefaultRoleSheetBody> {
       return thinkingLevelsFor(_choices, _model);
     }
     return const [];
+  }
+
+  /// The levels drawn for the current choice: the offered levels plus the
+  /// stored effort when the models no longer advertise it, so what is shown
+  /// matches what will be saved.
+  List<String> get _shownLevels {
+    final levels = _levels;
+    if (_thinking.isEmpty || levels.contains(_thinking)) return levels;
+    return [...levels, _thinking];
   }
 
   Future<void> _pickModel() async {
@@ -141,18 +150,31 @@ class _DefaultRoleSheetBodyState extends State<_DefaultRoleSheetBody> {
   }
 
   String _reachWords(DefaultReach r) {
+    final sentences = <String>[];
     final follow = r.working + r.waiting;
-    final items = follow == 1 ? '1 item follows' : '$follow items follow';
-    final working = r.working == 1
-        ? '1 is working and changes at its next turn'
-        : '${r.working} are working and change at their next turn';
-    final waiting = r.waiting == 1
-        ? '1 is waiting'
-        : '${r.waiting} are waiting';
-    final own = r.own == 1
-        ? '1 item has a model of its own and stays as it is'
-        : '${r.own} items have a model of their own and stay as they are';
-    return '$items this default. $working, and $waiting. $own.';
+    if (follow > 0) {
+      final head = follow == 1 ? '1 item follows' : '$follow items follow';
+      final clauses = <String>[
+        if (r.working > 0)
+          r.working == 1
+              ? '1 is working and changes at its next turn'
+              : '${r.working} are working and change at their next turn',
+        if (r.waiting > 0)
+          r.waiting == 1 ? '1 is waiting' : '${r.waiting} are waiting',
+      ];
+      final joined = clauses.length == 1
+          ? clauses.first
+          : '${clauses.first}, and ${clauses.last}';
+      sentences.add('$head this default. $joined.');
+    }
+    if (r.own > 0) {
+      sentences.add(
+        r.own == 1
+            ? '1 item has a model of its own and stays as it is.'
+            : '${r.own} items have a model of their own and stay as they are.',
+      );
+    }
+    return sentences.join(' ');
   }
 
   static String _capital(String word) =>
@@ -162,7 +184,6 @@ class _DefaultRoleSheetBodyState extends State<_DefaultRoleSheetBody> {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final groups = _order.groups;
-    final exact = 0;
     final options = <OptionItem>[
       for (final group in groups)
         OptionItem(
@@ -181,12 +202,12 @@ class _DefaultRoleSheetBodyState extends State<_DefaultRoleSheetBody> {
       ),
     ];
     final chosen = _exact
-        ? {groups.length + exact}
+        ? {groups.length}
         : {
             for (final (i, group) in groups.indexed)
               if (group.name == _group) i,
           };
-    final levels = _levels;
+    final levels = _shownLevels;
     final reach = widget.reach;
     final canSave =
         !_saving &&

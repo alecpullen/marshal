@@ -1628,17 +1628,25 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   }
 
   /// The heading of a running turn names its provider (model groups G6).
+  ///
+  /// Only the daemon's model-turn titles are rewritten: a working state that
+  /// is not a turn (fixing checks, publishing, bringing the branch up to date)
+  /// keeps its own words rather than claiming a provider is building.
   FactoryOverviewNow _nowHeading(
     WorkItemView item,
     FactoryOverviewNow happening,
   ) {
     if (happening.kind != 'working') return happening;
-    final role = switch (item.state) {
-      'reviewing' => RouteRole.reviewer,
-      'preparing' || 'implementing' || 'repairing' => RouteRole.implementer,
-      _ => null,
-    };
-    if (role == null) return happening;
+    final title = happening.title.trim();
+    final RouteRole? role;
+    if (title == 'Building the change' || title.startsWith('Building step ')) {
+      role = RouteRole.implementer;
+    } else if (title == 'Reviewing the change' ||
+        RegExp(r'^Reviewing round \d+$').hasMatch(title)) {
+      role = RouteRole.reviewer;
+    } else {
+      return happening;
+    }
     final turn = item.turns
         .where(
           (t) =>

@@ -664,7 +664,11 @@ class FactoryStore extends ChangeNotifier {
         throw BridgeFailure(0, why.isEmpty ? 'The bridge refused it' : why);
       }
       if (change.outcome == 'skipped') {
-        throw BridgeFailure(0, 'This item cannot take a route change now.');
+        final why = (change.error ?? '').trim();
+        throw BridgeFailure(
+          0,
+          why.isEmpty ? 'This item cannot take a route change now.' : why,
+        );
       }
     }
   }

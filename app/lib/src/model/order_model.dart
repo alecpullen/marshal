@@ -1358,10 +1358,32 @@ class OrderModel extends ChangeNotifier {
 
   /// The pools a write of the shown side changes: both sides when the two
   /// share a pool, which is the one list both show.
+  ///
+  /// A host default pool counts as named so it is shown when no project names
+  /// one, but it is not shown beside a project's pool: writing the shown list
+  /// must not rewrite the unseen default pool's order or routes.
   List<FactoryProviderPool> get _writing {
     final both = _both;
-    if (!hasSides) return [...both.implementer, ...both.reviewer];
-    return side == OrderSide.reviews ? both.reviewer : both.implementer;
+    final shown = pools.shown?.name;
+    final held = settings;
+    List<FactoryProviderPool> named(
+      List<FactoryProviderPool> pools,
+      String hostDefault,
+    ) => [
+      for (final pool in pools)
+        if (pool.name == shown || pool.name != hostDefault) pool,
+    ];
+    final defaultImplementer = (held?.defaultImplementerPool ?? '').trim();
+    final defaultReviewer = (held?.defaultReviewerPool ?? '').trim();
+    if (!hasSides) {
+      return [
+        ...named(both.implementer, defaultImplementer),
+        ...named(both.reviewer, defaultReviewer),
+      ];
+    }
+    return side == OrderSide.reviews
+        ? named(both.reviewer, defaultReviewer)
+        : named(both.implementer, defaultImplementer);
   }
 
   String providerName(String reference) =>

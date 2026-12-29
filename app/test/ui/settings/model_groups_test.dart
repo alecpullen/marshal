@@ -319,6 +319,57 @@ void main() {
     );
   });
 
+  testWidgets('a stored effort the models no longer offer is kept', (
+    tester,
+  ) async {
+    final bridge = _GroupBridge();
+    final pools = bridge.settings['providerPools'] as List;
+    (pools.first as Map)['groups'] = [
+      {'name': 'DeepSeek V4.1 Flash', 'thinking': 'max'},
+    ];
+    bridge.models = ModelsConfig(
+      budgets: bridge.models.budgets,
+      customAgents: const [],
+      providers: bridge.models.providers,
+      models: bridge.models.models,
+      overrides: const {},
+      discovered: {
+        'ollama-cloud': const [
+          DiscoveredModel(
+            id: 'deepseek-v4.1-flash:1214',
+            build: '1214',
+            thinkingLevels: ['low'],
+          ),
+        ],
+        'opencode-go': const [
+          DiscoveredModel(
+            id: 'deepseek-v4.1-flash',
+            build: '1214',
+            thinkingLevels: ['high'],
+          ),
+        ],
+      },
+    );
+    final order = OrderModel(
+      client: BridgeClient(bridge),
+      host: 'local',
+      projects: () => ['/home/u/marshal'],
+    );
+    await order.load();
+    await pumpOrder(tester, order);
+    await tester.tap(find.text('Change').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Max'), findsOneWidget);
+    await tester.tap(find.text('Change the default'));
+    await tester.pumpAndSettle();
+    expect(bridge.stored.providerPools!.length, 2);
+    final factory = bridge.stored.providerPools!.firstWhere(
+      (p) => p.name == 'factory',
+    );
+    expect(factory.groups!.single.thinking, 'max');
+    expect(bridge.stored.defaultImplementerPool, 'factory');
+  });
+
   testWidgets('a refused save stays in the sheet', (tester) async {
     final (bridge, order) = await loaded();
     bridge.refuse = (400, 'the host refused the group');

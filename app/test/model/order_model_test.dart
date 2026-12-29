@@ -915,4 +915,30 @@ void main() {
     expect(model.refusal, 'This group no longer has that model.');
     expect(bridge.writes, isEmpty);
   });
+
+  test('moving a row leaves the host default pool alone', () async {
+    bridge.settings
+      ..['providerPools'] = [
+        ...(bridge.settings['providerPools'] as List),
+        {
+          'name': 'host-default',
+          'routes': [
+            {'model': _ollama},
+            {'model': _openscale},
+          ],
+          'orders': {
+            'high': [_ollama, _openscale],
+          },
+        },
+      ]
+      ..['defaultImplementerPool'] = 'host-default';
+    await model.load();
+    expect(model.pools.shown?.name, 'factory');
+    await model.move('high', 1, 0);
+    final untouched = bridge.stored.providerPools!.firstWhere(
+      (p) => p.name == 'host-default',
+    );
+    expect(untouched.orders!['high'], [_ollama, _openscale]);
+    expect(untouched.orders!.keys, ['high']);
+  });
 }

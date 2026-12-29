@@ -653,6 +653,74 @@ void main() {
     view.dispose();
   });
 
+  testWidgets('in Everything a finished thought node copies its preview', (
+    tester,
+  ) async {
+    String? clipboard;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    Future<void> copyAll() async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+    }
+
+    final store = StackStore.seeded(
+      const StackSnapshot(
+        sessionID: 's-think',
+        rev: 1,
+        roots: ['turn:1'],
+        nodes: [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['think:1']),
+          WireNode(
+            id: 'think:1',
+            kind: 'thinking',
+            parent: 'turn:1',
+            thinking: WireThinking(
+              text:
+                  'The parser is the first stop.\n'
+                  'The fixtures it reads matter more than the rest.',
+              durationMs: 12000,
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState()..density = Density.full;
+    await pumpThread(tester, store: store, view: view);
+
+    expect(find.textContaining('The parser is the first stop'), findsOneWidget);
+
+    await copyAll();
+    expect(clipboard, contains('Thought for 12s'));
+    expect(clipboard, contains('The parser is the first stop'));
+    expect(clipboard, isNot(contains('The fixtures it reads matter more')));
+
+    await tester.tap(find.text('Thought for 12s'));
+    await tester.pumpAndSettle();
+    await copyAll();
+    expect(clipboard, contains('The fixtures it reads matter more'));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
   testWidgets('everything shows a headless step its thoughts beside its '
       'calls', (tester) async {
     final store = StackStore.seeded(

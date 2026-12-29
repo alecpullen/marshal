@@ -378,6 +378,11 @@ func init() {
 			m.refreshViewport()
 			return m, nil
 		},
+		"hooks": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
+			cmd := m.openHooks(acpwire.HooksRequest{Action: "list"})
+			m.refreshViewport()
+			return m, cmd
+		},
 		"skills": func(m *Model, _ []string) (tea.Model, tea.Cmd) {
 			m.dock.Open(skills.NewPanel(m.sess, m.sess.Status().Trusted))
 			m.refreshViewport()

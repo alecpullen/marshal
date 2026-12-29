@@ -692,6 +692,10 @@ type State struct {
 	parentOf   map[int64]int64
 	childrenOf map[int64][]int64
 	msgByID    map[int64]Message
+	// hookTurns holds the branch-scoped hook turn records keyed by stable turn
+	// id. Each record keeps its public view and private recovery payload;
+	// guarded by mu. See hook_turn.go.
+	hookTurns map[string]*hookTurnRecord
 	// dbIDToImID maps a persisted DB message id to the in-memory id
 	// allocated for it at cold start. Only used during loadFromDB and set
 	// to nil when the load completes. Holding s.mu around accesses.
@@ -1156,6 +1160,7 @@ func New(cfg config.Config, workingDir string, now time.Time, p Persistence, opt
 		parentOf:               make(map[int64]int64),
 		childrenOf:             make(map[int64][]int64),
 		msgByID:                make(map[int64]Message),
+		hookTurns:              make(map[string]*hookTurnRecord),
 		dbIDToImID:             make(map[int64]int64),
 		nextMsgID:              1,
 		nextStepSeq:            1,

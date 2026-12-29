@@ -130,15 +130,21 @@ func TestHooksProjectTrustRPC(t *testing.T) {
 		t.Fatalf("project trust hooks = %+v", status.Hooks)
 	}
 
-	// A stale selection rejects before recording folder trust or hook review.
+	// A stale selection records nothing and answers Changed with the
+	// refreshed status so the client re-renders the review.
 	params, _ := json.Marshal(acpwire.ProjectTrustAcceptParams{
 		Fingerprint: status.Fingerprint, Decision: acpwire.TrustPermanent,
 		HookSelections: []acpwire.HookSelection{{
 			Source: "project", ID: "fmt", Fingerprint: "stale-fp", Decision: "approve",
 		}},
 	})
-	if _, err := h.projectTrustAccept(context.Background(), params); err == nil {
-		t.Fatal("stale selection was accepted")
+	anyResult, err := h.projectTrustAccept(context.Background(), params)
+	if err != nil {
+		t.Fatalf("stale selection: %v", err)
+	}
+	result := anyResult.(acpwire.TrustAcceptResult)
+	if !result.Changed || result.Status.Root == "" || len(result.Status.Hooks) != 1 {
+		t.Fatalf("stale selection result = %+v", result)
 	}
 	trusted, err := trust.StatusFor(trust.NewStore(dataDir), root)
 	if err != nil {

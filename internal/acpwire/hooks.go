@@ -33,7 +33,7 @@ type HooksRequest struct {
 type HookSelection struct {
 	Source      string `json:"source"`
 	ID          string `json:"id"`
-	Fingerprint string `json:"fingerprint"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 	Decision    string `json:"decision,omitempty"`
 }
 

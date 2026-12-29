@@ -232,18 +232,16 @@ func (h *Host) DecideTrustWithHooks(ctx context.Context, dir string, decision ac
 			return applyHooks(ctx, trust.Decision(decision), selections)
 		}
 		h.trustMu.Lock()
+		defer h.trustMu.Unlock()
 		h.mu.Lock()
 		settled := h.trustSettled
 		h.mu.Unlock()
-		h.trustMu.Unlock()
 		if settled {
 			return nil
 		}
 		if err := applyHooks(ctx, trust.Decision(decision), selections); err != nil {
 			return err
 		}
-		h.trustMu.Lock()
-		defer h.trustMu.Unlock()
 		h.mu.Lock()
 		h.trustSettled = true
 		h.mu.Unlock()

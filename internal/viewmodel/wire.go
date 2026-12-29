@@ -9,6 +9,7 @@ import (
 
 	"marshal/internal/acpwire"
 	"marshal/internal/app/session"
+	"marshal/internal/redact"
 	"marshal/internal/strutil"
 	"marshal/internal/tools/registry"
 )
@@ -355,7 +356,7 @@ func decodeHookTurn(view session.HookTurnView) (*acpwire.HookEvidence, []acpwire
 				}
 				activity = append(activity, acpwire.HookActivity{
 					TurnID: a.TurnID, ID: a.ID, Source: a.Source, Event: a.Event,
-					Time: when, Category: a.Category, Reason: a.Reason,
+					Time: when, Category: a.Category, Reason: redact.Secrets(a.Reason),
 					Intervention: a.Intervention, Step: a.Step,
 					DurationMS: a.DurationMS, Used: a.Used, Limit: a.Limit,
 				})
@@ -371,7 +372,7 @@ func decodeHookTurn(view session.HookTurnView) (*acpwire.HookEvidence, []acpwire
 				blocked = &acpwire.BlockedCompletion{CanRetry: false, ChangesKnown: false}
 			} else {
 				bc := &acpwire.BlockedCompletion{
-					TurnID: raw.TurnID, Cause: raw.Cause, Draft: raw.Draft,
+					TurnID: raw.TurnID, Cause: redact.Secrets(raw.Cause), Draft: raw.Draft,
 					Freshness: raw.Freshness, PreservedChanges: raw.PreservedChanges,
 					ChangesKnown: raw.ChangesKnown, CanRetry: raw.CanRetry,
 				}

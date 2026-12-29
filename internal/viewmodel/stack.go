@@ -293,8 +293,15 @@ func Build(s Snapshot) []*Node {
 		if t.msg != nil {
 			turnMsgID = t.msg.ID
 		}
-		if turnMsgID > 0 {
-			if view, ok := s.HookTurns[session.TurnIDForUserMessage(turnMsgID)]; ok {
+		// Hook turns are keyed by the durable binding id (DBID when persisted,
+		// else the in-memory id), not by the transient list-order id a restore
+		// allocates.
+		if t.msg != nil {
+			bindingID := t.msg.ID
+			if t.msg.DBID > 0 {
+				bindingID = t.msg.DBID
+			}
+			if view, ok := s.HookTurns[session.TurnIDForUserMessage(bindingID)]; ok {
 				node.HookEvidence, node.HookActivity, node.BlockedCompletion = decodeHookTurn(view)
 				if node.HookEvidence != nil || len(node.HookActivity) > 0 || node.BlockedCompletion != nil {
 					node.Version = versionOfHookTurn(node)

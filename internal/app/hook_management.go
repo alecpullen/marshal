@@ -394,9 +394,13 @@ func (c *hookContext) buildHookInfo(g *HookGate, entry hooks.Entry, item *HookRe
 		Category: entry.Meta.Category, Behaviour: entry.Meta.Behaviour,
 		Trigger: entry.Meta.Activation, Silence: entry.Meta.Silence,
 		WorkingDirectory: entry.Dir, Configured: true, Effective: entry.Active,
-		Default: entry.Meta.Default, CanRun: entry.Active, CanWrite: true,
-		Limit: entry.Meta.InterventionLimit, Settings: append([]string(nil), entry.Meta.Settings...),
-		Definition: def, Fingerprint: entry.Fingerprint,
+		Default: entry.Meta.Default, CanRun: entry.Active,
+		CanWrite: entry.Source != "builtin" || entry.Meta.Writes,
+		Limit:    entry.Meta.InterventionLimit, Settings: append([]string(nil), entry.Meta.Settings...),
+		Definition: def,
+	}
+	if entry.Source == "builtin" {
+		info.Fingerprint = entry.Fingerprint
 	}
 	if entry.Source == "builtin" {
 		info.Behaviour = "native"
@@ -458,9 +462,16 @@ func (c *hookContext) buildHookInfo(g *HookGate, entry hooks.Entry, item *HookRe
 					info.ScriptDiff = fmt.Sprintf("previously approved script digest unavailable; current digest %s", review.Digest)
 				}
 			}
-		} else if info.State == "" {
-			info.State = "unavailable"
+		} else {
+			// A definition whose script or command cannot be inspected is not
+			// runnable; keep the more specific review state when one applies.
 			info.CanRun = false
+			info.Fingerprint = ""
+			switch info.State {
+			case "needs_approval", "changed", "invalid":
+			default:
+				info.State = "unavailable"
+			}
 		}
 	}
 	if last := c.lastResult(entry.Key); last != nil {
@@ -507,10 +518,13 @@ func previousDefinition(raw string) *acpwire.HookDefinition {
 // buildHookInfos resolves every hook (including invalid ones), review statuses
 // and last safe results.
 func (c *hookContext) buildHookInfos(g *HookGate, inspect bool) ([]acpwire.HookInfo, []string, hooks.Catalog, error) {
-	cat, err := g.Current(c.native)
+	// Run entries through the consent overlay so Effective, CanRun and Reason
+	// describe what may actually dispatch, not the pre-consent catalog.
+	eng, err := g.Engine(c.native, nil)
 	if err != nil {
 		return nil, nil, hooks.Catalog{}, err
 	}
+	cat := eng.Catalog
 	items, err := g.Review()
 	if err != nil {
 		return nil, nil, hooks.Catalog{}, err
@@ -559,18 +573,36 @@ func (c *hookContext) executableHookInfos(g *HookGate) ([]acpwire.HookInfo, erro
 	if err != nil {
 		return nil, err
 	}
+	// Overlay consent on the catalog so each info's effective state matches
+	// what the gate would dispatch.
+	eng, err := g.Engine(c.native, nil)
+	if err != nil {
+		return nil, err
+	}
+	active := map[hooks.Key]hooks.Entry{}
+	for _, e := range eng.Catalog.Entries {
+		active[e.Key] = e
+	}
 	out := make([]acpwire.HookInfo, 0, len(items))
 	for i := range items {
 		it := items[i]
 		if it.Entry.Source == "builtin" {
 			continue
 		}
-		key := trust.HookKey{Root: c.root, Source: it.Entry.Source, ID: it.Entry.ID}
+		entry := it.Entry
+		if overlaid, ok := active[it.Entry.Key]; ok {
+			entry = overlaid
+		}
+		key := trust.HookKey{Root: c.root, Source: entry.Source, ID: entry.ID}
 		prior, hasPrior := permanent[key]
-		out = append(out, c.buildHookInfo(g, it.Entry, &it, prior, hasPrior, false))
+		out = append(out, c.buildHookInfo(g, entry, &it, prior, hasPrior, false))
 	}
 	return out, nil
 }
+
+// errHookSelectionStale marks a selection whose hook definition or
+// fingerprint no longer matches the current review: the review changed.
+var errHookSelectionStale = errors.New("hook selection stale")
 
 // selectReviewItems validates the entire displayed selection against fresh
 // review items before any decision is recorded. One stale entry rejects all.
@@ -597,10 +629,10 @@ func selectReviewItems(items []HookReviewItem, selections []acpwire.HookSelectio
 		seen[key] = true
 		item, ok := byKey[key]
 		if !ok {
-			return nil, fmt.Errorf("hook %s:%s is no longer defined", sel.Source, sel.ID)
+			return nil, fmt.Errorf("%w: hook %s:%s is no longer defined", errHookSelectionStale, sel.Source, sel.ID)
 		}
 		if sel.Fingerprint == "" || sel.Fingerprint != item.Proposed.Fingerprint {
-			return nil, fmt.Errorf("hook %s:%s changed since it was reviewed", sel.Source, sel.ID)
+			return nil, fmt.Errorf("%w: hook %s:%s changed since it was reviewed", errHookSelectionStale, sel.Source, sel.ID)
 		}
 		item.Proposed.Approved = sel.Decision == "approve"
 		out = append(out, item)
@@ -769,7 +801,7 @@ func RunHooks(ctx context.Context, req acpwire.HooksRequest) (acpwire.HooksReply
 
 // RunHooks is the runtime-bound spelling of the headless entry point.
 func (rt *Runtime) RunHooks(ctx context.Context, req acpwire.HooksRequest) (acpwire.HooksReply, error) {
-	return dispatchHooks(ctx, nil, req)
+	return dispatchHooks(ctx, rt, req)
 }
 
 // manageHooks is the session-bound entry point bound into ServiceDeps.
@@ -1133,7 +1165,7 @@ func (c *hookContext) toggleAction(ctx context.Context, req acpwire.HooksRequest
 		}
 	}
 	if err := config.SaveHooks(path, layer); err != nil {
-		reply := hookErrReply("invalid", err.Error())
+		reply := hookErrReply("unavailable", err.Error())
 		reply.Diagnostics = config.ValidateHooks(layer)
 		return reply, nil
 	}
@@ -1283,8 +1315,7 @@ func (c *hookContext) previewAction(ctx context.Context, req acpwire.HooksReques
 			break
 		}
 	}
-	matched, stage := hooks.Match(entry, in)
-	filters := []string{stage}
+	matched, filters := hooks.MatchFilters(entry, in)
 	reason := ""
 	if info != nil {
 		reason = fmt.Sprintf("state=%s approval=%s reason=%s", info.State, info.Approval, info.Reason)
@@ -1335,8 +1366,9 @@ func (c *hookContext) testAction(ctx context.Context, req acpwire.HooksRequest) 
 	if err := ctx.Err(); err != nil {
 		return acpwire.HooksReply{}, err
 	}
+	matched, stage := hooks.Match(entry, in)
 	res := &acpwire.HookResult{
-		Matched: true, Decision: string(report.Decision),
+		Matched: matched, Filters: []string{stage}, Decision: string(report.Decision),
 		Feedback: report.Feedback, Category: "test",
 	}
 	if len(report.Activity) > 0 {
@@ -1392,13 +1424,13 @@ func (c *hookContext) activityAction(ctx context.Context, req acpwire.HooksReque
 	if c.state == nil {
 		return hookErrReply("unavailable", "this context has no retained session history"), nil
 	}
+	g := c.gate()
+	cat, err := g.Current(c.native)
+	if err != nil {
+		return hookErrReply("unavailable", err.Error()), nil
+	}
 	var filterHook *hooks.Key
 	if req.Source != "" || req.ID != "" {
-		g := c.gate()
-		cat, err := g.Current(c.native)
-		if err != nil {
-			return hookErrReply("unavailable", err.Error()), nil
-		}
 		entry, err := resolveTarget(cat, req.Source, req.ID)
 		if err != nil {
 			return hookErrReply("invalid", err.Error()), nil
@@ -1416,7 +1448,7 @@ func (c *hookContext) activityAction(ctx context.Context, req acpwire.HooksReque
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	reply := c.baseReply(hooks.Catalog{Enabled: true, Limit: 1, Visibility: "normal"}, nil)
+	reply := c.baseReply(cat, cat.Diagnostics)
 	totals := &acpwire.HookTotals{}
 	for _, id := range ids {
 		if req.TurnID != "" && id != req.TurnID {
@@ -1474,8 +1506,14 @@ func (c *hookContext) retryAction(ctx context.Context, req acpwire.HooksRequest)
 	if !blocked.CanRetry {
 		return hookErrReply("busy", "turn is not retryable now"), nil
 	}
-	if !c.state.Trusted() && c.state == nil {
-		return hookErrReply("unavailable", "the session is closed"), nil
+	// Retry revalidates trust: a blocked completion whose failed hooks belong
+	// to a project that is no longer trusted cannot run them here.
+	if !c.trusted {
+		for _, f := range blocked.Failed {
+			if f.Source == "project" {
+				return hookErrReply("unavailable", "project trust is not in force"), nil
+			}
+		}
 	}
 	c.runtime.mu.Lock()
 	runner := c.runtime.Runner
@@ -1484,7 +1522,11 @@ func (c *hookContext) retryAction(ctx context.Context, req acpwire.HooksRequest)
 		return hookErrReply("unavailable", "this session has no runner to retry completion"), nil
 	}
 	err := runner.RetryCompletion(ctx, req.TurnID)
-	reply := c.baseReply(hooks.Catalog{Enabled: true, Limit: 1, Visibility: "normal"}, nil)
+	cat, cerr := c.gate().Current(c.native)
+	if cerr != nil {
+		cat = hooks.Catalog{}
+	}
+	reply := c.baseReply(cat, cat.Diagnostics)
 	if fresh, ok := c.state.HookTurns()[req.TurnID]; ok {
 		reply.BlockedCompletion = parseTurnBlocked(fresh.Blocked, req.TurnID)
 	}
@@ -1583,6 +1625,15 @@ func AcceptProjectHookTrustAt(root, dataDir, reviewed string, decision trust.Dec
 		}
 		selected, err = selectReviewItems(items, selections)
 		if err != nil {
+			if errors.Is(err, errHookSelectionStale) {
+				// A changed review is not a bare failure: answer Changed with
+				// the refreshed status so the client re-renders the review.
+				status, herr := ProjectHookTrustAt(root, dataDir)
+				if herr != nil {
+					return acpwire.TrustAcceptResult{}, herr
+				}
+				return acpwire.TrustAcceptResult{Status: status, Changed: true}, nil
+			}
 			return failed(err)
 		}
 	}

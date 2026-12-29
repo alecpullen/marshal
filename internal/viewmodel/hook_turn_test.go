@@ -77,6 +77,17 @@ func turnNodeByKey(t *testing.T, tree acpwire.WireTree, key string) acpwire.Wire
 	return acpwire.WireNode{}
 }
 
+func turnNodeWithEvidence(t *testing.T, tree acpwire.WireTree) acpwire.WireNode {
+	t.Helper()
+	for _, n := range tree.Nodes {
+		if n.HookEvidence != nil {
+			return n
+		}
+	}
+	t.Fatalf("no turn node carried hook evidence: %+v", tree.Nodes)
+	return acpwire.WireNode{}
+}
+
 func TestHookTurnMemo(t *testing.T) {
 	st := hookTurnState(t, nil, "")
 	st.AddMessage(session.RoleUser, "fix it", session.ContentTypePlain)
@@ -140,11 +151,18 @@ func jsonInt(v int64) string {
 
 func TestHookTurnRestore(t *testing.T) {
 	conn := hookTestDB(t, "s1", "s2")
+	// Make the user message's durable rowid differ from the in-memory id a
+	// restore allocates, exercising the binding-id lookup.
+	other := hookTurnState(t, conn, "s2")
+	other.AddMessage(session.RoleUser, "earlier", session.ContentTypePlain)
 	st := hookTurnState(t, conn, "s1")
 	st.AddMessage(session.RoleUser, "fix it", session.ContentTypePlain)
 	turnID, userMsgID, ok := st.LatestHookTurnAnchor()
 	if !ok {
 		t.Fatal("no hook anchor")
+	}
+	if userMsgID < 2 {
+		t.Fatalf("fixture user message DBID = %d, want > 1", userMsgID)
 	}
 	evidence := json.RawMessage(`{"summary":"failed","freshness":"stale","changesKnown":true,"checks":[` +
 		`{"displayCommand":"go test ./a","outcome":"failed","exitCode":1,"step":3,"identity":"check-1","superseded":false,"pathsKnown":true},` +
@@ -159,8 +177,11 @@ func TestHookTurnRestore(t *testing.T) {
 	// A restored session projects the same failed/superseded history and
 	// pending draft as a fresh state does.
 	restored := hookTurnState(t, conn, "s1")
+	if msgs := restored.Messages(); len(msgs) != 1 || msgs[0].DBID != userMsgID || msgs[0].ID == msgs[0].DBID {
+		t.Fatalf("restored messages = %+v, want in-memory id distinct from DBID %d", msgs, userMsgID)
+	}
 	got := ProjectState(restored, false, at(2))
-	node := turnNodeByKey(t, got.Tree, "turn:"+jsonInt(userMsgID))
+	node := turnNodeWithEvidence(t, got.Tree)
 	if node.HookEvidence == nil || len(node.HookEvidence.Checks) != 2 {
 		t.Fatalf("restored evidence = %+v", node.HookEvidence)
 	}
@@ -186,14 +207,12 @@ func TestHookTurnRestore(t *testing.T) {
 	// The direct snapshot projection matches the restored one.
 	freshSnap := SnapshotOf(restored, false, at(2))
 	fresh := Project(Build(freshSnap), "/repo")
-	freshNode := turnNodeByKey(t, fresh, "turn:"+jsonInt(userMsgID))
+	freshNode := turnNodeWithEvidence(t, fresh)
 	if freshNode.Version != node.Version || freshNode.BlockedCompletion.Draft != node.BlockedCompletion.Draft {
 		t.Fatalf("fresh projection differs: %+v vs %+v", freshNode.BlockedCompletion, node.BlockedCompletion)
 	}
 
 	// A second session sees none of the first's hook state.
-	other := hookTurnState(t, conn, "s2")
-	other.AddMessage(session.RoleUser, "hello", session.ContentTypePlain)
 	empty := ProjectState(other, false, at(2))
 	for _, n := range empty.Tree.Nodes {
 		if n.HookEvidence != nil || n.BlockedCompletion != nil || len(n.HookActivity) > 0 {

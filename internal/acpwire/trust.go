@@ -76,8 +76,9 @@ type TrustStatus struct {
 	Reviewed string `json:"reviewed,omitempty"`
 	// Files are the files Fingerprint covers.
 	Files []TrustFile `json:"files,omitempty"`
-	// Hooks are the project's executable hooks awaiting review, populated
-	// even before folder trust so one screen answers both.
+	// Hooks are the project's executable hooks awaiting review, populated by
+	// the trust prompt and project-child trust paths even before folder trust
+	// so one screen answers both.
 	Hooks []HookInfo `json:"hooks,omitempty"`
 }
 

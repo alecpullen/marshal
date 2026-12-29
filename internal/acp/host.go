@@ -784,7 +784,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		// owner action that settles it (plan 6 task 1).
 		if h.projectRoot != "" {
 			srv.Handle(acpwire.MethodProjectTrust, h.projectTrust)
-			srv.Handle(acpwire.MethodProjectTrustAccept, h.projectTrustAccept)
+			srv.Handle(acpwire.MethodProjectTrustAccept, settingsFailureOf(h.projectTrustAccept))
 			// Only a project child has a project root, so only it serves
 			// project Recall over its own stored history (ML-08).
 			srv.Handle(acpwire.MethodProjectRecall, h.projectRecall)

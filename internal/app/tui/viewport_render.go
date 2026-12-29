@@ -610,8 +610,8 @@ func (m *Model) contentSignature(roots []string, facts viewFacts, width int, the
 				live = true
 			}
 		}
-		fmt.Fprintf(h, "hk%s|%t|%t|%s|", turn.ID, m.hookTurnExpanded(turn.ID),
-			m.hookFocusTurn == turn.ID, hookTurnSignature(turn))
+		fmt.Fprintf(h, "hk%s|%t|%t|%t|%s|", turn.ID, m.hookTurnExpanded(turn.ID),
+			m.hookFocusTurn == turn.ID, m.hookRetryPending[turn.ID], hookTurnSignature(turn))
 	}
 	fmt.Fprintf(h, "hv%s|hf%s|%d|", m.hookVisibilityOrNormal(), m.hookFocusTurn, m.hookFocusAction)
 	// Entries for nodes that are gone must be pruned, so their count counts.

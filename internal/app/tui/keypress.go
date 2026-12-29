@@ -120,7 +120,10 @@ func (m *Model) handleKeypress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	case "alt+h":
 		// Focus the newest turn's hook block so its retry, view and manage
 		// actions are reachable without a mouse.
-		m.focusLatestHookBlock()
+		if !m.focusLatestHookBlock() {
+			m.note("No hook activity in this transcript yet.")
+			m.refreshViewport()
+		}
 		return *m, nil, true
 	case "ctrl+o":
 		m.openSettingsBrowser("")

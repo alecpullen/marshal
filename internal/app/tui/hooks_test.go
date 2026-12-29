@@ -21,6 +21,8 @@ func tKey(key string) tea.KeyPressMsg {
 	switch key {
 	case "esc":
 		return tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "ctrl+r":
+		return tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}
 	case "tab":
 		return tea.KeyPressMsg{Code: tea.KeyTab}
 	case "shift+tab":
@@ -225,6 +227,18 @@ func TestHooksBrowse(t *testing.T) {
 	if strings.Contains(narrowList, "Hooks · detail") {
 		t.Fatalf("narrow view did not restore list:\n%s", narrowList)
 	}
+	if !strings.Contains(narrowList, "Search:") {
+		t.Fatalf("narrow list missing its search header:\n%s", narrowList)
+	}
+	// "/" puts the filter back in focus from the list.
+	m, _ = hookSendKey(t, m, "/")
+	if p.listFocus != 0 {
+		t.Fatalf("listFocus after / = %d, want 0", p.listFocus)
+	}
+	m, _ = hookSendKey(t, m, "tab")
+	if p.listFocus != 1 {
+		t.Fatalf("listFocus after tab = %d, want 1", p.listFocus)
+	}
 }
 
 func TestHooksEdit(t *testing.T) {
@@ -271,7 +285,9 @@ func TestHooksEdit(t *testing.T) {
 	// Toggle from the list never approves (Esc restored the list focus).
 	mm, _ = m.Update(tKey("esc"))
 	m = asModel(t, mm)
-	m, _ = hookSendKey(t, m, "down")
+	for i := 0; i < 3; i++ {
+		m, _ = hookSendKey(t, m, "down")
+	}
 	m, cmd = hookSendKey(t, m, "space")
 	m = settleCalls(t, m, cmd)
 	var toggled *acpwire.HooksRequest
@@ -286,6 +302,14 @@ func TestHooksEdit(t *testing.T) {
 	}
 	if len(toggled.HookSelections) != 0 {
 		t.Fatalf("toggle must never approve: %+v", toggled.HookSelections)
+	}
+	// The toggle carries the exact identity, scope, revision and new state of
+	// the row it came from, not an index.
+	if toggled.Source != "project" || toggled.ID == "" || toggled.Revision != "rev1" || toggled.Enabled == nil {
+		t.Fatalf("toggle lost identity/revision/enabled: %+v", toggled)
+	}
+	if toggled.Scope != "personal" {
+		t.Fatalf("toggle scope = %q, want personal", toggled.Scope)
 	}
 }
 
@@ -362,14 +386,10 @@ func TestHooksSample(t *testing.T) {
 	m = openHooksPanel(t, m)
 	p := m.dock.Panel().(*hooksPanel)
 	p.openDetail(items[0])
-	// Preview sends preview only.
+	// Preview sends preview only; the sample page opens from the preview
+	// action and its label says Preview.
 	p.openSample(items[0], "preview")
 	var cmd tea.Cmd
-	for i, a := range p.actions {
-		if a.key == "preview" {
-			_ = i
-		}
-	}
 	// Drive the sample page directly through the panel's own Update.
 	cmd = p.Update(tKey("enter")) // action 0 -> focus text
 	_ = cmd
@@ -421,10 +441,22 @@ func TestHooksSample(t *testing.T) {
 		t.Fatalf("confirmed test requests = %d, want 1", tests)
 	}
 	view := p.View(100, 32)
-	for _, want := range []string{"12ms", "exit 1", "Execution error"} {
+	for _, want := range []string{"12ms", "exit 1", "Execution error", "Test:"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("sample view missing %q:\n%s", want, view)
 		}
+	}
+	if strings.Contains(view, "Preview:") {
+		t.Fatalf("a real test run must not be labelled Preview:\n%s", view)
+	}
+	// A preview result says Preview even after a test ran on the same page.
+	p.openSample(items[0], "preview")
+	p.sample.action = 1
+	cmd = p.Update(tKey("enter"))
+	m = settleCalls(t, m, cmd)
+	pv := p.View(100, 32)
+	if !strings.Contains(pv, "Preview:") || strings.Contains(pv, "Test:") {
+		t.Fatalf("preview result has the wrong label:\n%s", pv)
 	}
 }
 
@@ -447,5 +479,210 @@ func TestHooksLateReply(t *testing.T) {
 	m = settleCalls(t, m, next)
 	if len(p.items) != 0 {
 		t.Fatalf("a closed panel applied a late reply: %+v", p.items)
+	}
+}
+
+// TestHooksNoticeSurvivesReload pins that a mutation's notice (especially the
+// "saving is not approval" one) survives its follow-up list reply and clears
+// only on the next user key.
+func TestHooksNoticeSurvivesReload(t *testing.T) {
+	rec := &hooksRecorder{}
+	rec.reply = func(req acpwire.HooksRequest) acpwire.HooksReply {
+		return acpwire.HooksReply{Revision: "rev2", Visibility: "normal", Items: hookSampleItems()}
+	}
+	m := newHooksTestModel(t, rec)
+	m = openHooksPanel(t, m)
+	p := m.dock.Panel().(*hooksPanel)
+	m, _ = hookSendKey(t, m, "tab")
+	var cmd tea.Cmd
+	m, cmd = hookSendKey(t, m, "space")
+	m = settleCalls(t, m, cmd)
+	if !strings.Contains(p.notice, "Toggled") {
+		t.Fatalf("notice cleared before it could be read: %q", p.notice)
+	}
+	if !strings.Contains(p.View(100, 32), "Toggled") {
+		t.Fatalf("rendered frame lost the notice:\n%s", p.View(100, 32))
+	}
+	// The next key clears it.
+	mm, _ := m.Update(tKey("down"))
+	m = asModel(t, mm)
+	if p.notice != "" {
+		t.Fatalf("notice should clear on the next user key: %q", p.notice)
+	}
+}
+
+// TestHooksStaleRefresh pins the stale banner's key: ctrl+r sends a fresh
+// list request and the hint names a key that actually exists.
+func TestHooksStaleRefresh(t *testing.T) {
+	rec := &hooksRecorder{}
+	rec.reply = func(req acpwire.HooksRequest) acpwire.HooksReply {
+		if req.Action == "toggle" {
+			return acpwire.HooksReply{ErrorCode: "changed", Reason: "configuration changed"}
+		}
+		return acpwire.HooksReply{Revision: "rev2", Visibility: "normal", Items: hookSampleItems()}
+	}
+	m := newHooksTestModel(t, rec)
+	m = openHooksPanel(t, m)
+	p := m.dock.Panel().(*hooksPanel)
+	m, _ = hookSendKey(t, m, "tab")
+	var cmd tea.Cmd
+	m, cmd = hookSendKey(t, m, "space")
+	m = settleCalls(t, m, cmd)
+	if !p.stale {
+		t.Fatal("changed reply should mark the panel stale")
+	}
+	view := p.View(100, 32)
+	if !strings.Contains(view, "ctrl+r refresh") {
+		t.Fatalf("stale banner does not name the refresh key:\n%s", view)
+	}
+	before := len(rec.requests())
+	m, cmd = hookSendKey(t, m, "ctrl+r")
+	m = settleCalls(t, m, cmd)
+	reqs := rec.requests()
+	if len(reqs) <= before {
+		t.Fatal("ctrl+r sent no refresh request")
+	}
+	last := reqs[len(reqs)-1]
+	if last.Action != "list" {
+		t.Fatalf("refresh request = %+v, want list", last)
+	}
+	if p.stale {
+		t.Fatal("refresh should clear stale")
+	}
+}
+
+// TestHooksDetailActionsVisible pins that the focused detail action is on
+// screen in a narrow dock.
+func TestHooksDetailActionsVisible(t *testing.T) {
+	rec := &hooksRecorder{}
+	rec.reply = func(req acpwire.HooksRequest) acpwire.HooksReply {
+		return acpwire.HooksReply{Revision: "rev1", Visibility: "normal", Items: hookSampleItems()}
+	}
+	m := newHooksTestModel(t, rec)
+	m = openHooksPanel(t, m)
+	p := m.dock.Panel().(*hooksPanel)
+	item := hookSampleItems()[3]
+	p.openDetail(item)
+	if p.View(40, 14) == "" || !strings.Contains(p.View(40, 14), "Enable hook") {
+		t.Fatalf("detail actions clipped out of a 40×14 dock:\n%s", p.View(40, 14))
+	}
+	// The list's focused row survives a full list in the narrow dock too.
+	p.pop()
+	p.listFocus = 1
+	p.cursor = len(p.visible) - 1
+	narrow := p.View(40, 14)
+	if !strings.Contains(narrow, "project:format") {
+		t.Fatalf("focused list row clipped out of a 40×14 dock:\n%s", narrow)
+	}
+}
+
+// TestHooksReviewDeselect pins the deselect-then-bulk path: after selecting
+// and deselecting a row, "A" still approves the full set instead of no-oping.
+func TestHooksReviewDeselect(t *testing.T) {
+	items := []acpwire.HookInfo{
+		{Source: "project", ID: "lint", State: "changed", Fingerprint: "fp-lint", Approval: "changed",
+			Definition: acpwire.HookDefinition{ID: "lint", Event: "turn_end", Command: "./lint.sh"}},
+		{Source: "project", ID: "guard", State: "needs_approval", Fingerprint: "fp-guard", Approval: "pending",
+			Definition: acpwire.HookDefinition{ID: "guard", Event: "pre_tool_use", Command: "./guard.sh"}},
+	}
+	rec := &hooksRecorder{}
+	rec.reply = func(req acpwire.HooksRequest) acpwire.HooksReply {
+		if req.Action == "review" {
+			return acpwire.HooksReply{Revision: "rev2"}
+		}
+		return acpwire.HooksReply{Revision: "rev1", Visibility: "normal", Items: items}
+	}
+	m := newHooksTestModel(t, rec)
+	m = openHooksPanel(t, m)
+	m, _ = hookSendKey(t, m, "tab")
+	m, _ = hookSendKey(t, m, "r")
+	p := m.dock.Panel().(*hooksPanel)
+	if p.page() != hooksPageReview {
+		t.Fatalf("page = %s, want review", p.page())
+	}
+	// Select then deselect the first row.
+	m, _ = hookSendKey(t, m, "space")
+	m, _ = hookSendKey(t, m, "space")
+	mm, cmd := m.Update(tKey("A"))
+	m = asModel(t, mm)
+	if cmd == nil {
+		t.Fatal("A after deselect sent nothing")
+	}
+	m = settleCalls(t, m, cmd)
+	var review *acpwire.HooksRequest
+	for _, req := range rec.requests() {
+		if req.Action == "review" {
+			r := req
+			review = &r
+		}
+	}
+	if review == nil || len(review.HookSelections) != 2 {
+		t.Fatalf("bulk approve after deselect = %+v, want both hooks", review)
+	}
+}
+
+// TestHooksBusyGuards pins that an in-flight call refuses new page-opening
+// requests and that inspect shows its loading state.
+func TestHooksBusyGuards(t *testing.T) {
+	rec := &hooksRecorder{}
+	rec.reply = func(req acpwire.HooksRequest) acpwire.HooksReply {
+		return acpwire.HooksReply{Revision: "rev1", Visibility: "normal", Items: hookSampleItems()}
+	}
+	m := newHooksTestModel(t, rec)
+	m = openHooksPanel(t, m)
+	p := m.dock.Panel().(*hooksPanel)
+	m, _ = hookSendKey(t, m, "tab")
+	p.busy = true
+	mm, cmd := m.Update(tKey("enter"))
+	m = asModel(t, mm)
+	if cmd != nil || p.page() != hooksPageList {
+		t.Fatalf("busy enter pushed page %s and sent a command", p.page())
+	}
+	if p.err == "" {
+		t.Fatal("busy enter should say why it was refused")
+	}
+	p.busy = false
+	mm, cmd = m.Update(tKey("enter"))
+	m = asModel(t, mm)
+	if cmd == nil || p.page() != hooksPageDetail {
+		t.Fatalf("idle enter did not open detail (page %s)", p.page())
+	}
+	if !strings.Contains(p.View(100, 32), "Loading details…") {
+		t.Fatalf("inspect should show its loading state:\n%s", p.View(100, 32))
+	}
+	m = settleCalls(t, m, cmd)
+	if strings.Contains(p.View(100, 32), "Loading details…") {
+		t.Fatalf("loading state should clear after the inspect reply:\n%s", p.View(100, 32))
+	}
+}
+
+// TestHooksSanitised pins that project strings carrying terminal controls are
+// scrubbed before rendering in the list and detail pages.
+func TestHooksSanitised(t *testing.T) {
+	items := []acpwire.HookInfo{{
+		Source: "project", ID: "lint", State: "needs_approval", Fingerprint: "fp",
+		Reason: "why\x1b[2J", Approval: "pending\x1b]8;;https://evil\x07",
+		CanRun: true, CanWrite: true,
+		Definition: acpwire.HookDefinition{ID: "lint", Event: "turn_end", Command: "sh -c '\x1b[31mrm'"},
+		ScriptText: "#!/bin/sh\n\x1b]8;;https://evil\x07",
+	}}
+	rec := &hooksRecorder{}
+	rec.reply = func(acpwire.HooksRequest) acpwire.HooksReply {
+		return acpwire.HooksReply{Revision: "rev1", Visibility: "normal", Items: items}
+	}
+	m := newHooksTestModel(t, rec)
+	m = openHooksPanel(t, m)
+	p := m.dock.Panel().(*hooksPanel)
+	for _, raw := range []string{"\x1b[2J", "\x1b]8;;", "\x1b[31m"} {
+		if strings.Contains(p.View(100, 32), raw) {
+			t.Fatalf("list leaked control %q:\n%q", raw, p.View(100, 32))
+		}
+	}
+	p.openDetail(items[0])
+	detail := p.View(100, 32)
+	for _, raw := range []string{"\x1b[2J", "\x1b]8;;", "\x1b[31m"} {
+		if strings.Contains(detail, raw) {
+			t.Fatalf("detail leaked control %q:\n%q", raw, detail)
+		}
 	}
 }

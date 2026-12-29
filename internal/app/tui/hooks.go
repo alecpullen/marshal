@@ -61,13 +61,13 @@ func (m *Model) requestHooks(msg hooksRequestMsg) tea.Cmd {
 // the transcript.
 func (m *Model) applyHooksReply(p *hooksPanel, serial int, req acpwire.HooksRequest, reply acpwire.HooksReply, err error) tea.Cmd {
 	cmd := p.applyReply(serial, req, reply, err)
-	if err == nil {
+	if err == nil && reply.ErrorCode == "" {
 		if reply.Visibility != "" {
 			m.hookVisibility = reply.Visibility
 		}
-		// The pending-group notice comes from the session's own list state,
-		// not from each redraw: one note per changed set.
-		if len(reply.Items) > 0 {
+		// The pending-group notice is driven by the authoritative list reply
+		// only: one note per changed set, cleared when the list empties.
+		if req.Action == "list" {
 			m.updateHookPending(reply.Items)
 		}
 	}
@@ -162,6 +162,9 @@ func (m *Model) renderHookBlock(turn *acpwire.WireNode, width int) string {
 		filtered.HookActivity = acts
 	}
 	out := renderHookTurn(&filtered, m.hookTurnExpanded(turn.ID), width)
+	if out != "" && m.hookRetryPending[turn.ID] {
+		out += "\nRetry check pending…"
+	}
 	if out == "" || m.hookFocusTurn != turn.ID {
 		return out
 	}
@@ -222,7 +225,12 @@ func renderHookTurn(turn *acpwire.WireNode, expanded bool, width int) string {
 				if cmd == "" {
 					cmd = "check"
 				}
-				det := fmt.Sprintf("  · %s: %s · step %d", outcome, cmd, c.Step)
+				det := fmt.Sprintf("  · %s: %s", outcome, cmd)
+				if c.Step > 0 {
+					det += fmt.Sprintf(" · step %d", c.Step)
+				} else {
+					det += " · step unknown"
+				}
 				if c.Superseded {
 					det += " · superseded"
 				}
@@ -234,6 +242,11 @@ func renderHookTurn(turn *acpwire.WireNode, expanded bool, width int) string {
 				}
 				if c.Directory != "" {
 					det += " · " + c.Directory
+				}
+				if len(c.Paths) > 0 {
+					det += " · paths: " + strings.Join(c.Paths, ", ")
+				} else if c.PathsKnown {
+					det += " · paths: (known, none)"
 				}
 				add(det)
 			}
@@ -276,10 +289,13 @@ func renderHookTurn(turn *acpwire.WireNode, expanded bool, width int) string {
 	}
 	if b := turn.BlockedCompletion; b != nil {
 		cause := nonEmpty(b.Cause, "completion blocked")
-		line := "Blocked: " + cause + " · changes kept"
-		if len(b.PreservedChanges) > 0 {
-			line += " · " + strings.Join(b.PreservedChanges, ", ")
-		} else if !b.ChangesKnown {
+		line := "Blocked: " + cause
+		if b.ChangesKnown {
+			line += " · changes kept"
+			if len(b.PreservedChanges) > 0 {
+				line += " · " + strings.Join(b.PreservedChanges, ", ")
+			}
+		} else {
 			line += " · changes unknown"
 		}
 		if b.Freshness != "" && b.Freshness != "fresh" {
@@ -326,7 +342,7 @@ func hookEvidenceWord(summary string) string {
 	case "", "unknown":
 		return "Checks unknown"
 	}
-	return "Checks " + summary
+	return "Checks " + safeText(summary)
 }
 
 // hookTurnActions returns the selectable actions for one turn's hook block.
@@ -366,6 +382,13 @@ func (m *Model) handleHookFocusKey(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 	if m.input.Value() != "" {
 		return *m, nil, false
 	}
+	// An active suggestion ghost owns tab and right first.
+	if m.suggestion != "" && !m.suggestionDismissed {
+		switch k.String() {
+		case "tab", "right":
+			return *m, nil, false
+		}
+	}
 	turn := m.wire[m.hookFocusTurn]
 	if turn == nil {
 		m.hookFocusTurn = ""
@@ -403,14 +426,7 @@ func (m *Model) handleHookFocusKey(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 func (m *Model) runHookAction(turn *acpwire.WireNode, action string) tea.Cmd {
 	switch action {
 	case "Expand":
-		expanded := m.hookTurnExpanded(turn.ID)
-		draft := turn.BlockedCompletion != nil && turn.BlockedCompletion.Draft != ""
 		m.toggleHookTurn(turn.ID)
-		// Expanding a block that has a draft also expands its evidence, which
-		// is the same flag; keep the draft collapsed on reconnect because the
-		// flag starts absent.
-		_ = expanded
-		_ = draft
 		return nil
 	case "Manage hooks":
 		return m.openHooks(acpwire.HooksRequest{Action: "list"})
@@ -423,6 +439,8 @@ func (m *Model) runHookAction(turn *acpwire.WireNode, action string) tea.Cmd {
 	case "Retry check":
 		b := turn.BlockedCompletion
 		if b == nil || !b.CanRetry {
+			m.note("Retry check is unavailable until the block settles.")
+			m.refreshViewport()
 			return nil
 		}
 		if m.hookRetryPending == nil {
@@ -432,6 +450,7 @@ func (m *Model) runHookAction(turn *acpwire.WireNode, action string) tea.Cmd {
 			return nil
 		}
 		m.hookRetryPending[turn.ID] = true
+		m.invalidateTranscript()
 		sess := m.sess
 		sessionID := sess.ID()
 		turnID := b.TurnID
@@ -442,10 +461,12 @@ func (m *Model) runHookAction(turn *acpwire.WireNode, action string) tea.Cmd {
 			return func(ctx context.Context) callOutcome {
 				reply, err := sess.Hooks(ctx, acpwire.HooksRequest{Action: "retry", TurnID: turnID})
 				return func(mm *Model) tea.Cmd {
+					// Clear the in-flight flag before the session guard so a
+					// replacement session cannot inherit a wedged retry.
+					delete(mm.hookRetryPending, turn.ID)
 					if mm.sess.ID() != sessionID {
 						return nil
 					}
-					delete(mm.hookRetryPending, turn.ID)
 					switch {
 					case err != nil:
 						mm.note("Retry check failed: " + safeText(err.Error()))
@@ -458,7 +479,7 @@ func (m *Model) runHookAction(turn *acpwire.WireNode, action string) tea.Cmd {
 						}
 						mm.note("Retry check: " + msg)
 					case reply.BlockedCompletion != nil && reply.BlockedCompletion.TurnID != "":
-						mm.note("Retry check did not accept the draft: " + nonEmpty(reply.BlockedCompletion.Cause, "still blocked"))
+						mm.note("Retry check did not accept the draft: " + nonEmpty(safeText(reply.BlockedCompletion.Cause), "still blocked"))
 					default:
 						mm.note("Retry check passed: the completion was accepted.")
 					}
@@ -475,12 +496,13 @@ func (m *Model) runHookAction(turn *acpwire.WireNode, action string) tea.Cmd {
 
 // focusLatestHookBlock focuses the newest turn carrying a hook projection.
 func (m *Model) focusLatestHookBlock() bool {
-	if len(m.wire) == 0 {
-		return false
-	}
 	snap := m.sess.Stack(m.drilledSheetID(), m.busy)
+	nodes := make(map[string]*acpwire.WireNode, len(snap.Nodes))
+	for i := range snap.Nodes {
+		nodes[snap.Nodes[i].ID] = &snap.Nodes[i]
+	}
 	for i := len(snap.Roots) - 1; i >= 0; i-- {
-		turn := m.wire[snap.Roots[i]]
+		turn := nodes[snap.Roots[i]]
 		if turn != nil && (turn.BlockedCompletion != nil || turn.HookEvidence != nil || len(turn.HookActivity) > 0) {
 			m.hookFocusTurn = turn.ID
 			m.hookFocusAction = 0

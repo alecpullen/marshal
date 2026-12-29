@@ -95,3 +95,91 @@ func TestViewExplainsRisk(t *testing.T) {
 		}
 	}
 }
+
+func trustHookPrompt() acpwire.TrustPromptResult {
+	return acpwire.TrustPromptResult{Dir: "/repo", Hooks: []acpwire.HookInfo{
+		{Source: "project", ID: "lint", State: "needs_approval", Fingerprint: "fp-lint", Approval: "pending",
+			Definition: acpwire.HookDefinition{ID: "lint", Event: "turn_end", Command: "./lint.sh"}},
+		{Source: "project", ID: "guard", State: "needs_approval", Fingerprint: "fp-guard", Approval: "pending",
+			Definition: acpwire.HookDefinition{ID: "guard", Event: "pre_tool_use", Command: "./guard.sh"}},
+	}}
+}
+
+// TestHookTrustClipping pins that a short terminal keeps the three numeric
+// choices visible and never hides the focused hook row below the cut.
+func TestHookTrustClipping(t *testing.T) {
+	p := NewWithHooks(trustHookPrompt(), nil)
+	p.detailsOpen = true
+	p.focus = focusHooks
+	p.hookCursor = 1
+	out := p.View(80, 9)
+	for _, want := range []string{"1) Trust permanently", "2) Trust this session only", "3) Don't trust"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("height 9 clipped the choices (%q missing):\n%s", want, out)
+		}
+	}
+	if !strings.Contains(out, "guard") {
+		t.Fatalf("height 9 hid the focused hook row:\n%s", out)
+	}
+	// With details open the focused row stays after scrolling the details.
+	p.detailScroll = 4
+	out = p.View(80, 12)
+	for _, want := range []string{"3) Don't trust", "guard"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("height 12 missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestHookTrustSanitised keeps terminal control sequences from a project's
+// own config visible as escapes on the screen shown before consent.
+func TestHookTrustSanitised(t *testing.T) {
+	prompt := acpwire.TrustPromptResult{Dir: "/repo\x1b[31m", Hooks: []acpwire.HookInfo{{
+		Source: "project", ID: "lint\x1b]8;;https://evil\x07", State: "needs_approval",
+		Fingerprint: "fp", Approval: "pending", Reason: "why\x1b[2J",
+		Definition: acpwire.HookDefinition{ID: "lint", Event: "turn_end", Command: "sh -c '\x1b[31mrm'"},
+	}}}
+	p := NewWithHooks(prompt, nil)
+	p.detailsOpen = true
+	out := p.View(100, 30)
+	for _, raw := range []string{"\x1b[31m", "\x1b]8;;", "\x1b[2J", "\x07"} {
+		if strings.Contains(out, raw) {
+			t.Fatalf("raw control sequence %q reached the trust prompt:\n%q", raw, out)
+		}
+	}
+	for _, visible := range []string{`\x1b[31m`, `\x1b]8;;https://evil`, `\x1b[2J`} {
+		if !strings.Contains(out, visible) {
+			t.Fatalf("control sequence %q should be shown as a visible escape:\n%s", visible, out)
+		}
+	}
+}
+
+// TestHookTrustUnselectable covers a discovery failure (unnamed, unavailable)
+// and a named hook whose fingerprint could not be computed: neither shows an
+// active master toggle or checkbox.
+func TestHookTrustUnselectable(t *testing.T) {
+	failed := NewWithHooks(acpwire.TrustPromptResult{Dir: "/repo", Hooks: []acpwire.HookInfo{
+		{State: "unavailable", Reason: "discovery failed"},
+	}}, nil)
+	out := failed.View(80, 20)
+	if strings.Contains(out, "Enable this project's executable hooks") {
+		t.Fatalf("discovery failure should show the old view without hook controls:\n%s", out)
+	}
+	if !strings.Contains(out, "1) Trust permanently") {
+		t.Fatalf("old view lost its choices:\n%s", out)
+	}
+
+	named := NewWithHooks(acpwire.TrustPromptResult{Dir: "/repo", Hooks: []acpwire.HookInfo{
+		{Source: "project", ID: "lint", State: "unavailable", Reason: "script missing"},
+	}}, nil)
+	out = named.View(80, 20)
+	if !strings.Contains(out, "project:lint") {
+		t.Fatalf("unavailable named hook should stay visible:\n%s", out)
+	}
+	if strings.Contains(out, "Enable this project's executable hooks") {
+		t.Fatalf("no selectable hook should show a master toggle:\n%s", out)
+	}
+	if strings.Contains(out, "[ ] project:lint") || strings.Contains(out, "[x] project:lint") {
+		t.Fatalf("unavailable hook should carry no checkbox:\n%s", out)
+	}
+}

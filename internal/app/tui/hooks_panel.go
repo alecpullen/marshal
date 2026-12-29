@@ -39,8 +39,9 @@ type hooksRequestMsg struct {
 	req   acpwire.HooksRequest
 }
 
-// hooksClosedMsg asks the model to close the hooks panel.
-type hooksClosedMsg struct{}
+// hooksClosedMsg asks the model to close the hooks panel. The panel pointer
+// keeps a delayed close from closing a panel opened in between.
+type hooksClosedMsg struct{ panel *hooksPanel }
 
 // hooksAction is one selectable action on the detail or sample page.
 type hooksAction struct {
@@ -69,6 +70,7 @@ type hooksSample struct {
 	req     acpwire.HooksRequest
 	input   textfield.Model
 	action  int
+	mode    string // "preview" or "test": the mode of the last request/result
 	confirm bool
 	result  *acpwire.HookResult
 	errCode string
@@ -84,7 +86,6 @@ type hooksPanel struct {
 	filter         textfield.Model
 	listFocus      int // 0 filter, 1 list
 	cursor         int
-	scroll         int
 	detail         *acpwire.HookInfo
 	detailLoad     bool
 	detailAction   int
@@ -150,17 +151,19 @@ func (p *hooksPanel) pop() bool {
 // another is in flight is refused so a double Enter cannot submit twice.
 func (p *hooksPanel) start(req acpwire.HooksRequest) tea.Cmd {
 	if p.busy {
+		p.err = "A request is still in flight; wait for it to finish."
 		return nil
 	}
 	p.seq++
 	p.pendingSeq = p.seq
 	p.busy = true
 	p.err = ""
-	if req.Action == "list" && len(p.items) == 0 {
-		p.notice = ""
-	}
 	msg := hooksRequestMsg{panel: p, req: req}
 	return func() tea.Msg { return msg }
+}
+
+func (p *hooksPanel) refreshCmd() tea.Cmd {
+	return p.start(acpwire.HooksRequest{Action: "list"})
 }
 
 func (p *hooksPanel) listCmd() tea.Cmd {
@@ -198,7 +201,21 @@ func (p *hooksPanel) rebuildVisible() {
 		for i, it := range items {
 			hay[i] = it.Source + ":" + it.ID + " " + it.Definition.Name + " " + it.ID
 		}
-		for _, idx := range fuzzy.Rank(query, hay) {
+		ranked := fuzzy.Rank(query, hay)
+		// Keep the groups contiguous: fuzzy rank orders within each group,
+		// while the review/built-in/global/project order holds across them.
+		order := make(map[int]int, len(ranked))
+		for rank, idx := range ranked {
+			order[idx] = rank
+		}
+		sort.SliceStable(ranked, func(i, j int) bool {
+			ri, rj := groupRank(items[ranked[i]]), groupRank(items[ranked[j]])
+			if ri != rj {
+				return ri < rj
+			}
+			return order[ranked[i]] < order[ranked[j]]
+		})
+		for _, idx := range ranked {
 			p.visible = append(p.visible, items[idx])
 		}
 	}
@@ -267,6 +284,9 @@ func (p *hooksPanel) Update(msg tea.Msg) tea.Cmd {
 		}
 		return nil
 	}
+	// A notice survives the follow-up list reply a mutation triggers and is
+	// cleared on the next key the user presses.
+	p.notice = ""
 	switch p.page() {
 	case hooksPageList:
 		return p.updateList(k)
@@ -305,11 +325,13 @@ func (p *hooksPanel) updateList(k tea.KeyPressMsg) tea.Cmd {
 	}
 	switch key {
 	case "esc":
-		return func() tea.Msg { return hooksClosedMsg{} }
+		return p.closeCmd()
 	case "tab", "/":
 		p.listFocus = 0
 		p.filter.Focus()
 		return nil
+	case "ctrl+r":
+		return p.refreshCmd()
 	case "up", "k":
 		if p.cursor > 0 {
 			p.cursor--
@@ -319,9 +341,14 @@ func (p *hooksPanel) updateList(k tea.KeyPressMsg) tea.Cmd {
 			p.cursor++
 		}
 	case "enter":
-		if p.cursor >= 0 && p.cursor < len(p.visible) {
-			p.openDetail(p.visible[p.cursor])
-			return p.start(acpwire.HooksRequest{Action: "inspect", Source: p.visible[p.cursor].Source, ID: p.visible[p.cursor].ID})
+		if p.cursor >= 0 && p.cursor < len(p.visible) && !p.busy {
+			info := p.visible[p.cursor]
+			p.openDetail(info)
+			p.detailLoad = true
+			return p.start(acpwire.HooksRequest{Action: "inspect", Source: info.Source, ID: info.ID})
+		}
+		if p.busy {
+			p.err = "A request is still in flight; wait for it to finish."
 		}
 	case " ", "space":
 		if p.cursor >= 0 && p.cursor < len(p.visible) {
@@ -330,6 +357,10 @@ func (p *hooksPanel) updateList(k tea.KeyPressMsg) tea.Cmd {
 	case "n":
 		p.openForm(nil)
 	case "a":
+		if p.busy {
+			p.err = "A request is still in flight; wait for it to finish."
+			return nil
+		}
 		p.openActivity(nil)
 		return p.start(acpwire.HooksRequest{Action: "activity"})
 	case "r":
@@ -343,6 +374,11 @@ func (p *hooksPanel) updateList(k tea.KeyPressMsg) tea.Cmd {
 		})
 	}
 	return nil
+}
+
+func (p *hooksPanel) closeCmd() tea.Cmd {
+	panel := p
+	return func() tea.Msg { return hooksClosedMsg{panel: panel} }
 }
 
 func (p *hooksPanel) visibility() string {
@@ -455,6 +491,8 @@ func (p *hooksPanel) updateDetail(k tea.KeyPressMsg) tea.Cmd {
 			p.detail = nil
 		}
 		return nil
+	case "ctrl+r":
+		return p.refreshCmd()
 	case "tab", "shift+tab":
 		if len(p.actions) > 0 {
 			// Focus alternates between the detail body and the actions.
@@ -517,6 +555,10 @@ func (p *hooksPanel) runDetailAction(a hooksAction) tea.Cmd {
 		p.err = a.label + " is unavailable: " + a.reason
 		return nil
 	}
+	if a.key != "edit" && p.busy {
+		p.err = "A request is still in flight; wait for it to finish."
+		return nil
+	}
 	switch a.key {
 	case "toggle":
 		return p.toggle(*info)
@@ -565,6 +607,8 @@ func (p *hooksPanel) updateReview(k tea.KeyPressMsg) tea.Cmd {
 	case "esc", "q":
 		p.pop()
 		return nil
+	case "ctrl+r":
+		return p.refreshCmd()
 	case "up", "k":
 		if p.reviewCur > 0 {
 			p.reviewCur--
@@ -575,8 +619,12 @@ func (p *hooksPanel) updateReview(k tea.KeyPressMsg) tea.Cmd {
 		}
 	case " ", "space":
 		if p.reviewCur >= 0 && p.reviewCur < len(items) {
-			key := hookKey(items[p.reviewCur].Source, items[p.reviewCur].ID)
-			p.reviewSel[key] = !p.reviewSel[key]
+			k := hookKey(items[p.reviewCur].Source, items[p.reviewCur].ID)
+			if p.reviewSel[k] {
+				delete(p.reviewSel, k)
+			} else {
+				p.reviewSel[k] = true
+			}
 		}
 	case "a", "d":
 		if p.reviewCur >= 0 && p.reviewCur < len(items) {
@@ -597,10 +645,17 @@ func (p *hooksPanel) updateReview(k tea.KeyPressMsg) tea.Cmd {
 		if key == "D" {
 			decision = "decline"
 		}
+		anySelected := false
+		for _, it := range items {
+			if p.reviewSel[hookKey(it.Source, it.ID)] {
+				anySelected = true
+				break
+			}
+		}
 		var sel []acpwire.HookSelection
 		for _, it := range items {
 			k := hookKey(it.Source, it.ID)
-			if key == "D" || p.reviewSel[k] || len(p.reviewSel) == 0 {
+			if key == "D" || !anySelected || p.reviewSel[k] {
 				sel = append(sel, acpwire.HookSelection{
 					Source: it.Source, ID: it.ID, Fingerprint: it.Fingerprint, Decision: decision,
 				})
@@ -625,6 +680,8 @@ func (p *hooksPanel) updateActivity(k tea.KeyPressMsg) tea.Cmd {
 	switch k.String() {
 	case "esc":
 		p.pop()
+	case "ctrl+r":
+		return p.refreshCmd()
 	case "up", "k":
 		if p.activityScroll > 0 {
 			p.activityScroll--
@@ -642,7 +699,7 @@ func (p *hooksPanel) updateActivity(k tea.KeyPressMsg) tea.Cmd {
 }
 
 func (p *hooksPanel) openSample(info acpwire.HookInfo, mode string) {
-	s := &hooksSample{target: info}
+	s := &hooksSample{target: info, mode: mode}
 	s.input = textfield.New()
 	s.input.SetVirtualCursor(true)
 	s.input.SetValue(defaultSampleEvent(info))
@@ -655,9 +712,10 @@ func (p *hooksPanel) openSample(info acpwire.HookInfo, mode string) {
 }
 
 func (s *hooksSample) previewRequest() acpwire.HooksRequest {
-	s.req.Action = "preview"
-	s.req.EventJSON = s.input.Value()
-	return s.req
+	req := s.req
+	req.Action = "preview"
+	req.EventJSON = s.input.Value()
+	return req
 }
 
 func defaultSampleEvent(info acpwire.HookInfo) string {
@@ -687,6 +745,8 @@ func (p *hooksPanel) updateSample(k tea.KeyPressMsg) tea.Cmd {
 		s.confirm = false
 		p.pop()
 		return nil
+	case "ctrl+r":
+		return p.refreshCmd()
 	case "tab", "shift+tab":
 		s.action = (s.action + 1) % 3
 		return nil
@@ -716,6 +776,10 @@ func (p *hooksPanel) updateSample(k tea.KeyPressMsg) tea.Cmd {
 				return nil
 			}
 			s.confirm = false
+			if p.busy {
+				p.err = "A request is still in flight; wait for it to finish."
+				return nil
+			}
 			req := s.req
 			req.Action = "test"
 			req.EventJSON = s.input.Value()
@@ -858,6 +922,9 @@ func (p *hooksPanel) updateForm(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	key := k.String()
+	if key == "ctrl+r" {
+		return p.refreshCmd()
+	}
 	switch key {
 	case "esc":
 		p.form = nil
@@ -1030,14 +1097,14 @@ func (p *hooksPanel) applyReply(serial int, req acpwire.HooksRequest, reply acpw
 		return nil
 	}
 	p.busy = false
-	p.notice = ""
+	p.detailLoad = false
 	if err != nil {
 		p.err = safeText(err.Error())
 		return nil
 	}
-	p.last = &reply
 	if req.Action == "preview" || req.Action == "test" {
 		if p.sample != nil {
+			p.sample.mode = req.Action
 			p.sample.result = reply.Result
 			p.sample.errCode = reply.ErrorCode
 			p.sample.reason = safeText(reply.Reason)
@@ -1053,6 +1120,8 @@ func (p *hooksPanel) applyReply(serial int, req acpwire.HooksRequest, reply acpw
 		return nil
 	}
 	if reply.ErrorCode != "" {
+		// A failure answer never overwrites the last good revision or
+		// visibility; the next write still sends the revision we read at.
 		p.stale = reply.ErrorCode == "changed"
 		msg := safeText(reply.Reason)
 		if msg == "" {
@@ -1064,11 +1133,9 @@ func (p *hooksPanel) applyReply(serial int, req acpwire.HooksRequest, reply acpw
 		p.err = msg
 		return nil
 	}
+	p.last = &reply
 	p.err = ""
 	p.stale = false
-	if reply.Visibility != "" {
-		// Visibility lives on the reply; the model mirrors it for evidence.
-	}
 	if len(reply.Items) > 0 || req.Action == "list" || req.Action == "save" || req.Action == "toggle" || req.Action == "review" {
 		p.items = append([]acpwire.HookInfo(nil), reply.Items...)
 		p.rebuildVisible()
@@ -1087,11 +1154,24 @@ func (p *hooksPanel) applyReply(serial int, req acpwire.HooksRequest, reply acpw
 	if req.Action == "activity" {
 		p.activity = &reply
 	}
+	if req.Action == "list" && p.detail != nil {
+		// A refresh while the detail page is open keeps it current.
+		for _, it := range reply.Items {
+			if it.Source == p.detail.Source && it.ID == p.detail.ID {
+				c := it
+				p.detail = &c
+				p.buildActions()
+				break
+			}
+		}
+	}
 	switch req.Action {
 	case "save":
 		p.notice = "Saved. A new or changed definition is not approved by saving; review it to run it."
-		p.form = nil
-		p.pop()
+		if p.page() == hooksPageForm {
+			p.form = nil
+			p.pop()
+		}
 		return p.listCmd()
 	case "toggle":
 		p.notice = "Toggled. Approval is separate from enabling."
@@ -1121,11 +1201,10 @@ func (p *hooksPanel) applyReply(serial int, req acpwire.HooksRequest, reply acpw
 		}
 		return p.listCmd()
 	case "retry":
-		p.notice = "Completion retried."
-		if reply.BlockedCompletion != nil && reply.BlockedCompletion.TurnID != "" {
-			if reply.ErrorCode == "" {
-				p.notice = "Completion accepted."
-			}
+		if reply.BlockedCompletion == nil || reply.BlockedCompletion.TurnID == "" {
+			p.notice = "Completion accepted."
+		} else {
+			p.notice = "Still blocked: " + nonEmpty(safeText(reply.BlockedCompletion.Cause), "completion not accepted")
 		}
 		return nil
 	}
@@ -1133,118 +1212,90 @@ func (p *hooksPanel) applyReply(serial int, req acpwire.HooksRequest, reply acpw
 }
 
 func safeText(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' {
-			return ' '
-		}
-		if r < 0x20 || r == 0x7f {
-			return -1
-		}
-		return r
-	}, s)
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(strutil.ScrubText(s))
 }
 
 // Sizing reports the docked height budget.
 func (p *hooksPanel) Sizing() dock.Sizing { return dock.Docked }
 
-// View renders the active page.
+// View renders the active page. Every page builds a flat list of lines and
+// the index of its focused row, so clipping keeps the focus and the actions
+// visible in a short dock and marks the cut with more indicators.
 func (p *hooksPanel) View(width, maxHeight int) string {
 	p.width, p.height = width, maxHeight
 	innerW := max(layout.PanelWidth(width)-4, 20)
-	var body string
-	hints := "tab focus · ↑↓ move · ↵ open · esc close"
+	var lines []string
+	var focus int
+	var hints string
 	switch p.page() {
 	case hooksPageList:
-		body, hints = p.viewList(innerW)
+		lines, focus, hints = p.viewList(innerW)
 	case hooksPageDetail:
-		body, hints = p.viewDetail(innerW)
+		lines, focus, hints = p.viewDetail(innerW)
 	case hooksPageReview:
-		body, hints = p.viewReview(innerW)
+		lines, focus, hints = p.viewReview(innerW)
 	case hooksPageActivity:
-		body, hints = p.viewActivity(innerW)
+		lines, focus, hints = p.viewActivity(innerW)
 	case hooksPageForm:
-		body, hints = p.viewForm(innerW)
+		lines, focus, hints = p.viewForm(innerW)
 	case hooksPageSample:
-		body, hints = p.viewSample(innerW)
+		lines, focus, hints = p.viewSample(innerW)
+	}
+	if p.stale {
+		lines = append([]string{"Configuration changed since it was read · ctrl+r refresh"}, lines...)
+		focus++
 	}
 	if p.notice != "" && p.page() != hooksPageForm {
-		body = p.notice + "\n" + body
+		lines = append([]string{safeText(p.notice)}, lines...)
+		focus++
 	}
 	title := "Hooks"
 	if p.page() != hooksPageList {
 		title = "Hooks · " + string(p.page())
 	}
-	lines := strings.Split(body, "\n")
-	maxBody := max(maxHeight-3, 1)
-	if len(lines) > maxBody {
-		// Keep the focused row visible where we can: the cursor line is in
-		// the body, so clip around the middle.
-		focusLine := p.focusLine()
-		lines = clipLinesAround(lines, focusLine, maxBody)
-	}
-	content := strings.Join(lines, "\n")
-	return chrome.PanelWithHints(title, hints, content, layout.PanelWidth(width), maxHeight, true, theme.Current())
+	th := theme.Current()
+	budget := max(maxHeight-1, 1)
+	content := chrome.ClipLines(lines, focus, budget, th)
+	return chrome.PanelWithHints(title, hints, content, layout.PanelWidth(width), maxHeight, true, th)
 }
 
-func clipLinesAround(lines []string, focus, height int) []string {
-	if height <= 0 || len(lines) <= height {
-		return lines
+func appendWrapped(dst []string, prefix, s string, width int) []string {
+	for _, row := range strings.Split(wrapText(s, width), "\n") {
+		dst = append(dst, prefix+row)
 	}
-	start := focus - height/2
-	if start < 0 {
-		start = 0
-	}
-	if start+height > len(lines) {
-		start = len(lines) - height
-	}
-	return lines[start : start+height]
+	return dst
 }
 
-func (p *hooksPanel) focusLine() int {
-	switch p.page() {
-	case hooksPageList:
-		return p.cursor + 2
-	case hooksPageForm:
-		if p.form != nil {
-			return p.form.focus + 1
-		}
-	}
-	return 0
-}
-
-func (p *hooksPanel) viewList(width int) (string, string) {
-	var b strings.Builder
-	filter := p.filter.View()
+func (p *hooksPanel) viewList(width int) ([]string, int, string) {
+	var lines []string
+	filter := safeText(p.filter.View())
 	header := fmt.Sprintf("Search: %s    n New   a Activity   Visibility: %s", filter, p.visibility())
 	style := lipgloss.NewStyle().Foreground(theme.Current().FGDefault)
 	if p.listFocus == 0 {
 		style = style.Bold(true)
 	}
-	b.WriteString(style.Render(strutil.Truncate(header, width, true)) + "\n")
-	if p.stale {
-		b.WriteString("Configuration changed since it was read · r refresh\n")
-	}
+	lines = append(lines, style.Render(strutil.Truncate(header, width, true)))
 	if p.err != "" {
-		b.WriteString("Error: " + wrapText(p.err, width) + "\n")
+		lines = appendWrapped(lines, "Error: ", p.err, width)
 	}
 	if p.busy && len(p.items) == 0 {
-		b.WriteString("Loading hooks…\n")
-		return strings.TrimRight(b.String(), "\n"), "esc close"
+		lines = append(lines, "Loading hooks…")
+		return lines, 0, "esc close"
 	}
 	if len(p.visible) == 0 {
 		if len(p.items) == 0 {
-			b.WriteString("No hooks configured. Press n to add one.\n")
+			lines = append(lines, "No hooks configured. Press n to add one.")
 		} else {
-			b.WriteString("No hooks match this search.\n")
+			lines = append(lines, "No hooks match this search.")
 		}
-		return strings.TrimRight(b.String(), "\n"), "esc close"
+		return lines, 0, "esc close"
 	}
+	focus := 0
 	lastGroup := ""
 	for i, it := range p.visible {
 		group := groupName(it)
 		if group != lastGroup {
-			b.WriteString("[" + group + "]\n")
+			lines = append(lines, "["+group+"]")
 			lastGroup = group
 		}
 		text := fmt.Sprintf("  %s:%s · %s", it.Source, nonEmpty(it.ID, "(unavailable)"), hookStateWord(it))
@@ -1254,22 +1305,24 @@ func (p *hooksPanel) viewList(width int) (string, string) {
 		if it.Reason != "" {
 			text += " — " + it.Reason
 		}
-		text = wrapText(text, width)
-		rows := strings.Split(text, "\n")
+		rows := strings.Split(wrapText(text, width), "\n")
+		if p.listFocus == 1 && i == p.cursor {
+			focus = len(lines)
+		}
 		for r, row := range rows {
 			if p.listFocus == 1 && i == p.cursor && r == 0 {
 				row = "▸" + strings.TrimPrefix(row, " ")
 				row = lipgloss.NewStyle().Bold(true).Render(row)
 			}
-			b.WriteString(row + "\n")
+			lines = append(lines, row)
 		}
 		for _, extra := range strings.Split(hookListFootnote(it), "\n") {
 			if extra != "" {
-				b.WriteString("      " + wrapText(extra, max(width-6, 10)) + "\n")
+				lines = appendWrapped(lines, "      ", extra, max(width-6, 10))
 			}
 		}
 	}
-	return strings.TrimRight(b.String(), "\n"), "tab search/list · n new · a activity · ↵ detail · space toggle"
+	return lines, focus, "tab search/list · n new · a activity · ↵ detail · space toggle · ctrl+r refresh"
 }
 
 func hookStateWord(it acpwire.HookInfo) string {
@@ -1307,16 +1360,14 @@ func hookListFootnote(it acpwire.HookInfo) string {
 	return strings.Join(parts, " · ")
 }
 
-func (p *hooksPanel) viewDetail(width int) (string, string) {
+func (p *hooksPanel) viewDetail(width int) ([]string, int, string) {
 	info := p.detail
 	if info == nil {
-		return "No hook selected.", "esc back"
+		return []string{"No hook selected."}, 0, "esc back"
 	}
 	var lines []string
 	add := func(s string) {
-		for _, row := range strings.Split(wrapText(s, width), "\n") {
-			lines = append(lines, row)
-		}
+		lines = appendWrapped(lines, "", s, width)
 	}
 	add(fmt.Sprintf("%s:%s — %s", info.Source, nonEmpty(info.ID, "(unavailable)"), hookStateWord(*info)))
 	if info.Reason != "" {
@@ -1389,29 +1440,31 @@ func (p *hooksPanel) viewDetail(width int) (string, string) {
 	add(fmt.Sprintf("  access=%s timeout=%dms policy=%s enabled=%v", access, timeout, nonEmpty(d.OnError, "warn"), d.Enabled == nil || *d.Enabled))
 	if info.ScriptText != "" {
 		add("  script text:")
-		for _, row := range strings.Split(info.ScriptText, "\n") {
-			lines = append(lines, "    "+row)
+		for _, row := range strings.Split(strutil.ScrubBlock(info.ScriptText), "\n") {
+			add("    " + row)
 		}
 	}
 	if info.LastResult != nil {
 		add("Last result: " + formatHookResult(info.LastResult, false))
 	}
-	if p.detailLoad && p.busy {
+	if p.detailLoad {
 		add("Loading details…")
 	}
 	if p.err != "" {
 		add("Error: " + p.err)
 	}
-	if p.stale {
-		add("Configuration changed since it was read · refresh")
-	}
 
-	// Actions, one per row, with unavailable reasons visible.
+	// Body scrolls under the actions; the actions stay reachable and the
+	// focused action is kept in view by the frame's line clipping.
 	start := p.detailScroll
 	if start > len(lines) {
 		start = len(lines)
 	}
-	lines = lines[start:]
+	body := lines[start:]
+	focus := 0
+	if p.detailAction >= 0 {
+		focus = len(body) + p.detailAction
+	}
 	for i, a := range p.actions {
 		marker := "  "
 		style := lipgloss.NewStyle().Foreground(theme.Current().FGDefault)
@@ -1423,9 +1476,19 @@ func (p *hooksPanel) viewDetail(width int) (string, string) {
 		if a.reason != "" {
 			label += " (unavailable: " + a.reason + ")"
 		}
-		lines = append(lines, marker+style.Render(wrapText(label, max(width-2, 10))))
+		rows := strings.Split(wrapText(label, max(width-2, 10)), "\n")
+		for r, row := range rows {
+			if r == 0 {
+				body = append(body, marker+style.Render(row))
+			} else {
+				body = append(body, "  "+row)
+			}
+		}
 	}
-	return strings.Join(lines, "\n"), "tab body/actions · ↑↓ move · space toggle · esc back"
+	if focus >= len(body) {
+		focus = max(len(body)-1, 0)
+	}
+	return body, focus, "tab body/actions · ↑↓ move · space toggle · ctrl+r refresh · esc back"
 }
 
 func formatHookResult(r *acpwire.HookResult, test bool) string {
@@ -1473,43 +1536,49 @@ func formatHookResult(r *acpwire.HookResult, test bool) string {
 	return strings.Join(parts, " · ")
 }
 
-func (p *hooksPanel) viewReview(width int) (string, string) {
+func (p *hooksPanel) viewReview(width int) ([]string, int, string) {
 	items := p.reviewItems()
-	var b strings.Builder
-	b.WriteString("Review executable hooks. Approve or decline the displayed definition and revision.\n\n")
+	var lines []string
+	lines = appendWrapped(lines, "", "Review executable hooks. Approve or decline the displayed definition and revision.", width)
+	lines = append(lines, "")
 	if p.err != "" {
-		b.WriteString("Error: " + wrapText(p.err, width) + "\n")
+		lines = appendWrapped(lines, "Error: ", p.err, width)
 	}
 	if len(items) == 0 {
-		b.WriteString("Nothing needs review.\n")
-		return strings.TrimRight(b.String(), "\n"), "esc back"
+		lines = append(lines, "Nothing needs review.")
+		return lines, 0, "ctrl+r refresh · esc back"
 	}
+	focus := 0
 	for i, it := range items {
+		before := len(lines)
 		marker := "  "
 		style := lipgloss.NewStyle().Foreground(theme.Current().FGDefault)
 		if i == p.reviewCur {
 			marker = "▸ "
 			style = style.Bold(true)
+			focus = before
 		}
 		box := "[ ]"
 		if p.reviewSel[hookKey(it.Source, it.ID)] {
 			box = "[x]"
 		}
 		line := fmt.Sprintf("%s %s %s:%s · %s · fingerprint %s", box, marker, it.Source, it.ID, hookStateWord(it), nonEmpty(it.Fingerprint, "missing"))
-		b.WriteString(style.Render(wrapText(line, width)) + "\n")
+		for _, row := range strings.Split(wrapText(line, width), "\n") {
+			lines = append(lines, style.Render(row))
+		}
 		if it.Definition.Command != "" {
-			b.WriteString("      command: " + wrapText(it.Definition.Command, max(width-14, 10)) + "\n")
+			lines = appendWrapped(lines, "      command: ", it.Definition.Command, max(width-14, 10))
 		}
 		if it.ScriptDiff != "" {
-			b.WriteString("      " + wrapText(it.ScriptDiff, max(width-6, 10)) + "\n")
+			lines = appendWrapped(lines, "      ", it.ScriptDiff, max(width-6, 10))
 		} else if it.ScriptDigest != "" {
-			b.WriteString("      digest: " + it.ScriptDigest + "\n")
+			lines = appendWrapped(lines, "      digest: ", it.ScriptDigest, max(width-14, 10))
 		}
 		if it.Previous != nil {
-			b.WriteString("      revision: " + wrapText(definitionSummary(*it.Previous), max(width-16, 10)) + "\n")
+			lines = appendWrapped(lines, "      revision: ", definitionSummary(*it.Previous), max(width-16, 10))
 		}
 	}
-	return strings.TrimRight(b.String(), "\n"), "space select · a/d approve/decline · A/D all · esc back"
+	return lines, focus, "space select · a/d approve/decline · A/D all · ctrl+r refresh · esc back"
 }
 
 func definitionSummary(d acpwire.HookDefinition) string {
@@ -1520,27 +1589,28 @@ func definitionSummary(d acpwire.HookDefinition) string {
 	return fmt.Sprintf("event=%s command=%s timeout=%dms access=%s policy=%s", d.Event, d.Command, timeout, nonEmpty(d.DataAccess, "summary"), nonEmpty(d.OnError, "warn"))
 }
 
-func (p *hooksPanel) viewActivity(width int) (string, string) {
-	var b strings.Builder
+func (p *hooksPanel) viewActivity(width int) ([]string, int, string) {
+	var lines []string
 	if p.busy && p.activity == nil {
-		b.WriteString("Loading activity…\n")
-		return strings.TrimRight(b.String(), "\n"), "esc back"
+		lines = append(lines, "Loading activity…")
+		return lines, 0, "esc back"
 	}
 	if p.activity == nil {
-		b.WriteString("No activity loaded.\n")
-		return strings.TrimRight(b.String(), "\n"), "r refresh · esc back"
+		lines = append(lines, "No activity loaded.")
+		return lines, 0, "r refresh · ctrl+r reload list · esc back"
 	}
 	if p.err != "" {
-		b.WriteString("Error: " + wrapText(p.err, width) + "\n")
+		lines = appendWrapped(lines, "Error: ", p.err, width)
 	}
+	var feed []string
 	if t := p.activity.Totals; t != nil {
-		b.WriteString(fmt.Sprintf("Count: %d · failures: %d · timeouts: %d · subsequently verified: %d\n\n", t.Count, t.Failures, t.Timeouts, t.SubsequentlyVerified))
+		lines = appendWrapped(lines, "", fmt.Sprintf("Count: %d · failures: %d · timeouts: %d · subsequently verified: %d", t.Count, t.Failures, t.Timeouts, t.SubsequentlyVerified), width)
+		lines = append(lines, "")
 	}
 	if len(p.activity.Activity) == 0 {
-		b.WriteString("No retained hook activity yet.\n")
-		return strings.TrimRight(b.String(), "\n"), "r refresh · esc back"
+		lines = append(lines, "No retained hook activity yet.")
+		return lines, 0, "r refresh · ctrl+r reload list · esc back"
 	}
-	var lines []string
 	for _, a := range p.activity.Activity {
 		line := fmt.Sprintf("%s · %s:%s · %s · step %d · %dms · %s", a.Time, a.Source, a.ID, a.Event, a.Step, a.DurationMS, nonEmpty(a.Category, "ok"))
 		if a.Intervention {
@@ -1552,40 +1622,41 @@ func (p *hooksPanel) viewActivity(width int) (string, string) {
 		if a.Reason != "" {
 			line += " · " + a.Reason
 		}
-		for _, row := range strings.Split(wrapText(line, width), "\n") {
-			lines = append(lines, row)
-		}
+		feed = appendWrapped(feed, "", line, width)
 	}
 	start := p.activityScroll
-	if start > len(lines) {
-		start = len(lines)
+	if start > len(feed) {
+		start = len(feed)
 	}
-	b.WriteString(strings.Join(lines[start:], "\n"))
-	return strings.TrimRight(b.String(), "\n"), "↑↓ scroll · r refresh · esc back"
+	lines = append(lines, feed[start:]...)
+	return lines, len(lines) - 1, "↑↓ scroll · r refresh · ctrl+r reload list · esc back"
 }
 
-func (p *hooksPanel) viewForm(width int) (string, string) {
+func (p *hooksPanel) viewForm(width int) ([]string, int, string) {
 	f := p.form
 	if f == nil {
-		return "", "esc back"
+		return nil, 0, "esc back"
 	}
 	var lines []string
-	lines = append(lines, "New or edit hook definition. Saving does not approve it.")
+	lines = appendWrapped(lines, "", "New or edit hook definition. Saving does not approve it.", width)
 	if e := f.values["formError"]; e != "" {
-		lines = append(lines, "Error: "+wrapText(e, width))
+		lines = appendWrapped(lines, "Error: ", e, width)
 	}
 	if p.err != "" {
-		lines = append(lines, "Error: "+wrapText(p.err, width))
+		lines = appendWrapped(lines, "Error: ", p.err, width)
 	}
 	if p.notice != "" {
-		lines = append(lines, wrapText(p.notice, width))
+		lines = appendWrapped(lines, "", p.notice, width)
 	}
+	focus := 0
 	for i, fld := range f.fields {
+		before := len(lines)
 		marker := "  "
 		style := lipgloss.NewStyle().Foreground(theme.Current().FGDefault)
 		if i == f.focus {
 			marker = "▸ "
 			style = style.Bold(true)
+			focus = before
 		}
 		var value string
 		switch fld.kind {
@@ -1601,65 +1672,72 @@ func (p *hooksPanel) viewForm(width int) (string, string) {
 			value = "↵"
 		}
 		line := fmt.Sprintf("%s%s: %s", marker, fld.label, value)
-		lines = append(lines, style.Render(line))
+		rows := strings.Split(wrapText(line, width), "\n")
+		for r, row := range rows {
+			if r == 0 {
+				lines = append(lines, style.Render(row))
+			} else {
+				lines = append(lines, "  "+row)
+			}
+		}
 	}
-	return strings.Join(lines, "\n"), "tab field · space/←→ toggle · ↵ action · esc cancel"
+	return lines, focus, "tab field · space/←→ toggle · ↵ action · ctrl+r refresh · esc cancel"
 }
 
-func (p *hooksPanel) viewSample(width int) (string, string) {
+func (p *hooksPanel) viewSample(width int) ([]string, int, string) {
 	s := p.sample
 	if s == nil {
-		return "", "esc back"
+		return nil, 0, "esc back"
 	}
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("Sample event for %s:%s — editing the JSON below runs nothing.\n", s.target.Source, s.target.ID))
-	b.WriteString("Event JSON:\n")
-	jsonText := s.input.Value()
-	for _, row := range strings.Split(wrapText(jsonText, width), "\n") {
-		b.WriteString("  " + row + "\n")
-	}
+	var lines []string
+	lines = appendWrapped(lines, "", fmt.Sprintf("Sample event for %s:%s — editing the JSON below runs nothing.", s.target.Source, s.target.ID), width)
+	lines = append(lines, "Event JSON:")
+	lines = appendWrapped(lines, "  ", s.input.Value(), width)
 	actions := []string{"Edit JSON", "Preview (no execution)", "Test… (runs the real command)"}
+	focus := 0
 	for i, label := range actions {
+		if i == s.action {
+			focus = len(lines)
+		}
 		marker := "  "
 		style := lipgloss.NewStyle().Foreground(theme.Current().FGDefault)
 		if s.action == i {
 			marker = "▸ "
 			style = style.Bold(true)
 		}
-		b.WriteString(marker + style.Render(label) + "\n")
+		lines = append(lines, marker+style.Render(label))
 	}
 	if s.confirm {
-		b.WriteString("Test runs the real command with possible side effects. Press Enter again to confirm, Esc to cancel.\n")
+		lines = appendWrapped(lines, "", "Test runs the real command with possible side effects. Press Enter again to confirm, Esc to cancel.", width)
 	}
 	if p.err != "" {
-		b.WriteString("Error: " + wrapText(p.err, width) + "\n")
+		lines = appendWrapped(lines, "Error: ", p.err, width)
 	}
 	if s.result != nil || s.errCode != "" {
 		kind := "Preview"
-		if s.req.Action == "test" || s.errCode == "execution" {
+		if s.mode == "test" {
 			kind = "Test"
 		}
-		b.WriteString(kind + ": " + wrapText(formatHookResult(s.result, true), width) + "\n")
+		lines = appendWrapped(lines, kind+": ", formatHookResult(s.result, true), width)
 		if s.errCode != "" {
 			if s.errCode == "execution" {
-				b.WriteString("Execution error")
+				lines = appendWrapped(lines, "", "Execution error", width)
 			} else {
-				b.WriteString("Not executed (" + s.errCode + ")")
+				lines = appendWrapped(lines, "", "Not executed ("+s.errCode+")", width)
 			}
 			if s.reason != "" {
-				b.WriteString(": " + wrapText(s.reason, width))
+				lines = appendWrapped(lines, "  ", s.reason, width)
 			}
-			b.WriteString("\n")
 		} else if s.done {
-			b.WriteString("Completed.\n")
+			lines = append(lines, "Completed.")
 		}
 	}
-	return strings.TrimRight(b.String(), "\n"), "tab action · ↑↓ choose · ↵ run · esc back"
+	return lines, focus, "tab action · ↑↓ choose · ↵ run · ctrl+r refresh · esc back"
 }
 
 func wrapText(s string, width int) string {
 	if width < 8 {
 		width = 8
 	}
-	return ansi.Wrap(s, width, WrapBreakpoints)
+	return ansi.Wrap(strutil.ScrubBlock(s), width, WrapBreakpoints)
 }

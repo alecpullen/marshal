@@ -18,6 +18,7 @@ import (
 	"marshal/internal/app/tui/chrome"
 	"marshal/internal/app/tui/dock"
 	"marshal/internal/app/tui/theme"
+	"marshal/internal/strutil"
 )
 
 // ClosedMsg asks the host to close the panel (decline path).
@@ -105,9 +106,9 @@ func NewWithHooks(prompt acpwire.TrustPromptResult, decide func(acpwire.TrustDec
 		if h.Source == "builtin" {
 			continue
 		}
-		// An unavailable discovery answer has no command to approve; keep it
-		// out of the selection list when it names no hook.
-		if h.ID == "" && h.Fingerprint == "" && h.State != "unavailable" {
+		// An answer naming no hook (a discovery failure) has no command to
+		// review and no row to toggle; keep it out of the screen entirely.
+		if h.ID == "" {
 			continue
 		}
 		p.hooks = append(p.hooks, h)
@@ -202,7 +203,7 @@ func (p *Panel) Update(msg tea.Msg) tea.Cmd {
 		return choose(acpwire.TrustDecline)
 	}
 
-	if len(p.hooks) == 0 {
+	if len(p.hooks) == 0 || !p.hasCommands() {
 		return p.updateChoices(key, choose)
 	}
 
@@ -327,7 +328,7 @@ func (p *Panel) View(width, maxHeight int) string {
 	if len(p.hooks) == 0 {
 		// Old view unchanged for projects without executable hooks.
 		var b strings.Builder
-		fmt.Fprintf(&b, "This project (%s) has a .marshal/config.toml.\n", p.workingDir)
+		fmt.Fprintf(&b, "This project (%s) has a .marshal/config.toml.\n", strutil.ShowControls(p.workingDir))
 		b.WriteString("It can change policy rules, commands, and model selection.\n\n")
 		for i, label := range labels {
 			marker := "  "
@@ -342,50 +343,10 @@ func (p *Panel) View(width, maxHeight int) string {
 			strings.TrimRight(b.String(), "\n"), pw, min(lipgloss.Height(b.String())+1, maxHeight), true, th)
 	}
 
-	var b strings.Builder
-	// Header names the count and each command briefly.
-	var names []string
-	for _, h := range p.hooks {
-		label := h.ID
-		if label == "" {
-			label = "unavailable"
-		}
-		if h.Definition.Event != "" {
-			label += " (" + shortEvent(h.Definition.Event) + ")"
-		}
-		names = append(names, label)
-	}
-	header := fmt.Sprintf("Trust %s?", p.workingDir)
-	summary := fmt.Sprintf("%d command(s): %s", len(p.hooks), strings.Join(names, ", "))
-	b.WriteString(header + "    " + summary + "\n")
-	fmt.Fprintf(&b, "This project (%s) has a .marshal/config.toml.\n", p.workingDir)
-	b.WriteString("It can change policy rules, commands, and model selection.\n\n")
-
-	// Hooks section before numeric choices.
-	master := "[ ]"
-	if p.hookEnabled {
-		master = "[x]"
-	}
-	masterStyle := lipgloss.NewStyle().Foreground(th.FGDefault)
-	if p.focus == focusMaster {
-		masterStyle = masterStyle.Bold(true)
-	}
-	detailsMark := "▸ Details"
-	if p.detailsOpen {
-		detailsMark = "▾ Details"
-	}
-	detailsStyle := lipgloss.NewStyle().Foreground(th.FGDefault)
-	if p.focus == focusDetails {
-		detailsStyle = detailsStyle.Bold(true)
-	}
-	fmt.Fprintf(&b, "%s %s    %s\n", master, masterStyle.Render("Enable this project's executable hooks"), detailsStyle.Render(detailsMark))
-
-	if p.detailsOpen {
-		b.WriteString(p.renderDetails(th) + "\n")
-	}
-
-	b.WriteString("Transitive dependencies are not pinned: review covers the listed commands and their direct scripts, not the imports, interpreters or tools they call.\n\n")
-
+	// The numeric choices are the panel's decision and always stay on screen;
+	// the hook section above them is windowed to the remaining rows so the
+	// focused row is never below the cut.
+	choiceLines := make([]string, 0, len(labels))
 	for i, label := range labels {
 		marker := "  "
 		style := lipgloss.NewStyle().Foreground(th.FGDefault)
@@ -393,19 +354,100 @@ func (p *Panel) View(width, maxHeight int) string {
 			marker = "▸ "
 			style = style.Bold(true)
 		}
-		fmt.Fprintf(&b, "%s%s\n", marker, style.Render(fmt.Sprintf("%d) %s", i+1, label)))
+		choiceLines = append(choiceLines, marker+style.Render(fmt.Sprintf("%d) %s", i+1, label)))
 	}
-	content := strings.TrimRight(b.String(), "\n")
+
+	var top []string
+	focusLine := 0
+	// Header names the count and each command briefly.
+	var names []string
+	for _, h := range p.hooks {
+		label := strutil.ShowControls(h.ID)
+		if h.Definition.Event != "" {
+			label += " (" + shortEvent(h.Definition.Event) + ")"
+		}
+		names = append(names, label)
+	}
+	summary := fmt.Sprintf("%d command(s): %s", len(p.hooks), strings.Join(names, ", "))
+	top = append(top, strutil.ShowControls(fmt.Sprintf("Trust %s?", p.workingDir))+"    "+summary)
+
+	if p.hasCommands() {
+		master := "[ ]"
+		if p.hookEnabled {
+			master = "[x]"
+		}
+		masterStyle := lipgloss.NewStyle().Foreground(th.FGDefault)
+		if p.focus == focusMaster {
+			masterStyle = masterStyle.Bold(true)
+			focusLine = len(top)
+		}
+		detailsMark := "▸ Details"
+		if p.detailsOpen {
+			detailsMark = "▾ Details"
+		}
+		detailsStyle := lipgloss.NewStyle().Foreground(th.FGDefault)
+		if p.focus == focusDetails {
+			detailsStyle = detailsStyle.Bold(true)
+			focusLine = len(top)
+		}
+		top = append(top, fmt.Sprintf("%s %s    %s", master, masterStyle.Render("Enable this project's executable hooks"), detailsStyle.Render(detailsMark)))
+	}
+
+	if p.detailsOpen || !p.hasCommands() {
+		rows, focused := p.renderDetails(th)
+		if p.focus == focusHooks && focused >= 0 && focused < len(rows) {
+			focusLine = len(top) + focused
+		}
+		top = append(top, rows...)
+	}
+
+	top = append(top, "")
+	for _, row := range strings.Split("Transitive dependencies are not pinned: review covers the listed commands and their direct scripts, not the imports, interpreters or tools they call.", "\n") {
+		top = append(top, strutil.Truncate(row, pw-2, true))
+	}
+
+	// Content rows PanelWithHints draws with h=maxHeight.
+	budget := max(maxHeight-1, 1)
+	avail := budget - len(choiceLines)
+	if avail < 1 {
+		avail = 1
+	}
+	if len(top) > avail {
+		start := 0
+		if focusLine >= avail {
+			start = focusLine - avail + 1
+		}
+		if start+avail > len(top) {
+			start = len(top) - avail
+		}
+		top = top[start : start+avail]
+	}
+	lines := append(append([]string{}, top...), choiceLines...)
+	if len(lines) > budget {
+		lines = lines[:budget]
+	}
+	content := strings.Join(lines, "\n")
 	return chrome.PanelWithHints("Trust this project?", "tab focus · space toggle · ↑↓ choose · esc decline",
-		content, pw, min(lipgloss.Height(content)+1, maxHeight), true, th)
+		content, pw, min(len(lines)+2, maxHeight), true, th)
 }
 
-func (p *Panel) renderDetails(th theme.Theme) string {
-	lines := make([]string, 0, len(p.hooks)*4)
+// renderDetails returns the inline hook rows and the line index of the
+// focused hook row (-1 when no hook row is focused or the rows are capped).
+func (p *Panel) renderDetails(th theme.Theme) ([]string, int) {
+	var lines []string
+	focusAt := -1
+	start := p.detailScroll
+	if start > len(p.hooks)*4 {
+		start = len(p.hooks) * 4
+	}
 	for i, h := range p.hooks {
-		box := "[ ]"
-		if p.hookEnabled && p.selected[i] {
-			box = "[x]"
+		before := len(lines)
+		box := "  "
+		if p.selectable(i) {
+			box = "[ ]"
+			if p.hookEnabled && p.selected[i] {
+				box = "[x]"
+			}
 		}
 		rowStyle := lipgloss.NewStyle().Foreground(th.FGDefault)
 		if p.focus == focusHooks && i == p.hookCursor {
@@ -419,11 +461,12 @@ func (p *Panel) renderDetails(th theme.Theme) string {
 			state += " · " + h.Reason
 		}
 		name := h.Source + ":" + h.ID
-		lines = append(lines, rowStyle.Render(fmt.Sprintf("%s %s  (%s)", box, name, state)))
-		cmd := h.Definition.Command
-		if command := h.Definition.Command; command != "" {
-			cmd = command
+		line := rowStyle.Render(fmt.Sprintf("%s %s  (%s)", box, strutil.ShowControls(name), strutil.ShowControls(state)))
+		if p.focus == focusHooks && i == p.hookCursor {
+			focusAt = before
 		}
+		lines = append(lines, line)
+		cmd := h.Definition.Command
 		if h.ScriptPath != "" {
 			if cmd == "" {
 				cmd = h.ScriptPath
@@ -444,18 +487,22 @@ func (p *Panel) renderDetails(th theme.Theme) string {
 		if h.Definition.TimeoutMS != nil && *h.Definition.TimeoutMS > 0 {
 			timeout = *h.Definition.TimeoutMS
 		}
-		lines = append(lines, fmt.Sprintf("    event=%s scope=%s access=%s policy=%s timeout=%dms", eventOrAny(h.Definition.Event), scope, access, policy, timeout))
-		lines = append(lines, "    command: "+nonEmpty(cmd, "(native)"))
+		lines = append(lines, strutil.ShowControls(fmt.Sprintf("    event=%s scope=%s access=%s policy=%s timeout=%dms", eventOrAny(h.Definition.Event), scope, access, policy, timeout)))
+		lines = append(lines, "    command: "+strutil.ShowControls(nonEmpty(cmd, "(native)")))
 		if h.Definition.Matcher != "" || len(h.Definition.Paths) > 0 {
-			lines = append(lines, "    filters: "+nonEmpty(h.Definition.Matcher, "*")+" paths="+nonEmpty(strings.Join(h.Definition.Paths, ","), "(any)"))
+			lines = append(lines, strutil.ShowControls("    filters: "+nonEmpty(h.Definition.Matcher, "*")+" paths="+nonEmpty(strings.Join(h.Definition.Paths, ","), "(any)")))
 		}
 	}
-	start := p.detailScroll
 	if start > len(lines) {
 		start = len(lines)
 	}
-	lines = lines[start:]
-	return strings.Join(lines, "\n")
+	if focusAt >= 0 {
+		focusAt -= start
+		if focusAt < 0 {
+			focusAt = -1
+		}
+	}
+	return lines[start:], focusAt
 }
 
 func shortEvent(event string) string {

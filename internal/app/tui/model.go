@@ -2260,8 +2260,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case hooksRequestMsg:
 		return m, m.requestHooks(msg)
 	case hooksClosedMsg:
-		m.dock.CloseNow()
-		m.refreshViewport()
+		if msg.panel == nil || m.dock.Panel() == dock.Panel(msg.panel) {
+			m.dock.CloseNow()
+			m.refreshViewport()
+		}
 		return m, nil
 	case sessionsheet.ClosedMsg:
 		m.closeSessionSheet()

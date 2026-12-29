@@ -191,4 +191,77 @@ func TestHooksBlocked(t *testing.T) {
 	if !strings.Contains(joined, "still failing") {
 		t.Fatalf("failed retry should explain why: %s", joined)
 	}
+
+	// A block that cannot retry sends nothing and says why.
+	noRetry := acpwire.WireNode{
+		ID: "turn:7",
+		BlockedCompletion: &acpwire.BlockedCompletion{
+			TurnID: "turn:7", Cause: "lint failed", CanRetry: false,
+			Failed: []acpwire.HookSelection{{Source: "project", ID: "lint"}},
+		},
+	}
+	rec2 := &hooksRecorder{}
+	m2 := newHooksTestModel(t, rec2)
+	m2.sess = &hookStackSession{Session: m2.sess, snap: hookTurnSnapshot(noRetry)}
+	m2.invalidateTranscript()
+	m2.refreshViewport()
+	m2.hookFocusTurn = "turn:7"
+	mm, cmd := m2.Update(tKey("enter"))
+	m2 = asModel(t, mm)
+	m2 = settleCalls(t, m2, cmd)
+	for _, r := range rec2.requests() {
+		if r.Action == "retry" {
+			t.Fatalf("CanRetry=false sent a retry: %+v", r)
+		}
+	}
+}
+
+// TestHooksSessionReset pins that replacing the session drops hook focus,
+// expansion, retry flags and the mirrored visibility, and that the pending
+// notice is driven by the authoritative list reply only.
+func TestHooksSessionReset(t *testing.T) {
+	m := newTestModel(t)
+	m.hookFocusTurn = "turn:1"
+	m.hookFocusAction = 2
+	m.hookExpanded = map[string]bool{"turn:1": true}
+	m.hookPendingSet = "project:lint@fp@needs_approval"
+	m.hookRetryPending = map[string]bool{"turn:1": true}
+	m.hookVisibility = "detailed"
+	m.applyNewSession("", 0, m.sess, nil)
+	if m.hookFocusTurn != "" || m.hookFocusAction != 0 || m.hookExpanded != nil ||
+		m.hookPendingSet != "" || m.hookRetryPending != nil || m.hookVisibility != "" {
+		t.Fatalf("hook state survived session replacement: focus=%q action=%d expanded=%v pending=%q retry=%v visibility=%q",
+			m.hookFocusTurn, m.hookFocusAction, m.hookExpanded, m.hookPendingSet, m.hookRetryPending, m.hookVisibility)
+	}
+
+	// Pending notice: only a list reply updates the set; an inspect reply
+	// carrying one unrelated hook neither clears nor re-notes it.
+	var notes []string
+	m2 := newTestModel(t)
+	m2.sess = &stubSession{Session: m2.sess, onAddNote: func(n acpwire.Note) { notes = append(notes, n.Text) }}
+	p := newHooksPanel()
+	list := acpwire.HooksReply{Revision: "rev1", Items: []acpwire.HookInfo{
+		{Source: "project", ID: "lint", State: "needs_approval", Fingerprint: "fp"},
+	}}
+	m2.applyHooksReply(p, 0, acpwire.HooksRequest{Action: "list"}, list, nil)
+	sig := m2.hookPendingSet
+	if sig == "" {
+		t.Fatal("list reply with a pending hook set no pending notice")
+	}
+	notesBefore := len(notes)
+	m2.applyHooksReply(p, 0, acpwire.HooksRequest{Action: "inspect"},
+		acpwire.HooksReply{Revision: "rev1", Items: []acpwire.HookInfo{{
+			Source: "builtin", ID: "verification-reminder", State: "enabled", Fingerprint: "native",
+		}}}, nil)
+	if m2.hookPendingSet != sig {
+		t.Fatalf("inspect reply changed the pending set: %q -> %q", sig, m2.hookPendingSet)
+	}
+	m2.applyHooksReply(p, 0, acpwire.HooksRequest{Action: "list"}, list, nil)
+	if len(notes) != notesBefore {
+		t.Fatal("the same pending set noted twice")
+	}
+	m2.applyHooksReply(p, 0, acpwire.HooksRequest{Action: "list"}, acpwire.HooksReply{Revision: "rev2"}, nil)
+	if m2.hookPendingSet != "" {
+		t.Fatalf("empty list reply did not clear the pending set: %q", m2.hookPendingSet)
+	}
 }

@@ -2506,6 +2506,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   void _marshalOn(Place place) {
     final desk = widget.services.talks;
     if (desk == null) return;
+    // A hidden window is not showing the page, whatever it rebuilds behind the
+    // scenes: a fleet or thread update must not restamp it as fresh while the
+    // person is away (marshal-page P4). Returning from the background re-arms
+    // it after clearing the flag.
+    if (_backgrounded) return;
     if (place.kind != PlaceKind.marshal) {
       final left = _marshalSeenPlace;
       if (left == null) return;

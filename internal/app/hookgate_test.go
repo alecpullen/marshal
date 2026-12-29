@@ -654,6 +654,30 @@ func TestHookUnresolvableScriptStaysDispatchable(t *testing.T) {
 	}
 }
 
+func TestHookAdmissionWorktreeRun(t *testing.T) {
+	ctx := context.Background()
+	gate, state, root, _ := hookTestAdmissionFixture(t, nil, "printf hook-worktree\n")
+	worktree := filepath.Join(root, ".marshal", "worktrees", "feature")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(worktree, ".marshal", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, ".marshal", "hooks", "check.sh"), []byte("printf hook-worktree\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state.SetWorkspace(session.Workspace{ProjectRoot: root, ActiveRoot: worktree, Branch: "feature"})
+	entry := hookTestApprove(t, gate, hooks.Key{Source: "project", ID: "run"}, true, true)
+	ex, err := gate.Run(ctx, entry, []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Run in worktree: %v", err)
+	}
+	if string(ex.Stdout) != "hook-worktree" {
+		t.Fatalf("stdout = %q, want hook-worktree", string(ex.Stdout))
+	}
+}
+
 func TestHookWiring(t *testing.T) {
 	ctx := context.Background()
 	cfg := nativeToolAgentConfig("test-provider")

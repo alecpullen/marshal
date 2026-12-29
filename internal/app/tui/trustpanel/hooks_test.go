@@ -41,6 +41,60 @@ func press(p *Panel, key string) tea.Cmd {
 	}
 }
 
+// TestHookTrustDetailsEnterNeverDecides pins that focusing the non-decision
+// "▾ Details" heading on a project with no selectable hooks cannot consent:
+// Enter and Space there must never send a folder-trust decision.
+func TestHookTrustDetailsEnterNeverDecides(t *testing.T) {
+	var calls int
+	prompt := acpwire.TrustPromptResult{Dir: "/repo", Hooks: []acpwire.HookInfo{
+		{Source: "project", ID: "lint", State: "unavailable", Reason: "script missing"},
+	}}
+	p := NewWithHooks(prompt, func(acpwire.TrustDecideParams) { calls++ })
+	if out := p.View(80, 20); !strings.Contains(out, "▾ Details") {
+		t.Fatalf("unselectable details heading missing:\n%s", out)
+	}
+	press(p, "tab")
+	if p.focus != focusDetails {
+		t.Fatalf("tab focus = %d, want focusDetails", p.focus)
+	}
+	if cmd := press(p, "enter"); cmd != nil || calls != 0 {
+		t.Fatalf("Enter on Details decided trust: cmd=%v calls=%d", cmd, calls)
+	}
+	if cmd := press(p, "space"); cmd != nil || calls != 0 {
+		t.Fatalf("Space on Details decided trust: cmd=%v calls=%d", cmd, calls)
+	}
+	// The numeric choices still decide from that focus.
+	if cmd := press(p, "1"); cmd == nil || calls != 1 {
+		t.Fatalf("numeric choice from Details focus = cmd %v calls %d", cmd, calls)
+	}
+}
+
+// TestHookTrustOverscrollClamps pins that scrolling past the end of the rows
+// cannot wedge the window: one Up afterwards moves it again, and the focused
+// heading never leaves the frame.
+func TestHookTrustOverscrollClamps(t *testing.T) {
+	p := NewWithHooks(trustHookPrompt(), nil)
+	p.detailsOpen = true
+	p.focus = focusDetails
+	p.View(80, 9)
+	for i := 0; i < 30; i++ {
+		press(p, "down")
+	}
+	p.View(80, 9)
+	end := p.detailScroll
+	if end == 0 {
+		t.Fatal("details never scrolled")
+	}
+	press(p, "up")
+	if p.detailScroll != end-1 {
+		t.Fatalf("one Up after overscroll moved %d -> %d", end, p.detailScroll)
+	}
+	out := p.View(80, 9)
+	if !strings.Contains(out, "▾ Details") {
+		t.Fatalf("focused Details control scrolled out of view:\n%s", out)
+	}
+}
+
 func TestHookTrustSubset(t *testing.T) {
 	// Selected all, then clear the first hook.
 	selectAllThenClearOne := func(p *Panel) {

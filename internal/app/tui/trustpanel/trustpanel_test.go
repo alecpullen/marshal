@@ -168,12 +168,19 @@ func TestHookTrustUnselectableScrolls(t *testing.T) {
 		t.Fatalf("test needs the second hook below the cut:\n%s", out)
 	}
 	press(p, "tab")
+	seen := false
 	for i := 0; i < 8; i++ {
 		press(p, "down")
+		out = p.View(80, 9)
+		if strings.Contains(out, "project:guard") {
+			seen = true
+		}
 	}
-	out = p.View(80, 9)
-	if !strings.Contains(out, "project:guard") {
+	if !seen {
 		t.Fatalf("second unselectable hook could not be scrolled into view:\n%s", out)
+	}
+	if !strings.Contains(out, "▾ Details") {
+		t.Fatalf("focused heading scrolled out of view:\n%s", out)
 	}
 	if !strings.Contains(out, "3) Don't trust") {
 		t.Fatalf("choices clipped while scrolling:\n%s", out)

@@ -222,11 +222,12 @@ func (p *Panel) Update(msg tea.Msg) tea.Cmd {
 			switch key {
 			case "down", "j":
 				p.scrollDetails(1)
-				return nil
 			case "up", "k":
 				p.scrollDetails(-1)
-				return nil
 			}
+			// Details is not a decision: never let Enter or Space carry a
+			// folder-trust choice from this focus area.
+			return nil
 		}
 		return p.updateChoices(key, choose)
 	}
@@ -307,7 +308,8 @@ func (p *Panel) updateChoices(key string, choose func(acpwire.TrustDecision) tea
 }
 
 func (p *Panel) scrollDetails(delta int) {
-	// The offset is in rendered lines; View clamps it to the lines it builds.
+	// View clamps the offset to the rows it builds and stores the clamped
+	// value back, so overscrolling cannot wedge the view.
 	p.detailScroll += delta
 	if p.detailScroll < 0 {
 		p.detailScroll = 0
@@ -414,6 +416,7 @@ func (p *Panel) View(width, maxHeight int) string {
 		detailsStyle := lipgloss.NewStyle().Foreground(th.FGDefault)
 		if p.focus == focusDetails {
 			detailsStyle = detailsStyle.Bold(true)
+			focusLine = len(top)
 		}
 		top = append(top, fmt.Sprintf("%s %s    %s", master, masterStyle.Render("Enable this project's executable hooks"), detailsStyle.Render(detailsMark)))
 	} else {
@@ -422,6 +425,7 @@ func (p *Panel) View(width, maxHeight int) string {
 		headStyle := lipgloss.NewStyle().Foreground(th.FGDefault)
 		if p.focus == focusDetails {
 			headStyle = headStyle.Bold(true)
+			focusLine = len(top)
 		}
 		top = append(top, "  "+headStyle.Render("▾ Details"))
 	}
@@ -446,30 +450,69 @@ func (p *Panel) View(width, maxHeight int) string {
 		avail = 1
 	}
 	if len(top) > avail {
-		start := 0
-		if focusLine >= 0 {
-			// Keep the focused control or row on screen.
-			if focusLine >= avail {
-				start = focusLine - avail + 1
+		if !p.hasCommands() {
+			// Nothing on the details section is selectable, so the heading is
+			// the focus marker: pin it and scroll only the rows beneath it.
+			bodyAvail := max(avail-2, 1)
+			body := top[2:]
+			start := 0
+			if len(body) > bodyAvail {
+				start = p.detailScroll
+				if start+bodyAvail > len(body) {
+					start = len(body) - bodyAvail
+				}
+				if start < 0 {
+					start = 0
+				}
 			}
-		} else if p.detailsOpen || !p.hasCommands() {
-			// Scrolling the details moves the window; the choices stay pinned.
-			start = p.detailScroll
+			// Store the clamped offset back so overscrolling cannot wedge
+			// the view: one Up after reaching the end moves it again.
+			p.detailScroll = start
+			windowed := append([]string{}, top[:2]...)
+			windowed = append(windowed, body[start:min(start+bodyAvail, len(body))]...)
+			top = windowed
+		} else {
+			start := 0
+			if p.detailsOpen {
+				// Scrolling the details moves the window; the choices stay
+				// pinned.
+				start = p.detailScroll
+			}
+			if focusLine >= 0 {
+				// Keep the focused control or row on screen: never scroll it
+				// off the top, and pull the window down when it would fall
+				// below.
+				if focusLine < start {
+					start = focusLine
+				}
+				if focusLine >= start+avail {
+					start = focusLine - avail + 1
+				}
+			}
+			if start+avail > len(top) {
+				start = len(top) - avail
+			}
+			if start < 0 {
+				start = 0
+			}
+			if p.detailsOpen {
+				p.detailScroll = start
+			}
+			top = top[start : start+avail]
 		}
-		if start+avail > len(top) {
-			start = len(top) - avail
-		}
-		if start < 0 {
-			start = 0
-		}
-		top = top[start : start+avail]
+	} else if p.detailsOpen || !p.hasCommands() {
+		p.detailScroll = 0
 	}
 	lines := append(append([]string{}, top...), choiceLines...)
 	if len(lines) > budget {
 		lines = lines[:budget]
 	}
+	hint := "tab focus · space toggle · ↑↓ choose · esc decline"
+	if !p.hasCommands() {
+		hint = "tab focus · ↑↓ scroll · esc decline"
+	}
 	content := strings.Join(lines, "\n")
-	return chrome.PanelWithHints("Trust this project?", "tab focus · space toggle · ↑↓ choose · esc decline",
+	return chrome.PanelWithHints("Trust this project?", hint,
 		content, pw, min(len(lines)+2, maxHeight), true, th)
 }
 

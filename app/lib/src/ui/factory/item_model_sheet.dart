@@ -15,9 +15,12 @@ Future<void> showItemModelSheet(
   required String defaultWords,
   required String current,
   String currentThinking = '',
+  String currentAgent = '',
+  List<String> agents = const [],
   required List<ModelChoice> models,
   required Future<void> Function() onDefault,
   required Future<void> Function(String model, String thinking) onModel,
+  Future<void> Function(String agent)? onAgent,
 }) => Sheet.show<void>(
   context,
   Sheet(
@@ -28,9 +31,12 @@ Future<void> showItemModelSheet(
       defaultWords: defaultWords,
       current: current,
       currentThinking: currentThinking,
+      currentAgent: currentAgent,
+      agents: agents,
       models: models,
       onDefault: onDefault,
       onModel: onModel,
+      onAgent: onAgent,
     ),
   ),
 );
@@ -42,9 +48,12 @@ class _ItemModelSheetBody extends StatefulWidget {
     required this.defaultWords,
     required this.current,
     required this.currentThinking,
+    required this.currentAgent,
+    required this.agents,
     required this.models,
     required this.onDefault,
     required this.onModel,
+    required this.onAgent,
   });
 
   final RouteRole role;
@@ -52,9 +61,12 @@ class _ItemModelSheetBody extends StatefulWidget {
   final String defaultWords;
   final String current;
   final String currentThinking;
+  final String currentAgent;
+  final List<String> agents;
   final List<ModelChoice> models;
   final Future<void> Function() onDefault;
   final Future<void> Function(String model, String thinking) onModel;
+  final Future<void> Function(String agent)? onAgent;
 
   @override
   State<_ItemModelSheetBody> createState() => _ItemModelSheetBodyState();
@@ -63,6 +75,7 @@ class _ItemModelSheetBody extends StatefulWidget {
 class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
   late bool _follows;
   late String _model;
+  late String _agent;
   late String _thinking;
   bool _saving = false;
   String? _refusal;
@@ -71,7 +84,8 @@ class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
   void initState() {
     super.initState();
     _follows = widget.follows;
-    _model = widget.follows ? '' : widget.current;
+    _agent = widget.follows ? '' : widget.currentAgent.trim();
+    _model = widget.follows || _agent.isNotEmpty ? '' : widget.current;
     // A stored effort the chosen model no longer offers is not seeded, so
     // the sheet never shows *Default* while saving a stale level.
     final levels = _model.isEmpty
@@ -87,6 +101,25 @@ class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
       : thinkingLevelsFor(widget.models, _model);
 
   Future<void> _pickModel() async {
+    if (widget.agents.isNotEmpty) {
+      final choice = await Sheet.show<String>(
+        context,
+        Sheet(
+          title: 'Another model',
+          child: _AgentChooser(agents: widget.agents, current: _agent),
+        ),
+      );
+      if (choice == null || !mounted) return;
+      if (choice != _AgentChooser.aModel) {
+        setState(() {
+          _agent = choice;
+          _model = '';
+          _thinking = '';
+          _refusal = null;
+        });
+        return;
+      }
+    }
     final picked = await showModelPickerSheet(
       context,
       title: 'Another model',
@@ -96,6 +129,7 @@ class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
     if (picked == null || picked.isEmpty || !mounted) return;
     setState(() {
       final same = picked == _model;
+      _agent = '';
       _model = picked;
       final levels = thinkingLevelsFor(widget.models, picked);
       if (!same || !levels.contains(_thinking)) _thinking = '';
@@ -104,7 +138,7 @@ class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
 
   Future<void> _save() async {
     if (_saving) return;
-    if (!_follows && _model.isEmpty) return;
+    if (!_follows && _model.isEmpty && _agent.isEmpty) return;
     setState(() {
       _saving = true;
       _refusal = null;
@@ -112,6 +146,8 @@ class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
     try {
       if (_follows) {
         await widget.onDefault();
+      } else if (_agent.isNotEmpty) {
+        await widget.onAgent?.call(_agent);
       } else {
         await widget.onModel(_model, _thinking);
       }
@@ -134,7 +170,8 @@ class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final levels = _levels;
-    final canSave = !_saving && (_follows || _model.isNotEmpty);
+    final canSave =
+        !_saving && (_follows || _model.isNotEmpty || _agent.isNotEmpty);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -142,7 +179,12 @@ class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
         OptionList(
           options: [
             OptionItem('Project default', description: widget.defaultWords),
-            OptionItem('Another model', description: _follows ? '' : _model),
+            OptionItem(
+              'Another model',
+              description: _follows
+                  ? ''
+                  : (_agent.isNotEmpty ? _agent : _model),
+            ),
           ],
           chosen: {_follows ? 0 : 1},
           onChoose: _saving
@@ -162,7 +204,9 @@ class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
         if (!_follows) ...[
           const SizedBox(height: Space.s12),
           Btn(
-            _model.isEmpty
+            _agent.isNotEmpty
+                ? _agent
+                : _model.isEmpty
                 ? 'Choose a model'
                 : modelDisplayName(modelName(_model)),
             opens: true,
@@ -206,6 +250,49 @@ class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
               reason: !canSave && !_saving ? 'Choose a model' : null,
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Agents and models in one place: an agent route stays choosable beside a
+/// model.
+class _AgentChooser extends StatelessWidget {
+  const _AgentChooser({required this.agents, required this.current});
+
+  static const String aModel = '\u0000a-model';
+
+  final List<String> agents;
+  final String current;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        OptionList(
+          options: [
+            for (final agent in agents)
+              OptionItem(agent, description: 'An external agent'),
+            const OptionItem(
+              'A model',
+              description: 'Choose a provider and a model',
+            ),
+          ],
+          chosen: {
+            for (final (i, agent) in agents.indexed)
+              if (agent == current) i,
+            if (current.isEmpty) agents.length,
+          },
+          onChoose: (i) =>
+              Navigator.of(context).pop(i < agents.length ? agents[i] : aModel),
+        ),
+        const SizedBox(height: Space.s16),
+        Align(
+          alignment: Alignment.centerRight,
+          child: Btn('Cancel', onTap: () => Navigator.of(context).maybePop()),
         ),
       ],
     );

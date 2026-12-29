@@ -60,7 +60,12 @@ import '../../model/thread_view_state.dart';
 import '../../model/tui_command.dart';
 import '../../model/worker_follow.dart';
 import '../../model/work_item_model.dart'
-    show WorkItemView, isHistoricalItem, retryModelChoices, threadOfItem;
+    show
+        WorkItemView,
+        isHistoricalItem,
+        retryAgentNames,
+        retryModelChoices,
+        threadOfItem;
 import '../floor/floor_screen.dart';
 import '../marshal/talk_page.dart';
 import '../floor/worker_page.dart';
@@ -4272,6 +4277,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       readModels: () => retryModelChoices(
         widget.services.attention.inbox.client(thread.host),
       ),
+      readAgents: () =>
+          retryAgentNames(widget.services.attention.inbox.client(thread.host)),
       // What the order needs, and what it may not run alongside (queue
       // spec §5.1): the edges are set in their own sheet.
       onSetEdges: widget.services.factory.queueFor == null

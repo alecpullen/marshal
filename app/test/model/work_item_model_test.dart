@@ -3428,7 +3428,7 @@ void main() {
     );
   });
 
-  test('a pool route from an earlier approval is not the item route', () {
+  test('a pool route a turn started on is kept after a later approval', () {
     final raw = factoryItem().toJson();
     final config = (raw['draft'] as Map)['config'] as Map;
     config['implementerFollows'] = true;
@@ -3449,8 +3449,8 @@ void main() {
     final item = FactoryItem.fromJson(raw);
     final turns = workItemTurnsOf(item, item.approvals.last.config);
     expect(turns.single.follows, isTrue);
-    expect(turns.single.provider, 'Ollama Cloud');
-    expect(turns.single.reason, 'Project default.');
+    expect(turns.single.provider, 'Openscale');
+    expect(turns.single.reason, 'Project default. Normal priority');
   });
 }
 

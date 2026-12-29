@@ -1175,6 +1175,17 @@ Future<List<ModelChoice>> retryModelChoices(BridgeClient client) async {
   }
 }
 
+/// The host's external agents by name, sorted, for a route picker. A list
+/// that cannot be read is empty rather than an error.
+Future<List<String>> retryAgentNames(BridgeClient client) async {
+  try {
+    final agents = (await client.externalAgents()).agents;
+    return agents.keys.toList()..sort();
+  } catch (_) {
+    return const [];
+  }
+}
+
 /// Sends a steering directive to a running worker session on [client].
 Future<void> steerWorker(BridgeClient client, String sessionId, String text) =>
     client.steer(sessionId, SteerRequest(text: text));
@@ -2971,9 +2982,7 @@ List<WorkItemTurn> workItemTurnsOf(
     final spec = RouteSpec.of(routing);
     final chosen = spec.agent.isNotEmpty || spec.model.isNotEmpty;
     // An exact choice wins over a pool route an earlier approval recorded.
-    final found = chosen
-        ? null
-        : newestPoolRouteOf(item, kind, revision: approval?.revision);
+    final found = chosen ? null : newestPoolRouteOf(item, kind);
     final String value;
     var provider = '';
     var reason = '';
@@ -2992,6 +3001,8 @@ List<WorkItemTurn> workItemTurnsOf(
       final id = providerOfModel(found.route.model);
       if (id.isNotEmpty) provider = providerDisplayName(id);
     } else if (poolName.isNotEmpty) {
+      // A pool with no turn yet names its group (or its model) and no
+      // provider: the provider is chosen when the turn starts.
       final first = poolRoutes?.firstOrNull;
       if (first == null) {
         value = poolWordsOf(poolName);
@@ -2999,8 +3010,6 @@ List<WorkItemTurn> workItemTurnsOf(
         value =
             '${modelDisplayName(modelName(first.model))}, '
             '${_turnEffort(first.thinking ?? '')}';
-        final id = providerOfModel(first.model);
-        if (id.isNotEmpty) provider = providerDisplayName(id);
       }
     } else {
       return null;
@@ -3054,21 +3063,18 @@ List<WorkItemTurn> workItemTurnsOf(
 
 /// The newest turn of [kind] that an approved pool admitted on a route, with
 /// the reason the host recorded for it, or null for a side a pool did not
-/// choose.
+/// choose. An effect keeps the revision it was prepared under even when the
+/// route was attached at dispatch, so its revision is not compared with the
+/// approval in force.
 ({FactoryProviderPoolRoute route, String reason})? newestPoolRouteOf(
   FactoryItem item,
-  String kind, {
-  int? revision,
-}) {
+  String kind,
+) {
   for (final effect in item.effects.reversed) {
     final route = effect.poolRoute;
     if (effect.kind != kind || route == null || route.model.isEmpty) {
       continue;
     }
-    // A pool route recorded under an earlier approval no longer says which
-    // route the item runs on: a route change appends an approval and leaves
-    // the old effect in the journal.
-    if (revision != null && effect.approvalRevision != revision) continue;
     return (route: route, reason: effect.poolReason ?? '');
   }
   return null;

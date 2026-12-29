@@ -61,9 +61,9 @@ class _DefaultRoleSheetBodyState extends State<_DefaultRoleSheetBody> {
       _exact = true;
       _model = role.model;
       _thinking = role.thinking;
-    } else if (_order.groups.isNotEmpty) {
-      _group = _order.groups.first.name;
     }
+    // An unset default, or one naming a plain pool, keeps nothing selected: a
+    // group is chosen only when the person chooses one.
     if (!_levels.contains(_thinking)) _thinking = '';
   }
 

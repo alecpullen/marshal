@@ -145,12 +145,7 @@ class _CrewRowsState extends State<CrewRows> {
                             text: '${role.label}  ',
                             style: e.body.tint(e.muted),
                           ),
-                          TextSpan(
-                            text: crewRoleName(
-                              _roleOf(role),
-                              pools: _choices?.pools ?? const [],
-                            ),
-                          ),
+                          TextSpan(text: _roleWords(_roleOf(role))),
                         ],
                       ),
                       style: e.body,
@@ -296,6 +291,23 @@ class _CrewRowsState extends State<CrewRows> {
       return label == words;
     }).length;
     return same > 1 ? '$words (${pool.name})' : words;
+  }
+
+  /// A role's words for the summary row, bracketing a pool's own name when
+  /// another runnable pool shares its words.
+  String _roleWords(FactoryOverviewRole role) {
+    final choices = _choices;
+    if (role.kind == 'pool' && choices != null) {
+      final runnable = [
+        for (final pool in choices.pools)
+          if (pool.problem(choices.providers) == null) pool,
+      ];
+      final name = (role.name ?? '').trim();
+      for (final pool in choices.pools) {
+        if (pool.name == name) return _poolLabel(pool, runnable);
+      }
+    }
+    return crewRoleName(role, pools: choices?.pools ?? const []);
   }
 
   List<Widget> _pools(

@@ -439,15 +439,20 @@ class OrderModel extends ChangeNotifier {
     final pool = pools.shown;
     final health = usage.healthFor(host);
     final choices = health?.poolChoices ?? const <FactoryPoolChoice>[];
-    final choice = pool == null
-        ? null
-        : choices
-              .where((c) => c.pool == pool.name && c.tier == 'normal')
-              .firstOrNull;
-    final byModel = {
-      for (final row in choice?.rows ?? const <FactoryPoolChoiceRow>[])
-        row.model: row,
-    };
+    // A group's models may live in any pool, not only the one the lists show:
+    // read the normal tier's choice for every pool, the shown pool first so
+    // its next turn wins when two pools share a model.
+    final ordered = [
+      if (pool != null)
+        ...choices.where((c) => c.pool == pool.name && c.tier == 'normal'),
+      ...choices.where((c) => c.tier == 'normal' && c.pool != pool?.name),
+    ];
+    final byModel = <String, FactoryPoolChoiceRow>{};
+    for (final choice in ordered) {
+      for (final row in choice.rows) {
+        byModel.putIfAbsent(row.model.trim(), () => row);
+      }
+    }
     final providers = {for (final p in usage.providersOn(host)) p.id: p};
     final discovered = models?.discovered ?? const {};
     return [
@@ -1663,8 +1668,22 @@ class OrderModel extends ChangeNotifier {
     final client = _client;
     final held = _routing;
     final state = held?.settings;
-    if (client == null || held == null || state == null || saving) return;
-    if (held.unread.isNotEmpty) return;
+    if (client == null || held == null || state == null) {
+      refusal = 'The settings are not ready to save yet.';
+      _notify();
+      return;
+    }
+    if (saving) {
+      refusal = 'Another change is still being saved. Try again in a moment.';
+      _notify();
+      return;
+    }
+    if (held.unread.isNotEmpty) {
+      refusal =
+          'Some settings could not be read, so your change was not saved.';
+      _notify();
+      return;
+    }
     saving = true;
     note = null;
     refusal = null;

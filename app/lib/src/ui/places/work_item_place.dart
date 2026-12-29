@@ -61,6 +61,7 @@ class WorkItemPlace extends StatefulWidget {
     this.onOpenItem,
     this.onOpenOrder,
     this.readModels,
+    this.readAgents,
     this.onSetEdges,
     this.onOpenAudit,
     this.onAskMarshal,
@@ -146,6 +147,10 @@ class WorkItemPlace extends StatefulWidget {
   /// what a retry may route the implementer to. Null leaves the current
   /// profile the retry's only choice (factory decision 7).
   final Future<List<ModelChoice>> Function()? readModels;
+
+  /// The host's external agents by name, read once when the screen opens, for
+  /// the item's route sheet. Null offers models only.
+  final Future<List<String>> Function()? readAgents;
 
   /// Opens the edges sheet for this order (queue spec §5.1). Null leaves the
   /// action off a build that reads no queue, rather than offering a sheet that
@@ -293,6 +298,9 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
   /// never reads it again (factory decision 7).
   List<ModelChoice> _models = const [];
 
+  /// The host's external agents, read with [_models].
+  List<String> _agents = const [];
+
   /// The item's project's backlog, built when the screen first draws, and the
   /// root it was built for: an item never moves between projects, so it is
   /// built once.
@@ -336,6 +344,14 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       unawaited(
         read().then<void>((models) {
           if (mounted) setState(() => _models = models);
+        }, onError: (Object _) {}),
+      );
+    }
+    final readAgents = widget.readAgents;
+    if (readAgents != null) {
+      unawaited(
+        readAgents().then<void>((agents) {
+          if (mounted) setState(() => _agents = agents);
         }, onError: (Object _) {}),
       );
     }
@@ -849,6 +865,8 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       defaultWords: defaultRoleWords(routing, role, view.projectRoot),
       current: spec.model,
       currentThinking: spec.thinking,
+      currentAgent: spec.agent,
+      agents: _agents,
       models: _models,
       onDefault: () async {
         // A follow-up reviewer is given back through the reviewer's default
@@ -863,6 +881,14 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
           host,
           view.id,
           roles: {role: RouteSpec(model: model, thinking: thinking)},
+        );
+        await widget.factory.refresh(host);
+      },
+      onAgent: (agent) async {
+        await widget.factory.repointItem(
+          host,
+          view.id,
+          roles: {role: RouteSpec(agent: agent)},
         );
         await widget.factory.refresh(host);
       },

@@ -552,7 +552,7 @@ class FactoryStore extends ChangeNotifier {
     var waiting = 0;
     var own = 0;
     final statuses = _statuses[host] ?? const <String, FactoryItemStatus>{};
-    const ended = {'draft', 'discarded', 'closed', 'stopped'};
+    const ended = {'draft', 'discarded', 'closed', 'stopped', 'merged'};
     const atWork = {
       'preparing',
       'implementing',
@@ -602,12 +602,11 @@ class FactoryStore extends ChangeNotifier {
     return (working: working, waiting: waiting, own: own);
   }
 
-  /// Gives a role of [ids] back to the default.
-  Future<RouteChangeReport> followDefault(
+  Future<FactoryRouteChangeResult> _followDefaultResult(
     String host,
     RouteRole role,
     List<String> ids,
-  ) async {
+  ) {
     if (role == RouteRole.followUpReviewer) {
       throw ArgumentError.value(
         role,
@@ -622,7 +621,7 @@ class FactoryStore extends ChangeNotifier {
         'names no item to give back to the default',
       );
     }
-    final result = await changeRoutes(
+    return changeRoutes(
       host,
       FactoryRouteChangeRequest(
         requestID: _requestID(),
@@ -633,26 +632,40 @@ class FactoryStore extends ChangeNotifier {
         itemIDs: ids,
       ),
     );
+  }
+
+  /// Gives a role of [ids] back to the default.
+  Future<RouteChangeReport> followDefault(
+    String host,
+    RouteRole role,
+    List<String> ids,
+  ) async {
+    final result = await _followDefaultResult(host, role, ids);
     return RouteChangeReport.of(result);
   }
 
   /// Gives a role of [ids] back to the default, throwing the refusal in the
   /// daemon's words when the change did not land. A screen reads this so no
   /// widget builds a transport failure.
+  ///
+  /// Only the items named in [ids] are judged: the bridge fans a change out
+  /// over every item on the host and counts the rest as skipped.
   Future<void> giveDefault(
     String host,
     RouteRole role,
     List<String> ids,
   ) async {
-    final report = await followDefault(host, role, ids);
-    if (report.refused > 0) {
-      throw BridgeFailure(
-        0,
-        report.refusals.firstOrNull?.reason ?? 'The bridge refused it',
-      );
-    }
-    if (report.skipped > 0) {
-      throw BridgeFailure(0, 'This item cannot take a route change now.');
+    final wanted = {for (final id in ids) id.trim()};
+    final result = await _followDefaultResult(host, role, ids);
+    for (final change in result.results) {
+      if (!wanted.contains(change.itemID)) continue;
+      if (change.outcome == 'refused') {
+        final why = (change.error ?? '').trim();
+        throw BridgeFailure(0, why.isEmpty ? 'The bridge refused it' : why);
+      }
+      if (change.outcome == 'skipped') {
+        throw BridgeFailure(0, 'This item cannot take a route change now.');
+      }
     }
   }
 

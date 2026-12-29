@@ -42,11 +42,7 @@ class WorkItemMaker {
         detail: _providerAndEffort(spec.model, spec.thinking.trim()),
       );
     }
-    final found = newestPoolRouteOf(
-      item,
-      kind,
-      revision: item.approvals.isEmpty ? null : item.approvals.last.revision,
-    );
+    final found = newestPoolRouteOf(item, kind);
     if (found != null) {
       final route = found.route;
       return WorkItemMaker(

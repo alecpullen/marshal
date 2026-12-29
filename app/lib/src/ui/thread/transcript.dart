@@ -2460,7 +2460,14 @@ class _TranscriptState extends State<Transcript> {
                 durationMs: thinking.durationMs ?? 0,
               ),
             ]);
-      return lines([words, if (open) thinking.text]);
+      final text = thinking.text.trim();
+      return lines([
+        words,
+        if (open)
+          text
+        else if (!live && text.isNotEmpty)
+          ThoughtLine.previewOf(text),
+      ]);
     }
     final step = node.step;
     if (step != null && item != null) {
@@ -2551,10 +2558,14 @@ class _TranscriptState extends State<Transcript> {
 
   /// The node ids whose accessories belong above this row. The thoughts line
   /// stands for its thinking nodes, but a step's card belongs above the
-  /// step's own row, not above the line that holds its thoughts.
+  /// step's own row, not above the line that holds its thoughts — unless the
+  /// step has no row of its own to carry it.
   Iterable<String> _accessoryIds(ReadingEntry item) {
     if (item.kind != ReadingKind.thoughts) return item.ids;
-    return item.ids.where((id) => widget.store.node(id)?.kind != 'step');
+    final drawn = {for (final entry in _entries) entry.id};
+    return item.ids.where(
+      (id) => widget.store.node(id)?.kind != 'step' || !drawn.contains(id),
+    );
   }
 
   Widget _node(ReadingEntry item, {int? depth}) => SelectableRow(

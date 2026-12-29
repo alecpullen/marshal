@@ -373,6 +373,101 @@ void main() {
     },
   );
 
+  test('a turn-scoped activity read keeps the full list and totals', () async {
+    final (bridge, client) = await newBridge();
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+
+    Map<String, dynamic> record(String turn, String id, int step) => {
+      'turnId': turn,
+      'id': id,
+      'source': 'project',
+      'event': 'post_tool_use',
+      'time': '2026-11-17T04:10:00Z',
+      'category': 'pass',
+      'intervention': false,
+      'step': step,
+      'durationMs': 5,
+      'used': 0,
+      'limit': 1,
+    };
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': [record('turn-1', 'fmt', 1), record('turn-2', 'lint', 2)],
+        'totals': {
+          'count': 2,
+          'failures': 0,
+          'timeouts': 0,
+          'subsequentlyVerified': 0,
+        },
+      }),
+    );
+    await model.loadActivity();
+    expect(model.activity, hasLength(2));
+    expect(model.totals?.count, 2);
+
+    // The blocked-turn read names one turn: its entries join the full list
+    // and its one-turn totals do not replace the retained totals.
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': [record('turn-3', 'guard', 3)],
+        'totals': {
+          'count': 1,
+          'failures': 1,
+          'timeouts': 1,
+          'subsequentlyVerified': 0,
+        },
+      }),
+    );
+    await model.loadActivity(turnID: 'turn-3');
+
+    expect(model.activity.map((a) => a.id), ['fmt', 'lint', 'guard']);
+    expect(model.totals?.count, 2);
+    expect(model.totals?.failures, 0);
+  });
+
+  test('a block clears when the transcript no longer holds one', () async {
+    final (bridge, client) = await newBridge();
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': <Object?>[],
+        'blockedCompletion': {
+          'turnId': 'turn-4',
+          'cause': 'hook blocked completion',
+          'changesKnown': true,
+          'canRetry': true,
+        },
+      }),
+    );
+    await model.loadActivity(turnID: 'turn-4');
+    model.noteBlockedTurn('turn-4');
+    expect(model.blockedCompletion, isNotNull);
+
+    // The authoritative stack says nothing blocks any more.
+    model.noteBlockedTurn(null);
+    expect(model.blockedCompletion, isNull);
+    expect(model.blockedTurnID, isNull);
+  });
+
   test('a per-hook denied test does not mark the agent unavailable', () async {
     final (bridge, client) = await newBridge();
     final model = HooksModel(client, 'a-1');

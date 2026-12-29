@@ -90,6 +90,18 @@ class _HookTurnBodyState extends State<_HookTurnBody> {
 
   @override
   Widget build(BuildContext context) {
+    final hooks = widget.hooks;
+    if (hooks == null) return _content(context);
+    // The card reads the model's busy, error and visibility state: rebuild
+    // whenever the model changes so a pending retry disables its button and
+    // a refusal shows its reason.
+    return AnimatedBuilder(
+      animation: hooks,
+      builder: (context, _) => _content(context),
+    );
+  }
+
+  Widget _content(BuildContext context) {
     final e = Ember.of(context);
     final evidence = widget.turn.hookEvidence;
     final activity = [
@@ -316,7 +328,8 @@ class _HookTurnBodyState extends State<_HookTurnBody> {
                         ),
                     ],
                   ),
-                  if (widget.hooks?.error != null) ...[
+                  if (widget.hooks?.error != null &&
+                      widget.hooks!.errorAction == 'retry') ...[
                     const SizedBox(height: Space.s8),
                     Text(widget.hooks!.error!, style: e.small.tint(e.err)),
                   ],

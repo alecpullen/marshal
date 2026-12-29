@@ -370,6 +370,8 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   HooksModel? _hooksListening;
   int _hooksReviewSeen = 0;
+  StackStore? _storeListening;
+  String _hookStackSignature = '';
 
   int get _hooksReviewCount => widget.hooks?.reviewCount ?? 0;
 
@@ -393,12 +395,12 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   /// Tells the hooks model which blocked turn the thread's transcript holds,
   /// so opening the pane reads its blocked completion (list replies never
-  /// carry one).
+  /// carry one). The newest blocked turn is the one the person can act on.
   void _noteBlockedTurn() {
     final hooks = widget.hooks;
     if (hooks == null) return;
     String? turn;
-    for (final root in widget.store.roots) {
+    for (final root in widget.store.roots.reversed) {
       final blocked = widget.store.node(root)?.blockedCompletion;
       final id = (blocked?.turnID ?? '').trim();
       if (blocked != null && id.isNotEmpty) {
@@ -409,9 +411,57 @@ class _ThreadScreenState extends State<ThreadScreen> {
     hooks.noteBlockedTurn(turn);
   }
 
+  /// A signature of the hook findings the transcript currently holds, so a
+  /// new turn's evidence or block asks the host for a fresh list and review
+  /// count without re-reading on every unrelated store update.
+  String _storeHookSignature() {
+    final parts = <String>[];
+    for (final root in widget.store.roots) {
+      final node = widget.store.node(root);
+      if (node == null) continue;
+      final blocked = node.blockedCompletion;
+      parts.add(
+        '${node.id}:${node.hookEvidence != null ? 1 : 0}:'
+        '${(node.hookActivity ?? const <HookActivity>[]).length}:'
+        '${blocked?.turnID ?? ''}:${blocked?.cause ?? ''}',
+      );
+    }
+    return parts.join('|');
+  }
+
+  void _storeMoved() {
+    if (!mounted) return;
+    final hooks = widget.hooks;
+    final signature = _storeHookSignature();
+    final changed = signature != _hookStackSignature;
+    _hookStackSignature = signature;
+    if (hooks == null) return;
+    _noteBlockedTurn();
+    if (changed && hooks.listing != null && !hooks.busy) {
+      unawaited(hooks.list());
+    }
+  }
+
+  void _bindStore() {
+    final store = widget.store;
+    if (identical(store, _storeListening)) return;
+    _storeListening?.removeListener(_storeMoved);
+    _storeListening = store;
+    _storeListening?.addListener(_storeMoved);
+    _hookStackSignature = _storeHookSignature();
+  }
+
   void _toggleHooks() {
     final opening = !_hooksOpen;
-    if (opening) _noteBlockedTurn();
+    if (opening) {
+      _noteBlockedTurn();
+      final hooks = widget.hooks;
+      // Opening the pane refreshes the list, so changed definitions and
+      // pending approvals are current when it appears.
+      if (hooks != null && hooks.listing != null && !hooks.busy) {
+        unawaited(hooks.list());
+      }
+    }
     setState(() => _hooksOpen = opening);
   }
 
@@ -427,6 +477,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   void initState() {
     super.initState();
     _bindHooks();
+    _bindStore();
     final hooks = widget.hooks;
     if (hooks != null && hooks.listing == null && !hooks.busy) {
       unawaited(hooks.list());
@@ -460,10 +511,16 @@ class _ThreadScreenState extends State<ThreadScreen> {
   void didUpdateWidget(ThreadScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     _bindHooks();
+    _bindStore();
     if (oldWidget.thread.id != widget.thread.id ||
         oldWidget.thread.host != widget.thread.host) {
       // A different thread shows its transcript, not the previous one's pane.
       _hooksOpen = false;
+    }
+    if (oldWidget.hooks != widget.hooks) {
+      // A swapped model's review count is not the previous agent's.
+      _hooksReviewSeen = 0;
+      if (widget.hooks == null) _hooksOpen = false;
     }
     if (oldWidget.hooks != widget.hooks &&
         widget.hooks != null &&
@@ -526,6 +583,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
   @override
   void dispose() {
     _hooksListening?.removeListener(_hooksMoved);
+    _storeListening?.removeListener(_storeMoved);
     _fleet?.removeListener(_hostsMoved);
     // The Recall sheet closes with the thread: quoting only ever wrote the
     // unsent draft, so nothing is left behind to land anywhere else.

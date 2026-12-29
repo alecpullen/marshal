@@ -29,18 +29,39 @@ var ErrCompletionStale = errors.New("completion retry stale")
 // completion is blocked. It is never part of the public transcript and never
 // stored in activity.
 type hookCheckpoint struct {
-	Version      int               `json:"version"`
-	Phase        string            `json:"phase"`
-	Draft        string            `json:"draft,omitempty"`
-	Workspace    string            `json:"workspace,omitempty"`
-	Leaf         string            `json:"leaf,omitempty"`
-	State        hooks.State       `json:"state"`
-	Ledger       Evidence          `json:"ledger"`
-	Keys         []string          `json:"keys,omitempty"`
-	Uncertain    bool              `json:"uncertain,omitempty"`
+	Version   int         `json:"version"`
+	Phase     string      `json:"phase"`
+	Draft     string      `json:"draft,omitempty"`
+	Workspace string      `json:"workspace,omitempty"`
+	Leaf      string      `json:"leaf,omitempty"`
+	State     hooks.State `json:"state"`
+	Ledger    Evidence    `json:"ledger"`
+	Keys      []string    `json:"keys,omitempty"`
+	Uncertain bool        `json:"uncertain,omitempty"`
+	// LedgerSeq and the last-change/last-attempt counters preserve the
+	// ledger's ordering invariant across a reconnect so later observations
+	// compute freshness against the original sequence.
+	LedgerSeq       int `json:"ledgerSeq,omitempty"`
+	LastChangeSeq   int `json:"lastChangeSeq,omitempty"`
+	LastChangeStep  int `json:"lastChangeStep,omitempty"`
+	LastAttemptSeq  int `json:"lastAttemptSeq,omitempty"`
+	LastAttemptStep int `json:"lastAttemptStep,omitempty"`
+	// Activity keeps the turn's ordered local hook activity across reconnect:
+	// the retry starts from the original records instead of an empty slice.
+	Activity     []hooks.Activity  `json:"activity,omitempty"`
 	Findings     []hooks.Finding   `json:"findings,omitempty"`
 	Failed       []hooks.Key       `json:"failed,omitempty"`
 	Fingerprints map[string]string `json:"fingerprints,omitempty"`
+}
+
+// ledgerCounters carries the ledger's sequencing state alongside an Evidence
+// view so a private checkpoint can restore it exactly.
+type ledgerCounters struct {
+	Seq             int
+	LastChangeSeq   int
+	LastChangeStep  int
+	LastAttemptSeq  int
+	LastAttemptStep int
 }
 
 // Public v1 records. Field names are lower camel case by contract.
@@ -107,12 +128,12 @@ type hookPublicRecord struct {
 
 // evidenceDetailedSnapshot returns an isolated evidence view together with the
 // private check-identity keys that correspond to its check rows.
-func (r *Runner) evidenceDetailedSnapshot() (Evidence, []string, bool) {
+func (r *Runner) evidenceDetailedSnapshot() (Evidence, []string, bool, ledgerCounters) {
 	r.evidenceMu.Lock()
 	e := r.evidence
 	r.evidenceMu.Unlock()
 	if e == nil {
-		return Evidence{Status: statusNotApplicable}, nil, false
+		return Evidence{Status: statusNotApplicable}, nil, false, ledgerCounters{}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -147,12 +168,19 @@ func (r *Runner) evidenceDetailedSnapshot() (Evidence, []string, bool) {
 		}
 	}
 	keys := append([]string(nil), e.keys...)
-	return out, keys, e.uncertain
+	counters := ledgerCounters{
+		Seq:             e.seq,
+		LastChangeSeq:   e.lastChangeSeq,
+		LastChangeStep:  e.lastChangeStep,
+		LastAttemptSeq:  e.lastAttemptSeq,
+		LastAttemptStep: e.lastAttemptStep,
+	}
+	return out, keys, e.uncertain, counters
 }
 
 // restoreEvidence rebuilds the per-turn evidence ledger from a private
 // checkpoint so a retry starts from the preserved record.
-func (r *Runner) restoreEvidence(ev Evidence, keys []string, uncertain bool) {
+func (r *Runner) restoreEvidence(ev Evidence, keys []string, uncertain bool, counters ledgerCounters) {
 	copied := Evidence{Status: ev.Status}
 	if copied.Status == "" {
 		copied.Status = statusNotApplicable
@@ -184,9 +212,14 @@ func (r *Runner) restoreEvidence(ev Evidence, keys []string, uncertain bool) {
 		}
 	}
 	e := &turnEvidence{
-		view:      copied,
-		keys:      append([]string(nil), keys...),
-		uncertain: uncertain,
+		view:            copied,
+		keys:            append([]string(nil), keys...),
+		uncertain:       uncertain,
+		seq:             counters.Seq,
+		lastChangeSeq:   counters.LastChangeSeq,
+		lastChangeStep:  counters.LastChangeStep,
+		lastAttemptSeq:  counters.LastAttemptSeq,
+		lastAttemptStep: counters.LastAttemptStep,
 	}
 	r.evidenceMu.Lock()
 	r.evidence = e
@@ -288,12 +321,7 @@ func buildPublicActivity(activity []hooks.Activity, turnID string) []hookPublicA
 	return out
 }
 
-func changePaths(ev Evidence) ([]string, bool) {
-	known := true
-	if ev.AfterLastEdit == nil && ev.Status == statusUnverified {
-		// Freshness unknown is carried separately; paths may still be known.
-		known = true
-	}
+func changePaths(ev Evidence) []string {
 	seen := map[string]bool{}
 	var paths []string
 	for _, c := range ev.Changes {
@@ -307,7 +335,7 @@ func changePaths(ev Evidence) ([]string, bool) {
 		}
 	}
 	sort.Strings(paths)
-	return paths, known
+	return paths
 }
 
 func blockedCause(report hooks.Report) string {
@@ -341,7 +369,7 @@ func buildPublicBlocked(turnID string, p *proposal, ev Evidence, uncertain bool)
 	for _, k := range p.Report.Failed {
 		failed = append(failed, hookPublicKeyRef{Source: k.Source, ID: k.ID})
 	}
-	paths, _ := changePaths(ev)
+	paths := changePaths(ev)
 	return &hookPublicBlocked{
 		TurnID:           turnID,
 		Failed:           failed,
@@ -451,8 +479,7 @@ func (r *Runner) checkpoint(ctx context.Context, p *proposal, phase string) erro
 		return nil
 	}
 
-	ev, keys, uncertain := r.evidenceDetailedSnapshot()
-	workspace, _ := r.workspaceRevision(ctx)
+	ev, keys, uncertain, counters := r.evidenceDetailedSnapshot()
 	leaf := strconv.FormatInt(r.State.BranchTipID(), 10)
 	state := r.hookStateSnapshot()
 	activity := r.hookActivitySnapshot()
@@ -475,17 +502,27 @@ func (r *Runner) checkpoint(ctx context.Context, p *proposal, phase string) erro
 		return err
 	}
 
+	// Keep the private recovery payload only while the turn can still be
+	// retried or reconciled: a settled or cancelled turn has no use for it.
+	keepPrivate := phase == "blocked" || phase == "retrying" || phase == "settling"
 	var recJSON json.RawMessage
-	if phase != "accepted" {
+	if keepPrivate {
+		workspace, _ := r.workspaceRevision(ctx)
 		cp := hookCheckpoint{
-			Version:   1,
-			Phase:     phase,
-			Workspace: workspace,
-			Leaf:      leaf,
-			State:     state,
-			Ledger:    ev,
-			Keys:      keys,
-			Uncertain: uncertain,
+			Version:         1,
+			Phase:           phase,
+			Workspace:       workspace,
+			Leaf:            leaf,
+			State:           state,
+			Ledger:          ev,
+			Keys:            keys,
+			Uncertain:       uncertain,
+			LedgerSeq:       counters.Seq,
+			LastChangeSeq:   counters.LastChangeSeq,
+			LastChangeStep:  counters.LastChangeStep,
+			LastAttemptSeq:  counters.LastAttemptSeq,
+			LastAttemptStep: counters.LastAttemptStep,
+			Activity:        activity,
 		}
 		if p != nil {
 			cp.Draft = p.Answer
@@ -555,6 +592,13 @@ func (r *Runner) RetryCompletion(ctx context.Context, turnID string) error {
 	if r.State == nil {
 		return errors.New("completion retry: no session")
 	}
+	// Acquire the session's one run slot like any turn admission: a retry
+	// never interleaves with a live turn on this session.
+	releaseRun, claimed := r.State.ClaimRun()
+	if !claimed {
+		return ErrCompletionBusy
+	}
+	defer releaseRun()
 	if !r.hookRecoverMu.TryLock() {
 		return ErrCompletionBusy
 	}
@@ -598,21 +642,16 @@ func (r *Runner) RetryCompletion(ctx context.Context, turnID string) error {
 	if err != nil {
 		return err
 	}
-	// Preserve the existing public record while claiming.
-	var existingPub struct {
-		Version  int                  `json:"version"`
-		Phase    string               `json:"phase"`
-		Evidence json.RawMessage      `json:"evidence"`
-		Activity []hookPublicActivity `json:"activity"`
-		Blocked  json.RawMessage      `json:"blocked"`
-	}
-	_ = json.Unmarshal(restored.Public, &existingPub)
-	pubPhase := hookPublicRecord{
-		Version: 1,
-		Phase:   "retrying",
-	}
+	// Preserve the existing public evidence and activity while claiming, but
+	// withdraw the retry affordance: an interrupted attempt stays visibly
+	// unresolved rather than advertising a retry that can no longer claim.
+	pubPhase := hookPublicRecord{Version: 1, Phase: "retrying"}
 	_ = json.Unmarshal(restored.Public, &pubPhase)
+	pubPhase.Version = 1
 	pubPhase.Phase = "retrying"
+	if pubPhase.Blocked != nil {
+		pubPhase.Blocked.CanRetry = false
+	}
 	pubJSON, err := json.Marshal(pubPhase)
 	if err != nil {
 		return err
@@ -654,8 +693,17 @@ func (r *Runner) RetryCompletion(ctx context.Context, turnID string) error {
 			r.hookState.Spent[k] = v
 		}
 	}
+	if len(cp.Activity) > 0 {
+		r.hookActivity = append([]hooks.Activity(nil), cp.Activity...)
+	}
 	r.hookMu.Unlock()
-	r.restoreEvidence(cp.Ledger, cp.Keys, cp.Uncertain)
+	r.restoreEvidence(cp.Ledger, cp.Keys, cp.Uncertain, ledgerCounters{
+		Seq:             cp.LedgerSeq,
+		LastChangeSeq:   cp.LastChangeSeq,
+		LastChangeStep:  cp.LastChangeStep,
+		LastAttemptSeq:  cp.LastAttemptSeq,
+		LastAttemptStep: cp.LastAttemptStep,
+	})
 
 	// Re-resolve configuration and workspace under current authority.
 	engine, err := r.retryEngine(ctx)
@@ -707,7 +755,7 @@ func (r *Runner) RetryCompletion(ctx context.Context, turnID string) error {
 	if evalErr != nil {
 		if ctx.Err() != nil || errors.Is(evalErr, context.Canceled) || errors.Is(evalErr, context.DeadlineExceeded) {
 			// Cancellation overrides policy and never accepts or auto-retries.
-			_ = r.persistBlocked(ctx, turnID, restored, cp, report, false)
+			_ = r.persistBlocked(ctx, turnID, restored, cp, report)
 			return ctx.Err()
 		}
 		return r.reblockAfterError(ctx, turnID, restored, cp, "completion retry failed: "+redact.Secrets(evalErr.Error()))
@@ -717,7 +765,7 @@ func (r *Runner) RetryCompletion(ctx context.Context, turnID string) error {
 	wsAfter, wsAfterKnown := r.workspaceRevision(ctx)
 	leafAfter := strconv.FormatInt(r.State.BranchTipID(), 10)
 	if leafAfter != leafNow {
-		_ = r.persistBlocked(ctx, turnID, restored, cp, report, false)
+		_ = r.persistBlocked(ctx, turnID, restored, cp, report)
 		return fmt.Errorf("%w: branch leaf moved during retry", ErrCompletionStale)
 	}
 	if !wsUnchanged || !wsAfterKnown || wsAfter != cp.Workspace {
@@ -727,7 +775,7 @@ func (r *Runner) RetryCompletion(ctx context.Context, turnID string) error {
 	p := proposal{Answer: cp.Draft, Report: report, State: r.hookStateSnapshot(), Input: in}
 
 	if report.Blocked {
-		return r.persistBlocked(ctx, turnID, restored, cp, report, true)
+		return r.persistBlocked(ctx, turnID, restored, cp, report)
 	}
 	if wsChanged {
 		// The old draft is obsolete: rerun evaluation (done) but require a new
@@ -736,7 +784,7 @@ func (r *Runner) RetryCompletion(ctx context.Context, turnID string) error {
 	}
 	if report.Continue {
 		if ctx.Err() != nil {
-			_ = r.persistBlocked(ctx, turnID, restored, cp, report, false)
+			_ = r.persistBlocked(ctx, turnID, restored, cp, report)
 			return ctx.Err()
 		}
 		// Dispatch one eligible consolidated correction within the budget.
@@ -809,7 +857,7 @@ func (r *Runner) evaluateRetryHooks(ctx context.Context, engine *hooks.Engine, i
 }
 
 // persistBlocked stores another blocked checkpoint from the current state.
-func (r *Runner) persistBlocked(ctx context.Context, turnID string, restored db.HookTurn, cp hookCheckpoint, report hooks.Report, withDiagnostic bool) error {
+func (r *Runner) persistBlocked(ctx context.Context, turnID string, restored db.HookTurn, cp hookCheckpoint, report hooks.Report) error {
 	r.hookMu.Lock()
 	if r.hookTurnID == "" {
 		r.hookTurnID = turnID
@@ -850,9 +898,8 @@ func (r *Runner) persistStaleBlocked(ctx context.Context, turnID string, restore
 
 func (r *Runner) reblockAfterError(ctx context.Context, turnID string, restored db.HookTurn, cp hookCheckpoint, cause string) error {
 	// Stay blocked with a diagnostic rather than silently accepting.
-	r.addHookNote("warning: " + cause)
 	blockedReport := hooks.Report{Blocked: true, Feedback: cause}
-	return r.persistBlocked(ctx, turnID, restored, cp, blockedReport, true)
+	return r.persistBlocked(ctx, turnID, restored, cp, blockedReport)
 }
 
 // settleRetry appends the accepted draft exactly once and clears private state.
@@ -868,9 +915,6 @@ func (r *Runner) settleRetry(ctx context.Context, turnID string, restored db.Hoo
 	}
 	// Persist a settling phase before the final append so a restart can
 	// reconcile against the original leaf and avoid duplicate publication.
-	settling := cp
-	settling.Phase = "settling"
-	settling.Draft = answer
 	p := proposal{Answer: answer, Report: report, State: r.hookStateSnapshot()}
 	if err := r.checkpoint(ctx, &p, "settling"); err != nil {
 		return err
@@ -890,14 +934,17 @@ func (r *Runner) settleRetry(ctx context.Context, turnID string, restored db.Hoo
 
 func (r *Runner) hasSettledFinal(originalLeaf, answer string) bool {
 	leaf, err := strconv.ParseInt(originalLeaf, 10, 64)
-	if err != nil {
-		leaf = 0
+	if err != nil || leaf <= 0 {
+		// A memory-only session has no durable message ids to anchor a
+		// settlement against, so an identical earlier answer is never proof
+		// that this turn was already published.
+		return false
 	}
 	for _, m := range r.State.Messages() {
 		if m.Role != session.RoleAssistant || !m.Final || m.Content != answer {
 			continue
 		}
-		if m.DBID == 0 || m.DBID > leaf {
+		if m.DBID > leaf {
 			return true
 		}
 	}
@@ -971,7 +1018,7 @@ func (r *Runner) dispatchRetryCorrection(ctx context.Context, turnID string, res
 	res, err := r.chatWithRetry(ctx, prov, model, messages, nil)
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			_ = r.persistBlocked(ctx, turnID, restored, cp, p.Report, false)
+			_ = r.persistBlocked(ctx, turnID, restored, cp, p.Report)
 			return ctx.Err()
 		}
 		return r.reblockAfterError(ctx, turnID, restored, cp, "correction dispatch failed: "+redact.Secrets(err.Error()))
@@ -998,7 +1045,7 @@ func (r *Runner) dispatchRetryCorrection(ctx context.Context, turnID string, res
 	report, evalErr := r.evaluateRetryHooks(ctx, engine, in, nil)
 	if evalErr != nil {
 		if ctx.Err() != nil {
-			_ = r.persistBlocked(ctx, turnID, restored, cp, p.Report, false)
+			_ = r.persistBlocked(ctx, turnID, restored, cp, p.Report)
 			return ctx.Err()
 		}
 		return r.reblockAfterError(ctx, turnID, restored, cp, "completion retry failed: "+redact.Secrets(evalErr.Error()))
@@ -1006,13 +1053,13 @@ func (r *Runner) dispatchRetryCorrection(ctx context.Context, turnID string, res
 	newP := proposal{Answer: answer, Report: report, State: r.hookStateSnapshot(), Input: in}
 	if report.Blocked {
 		cp.Draft = answer
-		return r.persistBlocked(ctx, turnID, restored, cp, report, true)
+		return r.persistBlocked(ctx, turnID, restored, cp, report)
 	}
 	if report.Continue {
 		// Budget or spend state did not allow another correction: keep the new
 		// draft visibly unresolved for user action.
 		cp.Draft = answer
-		return r.persistBlocked(ctx, turnID, restored, cp, report, true)
+		return r.persistBlocked(ctx, turnID, restored, cp, report)
 	}
 	cp.Draft = answer
 	_ = newP

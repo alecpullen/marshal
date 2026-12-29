@@ -129,6 +129,8 @@ func capHookFeedback(s string) string {
 func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessage, task *Task, answer, assistantText string, reasoning *schema.Reasoning) ([]schema.ChatMessage, completionOutcome, error) {
 	// Parent cancellation always wins and never becomes a block or a reminder.
 	if err := ctx.Err(); err != nil {
+		// A cancelled turn is not retryable: record the terminal phase without
+		// keeping a private recovery payload or capturing a fresh snapshot.
 		_ = r.checkpoint(context.Background(), nil, "cancelled")
 		return messages, completionAccept, err
 	}

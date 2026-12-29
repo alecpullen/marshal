@@ -476,6 +476,69 @@ func TestRetryCompletionMatrix(t *testing.T) {
 			t.Fatalf("second draft not settled unchanged: %+v", env.state.Messages())
 		}
 	})
+
+	t.Run("reopen keeps activity", func(t *testing.T) {
+		env := newRecoveryEnv(t, []string{draft})
+		env.exec.run = failOnce(true)
+		turnID, _ := env.blockTurn(t)
+
+		beforeView := env.state.HookTurns()[turnID]
+		var beforeActivity []hookPublicActivity
+		if err := json.Unmarshal(beforeView.Activity, &beforeActivity); err != nil {
+			t.Fatalf("decode blocked activity: %v", err)
+		}
+		if len(beforeActivity) == 0 {
+			t.Fatal("blocked turn recorded no activity")
+		}
+
+		reopened := env.store.open()
+		env.state = reopened
+		runner2 := env.newRunner()
+		runner2.resetTurnEvidence()
+		runner2.resetHookTurn()
+		runner2.setHookTurnAnchor()
+		if err := runner2.RetryCompletion(context.Background(), turnID); err != nil {
+			t.Fatalf("reopen retry err = %v", err)
+		}
+
+		afterView, ok := reopened.HookTurns()[turnID]
+		if !ok {
+			t.Fatalf("settled turn missing from HookTurns: %v", turnID)
+		}
+		var afterActivity []hookPublicActivity
+		if err := json.Unmarshal(afterView.Activity, &afterActivity); err != nil {
+			t.Fatalf("decode settled activity: %v", err)
+		}
+		if len(afterActivity) <= len(beforeActivity) {
+			t.Fatalf("reopen retry erased activity: before %d entries, after %d", len(beforeActivity), len(afterActivity))
+		}
+		for i, want := range beforeActivity {
+			got := afterActivity[i]
+			if got.TurnID != want.TurnID || got.ID != want.ID || got.Time != want.Time || got.Reason != want.Reason {
+				t.Fatalf("activity[%d] changed across reconnect: got %+v want %+v", i, got, want)
+			}
+		}
+	})
+
+	t.Run("live turn ownership", func(t *testing.T) {
+		env := newRecoveryEnv(t, []string{draft})
+		env.exec.run = failOnce(true)
+		turnID, runner := env.blockTurn(t)
+
+		release, claimed := env.state.ClaimRun()
+		if !claimed {
+			t.Fatal("claiming the free run slot failed")
+		}
+		err := runner.RetryCompletion(context.Background(), turnID)
+		if !errors.Is(err, ErrCompletionBusy) {
+			release()
+			t.Fatalf("retry during a live run = %v, want ErrCompletionBusy", err)
+		}
+		release()
+		if err := runner.RetryCompletion(context.Background(), turnID); err != nil {
+			t.Fatalf("retry after release err = %v", err)
+		}
+	})
 }
 
 func TestRetryCompletionRace(t *testing.T) {

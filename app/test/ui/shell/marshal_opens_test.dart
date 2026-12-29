@@ -140,19 +140,36 @@ void main() {
   }
 
   for (final width in [390.0, 800.0, 1440.0]) {
-    testWidgets('marshal opens on factory watch at ${width.round()}', (
-      tester,
-    ) async {
-      await open(tester, size: Size(width, 900));
+    testWidgets('factory watch opens at ${width.round()}', (tester) async {
+      await open(
+        tester,
+        place: const Place.marshal(host: 'local'),
+        size: Size(width, 900),
+      );
 
       expect(find.byType(MarshalPlace), findsOneWidget);
       expect(shownThread(tester), isNull);
     });
   }
 
+  testWidgets('the bare place opens a new thread when nothing was left '
+      'behind', (tester) async {
+    for (final size in const [Size(390, 844), Size(1440, 900)]) {
+      await open(tester, size: size);
+
+      expect(find.byType(NewTalkPage), findsOneWidget);
+      expect(find.byType(MarshalPlace), findsNothing);
+      expect(shownThread(tester), isNull);
+    }
+  });
+
   testWidgets('a wide window lists the threads beside it, with factory watch '
       'selected', (tester) async {
-    await open(tester, size: const Size(1440, 900));
+    await open(
+      tester,
+      place: const Place.marshal(host: 'local'),
+      size: const Size(1440, 900),
+    );
 
     expect(find.byType(MarshalPlace), findsOneWidget);
     expect(find.byType(TalkList), findsOneWidget);
@@ -165,9 +182,8 @@ void main() {
     expect(row.selected, isTrue);
   });
 
-  testWidgets('opening marshal after a thread opens factory watch', (
-    tester,
-  ) async {
+  testWidgets('the Marshal crumb goes to the list, which opens the thread the '
+      'person was on', (tester) async {
     await open(
       tester,
       place: const Place.talk(host: 'local', id: 't-1'),
@@ -178,13 +194,12 @@ void main() {
     await tester.tap(find.byTooltip('Marshal').first);
     await settle(tester);
 
-    expect(find.byType(MarshalPlace), findsOneWidget);
     expect(find.byType(TalkList), findsOneWidget);
-    expect(shownThread(tester), isNull);
+    expect(shownThread(tester), 't-1');
   });
 
   testWidgets("a phone's marshal tab comes back to the thread it was left on, "
-      'and a second press goes to factory watch', (tester) async {
+      'and a second press opens the list', (tester) async {
     await open(
       tester,
       place: const Place.talk(host: 'local', id: 't-1'),
@@ -204,19 +219,19 @@ void main() {
 
     await tester.tap(tab('Marshal'));
     await settle(tester);
-    expect(find.byType(MarshalPlace), findsOneWidget);
+    expect(find.byType(TalkList), findsOneWidget);
     expect(shownThread(tester), isNull);
   });
 
-  testWidgets('the threads address opens the list on a phone and the page on '
-      'a desktop', (tester) async {
+  testWidgets('the threads address opens the list on a phone and what the '
+      'page opens on at a desktop', (tester) async {
     await open(
       tester,
       place: const Place.threads(),
       size: const Size(390, 844),
     );
     expect(find.byType(TalkList), findsOneWidget);
-    expect(find.byType(MarshalPlace), findsNothing);
+    expect(find.byType(NewTalkPage), findsNothing);
     expect(find.text('Threads'), findsWidgets);
 
     await open(
@@ -225,7 +240,7 @@ void main() {
       size: const Size(1440, 900),
     );
     expect(find.byType(TalkList), findsOneWidget);
-    expect(find.byType(MarshalPlace), findsOneWidget);
+    expect(find.byType(NewTalkPage), findsOneWidget);
   });
 
   testWidgets('a link to a thread opens the thread', (tester) async {
@@ -237,12 +252,14 @@ void main() {
     expect(shownThread(tester), 't-1');
   });
 
-  testWidgets("a phone's marshal page has the tab bar and no way back", (
-    tester,
-  ) async {
+  testWidgets("a phone's marshal page has the tab bar, and Back goes to the "
+      'list', (tester) async {
     await open(tester, size: const Size(390, 844));
-
     expect(find.byType(TabBarBottom), findsOneWidget);
-    expect(find.byTooltip('Back'), findsNothing);
+    expect(find.byType(NewTalkPage), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Back'));
+    await settle(tester);
+    expect(find.byType(TalkList), findsOneWidget);
   });
 }

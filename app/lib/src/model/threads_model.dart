@@ -114,6 +114,15 @@ class ThreadsModel extends ChangeNotifier {
   bool get loading =>
       _lists.isEmpty && _failures.isEmpty && _hosts().isNotEmpty;
 
+  /// Whether [host]'s threads have been read.
+  bool read(String host) => _lists.containsKey(host);
+
+  /// Whether [host]'s threads have been read, or its read failed.
+  bool answered(String host) => read(host) || _failures.containsKey(host);
+
+  /// Whether [host] was asked for its threads and has not answered yet.
+  bool pending(String host) => _hosts().contains(host) && !answered(host);
+
   /// Why the hosts that did not answer did not, one host to a line.
   Map<String, String> get failures => Map.unmodifiable(_failures);
 

@@ -1103,6 +1103,32 @@ func (w *Workspace) RegisterProject(root string) error {
 	return w.AddProject(root)
 }
 
+// ClearRemovedProjectRepo drops repoID from the stored settings of every
+// removed project, so adding one back does not point at a repository a
+// disconnect deleted (remove-project R7, R9).
+func (w *Workspace) ClearRemovedProjectRepo(repoID string) error {
+	if repoID == "" {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	changed := false
+	for root, rp := range w.removedProjects {
+		if rp.Settings == nil || rp.Settings.Intake.RepoID != repoID {
+			continue
+		}
+		cp := *rp.Settings
+		cp.Intake.RepoID = ""
+		rp.Settings = &cp
+		w.removedProjects[root] = rp
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return w.save()
+}
+
 // RemovedProjects are the projects a person removed, newest first.
 func (w *Workspace) RemovedProjects() []removedProject {
 	w.mu.Lock()

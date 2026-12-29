@@ -1276,10 +1276,13 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "root is required"})
 		return
 	}
+	// The removal runs on the spelling the project was registered with, so
+	// the analysis, the stop and the removal itself all match the same root.
+	root := s.listedProjectRoot(body.Root)
 	// The removal is worked out before anything is stopped: unfinished work
 	// blocks it and changes nothing (remove-project R3), and the offered
 	// repositories are the ones this removal may disconnect (R9).
-	removal, err := s.projectRemovalFor(body.Root)
+	removal, err := s.projectRemovalFor(root)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1292,19 +1295,19 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := s.fleet.StopProject(body.Root); err != nil {
+	if err := s.fleet.StopProject(root); err != nil {
 		writeErr(w, err)
 		return
 	}
 	for _, a := range s.fleet.ws.Agents() {
-		if a.Project == body.Root {
+		if a.Project == root {
 			s.fleet.dropGate(a.ID)
 		}
 	}
 	// Removal drops the project's identity and every grant naming it in one
 	// save, so it takes the policy lock: an authorization either sees the
 	// project or does not, and never sees it after its grants are gone.
-	if err := s.factoryAuth.withPolicy(func() error { return s.fleet.ws.RemoveProject(body.Root) }); err != nil {
+	if err := s.factoryAuth.withPolicy(func() error { return s.fleet.ws.RemoveProject(root) }); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -1312,7 +1315,7 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 		s.projectDisconnectAfterRemoval(removal)
 	}
 	s.projectListsChanged()
-	s.fleet.emit(contract.ProjectRemovedDelta{Kind: contract.DeltaProjectRemoved, Project: body.Root})
+	s.fleet.emit(contract.ProjectRemovedDelta{Kind: contract.DeltaProjectRemoved, Project: root})
 	writeJSON(w, http.StatusOK, s.fleet.ProjectStatus())
 }
 

@@ -168,6 +168,34 @@ void main() {
     expect(toggles, 1);
   });
 
+  testWidgets('the preview uses the room the words leave', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 600,
+        child: ThoughtLine(
+          words: 'Thought for 12s',
+          thoughts: [
+            (
+              text:
+                  'The first line of a thought long enough that it has to be '
+                  'cut at the end of the row rather than halfway along it.',
+              time: '12s',
+            ),
+          ],
+          open: false,
+          onToggle: _noop,
+        ),
+      ),
+    );
+    final row = tester.getRect(find.byType(ThoughtLine));
+    final preview = tester.getRect(find.byType(CutText));
+    // The label is short: the preview takes everything the row has left over,
+    // not half of it, and ends at the row's edge.
+    expect(row.right - preview.right, lessThan(Space.s24));
+    expect(preview.width, greaterThan(row.width * 0.6));
+  });
+
   testWidgets('several thoughts show no first line while closed', (
     tester,
   ) async {

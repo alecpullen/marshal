@@ -3502,7 +3502,8 @@ class _GalleryState extends State<Gallery> {
             thoughts: const [
               (
                 text:
-                    'The parser is the first stop.\n'
+                    'The parser is the first stop, and the fixtures it reads '
+                    'matter more, so I read them both.\n'
                     'The fixtures it reads matter more.',
                 time: '12s',
               ),

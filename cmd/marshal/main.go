@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"marshal/internal/acp"
+	"marshal/internal/app"
 	"marshal/internal/app/config"
 	"marshal/internal/buildinfo"
 	"marshal/internal/daemon"
@@ -123,6 +124,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if len(args) > 0 && args[0] == "transcript" {
 		return transcriptRunner(ctx, args[1:], stdout)
+	}
+	if len(args) > 0 && args[0] == "hooks" {
+		return runHooks(ctx, args[1:], stdout, stderr, app.RunHooks)
 	}
 	if len(args) > 0 && args[0] == "look" {
 		return lookRunner(ctx, args[1:], stdin, stdout)

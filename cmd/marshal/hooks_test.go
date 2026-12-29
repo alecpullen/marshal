@@ -315,4 +315,3 @@ func TestHooksCLIStatus(t *testing.T) {
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
-

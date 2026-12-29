@@ -139,7 +139,7 @@ func TestToolTimingNoHandlerPathsAndMeasuredZero(t *testing.T) {
 			case "denied":
 				r.Policy.SetRules([]permissions.Rule{{Permission: "demo.read", Pattern: "*", Action: permissions.ActionDeny}})
 			case "hook_blocked":
-				r.HookRunner = fakeHookRunner{preOut: hooks.Output{Decision: hooks.DecisionBlock}}
+				r.HookRunner = fakeHookRunner{preOut: hooks.Output{Decision: hooks.DecisionBlock, Reason: "blocked by test hook"}}
 			case "unknown":
 				action.Tool = "unregistered-secret"
 			case "invalid":

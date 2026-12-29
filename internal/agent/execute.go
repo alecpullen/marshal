@@ -37,32 +37,6 @@ func parseToolArgs(args json.RawMessage) (map[string]interface{}, json.RawMessag
 	return argsMap, normalizedArgs, nil
 }
 
-// runPreToolUseHook runs the configured pre_tool_use hooks for toolName.
-// The returned args are either the original (when the hook has nothing to
-// say) or the rewritten JSON the hook wants the caller to use instead.
-// When the hook signals block/halt the original args are still returned so
-// the caller can record an accurate audit event for the original call.
-func (r *Runner) runPreToolUseHook(ctx context.Context, toolName string, args json.RawMessage) (json.RawMessage, hooks.Output, error) {
-	if r.HookRunner == nil {
-		return args, hooks.Output{}, nil
-	}
-	out, err := r.HookRunner.RunPreToolUse(ctx, hooks.PreToolUseInput{
-		Event:     hooks.EventPreToolUse,
-		ToolName:  toolName,
-		Args:      append(json.RawMessage(nil), args...),
-		SessionID: r.State.SessionID(),
-		TurnIndex: r.State.TurnIndex(),
-		WorkDir:   r.State.WorkingDir,
-	})
-	if err != nil {
-		return args, out, err
-	}
-	if len(out.Rewrite) > 0 {
-		return append(json.RawMessage(nil), out.Rewrite...), out, nil
-	}
-	return args, out, nil
-}
-
 // hookAuditMetadata converts a hooks.Output into a single-element slice
 // suitable for AuditEvent.Hooks. Returns nil when no hook actually ran
 // (HookCount == 0 and no decision came back), so the audit event is
@@ -1031,43 +1005,39 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 		var rewrittenArgs json.RawMessage
 		var hookOut hooks.Output
 		var hookErr error
-		if r.HookEngine != nil {
-			// Evaluate pre_tool_use once after ordinary approval. A rewrite is
-			// revalidated through schema, policy, authorizer and admission by
-			// the next loop iteration, never by another engine pass.
-			if !enginePreEvaluated {
-				enginePreEvaluated = true
-				report, err := r.enginePreToolUse(ctx, toolName, args)
-				engineReports = append(engineReports, report)
-				if err != nil {
-					hookErr = err
-				} else {
-					engineFeedback = report.Feedback
-					if len(report.Findings) > 0 || len(report.Activity) > 0 || len(report.Rewrite) > 0 || report.Blocked {
-						hookOut = hooks.Output{
-							Decision:  report.Decision,
-							Reason:    firstFindingReason(report),
-							Rewrite:   append(json.RawMessage(nil), report.Rewrite...),
-							Message:   report.Feedback,
-							HookCount: len(report.Findings),
-						}
-						if hookOut.Decision == hooks.DecisionBlock && hookOut.Reason == "" {
-							hookOut.Reason = "blocked by pre_tool_use hook"
-						}
-						if hookOut.Decision == hooks.DecisionHalt && hookOut.Reason == "" {
-							hookOut.Reason = "halted by pre_tool_use hook"
-						}
+		// Evaluate pre_tool_use once after ordinary approval. A rewrite is
+		// revalidated through schema, policy, authorizer and admission by
+		// the next loop iteration, never by another engine pass.
+		if !enginePreEvaluated {
+			enginePreEvaluated = true
+			report, err := r.enginePreToolUse(ctx, toolName, args)
+			engineReports = append(engineReports, report)
+			if err != nil {
+				hookErr = err
+			} else {
+				engineFeedback = report.Feedback
+				if len(report.Findings) > 0 || len(report.Activity) > 0 || len(report.Rewrite) > 0 || report.Blocked {
+					hookOut = hooks.Output{
+						Decision:  report.Decision,
+						Reason:    firstFindingReason(report),
+						Rewrite:   append(json.RawMessage(nil), report.Rewrite...),
+						Message:   report.Feedback,
+						HookCount: len(report.Findings),
 					}
-					if len(report.Rewrite) > 0 {
-						rewrittenArgs = append(json.RawMessage(nil), report.Rewrite...)
+					if hookOut.Decision == hooks.DecisionBlock && hookOut.Reason == "" {
+						hookOut.Reason = "blocked by pre_tool_use hook"
+					}
+					if hookOut.Decision == hooks.DecisionHalt && hookOut.Reason == "" {
+						hookOut.Reason = "halted by pre_tool_use hook"
 					}
 				}
+				if len(report.Rewrite) > 0 {
+					rewrittenArgs = append(json.RawMessage(nil), report.Rewrite...)
+				}
 			}
-		} else {
-			rewrittenArgs, hookOut, hookErr = r.runPreToolUseHook(ctx, toolName, args)
 		}
 		endHook()
-		if hookErr != nil && r.HookEngine != nil {
+		if hookErr != nil {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -1217,11 +1187,7 @@ func (r *Runner) executeToolCall(ctx context.Context, action ModelAction) (_ []s
 	r.observeEvidence(r.observationFor(ctx, toolName, args, argsMap, result, execErr, start))
 	var postFeedback string
 	var hookChangedWork bool
-	if r.HookEngine != nil {
-		postFeedback, hookChangedWork = r.emitPostToolUse(ctx, toolName, args, result, execErr, start)
-	} else {
-		r.drainHookNotes()
-	}
+	postFeedback, hookChangedWork = r.emitPostToolUse(ctx, toolName, args, result, execErr, start)
 	engineAudit := engineHookAudit(engineReports...)
 	combinedFeedback := engineFeedback
 	if postFeedback != "" {
@@ -1696,7 +1662,7 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 	questionStart := time.Now()
 	questionFeedback := ""
 	var questionReports []hooks.Report
-	if r.HookEngine != nil {
+	{
 		report, preErr := r.enginePreToolUse(ctx, call.Name, call.Args)
 		questionReports = append(questionReports, report)
 		if preErr != nil {
@@ -1743,9 +1709,6 @@ func (r *Runner) executeNativeQuestionAsk(ctx context.Context, call schema.ToolC
 		}
 	}
 	emitQuestionPost := func(msg schema.ChatMessage) schema.ChatMessage {
-		if r.HookEngine == nil {
-			return msg
-		}
 		feedback, _ := r.emitPostToolUse(ctx, call.Name, call.Args, registry.ToolResult{Summary: msg.Content, Content: msg.Content}, nil, questionStart)
 		if questionFeedback != "" {
 			if feedback != "" {

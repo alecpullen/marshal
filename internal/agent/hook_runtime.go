@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"marshal/internal/app/config"
 	"marshal/internal/hooks"
 	"marshal/internal/redact"
 	"marshal/internal/tools/registry"
@@ -60,6 +61,140 @@ func builtinHookMetadata() []hooks.Metadata {
 			Settings:          []string{"enabled"},
 			InterventionLimit: 1,
 		},
+	}
+}
+
+// resolveHookEngine is the single construction seam for hook evaluation. A
+// disabled runner evaluates nothing; a production runner uses its installed
+// builder; a direct runner falls back to the compiled native handlers with no
+// external commands. Legacy injected HookRunner fakes are adapted into the
+// same engine rather than dispatched on a second path.
+func (r *Runner) resolveHookEngine(ctx context.Context) (*hooks.Engine, error) {
+	if r.HooksDisabled {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.HookEngine != nil {
+		engine, err := r.HookEngine(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if engine == nil {
+			return nil, errors.New("hook engine unavailable")
+		}
+		return engine, nil
+	}
+	if r.HookRunner != nil {
+		return legacyAdapterEngine(r), nil
+	}
+	return r.nativeHookEngine(ctx)
+}
+
+// setLegacyRouteGate records the resolved route preset's explicit legacy
+// verification_gate preference for this turn.
+func (r *Runner) setLegacyRouteGate(gate *bool) {
+	r.hookMu.Lock()
+	defer r.hookMu.Unlock()
+	if gate == nil {
+		r.legacyRouteGate = nil
+		return
+	}
+	v := *gate
+	r.legacyRouteGate = &v
+}
+
+// nativeHookEngine builds the direct-runner engine: compiled built-ins with
+// no external commands and no live configuration builder.
+func (r *Runner) nativeHookEngine(ctx context.Context) (*hooks.Engine, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	native := BuiltinHooks()
+	root := "."
+	if r.State != nil && r.State.WorkingDir != "" {
+		root = r.State.WorkingDir
+	}
+	r.hookMu.Lock()
+	routeGate := r.legacyRouteGate
+	r.hookMu.Unlock()
+	var layers []config.HookLayer
+	if routeGate != nil {
+		v := *routeGate
+		layers = []config.HookLayer{{Source: "global", VerificationGate: &v}}
+	}
+	cat := hooks.Resolve(layers, native, nil, true, root, root)
+	return &hooks.Engine{Catalog: cat, Native: native}, nil
+}
+
+// legacyAdapterEngine presents a legacy injected HookRunner as native
+// handlers inside the single registry engine.
+func legacyAdapterEngine(r *Runner) *hooks.Engine {
+	preMeta := hooks.Metadata{
+		ID: "legacy-pre", Name: "legacy pre_tool_use", Event: hooks.EventPreToolUse,
+		Behaviour: "automation", Default: true, OnError: "warn", Commands: true, InterventionLimit: 1,
+	}
+	turnMeta := hooks.Metadata{
+		ID: "legacy-turn-end", Name: "legacy turn_end", Event: hooks.EventTurnEnd,
+		Behaviour: "corrective", Default: true, OnError: "warn", Commands: true, InterventionLimit: 1,
+	}
+	pre := hooks.Native{Metadata: preMeta, Handle: func(ctx context.Context, in hooks.Input) (hooks.Output, error) {
+		turnIndex := 0
+		if in.TurnIndex != nil {
+			turnIndex = *in.TurnIndex
+		}
+		out, err := r.HookRunner.RunPreToolUse(ctx, hooks.PreToolUseInput{
+			Event:     hooks.EventPreToolUse,
+			ToolName:  in.ToolName,
+			Args:      append(json.RawMessage(nil), in.Args...),
+			SessionID: in.SessionID,
+			TurnIndex: turnIndex,
+			WorkDir:   in.WorkDir,
+		})
+		if err != nil {
+			if out.Decision == hooks.DecisionBlock || out.Decision == hooks.DecisionHalt {
+				if out.Reason == "" {
+					out.Reason = err.Error()
+				}
+				return out, nil
+			}
+			return out, err
+		}
+		return out, nil
+	}}
+	turn := hooks.Native{Metadata: turnMeta, Handle: func(ctx context.Context, in hooks.Input) (hooks.Output, error) {
+		turnIndex := 0
+		if in.TurnIndex != nil {
+			turnIndex = *in.TurnIndex
+		}
+		return r.HookRunner.RunTurnEnd(ctx, hooks.TurnEndInput{
+			Event:     hooks.EventTurnEnd,
+			SessionID: in.SessionID,
+			TurnIndex: turnIndex,
+			WorkDir:   in.WorkDir,
+		})
+	}}
+	entries := []hooks.Entry{
+		{
+			Key:        hooks.Key{Source: "builtin", ID: preMeta.ID},
+			Meta:       preMeta,
+			Definition: config.HookDefinition{Event: hooks.EventPreToolUse, DataAccess: "full", OnError: "block"},
+			Enabled:    true,
+			Active:     true,
+			Legacy:     true,
+		},
+		{
+			Key:        hooks.Key{Source: "builtin", ID: turnMeta.ID},
+			Meta:       turnMeta,
+			Definition: config.HookDefinition{Event: hooks.EventTurnEnd, OnError: "block"},
+			Enabled:    true,
+			Active:     true,
+		},
+	}
+	return &hooks.Engine{
+		Catalog: hooks.Catalog{Entries: entries, Enabled: true, Limit: 1, Visibility: "normal"},
+		Native:  []hooks.Native{pre, turn},
 	}
 }
 
@@ -363,10 +498,10 @@ func (r *Runner) resetHookTurn() {
 // engine with an active external entry must serialize command-capable
 // batches so hook side-effect accounting cannot race.
 func (r *Runner) hookBatchNeedsSerial(ctx context.Context) bool {
-	if r.HookEngine == nil {
+	if r.HooksDisabled {
 		return false
 	}
-	eng, err := r.HookEngine(ctx)
+	eng, err := r.resolveHookEngine(ctx)
 	if err != nil || eng == nil {
 		// Conservative: if the engine cannot be inspected, keep batches
 		// serial rather than risk racing an external hook.
@@ -454,18 +589,15 @@ func durationMillis(d *time.Duration) *int64 {
 // evaluateHooks builds a fresh engine and returns one decision. A setup or
 // cancellation error is returned before any dispatch applies it.
 func (r *Runner) evaluateHooks(ctx context.Context, in hooks.Input) (hooks.Report, error) {
-	if r.HookEngine == nil {
-		return hooks.Report{}, nil
-	}
 	if err := ctx.Err(); err != nil {
 		return hooks.Report{}, err
 	}
-	engine, err := r.HookEngine(ctx)
+	engine, err := r.resolveHookEngine(ctx)
 	if err != nil {
 		return hooks.Report{}, err
 	}
 	if engine == nil {
-		return hooks.Report{}, errors.New("hook engine unavailable")
+		return hooks.Report{}, nil
 	}
 	if engine.Executor != nil {
 		if _, ok := engine.Executor.(trackedExecutor); !ok {
@@ -581,8 +713,8 @@ func firstFindingReason(report hooks.Report) string {
 // emitPostToolUse sends exactly one post event after an actual handler
 // return. Cancellation, cache hits and refusals never reach it.
 func (r *Runner) emitPostToolUse(ctx context.Context, toolName string, args json.RawMessage, result registry.ToolResult, execErr error, started time.Time) (string, bool) {
-	if r.HookEngine == nil {
-		return "", false
+	if r.HooksDisabled {
+		return strings.Join(r.drainHookNotes(), "\n"), false
 	}
 	if !observationCompleted(ctx, execErr) {
 		return "", false

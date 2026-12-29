@@ -47,7 +47,7 @@ func (r *Runner) assessCompletion(ctx context.Context, answer string) (proposal,
 		Answer: answer,
 		State:  r.hookStateSnapshot(),
 	}
-	if r.HookEngine == nil {
+	if r.HooksDisabled {
 		return p, nil
 	}
 	if err := ctx.Err(); err != nil {

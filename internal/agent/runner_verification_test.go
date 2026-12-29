@@ -60,6 +60,27 @@ func transcriptCount(state interface{ Messages() []session.Message }, needle str
 	return n
 }
 
+// disableBuiltinHooks opts a direct runner out through explicit hook settings,
+// rather than relying on the old absent verification_gate default.
+func disableBuiltinHooks(t *testing.T, r *Runner) {
+	t.Helper()
+	r.HookEngine = func(ctx context.Context) (*hooks.Engine, error) {
+		root := "."
+		if r.State != nil && r.State.WorkingDir != "" {
+			root = r.State.WorkingDir
+		}
+		layer := config.HookLayer{
+			Source: "global",
+			Builtin: map[string]bool{
+				"verification-reminder":            false,
+				"unresolved-verification-failures": false,
+			},
+		}
+		cat := hooks.Resolve([]config.HookLayer{layer}, BuiltinHooks(), nil, true, root, root)
+		return &hooks.Engine{Catalog: cat, Native: BuiltinHooks()}, nil
+	}
+}
+
 // A final answer after a patch with no verification run is nudged once;
 // if the model finals again without verifying, the answer is accepted as a
 // NORMAL completion — the nudge is the whole enforcement. Salvaging the
@@ -93,7 +114,7 @@ func TestNativeFinalAfterUnverifiedPatchGetsNudgeThenAccepted(t *testing.T) {
 	if task.SalvagedReason != "" {
 		t.Fatalf("SalvagedReason = %q, want empty (unverified-after-nudge is accepted, not salvaged)", task.SalvagedReason)
 	}
-	if !transcriptContains(state, "have not verified") {
+	if !transcriptContains(state, "have not completed a relevant check") {
 		t.Fatal("expected a verification-nudge system message in the transcript")
 	}
 }
@@ -124,7 +145,7 @@ func TestNativeFinalAfterVerifiedPatchIsClean(t *testing.T) {
 	if task.SalvagedReason != "" {
 		t.Fatalf("SalvagedReason = %q, want empty (verified work must not be flagged)", task.SalvagedReason)
 	}
-	if transcriptContains(state, "have not verified") {
+	if transcriptContains(state, "have not completed a relevant check") {
 		t.Fatal("verification nudge must not fire when test.run ran after the mutation")
 	}
 }
@@ -181,7 +202,7 @@ func TestJSONFinalAfterUnverifiedPatchGetsNudgeThenAccepted(t *testing.T) {
 	if task.SalvagedReason != "" {
 		t.Fatalf("SalvagedReason = %q, want empty (unverified-after-nudge is accepted, not salvaged)", task.SalvagedReason)
 	}
-	if !transcriptContains(state, "have not verified") {
+	if !transcriptContains(state, "have not completed a relevant check") {
 		t.Fatal("expected a verification-nudge system message in the transcript")
 	}
 }
@@ -216,7 +237,7 @@ func TestNativeSecondMutationAfterNudgeStaysCapped(t *testing.T) {
 	if task.SalvagedReason != "" {
 		t.Fatalf("SalvagedReason = %q, want empty", task.SalvagedReason)
 	}
-	if n := transcriptCount(state, "have not verified"); n != 1 {
+	if n := transcriptCount(state, "have not completed a relevant check"); n != 1 {
 		t.Fatalf("verification nudge count = %d, want exactly 1 per turn", n)
 	}
 }
@@ -286,7 +307,7 @@ func TestNativeVerificationThenCommitIsClean(t *testing.T) {
 	if task.SalvagedReason != "" {
 		t.Fatalf("SalvagedReason = %q, want empty (commit after verification is housekeeping)", task.SalvagedReason)
 	}
-	if transcriptContains(state, "have not verified") {
+	if transcriptContains(state, "have not completed a relevant check") {
 		t.Fatal("gate must not fire when verification ran before a housekeeping commit")
 	}
 }
@@ -324,13 +345,14 @@ func TestNativeMutatingShellRunTriggersNudge(t *testing.T) {
 	if task.Summary != "Still done." {
 		t.Fatalf("Summary = %q", task.Summary)
 	}
-	if !transcriptContains(state, "have not verified") {
+	if !transcriptContains(state, "have not completed a relevant check") {
 		t.Fatal("sed -i via shell.run must trigger the verification nudge at runner level")
 	}
 }
 
-// Default-off: an unverified mutation followed by a final answer is
-// accepted immediately with no nudge when the gate is not enabled.
+// Explicit opt-out: an unverified mutation followed by a final answer is
+// accepted immediately with no nudge when the built-ins are disabled in
+// explicit settings.
 func TestNativeFinalAfterUnverifiedPatchAcceptedSilentlyWhenGateOff(t *testing.T) {
 	state := gateState(t)
 	p := &agenttest.ScriptedProvider{
@@ -343,7 +365,7 @@ func TestNativeFinalAfterUnverifiedPatchAcceptedSilentlyWhenGateOff(t *testing.T
 	r := NewRunner(p, regPatchAndTest(t), gatePolicy(), state, "test-model")
 	r.NativeTools = true
 	r.SetForceClass(string(ClassEdit))
-	// No r.VerificationGate = true: default must be off.
+	disableBuiltinHooks(t, r)
 
 	task, err := r.RunTask(context.Background(), "fix the bug in a.go")
 	if err != nil {
@@ -355,7 +377,7 @@ func TestNativeFinalAfterUnverifiedPatchAcceptedSilentlyWhenGateOff(t *testing.T
 	if task.Summary != "Done." {
 		t.Fatalf("Summary = %q, want the second response", task.Summary)
 	}
-	if transcriptContains(state, "have not verified") {
+	if transcriptContains(state, "have not completed a relevant check") {
 		t.Fatal("no verification-nudge message expected when the gate is off")
 	}
 }
@@ -387,7 +409,7 @@ func TestPresetVerificationGateEnablesNudge(t *testing.T) {
 	if p.Calls != 3 {
 		t.Fatalf("Calls = %d, want 3 (patch, nudge, accept)", p.Calls)
 	}
-	if !transcriptContains(state, "have not verified") {
+	if !transcriptContains(state, "have not completed a relevant check") {
 		t.Fatal("expected a verification-nudge message when the preset enables the gate")
 	}
 	if task.Summary != "Still done." {
@@ -420,7 +442,7 @@ func TestPresetVerificationGateFalseOverridesGlobal(t *testing.T) {
 	if p.Calls != 2 {
 		t.Fatalf("Calls = %d, want 2 — preset false must silence the nudge", p.Calls)
 	}
-	if transcriptContains(state, "have not verified") {
+	if transcriptContains(state, "have not completed a relevant check") {
 		t.Fatal("preset verification_gate=false must override the global gate")
 	}
 }

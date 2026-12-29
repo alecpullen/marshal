@@ -273,7 +273,7 @@ func TestHookRuntimeGate(t *testing.T) {
 		}
 	})
 
-	// Gate off: no built-in path, legacy runner preserved.
+	// Gate off: hook evaluation is suspended entirely; no path runs.
 	t.Run("gate-off", func(t *testing.T) {
 		root := t.TempDir()
 		home := t.TempDir()
@@ -294,15 +294,15 @@ func TestHookRuntimeGate(t *testing.T) {
 		if runner.HookEngine != nil {
 			t.Fatal("configureHooks(false) exposed the new engine")
 		}
-		if runner.HookRunner != legacy {
-			t.Fatal("configureHooks(false) replaced the legacy runner")
+		if !runner.HooksDisabled {
+			t.Fatal("configureHooks(false) did not suspend hook evaluation")
 		}
 		task, err := runner.RunTask(context.Background(), "edit")
 		if err != nil {
 			t.Fatalf("RunTask err = %v", err)
 		}
 		if len(p.Requests) != 2 {
-			t.Fatalf("model requests = %d, want 2 (no new completion path)", len(p.Requests))
+			t.Fatalf("model requests = %d, want 2 (suspended hooks)", len(p.Requests))
 		}
 		if task.Summary != "final" {
 			t.Fatalf("summary = %q", task.Summary)
@@ -310,8 +310,8 @@ func TestHookRuntimeGate(t *testing.T) {
 		if notices := countHarnessNotices(state); notices != 0 {
 			t.Fatalf("disabled gate produced %d harness notices", notices)
 		}
-		if legacy.calls == 0 {
-			t.Fatal("legacy hook runner was not used while disabled")
+		if legacy.calls != 0 {
+			t.Fatalf("suspended hook gate ran the legacy runner %d times", legacy.calls)
 		}
 	})
 }

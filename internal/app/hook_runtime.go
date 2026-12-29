@@ -42,8 +42,10 @@ func configureRunnerHooks(r *agent.Runner, enabled bool, baseGate *HookGate, cfg
 	}
 	if !enabled {
 		r.HookEngine = nil
+		r.HooksDisabled = true
 		return
 	}
+	r.HooksDisabled = false
 
 	gate := &HookGate{}
 	if baseGate != nil {

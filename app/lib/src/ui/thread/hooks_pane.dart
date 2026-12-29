@@ -40,6 +40,10 @@ class _HooksPaneState extends State<HooksPane> {
   String? _selectedKey;
   bool _activityTab = false;
   bool _activityRequested = false;
+  bool _activityDeferred = false;
+  bool _blockedRequested = false;
+  String? _sampleKey;
+  ({String? source, String? id})? _pendingOpen;
   bool _editing = false;
   bool _confirmTest = false;
   bool _showDraft = false;
@@ -73,6 +77,7 @@ class _HooksPaneState extends State<HooksPane> {
     _model.addListener(_onModelMessage);
     _seenOpen = _model.openGeneration;
     _consumeOpenRequest();
+    _maybeLoadBlocked();
   }
 
   @override
@@ -82,14 +87,44 @@ class _HooksPaneState extends State<HooksPane> {
       oldWidget.model.removeListener(_onModelMessage);
       widget.model.addListener(_onModelMessage);
       _seenOpen = widget.model.openGeneration;
+      _selectedKey = null;
+      _query = '';
+      _search.clear();
+      _activityTab = false;
+      _activityRequested = false;
+      _activityDeferred = false;
+      _blockedRequested = false;
+      _editing = false;
+      _confirmTest = false;
+      _showDraft = false;
+      _editorError = null;
+      _sampleKey = null;
+      _pendingOpen = null;
       _consumeOpenRequest();
+      _maybeLoadBlocked();
     }
   }
 
   void _onModelMessage() {
-    if (!mounted || _model.openGeneration == _seenOpen) return;
-    _seenOpen = _model.openGeneration;
-    _consumeOpenRequest();
+    if (!mounted) return;
+    if (_model.openGeneration != _seenOpen) {
+      _seenOpen = _model.openGeneration;
+      _consumeOpenRequest();
+    }
+    if (_activityDeferred && !_model.busy && _activityTab) {
+      _activityDeferred = false;
+      _requestActivity();
+    }
+    _applyPendingOpen();
+    _maybeLoadBlocked();
+  }
+
+  void _maybeLoadBlocked() {
+    if (_blockedRequested || _model.busy) return;
+    final turn = (_model.blockedTurnID ?? '').trim();
+    if (turn.isEmpty || _model.blockedCompletion != null) return;
+    _blockedRequested = true;
+    unawaited(_model.loadActivity(turnID: turn));
   }
 
   void _clearSelection() {
@@ -103,27 +138,55 @@ class _HooksPaneState extends State<HooksPane> {
     });
   }
 
+  /// Reads retained activity once; if another action is in flight the read
+  /// waits for it rather than being dropped.
+  void _requestActivity() {
+    if (_activityRequested) return;
+    if (_model.busy) {
+      _activityDeferred = true;
+      return;
+    }
+    _activityRequested = true;
+    unawaited(_model.loadActivity());
+  }
+
+  void _readActivityAgain() {
+    _activityRequested = false;
+    _requestActivity();
+  }
+
   /// Follows a transcript's management link: open the list, or select the
   /// named hook and inspect it.
   void _consumeOpenRequest() {
     final request = _model.openRequest;
     if (request == null) return;
     _model.clearOpenRequest();
-    final id = request.id;
-    if (id == null || id.isEmpty) {
+    _pendingOpen = request;
+    _applyPendingOpen();
+  }
+
+  /// Applies a pending link once the listing that resolves it has landed.
+  void _applyPendingOpen() {
+    final request = _pendingOpen;
+    if (request == null) return;
+    final id = (request.id ?? '').trim();
+    final source = (request.source ?? '').trim();
+    if (id.isEmpty) {
+      _pendingOpen = null;
       if (_selectedKey != null || _activityTab || _editing) _clearSelection();
       return;
     }
-    final source = request.source;
+    if (_model.listing == null) return;
+    _pendingOpen = null;
     for (final hook in _model.hooks) {
-      if (hook.id == id && (source == null || hook.source == source)) {
+      if (hook.id == id && (source.isEmpty || hook.source == source)) {
         _openDetail(hook);
         return;
       }
     }
     // Without a source the key can never match a hook, so select nothing and
     // leave the list on screen rather than a header for an unresolvable row.
-    if (source == null) {
+    if (source.isEmpty) {
       if (_selectedKey != null || _activityTab || _editing) _clearSelection();
       return;
     }
@@ -198,6 +261,7 @@ class _HooksPaneState extends State<HooksPane> {
   void _openDetail(HookInfo hook, {bool inspect = true}) {
     _returnFocus = FocusManager.instance.primaryFocus ?? _searchFocus;
     setState(() {
+      _activityTab = false;
       _selectedKey = _keyOf(hook);
       _editing = false;
       _confirmTest = false;
@@ -318,15 +382,30 @@ class _HooksPaneState extends State<HooksPane> {
     // an edit made while validation is in flight is never saved unchecked.
     final scope = _scopes[_scopeIndex];
     final definition = _definitionFromForm();
-    await _model.validate(scope, definition);
-    if (!mounted || _model.error != null) {
-      if (mounted && _model.error != null) {
-        setState(() => _editorError = _model.error);
-      }
+    final validated = await _model.submit(
+      HooksRequest(action: 'validate', scope: scope, definition: definition),
+    );
+    if (!mounted) return;
+    if (!validated) {
+      setState(
+        () => _editorError = 'Wait for the current hook action to finish.',
+      );
       return;
     }
-    await _model.save(scope, definition);
+    if (_model.error != null) {
+      setState(() => _editorError = _model.error);
+      return;
+    }
+    final saved = await _model.submit(
+      HooksRequest(action: 'save', scope: scope, definition: definition),
+    );
     if (!mounted) return;
+    if (!saved) {
+      setState(
+        () => _editorError = 'Wait for the current hook action to finish.',
+      );
+      return;
+    }
     if (_model.error != null) {
       setState(() => _editorError = _model.error);
     } else {
@@ -348,15 +427,20 @@ class _HooksPaneState extends State<HooksPane> {
 
   Future<void> _bulkReview(String decision) async {
     final needle = _query.trim().toLowerCase();
+    final byKey = <String, HookInfo>{};
+    for (final hook in _model.hooks) {
+      if (_isReview(hook) && _matchesQuery(hook, needle)) {
+        byKey[_keyOf(hook)] = hook;
+      }
+    }
     final selections = [
-      for (final hook in _model.hooks)
-        if (_isReview(hook) && _matchesQuery(hook, needle))
-          HookSelection(
-            source: hook.source,
-            id: hook.id,
-            fingerprint: hook.fingerprint ?? '',
-            decision: decision,
-          ),
+      for (final hook in byKey.values)
+        HookSelection(
+          source: hook.source,
+          id: hook.id,
+          fingerprint: hook.fingerprint ?? '',
+          decision: decision,
+        ),
     ];
     if (selections.isEmpty) return;
     await _model.review(selections);
@@ -373,27 +457,20 @@ class _HooksPaneState extends State<HooksPane> {
 
   @override
   Widget build(BuildContext context) {
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): () {
-          if (_selectedKey != null || _editing) _back();
-        },
+    return Focus(
+      focusNode: _paneFocus,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.escape &&
+            (_selectedKey != null || _editing)) {
+          _back();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
       },
-      child: Focus(
-        focusNode: _paneFocus,
-        onKeyEvent: (node, event) {
-          if (event is KeyDownEvent &&
-              event.logicalKey == LogicalKeyboardKey.escape &&
-              (_selectedKey != null || _editing)) {
-            _back();
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
-        },
-        child: AnimatedBuilder(
-          animation: _model,
-          builder: (context, _) => _body(context),
-        ),
+      child: AnimatedBuilder(
+        animation: _model,
+        builder: (context, _) => _body(context),
       ),
     );
   }
@@ -523,10 +600,7 @@ class _HooksPaneState extends State<HooksPane> {
             oneLine: true,
             onChanged: (index) {
               setState(() => _activityTab = index == 1);
-              if (index == 1 && !_activityRequested) {
-                _activityRequested = true;
-                unawaited(model.loadActivity());
-              }
+              if (index == 1) _requestActivity();
             },
           ),
         ],
@@ -544,7 +618,14 @@ class _HooksPaneState extends State<HooksPane> {
     // A stale list, an unavailable/denied refusal or a transport loss all keep
     // their reason visible above the data they concern.
     if (model.stale || model.unavailable) return true;
-    if (model.error != null && model.errorCode != 'changed') return true;
+    if (model.error != null && model.errorCode != 'changed') {
+      // A preview/test refusal is shown in the sample card beside its hook,
+      // not as a page-level error over the list.
+      if (model.errorAction == 'preview' || model.errorAction == 'test') {
+        return false;
+      }
+      return true;
+    }
     return false;
   }
 
@@ -579,7 +660,7 @@ class _HooksPaneState extends State<HooksPane> {
             'This agent does not allow hook management from Studio.',
         action: StateAction(
           'Try again',
-          onTap: () => unawaited(model.list()),
+          onTap: model.busy ? () {} : () => unawaited(model.list()),
           enabled: !model.busy,
         ),
       );
@@ -589,7 +670,7 @@ class _HooksPaneState extends State<HooksPane> {
         message: model.error!,
         retry: StateAction(
           'Try again',
-          onTap: () => unawaited(model.list()),
+          onTap: model.busy ? () {} : () => unawaited(model.list()),
           enabled: !model.busy,
         ),
       );
@@ -696,14 +777,14 @@ class _HooksPaneState extends State<HooksPane> {
                         Btn(
                           'Approve all',
                           reason: _editBlockedReason,
-                          onTap: model.busy || model.stale
+                          onTap: model.busy || model.stale || model.unavailable
                               ? null
                               : () => unawaited(_bulkReview('approve')),
                         ),
                         Btn(
                           'Decline all',
                           reason: _editBlockedReason,
-                          onTap: model.busy || model.stale
+                          onTap: model.busy || model.stale || model.unavailable
                               ? null
                               : () => unawaited(_bulkReview('decline')),
                         ),
@@ -846,8 +927,7 @@ class _HooksPaneState extends State<HooksPane> {
   /// inspect reply for an earlier selection must not present another hook.
   HookInfo? _inspectedFor(HookInfo? selected) {
     final inspected = _model.inspected;
-    if (inspected == null) return null;
-    if (selected == null) return inspected;
+    if (inspected == null || selected == null) return null;
     return _keyOf(inspected) == _keyOf(selected) ? inspected : null;
   }
 
@@ -1192,8 +1272,11 @@ class _HooksPaneState extends State<HooksPane> {
   Widget _sampleCard(BuildContext context, HookInfo info) {
     final e = Ember.of(context);
     final model = _model;
-    final result = model.result?.result;
-    final executionError = model.errorCode == 'execution';
+    final mine = _sampleKey == _keyOf(info);
+    final result = mine ? model.result?.result : null;
+    final sampleError =
+        mine && model.error != null && model.errorKey == _keyOf(info);
+    final executionError = sampleError && model.errorCode == 'execution';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1222,13 +1305,16 @@ class _HooksPaneState extends State<HooksPane> {
               reason: _busyReason,
               onTap: model.busy
                   ? null
-                  : () => unawaited(
-                      model.preview(
-                        source: info.source,
-                        id: info.id,
-                        eventJson: _event.text,
-                      ),
-                    ),
+                  : () {
+                      _sampleKey = _keyOf(info);
+                      unawaited(
+                        model.preview(
+                          source: info.source,
+                          id: info.id,
+                          eventJson: _event.text,
+                        ),
+                      );
+                    },
             ),
             Btn(
               'Test hook',
@@ -1263,6 +1349,7 @@ class _HooksPaneState extends State<HooksPane> {
                           ? null
                           : () {
                               setState(() => _confirmTest = false);
+                              _sampleKey = _keyOf(info);
                               unawaited(
                                 model.test(
                                   source: info.source,
@@ -1282,10 +1369,13 @@ class _HooksPaneState extends State<HooksPane> {
             ),
           ),
         ],
-        if (result != null || (model.error != null && executionError)) ...[
+        if (result != null || sampleError) ...[
           const SizedBox(height: Space.s12),
-          if (executionError && model.error != null) ...[
-            Text('Execution error: ${model.error}', style: e.small.tint(e.err)),
+          if (sampleError) ...[
+            Text(
+              '${executionError ? 'Execution error' : 'Hook error'}: ${model.error}',
+              style: e.small.tint(e.err),
+            ),
             const SizedBox(height: Space.s8),
           ],
           if (result != null)
@@ -1568,13 +1658,7 @@ class _HooksPaneState extends State<HooksPane> {
                       ? null
                       : () => unawaited(model.retry(turnID: blocked.turnID)),
                 ),
-              Btn(
-                'Manage hooks',
-                onTap: () => setState(() {
-                  _activityTab = false;
-                  _selectedKey = null;
-                }),
-              ),
+              Btn('Manage hooks', onTap: _clearSelection),
             ],
           ),
           if (model.error != null) ...[
@@ -1601,15 +1685,16 @@ class _HooksPaneState extends State<HooksPane> {
     final e = Ember.of(context);
     final model = _model;
     final activity = model.activity;
+    final activityError = model.errorAction == 'activity' ? model.error : null;
     if (model.busy && activity.isEmpty) {
       return const StateMessage.loading(lines: 4);
     }
-    if (model.error != null && activity.isEmpty) {
+    if (activityError != null && activity.isEmpty) {
       return StateMessage.error(
-        message: model.error!,
+        message: activityError,
         retry: StateAction(
           'Read activity again',
-          onTap: () => unawaited(model.loadActivity()),
+          onTap: model.busy ? () {} : _readActivityAgain,
         ),
       );
     }
@@ -1618,7 +1703,7 @@ class _HooksPaneState extends State<HooksPane> {
         message: 'No retained hook activity for this thread.',
         action: StateAction(
           'Read activity again',
-          onTap: () => unawaited(model.loadActivity()),
+          onTap: model.busy ? () {} : _readActivityAgain,
         ),
       );
     }
@@ -1671,13 +1756,14 @@ class _HooksPaneState extends State<HooksPane> {
                     const SizedBox(width: Space.s8),
                     Pill(
                       record.category?.trim().isNotEmpty == true
-                          ? record.category!
+                          ? record.category!.trim()
                           : 'recorded',
-                      status:
-                          record.category == 'error' ||
-                              record.category == 'timeout'
-                          ? Status.failed
-                          : null,
+                      status: switch ((record.category ?? '')
+                          .trim()
+                          .toLowerCase()) {
+                        'error' || 'timeout' => Status.failed,
+                        _ => null,
+                      },
                     ),
                   ],
                 ),

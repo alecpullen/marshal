@@ -64,6 +64,8 @@ class HooksModel extends ChangeNotifier {
     bool unavailable = false,
     String? error,
     String? errorCode,
+    String? errorAction,
+    String? errorKey,
   }) : _client = null,
        agentId = agentId,
        _listing = listing,
@@ -73,7 +75,9 @@ class HooksModel extends ChangeNotifier {
        _stale = stale,
        _unavailable = unavailable,
        _error = error,
-       _errorCode = errorCode;
+       _errorCode = errorCode,
+       _errorAction = errorAction,
+       _errorKey = errorKey;
 
   final BridgeClient? _client;
 
@@ -88,7 +92,18 @@ class HooksModel extends ChangeNotifier {
   bool _unavailable = false;
   String? _error;
   String? _errorCode;
+  String? _errorAction;
+  String? _errorKey;
   bool _disposed = false;
+
+  /// The structured code of the last failed action, or null.
+  String? get errorCode => _errorCode;
+
+  /// The action that produced the last failure, or null.
+  String? get errorAction => _errorAction;
+
+  /// For a failed preview or test, the `source:id` it concerned, or null.
+  String? get errorKey => _errorKey;
 
   /// The last authoritative list.
   HooksReply? get listing => _listing;
@@ -111,9 +126,6 @@ class HooksModel extends ChangeNotifier {
 
   /// The last failure, in plain words.
   String? get error => _error;
-
-  /// The structured error code of the last failed action, or null.
-  String? get errorCode => _errorCode;
 
   String? get revision =>
       _listing?.revision ?? _detail?.revision ?? _result?.revision;
@@ -138,6 +150,19 @@ class HooksModel extends ChangeNotifier {
       _listing?.blockedCompletion ??
       _detail?.blockedCompletion;
 
+  /// The blocked turn the pane should read when it opens, if the thread's
+  /// transcript holds one. List replies never carry blocked completion; only
+  /// an activity read naming the turn does.
+  String? _blockedTurnID;
+  String? get blockedTurnID => _blockedTurnID;
+
+  void noteBlockedTurn(String? turnID) {
+    final next = (turnID ?? '').trim().isEmpty ? null : turnID!.trim();
+    if (next == _blockedTurnID) return;
+    _blockedTurnID = next;
+    _notify();
+  }
+
   /// A request from a transcript widget for the Hooks pane to open (and,
   /// when [id] is set, show that hook). The screen listens and opens the pane,
   /// which consumes this with [clearOpenRequest].
@@ -161,40 +186,53 @@ class HooksModel extends ChangeNotifier {
   }
 
   /// Sends one management action. A second call while one is in flight is
-  /// ignored, and an answer after [dispose] changes nothing and notifies
+  /// dropped, and an answer after [dispose] changes nothing and notifies
   /// nobody.
   Future<void> send(HooksRequest request) async {
-    if (_busy || _disposed) return;
+    await submit(request);
+  }
+
+  /// Sends one action and reports whether it was accepted: false means it was
+  /// dropped because another action was in flight, the model was disposed, or
+  /// no client is bound.
+  Future<bool> submit(HooksRequest request) async {
+    if (_busy || _disposed) return false;
     final client = _client;
-    if (client == null) return;
+    if (client == null) return false;
     if (_stale && _hookWrites.contains(request.action)) {
       _error = 'The hooks changed. Refresh before changing them.';
       _errorCode = 'changed';
+      _errorAction = request.action;
+      _errorKey = _requestKey(request);
       _unavailable = false;
       _notify();
-      return;
+      return true;
     }
     final prepared = _prepare(request);
     _busy = true;
     _error = null;
     _errorCode = null;
+    _errorAction = null;
+    _errorKey = null;
     _unavailable = false;
     _notify();
     HooksReply reply;
     try {
       reply = await client.hooks(agentId, prepared);
     } catch (error) {
-      if (_disposed) return;
+      if (_disposed) return true;
       _error = describeFailure(error);
       _errorCode = error is Unauthorized ? 'unauthorized' : null;
+      _errorAction = prepared.action;
+      _errorKey = _requestKey(prepared);
       _unavailable = error is BridgeUnreachable;
       if (error is BridgeUnreachable) _stale = true;
       _busy = false;
       _notify();
-      return;
+      return true;
     }
-    if (_disposed) return;
-    _apply(prepared.action, reply);
+    if (_disposed) return true;
+    _apply(prepared, reply);
     if (reply.errorCode == null || reply.errorCode!.isEmpty) {
       if (prepared.action == 'save' ||
           prepared.action == 'toggle' ||
@@ -206,7 +244,7 @@ class HooksModel extends ChangeNotifier {
               agentId,
               HooksRequest(action: 'inspect', source: item.source, id: item.id),
             );
-            if (_disposed) return;
+            if (_disposed) return true;
             if (detail.errorCode == null || detail.errorCode!.isEmpty) {
               _detail = detail;
             }
@@ -216,12 +254,20 @@ class HooksModel extends ChangeNotifier {
         }
       }
     }
-    if (_disposed) return;
+    if (_disposed) return true;
     _busy = false;
     _notify();
+    return true;
   }
 
-  void _apply(String action, HooksReply reply) {
+  static String? _requestKey(HooksRequest request) {
+    final action = request.action;
+    if (action != 'preview' && action != 'test') return null;
+    return '${request.source ?? ''}:${request.id ?? ''}';
+  }
+
+  void _apply(HooksRequest request, HooksReply reply) {
+    final action = request.action;
     final code = reply.errorCode?.trim() ?? '';
     final isResultAction =
         action == 'preview' ||
@@ -230,7 +276,12 @@ class HooksModel extends ChangeNotifier {
         action == 'retry';
     if (code.isNotEmpty) {
       _errorCode = code;
-      _unavailable = code == 'unavailable' || code == 'denied';
+      _errorAction = action;
+      _errorKey = _requestKey(request);
+      // A per-hook refusal (a test on an inactive hook) is not the agent
+      // refusing management itself.
+      _unavailable =
+          code == 'unavailable' || (code == 'denied' && action != 'test');
       final reason = reply.reason?.trim() ?? '';
       final diagnostics = reply.diagnostics ?? const <String>[];
       _error = reason.isNotEmpty
@@ -239,25 +290,38 @@ class HooksModel extends ChangeNotifier {
           ? diagnostics.join('\n')
           : 'The hook action failed ($code).';
       if (code == 'changed') _stale = true;
-      // A test failure still carries its execution result; a retry failure
-      // still carries the blocked-completion card. Neither is thrown away.
       if (isResultAction) {
-        if (action == 'retry' &&
-            reply.blockedCompletion == null &&
-            _result?.blockedCompletion != null) {
-          return;
-        }
-        if (reply.result != null ||
-            reply.activity != null ||
-            reply.blockedCompletion != null ||
-            action == 'retry') {
-          _result = reply;
+        switch (action) {
+          case 'retry':
+            if ((code == 'invalid' || code == 'changed') &&
+                reply.blockedCompletion == null) {
+              // The turn no longer blocks: the old card must not persist.
+              _clearBlocked();
+            } else if (reply.blockedCompletion != null ||
+                reply.result != null ||
+                reply.activity != null ||
+                reply.totals != null) {
+              _result = _mergeResult(_result, reply, action);
+            }
+          case 'test':
+          case 'preview':
+            if (reply.result != null) {
+              _result = _mergeResult(_result, reply, action);
+            }
+          case 'activity':
+            if (reply.activity != null ||
+                reply.totals != null ||
+                reply.blockedCompletion != null) {
+              _result = _mergeResult(_result, reply, action);
+            }
         }
       }
       return;
     }
     _error = null;
     _errorCode = null;
+    _errorAction = null;
+    _errorKey = null;
     _unavailable = false;
     // Only a list replaces the authoritative view, so only a list lifts the
     // stale gate. A successful inspect or preview leaves writes inhibited
@@ -295,7 +359,7 @@ class HooksModel extends ChangeNotifier {
           }
         }
       case 'retry':
-        _result = reply;
+        _result = _mergeResult(_result, reply, 'retry');
         // A retry that no longer reports a blocked completion cleared it: the
         // listing and detail copies must not keep the old card alive through
         // the getter's fallback.
@@ -310,11 +374,65 @@ class HooksModel extends ChangeNotifier {
       case 'preview':
       case 'test':
       case 'activity':
-        _result = reply;
+        _result = _mergeResult(_result, reply, action);
       default:
         if (reply.items != null) _listing = reply;
-        if (reply.result != null) _result = reply;
+        if (reply.result != null) {
+          _result = _mergeResult(_result, reply, action);
+        }
     }
+  }
+
+  void _clearBlocked() {
+    if (_result != null) _result = _copy(_result!, clearBlocked: true);
+    if (_listing != null) _listing = _copy(_listing!, clearBlocked: true);
+    if (_detail != null) _detail = _copy(_detail!, clearBlocked: true);
+  }
+
+  /// Keeps the disjoint fields of the Go replies apart: activity carries
+  /// activity and totals, preview and test carry the sample result, and retry
+  /// carries the blocked completion. A later reply of one kind must not erase
+  /// another kind's held data.
+  static HooksReply _mergeResult(
+    HooksReply? previous,
+    HooksReply reply,
+    String action,
+  ) {
+    final old = previous;
+    var result = old?.result;
+    var activity = old?.activity;
+    var totals = old?.totals;
+    var blocked = old?.blockedCompletion;
+    switch (action) {
+      case 'preview':
+      case 'test':
+        result = reply.result ?? result;
+      case 'activity':
+        activity = reply.activity ?? const [];
+        totals = reply.totals ?? totals;
+        blocked = reply.blockedCompletion ?? blocked;
+      case 'retry':
+        blocked = reply.blockedCompletion;
+      default:
+        result = reply.result ?? result;
+        activity = reply.activity ?? activity;
+        totals = reply.totals ?? totals;
+        blocked = reply.blockedCompletion ?? blocked;
+    }
+    return HooksReply(
+      revision: reply.revision ?? old?.revision,
+      visibility: reply.visibility ?? old?.visibility,
+      errorCode: reply.errorCode,
+      reason: reply.reason,
+      enabled: reply.enabled,
+      maxContinuations: reply.maxContinuations,
+      items: reply.items ?? old?.items,
+      diagnostics: reply.diagnostics ?? old?.diagnostics,
+      result: result,
+      activity: activity,
+      totals: totals,
+      blockedCompletion: blocked,
+    );
   }
 
   static HooksReply _copy(HooksReply reply, {bool clearBlocked = false}) =>

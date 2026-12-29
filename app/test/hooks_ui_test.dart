@@ -16,10 +16,11 @@ import 'package:marshal_app/src/ui/thread/hooks_pane.dart';
 import 'support/fake_bridge.dart';
 import 'support/sockets.dart';
 
-FakeReply _json(Object body, [int status = 200]) => FakeReply(
+FakeReply _json(Object body, [int status = 200, Duration? delay]) => FakeReply(
   status,
   headers: const {'content-type': 'application/json'},
   body: jsonEncode(body),
+  delay: delay,
 );
 
 Map<String, dynamic> _hookJson({
@@ -773,17 +774,7 @@ void main() {
     bridge.reply(
       'POST',
       '/api/agents/a-1/hooks',
-      _json(
-        _listReply(
-          blocked: {
-            'turnId': 'turn-1',
-            'cause': 'required check failed',
-            'draft': 'DRAFT',
-            'changesKnown': true,
-            'canRetry': true,
-          },
-        ),
-      ),
+      _json(_listReply(items: [_hookJson()])),
     );
     final model = HooksModel(client, 'a-1');
     addTearDown(model.dispose);
@@ -795,6 +786,35 @@ void main() {
       ),
     );
     await settleIo(tester);
+
+    // Only an activity read naming the blocked turn carries its completion.
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': <Object?>[],
+        'totals': {
+          'count': 0,
+          'failures': 0,
+          'timeouts': 0,
+          'subsequentlyVerified': 0,
+        },
+        'blockedCompletion': {
+          'turnId': 'turn-1',
+          'cause': 'required check failed',
+          'draft': 'DRAFT',
+          'changesKnown': true,
+          'canRetry': true,
+        },
+      }),
+    );
+    await tester.runAsync(() => model.loadActivity(turnID: 'turn-1'));
+    await tester.pump();
+    expect(find.text('Blocked completion'), findsOneWidget);
+
     bridge.reply(
       'POST',
       '/api/agents/a-1/hooks',
@@ -810,7 +830,276 @@ void main() {
 
     expect(find.text('Blocked completion'), findsOneWidget);
     expect(find.text('turn is not retryable now'), findsWidgets);
-    expect(bridge.requests, hasLength(2));
+    expect(bridge.requests, hasLength(3));
+  });
+
+  testWidgets('opening the pane reads the blocked turn it was told about', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson()])),
+    );
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': <Object?>[],
+        'totals': {
+          'count': 0,
+          'failures': 0,
+          'timeouts': 0,
+          'subsequentlyVerified': 0,
+        },
+        'blockedCompletion': {
+          'turnId': 'turn-4',
+          'cause': 'project:lint timed out',
+          'draft': 'DRAFT',
+          'changesKnown': true,
+          'canRetry': true,
+        },
+      }),
+    );
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    model.noteBlockedTurn('turn-4');
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+
+    final bodies = [
+      for (final r in bridge.requests)
+        jsonDecode(r.body) as Map<String, dynamic>,
+    ];
+    expect(
+      bodies.any((b) => b['action'] == 'activity' && b['turnId'] == 'turn-4'),
+      isTrue,
+    );
+    expect(find.text('Blocked completion'), findsOneWidget);
+  });
+
+  testWidgets(
+    'activity first load waits for a busy action instead of dropping',
+    (tester) async {
+      final (bridge, client) = await newBridge(tester);
+      bridge.replyOnce(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(
+          _listReply(items: [_hookJson()]),
+          200,
+          const Duration(milliseconds: 60),
+        ),
+      );
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r1',
+          'activity': [
+            {
+              'turnId': 'turn-1',
+              'id': 'fmt',
+              'source': 'project',
+              'event': 'post_tool_use',
+              'time': '2026-11-17T04:10:00Z',
+              'category': 'error',
+              'reason': 'formatter crashed',
+              'intervention': false,
+              'step': 2,
+              'durationMs': 12,
+              'used': 0,
+              'limit': 1,
+            },
+          ],
+          'totals': {
+            'count': 1,
+            'failures': 1,
+            'timeouts': 0,
+            'subsequentlyVerified': 0,
+          },
+        }),
+      );
+      final model = HooksModel(client, 'a-1');
+      addTearDown(model.dispose);
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: HooksPane(model: model),
+        ),
+      );
+      // The list is in flight; tapping Activity must not lose the read.
+      await tester.tap(find.text('Activity'));
+      await settleIo(tester);
+      await settleIo(tester);
+
+      expect(find.textContaining('formatter crashed'), findsOneWidget);
+    },
+  );
+
+  testWidgets('a per-hook test refusal shows in the sample card only', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson()])),
+    );
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson()])),
+    );
+    await tester.tap(find.text('Format Go files'));
+    await settleIo(tester);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'errorCode': 'denied',
+        'reason': 'hook is not enabled or approved',
+      }),
+    );
+    await tester.ensureVisible(find.text('Test hook'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Test hook'));
+    await tester.pump();
+    await tester.ensureVisible(find.text('Run test for real'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Run test for real'));
+    await settleIo(tester);
+
+    expect(find.textContaining('Hook error'), findsOneWidget);
+    expect(
+      find.textContaining('hook is not enabled or approved'),
+      findsOneWidget,
+    );
+    expect(model.unavailable, isFalse);
+    expect(
+      find.textContaining('Hook management is not available'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a sample result is not shown under another hook', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(
+        _listReply(
+          items: [
+            _hookJson(id: 'fmt', name: 'Format Go files'),
+            _hookJson(
+              id: 'lint',
+              name: 'Lint changed files',
+              command: '.marshal/hooks/lint.sh',
+            ),
+          ],
+        ),
+      ),
+    );
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(
+        _listReply(
+          items: [_hookJson(id: 'fmt', name: 'Format Go files')],
+        ),
+      ),
+    );
+    await tester.tap(find.text('Format Go files'));
+    await settleIo(tester);
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'result': {'matched': true, 'decision': 'allow', 'category': 'preview'},
+      }),
+    );
+    await tester.ensureVisible(find.text('Preview sample'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Preview sample'));
+    await settleIo(tester);
+    expect(find.text('Matched'), findsOneWidget);
+
+    // Open the other hook: the first hook's sample result is not its own.
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(
+        _listReply(
+          items: [_hookJson(id: 'fmt', name: 'Format Go files')],
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('Back to hooks'));
+    await tester.pump();
+    await tester.ensureVisible(find.text('Lint changed files'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Lint changed files'));
+    await settleIo(tester);
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(
+        _listReply(
+          items: [
+            _hookJson(
+              id: 'lint',
+              name: 'Lint changed files',
+              command: '.marshal/hooks/lint.sh',
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Inspect'), findsOneWidget);
+    expect(find.text('Matched'), findsNothing);
   });
 
   testWidgets(
@@ -886,6 +1175,167 @@ void main() {
       expect(sent.single.hookSelections!.single.decision, 'approve');
     },
   );
+
+  testWidgets(
+    'an already approved hook keeps its approval on permanent trust',
+    (tester) async {
+      final sent = <HookTrustDecision>[];
+      final model = trustModel(
+        hooks: [
+          _hook(
+            id: 'fmt',
+            state: 'enabled',
+            approval: 'approved',
+            fingerprint: 'fp-fmt',
+          ),
+          _hook(
+            id: 'lint',
+            name: 'Lint changed files',
+            state: 'needs_approval',
+            approval: 'needs review',
+            fingerprint: 'fp-lint',
+          ),
+        ],
+        write: (answer) async {
+          sent.add(answer);
+          return {
+            'project': '/home/u/alpha',
+            'daemon': 'unix:/tmp/d.sock',
+            'state': 'trusted',
+            'hasConfig': true,
+            'fingerprint': 'fp-2',
+            'files': <Object?>[],
+            'hooks': <Object?>[],
+          };
+        },
+      );
+      addTearDown(model.dispose);
+      await model.loadTrust();
+      await model.loadHealth();
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: SingleChildScrollView(
+            padding: const EdgeInsets.all(Space.s16),
+            child: HealthTab(model: model),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.ensureVisible(find.text('Trust permanently'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Trust permanently'));
+      await settleIo(tester);
+
+      expect(sent, hasLength(1));
+      final selections = sent.single.hookSelections!;
+      // The unchanged approval is not revoked by an unchecked master.
+      expect(selections.map((s) => s.id), ['lint']);
+      expect(selections.single.decision, 'decline');
+    },
+  );
+
+  testWidgets('duplicate source and id hooks send one selection', (
+    tester,
+  ) async {
+    final sent = <HookTrustDecision>[];
+    final model = trustModel(
+      hooks: [
+        _hook(
+          id: 'fmt',
+          state: 'needs_approval',
+          approval: 'needs review',
+          fingerprint: 'fp-first',
+        ),
+        _hook(
+          id: 'fmt',
+          state: 'needs_approval',
+          approval: 'needs review',
+          fingerprint: 'fp-last',
+        ),
+      ],
+      write: (answer) async {
+        sent.add(answer);
+        return {
+          'project': '/home/u/alpha',
+          'daemon': 'unix:/tmp/d.sock',
+          'state': 'trusted',
+          'hasConfig': true,
+          'fingerprint': 'fp-2',
+          'files': <Object?>[],
+          'hooks': <Object?>[],
+        };
+      },
+    );
+    addTearDown(model.dispose);
+    await model.loadTrust();
+    await model.loadHealth();
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SingleChildScrollView(
+          padding: const EdgeInsets.all(Space.s16),
+          child: HealthTab(model: model),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.ensureVisible(find.text('Trust permanently'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Trust permanently'));
+    await settleIo(tester);
+
+    expect(sent, hasLength(1));
+    expect(sent.single.hookSelections, hasLength(1));
+    expect(sent.single.hookSelections!.single.fingerprint, 'fp-last');
+  });
+
+  testWidgets('a placeholder hook shows its reason without blank identity', (
+    tester,
+  ) async {
+    final model = trustModel(
+      hooks: [
+        HookInfo.fromJson({
+          ..._hookJson(
+            id: '',
+            source: '',
+            state: 'unavailable',
+            approval: '',
+            fingerprint: '',
+          ),
+          'reason': 'hook discovery failed',
+        }),
+      ],
+      write: (answer) async => {
+        'project': '/home/u/alpha',
+        'daemon': 'unix:/tmp/d.sock',
+        'state': 'trusted',
+        'hasConfig': true,
+        'fingerprint': 'fp-2',
+        'files': <Object?>[],
+        'hooks': <Object?>[],
+      },
+    );
+    addTearDown(model.dispose);
+    await model.loadTrust();
+    await model.loadHealth();
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SingleChildScrollView(
+          padding: const EdgeInsets.all(Space.s16),
+          child: HealthTab(model: model),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.textContaining('Hook review unavailable'), findsOneWidget);
+    expect(find.textContaining('hook discovery failed'), findsOneWidget);
+  });
 
   testWidgets(
     'a refreshed review with a changed hook fingerprint resets choices',
@@ -1448,7 +1898,9 @@ void main() {
       await settleIo(tester);
 
       expect(sent, hasLength(1));
+      expect(sent.single.decision, 'trust_permanent');
       expect(sent.single.hookSelections ?? const <HookSelection>[], isEmpty);
+      expect(model.trustError, isNull);
     },
   );
 }

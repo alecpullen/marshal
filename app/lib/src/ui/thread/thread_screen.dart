@@ -369,17 +369,50 @@ class _ThreadScreenState extends State<ThreadScreen> {
   bool _hooksOpen = false;
 
   HooksModel? _hooksListening;
+  int _hooksReviewSeen = 0;
 
   int get _hooksReviewCount => widget.hooks?.reviewCount ?? 0;
 
   void _hooksMoved() {
     if (!mounted) return;
     final request = widget.hooks?.openRequest;
+    final count = _hooksReviewCount;
+    if (request == null && count == _hooksReviewSeen) return;
+    _hooksReviewSeen = count;
     setState(() {
       // A transcript management link asks for the pane: open it on the list
       // or on the hook it names (the pane consumes the request itself).
       if (request != null) _hooksOpen = true;
     });
+    if (request != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _noteBlockedTurn();
+      });
+    }
+  }
+
+  /// Tells the hooks model which blocked turn the thread's transcript holds,
+  /// so opening the pane reads its blocked completion (list replies never
+  /// carry one).
+  void _noteBlockedTurn() {
+    final hooks = widget.hooks;
+    if (hooks == null) return;
+    String? turn;
+    for (final root in widget.store.roots) {
+      final blocked = widget.store.node(root)?.blockedCompletion;
+      final id = (blocked?.turnID ?? '').trim();
+      if (blocked != null && id.isNotEmpty) {
+        turn = id;
+        break;
+      }
+    }
+    hooks.noteBlockedTurn(turn);
+  }
+
+  void _toggleHooks() {
+    final opening = !_hooksOpen;
+    if (opening) _noteBlockedTurn();
+    setState(() => _hooksOpen = opening);
   }
 
   void _bindHooks() {
@@ -775,9 +808,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
             density: widget.view.density,
             onDensityChanged: (level) => widget.view.density = level,
             onShare: widget.onShare,
-            onHooks: widget.hooks == null
-                ? null
-                : () => setState(() => _hooksOpen = !_hooksOpen),
+            onHooks: widget.hooks == null ? null : _toggleHooks,
             hooksReviewCount: _hooksReviewCount,
             onStop: widget.onStop,
             // A live child can be cancelled from the same menu (agent
@@ -839,7 +870,6 @@ class _ThreadScreenState extends State<ThreadScreen> {
       StackStatus.loading || StackStatus.ready => null,
       StackStatus.unsupported => StateMessage.unavailable(
         host: widget.thread.host,
-        lastSeen: 'now',
       ),
       StackStatus.error => StateMessage.error(
         // The bridge's own words when it refused for a reason it named — a

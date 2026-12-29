@@ -595,7 +595,9 @@ void main() {
     view.dispose();
   });
 
-  testWidgets('in Everything a folded thought is not copied', (tester) async {
+  testWidgets('in Everything a folded thought copies only its preview', (
+    tester,
+  ) async {
     String? clipboard;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -609,7 +611,9 @@ void main() {
           .setMockMethodCallHandler(SystemChannels.platform, null);
     });
 
-    final store = StackStore.seeded(_endedSnapshot());
+    final store = StackStore.seeded(
+      _endedSnapshot(thoughts: 'weighing the parser\nand its fixtures'),
+    );
     final view = ThreadViewState()..density = Density.full;
     await pumpThread(tester, store: store, view: view);
 
@@ -624,9 +628,11 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
     await tester.pump();
 
-    // Only the line's words are drawn, so only they are copied while folded.
+    // Folded, the drawn preview line is copied; what is behind the chevron is
+    // not.
     expect(clipboard, contains('Thought for 12s'));
-    expect(clipboard, isNot(contains('weighing the parser')));
+    expect(clipboard, contains('weighing the parser'));
+    expect(clipboard, isNot(contains('and its fixtures')));
 
     await tester.tap(find.text('Thought for 12s'));
     await tester.pumpAndSettle();
@@ -640,6 +646,190 @@ void main() {
     await tester.pump();
 
     expect(clipboard, contains('weighing the parser'));
+    expect(clipboard, contains('and its fixtures'));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('everything shows a headless step its thoughts beside its '
+      'calls', (tester) async {
+    final store = StackStore.seeded(
+      const StackSnapshot(
+        sessionID: 's-think',
+        rev: 1,
+        roots: ['turn:1'],
+        nodes: [
+          WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['msg:1', 'step:1', 'final:1'],
+          ),
+          WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'Check the parser.'),
+          ),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            children: ['tool:1'],
+            step: WireStep(
+              headline: '',
+              startedAt: 1000,
+              thoughts: [
+                WireThought(text: 'weighing the parser', durationMs: 4000),
+              ],
+            ),
+          ),
+          WireNode(
+            id: 'tool:1',
+            kind: 'tool',
+            parent: 'step:1',
+            tool: WireTool(
+              name: 'file.read',
+              display: 'Read file',
+              verb: 'read',
+              calls: [
+                WireCall(
+                  callID: 'c1',
+                  target: 'a.go',
+                  summaryLine: '148 lines',
+                ),
+              ],
+            ),
+          ),
+          WireNode(
+            id: 'final:1',
+            kind: 'final',
+            parent: 'turn:1',
+            message: WireMessage(role: 'assistant', content: 'Done.'),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState()..density = Density.full;
+    await pumpThread(tester, store: store, view: view);
+    // The step has no headline of its own, but its thoughts still draw beside
+    // the calls that happened with them.
+    expect(find.byType(ThoughtLine), findsOneWidget);
+    expect(find.text('Thought for 4s'), findsOneWidget);
+    expect(find.textContaining('weighing the parser'), findsOneWidget);
+    expect(find.textContaining('a.go'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('a card at a step is drawn once, above the step', (tester) async {
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-think',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: [
+          const WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['msg:1', 'step:1'],
+            live: true,
+          ),
+          const WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'Check the parser.'),
+          ),
+          const WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            live: true,
+            step: WireStep(
+              headline: 'Reading the parser',
+              startedAt: 1000,
+              thoughts: [
+                WireThought(text: 'weighing the parser', durationMs: 4000),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    tester.view.physicalSize = const Size(900, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Transcript(
+          kind: TranscriptKind.chat,
+          store: store,
+          view: view,
+          running: true,
+          now: _now,
+          progress: const TranscriptProgress(),
+          accessory: (nodeId) =>
+              nodeId == 'step:1' ? const Text('Card at step one') : null,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(ThoughtLine), findsOneWidget);
+    expect(find.text('Card at step one'), findsOneWidget);
+    final cardY = tester.getTopLeft(find.text('Card at step one')).dy;
+    final stepY = tester.getTopLeft(find.text('Reading the parser')).dy;
+    expect(cardY, lessThan(stepY));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('several thoughts copy their own times when open', (
+    tester,
+  ) async {
+    String? clipboard;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    final store = StackStore.seeded(_twoStepsSnapshot());
+    final view = ThreadViewState();
+    await pumpThread(tester, store: store, view: view, now: _now);
+    await tester.tap(find.text('Thought 3 times · 13s'));
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+
+    // The copied text carries the times the open line draws under each
+    // thought, in step with _HighlightPainter's paragraphs.
+    expect(clipboard, contains('Thought 3 times · 13s'));
+    expect(clipboard, contains('4s\nThe first step thought.'));
+    expect(clipboard, contains('6s\nThe third thought.'));
 
     await tester.pumpWidget(const SizedBox.shrink());
     store.dispose();

@@ -56,6 +56,27 @@ void main() {
     expect(find.textContaining('latest line'), findsOneWidget);
   });
 
+  testWidgets('a short thought rests at the bottom of the box', (tester) async {
+    await pumpKit(
+      tester,
+      const SizedBox(
+        width: 400,
+        child: ThinkingPeek('One short line.', open: false, onToggle: _noop),
+      ),
+    );
+    final peek = tester.getRect(find.byType(ThinkingPeek));
+    final words = tester.getRect(
+      find.descendant(
+        of: find.byType(ThinkingPeek),
+        matching: find.byType(Text),
+      ),
+    );
+    // The box is three lines tall, but the words take only their own line and
+    // sit at the bottom, clear of the fade over the top line.
+    expect(words.bottom, closeTo(peek.bottom, 0.5));
+    expect(words.height, lessThan(peek.height * 0.6));
+  });
+
   testWidgets('the fade covers the three visible lines', (tester) async {
     await pumpKit(
       tester,

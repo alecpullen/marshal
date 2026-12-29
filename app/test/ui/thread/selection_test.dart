@@ -476,7 +476,8 @@ void main() {
     final view = ThreadViewState();
     await pumpThread(tester, store: store, view: view);
 
-    // The row is folded: its words are drawn, its thought is not copied.
+    // The row is folded: its words and the preview line it draws are copied,
+    // and nothing behind the chevron is.
     expect(find.text('Thought'), findsOneWidget);
     expect(
       find.textContaining('The parser is the first stop.'),
@@ -491,7 +492,7 @@ void main() {
     await _copy(tester);
 
     expect(_clipboard, contains('Thought'));
-    expect(_clipboard, isNot(contains('The parser is the first stop.')));
+    expect(_clipboard, contains('The parser is the first stop.'));
     expect(_clipboard, isNot(contains('The fixtures it reads matter more')));
 
     // Opened, the whole thought is copied.

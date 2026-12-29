@@ -2431,11 +2431,17 @@ class _TranscriptState extends State<Transcript> {
         if (part != null && part.trim().isNotEmpty) part.trim(),
     ].join('\n');
     if (item?.kind == ReadingKind.thoughts) {
+      final thoughts = thoughtsOf(widget.store, item!.turnId);
       return lines([
-        item!.words,
+        item.words,
         if (item.open)
-          for (final thought in thoughtsOf(widget.store, item.turnId))
+          for (final thought in thoughts) ...[
+            if (thoughts.length > 1 && thought.durationMs >= 1000)
+              spanOf(Duration(milliseconds: thought.durationMs)),
             thought.text,
+          ]
+        else if (thoughts.length == 1)
+          ThoughtLine.previewOf(thoughts.first.text),
       ]);
     }
     if (node == null) return whole;
@@ -2471,7 +2477,13 @@ class _TranscriptState extends State<Transcript> {
         if (current || item.open) step.rest,
         if (full && thoughts.isNotEmpty) thoughtWords(thoughts),
         if (thoughtsOpen)
-          for (final thought in thoughts) thought.text,
+          for (final thought in thoughts) ...[
+            if (thoughts.length > 1 && thought.durationMs >= 1000)
+              spanOf(Duration(milliseconds: thought.durationMs)),
+            thought.text,
+          ]
+        else if (full && thoughts.length == 1)
+          ThoughtLine.previewOf(thoughts.first.text),
       ]);
     }
     final tool = node.tool;
@@ -2534,8 +2546,16 @@ class _TranscriptState extends State<Transcript> {
   Widget _itemWidget(ReadingEntry item) => _RowAnchor(
     id: item.id,
     targets: _rowContexts,
-    child: _withAccessory(item.ids, _entryBody(item)),
+    child: _withAccessory(_accessoryIds(item), _entryBody(item)),
   );
+
+  /// The node ids whose accessories belong above this row. The thoughts line
+  /// stands for its thinking nodes, but a step's card belongs above the
+  /// step's own row, not above the line that holds its thoughts.
+  Iterable<String> _accessoryIds(ReadingEntry item) {
+    if (item.kind != ReadingKind.thoughts) return item.ids;
+    return item.ids.where((id) => widget.store.node(id)?.kind != 'step');
+  }
 
   Widget _node(ReadingEntry item, {int? depth}) => SelectableRow(
     nodeId: item.id,
@@ -3443,9 +3463,9 @@ class _Row extends StatelessWidget {
         // A headless beat draws its rows on their own, with no prominent
         // empty row.
         if (title.isEmpty && rest.isEmpty) {
-          if (!full || children.isNotEmpty || thoughts.isEmpty) {
-            return const SizedBox.shrink();
-          }
+          if (!full || thoughts.isEmpty) return const SizedBox.shrink();
+          // Its children draw their own rows; the step's thoughts still
+          // belong here, where they happened.
           return _thoughtLineFor(thoughtsKey(nodeId), thoughts);
         }
         final foldable = children.isNotEmpty;

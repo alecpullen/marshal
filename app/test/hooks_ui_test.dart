@@ -8,10 +8,14 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/hooks_model.dart';
 import 'package:marshal_app/src/model/project_model.dart';
+import 'package:marshal_app/src/model/stack_store.dart';
+import 'package:marshal_app/src/model/thread_ref.dart' as model;
+import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/project/health_tab.dart';
 import 'package:marshal_app/src/ui/thread/hook_turn.dart';
 import 'package:marshal_app/src/ui/thread/hooks_pane.dart';
+import 'package:marshal_app/src/ui/thread/thread_screen.dart';
 
 import 'support/fake_bridge.dart';
 import 'support/sockets.dart';
@@ -833,6 +837,66 @@ void main() {
     expect(bridge.requests, hasLength(3));
   });
 
+  testWidgets('the transcript card disables retry and shows its refusal', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    final turn = WireNode.fromJson({
+      'id': 'turn-4',
+      'kind': 'turn',
+      'children': ['m-1'],
+      'blockedCompletion': {
+        'turnId': 'turn-4',
+        'cause': 'project:lint timed out',
+        'changesKnown': true,
+        'canRetry': true,
+      },
+    });
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(
+        {
+          'enabled': true,
+          'maxContinuations': 1,
+          'errorCode': 'busy',
+          'reason': 'turn is not retryable now',
+        },
+        200,
+        const Duration(milliseconds: 60),
+      ),
+    );
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Padding(
+          padding: const EdgeInsets.all(Space.s16),
+          child: HookTurn(turn: turn, hooks: model),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Retry check'));
+    await tester.pump();
+    // While the retry is in flight the button is disabled, not live.
+    final retry = tester.widget<Btn>(
+      find.ancestor(of: find.text('Retry check'), matching: find.byType(Btn)),
+    );
+    expect(retry.onTap, isNull);
+
+    await settleIo(tester);
+    // The refusal reason reaches the transcript card, not only the pane.
+    expect(find.text('turn is not retryable now'), findsOneWidget);
+    final again = tester.widget<Btn>(
+      find.ancestor(of: find.text('Retry check'), matching: find.byType(Btn)),
+    );
+    expect(again.onTap, isNotNull);
+  });
+
   testWidgets('opening the pane reads the blocked turn it was told about', (
     tester,
   ) async {
@@ -886,6 +950,67 @@ void main() {
       isTrue,
     );
     expect(find.text('Blocked completion'), findsOneWidget);
+  });
+
+  testWidgets('a failed blocked read is retried after a refresh', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    // The initial list succeeds; the first blocked-turn read fails: no
+    // completion is held. A later read returns the retained completion.
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson()])),
+    );
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'errorCode': 'invalid',
+        'reason': 'turn is not blocked',
+      }),
+    );
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': <Object?>[],
+        'blockedCompletion': {
+          'turnId': 'turn-4',
+          'cause': 'project:lint timed out',
+          'changesKnown': true,
+          'canRetry': true,
+        },
+      }),
+    );
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    model.noteBlockedTurn('turn-4');
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+
+    // The first read landed without a completion: no card, a reason above.
+    expect(find.text('Blocked completion'), findsNothing);
+    expect(find.text('turn is not blocked'), findsWidgets);
+
+    // Try again refreshes the list, which retries the blocked read.
+    await tester.tap(find.text('Try again'));
+    await settleIo(tester);
+
+    expect(find.text('Blocked completion'), findsOneWidget);
+    expect(find.text('project:lint timed out'), findsOneWidget);
   });
 
   testWidgets(
@@ -1399,6 +1524,91 @@ void main() {
     expect(decisions['fmt'], 'decline');
     expect(decisions['lint'], 'approve');
   });
+
+  testWidgets(
+    'an approved hook starts ticked and unticking it declines approvally',
+    (tester) async {
+      final sent = <HookTrustDecision>[];
+      final model = trustModel(
+        hooks: [
+          _hook(
+            id: 'fmt',
+            state: 'enabled',
+            approval: 'approved',
+            fingerprint: 'fp-fmt',
+          ),
+        ],
+        write: (answer) async {
+          sent.add(answer);
+          return {
+            'project': '/home/u/alpha',
+            'daemon': 'unix:/tmp/d.sock',
+            'state': 'trusted',
+            'hasConfig': true,
+            'fingerprint': 'fp-1',
+            'files': <Object?>[],
+            'hooks': [
+              _hookJson(
+                id: 'fmt',
+                state: 'enabled',
+                approval: 'approved',
+                fingerprint: 'fp-fmt',
+              ),
+            ],
+          };
+        },
+      );
+      addTearDown(model.dispose);
+      await model.loadTrust();
+      await model.loadHealth();
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: SingleChildScrollView(
+            padding: const EdgeInsets.all(Space.s16),
+            child: HealthTab(model: model),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.ensureVisible(
+        find.text("Enable this project's executable hooks"),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Enable this project's executable hooks"));
+      await tester.pumpAndSettle();
+
+      // The approved hook is pre-ticked: leaving it alone re-affirms it.
+      await tester.ensureVisible(find.text('Trust permanently'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Trust permanently'));
+      await settleIo(tester);
+      expect(sent, hasLength(1));
+      expect(sent.last.hookSelections!.single.id, 'fmt');
+      expect(sent.last.hookSelections!.single.decision, 'approve');
+
+      // The refreshed review resets the master switch; turn it on, then
+      // untick the pre-ticked hook: that is an explicit decline.
+      await tester.ensureVisible(
+        find.text("Enable this project's executable hooks"),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Enable this project's executable hooks"));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Format Go files'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Format Go files'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Trust permanently'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Trust permanently'));
+      await settleIo(tester);
+      expect(sent, hasLength(2));
+      expect(sent.last.hookSelections!.single.id, 'fmt');
+      expect(sent.last.hookSelections!.single.decision, 'decline');
+    },
+  );
 
   testWidgets('duplicate source and id hooks send one selection', (
     tester,
@@ -2067,4 +2277,196 @@ void main() {
       expect(model.trustError, isNull);
     },
   );
+
+  model.ThreadRef hooksThread() => model.ThreadRef(
+    host: 'local',
+    id: 'a-1',
+    project: '/home/u/alpha',
+    title: 'Hooks',
+    kind: model.ThreadKind.agent,
+    status: model.ThreadStatus.running,
+    headline: 'Managing hooks',
+    lastActive: DateTime.utc(2026, 11, 17, 4, 10),
+  );
+
+  Future<void> pumpHooksThread(
+    WidgetTester tester,
+    HooksModel hooks,
+    StackStore store,
+  ) async {
+    tester.view.physicalSize = const Size(900, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: ThreadScreen(
+          thread: hooksThread(),
+          store: store,
+          view: ThreadViewState(),
+          hooks: hooks,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('the newest blocked turn is the one the pane reads', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    const path = '/api/agents/a-1/hooks';
+    bridge.replyOnce('POST', path, _json(_listReply(items: [])));
+    bridge.replyOnce('POST', path, _json(_listReply(items: [])));
+    bridge.reply(
+      'POST',
+      path,
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': <Object?>[],
+        'totals': {
+          'count': 0,
+          'failures': 0,
+          'timeouts': 0,
+          'subsequentlyVerified': 0,
+        },
+        'blockedCompletion': {
+          'turnId': 'turn-2',
+          'cause': 'later block',
+          'changesKnown': true,
+          'canRetry': true,
+        },
+      }),
+    );
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    final store = StackStore.seeded(
+      StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: const ['turn:1', 'turn:2'],
+        nodes: [
+          WireNode.fromJson({
+            'id': 'turn:1',
+            'kind': 'turn',
+            'children': ['msg:1'],
+            'blockedCompletion': {
+              'turnId': 'turn-1',
+              'cause': 'earlier block',
+              'changesKnown': true,
+              'canRetry': true,
+            },
+          }),
+          const WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'assistant', content: 'first'),
+          ),
+          WireNode.fromJson({
+            'id': 'turn:2',
+            'kind': 'turn',
+            'children': ['msg:2'],
+            'blockedCompletion': {
+              'turnId': 'turn-2',
+              'cause': 'later block',
+              'changesKnown': true,
+              'canRetry': true,
+            },
+          }),
+          const WireNode(
+            id: 'msg:2',
+            kind: 'message',
+            parent: 'turn:2',
+            message: WireMessage(role: 'assistant', content: 'second'),
+          ),
+        ],
+      ),
+    );
+    await pumpHooksThread(tester, model, store);
+
+    await tester.tap(find.widgetWithText(Btn, 'Hooks'));
+    await settleIo(tester);
+
+    final reads = [
+      for (final r in bridge.requests)
+        if ((jsonDecode(r.body) as Map<String, dynamic>)['action'] ==
+            'activity')
+          (jsonDecode(r.body) as Map<String, dynamic>)['turnId'],
+    ];
+    expect(reads, contains('turn-2'));
+    expect(reads, isNot(contains('turn-1')));
+  });
+
+  testWidgets('a new turn with hook findings refreshes the hook list', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    const path = '/api/agents/a-1/hooks';
+    bridge.replyOnce('POST', path, _json(_listReply(items: [])));
+    bridge.reply('POST', path, _json(_listReply(items: [])));
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    final store = StackStore.seeded(
+      const StackSnapshot(
+        sessionID: 's-1',
+        rev: 1,
+        roots: ['turn:1'],
+        nodes: [
+          WireNode(id: 'turn:1', kind: 'turn', children: ['msg:1']),
+          WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'assistant', content: 'first'),
+          ),
+        ],
+      ),
+    );
+    await pumpHooksThread(tester, model, store);
+    await settleIo(tester);
+
+    int lists() => bridge.requests
+        .where(
+          (r) =>
+              (jsonDecode(r.body) as Map<String, dynamic>)['action'] == 'list',
+        )
+        .length;
+    final before = lists();
+
+    // A new turn lands with hook evidence: the list is read again so the
+    // review count and Needs review group are current.
+    store.onUpdate({
+      'kind': 'stack_patch',
+      'rev': 2,
+      'baseRev': 1,
+      'roots': ['turn:1', 'turn:2'],
+      'upsert': [
+        {
+          'id': 'turn:2',
+          'kind': 'turn',
+          'children': ['msg:2'],
+          'hookEvidence': {
+            'summary': 'passed',
+            'freshness': 'fresh',
+            'changesKnown': true,
+          },
+        },
+        {
+          'id': 'msg:2',
+          'kind': 'message',
+          'parent': 'turn:2',
+          'message': {'role': 'assistant', 'content': 'second'},
+        },
+      ],
+    });
+    await settleIo(tester);
+
+    expect(lists(), greaterThan(before));
+  });
 }

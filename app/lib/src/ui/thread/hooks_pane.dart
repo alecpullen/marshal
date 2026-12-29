@@ -43,6 +43,8 @@ class _HooksPaneState extends State<HooksPane> {
   bool _activityDeferred = false;
   String? _blockedRequestedTurn;
   String? _sampleKey;
+  String? _sampleSeededFor;
+  String _sampleSeedText = '';
   ({String? source, String? id})? _pendingOpen;
   bool _editing = false;
   bool _confirmTest = false;
@@ -74,6 +76,7 @@ class _HooksPaneState extends State<HooksPane> {
       unawaited(_model.list());
     }
     _event.text = _sampleFor('turn_end');
+    _sampleSeedText = _event.text;
     _model.addListener(_onModelMessage);
     _seenOpen = _model.openGeneration;
     _consumeOpenRequest();
@@ -99,7 +102,13 @@ class _HooksPaneState extends State<HooksPane> {
       _showDraft = false;
       _editorError = null;
       _sampleKey = null;
+      _sampleSeededFor = null;
       _pendingOpen = null;
+      if (widget.model.listing == null &&
+          !widget.model.busy &&
+          widget.model.error == null) {
+        unawaited(widget.model.list());
+      }
       _consumeOpenRequest();
       _maybeLoadBlocked();
     }
@@ -117,12 +126,20 @@ class _HooksPaneState extends State<HooksPane> {
     }
     _applyPendingOpen();
     _maybeLoadBlocked();
+    _seedSampleForSelection();
   }
 
   void _maybeLoadBlocked() {
     if (_model.busy) return;
     final turn = (_model.blockedTurnID ?? '').trim();
-    if (turn.isEmpty || _model.blockedCompletion != null) return;
+    if (turn.isEmpty) {
+      _blockedRequestedTurn = null;
+      return;
+    }
+    if (_model.blockedCompletion != null) {
+      _blockedRequestedTurn = turn;
+      return;
+    }
     if (_blockedRequestedTurn == turn) return;
     _blockedRequestedTurn = turn;
     unawaited(_readBlockedTurn(turn));
@@ -143,6 +160,13 @@ class _HooksPaneState extends State<HooksPane> {
     _maybeLoadBlocked();
   }
 
+  /// Refreshes the hook list and releases the blocked-read latch, so a failed
+  /// or empty automatic read is tried again once the refresh lands.
+  void _refreshHooks() {
+    _blockedRequestedTurn = null;
+    unawaited(_model.list());
+  }
+
   /// True when the automatic blocked-turn read failed and the pane must show
   /// its error in the blocked area rather than over the whole list.
   bool get _blockedReadFailed {
@@ -151,6 +175,26 @@ class _HooksPaneState extends State<HooksPane> {
     if (turn.isEmpty || model.blockedCompletion != null) return false;
     if (model.errorAction != 'activity' || model.error == null) return false;
     return model.errorCode != 'invalid';
+  }
+
+  /// Seeds the sample event from the selected hook's event once its copy is
+  /// known, unless the person has already edited the field.
+  void _seedSampleForSelection() {
+    final hook = _selectedHook;
+    if (hook == null) return;
+    _seedSampleFor(hook);
+  }
+
+  void _seedSampleFor(HookInfo hook) {
+    final key = _keyOf(hook);
+    if (_sampleSeededFor == key) return;
+    final untouched =
+        _sampleSeededFor == null || _event.text == _sampleSeedText;
+    _sampleSeededFor = key;
+    if (untouched) {
+      _event.text = _sampleFor(hook.definition.event);
+      _sampleSeedText = _event.text;
+    }
   }
 
   void _clearSelection() {
@@ -178,6 +222,8 @@ class _HooksPaneState extends State<HooksPane> {
 
   void _readActivityAgain() {
     _activityRequested = false;
+    // Let a failed or empty blocked read be retried beside the activity.
+    _blockedRequestedTurn = null;
     _requestActivity();
   }
 
@@ -294,7 +340,7 @@ class _HooksPaneState extends State<HooksPane> {
       _showDraft = false;
       _editorError = null;
     });
-    _event.text = _sampleFor(hook.definition.event);
+    _seedSampleFor(hook);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _paneFocus.requestFocus();
     });
@@ -654,8 +700,12 @@ class _HooksPaneState extends State<HooksPane> {
         return false;
       }
       // An activity read's error belongs to the Activity tab or the blocked
-      // area, never above a healthy hook list.
-      if (model.errorAction == 'activity') return false;
+      // area, never above a healthy hook list. An `invalid` refusal (the turn
+      // exists but is not blocked) keeps its reason above the list so it can
+      // be retried by a refresh.
+      if (model.errorAction == 'activity' && model.errorCode != 'invalid') {
+        return false;
+      }
       return true;
     }
     return false;
@@ -677,10 +727,7 @@ class _HooksPaneState extends State<HooksPane> {
             Text(model.error!, style: e.small.tint(e.muted)),
           ],
           const SizedBox(height: Space.s8),
-          Btn(
-            'Refresh',
-            onTap: model.busy ? null : () => unawaited(model.list()),
-          ),
+          Btn('Refresh', onTap: model.busy ? null : _refreshHooks),
         ],
       );
     }
@@ -692,7 +739,7 @@ class _HooksPaneState extends State<HooksPane> {
             'This agent does not allow hook management from Studio.',
         action: StateAction(
           'Try again',
-          onTap: model.busy ? () {} : () => unawaited(model.list()),
+          onTap: model.busy ? () {} : _refreshHooks,
           enabled: !model.busy,
         ),
       );
@@ -702,7 +749,7 @@ class _HooksPaneState extends State<HooksPane> {
         message: model.error!,
         retry: StateAction(
           'Try again',
-          onTap: model.busy ? () {} : () => unawaited(model.list()),
+          onTap: model.busy ? () {} : _refreshHooks,
           enabled: !model.busy,
         ),
       );
@@ -722,7 +769,7 @@ class _HooksPaneState extends State<HooksPane> {
               'This agent does not allow hook management from Studio.',
           action: StateAction(
             'Try again',
-            onTap: () => unawaited(model.list()),
+            onTap: _refreshHooks,
             enabled: !model.busy,
           ),
         );
@@ -732,7 +779,7 @@ class _HooksPaneState extends State<HooksPane> {
           message: model.error!,
           retry: StateAction(
             'Try again',
-            onTap: () => unawaited(model.list()),
+            onTap: _refreshHooks,
             enabled: !model.busy,
           ),
         );
@@ -743,10 +790,7 @@ class _HooksPaneState extends State<HooksPane> {
     if (all.isEmpty) {
       return StateMessage.empty(
         message: 'No hooks are configured for this agent.',
-        action: StateAction(
-          'Read hooks again',
-          onTap: () => unawaited(model.list()),
-        ),
+        action: StateAction('Read hooks again', onTap: _refreshHooks),
       );
     }
     final needle = _query.trim().toLowerCase();
@@ -1727,7 +1771,7 @@ class _HooksPaneState extends State<HooksPane> {
               Btn('Manage hooks', onTap: _clearSelection),
             ],
           ),
-          if (model.error != null) ...[
+          if (model.error != null && model.errorAction == 'retry') ...[
             const SizedBox(height: Space.s8),
             Text(model.error!, style: e.small.tint(e.err)),
           ],

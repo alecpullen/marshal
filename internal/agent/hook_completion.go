@@ -129,6 +129,7 @@ func capHookFeedback(s string) string {
 func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessage, task *Task, answer, assistantText string, reasoning *schema.Reasoning) ([]schema.ChatMessage, completionOutcome, error) {
 	// Parent cancellation always wins and never becomes a block or a reminder.
 	if err := ctx.Err(); err != nil {
+		_ = r.checkpoint(context.Background(), nil, "cancelled")
 		return messages, completionAccept, err
 	}
 	beforeWrites := r.hookWriteCount()
@@ -167,6 +168,11 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 		r.hookMu.Lock()
 		r.pendingProposal = &p
 		r.hookMu.Unlock()
+		if err := r.checkpoint(ctx, &p, "blocked"); err != nil {
+			// Stay blocked and surface the storage failure instead of losing
+			// the draft or pretending the turn settled.
+			task.Warnings = append(task.Warnings, "warning: hook checkpoint could not be stored: "+redact.Secrets(err.Error()))
+		}
 		task.Status = TaskStatusBlocked
 		task.Summary = ""
 		return messages, completionBlocked, ErrCompletionBlocked
@@ -192,6 +198,9 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 			r.hookMu.Lock()
 			r.pendingProposal = &p
 			r.hookMu.Unlock()
+			if err := r.checkpoint(ctx, &p, "blocked"); err != nil {
+				task.Warnings = append(task.Warnings, "warning: hook checkpoint could not be stored: "+redact.Secrets(err.Error()))
+			}
 			task.Status = TaskStatusBlocked
 			task.Summary = ""
 			return messages, completionBlocked, ErrCompletionBlocked
@@ -203,6 +212,11 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 			return messages, completionAccept, err
 		}
 		r.chargeContinuation(p)
+		// Snapshot the ledger and retained budget at continuation; the
+		// checkpoint stays private while the turn is in flight.
+		if err := r.checkpoint(ctx, &p, "continuing"); err != nil {
+			task.Warnings = append(task.Warnings, "warning: hook checkpoint could not be stored: "+redact.Secrets(err.Error()))
+		}
 		// Native mode has not placed the assistant's own text on the wire yet;
 		// the continuation must follow it, with its reasoning preserved.
 		if strings.TrimSpace(assistantText) != "" {
@@ -227,6 +241,9 @@ func (r *Runner) runCompletion(ctx context.Context, messages []schema.ChatMessag
 	r.hookMu.Lock()
 	r.pendingProposal = nil
 	r.hookMu.Unlock()
+	if err := r.checkpoint(ctx, nil, "accepted"); err != nil {
+		task.Warnings = append(task.Warnings, "warning: hook checkpoint could not be stored: "+redact.Secrets(err.Error()))
+	}
 	if feedback := strings.TrimSpace(p.Report.Feedback); feedback != "" {
 		task.Warnings = append(task.Warnings, feedback)
 		if r.State != nil {

@@ -558,6 +558,15 @@ type Runner struct {
 	// pendingProposal holds the draft a blocked completion kept for retry or
 	// recovery, with its report, state and input. Guarded by hookMu.
 	pendingProposal *proposal
+	// hookTurnID and hookTurnUserMsgID anchor the current turn's hook records
+	// to the originating user message. hookTurnRevision is the last committed
+	// revision of that turn's record. Guarded by hookMu.
+	hookTurnID        string
+	hookTurnUserMsgID int64
+	hookTurnRevision  int64
+	// hookRecoverMu serializes checkpoint writes and a blocked retry for this
+	// runner; a concurrent retry answers busy.
+	hookRecoverMu sync.Mutex
 
 	// TitleManager, when set, is invoked at the start of every user turn to
 	// generate the initial title or re-title when the user explicitly starts
@@ -1758,6 +1767,9 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	// ordered record. Compaction and retry loops never reach this line.
 	r.resetTurnEvidence()
 	r.resetHookTurn()
+	// The hook turn anchor is the user prompt just published above; resetHookTurn
+	// cleared any previous turn's identity, so capture the new one now.
+	r.setHookTurnAnchor()
 
 	// The stale-todo clock starts with the turn, so a list carried in from an
 	// earlier session is judged from now rather than from when it was written.

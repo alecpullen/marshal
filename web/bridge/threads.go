@@ -1802,14 +1802,21 @@ func (s *Server) threadDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// A thread is refused deletion only while an item it submitted is still
 	// open: once every one is closed or discarded it can go (remove-project
-	// R10).
+	// R10). An item the factory cannot read is refused rather than assumed
+	// finished, so work that may still be open keeps its thread.
+	if len(rec.ItemIDs) > 0 && s.factory == nil {
+		writeThreadError(w, errThreadSubmitted)
+		return
+	}
 	for _, itemID := range rec.ItemIDs {
-		if s.factory == nil {
+		item, ierr := s.factory.Get(itemID)
+		if errors.Is(ierr, ErrFactoryNotFound) {
 			continue
 		}
-		item, ierr := s.factory.Get(itemID)
 		if ierr != nil {
-			continue
+			slog.Default().Warn("webbridge: read a thread's submitted item", "thread", id, "item", itemID, "err", ierr)
+			writeThreadError(w, errThreadSubmitted)
+			return
 		}
 		if item.State != "closed" && item.State != "discarded" {
 			writeThreadError(w, errThreadSubmitted)

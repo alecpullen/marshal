@@ -1021,6 +1021,10 @@ func (w *Workspace) AddProject(root string) error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.addProjectLocked(root)
+}
+
+func (w *Workspace) addProjectLocked(root string) error {
 	registered := false
 	for _, p := range w.projects {
 		// Registering a project again keeps the ID it already has: the
@@ -1092,15 +1096,22 @@ func (w *Workspace) AddProject(root string) error {
 
 // RegisterProject lists root as AddProject does, unless a person removed it.
 // A removed root stays removed: using its folder in a terminal must not list
-// it again (remove-project R6).
+// it again (remove-project R6). Roots are compared cleaned, because a removal
+// records the workspace's spelling while a terminal attach or --cwd-root may
+// spell the folder differently.
 func (w *Workspace) RegisterProject(root string) error {
-	w.mu.Lock()
-	_, removed := w.removedProjects[root]
-	w.mu.Unlock()
-	if removed {
-		return nil
+	if !filepath.IsAbs(root) {
+		return w.AddProject(root)
 	}
-	return w.AddProject(root)
+	root = filepath.Clean(root)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for removedRoot := range w.removedProjects {
+		if filepath.Clean(removedRoot) == root {
+			return nil
+		}
+	}
+	return w.addProjectLocked(root)
 }
 
 // ClearRemovedProjectRepo drops repoID from the stored settings of every

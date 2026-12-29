@@ -40,6 +40,11 @@ func gitEnv(askpassBin string, cred Credential) []string {
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
+		// Never take a lock git can do without: the factory reads a
+		// checkout's status while another command writes in it, and a
+		// status refresh taking .git/index would stop that command.
+		// Commands that write still take the locks they need.
+		"GIT_OPTIONAL_LOCKS=0",
 		"PATH=" + os.Getenv("PATH"),
 	}
 	switch cred.Kind {

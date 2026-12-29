@@ -474,6 +474,18 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
   // Recipes, issues and the fleet stream.
   await r.call('recipes', c.recipes);
   await r.call('issues', () => c.issues('repo-1'));
+  await r.call('issuePlans', () => c.issuePlans('project-1'));
+  await r.call(
+    'planIssue',
+    () =>
+        c.planIssue(const IssuePlanRequest(projectID: 'project-1', number: 7)),
+  );
+  await r.call(
+    'dropIssuePlan',
+    () => c.dropIssuePlan(
+      const IssuePlanRequest(projectID: 'project-1', number: 7),
+    ),
+  );
   await r.stream('fleetEvents', c.fleetEvents());
 
   // Pull requests.

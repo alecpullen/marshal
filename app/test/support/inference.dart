@@ -92,12 +92,41 @@ InferenceRouting inferenceRouting({
 
 String _at(DateTime at) => at.toUtc().toIso8601String();
 
+/// One day of a provider's week or month, for a share fixture.
+ProviderDay shareDayFixture({
+  String window = 'week',
+  bool on = true,
+  double share = .15,
+  double room = .15,
+  double today = .15,
+  double later = .11,
+  int daysLeft = 5,
+  int? added,
+  bool? ignored,
+  bool used = true,
+  List<ProviderDayUse>? past,
+}) => ProviderDay(
+  window: window,
+  on: on,
+  share: share,
+  room: room,
+  today: today,
+  later: later,
+  daysLeft: daysLeft,
+  past: past,
+  added: added,
+  ignored: ignored,
+  used: used,
+  until: '2026-12-15T14:00:00Z',
+);
+
 /// The plan readings: Ollama nearly full for the week, Claude's agent at its
 /// limit when [limited], and a provider nothing is routed to.
 ProviderUsageModel inferencePlans(
   DateTime now, {
   double week = .82,
   bool limited = false,
+  ProviderDay? day,
 }) => ProviderUsageModel.fixture(
   now: () => now,
   hosts: [
@@ -110,6 +139,7 @@ ProviderUsageModel inferencePlans(
             plan: 'pro',
             observedAt: _at(now),
             source: 'poll',
+            day: day,
             windows: [
               UsageWindow(
                 label: '5 hours',

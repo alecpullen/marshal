@@ -553,7 +553,7 @@ func TestOCRDriver(t *testing.T) {
 // child sharing the same private state directory waits for the slot, invokes
 // no runner, propagates cancellation, and runs as soon as the first releases.
 func TestTwoReviewsRunOneAfterTheOther(t *testing.T) {
-	probe, perr := ocr.AcquireLease(context.Background(), filepath.Join(t.TempDir(), "probe"))
+	probe, perr := ocr.AcquireLease(context.Background(), filepath.Join(t.TempDir(), "probe"), 1)
 	if perr != nil {
 		if ocr.CodeOf(perr) == ocr.CodeUnsupportedPlatform {
 			t.Skip("advisory file locks unsupported on this platform")
@@ -568,6 +568,8 @@ func TestTwoReviewsRunOneAfterTheOther(t *testing.T) {
 	second := newOCRTestHarness(t, f.cfg, f.project, false)
 	first.host.ocr.leaseDir = leaseDir
 	second.host.ocr.leaseDir = leaseDir
+	first.host.ocr.leaseSlots = 1
+	second.host.ocr.leaseSlots = 1
 	f.addSession(t, first, f.sessionID, f.checkout, interaction.ModeAsk, true)
 	f.addSession(t, second, f.sessionID, f.checkout, interaction.ModeAsk, true)
 
@@ -620,6 +622,71 @@ func TestTwoReviewsRunOneAfterTheOther(t *testing.T) {
 	}
 	if second.runs.Load() != 1 {
 		t.Fatalf("waiting review runner calls = %d, want 1", second.runs.Load())
+	}
+}
+
+// TestTwoReviewsRunTogether proves two reviews on one host get OCR at the same
+// time: with the default slots, two hosts sharing a lease directory both start
+// their runner before either is released.
+func TestTwoReviewsRunTogether(t *testing.T) {
+	probe, perr := ocr.AcquireLease(context.Background(), filepath.Join(t.TempDir(), "probe"), ocr.MaxHostRuns)
+	if perr != nil {
+		if ocr.CodeOf(perr) == ocr.CodeUnsupportedPlatform {
+			t.Skip("advisory file locks unsupported on this platform")
+		}
+		t.Fatalf("lease probe: %v", perr)
+	}
+	_ = probe.Release()
+
+	f := newOCRFixture(t)
+	leaseDir := filepath.Join(t.TempDir(), "ocr")
+	first := newOCRTestHarness(t, f.cfg, f.project, false)
+	second := newOCRTestHarness(t, f.cfg, f.project, false)
+	first.host.ocr.leaseDir = leaseDir
+	second.host.ocr.leaseDir = leaseDir
+	f.addSession(t, first, f.sessionID, f.checkout, interaction.ModeAsk, true)
+	f.addSession(t, second, f.sessionID, f.checkout, interaction.ModeAsk, true)
+
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	blockingRun := func(h *ocrTestHarness) func(context.Context, ocr.Request) (ocr.Result, error) {
+		return func(ctx context.Context, req ocr.Request) (ocr.Result, error) {
+			h.runs.Add(1)
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ocr.Result{State: ocr.StateUnavailable, ReasonCode: ocr.CodeCancelled}, ctx.Err()
+			}
+			return ocr.Result{State: ocr.StateComplete}, nil
+		}
+	}
+	first.host.ocr.run = blockingRun(first)
+	second.host.ocr.run = blockingRun(second)
+
+	errc := make(chan error, 2)
+	for _, h := range []*ocrTestHarness{first, second} {
+		go func(h *ocrTestHarness) {
+			_, err := h.driver[acpwire.MethodSessionOCRReview](context.Background(), ocrReviewParamsJSON(t, f.reviewParams(f.sessionID)))
+			errc <- err
+		}(h)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatalf("only %d of 2 reviews started before either was released", i)
+		}
+	}
+	close(release)
+	for i := 0; i < 2; i++ {
+		if err := <-errc; err != nil {
+			t.Fatalf("review %d: %v", i, err)
+		}
+	}
+	if first.runs.Load() != 1 || second.runs.Load() != 1 {
+		t.Fatalf("runner calls = %d and %d, want 1 each", first.runs.Load(), second.runs.Load())
 	}
 }
 

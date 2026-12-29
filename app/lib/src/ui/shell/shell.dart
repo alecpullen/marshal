@@ -2564,8 +2564,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           state == AppLifecycleState.hidden) {
         _backgrounded = true;
         // The window is hidden: the Marshal page was left when it stopped
-        // being seen (marshal-page P4).
+        // being seen (marshal-page P4). The minute tick stops too, so a hidden
+        // window does not keep stamping the page as fresh.
         _stampMarshal();
+        _marshalSeenPlace = null;
+        _marshalSeenTick?.cancel();
+        _marshalSeenTick = null;
       }
       return;
     }
@@ -2573,6 +2577,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // is dialled when a window is clicked or a tab returned to.
     if (!_backgrounded) return;
     _backgrounded = false;
+    // The Marshal page is on screen again: stamp it and start the tick again.
+    _marshalOn(_place);
     unawaited(_resumed());
   }
 
@@ -3535,8 +3541,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     if (next == null) return false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _place != place) return;
-      setState(() => _place = next);
-      _writeAddress(next, replace: true);
+      _replacePlace(next);
     });
     return true;
   }

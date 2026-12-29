@@ -117,12 +117,33 @@ void main() {
     expect(returning.destination(), const Place.talk(host: 'local', id: 't-1'));
   });
 
-  test('a thread whose host failed to answer opens a new thread', () {
+  test('a thread whose host failed to answer opens a new thread, unless the '
+      'person left it less than 30 minutes ago', () {
     returning.seen(const Place.talk(host: 'local', id: 't-1'));
-    now = base.add(const Duration(minutes: 31));
     threads.failed = const {
       'local': 'The threads on this host could not be read.',
     };
+    expect(returning.destination(), const Place.talk(host: 'local', id: 't-1'));
+
+    now = base.add(const Duration(minutes: 31));
+    expect(returning.destination(), const Place.talk());
+  });
+
+  test('a fresh thread opens while another host answered first and its own is '
+      'still being read', () {
+    returning.seen(const Place.talk(host: 'local', id: 't-1'));
+    threads.list = [(host: 'other', thread: thread('t-2'))];
+    threads.pendingHosts = {'local'};
+    expect(returning.destination(), const Place.talk(host: 'local', id: 't-1'));
+
+    now = base.add(const Duration(minutes: 31));
+    expect(returning.destination(), isNull);
+
+    threads.pendingHosts = {};
+    threads.list = [
+      (host: 'other', thread: thread('t-2')),
+      (host: 'local', thread: thread('t-1')),
+    ];
     expect(returning.destination(), const Place.talk());
   });
 
@@ -138,6 +159,40 @@ void main() {
       write: (key, value) => stored[key] = value,
     );
     expect(again.destination(), const Place.talk());
+  });
+
+  test('a stored Factory watch and a stored new thread are read back', () {
+    stored[marshalLastKey] =
+        '{"host":"local","new":false,"at":"${base.toIso8601String()}"}';
+    var again = MarshalReturn(
+      threads: threads,
+      now: () => now,
+      read: (key) => stored[key],
+      write: (key, value) => stored[key] = value,
+    );
+    expect(again.destination(), const Place.marshal(host: 'local'));
+
+    stored[marshalLastKey] = '{"new":true,"at":"${base.toIso8601String()}"}';
+    again = MarshalReturn(
+      threads: threads,
+      now: () => now,
+      read: (key) => stored[key],
+      write: (key, value) => stored[key] = value,
+    );
+    now = base.add(const Duration(minutes: 10));
+    expect(again.destination(), const Place.talk());
+  });
+
+  test('exactly 30 minutes later is no longer fresh', () {
+    returning.seen(const Place.marshal(host: 'local'));
+    now = base.add(marshalReturnAfter);
+    expect(returning.destination(), const Place.talk());
+  });
+
+  test('a thread documents page remembers its thread', () {
+    returning.seen(const Place.talk(host: 'local', id: 't-1', documents: true));
+    expect(stored[marshalLastKey], contains('"thread":"t-1"'));
+    expect(stored[marshalLastKey], contains('"host":"local"'));
   });
 
   test('seen ignores the list and other places', () {
@@ -169,12 +224,22 @@ class _FakeThreads extends ThreadsModel {
         clientFor: (_) => throw UnimplementedError('no client in this test'),
       );
 
-  List<TalkEntry> list = const [];
+  List<TalkEntry> _list = const [];
+  final Set<String> readHosts = {};
+  List<TalkEntry> get list => _list;
+  set list(List<TalkEntry> value) {
+    _list = value;
+    for (final each in value) {
+      readHosts.add(each.host);
+    }
+  }
+
   bool loadingNow = false;
   Map<String, String> failed = const {};
+  Set<String> pendingHosts = const {};
 
   @override
-  List<TalkEntry> get entries => list;
+  List<TalkEntry> get entries => _list;
 
   @override
   bool get loading => loadingNow;
@@ -183,8 +248,18 @@ class _FakeThreads extends ThreadsModel {
   Map<String, String> get failures => failed;
 
   @override
+  bool read(String host) => readHosts.contains(host);
+
+  @override
+  bool answered(String host) => read(host) || failed.containsKey(host);
+
+  @override
+  bool pending(String host) =>
+      pendingHosts.contains(host) || (loadingNow && !answered(host));
+
+  @override
   TalkEntry? entry(String? host, String id) {
-    for (final each in list) {
+    for (final each in _list) {
       if (each.thread.id == id && (host == null || each.host == host)) {
         return each;
       }

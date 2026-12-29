@@ -255,14 +255,16 @@ class Place {
   /// Back; [host] names the daemon that holds it, and is omitted by a link
   /// that was written without knowing which one answers — the fleet is asked
   /// instead, exactly as a host-less thread link is. Neither is set by the
-  /// sidebar's entry, which opens Factory watch (the Marshal list opens on
-  /// Factory watch).
+  /// sidebar's entry, which opens the bare Marshal place: the last page the
+  /// person was on when it is recent, a new thread otherwise (marshal-page
+  /// P1 to P4).
   const Place.marshal({String? host, String? id})
     : this(PlaceKind.marshal, host: host, id: id);
 
   /// The list of threads as a page of its own (`/marshal/threads`), for a
-  /// window with no room for it beside what is open. Where there is room it is
-  /// the bare place, whose list is already on screen.
+  /// window with no room for it beside what is open. Where there is room it
+  /// opens on what the bare place opens on, since the list is already on
+  /// screen.
   const Place.threads() : this(PlaceKind.marshal, threadList: true);
 
   /// A talk with Marshal (marshal-threads T11): the thread [id] on [host], or

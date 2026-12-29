@@ -583,8 +583,8 @@ func TestRun(t *testing.T) {
 		isolated := t.TempDir()
 		t.Setenv("TMPDIR", isolated)
 		req := helperRunRequest(t, root, base, head, "helper:ok")
-		activeOCRRun.Store(true)
-		defer activeOCRRun.Store(false)
+		activeOCRRuns.Store(int32(MaxHostRuns))
+		defer activeOCRRuns.Store(0)
 		res, err := (&Runner{Deadline: 5 * time.Second}).Run(context.Background(), req)
 		wantCode(t, err, CodeBusy)
 		if res.State != StateUnavailable {

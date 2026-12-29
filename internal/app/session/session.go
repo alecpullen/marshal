@@ -23,6 +23,7 @@ import (
 	"marshal/internal/redact"
 	"marshal/internal/strutil"
 	"marshal/internal/tools/registry"
+	"marshal/internal/trust"
 )
 
 // Session event types (F21). Defined next to the owning service per F19
@@ -259,6 +260,14 @@ type State struct {
 	cancel context.CancelFunc
 
 	mu sync.Mutex
+	// hookSession holds the session-only hook decisions shared within one
+	// session lineage. Lazily allocated on the owning state; a child resolves
+	// it through its owner and never closes it. Guarded by mu.
+	hookSession *trust.HookSession
+	// hookShared records that this child resolves its session-only hook
+	// decisions through its owning state's HookSession rather than its own.
+	// Guarded by mu.
+	hookShared bool
 	// rootMu serializes stale-active-root recovery; see EnsureWorkspaceRoot.
 	// Lock order: rootMu → accessMu (owner) → mu, so nothing may take rootMu
 	// while holding either of the others.
@@ -1196,8 +1205,64 @@ func (s *State) Logger() *slog.Logger {
 
 func (s *State) SetTrusted(trusted bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.trusted = trusted
+	var revoked *trust.HookSession
+	// Revoking trust on the owning state suspends project execution and ends
+	// the session-only hook grants its children resolve through it. Children
+	// hold no pointer of their own, so they simply allocate a fresh session
+	// on the owner afterwards; a child's own trust flag never tears down the
+	// parent's grants.
+	if !trusted && s.interactionOwner == nil && s.hookSession != nil {
+		revoked = s.hookSession
+		s.hookSession = nil
+	}
+	s.mu.Unlock()
+	if revoked != nil {
+		revoked.Close()
+	}
+}
+
+// HookSession returns this session's session-only hook decisions, allocating
+// them on first use. A shared child resolves the owning state's session so no
+// grant is installed on the child and owner revocation cannot leave a stale
+// closed pointer behind.
+func (s *State) HookSession() *trust.HookSession {
+	if owner := s.ownerState(); owner != s {
+		s.mu.Lock()
+		shared := s.hookShared
+		s.mu.Unlock()
+		if shared {
+			return owner.HookSession()
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hookSession == nil {
+		s.hookSession = trust.NewHookSession()
+	}
+	return s.hookSession
+}
+
+// ShareHookSession makes this state use parent's session-only hook decisions
+// so the views and child agents of one session see the same grants. Sharing
+// applies only within the same canonical project and the same session
+// lineage; anything else keeps its own independent decision set. The session
+// is allocated on the lineage owner, and the child never closes it.
+func (s *State) ShareHookSession(parent *State) {
+	if s == nil || parent == nil || s == parent {
+		return
+	}
+	owner := parent.ownerState()
+	if s.ownerState() != owner {
+		return
+	}
+	if trust.Canonicalize(s.WorkingDir) != trust.Canonicalize(parent.WorkingDir) {
+		return
+	}
+	_ = owner.HookSession()
+	s.mu.Lock()
+	s.hookShared = true
+	s.mu.Unlock()
 }
 
 func (s *State) Trusted() bool {

@@ -291,6 +291,48 @@ void main() {
     expect(bridge.stored.providerBudgets!['ollama-cloud']!.turns, 3);
   });
 
+  test('turning a share on keeps the budget\'s other fields', () async {
+    await model.setDailyShare('ollama-cloud', true);
+    expect(bridge.stored.providerBudgets!['ollama-cloud']!.dailyShare, isTrue);
+    expect(bridge.stored.providerBudgets!['ollama-cloud']!.turns, 3);
+    expect(model.dailyShare('ollama-cloud'), isTrue);
+
+    // Turning it off removes the field, and a budget that is then empty.
+    await model.setDailyShare('ollama-cloud', false);
+    expect(bridge.stored.providerBudgets!['ollama-cloud']!.dailyShare, isNull);
+    expect(bridge.stored.providerBudgets!['ollama-cloud']!.turns, 3);
+    await model.setDailyShare('opencode-go', true);
+    await model.setDailyShare('opencode-go', false);
+    expect(bridge.stored.providerBudgets!.containsKey('opencode-go'), isFalse);
+  });
+
+  test('urgent work may go over, unless the host holds it too', () async {
+    expect(model.urgentMayGoOver, isTrue);
+    await model.setUrgentMayGoOver(false);
+    expect(bridge.stored.urgentKeepsShare, isTrue);
+    expect(model.urgentMayGoOver, isFalse);
+    await model.setUrgentMayGoOver(true);
+    expect(bridge.stored.urgentKeepsShare, isFalse);
+    expect(model.urgentMayGoOver, isTrue);
+  });
+
+  test('a share row reads today\'s share used and is tight', () {
+    final usage = inferenceFixture(
+      DateTime.utc(2026, 12, 14, 12),
+      choices: [
+        FactoryPoolChoice(
+          pool: 'factory',
+          tier: 'high',
+          rows: const [FactoryPoolChoiceRow(model: _ollama, state: 'share')],
+        ),
+      ],
+    );
+    addTearDown(usage.dispose);
+    final row = model.rows('high', usage).firstWhere((r) => r.model == _ollama);
+    expect(row.state, 'Today\u2019s share used');
+    expect(row.tight, isTrue);
+  });
+
   test('one shared pool cannot drop this machine from reviews alone', () {
     final shared = orderFixture(
       routing: inferenceRouting(reviewerPool: 'factory'),

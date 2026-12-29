@@ -27,6 +27,7 @@ var fixtureFiles = []string{
 	"factorytranscript.json",
 	"files.json",
 	"finish.json",
+	"hooks.json",
 	"hostlist.json",
 	"inbox.json",
 	"inspect.json",
@@ -480,6 +481,22 @@ var fixtureTypes = map[string]reflect.Type{
 	"CommandResult": reflect.TypeOf(CommandResult{}),
 	"WireDoc":       reflect.TypeOf(WireDoc{}),
 	"WireRow":       reflect.TypeOf(WireRow{}),
+	// hooks.json — hook management, review decisions, and completion recovery
+	// (hooks release, spec §8). The Studio decodes the same bytes with its
+	// generated Dart types, so a field the bridge relays and the Studio reads
+	// cannot drift apart.
+	"HooksRequest":      reflect.TypeOf(HooksRequest{}),
+	"HookSelection":     reflect.TypeOf(HookSelection{}),
+	"HookDefinition":    reflect.TypeOf(HookDefinition{}),
+	"HooksReply":        reflect.TypeOf(HooksReply{}),
+	"HookInfo":          reflect.TypeOf(HookInfo{}),
+	"HookResult":        reflect.TypeOf(HookResult{}),
+	"HookActivity":      reflect.TypeOf(HookActivity{}),
+	"HookTotals":        reflect.TypeOf(HookTotals{}),
+	"HookEvidence":      reflect.TypeOf(HookEvidence{}),
+	"HookCheck":         reflect.TypeOf(HookCheck{}),
+	"BlockedCompletion": reflect.TypeOf(BlockedCompletion{}),
+	"HookTrustDecision": reflect.TypeOf(HookTrustDecision{}),
 }
 
 // TestContractFixturesRoundTrip holds the contract types to the shared

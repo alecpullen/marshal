@@ -24,6 +24,7 @@ const _fixtures = [
   'factoryprogress',
   'factorytranscript',
   'finish',
+  'hooks',
   'inbox',
   'intake',
   'issues',
@@ -480,6 +481,23 @@ final _codecs = <String, _Codec>{
       StatusLinkCreate.fromJson(_object(json)).toJson(),
   'StatusLinkCreated': (json) =>
       StatusLinkCreated.fromJson(_object(json)).toJson(),
+  // hooks.json — hook management, review decisions, and completion recovery
+  // (hooks release, spec §8). The Go half decodes the same bytes into the
+  // bridge's contract types, so the two clients agree on every field.
+  'HooksRequest': (json) => HooksRequest.fromJson(_object(json)).toJson(),
+  'HookSelection': (json) => HookSelection.fromJson(_object(json)).toJson(),
+  'HookDefinition': (json) => HookDefinition.fromJson(_object(json)).toJson(),
+  'HooksReply': (json) => HooksReply.fromJson(_object(json)).toJson(),
+  'HookInfo': (json) => HookInfo.fromJson(_object(json)).toJson(),
+  'HookResult': (json) => HookResult.fromJson(_object(json)).toJson(),
+  'HookActivity': (json) => HookActivity.fromJson(_object(json)).toJson(),
+  'HookTotals': (json) => HookTotals.fromJson(_object(json)).toJson(),
+  'HookEvidence': (json) => HookEvidence.fromJson(_object(json)).toJson(),
+  'HookCheck': (json) => HookCheck.fromJson(_object(json)).toJson(),
+  'BlockedCompletion': (json) =>
+      BlockedCompletion.fromJson(_object(json)).toJson(),
+  'HookTrustDecision': (json) =>
+      HookTrustDecision.fromJson(_object(json)).toJson(),
 };
 
 void main() {

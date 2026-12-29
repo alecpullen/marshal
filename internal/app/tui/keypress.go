@@ -29,6 +29,11 @@ func (m *Model) handleKeypress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 		}
 	}
 
+	// A focused hook block owns left/right/enter/esc for its actions.
+	if mm, cmd, handled := m.handleHookFocusKey(msg); handled {
+		return mm, cmd, true
+	}
+
 	// readlineShortcutAvailable reports whether a key that shadows standard
 	// readline/textarea bindings should be handled globally right now. When
 	// the input has text or the user is editing a command, those keys fall
@@ -111,6 +116,11 @@ func (m *Model) handleKeypress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 		// Nothing else wanted the key: Esc starts browsing the transcript.
 		// It never cancels a turn, busy or idle.
 		m.enterBrowse()
+		return *m, nil, true
+	case "alt+h":
+		// Focus the newest turn's hook block so its retry, view and manage
+		// actions are reachable without a mouse.
+		m.focusLatestHookBlock()
 		return *m, nil, true
 	case "ctrl+o":
 		m.openSettingsBrowser("")

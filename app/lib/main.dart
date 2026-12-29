@@ -2022,8 +2022,14 @@ class _Sections {
           order: models.order,
           host: host,
           state: state,
-          onOpenProject: (root) =>
-              _open?.call(Place(PlaceKind.project, host: host, id: root)),
+          onOpenProject: (root) => _open?.call(
+            Place(
+              PlaceKind.project,
+              host: host,
+              id: root,
+              query: const {'tab': 'defaults'},
+            ),
+          ),
           reachFor: (side, except) => models.factoryStore.defaultReach(
             host,
             side == OrderSide.builds

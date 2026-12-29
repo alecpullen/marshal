@@ -3356,13 +3356,16 @@ void main() {
       turns.first.value,
       'DeepSeek V4.1 Flash on Openscale, default effort',
     );
-    expect(turns.first.reason, 'Normal priority');
+    expect(turns.first.follows, isTrue);
+    expect(turns.first.reason, 'Project default. Normal priority');
   });
 
   test('an item with a chosen model does not follow', () {
     final raw = factoryItem().toJson();
     final config = (raw['draft'] as Map)['config'] as Map;
-    config['implementerFollows'] = false;
+    // The wire omits `false` (omitempty), so the chosen route is named by its
+    // model alone and the missing flag must not read as following.
+    config.remove('implementerFollows');
     config['implementerRouting'] = {
       'model': 'openscale.so/deepseek-v4.1-flash',
       'thinking': 'low',
@@ -3372,6 +3375,7 @@ void main() {
     expect(turns.single.role, RouteRole.implementer);
     expect(turns.single.follows, isFalse);
     expect(turns.single.value, 'DeepSeek V4.1 Flash on Openscale, low effort');
+    expect(turns.single.provider, 'Openscale');
     expect(
       turns.single.reason,
       'Chosen for this item. A new default does not change it.',

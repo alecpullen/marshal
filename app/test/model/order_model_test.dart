@@ -25,6 +25,7 @@ class _Bridge implements Transport {
     'implementerPool': 'factory',
     'reviewerPool': 'reviews',
   };
+  String defaultSource = 'projectFactoryDefaults';
   var defaultsFail = false;
 
   /// The models the host reports, which tests change to offer decision models.
@@ -69,7 +70,7 @@ class _Bridge implements Transport {
           ...inferenceRouting().defaults.values.single.toJson(),
           'fields': {
             for (final e in named.entries)
-              e.key: {'value': e.value, 'source': 'project'},
+              e.key: {'value': e.value, 'source': defaultSource},
           },
         };
       default:
@@ -845,5 +846,23 @@ void main() {
     await model.load();
     expect(model.pools.implementer.map((p) => p.name), ['factory']);
     expect(model.pools.shown?.name, 'factory');
+  });
+
+  test(
+    'a project that only inherits the host defaults is not its own',
+    () async {
+      bridge.defaultSource = 'hostDefaults';
+      await model.load();
+      expect(model.ownDefaults, isEmpty);
+    },
+  );
+
+  test('a change that names no stored group says it was not saved', () async {
+    await model.setDefault(OrderSide.builds, group: 'gone');
+    expect(model.refusal, 'That group does not exist any more.');
+    expect(bridge.writes, isEmpty);
+    await model.acceptBuild('gone', _ollama);
+    expect(model.refusal, startsWith('The provider does not say'));
+    expect(bridge.writes, isEmpty);
   });
 }

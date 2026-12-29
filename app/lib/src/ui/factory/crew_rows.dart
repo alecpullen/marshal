@@ -56,8 +56,7 @@ class _CrewRowsState extends State<CrewRows> {
   @override
   void initState() {
     super.initState();
-    if (!widget.builderOpen) return;
-    _open = _Role.builds;
+    if (widget.builderOpen) _open = _Role.builds;
     unawaited(_load());
   }
 

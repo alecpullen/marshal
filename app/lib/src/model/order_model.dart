@@ -555,13 +555,23 @@ class OrderModel extends ChangeNotifier {
     }
     for (final entry in (_routing?.defaults ?? const {}).entries) {
       for (final field in const ['implementerPool', 'reviewerPool']) {
-        final value = entry.value.fields[field]?.value;
+        final held = entry.value.fields[field];
+        if (!_projectOwned(held)) continue;
+        final value = held?.value;
         if (value is String && names.contains(value.trim())) {
           return '${_projectLabel(entry.key)} uses it';
         }
       }
     }
     return null;
+  }
+
+  /// Whether [field] comes from the project's own defaults rather than the
+  /// host's: a resolved view names the layer each value came from.
+  static bool _projectOwned(FactoryDefaultField? field) {
+    final source = field?.source ?? '';
+    return source == 'projectFactoryDefaults' ||
+        source == 'projectAgentDefaults';
   }
 
   /// Deletes the group, and the pools that draw from it alone.
@@ -619,9 +629,14 @@ class OrderModel extends ChangeNotifier {
     if (current.isEmpty) {
       return const <String, Object?>{};
     }
+    final groups = held.modelGroups ?? const <FactoryModelGroup>[];
+    final found = groups.where((g) => g.name == group).firstOrNull;
+    if (found == null || !found.models.any((m) => m.model == model)) {
+      return const <String, Object?>{};
+    }
     return {
       'modelGroups': [
-        for (final each in held.modelGroups ?? const <FactoryModelGroup>[])
+        for (final each in groups)
           if (each.name == group)
             FactoryModelGroup(
               name: each.name,
@@ -637,7 +652,7 @@ class OrderModel extends ChangeNotifier {
             each.toJson(),
       ],
     };
-  });
+  }, nothing: 'The provider does not say which build this model serves.');
 
   /// Who does [side] by default, from the host's default pool.
   DefaultRole defaultFor(OrderSide side) {
@@ -771,7 +786,7 @@ class OrderModel extends ChangeNotifier {
         ],
         field: poolName,
       };
-    });
+    }, nothing: 'That group does not exist any more.');
   }
 
   /// The projects whose own defaults decide, each with its words.
@@ -789,7 +804,10 @@ class OrderModel extends ChangeNotifier {
         ('builds', 'implementerPool', 'implementerRouting'),
         ('reviews', 'reviewerPool', 'reviewerRouting'),
       ]) {
-        final poolValue = fields[poolField]?.value;
+        final poolFieldValue = fields[poolField];
+        final poolValue = _projectOwned(poolFieldValue)
+            ? poolFieldValue?.value
+            : null;
         final poolName = poolValue is String ? poolValue.trim() : '';
         if (poolName.isNotEmpty) {
           final pool = pools[poolName];
@@ -797,7 +815,9 @@ class OrderModel extends ChangeNotifier {
           parts.add('$label $role');
           continue;
         }
-        final spec = RouteSpec.of(fields[routeField]?.value);
+        final routeFieldValue = fields[routeField];
+        if (!_projectOwned(routeFieldValue)) continue;
+        final spec = RouteSpec.of(routeFieldValue?.value);
         if (spec.agent.isNotEmpty) {
           parts.add('${providerDisplayName('agent:${spec.agent}')} $role');
         } else if (spec.model.isNotEmpty) {
@@ -1612,8 +1632,9 @@ class OrderModel extends ChangeNotifier {
   /// as it was read. A change made against settings someone else has stored
   /// since is not written: they are read again, and [note] says so.
   Future<void> _save(
-    Map<String, Object?> Function(FactoryHostSettings held) change,
-  ) async {
+    Map<String, Object?> Function(FactoryHostSettings held) change, {
+    String? nothing,
+  }) async {
     final client = _client;
     final held = _routing;
     final state = held?.settings;
@@ -1624,9 +1645,16 @@ class OrderModel extends ChangeNotifier {
     refusal = null;
     _notify();
     try {
+      final changed = change(state.settings);
+      if (changed.isEmpty && nothing != null) {
+        refusal = nothing;
+        saving = false;
+        _notify();
+        return;
+      }
       final next = FactoryHostSettings.fromJson({
         ...state.settings.toJson(),
-        ...change(state.settings),
+        ...changed,
       });
       final stored = await client.putFactoryHostSettings(next, state.eTag);
       if (_disposed) return;

@@ -3737,6 +3737,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         root: root,
         host: host,
         build: build,
+        initialTab: switch (place.query['tab']) {
+          'backlog' => 1,
+          'automations' => 2,
+          'defaults' => 3,
+          'health' => 4,
+          _ => 0,
+        },
         marshalAccess: widget.services.marshal.marshalAccessFor,
         backlog: widget.services.factory.backlogFor,
         recallFor: widget.services.factory.recallFor,
@@ -4906,6 +4913,7 @@ class _ProjectPlace extends StatefulWidget {
     this.onOpenAutomations,
     this.onNewWork,
     this.onOpenDraft,
+    this.initialTab = 0,
   });
 
   final String root;
@@ -4945,6 +4953,10 @@ class _ProjectPlace extends StatefulWidget {
   /// composer's Drafts menu opens one (queue spec §6.3). Null leaves the
   /// entry's sheet saying where the draft went.
   final void Function(DraftVersion draft)? onOpenDraft;
+
+  /// The tab the page opens on: Work is 0, Backlog 1, Automations 2,
+  /// Defaults 3, Health 4.
+  final int initialTab;
 
   @override
   State<_ProjectPlace> createState() => _ProjectPlaceState();
@@ -5053,6 +5065,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     ];
     return ProjectPage(
       model: _model,
+      initialTab: widget.initialTab,
       hostLabel: widget.host,
       recallFor: widget.recallFor,
       frictionFor: widget.frictionFor,

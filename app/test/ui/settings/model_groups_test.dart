@@ -121,8 +121,14 @@ class _GroupBridge implements Transport {
         body = {
           ...inferenceRouting().defaults.values.single.toJson(),
           'fields': const {
-            'implementerPool': {'value': 'factory', 'source': 'project'},
-            'reviewerPool': {'value': 'reviews', 'source': 'project'},
+            'implementerPool': {
+              'value': 'factory',
+              'source': 'projectFactoryDefaults',
+            },
+            'reviewerPool': {
+              'value': 'reviews',
+              'source': 'projectFactoryDefaults',
+            },
           },
         };
       case '/api/models/similar':

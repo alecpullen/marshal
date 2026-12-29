@@ -71,6 +71,31 @@ void main() {
       ),
       'A similar name',
     );
+    // The diff is symmetric: the candidate is the plain model, not a variant.
+    expect(
+      matchWords(
+        const ModelMatch(
+          model: 'opencode-go/deepseek-v4.1-flash',
+          match: 'variant',
+          differs: ['fast'],
+        ),
+        'ollama-cloud/deepseek-v4.1-flash-fast',
+      ),
+      'A similar name',
+    );
+    // A build word in the diff that belongs to the asked model is not the
+    // candidate's build.
+    expect(
+      matchWords(
+        const ModelMatch(
+          model: 'ollama-cloud/deepseek-v4.1-flash',
+          match: 'other',
+          differs: ['1214'],
+        ),
+        asked,
+      ),
+      'Another build',
+    );
   });
 
   test('a provider already in the group is not suggested', () {

@@ -6889,6 +6889,14 @@ final screens = <ScreenCase>[
         kind: () => _itemModelScreen(state: kind),
     },
   ),
+  ScreenCase(
+    name: 'work item · who does the work · sheet with a chosen model',
+    ready: () => _itemModelSheetScreen(follows: false, currentThinking: 'low'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _itemModelScreen(state: kind, variant: 'chosen'),
+    },
+  ),
   // The same order with nothing left for a person: no heading and nothing
   // counted, which is the page every item drew before the list existed.
   ScreenCase(
@@ -11979,7 +11987,6 @@ Widget _itemModelScreen({StateKind? state, String variant = 'default'}) {
   final raw = factoryItem(state: 'implementing').toJson();
   final config = (raw['draft'] as Map)['config'] as Map;
   if (variant == 'chosen') {
-    config['implementerFollows'] = false;
     config['implementerRouting'] = {
       'model': 'opencode-go/deepseek-v4.1-flash',
       'thinking': 'low',
@@ -12032,15 +12039,19 @@ Widget _itemModelScreen({StateKind? state, String variant = 'default'}) {
   );
 }
 
-Widget _itemModelSheetScreen() => Opened(
+Widget _itemModelSheetScreen({
+  bool follows = true,
+  String currentThinking = '',
+}) => Opened(
   open: (context) {
     unawaited(
       showItemModelSheet(
         context,
         role: RouteRole.implementer,
-        follows: true,
+        follows: follows,
         defaultWords: 'DeepSeek V4.1 Flash, default effort',
         current: 'opencode-go/deepseek-v4.1-flash',
+        currentThinking: currentThinking,
         models: const [
           ModelChoice(
             ref: 'opencode-go/deepseek-v4.1-flash',

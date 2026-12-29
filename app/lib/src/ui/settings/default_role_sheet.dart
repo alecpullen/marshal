@@ -64,6 +64,7 @@ class _DefaultRoleSheetBodyState extends State<_DefaultRoleSheetBody> {
     } else if (_order.groups.isNotEmpty) {
       _group = _order.groups.first.name;
     }
+    if (!_levels.contains(_thinking)) _thinking = '';
   }
 
   List<ModelChoice> get _choices {

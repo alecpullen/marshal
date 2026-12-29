@@ -40,7 +40,7 @@ class _ModelGroupSheetBodyState extends State<_ModelGroupSheetBody> {
   final _search = TextEditingController();
   late List<FactoryGroupModel> _models = [...?widget.group?.models];
   late bool _shared = widget.group?.inOrder != true;
-  bool _typed = false;
+  late bool _typed = widget.group != null;
   bool _saving = false;
   String? _refusal;
 
@@ -103,7 +103,7 @@ class _ModelGroupSheetBodyState extends State<_ModelGroupSheetBody> {
   }
 
   void _add(String ref, {String build = ''}) {
-    if (_models.any((m) => m.model == ref)) return;
+    if (_held(ref)) return;
     final made = build.isNotEmpty ? build : _buildOf(ref);
     setState(() {
       _models = [
@@ -296,17 +296,48 @@ class _ModelGroupSheetBodyState extends State<_ModelGroupSheetBody> {
                         _order.models,
                       ),
                       model: ref,
-                      why: '',
+                      why: _held(ref)
+                          ? 'This provider already has a model in the group'
+                          : '',
                       action: Btn(
                         'Add',
                         semanticLabel: 'Add $ref',
-                        onTap: _saving ? null : () => _add(ref),
+                        onTap: _saving || _held(ref) ? null : () => _add(ref),
+                        reason: _held(ref)
+                            ? 'This provider already has a model in the group'
+                            : null,
                       ),
                     ),
                   ],
                 ],
               ),
             ),
+        ],
+        if (_models.isNotEmpty) ...[
+          const SizedBox(height: Space.s16),
+          if (_loadingMatches)
+            const StateMessage.loading(lines: 2)
+          else if (_matchesError case final why?)
+            StateMessage.error(
+              message: 'The matches could not be read. $why',
+              retry: StateAction(
+                'Try again',
+                onTap: () => unawaited(_loadMatches(_models.first.model)),
+              ),
+            )
+          else ...[
+            if (likely.isNotEmpty) ...[
+              Label('Likely the same model'),
+              const SizedBox(height: Space.s8),
+              _matchRows(likely),
+              const SizedBox(height: Space.s16),
+            ],
+            if (rest.isNotEmpty) ...[
+              Label('Similar, but not the same'),
+              const SizedBox(height: Space.s8),
+              _matchRows(rest),
+            ],
+          ],
         ],
         const SizedBox(height: Space.s16),
         Label('All models'),
@@ -351,32 +382,6 @@ class _ModelGroupSheetBodyState extends State<_ModelGroupSheetBody> {
                 ],
               ),
             ),
-        ],
-        if (_models.isNotEmpty) ...[
-          const SizedBox(height: Space.s16),
-          if (_loadingMatches)
-            const StateMessage.loading(lines: 2)
-          else if (_matchesError case final why?)
-            StateMessage.error(
-              message: 'The matches could not be read. $why',
-              retry: StateAction(
-                'Try again',
-                onTap: () => unawaited(_loadMatches(_models.first.model)),
-              ),
-            )
-          else ...[
-            if (likely.isNotEmpty) ...[
-              Label('Likely the same model'),
-              const SizedBox(height: Space.s8),
-              _matchRows(likely),
-              const SizedBox(height: Space.s16),
-            ],
-            if (rest.isNotEmpty) ...[
-              Label('Similar, but not the same'),
-              const SizedBox(height: Space.s8),
-              _matchRows(rest),
-            ],
-          ],
         ],
         const SizedBox(height: Space.s16),
         Row(

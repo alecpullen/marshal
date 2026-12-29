@@ -16,6 +16,7 @@ import 'merge_phase.dart';
 import 'stack_merge.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
+import 'model_group_model.dart' show poolWords;
 import 'model_words.dart';
 import 'plan_progress.dart' show PlanTaskStep, planTaskStepsOf;
 import 'provider_words.dart';
@@ -2905,6 +2906,7 @@ class WorkItemTurn {
     this.reason = '',
     this.role = RouteRole.implementer,
     this.follows = true,
+    this.provider = '',
   });
 
   /// "Building" or "Reviewing".
@@ -2921,6 +2923,10 @@ class WorkItemTurn {
 
   /// Whether it follows the default (G6).
   final bool follows;
+
+  /// The provider as a person reads it, empty when none is named (a route
+  /// with no provider or a pool whose provider the review will choose).
+  final String provider;
 }
 
 String _turnEffort(String thinking) =>
@@ -2937,8 +2943,22 @@ String _turnValue(String reference, String thinking) {
 /// Who builds and who reviews [item]: the newest turn a pool admitted, with
 /// the reason recorded for it, else the approved routing. A side with neither
 /// is left out.
-List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
+List<WorkItemTurn> workItemTurnsOf(
+  FactoryItem item,
+  FactoryConfig config, {
+  List<FactoryProviderPool> pools = const [],
+}) {
   final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  String poolWordsOf(String name) {
+    for (final pool in pools) {
+      if (pool.name != name) continue;
+      final groups = pool.groups ?? const <FactoryPoolGroup>[];
+      if (groups.length == 1) return groups.first.name;
+      return poolWords(pool);
+    }
+    return name;
+  }
+
   WorkItemTurn? side(
     String label,
     String kind,
@@ -2951,6 +2971,7 @@ List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
     final found = newestPoolRouteOf(item, kind);
     final spec = RouteSpec.of(routing);
     final String value;
+    var provider = '';
     var reason = '';
     if (found != null) {
       final said = found.reason.trim();
@@ -2958,31 +2979,44 @@ List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
           ? ''
           : '${said[0].toUpperCase()}${said.substring(1)}';
       value = _turnValue(found.route.model, found.route.thinking ?? '');
+      final id = providerOfModel(found.route.model);
+      if (id.isNotEmpty) provider = providerDisplayName(id);
     } else if (spec.agent.isNotEmpty) {
       value = spec.label;
     } else if (spec.model.isNotEmpty) {
       value = _turnValue(spec.model, spec.thinking);
+      final id = providerOfModel(spec.model);
+      if (id.isNotEmpty) provider = providerDisplayName(id);
     } else if (poolName.isNotEmpty) {
       final first = poolRoutes?.firstOrNull;
-      value = first == null
-          ? poolName
-          : '${modelDisplayName(modelName(first.model))}, '
-                '${_turnEffort(first.thinking ?? '')}';
+      if (first == null) {
+        value = poolWordsOf(poolName);
+      } else {
+        value =
+            '${modelDisplayName(modelName(first.model))}, '
+            '${_turnEffort(first.thinking ?? '')}';
+        final id = providerOfModel(first.model);
+        if (id.isNotEmpty) provider = providerDisplayName(id);
+      }
     } else {
       return null;
     }
-    final follows = followsField ?? true;
-    if (followsField != null) {
-      if (!follows) {
-        reason = 'Chosen for this item. A new default does not change it.';
-      } else if (found == null && kind == 'review' && poolName.isNotEmpty) {
-        reason =
-            'Project default. The provider is chosen when the review starts.';
-      } else if (reason.isEmpty) {
-        reason = 'Project default.';
-      } else {
-        reason = 'Project default. $reason';
-      }
+    // A chosen route writes `false` with omitempty, so an absent flag reads
+    // the way FactoryStore.defaultReach reads it: chosen when the config
+    // names a model or agent, or when nothing follows.
+    final follows =
+        followsField ??
+        (found != null ||
+            (spec.model.isEmpty && spec.agent.isEmpty && poolName.isNotEmpty));
+    if (!follows) {
+      reason = 'Chosen for this item. A new default does not change it.';
+    } else if (found == null && kind == 'review' && poolName.isNotEmpty) {
+      reason =
+          'Project default. The provider is chosen when the review starts.';
+    } else if (reason.isEmpty) {
+      reason = 'Project default.';
+    } else {
+      reason = 'Project default. $reason';
     }
     return WorkItemTurn(
       label,
@@ -2990,6 +3024,7 @@ List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
       reason: reason,
       role: role,
       follows: follows,
+      provider: provider,
     );
   }
 
@@ -5011,6 +5046,7 @@ class WorkItemView {
     MergePhase? merge,
     FactorySecondLook? secondLook,
     FactoryItemStatus? Function(String itemID)? statusOf,
+    List<FactoryProviderPool> pools = const [],
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -5069,7 +5105,7 @@ class WorkItemView {
       ),
       spec: approval?.spec ?? item.draft.spec,
       settings: _settings(config, approval, roundLine: roundLineOf(item)),
-      turns: workItemTurnsOf(item, config),
+      turns: workItemTurnsOf(item, config, pools: pools),
       workers: [
         for (final worker in item.workers)
           WorkItemWorker(

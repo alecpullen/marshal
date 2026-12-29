@@ -541,11 +541,18 @@ class FactoryStore extends ChangeNotifier {
     RouteRole role, {
     Set<String> except = const {},
   }) {
+    if (role == RouteRole.followUpReviewer) {
+      throw ArgumentError.value(
+        role,
+        'role',
+        'a follow-up reviewer has no host default role',
+      );
+    }
     var working = 0;
     var waiting = 0;
     var own = 0;
     final statuses = _statuses[host] ?? const <String, FactoryItemStatus>{};
-    const ended = {'draft', 'discarded', 'closed'};
+    const ended = {'draft', 'discarded', 'closed', 'stopped'};
     const atWork = {
       'preparing',
       'implementing',
@@ -597,6 +604,13 @@ class FactoryStore extends ChangeNotifier {
     RouteRole role,
     List<String> ids,
   ) async {
+    if (role == RouteRole.followUpReviewer) {
+      throw ArgumentError.value(
+        role,
+        'role',
+        'a follow-up reviewer has no host default role',
+      );
+    }
     final result = await changeRoutes(
       host,
       FactoryRouteChangeRequest(

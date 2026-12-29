@@ -1634,8 +1634,8 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   ) {
     if (happening.kind != 'working') return happening;
     final role = switch (item.state) {
-      'reviewing' || 'checking' => RouteRole.reviewer,
-      'implementing' || 'repairing' => RouteRole.implementer,
+      'reviewing' => RouteRole.reviewer,
+      'preparing' || 'implementing' || 'repairing' => RouteRole.implementer,
       _ => null,
     };
     if (role == null) return happening;
@@ -1648,8 +1648,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         )
         .firstOrNull;
     if (turn == null) return happening;
-    final match = RegExp(r' on ([^,]+)').firstMatch(turn.value);
-    final provider = match?.group(1)?.trim() ?? '';
+    final provider = turn.provider.trim();
     if (provider.isEmpty) return happening;
     return FactoryOverviewNow(
       kind: happening.kind,
@@ -1665,10 +1664,9 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   /// reason, and *Change* while a route can still change.
   List<Widget> _whoDoesTheWork(BuildContext context, WorkItemView item) {
     final e = Ember.of(context);
+    const fixed = {'draft', 'stopping', 'stopped', 'closed', 'discarded'};
     final canChange =
-        widget.onChangeModel != null &&
-        item.state != 'closed' &&
-        item.state != 'discarded';
+        widget.onChangeModel != null && !fixed.contains(item.state);
     return [
       const Label('Who does the work'),
       const SizedBox(height: Space.s8),

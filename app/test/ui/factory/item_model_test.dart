@@ -31,6 +31,7 @@ void main() {
     WidgetTester tester, {
     bool follows = false,
     String current = '',
+    String currentThinking = '',
     Future<void> Function()? onDefault,
     Future<void> Function(String, String)? onModel,
   }) async {
@@ -46,6 +47,7 @@ void main() {
               follows: follows,
               defaultWords: 'DeepSeek V4.1 Flash, default effort',
               current: current,
+              currentThinking: currentThinking,
               models: _models,
               onDefault: onDefault ?? () async {},
               onModel: onModel ?? (_, _) async {},
@@ -111,6 +113,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('the item moved'), findsOneWidget);
     expect(find.text('Follow the default'), findsOneWidget);
+  });
+
+  testWidgets('changing a chosen model keeps its effort', (tester) async {
+    final sent = <(String, String)>[];
+    await pumpSheet(
+      tester,
+      follows: false,
+      current: 'opencode-go/deepseek-v4.1-flash',
+      currentThinking: 'low',
+      onModel: (model, thinking) async => sent.add((model, thinking)),
+    );
+    await tester.tap(find.text('Change the model'));
+    await tester.pumpAndSettle();
+    expect(sent, [('opencode-go/deepseek-v4.1-flash', 'low')]);
+  });
+
+  testWidgets('re-picking the same model keeps its effort', (tester) async {
+    final sent = <(String, String)>[];
+    await pumpSheet(
+      tester,
+      follows: false,
+      current: 'opencode-go/deepseek-v4.1-flash',
+      currentThinking: 'low',
+      onModel: (model, thinking) async => sent.add((model, thinking)),
+    );
+    await tester.tap(find.text('DeepSeek V4.1 Flash'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('opencode-go/deepseek-v4.1-flash').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change the model'));
+    await tester.pumpAndSettle();
+    expect(sent, [('opencode-go/deepseek-v4.1-flash', 'low')]);
   });
 
   FactoryItem itemWith({

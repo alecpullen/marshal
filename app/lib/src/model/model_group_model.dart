@@ -86,18 +86,76 @@ typedef MatchRow = ({
   String build,
 });
 
+/// The variant words Go's `modelVariantWords` recognises, so a match's own
+/// variant word is read from its name rather than from the symmetric diff.
+const _modelVariantWords = {
+  'fast',
+  'free',
+  'turbo',
+  'abliterated',
+  'uncensored',
+  'preview',
+  'thinking',
+  'fp8',
+  'fp16',
+  'q4',
+  'q8',
+};
+
+List<String> _candidateParts(String model) {
+  const sep = ['-', '_', ':', ' ', '\t'];
+  var id = model;
+  final slash = id.lastIndexOf('/');
+  if (slash >= 0) id = id.substring(slash + 1);
+  id = id.toLowerCase();
+  final fields = <String>[];
+  var start = 0;
+  for (var i = 0; i <= id.length; i++) {
+    if (i == id.length || sep.contains(id[i])) {
+      if (i > start) fields.add(id.substring(start, i));
+      start = i + 1;
+    }
+  }
+  return fields;
+}
+
+bool _isBuildPart(String part) => RegExp(r'^(\d{4}|\d{6,8})$').hasMatch(part);
+
+/// The candidate's own build word: the provider's word when it names one, else
+/// the release number in the model's own id or display name.
+String _candidateBuild(ModelMatch match) {
+  final named = (match.build ?? '').trim();
+  if (named.isNotEmpty) {
+    final fields = _candidateParts(named).where(_isBuildPart).toList();
+    if (fields.isNotEmpty) return fields.last;
+    return named;
+  }
+  for (final source in [match.model, match.name ?? '']) {
+    final builds = _candidateParts(source).where(_isBuildPart).toList();
+    if (builds.isNotEmpty) return builds.last;
+  }
+  return '';
+}
+
+List<String> _candidateVariants(ModelMatch match) {
+  final out = <String>[];
+  for (final source in [match.model, match.name ?? '']) {
+    for (final part in _candidateParts(source)) {
+      if (_modelVariantWords.contains(part) && !out.contains(part)) {
+        out.add(part);
+      }
+    }
+  }
+  return out;
+}
+
 /// Why [match] may be the same model as [asked], in one line.
 String matchWords(ModelMatch match, String asked) {
   final model = match.model;
   final name = (match.name ?? '').trim().isNotEmpty
       ? match.name!.trim()
       : modelDisplayName(modelName(model));
-  final build = (match.build ?? '').trim();
-  final differs = match.differs ?? const <String>[];
-  final shownBuild = build.isNotEmpty
-      ? build
-      : differs.where((part) => RegExp(r'^\d').hasMatch(part)).firstOrNull ??
-            '';
+  final build = _candidateBuild(match);
   switch (match.match) {
     case 'build':
       return 'Same build: the provider calls it '
@@ -105,18 +163,16 @@ String matchWords(ModelMatch match, String asked) {
     case 'name':
       return 'Same name. The provider does not say which build it is';
     case 'other':
-      return shownBuild.isEmpty
-          ? 'Another build'
-          : 'Another build, $shownBuild';
+      return build.isEmpty ? 'Another build' : 'Another build, $build';
     case 'variant':
-      final word = differs
-          .where((part) => !RegExp(r'^\d').hasMatch(part))
-          .join(' ')
-          .trim();
-      final version = word.isEmpty ? 'fast' : word;
+      final variants = _candidateVariants(match);
+      if (variants.isEmpty) {
+        return build.isEmpty ? 'A similar name' : 'Another build, $build';
+      }
+      final word = variants.join(' ');
       return build.isEmpty
-          ? 'The $version version'
-          : 'Build $build, the $version version';
+          ? 'The $word version'
+          : 'Build $build, the $word version';
     case 'near':
       return 'A similar name';
     default:
@@ -141,31 +197,27 @@ List<MatchRow> matchRows(
   final held = {
     for (final model in group.models) providerOfModel(model.model.trim()),
   };
-  final rows = <MatchRow>[];
-  for (final match in matches.matches) {
+  final ranked = <({int rank, int order, MatchRow row})>[];
+  for (final (index, match) in matches.matches.indexed) {
     final provider = providerOfModel(match.model);
     if (provider.isEmpty || held.contains(provider)) continue;
-    rows.add((
-      model: match.model,
-      provider: inferenceProviderName(provider, models),
-      why: matchWords(match, matches.model),
-      likely: match.match == 'build' || match.match == 'name',
-      build: (match.build ?? '').trim(),
+    ranked.add((
+      rank: _matchRank(match.match),
+      order: index,
+      row: (
+        model: match.model,
+        provider: inferenceProviderName(provider, models),
+        why: matchWords(match, matches.model),
+        likely: match.match == 'build' || match.match == 'name',
+        build: (match.build ?? '').trim(),
+      ),
     ));
   }
-  final indexed = rows.indexed.toList()
-    ..sort((a, b) {
-      final rank =
-          _matchRank(
-            matches.matches.firstWhere((m) => m.model == a.$2.model).match,
-          ).compareTo(
-            _matchRank(
-              matches.matches.firstWhere((m) => m.model == b.$2.model).match,
-            ),
-          );
-      return rank != 0 ? rank : a.$1.compareTo(b.$1);
-    });
-  return [for (final (_, row) in indexed) row];
+  ranked.sort((a, b) {
+    final rank = a.rank.compareTo(b.rank);
+    return rank != 0 ? rank : a.order.compareTo(b.order);
+  });
+  return [for (final entry in ranked) entry.row];
 }
 
 /// A pool's name when it draws from one group, or has one model: the group's or

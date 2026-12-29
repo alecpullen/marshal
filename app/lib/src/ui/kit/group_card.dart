@@ -208,11 +208,12 @@ class GroupCard extends StatelessWidget {
                       semanticLabel: 'Keep the build for ${row.provider}',
                       onTap: onKeep == null ? null : () => onKeep!(index),
                     ),
-                    _QuietAction(
-                      'Remove it',
-                      semanticLabel: 'Remove ${row.provider} from the group',
-                      onTap: onRemove == null ? null : () => onRemove!(index),
-                    ),
+                    if (onRemove != null)
+                      _QuietAction(
+                        'Remove it',
+                        semanticLabel: 'Remove ${row.provider} from the group',
+                        onTap: () => onRemove!(index),
+                      ),
                   ],
                 ),
               ],

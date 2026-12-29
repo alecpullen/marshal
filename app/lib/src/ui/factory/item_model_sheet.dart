@@ -14,6 +14,7 @@ Future<void> showItemModelSheet(
   required bool follows,
   required String defaultWords,
   required String current,
+  String currentThinking = '',
   required List<ModelChoice> models,
   required Future<void> Function() onDefault,
   required Future<void> Function(String model, String thinking) onModel,
@@ -26,6 +27,7 @@ Future<void> showItemModelSheet(
       follows: follows,
       defaultWords: defaultWords,
       current: current,
+      currentThinking: currentThinking,
       models: models,
       onDefault: onDefault,
       onModel: onModel,
@@ -39,6 +41,7 @@ class _ItemModelSheetBody extends StatefulWidget {
     required this.follows,
     required this.defaultWords,
     required this.current,
+    required this.currentThinking,
     required this.models,
     required this.onDefault,
     required this.onModel,
@@ -48,6 +51,7 @@ class _ItemModelSheetBody extends StatefulWidget {
   final bool follows;
   final String defaultWords;
   final String current;
+  final String currentThinking;
   final List<ModelChoice> models;
   final Future<void> Function() onDefault;
   final Future<void> Function(String model, String thinking) onModel;
@@ -59,7 +63,7 @@ class _ItemModelSheetBody extends StatefulWidget {
 class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
   late bool _follows = widget.follows;
   late String _model = widget.follows ? '' : widget.current;
-  String _thinking = '';
+  late String _thinking = widget.follows ? '' : widget.currentThinking;
   bool _saving = false;
   String? _refusal;
 
@@ -76,9 +80,10 @@ class _ItemModelSheetBodyState extends State<_ItemModelSheetBody> {
     );
     if (picked == null || picked.isEmpty || !mounted) return;
     setState(() {
+      final same = picked == _model;
       _model = picked;
       final levels = thinkingLevelsFor(widget.models, picked);
-      if (!levels.contains(_thinking)) _thinking = '';
+      if (!same || !levels.contains(_thinking)) _thinking = '';
     });
   }
 

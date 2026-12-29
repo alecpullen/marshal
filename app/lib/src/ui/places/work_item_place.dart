@@ -8,6 +8,8 @@ import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
 import '../../model/factory_usage_model.dart';
 import '../../model/fleet_store.dart' show describeFailure;
+import '../../client/transport.dart' show BridgeFailure;
+import '../../client/contract.g.dart';
 import '../../model/floor_model.dart';
 import '../../model/inbox_model.dart';
 import '../../model/inference_model.dart';
@@ -446,6 +448,10 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       _secondLookKey = reviewKey;
       if (reviewKey.isNotEmpty) unawaited(secondLook.read());
     }
+    // Where a priority's work goes is only said for an item on a host pool,
+    // and only once the host's routing has been read.
+    final routing = StudioScope.maybeOf(context)?.attention.inference
+        ?.routingFor(host);
     final view = WorkItemView.of(
       host,
       item,
@@ -461,6 +467,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       callerState: store.callerStateOf(host),
       merge: store.mergePhaseFor(host, item.id),
       secondLook: secondLook?.value,
+      pools: routing?.settings?.settings.providerPools ?? const [],
     );
     // Who is asking decides what a held item offers (factory hold D18).
     if (item.hold != null && store.callerStateOf(host) == CallerState.loading) {
@@ -487,10 +494,6 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
                 ? relativeAge(usageReadAt, widget.now ?? DateTime.now())
                 : null,
           );
-    // Where a priority's work goes is only said for an item on a host pool,
-    // and only once the host's routing has been read.
-    final routing = StudioScope.maybeOf(context)?.attention.inference
-        ?.routingFor(host);
     final words = priorityOrderWords(routing, view.ordersPool);
     final orderOf = words == null
         ? null
@@ -833,28 +836,33 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     final config = item.approvals.isEmpty
         ? item.draft.config
         : item.approvals.last.config;
-    final spec = RouteSpec.of(
-      role == RouteRole.implementer
-          ? config.implementerRouting
-          : config.reviewerRouting,
-    );
+    final spec = RouteSpec.of(switch (role) {
+      RouteRole.implementer => config.implementerRouting,
+      RouteRole.reviewer => config.reviewerRouting,
+      RouteRole.followUpReviewer => config.followUpReviewerRouting,
+    });
     final routing = StudioScope.maybeOf(context)?.attention.inference
         ?.routingFor(host);
     await showItemModelSheet(
       context,
       role: role,
       follows: follows,
-      defaultWords: _defaultWordsFor(routing, role),
+      defaultWords: _defaultWordsFor(routing, role, view.projectRoot),
       current: spec.model,
+      currentThinking: spec.thinking,
       models: _models,
       onDefault: () async {
         final report = await widget.factory.followDefault(host, role, [
           view.id,
         ]);
         if (report.refused > 0) {
-          throw Exception(
+          throw BridgeFailure(
+            0,
             report.refusals.firstOrNull?.reason ?? 'The bridge refused it',
           );
+        }
+        if (report.skipped > 0) {
+          throw BridgeFailure(0, 'This item cannot take a route change now.');
         }
         await widget.factory.refresh(host);
       },
@@ -869,33 +877,70 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
     );
   }
 
-  /// The host default for [role] in words, as the item sheet names it.
-  String _defaultWordsFor(InferenceRouting? routing, RouteRole role) {
+  /// The default for [role] in words, as the item sheet names it: the
+  /// project's own default when it has one (G5), else the host's.
+  String _defaultWordsFor(
+    InferenceRouting? routing,
+    RouteRole role,
+    String root,
+  ) {
+    const unset = 'Not set. Each project says who.';
+    if (role == RouteRole.followUpReviewer) return unset;
     final settings = routing?.settings?.settings;
-    if (settings == null) return 'Not set. Each project says who.';
-    final name =
-        ((role == RouteRole.implementer
-                    ? settings.defaultImplementerPool
-                    : settings.defaultReviewerPool) ??
-                '')
-            .trim();
-    if (name.isEmpty) return 'Not set. Each project says who.';
-    final pool = (settings.providerPools ?? const [])
+    final fields = root.isEmpty ? null : routing?.defaults[root]?.fields;
+    bool own(FactoryDefaultField? field) {
+      final source = field?.source ?? '';
+      return source == 'projectFactoryDefaults' ||
+          source == 'projectAgentDefaults';
+    }
+
+    final poolField = role == RouteRole.implementer
+        ? 'implementerPool'
+        : 'reviewerPool';
+    final routeField = role == RouteRole.implementer
+        ? 'implementerRouting'
+        : 'reviewerRouting';
+    final projectPool = fields?[poolField];
+    var name = own(projectPool) && projectPool?.value is String
+        ? (projectPool!.value as String).trim()
+        : '';
+    if (name.isEmpty) {
+      final projectRoute = fields?[routeField];
+      if (own(projectRoute)) {
+        final spec = RouteSpec.of(projectRoute?.value);
+        if (spec.agent.isNotEmpty) return spec.label;
+        if (spec.model.isNotEmpty) {
+          return '${modelDisplayName(modelName(spec.model))}, '
+              '${_effortWords(spec.thinking)}';
+        }
+      }
+    }
+    if (name.isEmpty && settings != null) {
+      name =
+          ((role == RouteRole.implementer
+                      ? settings.defaultImplementerPool
+                      : settings.defaultReviewerPool) ??
+                  '')
+              .trim();
+    }
+    if (name.isEmpty) return unset;
+    final pool = (settings?.providerPools ?? const <FactoryProviderPool>[])
         .where((p) => p.name == name)
         .firstOrNull;
     if (pool == null) return name;
-    String effort(String? level) =>
-        level == null || level.isEmpty ? 'default effort' : '$level effort';
-    final groups = pool.groups ?? const [];
+    final groups = pool.groups ?? const <FactoryPoolGroup>[];
     if (groups.length == 1) {
-      return '${groups.first.name}, ${effort(groups.first.thinking)}';
+      return '${groups.first.name}, ${_effortWords(groups.first.thinking ?? '')}';
     }
     if (groups.isEmpty && pool.routes.length == 1) {
       return '${modelDisplayName(modelName(pool.routes.first.model))}, '
-          '${effort(pool.routes.first.thinking)}';
+          '${_effortWords(pool.routes.first.thinking ?? '')}';
     }
     return name;
   }
+
+  static String _effortWords(String? level) =>
+      level == null || level.isEmpty ? 'default effort' : '$level effort';
 
   /// Applies one choice about today's share and reads the item's status again.
   Future<String?> _share(

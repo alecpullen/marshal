@@ -312,6 +312,47 @@ func TestHookExamples(t *testing.T) {
 	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision == "block" {
 		t.Fatalf("normal protected patch was blocked: code %d reply %+v", code, reply)
 	}
+	// A quoted unified-diff header names the same file as the writer edits.
+	quotedPatchEvent := writeHookExampleEvent(t, t.TempDir(), "protected-quoted-patch", map[string]any{
+		"event": "pre_tool_use", "tool_name": "file.write_patch",
+		"args": map[string]any{"patch": "--- \"a/.marshal/config.toml\"\n+++ \"b/.marshal/config.toml\"\n@@ -1 +1 @@\n-old\n+new\n"},
+	})
+	reply, code, _ = hookExampleReply(t, bin, root, env,
+		"test", "project:protect-config", "--event-file", quotedPatchEvent)
+	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision != "block" {
+		t.Fatalf("quoted protected patch test = code %d reply %+v", code, reply)
+	}
+	// An absolute path contained in the workspace is accepted and checked;
+	// one outside the workspace is refused.
+	absProtectedEvent := writeHookExampleEvent(t, t.TempDir(), "protected-abs", map[string]any{
+		"event": "pre_tool_use", "tool_name": "file.write",
+		"args": map[string]any{"path": filepath.Join(root, ".marshal", "config.toml")},
+	})
+	reply, code, _ = hookExampleReply(t, bin, root, env,
+		"test", "project:protect-config", "--event-file", absProtectedEvent)
+	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision != "block" {
+		t.Fatalf("absolute protected path test = code %d reply %+v", code, reply)
+	}
+	absNormalEvent := writeHookExampleEvent(t, t.TempDir(), "generated-abs-ok", map[string]any{
+		"event": "pre_tool_use", "tool_name": "file.write",
+		"args": map[string]any{"path": filepath.Join(root, "internal", "app", "main.go")},
+	})
+	reply, code, _ = hookExampleReply(t, bin, root, env,
+		"test", "project:deny-generated", "--event-file", absNormalEvent)
+	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision == "block" {
+		t.Fatalf("absolute in-workspace path was blocked: code %d reply %+v", code, reply)
+	}
+	// A removed SQL/Lua comment ("-- generated") looks like a "---" header
+	// inside a hunk; it is body content, not a target path.
+	commentPatchEvent := writeHookExampleEvent(t, t.TempDir(), "generated-comment-patch", map[string]any{
+		"event": "pre_tool_use", "tool_name": "file.write_patch",
+		"args": map[string]any{"patch": "--- a/internal/app/query.sql\n+++ b/internal/app/query.sql\n@@ -1,2 +1,1 @@\n--- generated\n select 1;\n"},
+	})
+	reply, code, _ = hookExampleReply(t, bin, root, env,
+		"test", "project:deny-generated", "--event-file", commentPatchEvent)
+	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision == "block" {
+		t.Fatalf("comment body line was treated as a target path: code %d reply %+v", code, reply)
+	}
 	// The scripts themselves refuse a symlink that resolves outside the
 	// workspace, even when the path is otherwise inside it.
 	outside := t.TempDir()

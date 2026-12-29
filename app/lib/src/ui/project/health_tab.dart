@@ -465,7 +465,10 @@ class _TrustReviewState extends State<_TrustReview> {
       final selections = <HookSelection>[];
       for (final hook in byKey.values) {
         final selected = _hooksEnabled && _selected.contains(_key(hook));
-        if (!selected && _keepsApproval(hook)) continue;
+        // When the hook list was never shown (master switch off), an unchanged
+        // approval keeps its stored consent. Once the list is shown, an
+        // unchecked approved hook is a deliberate decline and must revoke it.
+        if (!_hooksEnabled && _keepsApproval(hook)) continue;
         selections.add(
           HookSelection(
             source: hook.source,
@@ -573,7 +576,9 @@ class _TrustReviewState extends State<_TrustReview> {
               'Hook review unavailable: '
               '${placeholders.map((h) {
                 final reason = (h.reason ?? '').trim();
-                return reason.isEmpty ? '$h' : reason;
+                if (reason.isNotEmpty) return reason;
+                final name = _name(h).trim();
+                return name.isEmpty ? 'Unnamed hook' : name;
               }).join(' · ')}',
               style: e.small.tint(e.warn),
             ),
@@ -585,7 +590,17 @@ class _TrustReviewState extends State<_TrustReview> {
               chosen: _hooksEnabled ? const {0} : const <int>{},
               onChoose: busy
                   ? null
-                  : (_) => setState(() => _hooksEnabled = !_hooksEnabled),
+                  : (_) => setState(() {
+                      _hooksEnabled = !_hooksEnabled;
+                      if (_hooksEnabled) {
+                        // Show stored approvals as chosen, so leaving one
+                        // unticked is read as a decline rather than silently
+                        // keeping consent the owner no longer sees.
+                        for (final hook in reviewable) {
+                          if (_keepsApproval(hook)) _selected.add(_key(hook));
+                        }
+                      }
+                    }),
               options: [
                 const OptionItem(
                   "Enable this project's executable hooks",

@@ -255,6 +255,8 @@ interpreter, timeout or malformed reply refuses the write instead of failing
 open. They use `data_access = "full"` because a `file.write_patch` payload
 carries its target paths in the patch body, which `summary` access does not
 include; both scripts parse `File:` headers and unified-diff `---`/`+++` paths
+(tracking hunk bodies so removed comment lines are not read as headers, and
+unwrapping quoted paths), accept absolute paths contained in the workspace,
 and refuse a write whose target cannot be resolved. The notification marker
 goes to `$HOME/.local/state/marshal/` rather than the workspace, because a
 `turn_end` write inside the workspace would make its own draft stale.

@@ -291,6 +291,21 @@ func TestMatchHooks(t *testing.T) {
 	if ok, _ := Match(pre("file.write_patch|shell.run", nil, nil), Input{Event: EventPreToolUse, ToolName: "shell.run"}); !ok {
 		t.Fatal("per-alternative matcher did not match")
 	}
+	// A wildcard written for the retired spelling keeps matching the new
+	// operation, and a wildcard for the new spelling matches an envelope
+	// patch call.
+	if ok, reason := Match(pre("file.write_*", nil, nil), Input{Event: EventPreToolUse, ToolName: "file.edit"}); !ok {
+		t.Fatalf("retired-spelling wildcard did not match file.edit: %s", reason)
+	}
+	if ok, reason := Match(pre("file.edit*", nil, nil), Input{Event: EventPreToolUse, ToolName: "file.write_patch"}); !ok {
+		t.Fatalf("new-spelling wildcard did not match file.write_patch: %s", reason)
+	}
+	if ok, reason := Match(pre("*write_patch", nil, nil), Input{Event: EventPreToolUse, ToolName: "file.edit"}); !ok {
+		t.Fatalf("retired-spelling wildcard did not match file.edit: %s", reason)
+	}
+	if ok, _ := Match(pre("file.write_*", nil, nil), Input{Event: EventPreToolUse, ToolName: "shell.run"}); ok {
+		t.Fatal("retired-spelling wildcard matched an unrelated tool")
+	}
 
 	// Zero-depth **.
 	e := pre("", []string{"**/*.go"}, nil)

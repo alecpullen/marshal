@@ -315,8 +315,22 @@ func (e *Embedded) applyTrustWithHooks(ctx context.Context, decision trust.Decis
 
 // Resume closes the current runtime; the next Start opens sessionID.
 func (e *Embedded) Resume(sessionID string) {
-	_ = e.rt.Close(context.Background())
-	e.rt = nil
+	// Session-only hook grants belong to one conversation: resuming a
+	// different session starts a fresh set, so approvals recorded for one
+	// conversation cannot authorise executable hooks in an unrelated one.
+	// Resuming the same session keeps them.
+	current := ""
+	if e.rt != nil {
+		current = e.rt.SessionID
+		_ = e.rt.Close(context.Background())
+		e.rt = nil
+	}
+	if current != sessionID {
+		if e.hookSession != nil {
+			e.hookSession.Close()
+		}
+		e.hookSession = trust.NewHookSession()
+	}
 	e.opts.sessionID = ""
 	e.opts.existingSessionID = sessionID
 }
@@ -395,6 +409,10 @@ func (e *Embedded) Close(ctx context.Context) error {
 		defer cancel()
 		err = errors.Join(err, e.created.Close(closeCtx))
 		e.created = nil
+	}
+	if e.hookSession != nil {
+		e.hookSession.Close()
+		e.hookSession = nil
 	}
 	return err
 }

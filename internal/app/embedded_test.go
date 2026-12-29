@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,39 @@ func TestEmbeddedKeepsSessionHookDecisionsAcrossReload(t *testing.T) {
 	got, ok := rt.State.HookSession().Lookup(key)
 	if !ok || !got.Approved || got.Fingerprint != "fp" {
 		t.Fatalf("session hook decision lost across runtime replacement: %+v (present %v)", got, ok)
+	}
+
+	// Revoking trust on the runtime drops the adopted pointer without closing
+	// the embedded set: the next Start still adopts the same live set.
+	rt.State.SetTrusted(false)
+	if err := embedded.hookSession.Decide(map[trust.HookKey]trust.HookReview{
+		key: {Fingerprint: "fp", Approved: true},
+	}); err != nil {
+		t.Fatalf("trust revocation closed the embedded hook session: %v", err)
+	}
+	embedded.Resume(rt.SessionID)
+	rt, err = embedded.Start(ctx)
+	if err != nil {
+		t.Fatalf("Start after trust revocation: %v", err)
+	}
+	if got, ok := rt.State.HookSession().Lookup(key); !ok || !got.Approved {
+		t.Fatalf("session hook decision lost across trust revocation: %+v (present %v)", got, ok)
+	}
+
+	// Opening a different conversation starts a fresh session-only set, so
+	// one conversation's grants cannot authorise hooks in another.
+	previous := embedded.hookSession
+	embedded.Resume("other-session")
+	if embedded.hookSession == previous {
+		t.Fatal("Resume of another session kept the previous session's hook decisions")
+	}
+	if err := previous.Decide(map[trust.HookKey]trust.HookReview{
+		key: {Fingerprint: "fp", Approved: true},
+	}); !errors.Is(err, trust.ErrHookSessionClosed) {
+		t.Fatalf("previous session hook set was not closed: %v", err)
+	}
+	if got, ok := embedded.hookSession.Lookup(key); ok {
+		t.Fatalf("session hook decision leaked into another conversation: %+v", got)
 	}
 
 	// A cancelled trust request must not record its selections, matching the

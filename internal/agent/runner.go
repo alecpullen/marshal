@@ -1142,8 +1142,13 @@ func (r *Runner) copyReloadable(other *Runner) {
 	r.HooksDisabled = other.HooksDisabled
 	// Carry the shared route-gate cell so the engine closure the rebuilt
 	// runner carries reads the preference the live runner records each turn.
+	// A rebuild captures the current turn's recorded preference; keep it
+	// rather than letting the rebuilt runner's empty cell clear it.
 	r.hookMu.Lock()
 	if other.legacyRouteGate != nil {
+		if r.legacyRouteGate != nil {
+			other.legacyRouteGate.set(r.legacyRouteGate.get())
+		}
 		r.legacyRouteGate = other.legacyRouteGate
 	}
 	r.hookMu.Unlock()

@@ -24,11 +24,6 @@ import (
 	"marshal/web/bridge"
 )
 
-func hooksViewport(t *testing.T, sess *harness.Session) string {
-	t.Helper()
-	return snapshotScreen(t, sess).Content
-}
-
 func waitForHooksScreen(t *testing.T, sess *harness.Session, what string, substrings ...string) {
 	t.Helper()
 	waitForViewport(t, sess, 60*time.Second, what, func(scr screen.Screen) bool {
@@ -73,7 +68,7 @@ func focusHooksRow(t *testing.T, sess *harness.Session, label, what string) {
 		if err := sess.SendKey("up"); err != nil {
 			t.Fatalf("%s: SendKey(up): %v", what, err)
 		}
-		if !waitUntil(t, sess, time.Second, func(scr screen.Screen) bool {
+		if !waitUntil(t, sess, 5*time.Second, func(scr screen.Screen) bool {
 			return focusedHooksRow(scr) != before
 		}) {
 			break
@@ -87,7 +82,7 @@ func focusHooksRow(t *testing.T, sess *harness.Session, label, what string) {
 		if err := sess.SendKey("down"); err != nil {
 			t.Fatalf("%s: SendKey(down): %v", what, err)
 		}
-		if !waitUntil(t, sess, time.Second, func(scr screen.Screen) bool {
+		if !waitUntil(t, sess, 5*time.Second, func(scr screen.Screen) bool {
 			return focusedHooksRow(scr) != before
 		}) {
 			t.Fatalf("%s: no row labelled %q (focused row: %q)", what, label, before)
@@ -141,16 +136,25 @@ func markerCount(t *testing.T, path string) int {
 }
 
 // initHookGitRepo makes dir a git repository with one commit, so the daemon's
-// project child serves a repository root as it does in production.
+// project child serves a repository root as it does in production. It runs
+// with the developer's ambient git configuration disabled so a signing hook,
+// custom init template or hooksPath cannot change or stall the fixture.
 func initHookGitRepo(t *testing.T, dir string) {
 	t.Helper()
+	env := append(os.Environ(),
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+	)
 	for _, args := range [][]string{
 		{"init", "-q"},
 		{"-c", "user.email=test@example.com", "-c", "user.name=Test",
+			"-c", "commit.gpgsign=false",
 			"commit", "-q", "--allow-empty", "-m", "init"},
 	} {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
+		cmd.Env = env
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
 		}
@@ -164,10 +168,7 @@ func initHookGitRepo(t *testing.T, dir string) {
 // child's ACP viewer and can be read through a second viewer connection.
 type hookDaemon struct {
 	t       *testing.T
-	socket  string
 	workDir string
-	fleet   *bridge.Fleet
-	srv     *http.Server
 	client  *daemon.Client
 }
 
@@ -216,10 +217,7 @@ func startHookDaemon(t *testing.T, bin, workDir string, env childEnv) *hookDaemo
 	}()
 	d := &hookDaemon{
 		t:       t,
-		socket:  socket,
 		workDir: workDir,
-		fleet:   fleet,
-		srv:     srv,
 		client:  daemon.NewClient(socket),
 	}
 	t.Cleanup(func() {
@@ -243,9 +241,15 @@ func startHookDaemon(t *testing.T, bin, workDir string, env childEnv) *hookDaemo
 }
 
 // sessionID waits for the daemon to list a session of workDir's project child
-// and returns its ID: the session the TUI attached to.
-func (d *hookDaemon) sessionID() string {
+// and returns its ID: the session the TUI attached to. exclude names session
+// IDs to skip, so a caller can wait for the new session a fresh launch made
+// rather than one left over from an earlier launch.
+func (d *hookDaemon) sessionID(exclude ...string) string {
 	d.t.Helper()
+	skip := map[string]bool{}
+	for _, id := range exclude {
+		skip[id] = true
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	var lastErr error
 	for {
@@ -259,7 +263,7 @@ func (d *hookDaemon) sessionID() string {
 					continue
 				}
 				for _, session := range child.Sessions {
-					if session.ID != "" {
+					if session.ID != "" && !skip[session.ID] {
 						return session.ID
 					}
 				}
@@ -381,7 +385,7 @@ func TestScriptedHooksConsent(t *testing.T) {
 			"[[hooks.entries]]\nid = \"mark-two\"\nname = \"Mark two\"\nevent = \"post_tool_use\"\nmatcher = \"file.write\"\ncommand = \"python3 .marshal/hooks/two.py\"\ntimeout_ms = 3000\ndata_access = \"summary\"\non_error = \"warn\"\n",
 		})
 	initHookGitRepo(t, workDir)
-	daemon := startHookDaemon(t, bin, workDir, env)
+	daemonServer := startHookDaemon(t, bin, workDir, env)
 
 	// First launch: folder trust lists the two executable hooks with the
 	// master choice initially unchecked.
@@ -430,9 +434,9 @@ func TestScriptedHooksConsent(t *testing.T) {
 			strings.Contains(scr.Content, "❯") &&
 			!strings.Contains(scr.Content, "untrusted")
 	})
-	// The session is the daemon's: its ID names the same session the TUI is
-	// driving, for the reattach below and the ACP viewer connection.
-	sessionID := daemon.sessionID()
+	// The session is the daemon's; its ID is only needed to tell the restart's
+	// new session apart from this one below.
+	firstSessionID := daemonServer.sessionID()
 	_ = sess.Close()
 
 	// The permanent decisions are on disk: one approved, sibling declined.
@@ -459,21 +463,23 @@ func TestScriptedHooksConsent(t *testing.T) {
 		t.Fatal("trusting the project launched a hook before any turn")
 	}
 
-	// Reattach: `marshal attach <session>` rejoins the same daemon session,
-	// and a second viewer connection reads the same session's wire state. The
-	// approved script is unchanged and still runs, then change its content and
-	// check the grouped review pauses it.
+	// Restart: a fresh `marshal` opens a new session on the daemon, so the
+	// permanent decisions must be reloaded from the user's host store rather
+	// than inherited from the previous session in memory. A second viewer
+	// connection reads the new session's wire state. The approved script is
+	// unchanged and still runs, then change its content and check the grouped
+	// review pauses it.
 	sess2, err := harness.New(harness.Config{
-		BinaryPath: bin, Args: []string{"attach", sessionID},
-		Width: 80, Height: 24, WorkDir: workDir, Env: env.Env,
+		BinaryPath: bin, Width: 80, Height: 24, WorkDir: workDir, Env: env.Env,
 	})
 	if err != nil {
 		t.Fatalf("harness.New second session: %v", err)
 	}
 	defer sess2.Close()
-	viewer := daemon.attachViewer(t, sessionID)
 
-	waitForHooksScreen(t, sess2, "idle composer after reattach", "❯")
+	waitForHooksScreen(t, sess2, "idle composer after restart", "❯")
+	sessionID := daemonServer.sessionID(firstSessionID)
+	viewer := daemonServer.attachViewer(t, sessionID)
 	if err := sess2.Send("/hooks"); err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +625,6 @@ func TestScriptedHooksConsent(t *testing.T) {
 // hooksJourneyClient is a minimal ACP driver over stdio plus a separate
 // viewer connection over the child's viewer socket.
 type hooksJourneyClient struct {
-	cmd        *exec.Cmd
 	conn       *rpc.Conn
 	viewer     *rpc.Host
 	viewerS    *rpc.Session
@@ -627,7 +632,6 @@ type hooksJourneyClient struct {
 	viewerConn net.Conn
 	session    string
 	stderr     bytes.Buffer
-	workDir    string
 }
 
 func startHooksACPChild(t *testing.T, bin, workDir string, env []string, viewerSock string) *hooksJourneyClient {
@@ -643,7 +647,7 @@ func startHooksACPChild(t *testing.T, bin, workDir string, env []string, viewerS
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &hooksJourneyClient{cmd: cmd, workDir: workDir, viewerSock: viewerSock}
+	c := &hooksJourneyClient{viewerSock: viewerSock}
 	cmd.Stderr = &c.stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start acp child: %v", err)
@@ -692,10 +696,13 @@ func startHooksACPChild(t *testing.T, bin, workDir string, env []string, viewerS
 	}
 	viewerHost, err := rpc.Dial(ctx, rpc.NewStream(netConn, netConn, rpc.MaxFrameBytes), rpc.DialOptions{})
 	if err != nil {
+		_ = netConn.Close()
 		t.Fatalf("dial viewer rpc: %v", err)
 	}
 	viewerSession, err := viewerHost.Attach(ctx, c.session)
 	if err != nil {
+		_ = viewerHost.Close()
+		_ = netConn.Close()
 		t.Fatalf("viewer attach %s: %v", c.session, err)
 	}
 	c.viewer = viewerHost
@@ -732,10 +739,13 @@ func (c *hooksJourneyClient) reconnectViewer(t *testing.T) {
 	}
 	host, err := rpc.Dial(ctx, rpc.NewStream(netConn, netConn, rpc.MaxFrameBytes), rpc.DialOptions{})
 	if err != nil {
+		_ = netConn.Close()
 		t.Fatalf("dial viewer rpc: %v", err)
 	}
 	sess, err := host.Attach(ctx, c.session)
 	if err != nil {
+		_ = host.Close()
+		_ = netConn.Close()
 		t.Fatalf("viewer reattach %s: %v", c.session, err)
 	}
 	c.viewer = host

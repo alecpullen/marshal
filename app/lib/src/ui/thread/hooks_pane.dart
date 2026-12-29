@@ -41,7 +41,7 @@ class _HooksPaneState extends State<HooksPane> {
   bool _activityTab = false;
   bool _activityRequested = false;
   bool _activityDeferred = false;
-  bool _blockedRequested = false;
+  String? _blockedRequestedTurn;
   String? _sampleKey;
   ({String? source, String? id})? _pendingOpen;
   bool _editing = false;
@@ -93,7 +93,7 @@ class _HooksPaneState extends State<HooksPane> {
       _activityTab = false;
       _activityRequested = false;
       _activityDeferred = false;
-      _blockedRequested = false;
+      _blockedRequestedTurn = null;
       _editing = false;
       _confirmTest = false;
       _showDraft = false;
@@ -120,11 +120,37 @@ class _HooksPaneState extends State<HooksPane> {
   }
 
   void _maybeLoadBlocked() {
-    if (_blockedRequested || _model.busy) return;
+    if (_model.busy) return;
     final turn = (_model.blockedTurnID ?? '').trim();
     if (turn.isEmpty || _model.blockedCompletion != null) return;
-    _blockedRequested = true;
-    unawaited(_model.loadActivity(turnID: turn));
+    if (_blockedRequestedTurn == turn) return;
+    _blockedRequestedTurn = turn;
+    unawaited(_readBlockedTurn(turn));
+  }
+
+  /// Reads the blocked turn once. A turn the session no longer retains
+  /// (`invalid`) means no blocked completion, not a page-level error.
+  Future<void> _readBlockedTurn(String turn) async {
+    await _model.loadActivity(turnID: turn);
+    if (!mounted) return;
+    _model.clearActivityInvalid();
+  }
+
+  /// Retries a failed automatic read of the blocked turn. The latch is keyed
+  /// on the turn id, so clearing it re-reads only that turn.
+  void _retryBlockedRead() {
+    _blockedRequestedTurn = null;
+    _maybeLoadBlocked();
+  }
+
+  /// True when the automatic blocked-turn read failed and the pane must show
+  /// its error in the blocked area rather than over the whole list.
+  bool get _blockedReadFailed {
+    final model = _model;
+    final turn = (model.blockedTurnID ?? '').trim();
+    if (turn.isEmpty || model.blockedCompletion != null) return false;
+    if (model.errorAction != 'activity' || model.error == null) return false;
+    return model.errorCode != 'invalid';
   }
 
   void _clearSelection() {
@@ -500,6 +526,9 @@ class _HooksPaneState extends State<HooksPane> {
                 if (model.blockedCompletion case final blocked?) ...[
                   _blockedCard(context, blocked),
                   const SizedBox(height: Space.s16),
+                ] else if (_blockedReadFailed) ...[
+                  _blockedReadError(context),
+                  const SizedBox(height: Space.s16),
                 ],
                 if (_statusBanner(context)) ...[
                   _banner(context),
@@ -624,6 +653,9 @@ class _HooksPaneState extends State<HooksPane> {
       if (model.errorAction == 'preview' || model.errorAction == 'test') {
         return false;
       }
+      // An activity read's error belongs to the Activity tab or the blocked
+      // area, never above a healthy hook list.
+      if (model.errorAction == 'activity') return false;
       return true;
     }
     return false;
@@ -1550,6 +1582,40 @@ class _HooksPaneState extends State<HooksPane> {
           ],
         ),
       ],
+    );
+  }
+
+  /// The automatic blocked-turn read failed: show the cause in the blocked
+  /// area with a retry that performs the same turn-scoped read, not a list
+  /// refresh.
+  Widget _blockedReadError(BuildContext context) {
+    final e = Ember.of(context);
+    final model = _model;
+    return Box(
+      tone: BoxTone.failing,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text('Blocked completion', style: e.bodyStrong)),
+              const SizedBox(width: Space.s8),
+              Pill('Unreadable', status: Status.failed),
+            ],
+          ),
+          const SizedBox(height: Space.s4),
+          Text(
+            model.error ?? 'The blocked completion could not be read.',
+            style: e.small.tint(e.muted),
+          ),
+          const SizedBox(height: Space.s8),
+          Btn(
+            'Read blocked completion again',
+            reason: _busyReason,
+            onTap: model.busy ? null : _retryBlockedRead,
+          ),
+        ],
+      ),
     );
   }
 

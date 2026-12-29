@@ -211,3 +211,74 @@ func TestHookTrustAbsent(t *testing.T) {
 		t.Fatalf("no hooks should carry no selections: %+v", got.HookSelections)
 	}
 }
+
+// TestHookTrustDetailsScrollsPastFocus pins that the details body scrolls
+// past one row while the heading is focused, so the inline command/scope
+// lines and the transitive-dependency note stay reachable.
+func TestHookTrustDetailsScrollsPastFocus(t *testing.T) {
+	p := NewWithHooks(trustHookPrompt(), nil)
+	p.detailsOpen = true
+	p.focus = focusDetails
+	p.View(80, 9)
+	for i := 0; i < 3; i++ {
+		press(p, "down")
+		p.View(80, 9)
+	}
+	if p.detailScroll <= 1 {
+		t.Fatalf("scroll pinned at %d after three Downs", p.detailScroll)
+	}
+	for i := 0; i < 20; i++ {
+		press(p, "down")
+		out := p.View(80, 9)
+		if strings.Contains(out, "command: ./guard.sh") {
+			return
+		}
+	}
+	t.Fatalf("guard's command line unreachable by scrolling:\n%s", p.View(80, 9))
+}
+
+// TestHookTrustFocusedHookShowsItsCommand pins that focusing a hook row
+// brings that hook's own event/command lines into the window.
+func TestHookTrustFocusedHookShowsItsCommand(t *testing.T) {
+	p := NewWithHooks(trustHookPrompt(), nil)
+	p.detailsOpen = true
+	p.focus = focusHooks
+	p.hookCursor = 1
+	out := p.View(80, 9)
+	if !strings.Contains(out, "[ ] project:guard") {
+		t.Fatalf("focused hook row missing:\n%s", out)
+	}
+	if !strings.Contains(out, "command: ./guard.sh") {
+		t.Fatalf("focused hook's command hidden:\n%s", out)
+	}
+}
+
+// TestHookTrustTinyHeightKeepsChoices pins that Panel.View never clips a
+// numeric choice at its smallest permitted heights.
+func TestHookTrustTinyHeightKeepsChoices(t *testing.T) {
+	p := NewWithHooks(trustHookPrompt(), nil)
+	for _, h := range []int{5, 6, 7} {
+		out := p.View(80, h)
+		for _, want := range []string{"1) Trust permanently", "2) Trust this session only", "3) Don't trust"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("height %d clipped %q:\n%s", h, want, out)
+			}
+		}
+	}
+}
+
+// TestHookTrustEventSanitised pins that an unknown event string in the header
+// summary cannot carry raw terminal control sequences.
+func TestHookTrustEventSanitised(t *testing.T) {
+	p := NewWithHooks(acpwire.TrustPromptResult{Dir: "/repo", Hooks: []acpwire.HookInfo{{
+		Source: "project", ID: "lint", State: "needs_approval", Fingerprint: "fp",
+		Definition: acpwire.HookDefinition{Event: "turn_end\x1b[2J", Command: "./lint.sh"},
+	}}}, nil)
+	out := p.View(100, 30)
+	if strings.Contains(out, "\x1b[2J") {
+		t.Fatalf("raw control sequence reached the header:\n%q", out)
+	}
+	if !strings.Contains(out, `turn_end\x1b[2J`) {
+		t.Fatalf("event escape should be visible as a literal:\n%s", out)
+	}
+}

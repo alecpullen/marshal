@@ -397,7 +397,7 @@ func (p *Panel) View(width, maxHeight int) string {
 		names = append(names, label)
 	}
 	summary := fmt.Sprintf("%d command(s): %s", len(p.hooks), strings.Join(names, ", "))
-	top = append(top, strutil.ShowControls(fmt.Sprintf("Trust %s?", p.workingDir))+"    "+summary)
+	top = append(top, strutil.ShowControls(fmt.Sprintf("Trust %s?", p.workingDir))+"    "+strutil.ShowControls(summary))
 
 	if p.hasCommands() {
 		master := "[ ]"
@@ -450,16 +450,29 @@ func (p *Panel) View(width, maxHeight int) string {
 		avail = 1
 	}
 	if len(top) > avail {
-		if !p.hasCommands() {
-			// Nothing on the details section is selectable, so the heading is
-			// the focus marker: pin it and scroll only the rows beneath it.
-			bodyAvail := max(avail-2, 1)
-			body := top[2:]
+		switch {
+		case !p.hasCommands(), p.detailsOpen:
+			// Pin the question and the heading/control row above the details
+			// body and scroll only the body beneath them, so the rows (the
+			// reason an unselectable hook cannot run, or the focused hook's
+			// command and scope) stay reachable. The heading is the focus
+			// marker in the unselectable branch; in the selectable branch a
+			// focused hook row is kept inside the window without pinning the
+			// user's scroll to it.
+			pinned := min(2, avail)
+			body := top[pinned:]
+			bodyAvail := avail - pinned
 			start := 0
-			if len(body) > bodyAvail {
+			if bodyAvail > 0 && len(body) > bodyAvail {
 				start = p.detailScroll
-				if start+bodyAvail > len(body) {
-					start = len(body) - bodyAvail
+				if p.hasCommands() && p.focus == focusHooks && focusLine >= pinned {
+					// Start the window at the focused hook row so its own
+					// event/command lines are visible beneath it.
+					start = focusLine - pinned
+				}
+				maxStart := len(body) - bodyAvail
+				if start > maxStart {
+					start = maxStart
 				}
 				if start < 0 {
 					start = 0
@@ -468,37 +481,12 @@ func (p *Panel) View(width, maxHeight int) string {
 			// Store the clamped offset back so overscrolling cannot wedge
 			// the view: one Up after reaching the end moves it again.
 			p.detailScroll = start
-			windowed := append([]string{}, top[:2]...)
+			windowed := append([]string{}, top[:pinned]...)
 			windowed = append(windowed, body[start:min(start+bodyAvail, len(body))]...)
 			top = windowed
-		} else {
-			start := 0
-			if p.detailsOpen {
-				// Scrolling the details moves the window; the choices stay
-				// pinned.
-				start = p.detailScroll
-			}
-			if focusLine >= 0 {
-				// Keep the focused control or row on screen: never scroll it
-				// off the top, and pull the window down when it would fall
-				// below.
-				if focusLine < start {
-					start = focusLine
-				}
-				if focusLine >= start+avail {
-					start = focusLine - avail + 1
-				}
-			}
-			if start+avail > len(top) {
-				start = len(top) - avail
-			}
-			if start < 0 {
-				start = 0
-			}
-			if p.detailsOpen {
-				p.detailScroll = start
-			}
-			top = top[start : start+avail]
+		default:
+			// Details closed: the rows below the control are just the note.
+			top = top[:avail]
 		}
 	} else if p.detailsOpen || !p.hasCommands() {
 		p.detailScroll = 0

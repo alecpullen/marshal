@@ -353,6 +353,28 @@ void main() {
         isFalse,
       );
       expect(isAgentClaudeModelRef('provider/claude-sonnet-4'), isFalse);
+      expect(
+        isAgentClaudeModelRef('agent:antigravity@sam/claude-sonnet-4'),
+        isTrue,
+      );
+
+      // Another agent's Claude model is not Antigravity's: Claude Agent's own
+      // claude-* models stay in the suggestions.
+      const claudeAgent = ModelChoice(
+        ref: 'agent:claude/claude-sonnet-4',
+        provider: 'agent:claude',
+        model: 'claude-sonnet-4',
+      );
+      expect(isAgentClaudeModel(claudeAgent), isFalse);
+      expect(isAgentClaudeModelRef('agent:claude/claude-sonnet-4'), isFalse);
+      expect(
+        suggestedModelChoices([...choices, claudeAgent]).map((c) => c.ref),
+        [
+          'agent:antigravity/gemini-4-carbon',
+          'agent:antigravity/gpt-x',
+          'agent:claude/claude-sonnet-4',
+        ],
+      );
     },
   );
 }

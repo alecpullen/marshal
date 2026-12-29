@@ -778,8 +778,16 @@ func (e *Engine) saveBinding(binding db.ExternalAgentSession) error {
 	return e.deps.Store.Save(binding)
 }
 
-// loadChoices reads the person's saved agent options once, from the store.
+// loadChoices reads the person's saved agent options once, from the store. It
+// holds choicesMu across the read, the normalisation and any save, so a
+// concurrent first load cannot land its save after a SetOption's and clobber
+// the new choice. Persisting the normalisation is best-effort: a read path
+// does not fail on a store write it never asked for, and the choice is kept in
+// memory under the agent's own id for this session and written on the next
+// save.
 func (e *Engine) loadChoices() error {
+	e.choicesMu.Lock()
+	defer e.choicesMu.Unlock()
 	e.mu.Lock()
 	if e.choicesRead {
 		e.mu.Unlock()
@@ -799,7 +807,7 @@ func (e *Engine) loadChoices() error {
 	}
 	if normalized, changed := normalizeChoiceIDs(e.knownOptions(), choices); changed {
 		if err := e.saveChoices(normalized); err != nil {
-			return err
+			e.log.Debug("external agent: could not save the normalised options", "agent", e.deps.Name, "error", err)
 		}
 		choices = normalized
 	}

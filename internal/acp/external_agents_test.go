@@ -803,3 +803,29 @@ func TestClaudeAgentIsStillOpen(t *testing.T) {
 		t.Fatalf("claude = person %q ownerOnly %v, want it open", agent.Person, agent.OwnerOnly)
 	}
 }
+
+// TestEditingACommandToAPersonalAgentLimitsIt: an existing entry whose command
+// becomes the personal agent's is limited to the person who asked, and an
+// entry already personal keeps the ownership its owner last set (including a
+// limit turned off).
+func TestEditingACommandToAPersonalAgentLimitsIt(t *testing.T) {
+	m, _ := newExternalAgentsManager(t)
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"mine":{"command":"codex-acp","args":["acp"],"askMode":"default","actMode":"default"}}}`)
+	if agent := loadedAgents(t, m)["mine"]; agent.OwnerOnly {
+		t.Fatalf("a non-personal entry was limited: %+v", agent)
+	}
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"mine":{"command":"agy","args":["acp"],"askMode":"default","actMode":"default"}},"owners":{"mine":"sam@example.com"}}`)
+	agent := loadedAgents(t, m)["mine"]
+	if agent.Person != "sam@example.com" || !agent.OwnerOnly {
+		t.Fatalf("edited entry = person %q ownerOnly %v, want sam@example.com and limited", agent.Person, agent.OwnerOnly)
+	}
+
+	// Its owner turns the limit off, and a later edit of an already-personal
+	// entry does not turn it back on.
+	cfgCall(t, m.SetExternalAgentAccount, `{"name":"mine","ownerOnly":false}`)
+	cfgCall(t, m.SetExternalAgents, `{"agents":{"mine":{"command":"agy","args":["acp","--verbose"],"askMode":"default","actMode":"default"}},"owners":{"mine":"other@example.com"}}`)
+	agent = loadedAgents(t, m)["mine"]
+	if agent.Person != "sam@example.com" || agent.OwnerOnly {
+		t.Fatalf("after edit: person %q ownerOnly %v, want sam@example.com with the limit still off", agent.Person, agent.OwnerOnly)
+	}
+}

@@ -223,7 +223,7 @@ func (c *FactoryController) factoryProviderRoom(settings FactoryHostSettings, it
 			return r
 		}
 		mu.Unlock()
-		r := factoryProviderRoomOf(seam, provider, model, reserved[provider], threshold, now)
+		r := factoryProviderRoomOf(seam, provider, model, reserved[factoryProviderCapacityKey(provider, model)], threshold, now)
 		mu.Lock()
 		cache[key] = r
 		mu.Unlock()

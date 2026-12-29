@@ -145,15 +145,21 @@ func factoryAntigravityGroupPauseFor(provider string) string {
 	return factoryAgentGroupPauseName(strings.TrimPrefix(base, factoryPoolAgentPrefix), model)
 }
 
+// factoryProviderCapacityKey is the key one route's observed capacity and
+// reservations are stored under: its provider profile, and for Antigravity's
+// provider also the quota group the model belongs to.
+func factoryProviderCapacityKey(provider, model string) string {
+	if provider == "" || !factoryAntigravityAgent(strings.TrimPrefix(provider, factoryPoolAgentPrefix)) {
+		return provider
+	}
+	return provider + "\x00" + factoryModelUsageGroup(model)
+}
+
 // factoryPoolRouteCapacityKey is the key a route's observed capacity is stored
 // under: its provider profile, and for Antigravity's routes also the quota
 // group the model belongs to.
 func factoryPoolRouteCapacityKey(route FactoryProviderPoolRoute) string {
-	profile := factoryPoolRouteProfile(route)
-	if profile == "" || !factoryAntigravityAgent(strings.TrimPrefix(profile, factoryPoolAgentPrefix)) {
-		return profile
-	}
-	return profile + "\x00" + factoryModelUsageGroup(factoryPoolRouteModel(route))
+	return factoryProviderCapacityKey(factoryPoolRouteProfile(route), factoryPoolRouteModel(route))
 }
 
 // factoryProviderTurnSteps are the steps a provider's plan can hold back: the

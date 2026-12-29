@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -41,6 +42,35 @@ func TestAntigravityLimitCheckCountsOnlyTheModelsGroup(t *testing.T) {
 	stub.set(claude)
 	if hold, held := c.providerStop(settings, "agent:claude", "haiku", nil, now); !held {
 		t.Fatalf("Claude Agent reading no longer holds its model: %+v", hold)
+	}
+}
+
+// TestAntigravityRoomCountsOnlyItsModelsGroupsRunningTurns: a running Claude
+// turn on Antigravity docks Claude's room and leaves Gemini's alone.
+func TestAntigravityRoomCountsOnlyItsModelsGroupsRunningTurns(t *testing.T) {
+	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	stub := newPlanUsageStub(antigravityReading(now, 0.1, 0.1, 2*time.Hour))
+	c := NewFactoryController(nil, nil, func() time.Time { return now })
+	c.SetPlanUsage(stub.seam())
+	settings := FactoryHostSettings{}
+	idle := c.factoryProviderRoom(settings, nil, now)
+	geminiIdle := idle("agent:antigravity", "gemini-4-carbon")
+	claudeIdle := idle("agent:antigravity", "claude-sonnet-4")
+	if !geminiIdle.Known || !claudeIdle.Known {
+		t.Fatalf("rooms unknown: gemini=%+v claude=%+v", geminiIdle, claudeIdle)
+	}
+	claudeRoute := FactoryProviderPoolRoute{Model: "agent:antigravity/claude-sonnet-4"}
+	items := []FactoryItem{{ID: "a1", Effects: []FactoryEffect{{
+		ID: "a1-1", Kind: "implement", Status: "dispatched", PoolRoute: &claudeRoute,
+	}}}}
+	busy := c.factoryProviderRoom(settings, items, now)
+	geminiBusy := busy("agent:antigravity", "gemini-4-carbon")
+	claudeBusy := busy("agent:antigravity", "claude-sonnet-4")
+	if math.Abs(geminiBusy.Left-geminiIdle.Left) > 1e-9 {
+		t.Errorf("running Claude turn docked Gemini's room: idle %+v, busy %+v", geminiIdle, geminiBusy)
+	}
+	if !(claudeBusy.Left < claudeIdle.Left) {
+		t.Errorf("running Claude turn did not dock Claude's room: idle %+v, busy %+v", claudeIdle, claudeBusy)
 	}
 }
 

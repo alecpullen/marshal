@@ -529,16 +529,25 @@ func (m *ConfigManager) SetExternalAgents(ctx context.Context, params json.RawMe
 		next[name] = write.applyTo(next[name])
 	}
 	// A new entry whose owner is named is limited to that person from the
-	// moment it is added.
+	// moment it is added; an entry that was not a personal agent and now is
+	// (its command became the personal agent's) is limited the same way. An
+	// entry already a personal agent keeps its ownership, because its owner
+	// may have turned the limit off.
 	for name := range updated {
-		if _, existed := cfg.ExternalAgents[name]; existed {
-			continue
-		}
 		owner := strings.TrimSpace(p.Owners[name])
 		if owner == "" {
 			continue
 		}
 		agent := next[name]
+		known, ok := extagent.CatalogFor(agent.Command)
+		if !ok || !known.Personal {
+			continue
+		}
+		if existing, existed := cfg.ExternalAgents[name]; existed {
+			if was, wasOK := extagent.CatalogFor(existing.Command); wasOK && was.Personal {
+				continue
+			}
+		}
 		agent.Person = owner
 		agent.OwnerOnly = true
 		next[name] = agent

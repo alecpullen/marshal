@@ -379,9 +379,17 @@ class _TrustSection extends StatelessWidget {
             ),
           );
         }
+        // Hook scripts live outside the project config, so a script edit
+        // changes a hook's fingerprint while the project fingerprint and
+        // state stay the same. The key carries every hook identity and
+        // fingerprint so a refreshed review always resets the choices,
+        // never approving changed bytes unseen.
+        final hooksKey = model.trustHooks
+            .map((h) => '${h.source}:${h.id}:${h.fingerprint ?? ''}')
+            .join(',');
         final key =
             '${review['project']}|${review['fingerprint']}|'
-            '${review['stale']}|${review['state']}';
+            '${review['stale']}|${review['state']}|$hooksKey';
         return KeyedSubtree(
           key: ValueKey(key),
           child: _TrustReview(model: model, review: review),
@@ -424,18 +432,26 @@ class _TrustReviewState extends State<_TrustReview> {
     _ => '${state ?? ''}',
   };
 
+  static bool _reviewable(HookInfo hook) =>
+      (hook.fingerprint ?? '').trim().isNotEmpty;
+
   Future<void> _decide(bool permanent) async {
     if (permanent) {
+      // A hook whose command or script cannot be inspected carries no
+      // fingerprint, and the host rejects any selection that has one. Omit
+      // it from the batch: it stays unapproved and never blocks trusting the
+      // project forever.
       final selections = [
         for (final hook in widget.model.trustHooks)
-          HookSelection(
-            source: hook.source,
-            id: hook.id,
-            fingerprint: hook.fingerprint ?? '',
-            decision: _hooksEnabled && _selected.contains(_key(hook))
-                ? 'approve'
-                : 'decline',
-          ),
+          if (_reviewable(hook))
+            HookSelection(
+              source: hook.source,
+              id: hook.id,
+              fingerprint: hook.fingerprint!,
+              decision: _hooksEnabled && _selected.contains(_key(hook))
+                  ? 'approve'
+                  : 'decline',
+            ),
       ];
       await widget.model.decideTrust(true, selections);
     } else {
@@ -448,15 +464,28 @@ class _TrustReviewState extends State<_TrustReview> {
     final e = Ember.of(context);
     final model = widget.model;
     final review = widget.review;
+    final rawFiles = review['files'];
     final files = [
-      for (final value in (review['files'] as List<dynamic>? ?? const []))
-        if (value is Map<String, dynamic>)
-          (
-            path: value['path'] is String ? value['path'] as String : '',
-            digest: value['digest'] is String ? value['digest'] as String : '',
-          ),
+      if (rawFiles is List)
+        for (final value in rawFiles)
+          if (value is Map<String, dynamic>)
+            (
+              path: value['path'] is String ? value['path'] as String : '',
+              kind: value['kind'] is String ? value['kind'] as String : '',
+              digest: value['sha256'] is String
+                  ? value['sha256'] as String
+                  : '',
+            ),
     ];
-    final hooks = model.trustHooks;
+    final reviewable = [
+      for (final hook in model.trustHooks)
+        if (_reviewable(hook)) hook,
+    ];
+    final uninspectable = [
+      for (final hook in model.trustHooks)
+        if (!_reviewable(hook)) hook,
+    ];
+    final hooks = reviewable;
     final busy = model.trustBusy;
     final fingerprint = review['fingerprint'] is String
         ? review['fingerprint'] as String
@@ -480,9 +509,12 @@ class _TrustReviewState extends State<_TrustReview> {
           for (final file in files)
             RowItem(
               name: file.path.isEmpty ? 'Unnamed file' : file.path,
-              description: file.digest.isEmpty
-                  ? 'No digest reported'
-                  : 'Digest ${file.digest.length > 12 ? file.digest.substring(0, 12) : file.digest}',
+              description: [
+                if (file.kind.isNotEmpty) 'Kind ${file.kind}',
+                file.digest.isEmpty
+                    ? 'No digest reported'
+                    : 'Digest ${file.digest.length > 12 ? file.digest.substring(0, 12) : file.digest}',
+              ].join(' · '),
               value: 'Included',
               mono: true,
             ),
@@ -570,6 +602,14 @@ class _TrustReviewState extends State<_TrustReview> {
                     ].join(' · '),
                   ),
               ],
+            ),
+          ],
+          if (uninspectable.isNotEmpty) ...[
+            const SizedBox(height: Space.s8),
+            Text(
+              'Cannot be reviewed from Studio and stay off: '
+              '${uninspectable.map(_name).join(' · ')}',
+              style: e.small.tint(e.warn),
             ),
           ],
           const SizedBox(height: Space.s8),

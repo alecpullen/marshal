@@ -8298,6 +8298,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · hooks header',
+    ready: () => _threadHooksHeaderScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadHooksHeaderScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'shell',
     ready: () => _shell(),
     states: {
@@ -10584,10 +10592,12 @@ Widget _threadScreen({
   Widget? side,
   void Function(int subagentId)? onOpenSubagent,
   DateTime? now,
+  HooksModel? hooks,
 }) => ThreadScreen(
   thread: thread ?? _threadRef,
   store: store ?? StackStore.seeded(_threadSnapshot()),
   view: view ?? ThreadViewState(),
+  hooks: hooks,
   inspector: inspector,
   inspectorBody: inspectorBody,
   pull: pull,
@@ -19053,19 +19063,6 @@ Widget _signInOffline() => _signInFrame(
 
 /// The owner's folder-trust review with two executable hooks, or with none.
 Widget _folderTrustScreen({StateKind? state, bool noCommands = false}) {
-  final review = {
-    'project': '/home/u/alpha',
-    'daemon': 'unix:/home/u/.local/share/marshal/daemon/daemon.sock',
-    'state': 'untrusted',
-    'hasConfig': true,
-    'needsReview': true,
-    'fingerprint': 'a1b2c3d4e5f6a7b8',
-    'files': [
-      {'path': 'AGENTS.md', 'digest': '1111aaaa2222bbbb'},
-      {'path': '.marshal/config.toml', 'digest': '3333cccc4444dddd'},
-    ],
-    'hooks': <Object?>[],
-  };
   final hooks = noCommands
       ? const <HookInfo>[]
       : [
@@ -19087,6 +19084,25 @@ Widget _folderTrustScreen({StateKind? state, bool noCommands = false}) {
             event: 'post_tool_use',
           ),
         ];
+  // The bridge's review shape: files carry `kind` and `sha256`, and the
+  // executable hooks ride in the same payload the model derives them from.
+  final review = {
+    'project': '/home/u/alpha',
+    'daemon': 'unix:/home/u/.local/share/marshal/daemon/daemon.sock',
+    'state': 'untrusted',
+    'hasConfig': true,
+    'needsReview': true,
+    'fingerprint': 'a1b2c3d4e5f6a7b8',
+    'files': [
+      {'path': 'AGENTS.md', 'kind': 'config', 'sha256': '1111aaaa2222bbbb'},
+      {
+        'path': '.marshal/config.toml',
+        'kind': 'config',
+        'sha256': '3333cccc4444dddd',
+      },
+    ],
+    'hooks': [for (final hook in hooks) hook.toJson()],
+  };
   final model = ProjectModel.fixture(
     root: '/home/u/alpha',
     name: 'alpha',
@@ -19106,10 +19122,7 @@ Widget _folderTrustScreen({StateKind? state, bool noCommands = false}) {
       verifyBuild: 'go build ./...',
       verifyTest: 'go test ./...',
     ),
-    trustReview: state == null && noCommands
-        ? {...review, 'hooks': <Object?>[]}
-        : review,
-    trustHooks: hooks,
+    trustReview: noCommands ? {...review, 'hooks': <Object?>[]} : review,
     trustError: state == StateKind.error
         ? 'The review could not be read.'
         : null,
@@ -19316,6 +19329,26 @@ Widget _hooksScreen({StateKind? state, bool blocked = false}) {
   return HooksPane(model: model);
 }
 
+/// A thread whose header carries the Hooks action and its review count.
+Widget _threadHooksHeaderScreen({StateKind? state}) => _threadScreen(
+  state: state,
+  hooks: HooksModel.fixture(
+    listing: _hooksListingFixture(
+      items: [
+        _hookInfoFixture(
+          source: 'project',
+          id: 'lint',
+          name: 'Lint changed files',
+          state: 'needs_approval',
+          approval: 'needs review',
+          fingerprint: 'fp-lint',
+          command: '.marshal/hooks/lint.sh',
+        ),
+      ],
+    ),
+  ),
+);
+
 Widget _hookEvidenceScreen({StateKind? state}) {
   final turn = WireNode.fromJson({
     'id': 'turn-3',
@@ -19408,7 +19441,7 @@ Widget _hookEvidenceScreen({StateKind? state}) {
       'canRetry': true,
     },
   });
-  if (state != null) {
+  if (state != null && state != StateKind.planned) {
     final Widget message = switch (state) {
       StateKind.loading => const StateMessage.loading(lines: 3),
       StateKind.empty => const StateMessage.empty(

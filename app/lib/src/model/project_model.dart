@@ -1103,7 +1103,10 @@ class ProjectModel extends ChangeNotifier implements UnsavedEditsSource {
     );
     model._health = health;
     model._trustReview = trustReview;
-    model._trustHooks = trustHooks ?? const [];
+    // Derive the hooks from the review payload when the caller doesn't pass
+    // them separately, so fixtures catch a regression in hook derivation.
+    model._trustHooks =
+        trustHooks ?? _hooksFrom(trustReview ?? const <String, dynamic>{});
     model._trustBusy = trustBusy;
     model._trustError = trustError;
     model._healthError = healthError;

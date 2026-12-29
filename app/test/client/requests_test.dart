@@ -1357,6 +1357,14 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
         daemon: 'daemon-1',
         fingerprint: 'fp-1',
         decision: 'trust_permanent',
+        hookSelections: [
+          HookSelection(
+            source: 'project',
+            id: 'fmt',
+            fingerprint: 'hf-1',
+            decision: 'approve',
+          ),
+        ],
       ),
     ),
   );

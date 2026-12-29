@@ -386,7 +386,13 @@ class _ThreadScreenState extends State<ThreadScreen> {
   }
 
   void _hooksMoved() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final request = widget.hooks?.openRequest;
+    setState(() {
+      // A transcript management link asks for the pane: open it on the list
+      // or on the hook it names (the pane consumes the request itself).
+      if (request != null) _hooksOpen = true;
+    });
   }
 
   void _bindHooks() {

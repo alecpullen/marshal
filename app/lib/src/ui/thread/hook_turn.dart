@@ -83,7 +83,8 @@ class _HookTurnBodyState extends State<_HookTurnBody> {
         !record.intervention &&
         (category == 'pass' || category == 'success' || category.isEmpty);
     if (silentNative) return visibility == 'detailed';
-    if (visibility == 'normal') return true;
+    // Normal mode, and any visibility value this build does not know, shows
+    // the remaining non-silent records.
     return true;
   }
 
@@ -201,8 +202,9 @@ class _HookTurnBodyState extends State<_HookTurnBody> {
                   alignment: Alignment.centerLeft,
                   child: Btn(
                     'View ${record.id}',
-                    onTap: () => unawaited(
-                      widget.hooks!.inspect(record.source, record.id),
+                    onTap: () => widget.hooks!.requestOpen(
+                      source: record.source,
+                      id: record.id,
                     ),
                   ),
                 ),
@@ -294,15 +296,16 @@ class _HookTurnBodyState extends State<_HookTurnBody> {
                           'View hook',
                           onTap: () {
                             final first = blocked.failed!.first;
-                            unawaited(
-                              widget.hooks!.inspect(first.source, first.id),
+                            widget.hooks!.requestOpen(
+                              source: first.source,
+                              id: first.id,
                             );
                           },
                         ),
                       if (widget.hooks != null)
                         Btn(
                           'Manage hooks',
-                          onTap: () => unawaited(widget.hooks!.list()),
+                          onTap: () => widget.hooks!.requestOpen(),
                         ),
                     ],
                   ),

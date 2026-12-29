@@ -44,10 +44,13 @@ class _HooksPaneState extends State<HooksPane> {
   bool _confirmTest = false;
   bool _showDraft = false;
   String? _editorError;
+  String? _editingDescription;
+  bool _editingEnabled = true;
   int _scopeIndex = 0;
   int _eventIndex = 3;
   int _onErrorIndex = 0;
   int _accessIndex = 0;
+  int _seenOpen = 0;
   static const _scopes = ['project', 'global'];
   static const _events = [
     'pre_tool_use',
@@ -67,10 +70,72 @@ class _HooksPaneState extends State<HooksPane> {
       unawaited(_model.list());
     }
     _event.text = _sampleFor('turn_end');
+    _model.addListener(_onModelMessage);
+    _seenOpen = _model.openGeneration;
+    _consumeOpenRequest();
+  }
+
+  @override
+  void didUpdateWidget(HooksPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.model, widget.model)) {
+      oldWidget.model.removeListener(_onModelMessage);
+      widget.model.addListener(_onModelMessage);
+      _seenOpen = widget.model.openGeneration;
+      _consumeOpenRequest();
+    }
+  }
+
+  void _onModelMessage() {
+    if (!mounted || _model.openGeneration == _seenOpen) return;
+    _seenOpen = _model.openGeneration;
+    _consumeOpenRequest();
+  }
+
+  void _clearSelection() {
+    setState(() {
+      _activityTab = false;
+      _selectedKey = null;
+      _editing = false;
+      _confirmTest = false;
+      _editorError = null;
+      _showDraft = false;
+    });
+  }
+
+  /// Follows a transcript's management link: open the list, or select the
+  /// named hook and inspect it.
+  void _consumeOpenRequest() {
+    final request = _model.openRequest;
+    if (request == null) return;
+    _model.clearOpenRequest();
+    final id = request.id;
+    if (id == null || id.isEmpty) {
+      if (_selectedKey != null || _activityTab || _editing) _clearSelection();
+      return;
+    }
+    final source = request.source;
+    for (final hook in _model.hooks) {
+      if (hook.id == id && (source == null || hook.source == source)) {
+        _openDetail(hook);
+        return;
+      }
+    }
+    _returnFocus = FocusManager.instance.primaryFocus ?? _searchFocus;
+    setState(() {
+      _activityTab = false;
+      _selectedKey = source == null ? ': $id' : '$source:$id';
+      _editing = false;
+      _confirmTest = false;
+      _showDraft = false;
+      _editorError = null;
+    });
+    if (source != null) unawaited(_model.inspect(source, id));
   }
 
   @override
   void dispose() {
+    _model.removeListener(_onModelMessage);
     _paneFocus.dispose();
     _searchFocus.dispose();
     _search.dispose();
@@ -161,6 +226,8 @@ class _HooksPaneState extends State<HooksPane> {
   }
 
   void _startEdit(HookInfo? hook) {
+    _editingDescription = hook?.definition.description;
+    _editingEnabled = hook?.definition.enabled ?? true;
     if (hook == null) {
       _id.text = '';
       _name.text = '';
@@ -207,6 +274,7 @@ class _HooksPaneState extends State<HooksPane> {
   HookDefinition _definitionFromForm() => HookDefinition(
     id: _id.text.trim(),
     name: _name.text.trim().isEmpty ? null : _name.text.trim(),
+    description: _editingDescription,
     event: _events[_eventIndex],
     matcher: _matcher.text.trim().isEmpty ? null : _matcher.text.trim(),
     paths: _splitList(_paths.text).isEmpty ? null : _splitList(_paths.text),
@@ -217,7 +285,9 @@ class _HooksPaneState extends State<HooksPane> {
     timeoutMS: int.tryParse(_timeout.text.trim()),
     dataAccess: _accesses[_accessIndex],
     onError: _onErrors[_onErrorIndex],
-    enabled: true,
+    // Saving replaces the whole entry, so keep the existing definition's
+    // disabled state and description instead of re-enabling or erasing them.
+    enabled: _editingEnabled,
   );
 
   String? _validateForm() {
@@ -244,14 +314,18 @@ class _HooksPaneState extends State<HooksPane> {
       _editorError = null;
       _confirmTest = false;
     });
-    await _model.validate(_scopes[_scopeIndex], _definitionFromForm());
+    // Read the form once: saving the exact definition validation checked, so
+    // an edit made while validation is in flight is never saved unchecked.
+    final scope = _scopes[_scopeIndex];
+    final definition = _definitionFromForm();
+    await _model.validate(scope, definition);
     if (!mounted || _model.error != null) {
       if (mounted && _model.error != null) {
         setState(() => _editorError = _model.error);
       }
       return;
     }
-    await _model.save(_scopes[_scopeIndex], _definitionFromForm());
+    await _model.save(scope, definition);
     if (!mounted) return;
     if (_model.error != null) {
       setState(() => _editorError = _model.error);
@@ -260,10 +334,23 @@ class _HooksPaneState extends State<HooksPane> {
     }
   }
 
+  static bool _matchesQuery(HookInfo hook, String needle) {
+    if (needle.isEmpty) return true;
+    final haystack = [
+      hook.id,
+      hook.source,
+      hook.definition.name ?? '',
+      hook.definition.event ?? '',
+      hook.definition.command ?? '',
+    ].join(' ').toLowerCase();
+    return haystack.contains(needle);
+  }
+
   Future<void> _bulkReview(String decision) async {
+    final needle = _query.trim().toLowerCase();
     final selections = [
       for (final hook in _model.hooks)
-        if (_isReview(hook))
+        if (_isReview(hook) && _matchesQuery(hook, needle))
           HookSelection(
             source: hook.source,
             id: hook.id,
@@ -382,9 +469,8 @@ class _HooksPaneState extends State<HooksPane> {
   Widget _header(BuildContext context, HookInfo? selected) {
     final e = Ember.of(context);
     final model = _model;
-    final title = selected == null
-        ? 'Hooks'
-        : _nameOf(model.inspected ?? selected);
+    final shown = _inspectedFor(selected) ?? selected;
+    final title = shown == null ? 'Hooks' : _nameOf(shown);
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         Space.s8,
@@ -446,9 +532,12 @@ class _HooksPaneState extends State<HooksPane> {
   /// it drew something.
   bool _statusBanner(BuildContext context) {
     final model = _model;
-    if (model.errorCode == 'unauthorized' || model.unavailable) return false;
-    if (model.listing == null) return false;
-    if (model.stale) return true;
+    if (model.errorCode == 'unauthorized' || model.listing == null) {
+      return false;
+    }
+    // A stale list, an unavailable/denied refusal or a transport loss all keep
+    // their reason visible above the data they concern.
+    if (model.stale || model.unavailable) return true;
     if (model.error != null && model.errorCode != 'changed') return true;
     return false;
   }
@@ -476,12 +565,26 @@ class _HooksPaneState extends State<HooksPane> {
         ],
       );
     }
+    if (model.unavailable) {
+      return StateMessage.unreadable(
+        what: 'Hook management',
+        reason:
+            model.error ??
+            'This agent does not allow hook management from Studio.',
+        action: StateAction(
+          'Try again',
+          onTap: () => unawaited(model.list()),
+          enabled: !model.busy,
+        ),
+      );
+    }
     if (model.error != null && model.errorCode != 'changed') {
       return StateMessage.error(
         message: model.error!,
         retry: StateAction(
           'Try again',
-          onTap: model.busy ? () {} : () => unawaited(model.list()),
+          onTap: () => unawaited(model.list()),
+          enabled: !model.busy,
         ),
       );
     }
@@ -493,19 +596,26 @@ class _HooksPaneState extends State<HooksPane> {
     final model = _model;
     if (model.listing == null) {
       if (model.unavailable) {
-        return StateMessage.unavailable(
-          host: model.agentId,
-          lastSeen: 'now',
+        return StateMessage.unreadable(
+          what: 'Hooks',
+          reason:
+              model.error ??
+              'This agent does not allow hook management from Studio.',
           action: StateAction(
             'Try again',
             onTap: () => unawaited(model.list()),
+            enabled: !model.busy,
           ),
         );
       }
       if (model.error != null) {
         return StateMessage.error(
           message: model.error!,
-          retry: StateAction('Try again', onTap: () => unawaited(model.list())),
+          retry: StateAction(
+            'Try again',
+            onTap: () => unawaited(model.list()),
+            enabled: !model.busy,
+          ),
         );
       }
       return const StateMessage.loading(lines: 4);
@@ -521,17 +631,7 @@ class _HooksPaneState extends State<HooksPane> {
       );
     }
     final needle = _query.trim().toLowerCase();
-    bool matches(HookInfo hook) {
-      if (needle.isEmpty) return true;
-      final haystack = [
-        hook.id,
-        hook.source,
-        hook.definition.name ?? '',
-        hook.definition.event ?? '',
-        hook.definition.command ?? '',
-      ].join(' ').toLowerCase();
-      return haystack.contains(needle);
-    }
+    bool matches(HookInfo hook) => _matchesQuery(hook, needle);
 
     final review = [
       for (final h in all)
@@ -572,6 +672,8 @@ class _HooksPaneState extends State<HooksPane> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _settingsCard(context),
+        const SizedBox(height: Space.s16),
         Field.search(
           controller: _search,
           focusNode: _searchFocus,
@@ -634,6 +736,75 @@ class _HooksPaneState extends State<HooksPane> {
     );
   }
 
+  /// The user's global hook settings: the master switch, visibility and the
+  /// shared continuation limit. Writes wait while the view is stale or the
+  /// agent refuses management.
+  Widget _settingsCard(BuildContext context) {
+    final e = Ember.of(context);
+    final model = _model;
+    final blocked = model.busy || model.stale || model.unavailable;
+    const visibilities = ['minimal', 'normal', 'detailed'];
+    final visibility = model.visibility;
+    final visibilityIndex = visibilities.indexOf(visibility);
+    final continuations = model.maxContinuations.clamp(1, 5);
+    return Box(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Label('Global hook settings', count: null),
+          const SizedBox(height: Space.s8),
+          Row(
+            children: [
+              Expanded(child: Text('Hooks master switch', style: e.small)),
+              Toggle(
+                value: model.enabled,
+                onChanged: blocked
+                    ? null
+                    : (value) => unawaited(model.saveGlobal(enabled: value)),
+                tooltip: model.enabled
+                    ? 'Hooks are on for every project'
+                    : 'Hooks are off until you turn them on',
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.s12),
+          Text('Transcript visibility', style: e.small.tint(e.muted)),
+          const SizedBox(height: Space.s6),
+          IgnorePointer(
+            ignoring: blocked,
+            child: Segmented(
+              labels: visibilities,
+              index: visibilityIndex < 0 ? 1 : visibilityIndex,
+              onChanged: (i) =>
+                  unawaited(model.saveGlobal(visibility: visibilities[i])),
+            ),
+          ),
+          const SizedBox(height: Space.s12),
+          Text('Shared continuations per turn', style: e.small.tint(e.muted)),
+          const SizedBox(height: Space.s6),
+          IgnorePointer(
+            ignoring: blocked,
+            child: Segmented(
+              labels: const ['1', '2', '3', '4', '5'],
+              index: continuations - 1,
+              onChanged: (i) =>
+                  unawaited(model.saveGlobal(maxContinuations: i + 1)),
+            ),
+          ),
+          if (blocked && (model.stale || model.unavailable)) ...[
+            const SizedBox(height: Space.s8),
+            Text(
+              model.stale
+                  ? 'Refresh before changing these settings.'
+                  : 'These settings cannot be changed for this agent.',
+              style: e.small.tint(e.muted),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _hookRow(BuildContext context, HookInfo hook) {
     final e = Ember.of(context);
     final definition = hook.definition;
@@ -674,9 +845,18 @@ class _HooksPaneState extends State<HooksPane> {
     );
   }
 
+  /// The inspected copy only when it belongs to the selected row; a stale
+  /// inspect reply for an earlier selection must not present another hook.
+  HookInfo? _inspectedFor(HookInfo? selected) {
+    final inspected = _model.inspected;
+    if (inspected == null) return null;
+    if (selected == null) return inspected;
+    return _keyOf(inspected) == _keyOf(selected) ? inspected : null;
+  }
+
   Widget _detailView(BuildContext context, HookInfo hook) {
     final model = _model;
-    final info = model.inspected ?? hook;
+    final info = _inspectedFor(hook) ?? hook;
     if (_editing) return _editorView(context, hook);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1324,7 +1504,23 @@ class _HooksPaneState extends State<HooksPane> {
                     'View ${selection.id}',
                     onTap: () {
                       final hook = _findHook(selection.source, selection.id);
-                      if (hook != null) _openDetail(hook);
+                      if (hook != null) {
+                        _openDetail(hook);
+                        return;
+                      }
+                      // The failed hook may not be in the listing yet: select
+                      // its key so the inspected copy appears when it lands.
+                      _returnFocus =
+                          FocusManager.instance.primaryFocus ?? _searchFocus;
+                      setState(() {
+                        _activityTab = false;
+                        _selectedKey = '${selection.source}:${selection.id}';
+                        _editing = false;
+                        _confirmTest = false;
+                        _showDraft = false;
+                        _editorError = null;
+                      });
+                      unawaited(_model.inspect(selection.source, selection.id));
                     },
                   ),
               ],

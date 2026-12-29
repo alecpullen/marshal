@@ -8063,12 +8063,13 @@ final screens = <ScreenCase>[
         kind: () => _shellNow(state: kind, host: 'local', id: 'wo-rebase'),
     },
   ),
-  // Marshal's own pages inside the shell (marshal-opens-on-watch W3–W6):
-  // Factory watch, the list as its own page, and an open thread, with the
-  // phone's New thread, Threads count and gauge dot.
+  // Marshal's own pages inside the shell (marshal-opens-on-watch W3–W6,
+  // marshal-page P1 to P5): Factory watch, the list as its own page and the
+  // page while the threads that decide it are still being read, and an open
+  // thread, with the phone's New thread, Threads count and gauge dot.
   for (final (name, place) in const [
     ('marshal', Place.marshal()),
-    ('marshal threads', Place.threads()),
+    ('marshal waiting', Place.threads()),
     ('marshal thread', Place.talk(host: 'local', id: 't-1')),
   ])
     ScreenCase(

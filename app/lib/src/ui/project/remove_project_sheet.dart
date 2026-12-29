@@ -33,6 +33,26 @@ Future<void> showRemoveProjectSheet(
     },
   );
   if (model.state == RemoveProjectState.removed) onRemoved();
+  // A sheet dismissed while the removal is still on its way: the daemon may
+  // yet remove the project, so wait for the model to settle first. Otherwise
+  // the sheet closes, the caller disposes the model, and the notice and the
+  // move to Work are lost even though the project went.
+  if (model.state == RemoveProjectState.removing) {
+    final settled = Completer<void>();
+    void watch() {
+      if (model.state != RemoveProjectState.removing && !settled.isCompleted) {
+        settled.complete();
+      }
+    }
+
+    model.addListener(watch);
+    try {
+      await settled.future;
+    } finally {
+      model.removeListener(watch);
+    }
+    if (model.state == RemoveProjectState.removed) onRemoved();
+  }
 }
 
 /// The removal confirmation's sheet as it stands for [model], without opening
@@ -174,7 +194,11 @@ Widget _body(
               label: 'Also disconnect its repository',
               description: _disconnectNote(repos),
               value: model.disconnect,
-              onChanged: (value) => model.disconnect = value,
+              // A request already sent carries the old choice, so the box is
+              // not live while the removal is on its way.
+              onChanged: model.state == RemoveProjectState.removing
+                  ? null
+                  : (value) => model.disconnect = value,
             ),
           ],
           if (model.state == RemoveProjectState.failed) ...[
@@ -231,13 +255,22 @@ String _disconnectNote(List<ProjectRemovalRepo> repos) {
 }
 
 /// An owner/name slug for a repository address, or its host's path when it
-/// has fewer segments.
+/// has fewer segments. Handles both URLs and scp-style `git@host:owner/name`.
 String _repoLabel(String url) {
-  var path = Uri.tryParse(url)?.path ?? url;
+  final parsed = Uri.tryParse(url);
+  var path = parsed?.path ?? '';
+  if (path.isEmpty) {
+    // `git@github.com:owner/name.git`: no scheme, so the URI has no path.
+    final colon = url.indexOf(':');
+    path = colon >= 0 ? url.substring(colon + 1) : url;
+  }
   path = path.replaceAll(RegExp(r'/+$'), '');
   final parts = path.split('/').where((part) => part.isNotEmpty).toList();
-  if (parts.length >= 2) return '${parts[parts.length - 2]}/${parts.last}';
-  return parts.isEmpty ? '' : parts.first;
+  if (parts.isEmpty) return '';
+  var last = parts.last;
+  if (last.endsWith('.git')) last = last.substring(0, last.length - 4);
+  if (parts.length >= 2) return '${parts[parts.length - 2]}/$last';
+  return last;
 }
 
 /// Where an open work item stands, in the Studio's words.

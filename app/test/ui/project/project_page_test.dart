@@ -1929,6 +1929,18 @@ void main() {
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
 
+    // The wide header's Project actions menu, on a tab that is not Defaults.
+    await tester.tap(find.text('Work'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Project actions'));
+    await tester.pump();
+    expect(find.text('Remove from Studio…'), findsOneWidget);
+    await tester.tap(find.text('Remove from Studio…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove alpha from the Studio?'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
     // The phone's Project actions menu, on another tab.
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;

@@ -4473,14 +4473,15 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       model,
       onCreated: (host, root) => made = (host: host, root: root),
     );
+    final restored = model.restoredRoot;
     model.dispose();
     final project = made;
     if (project == null) return;
-    final restored = model.restoredRoot;
     await widget.services.fleet.store.refresh(project.host);
     if (!mounted) return;
     _memory.rememberProject(project.host, project.root);
-    if (restored == project.root) {
+    if (restored != null &&
+        _cleanedRoot(restored) == _cleanedRoot(project.root)) {
       _go(Place.project(host: project.host, id: project.root));
       if (mounted) {
         setState(
@@ -4493,6 +4494,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
     _go(Place.conversation(host: project.host, id: project.root));
   }
+
+  /// A folder path without its trailing separators, so a removed root stored
+  /// with one still matches the cleaned root the host registered.
+  static String _cleanedRoot(String root) =>
+      root.replaceAll(RegExp(r'/+$'), '');
 
   /// A project folder's own name: the last segment of its path.
   static String _projectNameOf(String root) {

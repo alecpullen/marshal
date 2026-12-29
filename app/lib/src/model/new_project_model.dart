@@ -361,7 +361,7 @@ class NewProjectModel extends ChangeNotifier {
     _creation = null;
     _restoredRoot = root;
     _notify();
-    await create();
+    await _create(restoring: true);
     if (created != null && _removed.any((entry) => entry.root == root)) {
       _removed = [
         for (final entry in _removed)
@@ -373,8 +373,13 @@ class NewProjectModel extends ChangeNotifier {
 
   /// Asks the host to make the project, and for a clone, follows it to its
   /// end. A refusal is kept in the bridge's words, and what was typed stays.
-  Future<void> create() async {
+  Future<void> create() => _create();
+
+  /// The one creation path. [restoring] keeps the removed root an [addBack]
+  /// set; an ordinary creation clears it, so it is never reported as restored.
+  Future<void> _create({bool restoring = false}) async {
     if (!canCreate) return;
+    if (!restoring) _restoredRoot = null;
     final host = _host;
     final client = host == null ? null : _clients[host];
     if (client == null) {

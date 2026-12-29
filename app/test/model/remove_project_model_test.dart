@@ -81,6 +81,31 @@ void main() {
     expect(model.failure, isNull);
   });
 
+  test(
+    'a 409 whose removal body does not decode is failed, not stuck',
+    () async {
+      final model = RemoveProjectModel(
+        root: '/home/u/kardexis',
+        read: (root) async => removalFixture(root: root),
+        remove: (_) async => throw BridgeFailure(
+          409,
+          '1 unfinished work item(s) block removing the project',
+          code: 'open_work',
+          body: const {
+            'removal': {'root': '/home/u/kardexis', 'openItems': 'not a list'},
+          },
+        ),
+      );
+      await model.load();
+      expect(model.state, RemoveProjectState.ready);
+
+      await model.remove();
+
+      expect(model.state, RemoveProjectState.failed);
+      expect(model.failure, isNotNull);
+    },
+  );
+
   test('another refusal is failed and keeps the choice', () async {
     final model = RemoveProjectModel(
       root: '/home/u/kardexis',

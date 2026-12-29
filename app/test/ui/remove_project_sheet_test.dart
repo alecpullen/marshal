@@ -213,6 +213,46 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('while removing, the disconnect box cannot be changed', (
+    tester,
+  ) async {
+    final gate = Completer<List<ProjectStatus>>();
+    final model = _model(remove: (_) => gate.future);
+    await _open(tester, model);
+
+    expect(tester.widget<TickRow>(find.byType(TickRow)).onChanged, isNotNull);
+    await tester.tap(find.widgetWithText(Btn, 'Remove from Studio'));
+    await tester.pump();
+
+    expect(tester.widget<TickRow>(find.byType(TickRow)).onChanged, isNull);
+    await tester.tap(find.text('Also disconnect its repository'));
+    await tester.pump();
+    expect(model.disconnect, isFalse);
+    gate.complete(const []);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a sheet closed while removing still tells onRemoved', (
+    tester,
+  ) async {
+    final gate = Completer<List<ProjectStatus>>();
+    var removed = 0;
+    final model = _model(remove: (_) => gate.future);
+    await _open(tester, model, onRemoved: () => removed++);
+
+    await tester.tap(find.widgetWithText(Btn, 'Remove from Studio'));
+    await tester.pump();
+    expect(find.text('Removing…'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Sheet), findsNothing);
+    expect(removed, 0, reason: 'nothing has ended yet');
+
+    gate.complete(const []);
+    await tester.pumpAndSettle();
+    expect(removed, 1);
+  });
+
   testWidgets('a successful removal closes the sheet and tells onRemoved', (
     tester,
   ) async {

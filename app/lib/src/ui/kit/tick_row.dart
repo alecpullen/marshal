@@ -33,40 +33,50 @@ class TickRow extends StatelessWidget {
     final e = Ember.of(context);
     final enabled = onChanged != null;
     final description = this.description;
-    return Semantics(
-      checked: value,
-      child: Press(
-        onTap: enabled ? () => onChanged!(!value) : null,
-        ringInside: true,
-        semanticLabel: label,
-        builder: (context, state) => ColoredBox(
-          color: state.hovered ? e.hover : e.none,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: Space.s4,
-              vertical: Space.s8,
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: Space.s2),
-                  child: ChoiceMark(chosen: value, enabled: enabled),
-                ),
-                const SizedBox(width: Space.s12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(label, style: e.bodyStrong),
-                      if (description != null && description.isNotEmpty) ...[
-                        const SizedBox(height: Space.s4),
-                        Text(description, style: e.small.tint(e.muted)),
-                      ],
-                    ],
+    final trimmed = description?.trim() ?? '';
+    final semantic = trimmed.isEmpty ? label : '$label. $trimmed';
+    return MergeSemantics(
+      child: Semantics(
+        checked: value,
+        child: Press(
+          onTap: enabled ? () => onChanged!(!value) : null,
+          ringInside: true,
+          semanticLabel: semantic,
+          builder: (context, state) => ColoredBox(
+            color: state.hovered ? e.hover : e.none,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: Space.s4,
+                vertical: Space.s8,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: Space.s2),
+                    child: ChoiceMark(chosen: value, enabled: enabled),
                   ),
-                ),
-              ],
+                  const SizedBox(width: Space.s12),
+                  Expanded(
+                    // The row's content is already said once by Press's
+                    // semanticLabel; absorbing the two Texts as well would read
+                    // every label and description twice.
+                    child: ExcludeSemantics(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(label, style: e.bodyStrong),
+                          if (description != null &&
+                              description.isNotEmpty) ...[
+                            const SizedBox(height: Space.s4),
+                            Text(description, style: e.small.tint(e.muted)),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

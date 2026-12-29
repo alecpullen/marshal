@@ -170,9 +170,21 @@ class RemoveProjectModel extends ChangeNotifier {
       _state = RemoveProjectState.removed;
     } on BridgeFailure catch (error) {
       if (_disposed) return;
+      // A 409 names the open work that blocked it. The body is decoded
+      // defensively: a partial or reshaped `removal` (a host on another
+      // version) must still end in `blocked` or `failed`, never leave the
+      // sheet stuck on "Removing…".
+      ProjectRemoval? fresh;
       final raw = error.body?['removal'];
       if (error.status == 409 && raw is Map<String, dynamic>) {
-        _removal = ProjectRemoval.fromJson(raw);
+        try {
+          fresh = ProjectRemoval.fromJson(raw);
+        } catch (_) {
+          fresh = null;
+        }
+      }
+      if (fresh != null) {
+        _removal = fresh;
         _state = RemoveProjectState.blocked;
         _failure = null;
       } else {

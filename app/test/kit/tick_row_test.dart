@@ -28,6 +28,31 @@ void main() {
     expect(value, isTrue);
   });
 
+  testWidgets('an enabled row is said once, with its label and description', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await pumpKit(
+      tester,
+      SizedBox(
+        width: 400,
+        child: TickRow(
+          label: 'Also disconnect its repository',
+          description: 'Deletes the saved token.',
+          value: false,
+          onChanged: (_) {},
+        ),
+      ),
+    );
+
+    final node = tester.getSemantics(find.byType(TickRow));
+    expect(
+      node.label,
+      'Also disconnect its repository. Deletes the saved token.',
+    );
+    semantics.dispose();
+  });
+
   testWidgets('a disabled row cannot be changed and says it is unchecked', (
     tester,
   ) async {

@@ -371,6 +371,13 @@ class _ProjectPageState extends State<ProjectPage> {
     final phone =
         TopBarScope.maybeOf(context) != null &&
         MediaQuery.sizeOf(context).width < Layout.narrow;
+    final removeChoice = widget.removeProjectFor == null
+        ? null
+        : MenuChoice(
+            'Remove from Studio…',
+            'Takes it off every page, for everyone',
+            onSelect: () => unawaited(_openRemoveSheet()),
+          );
     final lookups = [
       if (widget.recallFor != null)
         MenuChoice(
@@ -384,30 +391,26 @@ class _ProjectPageState extends State<ProjectPage> {
           'Where the agents struggled here',
           onSelect: _openFriction,
         ),
-      if (widget.removeProjectFor != null)
-        MenuChoice(
-          'Remove from Studio…',
-          'Takes it off every page, for everyone',
-          onSelect: () => unawaited(_openRemoveSheet()),
-        ),
+      ?removeChoice,
     ];
+    Widget ellipsis() => Menu(
+      icon: true,
+      wide: true,
+      alignEnd: true,
+      choices: phone ? lookups : [removeChoice!],
+      anchor: (context, toggle) =>
+          IconBtn(Glyphs.ellipsis, tooltip: 'Project actions', onTap: toggle),
+    );
     return [
       // Under the shell the bar has the one New, which starts work in this
       // project too.
       if (newWork != null && TopBarScope.maybeOf(context) == null)
         Btn.primary('New', icon: Glyphs.plus, onTap: newWork),
-      if (phone && lookups.isNotEmpty)
-        Menu(
-          icon: true,
-          wide: true,
-          alignEnd: true,
-          choices: lookups,
-          anchor: (context, toggle) => IconBtn(
-            Glyphs.ellipsis,
-            tooltip: 'Project actions',
-            onTap: toggle,
-          ),
-        ),
+      if (phone && lookups.isNotEmpty) ellipsis(),
+      // On a wide window the two lookups are buttons of their own, so the
+      // project actions' ••• carries what has no button there: removing the
+      // project, on every tab (plan task 3, step 2).
+      if (!phone && removeChoice != null) ellipsis(),
       if (!phone && widget.recallFor != null)
         Btn('Search past work', icon: Glyphs.search, onTap: _openRecall),
       if (!phone && widget.frictionFor != null)

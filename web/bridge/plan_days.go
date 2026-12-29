@@ -251,6 +251,7 @@ func (d *planDays) tighterWindowLocked(p planDayProvider, model string, now time
 	var bestKey string
 	var best planDayWindow
 	bestLeft := 0.0
+	bestBase := ""
 	found := false
 	for key, w := range p.Windows {
 		base := key
@@ -274,11 +275,22 @@ func (d *planDays) tighterWindowLocked(p planDayProvider, model string, now time
 		}
 		day := planDayOf(w, p, now, d.loc)
 		left := day.Room - day.Today
-		if !found || left < bestLeft || (left == bestLeft && base == "week") {
-			bestKey, best, bestLeft, found = key, w, left, true
+		// Ties are broken deterministically: week before month, then by key so
+		// the group windows do not depend on map iteration order.
+		if !found || left < bestLeft || (left == bestLeft && planDayWindowBefore(base, key, bestBase, bestKey)) {
+			bestKey, best, bestLeft, bestBase, found = key, w, left, base, true
 		}
 	}
 	return bestKey, best, found
+}
+
+// planDayWindowBefore orders equal-room windows: week before month, then by
+// key, so the answer is the same whichever map order the windows are visited.
+func planDayWindowBefore(base, key, bestBase, bestKey string) bool {
+	if base != bestBase {
+		return base == "week"
+	}
+	return key < bestKey
 }
 
 // day answers how the provider's plan is spread now, with On and Used false.

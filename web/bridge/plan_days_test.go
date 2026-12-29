@@ -226,6 +226,29 @@ func TestPlanDayFirstReading(t *testing.T) {
 	planNear(t, "Share", day.Share, 0.6/7)
 }
 
+func TestPlanDayTieBreakIsDeterministic(t *testing.T) {
+	loc := planSydney(t)
+	now := planAt(loc, 2026, 12, 29, 9, 0)
+	reset := planAt(loc, 2027, 1, 5, 11, 0)
+	for i := 0; i < 50; i++ {
+		d := openPlanDays("", loc)
+		d.observe(contract.ProviderUsage{
+			Provider: "antigravity",
+			Windows: []contract.UsageWindow{
+				{Label: "week", Used: 0.5, ResetAt: reset.UTC().Format(time.RFC3339)},
+				{Label: "week, Claude and GPT", Used: 0.5, ResetAt: reset.UTC().Format(time.RFC3339)},
+			},
+		}, now)
+		day, ok := d.day("antigravity", "", now)
+		if !ok {
+			t.Fatal("day answered no window")
+		}
+		if day.Window != "week" {
+			t.Fatalf("Window = %q, want week on an equal-room tie", day.Window)
+		}
+	}
+}
+
 func TestPlanDayPicksTheTighterWindow(t *testing.T) {
 	loc := planSydney(t)
 	d := openPlanDays("", loc)

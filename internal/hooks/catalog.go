@@ -68,6 +68,9 @@ type Entry struct {
 	Enabled     bool
 	Active      bool
 	Legacy      bool
+	// Invalid marks an entry rejected by validation or a duplicate id; the
+	// typed signal clients and management use instead of parsing Reason.
+	Invalid bool
 }
 
 // Catalog is the resolved, ordered set of hooks for one project context.
@@ -554,6 +557,7 @@ func Resolve(layers []config.HookLayer, native []Native, personal map[Key]bool, 
 			}
 			if len(reasons) > 0 {
 				e.Active = false
+				e.Invalid = true
 				e.Reason = strings.Join(reasons, "; ")
 				cat.Entries = append(cat.Entries, *e)
 				continue

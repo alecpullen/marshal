@@ -313,8 +313,9 @@ type rawHookBlocked struct {
 
 // decodeHookTurn projects one retained turn's public records into wire types.
 // Only safe displays and §8 activity are exposed; the draft travels only under
-// blockedCompletion.
-func decodeHookTurn(view session.HookTurnView) (*acpwire.HookEvidence, []acpwire.HookActivity, *acpwire.BlockedCompletion) {
+// blockedCompletion. turnID defaults records that omit their own turn id so the
+// projection matches the management reader.
+func decodeHookTurn(turnID string, view session.HookTurnView) (*acpwire.HookEvidence, []acpwire.HookActivity, *acpwire.BlockedCompletion) {
 	var evidence *acpwire.HookEvidence
 	if len(view.Evidence) > 0 && string(view.Evidence) != "null" {
 		var raw rawHookEvidence
@@ -350,12 +351,16 @@ func decodeHookTurn(view session.HookTurnView) (*acpwire.HookEvidence, []acpwire
 		var list []rawHookActivity
 		if err := json.Unmarshal(view.Activity, &list); err == nil {
 			for _, a := range list {
+				tid := a.TurnID
+				if tid == "" {
+					tid = turnID
+				}
 				when := a.Time
 				if t, err := time.Parse(time.RFC3339Nano, when); err == nil {
 					when = t.UTC().Format(time.RFC3339Nano)
 				}
 				activity = append(activity, acpwire.HookActivity{
-					TurnID: a.TurnID, ID: a.ID, Source: a.Source, Event: a.Event,
+					TurnID: tid, ID: a.ID, Source: a.Source, Event: a.Event,
 					Time: when, Category: a.Category, Reason: redact.Secrets(a.Reason),
 					Intervention: a.Intervention, Step: a.Step,
 					DurationMS: a.DurationMS, Used: a.Used, Limit: a.Limit,
@@ -369,12 +374,15 @@ func decodeHookTurn(view session.HookTurnView) (*acpwire.HookEvidence, []acpwire
 		var raw rawHookBlocked
 		if err := json.Unmarshal(view.Blocked, &raw); err == nil {
 			if raw.Unavailable {
-				blocked = &acpwire.BlockedCompletion{CanRetry: false, ChangesKnown: false}
+				blocked = &acpwire.BlockedCompletion{TurnID: turnID, CanRetry: false, ChangesKnown: false}
 			} else {
 				bc := &acpwire.BlockedCompletion{
 					TurnID: raw.TurnID, Cause: redact.Secrets(raw.Cause), Draft: raw.Draft,
 					Freshness: raw.Freshness, PreservedChanges: raw.PreservedChanges,
 					ChangesKnown: raw.ChangesKnown, CanRetry: raw.CanRetry,
+				}
+				if bc.TurnID == "" {
+					bc.TurnID = turnID
 				}
 				for _, f := range raw.Failed {
 					bc.Failed = append(bc.Failed, acpwire.HookSelection{Source: f.Source, ID: f.ID})

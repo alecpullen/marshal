@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -229,16 +230,23 @@ type noopLease struct{}
 func (noopLease) Release() {}
 
 // revision is the digest over both source layers and host-owned personal state
-// that every write must name.
-func (c *hookContext) revision() string {
-	records, _ := c.store.Hooks(c.root)
+// that every write must name. An unreadable personal store fails the revision
+// rather than hashing an empty set that would match a later read.
+func (c *hookContext) revision() (string, error) {
+	records, err := c.store.Hooks(c.root)
+	if err != nil {
+		return "", err
+	}
 	payload := struct {
 		Layers   []config.HookLayer
 		Personal []trust.HookRecord
 	}{c.layers, records}
-	data, _ := json.Marshal(payload)
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // refresh reloads the source layers and effective hooks after a write.
@@ -337,8 +345,7 @@ func resolveTarget(cat hooks.Catalog, source, id string) (hooks.Entry, error) {
 
 // hookInfoState maps an entry and its review status to the wire state word.
 func hookInfoState(entry hooks.Entry, evStatus string, trusted bool) string {
-	reason := entry.Reason
-	if strings.Contains(reason, "invalid") || strings.Contains(reason, "duplicate id") {
+	if entry.Invalid || entry.Definition.Invalid != "" {
 		return "invalid"
 	}
 	switch evStatus {
@@ -360,7 +367,7 @@ func hookInfoState(entry hooks.Entry, evStatus string, trusted bool) string {
 	return "disabled"
 }
 
-func approvalWord(entry hooks.Entry, evStatus string, prior trust.HookReview, hasPrior bool) string {
+func approvalWord(entry hooks.Entry, evStatus string, prior trust.HookReview) string {
 	if entry.Source == "builtin" {
 		return "native"
 	}
@@ -374,15 +381,12 @@ func approvalWord(entry hooks.Entry, evStatus string, prior trust.HookReview, ha
 	case HookStatusUnavailable:
 		return "unavailable"
 	case HookStatusApproved:
-		if prior.Digest != "" || hasPrior {
-			return "approved"
-		}
 		return "approved"
 	}
 	if prior.Approved {
 		return "approved"
 	}
-	return "approved"
+	return "unapproved"
 }
 
 // buildHookInfo builds one hook's public management view.
@@ -421,7 +425,7 @@ func (c *hookContext) buildHookInfo(g *HookGate, entry hooks.Entry, item *HookRe
 	evStatus := ""
 	if item != nil {
 		evStatus = item.Status
-		info.Approval = approvalWord(entry, item.Status, item.Previous, item.Previous.Fingerprint != "")
+		info.Approval = approvalWord(entry, item.Status, item.Previous)
 		if item.Proposed.Fingerprint != "" {
 			info.Fingerprint = item.Proposed.Fingerprint
 		}
@@ -431,7 +435,7 @@ func (c *hookContext) buildHookInfo(g *HookGate, entry hooks.Entry, item *HookRe
 			}
 		}
 	} else if entry.Source != "builtin" {
-		info.Approval = approvalWord(entry, "", prior, hasPrior)
+		info.Approval = approvalWord(entry, "", prior)
 		if hasPrior && prior.Fingerprint != "" {
 			info.Fingerprint = prior.Fingerprint
 		}
@@ -757,6 +761,30 @@ func parseTurnBlocked(raw json.RawMessage, turnID string) *acpwire.BlockedComple
 	return bc
 }
 
+// sortTurnIDs orders retained turn ids ("turn-<n>") by their numeric message
+// id so turn-10 follows turn-2, not the other way around.
+func sortTurnIDs(ids []string) {
+	num := func(id string) (int64, bool) {
+		i := strings.LastIndexByte(id, '-')
+		if i < 0 {
+			return 0, false
+		}
+		n, err := strconv.ParseInt(id[i+1:], 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	}
+	sort.SliceStable(ids, func(i, j int) bool {
+		ni, oki := num(ids[i])
+		nj, okj := num(ids[j])
+		if oki && okj {
+			return ni < nj
+		}
+		return ids[i] < ids[j]
+	})
+}
+
 // lastResult returns the last safe retained result for one hook.
 func (c *hookContext) lastResult(key hooks.Key) *acpwire.HookResult {
 	if c.state == nil {
@@ -767,7 +795,7 @@ func (c *hookContext) lastResult(key hooks.Key) *acpwire.HookResult {
 	for id := range turns {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	sortTurnIDs(ids)
 	var last *acpwire.HookActivity
 	for _, id := range ids {
 		for _, a := range parseTurnActivity(turns[id].Activity, id) {
@@ -856,14 +884,18 @@ func dispatchHooks(ctx context.Context, rt *Runtime, req acpwire.HooksRequest) (
 	return hookErrReply("invalid", "unknown action "+req.Action), nil
 }
 
-func (c *hookContext) baseReply(cat hooks.Catalog, diagnostics []string) acpwire.HooksReply {
+func (c *hookContext) baseReply(cat hooks.Catalog, diagnostics []string) (acpwire.HooksReply, error) {
+	rev, err := c.revision()
+	if err != nil {
+		return hookErrReply("unavailable", "read personal hook state: "+err.Error()), nil
+	}
 	return acpwire.HooksReply{
-		Revision:         c.revision(),
+		Revision:         rev,
 		Visibility:       cat.Visibility,
 		Enabled:          cat.Enabled,
 		MaxContinuations: cat.Limit,
 		Diagnostics:      diagnostics,
-	}
+	}, nil
 }
 
 func (c *hookContext) listReply(g *HookGate, inspect bool) (acpwire.HooksReply, error) {
@@ -871,7 +903,13 @@ func (c *hookContext) listReply(g *HookGate, inspect bool) (acpwire.HooksReply, 
 	if err != nil {
 		return hookErrReply("unavailable", err.Error()), nil
 	}
-	reply := c.baseReply(cat, diags)
+	reply, berr := c.baseReply(cat, diags)
+	if berr != nil {
+		return acpwire.HooksReply{}, berr
+	}
+	if reply.ErrorCode != "" {
+		return reply, nil
+	}
 	reply.Items = infos
 	return reply, nil
 }
@@ -898,7 +936,13 @@ func (c *hookContext) inspectAction(ctx context.Context, req acpwire.HooksReques
 	}
 	for i := range infos {
 		if infos[i].Source == entry.Source && infos[i].ID == entry.ID {
-			reply := c.baseReply(cat, diags)
+			reply, berr := c.baseReply(cat, diags)
+			if berr != nil {
+				return acpwire.HooksReply{}, berr
+			}
+			if reply.ErrorCode != "" {
+				return reply, nil
+			}
 			reply.Items = []acpwire.HookInfo{infos[i]}
 			return reply, nil
 		}
@@ -921,51 +965,54 @@ func (c *hookContext) validateAction(ctx context.Context, req acpwire.HooksReque
 			problems = append(problems, layer.Source+": "+r)
 		}
 	}
+	source := req.Scope
+	if source == "" {
+		source = req.Source
+	}
+	if source != "" && source != "global" && source != "project" && source != "builtin" {
+		problems = append(problems, fmt.Sprintf("unknown scope %q", source))
+	}
 	if req.Definition != nil {
-		source := req.Scope
-		if source == "" {
-			source = req.Source
+		defSource := source
+		if defSource == "" {
+			defSource = "project"
 		}
-		if source == "" {
-			source = "project"
-		}
-		if source != "global" && source != "project" && source != "builtin" {
-			problems = append(problems, fmt.Sprintf("unknown scope %q", source))
-		} else {
+		if defSource == "global" || defSource == "project" || defSource == "builtin" {
 			def := wireToConfigDef(*req.Definition)
-			layer := config.HookLayer{Source: source, Entries: []config.HookDefinition{def}}
+			layer := config.HookLayer{Source: defSource, Entries: []config.HookDefinition{def}}
 			problems = append(problems, config.ValidateHooks(layer)...)
-			if source == "project" {
-				if req.Visibility != "" {
-					problems = append(problems, "hooks.visibility is user-global only")
-				}
-				if req.MaxContinuations != nil {
-					problems = append(problems, "hooks.max_continuations is user-global only")
-				}
-			}
-			if req.Visibility != "" {
-				switch req.Visibility {
-				case "minimal", "normal", "detailed":
-				default:
-					problems = append(problems, fmt.Sprintf("invalid visibility %q", req.Visibility))
-				}
-			}
-			if req.MaxContinuations != nil && (*req.MaxContinuations < 1 || *req.MaxContinuations > 5) {
-				problems = append(problems, "max_continuations must be between 1 and 5")
-			}
 		}
+	}
+	if source == "project" {
+		if req.Visibility != "" {
+			problems = append(problems, "hooks.visibility is user-global only")
+		}
+		if req.MaxContinuations != nil {
+			problems = append(problems, "hooks.max_continuations is user-global only")
+		}
+	}
+	if req.Visibility != "" {
+		switch req.Visibility {
+		case "minimal", "normal", "detailed":
+		default:
+			problems = append(problems, fmt.Sprintf("invalid visibility %q", req.Visibility))
+		}
+	}
+	if req.MaxContinuations != nil && (*req.MaxContinuations < 1 || *req.MaxContinuations > 5) {
+		problems = append(problems, "max_continuations must be between 1 and 5")
 	}
 	if len(problems) > 0 {
 		reply := hookErrReply("invalid", strings.Join(problems, "; "))
 		reply.Diagnostics = append(append([]string(nil), diags...), problems...)
-		reply.Revision = c.revision()
+		if rev, rerr := c.revision(); rerr == nil {
+			reply.Revision = rev
+		}
 		reply.Enabled = cat.Enabled
 		reply.Visibility = cat.Visibility
 		reply.MaxContinuations = cat.Limit
 		return reply, nil
 	}
-	reply := c.baseReply(cat, diags)
-	return reply, nil
+	return c.baseReply(cat, diags)
 }
 
 // hookLayerFor finds the writable source layer and its config file path.
@@ -994,9 +1041,13 @@ func (c *hookContext) lockedWrite(want string) (acpwire.HooksReply, bool) {
 	if err := c.refresh(); err != nil {
 		return hookErrReply("unavailable", err.Error()), false
 	}
-	if want == "" || want != c.revision() {
+	current, err := c.revision()
+	if err != nil {
+		return hookErrReply("unavailable", "read personal hook state: "+err.Error()), false
+	}
+	if want == "" || want != current {
 		reply := hookErrReply("changed", "hook configuration changed since it was read; refresh and try again")
-		reply.Revision = c.revision()
+		reply.Revision = current
 		return reply, false
 	}
 	return acpwire.HooksReply{}, true
@@ -1020,7 +1071,7 @@ func (c *hookContext) saveAction(ctx context.Context, req acpwire.HooksRequest) 
 		if req.MaxContinuations != nil {
 			return hookErrReply("invalid", "hooks.max_continuations is user-global only"), nil
 		}
-		if req.Enabled != nil && req.Definition == nil {
+		if req.Enabled != nil {
 			return hookErrReply("invalid", "the master hooks switch is user-global only"), nil
 		}
 	}
@@ -1060,7 +1111,7 @@ func (c *hookContext) saveAction(ctx context.Context, req acpwire.HooksRequest) 
 			layer.Entries = append(layer.Entries, def)
 		}
 	}
-	if req.Enabled != nil && req.Definition == nil {
+	if req.Enabled != nil {
 		v := *req.Enabled
 		layer.Enabled = &v
 	}
@@ -1324,7 +1375,13 @@ func (c *hookContext) previewAction(ctx context.Context, req acpwire.HooksReques
 		Matched: matched, Filters: filters, Category: "preview",
 		Reason: reason, Feedback: "policy on_error=" + entryReviewOnError(entry) + "; nothing was executed",
 	}
-	reply := c.baseReply(cat, diags)
+	reply, berr := c.baseReply(cat, diags)
+	if berr != nil {
+		return acpwire.HooksReply{}, berr
+	}
+	if reply.ErrorCode != "" {
+		return reply, nil
+	}
 	reply.Result = res
 	return reply, nil
 }
@@ -1381,7 +1438,13 @@ func (c *hookContext) testAction(ctx context.Context, req acpwire.HooksRequest) 
 			res.Feedback = a.Reason
 		}
 	}
-	reply := c.baseReply(single, nil)
+	reply, berr := c.baseReply(single, nil)
+	if berr != nil {
+		return acpwire.HooksReply{}, berr
+	}
+	if reply.ErrorCode != "" {
+		return reply, nil
+	}
 	reply.Result = res
 	if len(report.Failed) > 0 && res.Category != "block" && res.Category != "halt" {
 		reply.ErrorCode = "execution"
@@ -1447,8 +1510,14 @@ func (c *hookContext) activityAction(ctx context.Context, req acpwire.HooksReque
 	for id := range turns {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
-	reply := c.baseReply(cat, cat.Diagnostics)
+	sortTurnIDs(ids)
+	reply, berr := c.baseReply(cat, cat.Diagnostics)
+	if berr != nil {
+		return acpwire.HooksReply{}, berr
+	}
+	if reply.ErrorCode != "" {
+		return reply, nil
+	}
 	totals := &acpwire.HookTotals{}
 	for _, id := range ids {
 		if req.TurnID != "" && id != req.TurnID {
@@ -1526,7 +1595,13 @@ func (c *hookContext) retryAction(ctx context.Context, req acpwire.HooksRequest)
 	if cerr != nil {
 		cat = hooks.Catalog{}
 	}
-	reply := c.baseReply(cat, cat.Diagnostics)
+	reply, berr := c.baseReply(cat, cat.Diagnostics)
+	if berr != nil {
+		return acpwire.HooksReply{}, berr
+	}
+	if reply.ErrorCode != "" {
+		return reply, nil
+	}
 	if fresh, ok := c.state.HookTurns()[req.TurnID]; ok {
 		reply.BlockedCompletion = parseTurnBlocked(fresh.Blocked, req.TurnID)
 	}
@@ -1734,21 +1809,41 @@ func (rt *Runtime) acceptProjectTrustWithHooks(ctx context.Context, reviewed str
 	if err := ctx.Err(); err != nil {
 		return acpwire.TrustAcceptResult{}, err
 	}
+	if len(selections) == 0 {
+		// Selection-free requests keep the legacy behaviour exactly: hook
+		// discovery does not run, so an unparseable config cannot turn a
+		// decline into a discovery error.
+		store := trust.NewStore(config.DataDir(rt.HomeDir))
+		if decision == trust.DecisionDontTrust {
+			status, err := rt.projectTrustStatus(ctx)
+			return acpwire.TrustAcceptResult{Status: status}, err
+		}
+		after, err := trust.Accept(store, rt.WorkingDir, reviewed)
+		result := acpwire.TrustAcceptResult{Status: trustStatusWire(after)}
+		if errors.Is(err, trust.ErrReviewChanged) {
+			result.Changed = true
+			return result, nil
+		}
+		if err != nil {
+			return result, rt.trustNotApplied(err)
+		}
+		if err := rt.putTrustInForce(ctx); err != nil {
+			return result, err
+		}
+		return result, nil
+	}
 	c, err := resolveHookContext(rt)
 	if err != nil {
 		return acpwire.TrustAcceptResult{}, err
 	}
 	g := c.gate()
-	var selected []HookReviewItem
-	if len(selections) > 0 {
-		items, err := g.Review()
-		if err != nil {
-			return acpwire.TrustAcceptResult{}, err
-		}
-		selected, err = selectReviewItems(items, selections)
-		if err != nil {
-			return acpwire.TrustAcceptResult{}, err
-		}
+	items, err := g.Review()
+	if err != nil {
+		return acpwire.TrustAcceptResult{}, err
+	}
+	selected, err := selectReviewItems(items, selections)
+	if err != nil {
+		return acpwire.TrustAcceptResult{}, err
 	}
 	if decision == trust.DecisionDontTrust {
 		if len(selected) > 0 {

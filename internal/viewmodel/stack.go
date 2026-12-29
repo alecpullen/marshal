@@ -302,7 +302,8 @@ func Build(s Snapshot) []*Node {
 				bindingID = t.msg.DBID
 			}
 			if view, ok := s.HookTurns[session.TurnIDForUserMessage(bindingID)]; ok {
-				node.HookEvidence, node.HookActivity, node.BlockedCompletion = decodeHookTurn(view)
+				turnID := session.TurnIDForUserMessage(bindingID)
+				node.HookEvidence, node.HookActivity, node.BlockedCompletion = decodeHookTurn(turnID, view)
 				if node.HookEvidence != nil || len(node.HookActivity) > 0 || node.BlockedCompletion != nil {
 					node.Version = versionOfHookTurn(node)
 				}

@@ -220,17 +220,13 @@ func (h *Host) DecideTrustWithHooks(ctx context.Context, dir string, decision ac
 	}
 
 	if len(selections) > 0 {
-		if err := validateHookSelections(trustHooks, selections); err != nil {
-			return err
-		}
 		if applyHooks == nil {
 			return fmt.Errorf("inproc: no trust path serves hook selections")
 		}
-		// An explicit decline still persists the displayed hook declines, but
-		// the folder prompt stays pending so the session asks again.
-		if decision == acpwire.TrustDecline {
-			return applyHooks(ctx, trust.Decision(decision), selections)
-		}
+		// Hold the trust lock across the settled check, validation and the
+		// callback so a late or duplicated answer from a stale screen cannot
+		// overwrite a decision another client already settled, and a decline
+		// and an approval cannot interleave.
 		h.trustMu.Lock()
 		defer h.trustMu.Unlock()
 		h.mu.Lock()
@@ -239,8 +235,16 @@ func (h *Host) DecideTrustWithHooks(ctx context.Context, dir string, decision ac
 		if settled {
 			return nil
 		}
+		if err := validateHookSelections(trustHooks, selections); err != nil {
+			return err
+		}
 		if err := applyHooks(ctx, trust.Decision(decision), selections); err != nil {
 			return err
+		}
+		// An explicit decline still persists the displayed hook declines, but
+		// the folder prompt stays pending so the session asks again.
+		if decision == acpwire.TrustDecline {
+			return nil
 		}
 		h.mu.Lock()
 		h.trustSettled = true

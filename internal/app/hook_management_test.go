@@ -13,6 +13,7 @@ import (
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
 	"marshal/internal/db"
+	"marshal/internal/hooks"
 	"marshal/internal/trust"
 )
 
@@ -441,4 +442,55 @@ func TestHooksActivityRetry(t *testing.T) {
 		t.Fatalf("closed retry = %+v, %v", closed, err)
 	}
 	hooksExecutionOpen = orig
+}
+
+func TestHooksValidateSettingsAndOrder(t *testing.T) {
+	root, home, dataDir := hookMgmtSetup(t)
+	rt := hookMgmtRuntime(t, root, home, dataDir, true)
+	ctx := context.Background()
+
+	// Settings-only validation must not pass silently when a field is invalid.
+	badVis, err := rt.manageHooks(ctx, acpwire.HooksRequest{Action: "validate", Visibility: "bogus"})
+	if err != nil || badVis.ErrorCode != "invalid" {
+		t.Fatalf("validate visibility = %+v, %v", badVis, err)
+	}
+	seven := 7
+	badMax, err := rt.manageHooks(ctx, acpwire.HooksRequest{Action: "validate", MaxContinuations: &seven})
+	if err != nil || badMax.ErrorCode != "invalid" {
+		t.Fatalf("validate max_continuations = %+v, %v", badMax, err)
+	}
+	// A project-scoped settings candidate is user-global only even without a
+	// definition.
+	projVis, err := rt.manageHooks(ctx, acpwire.HooksRequest{Action: "validate", Scope: "project", Visibility: "detailed"})
+	if err != nil || projVis.ErrorCode != "invalid" {
+		t.Fatalf("validate project visibility = %+v, %v", projVis, err)
+	}
+	// A project save carrying the master switch and a definition rejects the
+	// switch instead of silently dropping it.
+	on := true
+	sw, err := rt.manageHooks(ctx, acpwire.HooksRequest{
+		Action: "save", Scope: "project", Revision: "any", Enabled: &on,
+		Definition: &acpwire.HookDefinition{ID: "fmt", Event: "post_tool_use", Command: "echo fmt"},
+	})
+	if err != nil || sw.ErrorCode != "invalid" {
+		t.Fatalf("project save with master switch = %+v, %v", sw, err)
+	}
+
+	// An inactive uninspectable hook is never reported as approved.
+	if got := approvalWord(hooksEntryForTest("project"), HookStatusInactive, trust.HookReview{}); got != "unapproved" {
+		t.Fatalf("inactive approval word = %q, want unapproved", got)
+	}
+	// Turn ids sort numerically, so turn-10 follows turn-2.
+	ids := []string{"turn-10", "turn-2", "turn-1", "turn-11"}
+	sortTurnIDs(ids)
+	want := []string{"turn-1", "turn-2", "turn-10", "turn-11"}
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("sortTurnIDs = %v, want %v", ids, want)
+		}
+	}
+}
+
+func hooksEntryForTest(source string) hooks.Entry {
+	return hooks.Entry{Key: hooks.Key{Source: source, ID: "x"}}
 }

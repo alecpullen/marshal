@@ -113,6 +113,44 @@ func TestHookTrustSelection(t *testing.T) {
 	}
 }
 
+func TestHookTrustDeclineAfterSettled(t *testing.T) {
+	dir := t.TempDir()
+	hooks := []acpwire.HookInfo{
+		{Source: "project", ID: "fmt", Fingerprint: "fp-fmt"},
+	}
+	var calls int
+	host, sess := New(Deps{
+		State:       trustState(t),
+		TrustPrompt: dir,
+		TrustHooks:  func() ([]acpwire.HookInfo, error) { return hooks, nil },
+		ApplyTrustWithHooks: func(context.Context, trust.Decision, []acpwire.HookSelection) error {
+			calls++
+			return nil
+		},
+	})
+	t.Cleanup(sess.Release)
+
+	// Settle the prompt with an approval.
+	if err := host.DecideTrustWithHooks(context.Background(), dir, acpwire.TrustPermanent, []acpwire.HookSelection{
+		{Source: "project", ID: "fmt", Fingerprint: "fp-fmt", Decision: "approve"},
+	}); err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("settle calls = %d, want 1", calls)
+	}
+	// A late decline from a stale screen, even with a changed fingerprint,
+	// succeeds without effect and never reaches the callback.
+	if err := host.DecideTrustWithHooks(context.Background(), dir, acpwire.TrustDecline, []acpwire.HookSelection{
+		{Source: "project", ID: "fmt", Fingerprint: "fp-old", Decision: "decline"},
+	}); err != nil {
+		t.Fatalf("late decline after settled: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("late decline applied: calls = %d", calls)
+	}
+}
+
 func TestHooksClosed(t *testing.T) {
 	called := false
 	host, sess := New(Deps{

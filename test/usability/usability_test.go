@@ -290,6 +290,22 @@ func writeChildConfig(t *testing.T, homeDir, config string) {
 	}
 }
 
+// disableBuiltinCompletionHooks opts a scripted journey out of the default
+// completion checks through explicit user settings, so a journey about
+// another behaviour does not spend an extra model call on a reminder.
+func disableBuiltinCompletionHooks(t *testing.T, homeDir string) {
+	t.Helper()
+	path := filepath.Join(homeDir, ".config", "marshal", "config.toml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read temp marshal config: %v", err)
+	}
+	data = append(data, []byte("\n[hooks.builtin.verification-reminder]\nenabled = false\n\n[hooks.builtin.unresolved-verification-failures]\nenabled = false\n")...)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("append hook settings: %v", err)
+	}
+}
+
 // childEnviron returns the environment to start the child with. It reads the
 // ambient environment only to carry over execution essentials (PATH, platform
 // loader variables) and drops everything that could redirect the child outside

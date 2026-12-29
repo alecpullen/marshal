@@ -58,6 +58,7 @@ func TestScriptedApprovalDetailsAndDecision(t *testing.T) {
 				{Text: "finished"},
 			})
 			env := isolatedAgentEnv(t, p.URL())
+			disableBuiltinCompletionHooks(t, env.HomeDir)
 			trustTestWorkspace(t, env.HomeDir, workDir)
 
 			sess, err := harness.New(harness.Config{

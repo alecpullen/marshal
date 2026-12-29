@@ -18,9 +18,9 @@ import (
 )
 
 // hooksReleased is the production rollout gate for the registry-driven hook
-// runtime. Only a release changes its default; it is false until the trust
-// and management flows work.
-const hooksReleased = false
+// runtime. The consent-aware path replaced the legacy runner when the trust
+// and management flows shipped.
+const hooksReleased = true
 
 // configureHooks binds a per-session engine builder onto r. Disabled preserves
 // supported legacy behaviour and exposes no new config or event path. Enabled

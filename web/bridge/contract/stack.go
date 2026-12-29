@@ -37,6 +37,12 @@ type WireNode struct {
 	Plan       *WirePlan       `json:"plan,omitempty"`
 	Receipt    *WireReceipt    `json:"receipt,omitempty"`
 	Band       *WireBand       `json:"band,omitempty"`
+
+	// HookEvidence, HookActivity and BlockedCompletion travel on turn roots
+	// only (§2, §8). Older fixtures omit them.
+	HookEvidence      *HookEvidence      `json:"hookEvidence,omitempty"`
+	HookActivity      []HookActivity     `json:"hookActivity,omitempty"`
+	BlockedCompletion *BlockedCompletion `json:"blockedCompletion,omitempty"`
 }
 
 // WireStep is a step's header and reasoning.

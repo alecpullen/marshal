@@ -183,6 +183,19 @@ void main() {
     expect(again.destination(), const Place.talk());
   });
 
+  test('a stored thread is read back', () {
+    stored[marshalLastKey] =
+        '{"host":"local","thread":"t-1","new":false,'
+        '"at":"${base.toIso8601String()}"}';
+    final again = MarshalReturn(
+      threads: threads,
+      now: () => now,
+      read: (key) => stored[key],
+      write: (key, value) => stored[key] = value,
+    );
+    expect(again.destination(), const Place.talk(host: 'local', id: 't-1'));
+  });
+
   test('exactly 30 minutes later is no longer fresh', () {
     returning.seen(const Place.marshal(host: 'local'));
     now = base.add(marshalReturnAfter);

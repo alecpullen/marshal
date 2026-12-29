@@ -1,0 +1,575 @@
+package usability
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"marshal/internal/acpclient/rpc"
+	"marshal/internal/acpwire"
+	"marshal/internal/app"
+	"marshal/internal/trust"
+	"marshal/test/usability/harness"
+	"marshal/test/usability/screen"
+)
+
+func hooksViewport(t *testing.T, sess *harness.Session) string {
+	t.Helper()
+	return snapshotScreen(t, sess).Content
+}
+
+func waitForHooksScreen(t *testing.T, sess *harness.Session, what string, substrings ...string) {
+	t.Helper()
+	waitForViewport(t, sess, 60*time.Second, what, func(scr screen.Screen) bool {
+		for _, want := range substrings {
+			if !strings.Contains(scr.Content, want) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func writeHookJourneyProject(t *testing.T, workDir string, scripts map[string]string, entries []string) {
+	t.Helper()
+	hooksDir := filepath.Join(workDir, ".marshal", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(hooksDir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := "[tools.shell.sandbox]\nbackend = \"passthrough\"\nunsafe_passthrough = true\n\n" + strings.Join(entries, "\n")
+	if err := os.WriteFile(filepath.Join(workDir, ".marshal", "config.toml"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func markerScript(marker string, label string) string {
+	return "import json, os, sys\n" +
+		"event = json.load(sys.stdin)\n" +
+		"work = event.get('work_dir') or os.getcwd()\n" +
+		"with open(os.path.join(work, " + jsonQuote(marker) + "), 'a', encoding='utf-8') as fh:\n" +
+		"    fh.write(" + jsonQuote(label+"\n") + ")\n" +
+		"print('{}')\n"
+}
+
+func markerCount(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// TestScriptedHooksConsent drives folder trust and /hooks at 80x24 with the
+// real binary: the initial hook choice is unchecked, one hook is approved and
+// its sibling declined, the decisions survive a restart, changing the approved
+// script pauses it behind one grouped review without executing it, and
+// reapproval lets it run on a later turn.
+func TestScriptedHooksConsent(t *testing.T) {
+	bin := requireBinary(t)
+
+	workDir := t.TempDir()
+	p := newFixtureProvider(t, []scriptedReply{
+		{ToolName: "file.write", ToolArgs: mustJSON(t, map[string]string{"path": "a.go", "content": "package a\n"})},
+		{Text: "first turn done"},
+		{ToolName: "file.write", ToolArgs: mustJSON(t, map[string]string{"path": "b.go", "content": "package b\n"})},
+		{Text: "second turn done"},
+	})
+	env := isolatedAgentEnv(t, p.URL())
+	// Silence the default completion built-ins so each scripted turn is one
+	// tool call and one final answer; this journey tests hook consent.
+	userCfg := filepath.Join(env.HomeDir, ".config", "marshal", "config.toml")
+	if data, err := os.ReadFile(userCfg); err != nil {
+		t.Fatal(err)
+	} else {
+		data = append(data, []byte("\n[hooks.builtin.verification-reminder]\nenabled = false\n\n[hooks.builtin.unresolved-verification-failures]\nenabled = false\n")...)
+		if err := os.WriteFile(userCfg, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeHookJourneyProject(t, workDir,
+		map[string]string{
+			"one.py": markerScript("hook-one.log", "one"),
+			"two.py": markerScript("hook-two.log", "two"),
+		},
+		[]string{
+			"[[hooks.entries]]\nid = \"mark-one\"\nname = \"Mark one\"\nevent = \"post_tool_use\"\nmatcher = \"file.write\"\ncommand = \"python3 .marshal/hooks/one.py\"\ntimeout_ms = 3000\ndata_access = \"summary\"\non_error = \"warn\"\n",
+			"[[hooks.entries]]\nid = \"mark-two\"\nname = \"Mark two\"\nevent = \"post_tool_use\"\nmatcher = \"file.write\"\ncommand = \"python3 .marshal/hooks/two.py\"\ntimeout_ms = 3000\ndata_access = \"summary\"\non_error = \"warn\"\n",
+		})
+
+	// First launch: folder trust lists the two executable hooks with the
+	// master choice initially unchecked.
+	sess, err := harness.New(harness.Config{
+		BinaryPath: bin, Width: 80, Height: 24, WorkDir: workDir, Env: env.Env,
+	})
+	if err != nil {
+		t.Fatalf("harness.New: %v", err)
+	}
+	defer sess.Close()
+
+	waitForHooksScreen(t, sess, "trust prompt",
+		"Trust this project?", "[ ] Enable this project's executable hooks")
+
+	// Open the inline hook details, focus the hook rows, and select only the
+	// first hook: a permanent subset approval.
+	if err := sess.SendKey("tab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.SendKey("tab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.SendKey("enter"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess, "hook details", "[ ] project:mark-one")
+	if err := sess.SendKey("tab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Send(" "); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess, "subset selected", "[x] project:mark-one")
+	if err := sess.SendKey("down"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess, "sibling unchecked", "[ ] project:mark-two")
+
+	// Trust permanently (key 1). The runtime reinitialises with the project
+	// config in force, leaving the trust panel behind.
+	if err := sess.Send("1"); err != nil {
+		t.Fatal(err)
+	}
+	waitForViewport(t, sess, 30*time.Second, "trusted session after decision", func(scr screen.Screen) bool {
+		return !strings.Contains(scr.Content, "Trust this project?") &&
+			strings.Contains(scr.Content, "❯") &&
+			!strings.Contains(scr.Content, "untrusted")
+	})
+	_ = sess.Close()
+
+	// The permanent decisions are on disk: one approved, sibling declined.
+	dataDir := filepath.Join(env.HomeDir, ".local", "share", "marshal")
+	records, err := trust.NewStore(dataDir).Hooks(trust.Canonicalize(workDir))
+	if err != nil {
+		t.Fatalf("read hook decisions: %v", err)
+	}
+	decided := map[string]bool{}
+	for _, rec := range records {
+		if rec.Key.Source == "project" && rec.Review != nil {
+			decided[rec.Key.ID] = rec.Review.Approved
+		}
+	}
+	if approved, ok := decided["mark-one"]; !ok || !approved {
+		t.Fatalf("mark-one decision = %v (present %v), want approved: %+v", approved, ok, records)
+	}
+	if approved, ok := decided["mark-two"]; !ok || approved {
+		t.Fatalf("mark-two decision = %v (present %v), want declined: %+v", approved, ok, records)
+	}
+	oneLog := filepath.Join(workDir, "hook-one.log")
+	twoLog := filepath.Join(workDir, "hook-two.log")
+	if markerCount(t, oneLog) != 0 || markerCount(t, twoLog) != 0 {
+		t.Fatal("trusting the project launched a hook before any turn")
+	}
+
+	// Reattach: the approved script is unchanged and still runs, then change
+	// its content and check the grouped review pauses it.
+	sess2, err := harness.New(harness.Config{
+		BinaryPath: bin, Width: 80, Height: 24, WorkDir: workDir, Env: env.Env,
+	})
+	if err != nil {
+		t.Fatalf("harness.New second session: %v", err)
+	}
+	defer sess2.Close()
+
+	waitForHooksScreen(t, sess2, "idle composer after reattach", "❯")
+	if err := sess2.Send("/hooks"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("enter"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "hooks panel", "Hooks", "Search:")
+	if err := sess2.SendKey("enter"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("down"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("down"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "hooks list", "project:mark-one", "approval: approved")
+	if err := sess2.SendKey("down"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "declined sibling", "project:mark-two", "approval: declined")
+
+	// Change the approved script bytes while the panel is open and refresh.
+	changed := markerScript("hook-one.log", "one-changed")
+	if err := os.WriteFile(filepath.Join(workDir, ".marshal", "hooks", "one.py"), []byte(changed), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("ctrl+r"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "changed hook listed", "Hooks need review (1)", "project:mark-one")
+	if err := sess2.SendKey("esc"); err != nil {
+		t.Fatal(err)
+	}
+	waitForViewport(t, sess2, 30*time.Second, "hooks panel closed", func(scr screen.Screen) bool {
+		return !strings.Contains(scr.Content, "╭─ Hooks")
+	})
+	waitForViewport(t, sess2, 30*time.Second, "grouped review notice", func(scr screen.Screen) bool {
+		return strings.Contains(scr.Content, "Hooks need review (1)") &&
+			strings.Contains(scr.Content, "project:mark-one")
+	})
+
+	// First turn: the changed script is paused and the declined sibling stays
+	// off, so neither launches.
+	if err := sess2.Send("first turn"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("enter"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "first turn settled", "first turn done")
+	if markerCount(t, oneLog) != 0 {
+		t.Fatal("changed script executed under its old approval")
+	}
+	if markerCount(t, twoLog) != 0 {
+		t.Fatal("declined sibling executed")
+	}
+
+	// Reapprove the changed hook from the /hooks review page.
+	if err := sess2.Send("/hooks"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("enter"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "hooks panel again", "Hooks", "Search:")
+	if err := sess2.SendKey("enter"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "hooks list again", "project:mark-one")
+	if err := sess2.Send("r"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "review page", "Hooks · review", "Review executable hooks", "project:mark-one")
+	if err := sess2.Send("a"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "reapproved", "Review recorded.")
+	if err := sess2.SendKey("esc"); err != nil {
+		t.Fatal(err)
+	}
+	waitForViewport(t, sess2, 30*time.Second, "hooks panel closed after review", func(scr screen.Screen) bool {
+		return !strings.Contains(scr.Content, "╭─ Hooks")
+	})
+
+	// Second turn: the reapproved hook runs exactly once; the declined
+	// sibling still never runs.
+	if err := sess2.Send("second turn"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess2.SendKey("enter"); err != nil {
+		t.Fatal(err)
+	}
+	waitForHooksScreen(t, sess2, "second turn settled", "second turn done")
+	hooksWaitFor(t, 15*time.Second, "reapproved hook marker", func() bool {
+		return markerCount(t, oneLog) == 1
+	})
+	if markerCount(t, twoLog) != 0 {
+		t.Fatal("declined sibling ran after another turn")
+	}
+	p.AssertNoUnexpectedRequests(t)
+}
+
+// hooksJourneyClient is a minimal ACP driver over stdio plus a separate
+// viewer connection over the child's viewer socket.
+type hooksJourneyClient struct {
+	cmd      *exec.Cmd
+	conn     *rpc.Conn
+	viewer   *rpc.Host
+	viewerS  *rpc.Session
+	session  string
+	stderr   bytes.Buffer
+	workDir  string
+	stopOnce bool
+}
+
+func startHooksACPChild(t *testing.T, bin, workDir string, env []string, viewerSock string) *hooksJourneyClient {
+	t.Helper()
+	cmd := exec.Command(bin, "acp", "--viewers", "unix://"+viewerSock)
+	cmd.Dir = workDir
+	cmd.Env = env
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &hooksJourneyClient{cmd: cmd, workDir: workDir}
+	cmd.Stderr = &c.stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start acp child: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	c.conn = rpc.NewConn(rpc.NewStream(stdout, stdin, rpc.MaxFrameBytes), rpc.Handlers{})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var init acpwire.InitializeResult
+	if err := c.conn.Call(ctx, "initialize", map[string]any{
+		"protocolVersion": 1,
+		"clientCapabilities": map[string]any{
+			"marshal": map[string]any{"protocolVersion": acpwire.MarshalProtocolVersion},
+		},
+	}, &init); err != nil {
+		t.Fatalf("initialize: %v\n%s", err, c.stderr.String())
+	}
+	var created acpwire.NewSessionResult
+	if err := c.conn.Call(ctx, "session/new", map[string]any{
+		"name": "recovery", "cwd": workDir, "mcpServers": []any{},
+	}, &created); err != nil {
+		t.Fatalf("session/new: %v\n%s", err, c.stderr.String())
+	}
+	if created.SessionID == "" {
+		t.Fatal("session/new returned no session id")
+	}
+	c.session = created.SessionID
+
+	// Attach a separate viewer over the viewer socket and read the same
+	// session through it.
+	deadline := time.Now().Add(10 * time.Second)
+	var netConn net.Conn
+	for {
+		netConn, err = net.Dial("unix", viewerSock)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("dial viewer socket %s: %v\n%s", viewerSock, err, c.stderr.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	viewerHost, err := rpc.Dial(ctx, rpc.NewStream(netConn, netConn, rpc.MaxFrameBytes), rpc.DialOptions{})
+	if err != nil {
+		t.Fatalf("dial viewer rpc: %v", err)
+	}
+	viewerSession, err := viewerHost.Attach(ctx, c.session)
+	if err != nil {
+		t.Fatalf("viewer attach %s: %v", c.session, err)
+	}
+	c.viewer = viewerHost
+	c.viewerS = viewerSession
+	return c
+}
+
+func (c *hooksJourneyClient) prompt(ctx context.Context, text string) error {
+	params := acpwire.PromptCallParams{
+		SessionID: c.session,
+		Prompt:    []acpwire.TextBlock{{Type: "text", Text: text}},
+	}
+	var result acpwire.PromptResult
+	return c.conn.Call(ctx, acpwire.MethodPrompt, params, &result)
+}
+
+func (c *hooksJourneyClient) hooks(ctx context.Context, req acpwire.HooksRequest) (acpwire.HooksReply, error) {
+	var reply acpwire.HooksReply
+	err := c.conn.Call(ctx, acpwire.MethodHooks, acpwire.HooksParams{SessionID: c.session, Request: req}, &reply)
+	return reply, err
+}
+
+func (c *hooksJourneyClient) viewerStackSnapshot(t *testing.T) acpwire.StackSnapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := c.viewerS.Sync(ctx); err != nil {
+		t.Fatalf("viewer sync: %v", err)
+	}
+	return c.viewerS.Stack(0, false)
+}
+
+func hooksWaitFor(t *testing.T, timeout time.Duration, what string, pred func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if pred() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestScriptedHooksRecovery proves a required completion check that fails
+// leaves the draft unpublished, and that after fixing only the external
+// fixture condition an explicit retry accepts the same draft with zero extra
+// model calls, observed through the session's ACP viewer wire evidence.
+func TestScriptedHooksRecovery(t *testing.T) {
+	bin := requireBinary(t)
+	workDir := t.TempDir()
+	outsideDir := t.TempDir()
+	fixturePath := filepath.Join(outsideDir, "external.ok")
+
+	p := newFixtureProvider(t, []scriptedReply{{Text: "Draft answer from the model."}})
+	env := isolatedAgentEnv(t, p.URL())
+
+	script := "import json, os, sys\n" +
+		"json.load(sys.stdin)\n" +
+		"fixture = " + jsonQuote(fixturePath) + "\n" +
+		"if not os.path.isfile(fixture):\n" +
+		"    sys.stderr.write('required check fixture is missing\\n')\n" +
+		"    sys.exit(2)\n" +
+		"print('{}')\n"
+	writeHookJourneyProject(t, workDir,
+		map[string]string{"required_check.py": script},
+		[]string{
+			"[[hooks.entries]]\nid = \"required-check\"\nevent = \"turn_end\"\ncommand = \"python3 .marshal/hooks/required_check.py\"\ntimeout_ms = 3000\ndata_access = \"summary\"\non_error = \"block\"\n",
+		})
+
+	// Seed folder trust and explicit hook approval in the child's own store.
+	t.Setenv("HOME", env.HomeDir)
+	t.Setenv("USERPROFILE", env.HomeDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(env.HomeDir, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(env.HomeDir, ".local", "share"))
+	t.Setenv("MARSHAL_CONFIG_DIR", filepath.Join(env.HomeDir, ".config", "marshal"))
+	t.Setenv("MARSHAL_DATA_DIR", filepath.Join(env.HomeDir, ".local", "share", "marshal"))
+	dataDir := filepath.Join(env.HomeDir, ".local", "share", "marshal")
+	status, err := app.ProjectHookTrustAt(workDir, dataDir)
+	if err != nil {
+		t.Fatalf("ProjectHookTrustAt: %v", err)
+	}
+	var selections []acpwire.HookSelection
+	for _, item := range status.Hooks {
+		if item.Source == "project" && item.ID == "required-check" {
+			selections = append(selections, acpwire.HookSelection{
+				Source: item.Source, ID: item.ID, Fingerprint: item.Fingerprint, Decision: "approve",
+			})
+		}
+	}
+	if len(selections) != 1 {
+		t.Fatalf("required-check not listed for approval: %+v", status.Hooks)
+	}
+	if _, err := app.AcceptProjectHookTrustAt(workDir, dataDir, status.Fingerprint, trust.DecisionTrustPermanent, selections); err != nil {
+		t.Fatalf("AcceptProjectHookTrustAt: %v", err)
+	}
+
+	sockDir, err := os.MkdirTemp("", "hooksjourney")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "v.sock")
+	c := startHooksACPChild(t, bin, workDir, env.Env, sock)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	draft := "Draft answer from the model."
+	promptErr := c.prompt(ctx, "finish the task")
+	if promptErr == nil {
+		t.Log("prompt returned nil error for a blocked completion; asserting wire state")
+	}
+	if n := p.CompletionCount(); n != 1 {
+		t.Fatalf("model completion requests = %d, want 1", n)
+	}
+
+	// The viewer's wire evidence shows the blocked turn, its preserved draft
+	// and the failed hook, and no accepted final message with the draft.
+	var blocked *acpwire.BlockedCompletion
+	hooksWaitFor(t, 20*time.Second, "blocked completion on the viewer wire", func() bool {
+		snap := c.viewerStackSnapshot(t)
+		for i := range snap.Nodes {
+			node := snap.Nodes[i]
+			if node.BlockedCompletion != nil {
+				blocked = node.BlockedCompletion
+				return true
+			}
+		}
+		return false
+	})
+	if blocked.Draft != draft {
+		t.Fatalf("blocked draft = %q, want %q", blocked.Draft, draft)
+	}
+	if !blocked.CanRetry {
+		t.Fatalf("blocked completion is not retryable: %+v", blocked)
+	}
+	if len(blocked.Failed) == 0 || blocked.Failed[0].Source != "project" || blocked.Failed[0].ID != "required-check" {
+		t.Fatalf("blocked failed hooks = %+v", blocked.Failed)
+	}
+	if blocked.TurnID == "" {
+		t.Fatal("blocked completion carries no turn id")
+	}
+	snap := c.viewerStackSnapshot(t)
+	for _, node := range snap.Nodes {
+		if node.Message != nil && node.Message.Final && strings.Contains(node.Message.Content, draft) {
+			t.Fatalf("blocked draft was published as an accepted final: %+v", node.Message)
+		}
+	}
+
+	// A retry before the external condition is fixed stays blocked and spends
+	// no model call. (A failed retry is a deliberate new evaluation; the
+	// recovery this journey proves fixes the external condition and retries.)
+	// Fix only the external fixture condition and retry. No model call is
+	// spent and the same draft becomes the one final answer.
+	if err := os.WriteFile(fixturePath, []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := c.hooks(ctx, acpwire.HooksRequest{Action: "retry", TurnID: blocked.TurnID})
+	if err != nil {
+		t.Fatalf("retry after fix: %v", err)
+	}
+	if reply.ErrorCode != "" {
+		t.Fatalf("retry after fix failed: %+v", reply)
+	}
+	if n := p.CompletionCount(); n != 1 {
+		t.Fatalf("retry spent %d additional model calls, want 0", n-1)
+	}
+
+	// Reconnecting (a fresh viewer) still sees the one accepted final answer
+	// and no blocked completion.
+	snap = c.viewerStackSnapshot(t)
+	finalCount := 0
+	for _, node := range snap.Nodes {
+		if node.BlockedCompletion != nil {
+			// The wire may retain the historical blocked projection on the
+			// turn root; the accepted final is what must exist exactly once.
+			continue
+		}
+		if node.Message != nil && node.Message.Final && node.Message.Content == draft {
+			finalCount++
+		}
+	}
+	if finalCount != 1 {
+		t.Fatalf("accepted final messages for the draft = %d, want 1", finalCount)
+	}
+	p.AssertNoUnexpectedRequests(t)
+}

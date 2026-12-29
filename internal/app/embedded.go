@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"marshal/internal/acp/service"
+	"marshal/internal/acpwire"
 	"marshal/internal/agent"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
@@ -268,7 +269,39 @@ func (e *Embedded) SessionDeps(ctx context.Context) service.Deps {
 		deps.TrustPrompt = e.rt.WorkingDir
 	}
 	deps.DecideTrust = e.trustDecide
+	// The same folder-trust screen lists the project's executable hooks and
+	// records explicit selections, exactly as the daemon's project child does.
+	deps.TrustHooks = e.rt.trustHooks
+	deps.ApplyTrustWithHooks = e.applyTrustWithHooks
 	return deps
+}
+
+// applyTrustWithHooks records the hook selections shown on the trust screen
+// before applying the folder decision. A trust with no selections keeps the
+// legacy DecideTrust path.
+func (e *Embedded) applyTrustWithHooks(ctx context.Context, decision trust.Decision, selections []acpwire.HookSelection) error {
+	if e.rt == nil {
+		return nil
+	}
+	if len(selections) > 0 {
+		c, err := resolveHookContext(e.rt)
+		if err != nil {
+			return err
+		}
+		g := c.gate()
+		permanent := decision != trust.DecisionTrustSession
+		hookWriteMu.Lock()
+		err = c.applyHookSelections(g, selections, permanent)
+		hookWriteMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	if decision == trust.DecisionDontTrust {
+		return nil
+	}
+	e.trustDecide(decision)
+	return nil
 }
 
 // Resume closes the current runtime; the next Start opens sessionID.

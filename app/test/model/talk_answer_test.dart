@@ -113,6 +113,21 @@ void main() {
     expect((answer as TalkQuestion).ask, same(ask));
   });
 
+  test('a question that takes several choices opens in the thread', () {
+    final answer = talkAnswerOf(_entry(_thread(ThreadState.threadAsking)), [
+      _ask(
+        questions: const [
+          AskQuestion(
+            text: 'Which columns?',
+            multi: true,
+            options: [AskOption('Name'), AskOption('Date'), AskOption('Total')],
+          ),
+        ],
+      ),
+    ]);
+    expect(answer, isA<TalkOpenOnly>());
+  });
+
   test('a thread asking several questions at once opens in the thread', () {
     final answer = talkAnswerOf(_entry(_thread(ThreadState.threadAsking)), [
       _ask(

@@ -52,16 +52,22 @@ class _TalkAnswerViewState extends State<TalkAnswerView> {
   @override
   void didUpdateWidget(TalkAnswerView old) {
     super.didUpdateWidget(old);
-    final before = old.answer;
-    final now = widget.answer;
-    if (before is TalkQuestion && now is TalkQuestion) {
-      if (before.ask.key != now.ask.key) {
-        _chosen = null;
-        _resending = false;
-        _refusal = null;
-      }
+    if (_identity(old.answer) != _identity(widget.answer)) {
+      _chosen = null;
+      _resending = false;
+      _refusal = null;
     }
   }
+
+  /// What tells one answer from another across rebuilds: the state its
+  /// controls hold belongs to one answer, and a different one starts fresh.
+  static String _identity(TalkAnswer answer) => switch (answer) {
+    TalkQuestion(:final ask) => 'question:${ask.key}',
+    TalkFailed(:final unsent) =>
+      'failed:${unsent.attachments ?? 0}:${unsent.text}',
+    TalkPlansWait() => 'plans',
+    TalkOpenOnly() => 'open',
+  };
 
   @override
   void dispose() {

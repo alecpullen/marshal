@@ -264,6 +264,7 @@ inbox.Ask talkListQuestionAsk({
     'Yes, all of them',
     'Only when the person asks for it',
   ],
+  bool multi = false,
   inbox.AskState state = inbox.AskState.waiting,
   String? error,
   String title = 'Sign-in after a password change',
@@ -292,6 +293,7 @@ inbox.Ask talkListQuestionAsk({
   questions: [
     inbox.AskQuestion(
       text: question,
+      multi: multi,
       options: [for (final option in options) inbox.AskOption(option)],
     ),
   ],

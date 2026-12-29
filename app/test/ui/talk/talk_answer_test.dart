@@ -208,6 +208,80 @@ void main() {
     expect(desk.resends, 0);
   });
 
+  testWidgets('a question that takes several choices opens the thread', (
+    tester,
+  ) async {
+    final sent = <_Answered>[];
+    final desk = TalkAnswerDesk(rows: [_row(talkAskingThread())]);
+    final opened = await pumpList(
+      tester,
+      desk: desk,
+      asks: [talkListQuestionAsk(multi: true)],
+      onAnswer: (a, action, {reply, answers}) =>
+          sent.add(_Answered(a, action, reply: reply, answers: answers)),
+    );
+    await tester.tap(_arrow());
+    await tester.pump();
+    expect(find.text('Yes, all of them'), findsNothing);
+    await tester.tap(find.widgetWithText(Btn, 'Open the thread'));
+    expect(opened, [Place.talk(host: 'local', id: 't-1')]);
+    expect(sent, isEmpty);
+  });
+
+  testWidgets('a refusal clears when another message fails', (tester) async {
+    final threads = <TalkEntry>[_row(talkListFailedThread())];
+    late StateSetter rebuild;
+    final desk = TalkAnswerDesk(
+      rows: threads,
+      resendWords: 'Threads are not available on this host.',
+    );
+    final opened = <Place>[];
+    await pumpKit(
+      tester,
+      StatefulBuilder(
+        builder: (context, setState) {
+          rebuild = setState;
+          return SizedBox(
+            width: 1440 - 32,
+            height: 900 - 32,
+            child: SplitFrame(
+              list: TalkList(
+                desk: desk,
+                place: const Place.talk(),
+                now: talkNow,
+                watchHost: 'local',
+                initialOpen: 'local/t-2',
+                onOpen: opened.add,
+              ),
+              page: const SizedBox.shrink(),
+            ),
+          );
+        },
+      ),
+      width: 1440,
+      height: 900,
+    );
+    await tester.pump();
+    await tester.tap(find.widgetWithText(Btn, 'Send again'));
+    await tester.pump();
+    expect(
+      find.text('Threads are not available on this host.'),
+      findsOneWidget,
+    );
+
+    rebuild(
+      () => threads[0] = _row(
+        talkListFailedThread(text: 'Use the names from the second set.'),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Threads are not available on this host.'), findsNothing);
+    expect(
+      find.textContaining('Use the names from the second set.'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('one row is open at a time', (tester) async {
     final desk = TalkAnswerDesk(
       rows: [

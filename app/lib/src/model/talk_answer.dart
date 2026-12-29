@@ -24,8 +24,8 @@ class TalkPlansWait extends TalkAnswer {
   const TalkPlansWait();
 }
 
-/// Something that has to be read in the thread first: a command to allow, or
-/// several questions at once.
+/// Something that has to be read in the thread first: a command to allow,
+/// several questions at once, or one question that takes several choices.
 class TalkOpenOnly extends TalkAnswer {
   const TalkOpenOnly();
 }
@@ -53,7 +53,11 @@ TalkAnswer? talkAnswerOf(TalkEntry entry, List<Ask> asks) {
       if (mine.isEmpty) return null;
       if (mine.length == 1 &&
           mine.first.kind == AskKind.question &&
-          mine.first.questions.length == 1) {
+          mine.first.questions.length == 1 &&
+          // A question that takes several choices is answered by toggling
+          // them, which the row's one-tap buttons cannot do (P11): it opens
+          // the thread, where the ask is answered whole.
+          !mine.first.questions.first.multi) {
         return TalkQuestion(mine.first);
       }
       return const TalkOpenOnly();

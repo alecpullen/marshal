@@ -1,10 +1,15 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/attention.dart' as attention;
+import 'package:marshal_app/src/model/inbox_model.dart' as model;
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/transcript_reading.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/thread/transcript.dart';
+
+import 'support.dart';
 
 final _now = DateTime.utc(2026, 12, 10, 9, 30, 12);
 final _since = _now.subtract(const Duration(seconds: 12));
@@ -156,6 +161,7 @@ Future<void> _pump(
   TranscriptProgress? progress = const TranscriptProgress(),
   TranscriptKind kind = TranscriptKind.chat,
   Size size = const Size(900, 900),
+  List<model.Ask> asks = const [],
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -173,6 +179,7 @@ Future<void> _pump(
         running: running,
         now: _now,
         progress: progress,
+        asks: asks,
       ),
     ),
   );
@@ -515,6 +522,124 @@ void main() {
     expect(find.byType(ThinkingPeek), findsNothing);
     expect(find.byType(ThoughtLine), findsNothing);
     expect(find.text('Waiting for the model'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('an ask on a step with thoughts is pinned once', (tester) async {
+    final store = StackStore.seeded(
+      const StackSnapshot(
+        sessionID: 's-think',
+        rev: 1,
+        roots: ['turn:1'],
+        nodes: [
+          WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: ['msg:1', 'step:1'],
+            live: true,
+          ),
+          WireNode(
+            id: 'msg:1',
+            kind: 'message',
+            parent: 'turn:1',
+            message: WireMessage(role: 'user', content: 'Check the parser.'),
+          ),
+          WireNode(
+            id: 'step:1',
+            kind: 'step',
+            parent: 'turn:1',
+            live: true,
+            step: WireStep(
+              headline: 'Reading the parser',
+              startedAt: 1000,
+              thoughts: [
+                WireThought(text: 'weighing the parser', durationMs: 4000),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    final view = ThreadViewState();
+    await _pump(
+      tester,
+      store: store,
+      view: view,
+      asks: [
+        model.Ask(
+          host: 'local',
+          id: 'call-1',
+          kind: model.AskKind.approval,
+          thread: threadRef(),
+          title: 'Approve shell.run?',
+          body: 'go test ./...',
+          actions: [const model.AskAction('Approve once', primary: true)],
+          since: _since,
+          source: attention.AskSource.fleet,
+          scope: attention.AskScope.everyone,
+          step: '1',
+        ),
+      ],
+    );
+
+    // The thoughts line shares step:1 with the current row; the ask is pinned
+    // to the step's own row only.
+    expect(find.byType(ThoughtLine), findsOneWidget);
+    expect(find.byType(AskCard), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    view.dispose();
+  });
+
+  testWidgets('in Everything a folded thought is not copied', (tester) async {
+    String? clipboard;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    final store = StackStore.seeded(_endedSnapshot());
+    final view = ThreadViewState()..density = Density.full;
+    await pumpThread(tester, store: store, view: view);
+
+    expect(find.textContaining('weighing the parser'), findsOneWidget);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+
+    // Only the line's words are drawn, so only they are copied while folded.
+    expect(clipboard, contains('Thought for 12s'));
+    expect(clipboard, isNot(contains('weighing the parser')));
+
+    await tester.tap(find.text('Thought for 12s'));
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+
+    expect(clipboard, contains('weighing the parser'));
 
     await tester.pumpWidget(const SizedBox.shrink());
     store.dispose();

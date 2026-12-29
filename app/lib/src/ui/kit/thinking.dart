@@ -213,7 +213,9 @@ class ThoughtLine extends StatelessWidget {
           color: e.faint,
         ),
         const SizedBox(width: Space.s8),
-        Flexible(child: Text(words, style: e.small.tint(e.muted))),
+        // The words are a fixed, short string: left unflexed so the preview
+        // takes all the room the row has left, not half of it.
+        Text(words, style: e.small.tint(e.muted)),
         if (preview != null) ...[
           const SizedBox(width: Space.s8),
           Expanded(

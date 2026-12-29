@@ -1963,9 +1963,15 @@ class _TranscriptState extends State<Transcript> {
   List<model.Ask> _asksFor(ReadingEntry item, bool last) {
     final now = widget.now ?? DateTime.now();
     final held = <String>{};
-    for (final id in _entries.expand((item) => item.ids)) {
-      final at = id.lastIndexOf('step:');
-      if (at >= 0) held.add(id.substring(at + 'step:'.length));
+    for (final row in _entries) {
+      // The thoughts line lists the step ids its thoughts came from, but a
+      // step that draws no row of its own (one with only thoughts) must not
+      // count as held: its ask would be pinned to no row at all.
+      if (row.kind == ReadingKind.thoughts) continue;
+      for (final id in row.ids) {
+        final at = id.lastIndexOf('step:');
+        if (at >= 0) held.add(id.substring(at + 'step:'.length));
+      }
     }
     // The thoughts line shares its source steps' ids, but it is not the row
     // for a step: the ask stays on the step's own row, once.

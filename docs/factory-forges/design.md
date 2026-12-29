@@ -341,3 +341,21 @@ workflow wherever it runs. Plans 3 and 4 are forge-neutral.
 - **NearArc's Forgejo:** its version, its customizations, and whether its
   Actions API exposes jobs and logs. Plan 4's live run against it answers
   these before the rollout.
+
+## GitHub's hourly allowance
+
+- Unchanged GitHub API answers are free: the bridge asks for them with
+  `If-None-Match` and serves the remembered answer from memory when GitHub
+  answers 304. The scheduler's poll interval is unchanged; only calls that
+  would repeat the same answer stop counting against the allowance.
+- A rate limit met by the factory, during a restart's recovery as during an
+  ordinary pass, is waited out rather than turned into a question for a person.
+  Items waiting on it show `waitingOn: forge` and when Marshal checks again; a
+  person's *Check again* during the limit answers 409 with that time and
+  changes nothing.
+- After a rate limit is live, `gh api rate_limit` does not show the factory's
+  own use when the two sign in as different accounts. Read the daemon's log for
+  `forge rate limit` instead.
+- Decisions an older build left in `recovering` for a rate limit or outage
+  clear themselves once the forge answers, at most once in five minutes per
+  item and never while a pause is in force.

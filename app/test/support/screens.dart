@@ -4244,9 +4244,7 @@ AgentRow _antigravityDetailRow({bool ownedByOther = false}) => AgentRow(
 Widget _agentDetailScreen(String which, {StateKind? state}) {
   final owned = which == 'owned by someone else';
   final row = _antigravityDetailRow(ownedByOther: owned);
-  final result = owned
-      ? null
-      : which == 'not signed in'
+  final result = which == 'not signed in'
       ? const AgentTest(
           name: 'Antigravity',
           version: '1.6.4',

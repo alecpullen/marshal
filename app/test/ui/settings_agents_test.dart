@@ -815,4 +815,36 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('an allowed project with no Antigravity entry says nothing', (
+    tester,
+  ) async {
+    final transport = _Scripted({
+      'GET /api/external-agents': Response(
+        status: 200,
+        body: jsonEncode(
+          _answer(
+            detected: [
+              _detected(
+                'antigravity',
+                'Antigravity',
+                command: 'agy',
+                installed: false,
+                missing: ['agy'],
+              ),
+            ],
+            projects: ['/home/u/marshal'],
+          ),
+        ),
+      ),
+    });
+    final model = await read(transport);
+    await pump(tester, AgentsSection(model: model));
+    await tapAt(tester, find.text('marshal'));
+
+    expect(
+      find.textContaining('Antigravity also starts the servers'),
+      findsNothing,
+    );
+  });
 }

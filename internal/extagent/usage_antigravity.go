@@ -93,23 +93,29 @@ func antigravityUsage(payload []byte, now time.Time) (*schema.UsageReading, erro
 		if group == nil {
 			continue
 		}
+		knownWindow := make(map[string]bool, len(antigravityUsageWindows))
 		for _, window := range antigravityUsageWindows {
-			var bucket *antigravityUsageBucket
-			for i := range group.Buckets {
-				candidate := &group.Buckets[i]
-				if !strings.HasPrefix(candidate.ID, known.prefix) {
-					slog.Default().Debug("extagent: Antigravity usage bucket belongs to no known group",
-						"group", group.Name, "id", candidate.ID)
-					continue
-				}
-				if candidate.Window != window.window {
-					slog.Default().Debug("extagent: Antigravity usage bucket has an unknown window",
-						"group", group.Name, "id", candidate.ID, "window", candidate.Window)
-					continue
-				}
-				bucket = candidate
-				break
+			knownWindow[window.window] = true
+		}
+		byWindow := make(map[string]*antigravityUsageBucket, len(antigravityUsageWindows))
+		for i := range group.Buckets {
+			candidate := &group.Buckets[i]
+			if !strings.HasPrefix(candidate.ID, known.prefix) {
+				slog.Default().Debug("extagent: Antigravity usage bucket belongs to no known group",
+					"group", group.Name, "id", candidate.ID)
+				continue
 			}
+			if !knownWindow[candidate.Window] {
+				slog.Default().Debug("extagent: Antigravity usage bucket has an unknown window",
+					"group", group.Name, "id", candidate.ID, "window", candidate.Window)
+				continue
+			}
+			if _, seen := byWindow[candidate.Window]; !seen {
+				byWindow[candidate.Window] = candidate
+			}
+		}
+		for _, window := range antigravityUsageWindows {
+			bucket := byWindow[window.window]
 			if bucket == nil || bucket.RemainingFraction == nil {
 				continue
 			}

@@ -112,14 +112,10 @@ func (d *planDays) observe(usage contract.ProviderUsage, now time.Time) {
 	var windows []fresh
 	for _, w := range usage.Windows {
 		label := strings.ToLower(strings.TrimSpace(w.Label))
+		// The group suffix keeps `week` and `week, Claude and GPT` apart in
+		// the ledger, while both count as the same base window.
 		key := label
-		base := label
-		if strings.HasSuffix(label, ", claude and gpt") {
-			base = strings.TrimSuffix(label, ", claude and gpt")
-			key = label
-		} else {
-			key = label
-		}
+		base := strings.TrimSuffix(label, ", claude and gpt")
 		if base != "week" && base != "month" {
 			continue
 		}

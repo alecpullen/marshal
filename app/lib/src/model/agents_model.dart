@@ -791,11 +791,15 @@ class AgentsModel extends SectionModel<AgentRow> {
     notifyListeners();
   }
 
-  /// Whether the host holds an Antigravity agent: its own entry or an account
-  /// of it. A project's detail says it starts the project's own Antigravity
-  /// servers only when one is allowed there.
+  /// Whether this host holds a configured Antigravity entry (an account is
+  /// one such entry), installed and ready. A detected-but-unadded catalog row
+  /// is not one: a project's detail says Antigravity starts the project's own
+  /// servers only when the host actually has it allowed there.
   bool get hasAntigravity => items.any(
-    (row) => row.kind != AgentRowKind.project && isAntigravityAgent(row),
+    (row) =>
+        row.kind == AgentRowKind.configured &&
+        row.installed &&
+        isAntigravityAgent(row),
   );
 
   /// The edit's own terms, so a test can tell whether it is still the edit it

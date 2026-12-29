@@ -1371,3 +1371,34 @@ func TestRegisteringARemovedProjectLeavesItRemoved(t *testing.T) {
 		t.Fatalf("Projects() = %v, want the registered root", got)
 	}
 }
+
+func TestRegisteringARemovedProjectMatchesItsSpellingCleaned(t *testing.T) {
+	// Removal records the workspace's spelling, while a terminal attach or
+	// --cwd-root may spell the same folder differently (remove-project R6).
+	for _, tc := range []struct{ listed, register string }{
+		{"/home/u/repo/", "/home/u/repo"},
+		{"/home/u/repo", "/home/u/repo/"},
+		{"/home/u/repo/", "/home/u/repo"},
+	} {
+		path := filepath.Join(t.TempDir(), "fleet.json")
+		w := NewWorkspace(path)
+		if _, err := w.Load(); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.AddProject(tc.listed); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.RemoveProject(tc.listed); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.RegisterProject(tc.register); err != nil {
+			t.Fatalf("RegisterProject(%q): %v", tc.register, err)
+		}
+		if got := w.Projects(); len(got) != 0 {
+			t.Fatalf("%+v: RegisterProject listed a removed root: %v", tc, got)
+		}
+		if got := w.RemovedProjects(); len(got) != 1 {
+			t.Fatalf("%+v: removed record changed: %+v", tc, got)
+		}
+	}
+}

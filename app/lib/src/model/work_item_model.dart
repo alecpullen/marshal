@@ -13,6 +13,7 @@ import 'inference_model.dart'
     show inferenceProviderName, modelName, providerOfModel;
 import 'merge_order.dart';
 import 'merge_phase.dart';
+import 'stack_merge.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
 import 'model_words.dart';
@@ -2070,6 +2071,7 @@ List<Ask> asksOf(
   FactoryItemStatus? status,
   DateTime? now,
   MergePhase? merge,
+  FactoryItemStatus? Function(String itemID)? statusOf,
 }) {
   final asks = <Ask>[];
   final thread = threadOfItem(host, item, held: held);
@@ -2362,6 +2364,26 @@ List<Ask> asksOf(
     final waiting = order.first;
     // The other way round: what this item's own merge unblocks.
     final dependents = dependentsOf(item, items: items);
+    // A ready stack of two or more items merges with one press (spec M1–M3):
+    // the item built on others gets *Merge stack (N)* in place of the merge
+    // that cannot be pressed, and the item at the bottom keeps its own merge
+    // first with *Merge stack (N)* beside it.
+    final stack = readyStackOf(
+      item,
+      items: items,
+      ready: (each) => each.id == item.id
+          ? isListedReady(item, status)
+          : isListedReady(each, statusOf?.call(each.id)),
+    );
+    final progress = stackProgressOf(
+      item,
+      items: items,
+      status: statusOf ?? (id) => id == item.id ? status : null,
+    );
+    final stackRunning = progress?.state == StackProgressState.running;
+    final stackCount = stack.length;
+    final bottomOfStack = stack.isNotEmpty && stack.first.id == item.id;
+    final stackLabel = 'Merge stack ($stackCount)';
     asks.add(
       Ask(
         host: host,
@@ -2384,8 +2406,25 @@ List<Ask> asksOf(
           if (order.mergeNote != null) order.mergeNote!,
           if (dependents.isNotEmpty) dependentsNote(dependents),
         ].join('\n'),
-        actions: merging != null
+        actions: merging != null || stackRunning
             ? const []
+            : stackCount >= 2
+            ? [
+                // The item at the bottom keeps its own merge first and gets
+                // *Merge stack* second; an item built on others gets *Merge
+                // stack* as its one primary, in place of the merge that cannot
+                // be pressed and the button that opens the need (M11, M12).
+                if (bottomOfStack) ...[
+                  const AskAction('Merge and complete', primary: true),
+                  AskAction(stackLabel),
+                  const AskAction(completeLabel),
+                  const AskAction('Reopen', kind: AskActionKind.reply),
+                ] else ...[
+                  AskAction(stackLabel, primary: true),
+                  const AskAction(completeLabel),
+                  const AskAction('Reopen', kind: AskActionKind.reply),
+                ],
+              ]
             : [
                 // The merge that comes first is one action away, and it is the
                 // card's one primary: completing without merging would leave the
@@ -4799,6 +4838,7 @@ class WorkItemView {
     this.convergence,
     this.merge,
     this.mergeOrder = const MergeOrder.none(baseRef: '', targetBranch: ''),
+    this.stackProgress,
     this.runActive = false,
     this.activeMerge,
     this.completionReceipt,
@@ -4970,6 +5010,7 @@ class WorkItemView {
     CallerState callerState = CallerState.loading,
     MergePhase? merge,
     FactorySecondLook? secondLook,
+    FactoryItemStatus? Function(String itemID)? statusOf,
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -5126,6 +5167,7 @@ class WorkItemView {
         held: held,
         status: status,
         merge: merge,
+        statusOf: statusOf,
       ),
       // The requests this item's workers are parked on, as the bridge's
       // derived status reports them. The page answers one where the item is
@@ -5140,6 +5182,11 @@ class WorkItemView {
       convergence: convergenceOf(item, secondLook: secondLook),
       merge: mergeTargetOf(item),
       mergeOrder: mergeOrderOf(item, items: items),
+      stackProgress: stackProgressOf(
+        item,
+        items: items,
+        status: statusOf ?? (id) => id == item.id ? status : null,
+      ),
       runActive: runActiveOfItem(item),
       activeMerge: activeMergeOf(item),
       completionReceipt: completionReceiptOf(item),
@@ -5449,6 +5496,10 @@ class WorkItemView {
   /// (factory reliability 10). It is [MergeOrder.none] for an item that lands
   /// on the target branch, which is the ordinary case.
   final MergeOrder mergeOrder;
+
+  /// Where the stack merge the item is part of stands, read from every item
+  /// it covers, or null when it is in none.
+  final StackProgress? stackProgress;
 
   /// Whether the item's own run still has a worker in a turn, judged from the
   /// item the way the bridge judges it ([runActiveOfItem]). A merge asks what

@@ -568,16 +568,14 @@ class FactoryStore extends ChangeNotifier {
             ? config.implementerRouting
             : config.reviewerRouting,
       );
-      final pool = ((role == RouteRole.implementer
-                  ? config.implementerPool
-                  : config.reviewerPool) ??
-              '')
-          .trim();
+      final pool =
+          ((role == RouteRole.implementer
+                      ? config.implementerPool
+                      : config.reviewerPool) ??
+                  '')
+              .trim();
       final follows =
-          flag ??
-          (spec.model.isEmpty &&
-              spec.agent.isEmpty &&
-              pool.isNotEmpty);
+          flag ?? (spec.model.isEmpty && spec.agent.isEmpty && pool.isNotEmpty);
       if (!follows) {
         own++;
         continue;

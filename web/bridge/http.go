@@ -200,6 +200,10 @@ type Server struct {
 	// over it (threads.go). It is nil on a server with no fleet state
 	// directory, and its routes then answer unavailable.
 	threads *threadService
+	// issuePlanMemo is the in-memory memory of the issue-planning pass: the
+	// reason a read of an issue failed and when it may be tried again, and the
+	// forge's issue lists as last read (issue_plans.go).
+	issuePlanMemo issuePlanMemo
 	// coordinatorPeers is the daemon-to-daemon assignment interface: the grants
 	// this daemon issued, the receipts it holds for assignments an origin owns,
 	// and the credentials it holds as an origin (coordinator_peer.go). Its routes

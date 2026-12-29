@@ -6,6 +6,7 @@ import '../../model/fleet_store.dart' show describeFailure;
 import '../../model/inbox_model.dart' as model;
 import '../../model/merge_order.dart';
 import '../../model/merge_target.dart';
+import '../../model/stack_merge.dart';
 import '../../model/model_choices.dart';
 import '../../model/factory_hold.dart';
 import '../../model/revision_model.dart' show PlanChangeView;
@@ -18,6 +19,8 @@ import 'plan_change_card.dart';
 import 'delivery_choice_sheet.dart';
 import 'merge_run_sheet.dart';
 import 'overview_sections.dart';
+import 'stack_merge_sheet.dart';
+import 'stack_progress_card.dart';
 import 'reason_sheet.dart';
 import 'recovery_form.dart';
 import 'stop_confirm.dart';
@@ -140,6 +143,25 @@ ItemAsks nowItemAsks(
     onStopWorker: () => store.stopWorker(host, id, view.decisionID),
     onDeliveryChoice: (choice, brief) =>
         store.deliveryChoice(host, id, view.decisionID, choice, brief: brief),
+    // The completion ask offers *Merge stack* on an item built on others (M11),
+    // so Now's pane and rows open the same sheet the item page does.
+    stackMergeFor: (itemID) => stackMergeModelFor(
+      store,
+      host,
+      itemID,
+      runChoiceOf: (target) => askMergeRunChoice(context, target),
+    ),
+    // While a stack runs the progress card speaks for the completion ask, as
+    // the item's page draws it (M9): Now, the Work pane, the palette and a
+    // talk draw the same card here.
+    stackProgress: view.stackProgress,
+    onStopStack: (stackID) => command(() async {
+      final client = store.clientFor(host);
+      if (client == null) return null;
+      await client.stopFactoryStack(stackID);
+      unawaited(store.refresh(host));
+      return null;
+    }),
   );
 }
 
@@ -210,6 +232,10 @@ class ItemAsks extends StatefulWidget {
     this.onStopWorker,
     this.onDeliveryChoice,
     this.onOpenItem,
+    this.stackMergeFor,
+    this.stackProgress,
+    this.onStopStack,
+    this.omitCompletionAsk = false,
     this.controller,
     this.liftHeader = false,
     this.reason,
@@ -379,6 +405,22 @@ class ItemAsks extends StatefulWidget {
   /// person cannot reach (factory reliability 10). Null on a host that cannot
   /// navigate, which draws no such action.
   final void Function(String itemID)? onOpenItem;
+
+  /// Builds the sheet's model for an item's stack: the preview, the style and
+  /// the press. Null offers no stack action.
+  final StackMergeModel Function(String itemID)? stackMergeFor;
+
+  /// Where a stack merge stands, drawn above the asks on surfaces that do not
+  /// draw the progress card themselves (Now, the Work pane, the palette and a
+  /// talk): the item's page draws its own card and leaves this null.
+  final StackProgress? stackProgress;
+
+  /// Ends the stack for what has not been sent (M10), from the card's button.
+  final Future<void> Function(String stackID)? onStopStack;
+
+  /// Whether the completion ask is hidden because a stack merge is running
+  /// and the progress card speaks for it; every other ask stays drawn.
+  final bool omitCompletionAsk;
 
   @override
   State<ItemAsks> createState() => _ItemAsksState();
@@ -809,13 +851,14 @@ class ItemAskController extends ChangeNotifier {
     final outcome = _w.outcome;
     final hasConflict = conflict != null && conflict.isNotEmpty;
     final hasOutcome = outcome != null && outcome.isNotEmpty;
-    if (asks.isEmpty &&
-        change == null &&
-        receipt == null &&
-        !hasConflict &&
-        !hasOutcome) {
-      return const SizedBox.shrink();
-    }
+    final stack = _shownStack;
+    final hasBody =
+        hasConflict ||
+        hasOutcome ||
+        asks.isNotEmpty ||
+        change != null ||
+        receipt != null;
+    if (!hasBody && stack == null) return const SizedBox.shrink();
     // A refusal for order is the bridge's sentence about branches; the Studio
     // says it with the needs the item records, and keeps the bridge's own
     // words below them (factory reliability 10).
@@ -826,6 +869,18 @@ class ItemAskController extends ChangeNotifier {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (stack != null) ...[
+          StackProgressCard(
+            progress: stack,
+            onOpenItem: _w.onOpenItem,
+            onStop:
+                stack.state == StackProgressState.running &&
+                    _w.onStopStack != null
+                ? () => unawaited(_w.onStopStack!(stack.id))
+                : null,
+          ),
+          if (hasBody) const SizedBox(height: Space.s16),
+        ],
         if (hasConflict) ...[
           Text(refusal?.words ?? conflict, style: e.small.tint(e.err)),
           if (refusal != null) ...[
@@ -1182,13 +1237,24 @@ class ItemAskController extends ChangeNotifier {
   bool get _drawsPlanChangeCard =>
       _w.drawsPlanChange && _w.item.planChange != null;
 
+  /// The stack progress this card draws above the asks, or null: the item's
+  /// page draws its own card and binds no [ItemAsks.stackProgress].
+  StackProgress? get _shownStack {
+    final stack = _w.stackProgress;
+    if (stack == null || _w.item.state == 'closed') return null;
+    return stack;
+  }
+
   /// The item's asks apart from a waiting plan change, which its own card
   /// draws and which never says why the item stopped. A controller that draws
   /// the card itself but has no proposals to draw keeps the generic ask.
   List<model.Ask> get _genericAsks => [
     for (final ask in _w.item.asks)
-      if (ask.kind != model.AskKind.planChange ||
-          (_w.drawsPlanChange && _w.item.planChange == null))
+      if ((ask.kind != model.AskKind.planChange ||
+              (_w.drawsPlanChange && _w.item.planChange == null)) &&
+          !((_w.omitCompletionAsk ||
+                  _shownStack?.state == StackProgressState.running) &&
+              ask.kind == model.AskKind.completion))
         ask,
   ];
 
@@ -1382,16 +1448,21 @@ class ItemAskController extends ChangeNotifier {
   /// Whether this host can take an action labelled [label]: an adoption and
   /// the three delivery choices are sent through callbacks the host may not
   /// have wired, and every other action is the card's own.
-  bool _hostCanTake(String label) => switch (label) {
-    adoptHeadLabel => _w.onAdoptHead != null,
-    stopWorkerLabel => _w.onStopWorker != null,
-    resumeLabel => _w.onResume != null,
-    closeLabel => _w.onClose != null,
-    finishHereLabel ||
-    newPullRequestLabel ||
-    handOverLabel => _w.onDeliveryChoice != null,
-    _ => true,
-  };
+  bool _hostCanTake(String label) {
+    // *Merge stack (N)* opens a sheet the host may not have wired: a card that
+    // cannot open it draws no action that would do nothing (§7).
+    if (label.startsWith('Merge stack (')) return _w.stackMergeFor != null;
+    return switch (label) {
+      adoptHeadLabel => _w.onAdoptHead != null,
+      stopWorkerLabel => _w.onStopWorker != null,
+      resumeLabel => _w.onResume != null,
+      closeLabel => _w.onClose != null,
+      finishHereLabel ||
+      newPullRequestLabel ||
+      handOverLabel => _w.onDeliveryChoice != null,
+      _ => true,
+    };
+  }
 
   /// Whether this host can open another item. A card on a host that cannot
   /// navigate draws no action that opens one, rather than one that would do
@@ -1426,6 +1497,21 @@ class ItemAskController extends ChangeNotifier {
     _run(ask.id, () async {
       await _w.onReconcile?.call(stopped: true);
     });
+  }
+
+  /// Opens the confirmation sheet for the item's ready stack (factory-merge-
+  /// stack M3, M11–M12). The model is the screen's, which knows how to read the
+  /// preview and send the press; the sheet closes itself when the daemon takes
+  /// it.
+  Future<void> _openStackMerge(BuildContext context) async {
+    final build = _w.stackMergeFor;
+    if (build == null) return;
+    final model = build(_w.item.id);
+    try {
+      await showStackMergeSheet(context, model);
+    } finally {
+      model.dispose();
+    }
   }
 
   /// Merges the reviewed pull request, asking first what happens to the item's
@@ -1908,6 +1994,10 @@ class ItemAskController extends ChangeNotifier {
         if (action.kind == model.AskActionKind.open) {
           final need = _w.item.mergeOrder.first;
           if (need != null) _w.onOpenItem?.call(need.id);
+          return;
+        }
+        if (action.label.startsWith('Merge stack (')) {
+          unawaited(_openStackMerge(context));
           return;
         }
         switch (action.label) {

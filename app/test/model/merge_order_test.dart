@@ -141,18 +141,12 @@ void main() {
       'The work is ready and merges after \u201cThe base\u201d (8daf8119)',
     );
     expect(ask.body, contains('moves onto main by itself'));
-    // The need is one action away, and it is the card's one primary. It names
-    // the item it opens, so a list that draws the same action (the Inbox)
-    // opens the need rather than the ask's own item (factory reliability 10).
+    // The ready stack of two merges with one press: *Merge stack (2)* is the
+    // card's one primary, in place of the merge that cannot be pressed and
+    // the button that opens the need (factory-merge-stack M11).
     expect(
       ask.actions.first,
-      const AskAction(
-        'Open The base',
-        primary: true,
-        kind: AskActionKind.open,
-        opens: '8daf8119a0b1c2d3e4f5061728394a5b',
-        note: 'Opens the work item whose merge comes first',
-      ),
+      const AskAction('Merge stack (2)', primary: true),
     );
     // Completing without merging would leave the work unlanded, so it is
     // offered and is not the primary.
@@ -160,13 +154,6 @@ void main() {
       (action) => action.label == completeLabel,
     );
     expect(complete.primary, isFalse);
-    // The merge the bridge would refuse is drawn disabled, with the sentence
-    // saying what brings it.
-    final merge = ask.actions.singleWhere(
-      (action) => action.label == 'Merge and complete',
-    );
-    expect(merge.primary, isFalse);
-    expect(merge.note, contains('moves onto main by itself'));
     expect(
       WorkItemView.of('local', item, items: repo).mergeOrder.blocked,
       isTrue,

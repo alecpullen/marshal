@@ -230,6 +230,7 @@ class OrderPools {
       if (value.isNotEmpty && !names.contains(value)) names.add(value);
       return [for (final name in names) ?byName[name]];
     }
+
     var implementer = named('implementerPool');
     final reviewer = named('reviewerPool');
     var choices = const <String>[];
@@ -441,15 +442,13 @@ class OrderModel extends ChangeNotifier {
     final choice = pool == null
         ? null
         : choices
-            .where((c) => c.pool == pool.name && c.tier == 'normal')
-            .firstOrNull;
+              .where((c) => c.pool == pool.name && c.tier == 'normal')
+              .firstOrNull;
     final byModel = {
       for (final row in choice?.rows ?? const <FactoryPoolChoiceRow>[])
         row.model: row,
     };
-    final providers = {
-      for (final p in usage.providersOn(host)) p.id: p,
-    };
+    final providers = {for (final p in usage.providersOn(host)) p.id: p};
     final discovered = models?.discovered ?? const {};
     return [
       for (final stored in group.models)
@@ -465,7 +464,8 @@ class OrderModel extends ChangeNotifier {
                   .firstOrNull ??
               '';
           final made = (stored.build ?? '').trim();
-          final moved = current.isNotEmpty && made.isNotEmpty && current != made;
+          final moved =
+              current.isNotEmpty && made.isNotEmpty && current != made;
           return GroupMember(
             model: ref,
             provider: inferenceProviderName(id, models),
@@ -483,63 +483,60 @@ class OrderModel extends ChangeNotifier {
 
   /// Writes [group] in place of the one called [was], "" for a new one. A new
   /// name is changed in every pool that names the group, in the same save.
-  Future<void> saveGroup(FactoryModelGroup group, {String was = ''}) =>
-      _save((held) {
-        final old = was.trim();
-        final current = held.modelGroups ?? const <FactoryModelGroup>[];
-        final next = <FactoryModelGroup>[];
-        var placed = false;
-        for (final heldGroup in current) {
-          final hit = old.isNotEmpty
-              ? heldGroup.name == old
-              : heldGroup.name == group.name;
-          if (hit) {
-            if (!placed) {
-              next.add(group);
-              placed = true;
-            }
-            continue;
-          }
-          if (heldGroup.name == group.name) continue;
-          next.add(heldGroup);
+  Future<void> saveGroup(FactoryModelGroup group, {String was = ''}) => _save((
+    held,
+  ) {
+    final old = was.trim();
+    final current = held.modelGroups ?? const <FactoryModelGroup>[];
+    final next = <FactoryModelGroup>[];
+    var placed = false;
+    for (final heldGroup in current) {
+      final hit = old.isNotEmpty
+          ? heldGroup.name == old
+          : heldGroup.name == group.name;
+      if (hit) {
+        if (!placed) {
+          next.add(group);
+          placed = true;
         }
-        if (!placed) next.add(group);
-        final out = <String, Object?>{
-          'modelGroups': [for (final each in next) each.toJson()],
-        };
-        if (old.isNotEmpty && old != group.name) {
-          final pools = held.providerPools ?? const <FactoryProviderPool>[];
-          out['providerPools'] = [
-            for (final pool in pools)
-              if ((pool.groups ?? const <FactoryPoolGroup>[]).any(
-                (g) => g.name == old,
-              ))
-                FactoryProviderPool(
-                  name: pool.name,
-                  routes: pool.routes,
-                  orders: pool.orders,
-                  groups: [
-                    for (final g in pool.groups!)
-                      g.name == old
-                          ? FactoryPoolGroup(
-                              name: group.name,
-                              thinking: g.thinking,
-                            )
-                          : g,
-                  ],
-                ).toJson()
-              else
-                pool.toJson(),
-          ];
-        }
-        return out;
-      });
+        continue;
+      }
+      if (heldGroup.name == group.name) continue;
+      next.add(heldGroup);
+    }
+    if (!placed) next.add(group);
+    final out = <String, Object?>{
+      'modelGroups': [for (final each in next) each.toJson()],
+    };
+    if (old.isNotEmpty && old != group.name) {
+      final pools = held.providerPools ?? const <FactoryProviderPool>[];
+      out['providerPools'] = [
+        for (final pool in pools)
+          if ((pool.groups ?? const <FactoryPoolGroup>[]).any(
+            (g) => g.name == old,
+          ))
+            FactoryProviderPool(
+              name: pool.name,
+              routes: pool.routes,
+              orders: pool.orders,
+              groups: [
+                for (final g in pool.groups!)
+                  g.name == old
+                      ? FactoryPoolGroup(name: group.name, thinking: g.thinking)
+                      : g,
+              ],
+            ).toJson()
+          else
+            pool.toJson(),
+      ];
+    }
+    return out;
+  });
 
   /// The pools that draw from [name] alone, so removing the group removes
   /// them too.
   Iterable<FactoryProviderPool> _solePoolsFor(String name) => [
-    for (final pool
-        in settings?.providerPools ?? const <FactoryProviderPool>[])
+    for (final pool in settings?.providerPools ?? const <FactoryProviderPool>[])
       if ((pool.groups ?? const <FactoryPoolGroup>[]).length == 1 &&
           pool.groups!.first.name == name)
         pool,
@@ -644,7 +641,8 @@ class OrderModel extends ChangeNotifier {
 
   /// Who does [side] by default, from the host's default pool.
   DefaultRole defaultFor(OrderSide side) {
-    final name = (side == OrderSide.builds
+    final name =
+        (side == OrderSide.builds
             ? settings?.defaultImplementerPool
             : settings?.defaultReviewerPool) ??
         '';
@@ -730,7 +728,8 @@ class OrderModel extends ChangeNotifier {
       while (names.contains(poolName)) {
         poolName = '$base ${copy++}';
       }
-      final presentName = (side == OrderSide.builds
+      final presentName =
+          (side == OrderSide.builds
               ? held.defaultImplementerPool
               : held.defaultReviewerPool) ??
           '';
@@ -809,9 +808,9 @@ class OrderModel extends ChangeNotifier {
       out.add((root: entry.key, words: parts.join(', ')));
     }
     out.sort((a, b) {
-      final by = _projectLabel(
-        a.root,
-      ).toLowerCase().compareTo(_projectLabel(b.root).toLowerCase());
+      final by = _projectLabel(a.root)
+          .toLowerCase()
+          .compareTo(_projectLabel(b.root).toLowerCase());
       return by != 0 ? by : a.root.compareTo(b.root);
     });
     return out;
@@ -876,10 +875,7 @@ class OrderModel extends ChangeNotifier {
             for (var n = i; n < j; n++)
               if (!unlimited(order[n])) nameOf(order[n]),
           ];
-          out.add((
-            words: '${_joinNames(names)}, shared',
-            shared: true,
-          ));
+          out.add((words: '${_joinNames(names)}, shared', shared: true));
           i = j;
           continue;
         }
@@ -897,7 +893,8 @@ class OrderModel extends ChangeNotifier {
   Future<ModelMatches> matches(String model) async {
     final client = _client;
     if (client == null) {
-      return _fixtureMatches[model] ?? ModelMatches(model: model, matches: const []);
+      return _fixtureMatches[model] ??
+          ModelMatches(model: model, matches: const []);
     }
     return client.similarModels(model);
   }

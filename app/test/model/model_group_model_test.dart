@@ -66,10 +66,7 @@ void main() {
     );
     expect(
       matchWords(
-        const ModelMatch(
-          model: 'other/deepseek-v4.1',
-          match: 'near',
-        ),
+        const ModelMatch(model: 'other/deepseek-v4.1', match: 'near'),
         asked,
       ),
       'A similar name',

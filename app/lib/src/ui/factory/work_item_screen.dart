@@ -29,7 +29,9 @@ import 'awaited_check_block.dart';
 import 'optional_check_block.dart';
 import '../now/now_asks.dart' show ItemPageHold, NowAskDesk;
 import 'item_asks.dart';
+import '../../model/stack_merge.dart';
 import 'overview_sections.dart';
+import 'stack_progress_card.dart';
 import 'checks_tab.dart';
 import 'hold_block.dart';
 import 'hold_sheets.dart';
@@ -193,6 +195,8 @@ class WorkItemScreen extends StatefulWidget {
     this.onDropNeed,
     this.onSetPriority,
     this.onOpenItem,
+    this.stackMergeFor,
+    this.onStopStack,
     this.orderOf,
     this.onOrder,
     this.onOpenWorker,
@@ -387,6 +391,13 @@ class WorkItemScreen extends StatefulWidget {
   /// Opens another work item's thread: what a need ("Builds on") and a merge
   /// that waits for one ("Merge *need* first") do.
   final void Function(String itemID)? onOpenItem;
+
+  /// Builds the stack sheet's model for an item: the preview, the style and
+  /// the press. Null offers no *Merge stack* action.
+  final StackMergeModel Function(String itemID)? stackMergeFor;
+
+  /// Ends a running stack for what has not been sent (*Stop after this one*).
+  final Future<void> Function(String stackID)? onStopStack;
 
   /// The order a priority's work goes to, in words, drawn in the priority menu.
   /// Null when the item has no host pool, or the Order tab's rows are unknown.
@@ -851,6 +862,13 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         (widget.conflict?.isNotEmpty ?? false) ||
         (widget.outcome?.isNotEmpty ?? false);
     final ready = _readyStands(item);
+    // Where a stack merge stands stands where the ready card does while the
+    // item is part of one and is not closed. While it runs the completion ask
+    // has no actions and is not drawn under it; a stopped item that is ready
+    // again keeps its ordinary merge under the card (M7, M9, M10).
+    final progress = live && item.state != 'closed' ? item.stackProgress : null;
+    final progressRunning =
+        progress != null && progress.state == StackProgressState.running;
     // Whether a card already says what waits on the person, so the Now box
     // would say it twice.
     final asked =
@@ -993,6 +1011,16 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                 : null,
           ),
         ],
+      if (progress != null) ...[
+        const SizedBox(height: Space.s16),
+        StackProgressCard(
+          progress: progress,
+          onOpenItem: widget.onOpenItem,
+          onStop: progressRunning && widget.onStopStack != null
+              ? () => unawaited(widget.onStopStack!(progress.id))
+              : null,
+        ),
+      ],
       if (live && carded && !ready) ...[
         const SizedBox(height: Space.s16),
         KeyedSubtree(key: _cardKey, child: asks),
@@ -1158,6 +1186,12 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       onStopWorker: widget.onStopWorker,
       onDeliveryChoice: widget.onDeliveryChoice,
       onOpenItem: widget.onOpenItem,
+      stackMergeFor: widget.stackMergeFor,
+      // While a stack runs the progress card speaks for the completion ask;
+      // a decision, a receipt or a conflict still has its card here.
+      omitCompletionAsk:
+          item.state != 'closed' &&
+          item.stackProgress?.state == StackProgressState.running,
       // Stopping from an ask takes the same confirmation the header's menu
       // does: it is destructive either way (§9).
       onStop: widget.onStop == null ? null : () => _confirmStop(context),

@@ -3371,10 +3371,7 @@ void main() {
     final turns = workItemTurnsOf(item, item.draft.config);
     expect(turns.single.role, RouteRole.implementer);
     expect(turns.single.follows, isFalse);
-    expect(
-      turns.single.value,
-      'DeepSeek V4.1 Flash on Openscale, low effort',
-    );
+    expect(turns.single.value, 'DeepSeek V4.1 Flash on Openscale, low effort');
     expect(
       turns.single.reason,
       'Chosen for this item. A new default does not change it.',

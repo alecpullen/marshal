@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -69,7 +70,7 @@ func TestAHostCallBeforeAnAttachFails(t *testing.T) {
 	if got := host.ProviderTemplates(); got != nil {
 		t.Fatalf("ProviderTemplates before an attach = %+v, want nil", got)
 	}
-	if got := host.TrustPrompt(); got != (acpwire.TrustPromptResult{}) {
+	if got := host.TrustPrompt(); !reflect.DeepEqual(got, acpwire.TrustPromptResult{}) {
 		t.Fatalf("TrustPrompt before an attach = %+v, want empty", got)
 	}
 
@@ -469,7 +470,7 @@ func TestTheHostReadsAreFetchedOnce(t *testing.T) {
 	}))
 	select {
 	case got := <-promptOut:
-		if got != (acpwire.TrustPromptResult{}) {
+		if !reflect.DeepEqual(got, acpwire.TrustPromptResult{}) {
 			t.Fatalf("a failed TrustPrompt = %+v, want empty", got)
 		}
 	case <-time.After(5 * time.Second):

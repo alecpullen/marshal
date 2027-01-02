@@ -15,8 +15,9 @@ func SnapshotOf(st *session.State, busy bool, now time.Time) Snapshot {
 	return Snapshot{
 		Items: st.Transcript(), Steps: st.Steps(), Todos: st.Todos(),
 		ActiveTools: active, InProgress: inProgress,
-		Busy: busy || len(active) > 0 || len(inProgress.Reasoning) > 0,
-		Now:  now,
+		HookTurns: st.HookTurns(),
+		Busy:      busy || len(active) > 0 || len(inProgress.Reasoning) > 0,
+		Now:       now,
 	}
 }
 

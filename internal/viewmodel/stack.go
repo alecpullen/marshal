@@ -75,6 +75,11 @@ type Node struct {
 	Receipt    *ReceiptInfo
 	Completion *CompletionInfo
 	PlanUpdate *PlanUpdate
+
+	// Retained hook turn state travels on turn roots only (§2, §8).
+	HookEvidence      *acpwire.HookEvidence
+	HookActivity      []acpwire.HookActivity
+	BlockedCompletion *acpwire.BlockedCompletion
 }
 
 // StepInfo is a beat's payload. A beat is one narrated model response and
@@ -121,7 +126,9 @@ type Snapshot struct {
 	Busy        bool
 	// Todos is the current task list; it names and orders the task headers.
 	Todos []db.TodoItem
-	Now   time.Time
+	// HookTurns is the immutable retained hook state by stable turn id.
+	HookTurns map[string]session.HookTurnView
+	Now       time.Time
 }
 
 // toolCallKey scopes a call ID to its step: providers reuse IDs like call_0
@@ -285,6 +292,22 @@ func Build(s Snapshot) []*Node {
 		var turnMsgID int64
 		if t.msg != nil {
 			turnMsgID = t.msg.ID
+		}
+		// Hook turns are keyed by the durable binding id (DBID when persisted,
+		// else the in-memory id), not by the transient list-order id a restore
+		// allocates.
+		if t.msg != nil {
+			bindingID := t.msg.ID
+			if t.msg.DBID > 0 {
+				bindingID = t.msg.DBID
+			}
+			if view, ok := s.HookTurns[session.TurnIDForUserMessage(bindingID)]; ok {
+				turnID := session.TurnIDForUserMessage(bindingID)
+				node.HookEvidence, node.HookActivity, node.BlockedCompletion = decodeHookTurn(turnID, view)
+				if node.HookEvidence != nil || len(node.HookActivity) > 0 || node.BlockedCompletion != nil {
+					node.Version = versionOfHookTurn(node)
+				}
+			}
 		}
 		// A completion lands in the turn whose window contains it, which is
 		// not always the turn that dispatched its card: a subagent or a job

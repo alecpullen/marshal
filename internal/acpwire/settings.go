@@ -363,15 +363,17 @@ type SaveModelsParams struct {
 // running session in place (a daemon session) rather than through the
 // client's restart (embedded mode).
 type TrustPromptResult struct {
-	Dir     string `json:"dir,omitempty"`
-	InPlace bool   `json:"inPlace,omitempty"`
+	Dir     string     `json:"dir,omitempty"`
+	InPlace bool       `json:"inPlace,omitempty"`
+	Hooks   []HookInfo `json:"hooks,omitempty"`
 }
 
 // TrustDecideParams is trust/decide's params.
 type TrustDecideParams struct {
-	SessionID string        `json:"sessionId"`
-	Dir       string        `json:"dir"`
-	Decision  TrustDecision `json:"decision"`
+	SessionID      string          `json:"sessionId"`
+	Dir            string          `json:"dir"`
+	Decision       TrustDecision   `json:"decision"`
+	HookSelections []HookSelection `json:"hookSelections,omitempty"`
 }
 
 // SessionConfig is what the config mirror holds: the session's config and

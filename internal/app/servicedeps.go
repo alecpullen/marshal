@@ -98,6 +98,8 @@ func (rt *Runtime) ServiceDeps(ctx context.Context) service.Deps {
 		// The @ completion popup's index is read through the session, so
 		// the eager seed and the first @-keystroke share one path.
 		FileIndex: func() ([]string, error) { return loadFileIndexPaths(database, projectID) },
+		// One hook management dispatch serves the session (§8).
+		ManageHooks: rt.manageHooks,
 	}
 	// The bounded read-only repository view /learn inspects: the native
 	// tools' own workspace-root resolution, ignore rules and symlink policy,
@@ -129,6 +131,15 @@ func (rt *Runtime) ServiceDeps(ctx context.Context) service.Deps {
 	if rt.clientTrust && rt.TrustPromptPending {
 		deps.TrustPrompt = rt.WorkingDir
 		deps.ApplyTrust = rt.applyClientTrust
+	}
+	// The hook side of trust: executable hooks are listed beside the folder
+	// question, and explicit selections are recorded together with the folder
+	// decision. The legacy callbacks above stay for requests with no
+	// selections.
+	if rt.clientTrust {
+		deps.TrustHooks = rt.trustHooks
+		deps.ApplyTrustWithHooks = rt.applyTrustWithHooks
+		deps.AcceptWithHooks = rt.acceptProjectTrustWithHooks
 	}
 	// The trust seam's project pair (plan 6 task 1): the engine's effective
 	// decision for this session's own project, and the owner action that

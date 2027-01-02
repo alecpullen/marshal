@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
+
 import '../../model/factory_hold.dart' show heldGroupTitle;
 import '../../model/floor_list_model.dart';
 import '../../model/floor_model.dart';
@@ -11,6 +14,10 @@ import '../now/now_asks.dart';
 import '../scope/studio_scope.dart';
 import '../settings/settings_place.dart';
 import '../shared/new_menu.dart';
+
+/// [keys] on a Mac, where the shell binds them, and null elsewhere.
+String? macShortcut(String keys) =>
+    defaultTargetPlatform == TargetPlatform.macOS ? keys : null;
 
 /// One item the palette lists, with the group it belongs to in words.
 @immutable
@@ -278,10 +285,14 @@ List<PaletteEntry> paletteEntries(
         onRun: () => open(place),
       );
   entries
-    ..add(placeEntry('Now', const Place.now(), shortcut: '⌘1'))
-    ..add(placeEntry('Work', const Place.floor(), shortcut: '⌘2'))
+    ..add(placeEntry('Now', const Place.now(), shortcut: macShortcut('⌘1')))
+    ..add(placeEntry('Work', const Place.floor(), shortcut: macShortcut('⌘2')))
     ..add(
-      placeEntry('Pull requests', const Place(PlaceKind.pulls), shortcut: '⌘3'),
+      placeEntry(
+        'Pull requests',
+        const Place(PlaceKind.pulls),
+        shortcut: macShortcut('⌘3'),
+      ),
     )
     ..add(placeEntry('Agents', const Place(PlaceKind.chats)))
     ..add(placeEntry('Marshal', const Place.marshal()))
@@ -315,7 +326,7 @@ List<PaletteEntry> paletteEntries(
         'New thread',
         subtitle: 'Talk a feature through with Marshal',
         group: 'Commands',
-        shortcut: agentFirst ? null : '⌘N',
+        shortcut: agentFirst ? null : macShortcut('⌘N'),
         onRun: newThread,
       ),
     );
@@ -326,7 +337,7 @@ List<PaletteEntry> paletteEntries(
         'New agent',
         subtitle: 'A coding agent working in a project',
         group: 'Commands',
-        shortcut: agentFirst ? '⌘N' : null,
+        shortcut: agentFirst ? macShortcut('⌘N') : null,
         onRun: newWork,
       ),
     );

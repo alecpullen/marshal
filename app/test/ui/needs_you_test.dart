@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
@@ -342,10 +344,13 @@ void main() {
       ]);
       expect(listed(tester, 'The work is paused'), isEmpty);
       expect(listed(tester, 'The work is ready to finish'), isEmpty);
-      // A phone has no keys to name.
+      // Mac keys show on a Mac, and nowhere else; a phone has no keys to name.
+      final showsKeys =
+          defaultTargetPlatform == TargetPlatform.macOS &&
+          width >= Layout.narrow;
       expect(
         inPalette(find.text('\u23181')),
-        width < Layout.narrow ? findsNothing : findsOneWidget,
+        showsKeys ? findsOneWidget : findsNothing,
       );
     });
   }

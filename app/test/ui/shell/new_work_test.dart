@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
@@ -206,6 +208,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Talk a feature through with Marshal'), findsOneWidget);
     expect(find.text('A coding agent working in a project'), findsOneWidget);
-    expect(find.text('⌘N'), findsOneWidget);
+    // The key is named on a Mac, where the shell binds it.
+    expect(
+      find.text('⌘N'),
+      defaultTargetPlatform == TargetPlatform.macOS
+          ? findsOneWidget
+          : findsNothing,
+    );
   });
 }

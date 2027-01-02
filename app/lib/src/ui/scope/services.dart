@@ -7,6 +7,7 @@ import '../../model/factory_store.dart';
 import '../../model/fleet_store.dart';
 import '../../model/floor_seen_model.dart';
 import '../../model/general_model.dart';
+import '../../model/hooks_model.dart';
 import '../../model/hosts_model.dart' show HostDrain;
 import '../../model/inference_model.dart';
 import '../../model/inbox_model.dart';
@@ -58,6 +59,7 @@ class FleetServices {
     this.deleteSessionFor,
     this.parkedTranscriptFor,
     this.shareFor,
+    this.hooksFor,
     this.inspectorFor,
   });
 
@@ -74,6 +76,10 @@ class FleetServices {
   final ParkedTranscriptStore Function(String host, String agentId)?
   parkedTranscriptFor;
   final ShareModel Function(String host, String agentId)? shareFor;
+
+  /// Builds a thread's hook management model on the host that owns it. Null
+  /// leaves the thread without a Hooks pane.
+  final HooksModel Function(String host, String agentId)? hooksFor;
   final InspectorBuilder? inspectorFor;
 }
 

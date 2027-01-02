@@ -4,6 +4,7 @@ import '../../model/agent_options_model.dart';
 import '../../model/child_thread_model.dart';
 import '../../model/composer_model.dart';
 import '../../model/drafts_model.dart';
+import '../../model/hooks_model.dart';
 import '../../model/inbox_model.dart' as inbox;
 import '../../model/marshal_model.dart' show SourceHandoffModel;
 import '../../model/nav_model.dart';
@@ -449,6 +450,7 @@ class ThreadPlace extends StatefulWidget {
     this.composerFor,
     this.agentOptionsFor,
     this.shareFor,
+    this.hooksFor,
     this.inspectorFor,
     this.sourceHandoffFor,
     this.onOpen,
@@ -543,6 +545,10 @@ class ThreadPlace extends StatefulWidget {
   /// leaves the header's Share disabled.
   final ShareModel Function(String host, String agentId)? shareFor;
 
+  /// Builds this thread's hook management model, once, when the place opens,
+  /// on the host that owns the agent. Null leaves the Hooks pane out.
+  final HooksModel Function(String host, String agentId)? hooksFor;
+
   /// Builds this thread's inspector, once, when the place opens: the panel
   /// beside the transcript (F9 decision 4). Null leaves the thread without
   /// one, as every thread was before F9.
@@ -624,6 +630,7 @@ class ThreadPlaceState extends State<ThreadPlace> {
   );
   ComposerModel? _composer;
   ShareModel? _share;
+  HooksModel? _hooks;
 
   /// The external agent's model and effort for this session, when it runs on
   /// one: read once when the place opens and again when a turn ends.
@@ -659,6 +666,12 @@ class ThreadPlaceState extends State<ThreadPlace> {
     _options = widget.agentOptionsFor?.call(widget.thread);
     unawaited(_options?.refresh());
     _share = widget.shareFor?.call(widget.thread.host, widget.thread.id);
+    // A child is not the agent's own parent view, so no parent Hooks actions
+    // are built for it. A live worker session (which carries an emptyMessage
+    // for its waiting transcript) is its own conversation and keeps them.
+    if (widget.subagent == null) {
+      _hooks = widget.hooksFor?.call(widget.thread.host, widget.thread.id);
+    }
     // The handoff this thread is the source of: read once here, and its answer
     // is what the transcript's band draws. A thread nothing was handed off from
     // reads an empty view, which draws no band at all.
@@ -682,6 +695,18 @@ class ThreadPlaceState extends State<ThreadPlace> {
   @override
   void didUpdateWidget(ThreadPlace oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final targetChanged =
+        oldWidget.thread.host != widget.thread.host ||
+        oldWidget.thread.id != widget.thread.id ||
+        oldWidget.subagent != widget.subagent ||
+        oldWidget.hooksFor != widget.hooksFor;
+    if (targetChanged) {
+      _hooks?.dispose();
+      _hooks = null;
+      if (widget.subagent == null) {
+        _hooks = widget.hooksFor?.call(widget.thread.host, widget.thread.id);
+      }
+    }
     // The fleet's report of the agent is the session's own state: a turn that
     // ended (ready, idle or failed) confirms a requested stop, and one that is
     // running, or parked on a person, keeps Steer and Stop.
@@ -761,6 +786,7 @@ class ThreadPlaceState extends State<ThreadPlace> {
     _composer?.dispose();
     _options?.dispose();
     _share?.dispose();
+    _hooks?.dispose();
     _planHandoff?.dispose();
     _handoff?.removeListener(_handoffChanged);
     _handoff?.dispose();
@@ -938,6 +964,7 @@ class ThreadPlaceState extends State<ThreadPlace> {
       thread: widget.thread,
       store: _store,
       view: _view,
+      hooks: _hooks,
       asks: widget.asks,
       onAnswer: widget.onAnswer,
       onOpenWorkItem: widget.onOpen == null

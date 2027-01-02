@@ -524,3 +524,96 @@ StackSnapshot steeredSnapshot() => const StackSnapshot(
     ),
   ],
 );
+
+/// When the live thinking in [thinkingLiveSnapshot] began: twelve seconds
+/// before the screens' fixed clock.
+final thinkingSince = DateTime.utc(2026, 12, 10, 9, 29, 48);
+
+/// A turn whose agent is thinking now.
+StackSnapshot thinkingLiveSnapshot() => StackSnapshot(
+  sessionID: 'sess-thinking',
+  rev: 1,
+  roots: const ['turn:1'],
+  nodes: [
+    const WireNode(
+      id: 'turn:1',
+      kind: 'turn',
+      children: ['msg:1', 'think:live'],
+    ),
+    const WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content: 'Check the fixtures nobody reads.',
+      ),
+    ),
+    WireNode(
+      id: 'think:live',
+      kind: 'thinking',
+      parent: 'turn:1',
+      live: true,
+      thinking: WireThinking(
+        text:
+            'The parser is the first stop. The fixtures it reads matter more '
+            'than the rest.\n'
+            'So I am reading the parser first, then the fixtures it loads.\n'
+            'Nothing in the tests loads the rest.\n'
+            'That is the whole story so far.',
+        startedAt: thinkingSince.millisecondsSinceEpoch,
+      ),
+    ),
+  ],
+);
+
+/// A finished turn whose step thought four times.
+StackSnapshot thinkingFinishedSnapshot() => const StackSnapshot(
+  sessionID: 'sess-thinking-done',
+  rev: 1,
+  roots: ['turn:1'],
+  nodes: [
+    WireNode(
+      id: 'turn:1',
+      kind: 'turn',
+      children: ['msg:1', 'step:1', 'final:1'],
+    ),
+    WireNode(
+      id: 'msg:1',
+      kind: 'message',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'user',
+        content: 'Check the fixtures nobody reads.',
+      ),
+    ),
+    WireNode(
+      id: 'step:1',
+      kind: 'step',
+      parent: 'turn:1',
+      step: WireStep(
+        headline: 'Reading the parser',
+        startedAt: 1000,
+        endedAt: 66000,
+        thoughts: [
+          WireThought(text: 'The parser is the first stop.', durationMs: 10000),
+          WireThought(
+            text: 'The fixtures it reads matter more.',
+            durationMs: 10000,
+          ),
+          WireThought(text: 'Nothing loads the rest.', durationMs: 25000),
+          WireThought(text: 'So I leave them alone.', durationMs: 25000),
+        ],
+      ),
+    ),
+    WireNode(
+      id: 'final:1',
+      kind: 'final',
+      parent: 'turn:1',
+      message: WireMessage(
+        role: 'assistant',
+        content: 'Four fixtures are read by nothing. I left them alone.',
+      ),
+    ),
+  ],
+);

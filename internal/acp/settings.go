@@ -123,7 +123,7 @@ func (m *SettingsManager) TrustDecide(ctx context.Context, params json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	if err := host.DecideTrust(ctx, p.Dir, p.Decision); err != nil {
+	if err := host.DecideTrustWithHooks(ctx, p.Dir, p.Decision, p.HookSelections); err != nil {
 		return nil, err
 	}
 	return struct{}{}, nil
@@ -158,7 +158,7 @@ func (m *SettingsManager) TrustAccept(ctx context.Context, params json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	return host.AcceptProjectTrust(ctx, p.Fingerprint, p.Decision)
+	return host.AcceptProjectTrustWithHooks(ctx, p.Fingerprint, p.Decision, p.HookSelections)
 }
 
 // ProbeProvider handles config/probe_provider for a marshal client: it asks

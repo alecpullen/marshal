@@ -69,6 +69,7 @@ class BridgeFailure implements Exception {
     this.code,
     this.agent,
     this.projects = const [],
+    this.body,
   });
 
   final int status;
@@ -107,6 +108,11 @@ class BridgeFailure implements Exception {
 
   /// The project folders a permission refusal names, else empty.
   final List<String> projects;
+
+  /// The refusal's decoded JSON body when it sent an object. A refusal that
+  /// carries more than words — removing a project refused for open work
+  /// carries a fresh ProjectRemoval — hands it here.
+  final Map<String, dynamic>? body;
 
   @override
   String toString() => 'HTTP $status: $message';
@@ -203,10 +209,12 @@ BridgeFailure bridgeFailure(int status, String body) {
   String? agent;
   List<String> projects = const [];
   var stale = false;
+  Map<String, dynamic>? bodyObject;
   if (text.startsWith('{')) {
     try {
       final decoded = jsonDecode(text);
       if (decoded is Map<String, dynamic>) {
+        bodyObject = decoded;
         reason = _wordsOf(decoded['reason']);
         detail = _wordsOf(decoded['message']);
         field = _wordsOf(decoded['field']);
@@ -237,6 +245,7 @@ BridgeFailure bridgeFailure(int status, String body) {
     code: code,
     agent: agent,
     projects: projects,
+    body: bodyObject,
   );
 }
 

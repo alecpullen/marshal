@@ -4426,4 +4426,112 @@ void main() {
     });
     expect(factory.isHeld('local', 'item-2'), isTrue);
   });
+
+  test('the reach leaves out projects of their own', () async {
+    FactoryItem item(
+      String id,
+      String state,
+      String project, {
+      bool follows = true,
+    }) {
+      final raw = factoryItem(id: id, state: state, project: project).toJson();
+      final config = (raw['draft'] as Map)['config'] as Map;
+      config['implementerFollows'] = follows;
+      config['implementerPool'] = 'builds';
+      return FactoryItem.fromJson(raw);
+    }
+
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha'), project('/home/u/beta')],
+        factoryItems: [
+          item('working-one', 'implementing', '/home/u/alpha'),
+          item('waiting-one', 'queued', '/home/u/alpha'),
+          item('own-one', 'implementing', '/home/u/alpha', follows: false),
+          item('beta-one', 'implementing', '/home/u/beta'),
+        ],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    expect(
+      factory.defaultReach(
+        'local',
+        RouteRole.implementer,
+        except: {'/home/u/beta'},
+      ),
+      (working: 1, waiting: 1, own: 1),
+    );
+  });
+
+  test('a stopped item is not waiting for a turn', () async {
+    FactoryItem item(String id, String state) {
+      final raw = factoryItem(id: id, state: state).toJson();
+      final config = (raw['draft'] as Map)['config'] as Map;
+      config['implementerFollows'] = true;
+      config['implementerPool'] = 'builds';
+      return FactoryItem.fromJson(raw);
+    }
+
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [
+          item('stopped-one', 'stopped'),
+          item('queued-one', 'queued'),
+        ],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    expect(factory.defaultReach('local', RouteRole.implementer), (
+      working: 0,
+      waiting: 1,
+      own: 0,
+    ));
+  });
+
+  test('a follow-up reviewer has no default role to give back', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    expect(
+      () => factory.defaultReach('local', RouteRole.followUpReviewer),
+      throwsArgumentError,
+    );
+    expect(
+      () => factory.followDefault('local', RouteRole.followUpReviewer, [
+        'item-1',
+      ]),
+      throwsArgumentError,
+    );
+  });
+
+  test('giving a default back names no item with empty ids', () async {
+    final fixture = await ModelFixture.start([
+      FixtureHost(
+        name: 'local',
+        projects: [project('/home/u/alpha')],
+        factoryItems: [factoryItem(id: 'item-1')],
+      ),
+    ]);
+    final factory = FactoryStore(fixture.registry, now: fixture.clock.now);
+    addTearDown(factory.dispose);
+    await factory.refresh('local');
+    expect(
+      () => factory.followDefault('local', RouteRole.implementer, const []),
+      throwsArgumentError,
+    );
+  });
 }

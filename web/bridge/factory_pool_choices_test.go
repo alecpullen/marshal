@@ -11,7 +11,7 @@ import (
 
 // choiceRowsFor runs the same planner, selection and row states poolChoices
 // runs for one pool and tier, with the capacity the test states.
-func choiceRowsFor(settings FactoryHostSettings, routes []FactoryProviderPoolRoute, tier string, capacity map[string]factoryPoolCapacity, maySpill func(string) bool, now time.Time) []FactoryPoolChoiceRow {
+func choiceRowsFor(settings FactoryHostSettings, routes []FactoryProviderPoolRoute, tier string, capacity map[string]factoryPoolCapacity, maySpill func(string, string) bool, now time.Time) []FactoryPoolChoiceRow {
 	order := factoryPoolOrderFor(settings, "pilot", tier)
 	planned := factoryPlanPoolRoutes(routes, settings.ProviderBudgets, tier, order, settings.WaitForFullSpeed, maySpill)
 	chosen, _, found := factorySelectPoolRoute(planned, capacity, now)
@@ -29,7 +29,7 @@ func TestPoolChoicesNeverCallAPlannedRowKept(t *testing.T) {
 	settings := choicePoolSettings(4, 4)
 	settings.ProviderBudgets["beta"] = FactoryProviderBudget{Turns: 4, Kind: contract.FactoryProviderMetered}
 	routes := schedulePoolRoutes()
-	rows := choiceRowsFor(settings, routes, contract.FactoryPriorityNormal, map[string]factoryPoolCapacity{}, func(string) bool { return false }, time.Now())
+	rows := choiceRowsFor(settings, routes, contract.FactoryPriorityNormal, map[string]factoryPoolCapacity{}, func(string, string) bool { return false }, time.Now())
 	for _, row := range rows {
 		if row.State == contract.FactoryPoolKept {
 			t.Fatalf("row %+v is kept, but the planner keeps it in order", row)
@@ -67,7 +67,7 @@ func nextModel(rows []FactoryPoolChoiceRow) string {
 func TestPoolChoicesNameTheNextRow(t *testing.T) {
 	settings := choicePoolSettings(4, 4)
 	routes := schedulePoolRoutes()
-	rows := choiceRowsFor(settings, routes, contract.FactoryPriorityNormal, map[string]factoryPoolCapacity{}, func(string) bool { return false }, time.Now())
+	rows := choiceRowsFor(settings, routes, contract.FactoryPriorityNormal, map[string]factoryPoolCapacity{}, func(string, string) bool { return false }, time.Now())
 	if len(rows) != 2 || rows[0].Model != "alpha/model" || rows[1].Model != "beta/model" {
 		t.Fatalf("rows = %+v, want alpha then beta in the pool's order", rows)
 	}
@@ -193,7 +193,7 @@ func TestPoolChoicesSayWhyARowIsClosed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			maySpill := func(string) bool { return tc.maySpill }
+			maySpill := func(string, string) bool { return tc.maySpill }
 			rows := choiceRowsFor(tc.settings, routes, tc.tier, tc.capacity, maySpill, now)
 			states := rowStates(rows)
 			if states["alpha/model"] != tc.alpha || states["beta/model"] != tc.beta {
@@ -212,7 +212,7 @@ func TestPoolChoicesCarryTheUntilOfAPausedRow(t *testing.T) {
 	now := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
 	until := now.Add(20 * time.Minute)
 	rows := choiceRowsFor(choicePoolSettings(4, 4), schedulePoolRoutes(), contract.FactoryPriorityHigh,
-		map[string]factoryPoolCapacity{"alpha": {Until: until}}, func(string) bool { return true }, now)
+		map[string]factoryPoolCapacity{"alpha": {Until: until}}, func(string, string) bool { return true }, now)
 	if rows[0].Until == nil || !rows[0].Until.Equal(until) {
 		t.Fatalf("alpha's until = %v, want %v", rows[0].Until, until)
 	}
@@ -225,7 +225,7 @@ func TestPoolChoicesCarryTheUntilOfAPausedRow(t *testing.T) {
 func TestPoolChoicesWithEveryRowClosed(t *testing.T) {
 	now := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
 	rows := choiceRowsFor(choicePoolSettings(4, 4), schedulePoolRoutes(), contract.FactoryPriorityHigh,
-		map[string]factoryPoolCapacity{"alpha": {Held: true}, "beta": {Held: true}}, func(string) bool { return true }, now)
+		map[string]factoryPoolCapacity{"alpha": {Held: true}, "beta": {Held: true}}, func(string, string) bool { return true }, now)
 	for _, row := range rows {
 		if row.Next {
 			t.Fatalf("row %+v is next although every row is closed", row)

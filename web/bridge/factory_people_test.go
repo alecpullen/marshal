@@ -378,3 +378,86 @@ func TestALaterLimitLeavesApprovedWorkAlone(t *testing.T) {
 		t.Fatalf("a later limit changed an approved item's routes: %+v", routes)
 	}
 }
+
+// limitedAgentAnswer is the external agents answer with Claude Agent's sam
+// sign-in limited to sam@example.com.
+func limitedAgentAnswer() map[string]any {
+	return externalAgentsAnswer(true, map[string]any{
+		"claude": map[string]any{
+			"command": "claude-agent-acp", "title": "Claude Agent",
+			"person": "sam@example.com", "ownerOnly": true, "plans": true, "askMode": "ask",
+		},
+		"claude@sam": map[string]any{
+			"command": "claude-agent-acp", "title": "Claude Agent (Sam)",
+			"person": "sam@example.com", "ownerOnly": true, "plans": true, "askMode": "ask",
+		},
+	})
+}
+
+func TestOnlyTheOwnerApprovesWorkOnALimitedSignIn(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		implementer json.RawMessage
+		reviewer    json.RawMessage
+	}{
+		{
+			name:        "implementer",
+			implementer: agentRouteJSON("claude@sam", map[string]string{"model": "haiku"}),
+			reviewer:    factoryDefaultsRouting(),
+		},
+		{
+			name:        "reviewer",
+			implementer: json.RawMessage(`{"model":"test/model"}`),
+			reviewer:    agentRouteJSON("claude@sam", map[string]string{"model": "sonnet"}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApproverAccountFixture(t, ProjectSettings{})
+			f.agent.results["config/external_agents"] = limitedAgentAnswer()
+			item := f.agentDraft(t, "create-"+tc.name, tc.implementer, tc.reviewer, nil)
+
+			_, err := approveAs(t, f, item, "bob@example.com", "approve-bob-"+tc.name)
+			var ownerErr ErrAccountOwner
+			if !errors.As(err, &ownerErr) {
+				t.Fatalf("approval as bob = %v, want ErrAccountOwner", err)
+			}
+			if err.Error() != "Only sam@example.com can send messages on Claude Agent (Sam)." {
+				t.Errorf("error = %q, want ErrAccountOwner's words", err.Error())
+			}
+			got, err := f.store.Get(item.ID)
+			if err != nil {
+				t.Fatalf("get item: %v", err)
+			}
+			if len(got.Approvals) != 0 || got.Version != item.Version {
+				t.Fatalf("a refused approval wrote the item: approvals=%d version=%d (was %d)",
+					len(got.Approvals), got.Version, item.Version)
+			}
+
+			if _, err := approveAs(t, f, item, "sam@example.com", "approve-sam-"+tc.name); err != nil {
+				t.Fatalf("approval as sam = %v, want success", err)
+			}
+		})
+	}
+}
+
+func TestAPoolSkipsASignInThatIsNotTheApprovers(t *testing.T) {
+	f, api := agentPoolFixture(t, ProjectSettings{}, true, []FactoryProviderPoolRoute{agentPoolHaiku, agentPoolAlpha}, nil)
+	f.agent.results["config/external_agents"] = limitedAgentAnswer()
+	conf := FactoryConfig{ProjectRoot: f.root, ImplementerPool: "pilot"}
+
+	implementer, _, err := api.factoryFreezeProviderPools(context.Background(), conf, &Actor{Kind: ActorPerson, Name: "bob@example.com"})
+	if err != nil {
+		t.Fatalf("freeze as bob: %v", err)
+	}
+	if len(implementer) != 1 || implementer[0].Model != agentPoolAlpha.Model {
+		t.Fatalf("frozen routes as bob = %+v, want only the open model route", implementer)
+	}
+
+	implementer, _, err = api.factoryFreezeProviderPools(context.Background(), conf, &Actor{Kind: ActorPerson, Name: "sam@example.com"})
+	if err != nil {
+		t.Fatalf("freeze as sam: %v", err)
+	}
+	if len(implementer) != 2 {
+		t.Fatalf("frozen routes as sam = %+v, want both routes", implementer)
+	}
+}

@@ -157,7 +157,7 @@ func (f *Fleet) providerLaneWaiting(settings FactoryHostSettings, provider strin
 					limit = budget.Turns
 				}
 			}
-			reserved := factoryPoolReservedTurns(c.Items())[provider]
+			reserved := factoryPoolReservedForProfile(factoryPoolReservedTurns(c.Items()), provider)
 			if reserved+taken >= limit {
 				return fmt.Sprintf("Waiting for a free lane on %s", provider)
 			}

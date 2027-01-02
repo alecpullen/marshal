@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -14,7 +15,7 @@ import (
 
 func healthTestServer(t *testing.T, api FactoryAPI) *Server {
 	t.Helper()
-	fleet := NewFleet(NewWorkspace(t.TempDir()), "", nil, t.TempDir(), Limits{}, "")
+	fleet := NewFleet(NewWorkspace(filepath.Join(t.TempDir(), "fleet.json")), "", nil, t.TempDir(), Limits{}, "")
 	t.Cleanup(fleet.Close)
 	srv := NewServer(fleet)
 	srv.factoryRoutes(api)

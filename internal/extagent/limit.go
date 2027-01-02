@@ -1,6 +1,7 @@
 package extagent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
+	"marshal/internal/llm/schema"
 	"marshal/internal/redact"
 )
 
@@ -75,4 +77,92 @@ func limitOf(err error, now func() time.Time, title, model func() string) *Limit
 		Title:   title(),
 		Message: redact.Secrets(coded.Message),
 	}
+}
+
+// antigravityUsageBound is how long a failed Antigravity turn waits for its
+// program to report its usage before the failure is left as it was.
+const antigravityUsageBound = 10 * time.Second
+
+// antigravityLimit reads a failed Antigravity turn as a limit: when the turn
+// answered a coded error that is not a sign-in, the agent's usage is read once
+// and a used-up window of the model's own quota group is a LimitError. Any
+// other failure stays as it was.
+func (e *Engine) antigravityLimit(ctx context.Context, err error) *LimitError {
+	e.mu.Lock()
+	kind, cfg, name := e.kind, e.cfg, e.deps.Name
+	e.mu.Unlock()
+	if kind != "antigravity" {
+		return nil
+	}
+	message, ok := codedErrorMessage(err)
+	if !ok {
+		return nil
+	}
+	readCtx, cancel := context.WithTimeout(ctx, antigravityUsageBound)
+	defer cancel()
+	reading, readErr := ReadUsage(readCtx, name, cfg, cfg.Dir)
+	if readErr != nil || reading == nil {
+		return nil
+	}
+	model := e.modelOptionValue()
+	group := usageGroupOfModel(model)
+	usedUp := false
+	var latest time.Time
+	for _, window := range reading.Windows {
+		if usageWindowGroup(window.Label) != group || !usageWindowUsedUp(window) {
+			continue
+		}
+		usedUp = true
+		if window.ResetsAt != nil && window.ResetsAt.After(e.now()) && window.ResetsAt.After(latest) {
+			latest = *window.ResetsAt
+		}
+	}
+	if !usedUp {
+		return nil
+	}
+	limit := acpwire.AgentLimit{Agent: name, Exhausted: true, Model: model}
+	if !latest.IsZero() {
+		limit.ResetsAt = latest.UTC().Format(time.RFC3339)
+	}
+	return &LimitError{Limit: limit, Title: e.titleNow(), Message: redact.Secrets(message)}
+}
+
+// codedErrorMessage answers the message of a coded turn error, or false for
+// an error that carries no code.
+func codedErrorMessage(err error) (string, bool) {
+	var coded *rpc.Error
+	if errors.As(err, &coded) {
+		return coded.Message, true
+	}
+	var wired *acpwire.Error
+	if errors.As(err, &wired) {
+		return wired.Error(), true
+	}
+	return "", false
+}
+
+// usageGroupOfModel is the quota group a model belongs to: a model whose id
+// starts with claude- or gpt- uses Claude and GPT's windows, and any other
+// uses Gemini's.
+func usageGroupOfModel(model string) string {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(lower, "claude-") || strings.HasPrefix(lower, "gpt-") {
+		return "claude"
+	}
+	return "gemini"
+}
+
+// usageWindowGroup is the quota group a usage window's label belongs to. The
+// Claude and GPT windows carry that suffix; the plain windows are Gemini's.
+func usageWindowGroup(label string) string {
+	lower := strings.ToLower(strings.TrimSpace(label))
+	if strings.HasSuffix(lower, ", claude and gpt") {
+		return "claude"
+	}
+	return "gemini"
+}
+
+// usageWindowUsedUp reports whether a window has no room left.
+func usageWindowUsedUp(window schema.UsageWindow) bool {
+	return (window.Limited != nil && *window.Limited) || window.Used >= 1
 }

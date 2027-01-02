@@ -216,6 +216,8 @@ func ReadUsage(ctx context.Context, name string, cfg config.ExternalAgentConfig,
 	switch known.Usage {
 	case "claude":
 		return readClaudeUsage(ctx, name, known, cfg, dir)
+	case "antigravity":
+		return readAntigravityUsage(ctx, name, known, cfg, dir)
 	default:
 		return nil, nil
 	}

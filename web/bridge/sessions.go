@@ -167,13 +167,15 @@ func (f *Fleet) ownedSessions() map[string]string {
 }
 
 // knownRoots is the sorted union of the workspace's projects and the live
-// project children's roots.
+// project children's roots. A root a person removed is left out, so nothing
+// of it is listed again until it is added back (remove-project R6).
 func (f *Fleet) knownRoots() []string {
+	removed := f.removedRootSet()
 	seen := make(map[string]bool)
 	var out []string
 	add := func(root string) {
 		root = filepath.Clean(root)
-		if root == "" || root == "." || seen[root] {
+		if root == "" || root == "." || seen[root] || removed[root] {
 			return
 		}
 		seen[root] = true
@@ -194,6 +196,42 @@ func (f *Fleet) knownRoots() []string {
 	return out
 }
 
+// removedRootSet is the cleaned set of roots a person removed.
+func (f *Fleet) removedRootSet() map[string]bool {
+	out := make(map[string]bool)
+	if f.ws == nil {
+		return out
+	}
+	for _, rp := range f.ws.RemovedProjects() {
+		out[filepath.Clean(rp.Root)] = true
+	}
+	return out
+}
+
+// removedLiveRoots are the removed roots whose project child is still
+// running: rootOfSession must still find their sessions, so an attached
+// terminal keeps working (remove-project R6).
+func (f *Fleet) removedLiveRoots() []string {
+	removed := f.removedRootSet()
+	if len(removed) == 0 {
+		return nil
+	}
+	var out []string
+	f.projMu.Lock()
+	for root, pc := range f.projects {
+		if pc.coordinator || pc.thread {
+			continue
+		}
+		clean := filepath.Clean(root)
+		if removed[clean] {
+			out = append(out, clean)
+		}
+	}
+	f.projMu.Unlock()
+	sort.Strings(out)
+	return out
+}
+
 // rootOfSession is the root whose listing names id.
 func (f *Fleet) rootOfSession(ctx context.Context, id string) (string, error) {
 	f.listMu.Lock()
@@ -203,8 +241,11 @@ func (f *Fleet) rootOfSession(ctx context.Context, id string) (string, error) {
 		return root, nil
 	}
 	// Every known root is listed in parallel, each through listRoot's own
-	// bound, so one stalled root cannot hold the answer (decision 6).
+	// bound, so one stalled root cannot hold the answer (decision 6). A
+	// removed root with a live child is still searched, so an attached
+	// terminal keeps resolving its session.
 	roots := f.knownRoots()
+	roots = append(roots, f.removedLiveRoots()...)
 	var wg sync.WaitGroup
 	for _, root := range roots {
 		wg.Add(1)

@@ -3352,8 +3352,105 @@ void main() {
     );
     final turns = workItemTurnsOf(item, item.draft.config);
     expect(turns.first.label, 'Building');
-    expect(turns.first.value, 'deepseek-v4.1-flash \u00B7 Openscale');
-    expect(turns.first.reason, 'Normal priority');
+    expect(
+      turns.first.value,
+      'DeepSeek V4.1 Flash on Openscale, default effort',
+    );
+    expect(turns.first.follows, isTrue);
+    expect(turns.first.reason, 'Project default. Normal priority');
+  });
+
+  test('an item with a chosen model does not follow', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    // The wire omits `false` (omitempty), so the chosen route is named by its
+    // model alone and the missing flag must not read as following.
+    config.remove('implementerFollows');
+    config['implementerRouting'] = {
+      'model': 'openscale.so/deepseek-v4.1-flash',
+      'thinking': 'low',
+    };
+    final item = FactoryItem.fromJson(raw);
+    final turns = workItemTurnsOf(item, item.draft.config);
+    expect(turns.single.role, RouteRole.implementer);
+    expect(turns.single.follows, isFalse);
+    expect(turns.single.value, 'DeepSeek V4.1 Flash on Openscale, low effort');
+    expect(turns.single.provider, 'Openscale');
+    expect(
+      turns.single.reason,
+      'Chosen for this item. A new default does not change it.',
+    );
+  });
+
+  test('an item with a chosen pool does not follow', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    // The wire omits `false` (omitempty): a chosen pool writes no flag.
+    config.remove('implementerFollows');
+    config['implementerPool'] = 'builds';
+    config['implementerRouting'] = null;
+    final item = FactoryItem.fromJson(raw);
+    final turns = workItemTurnsOf(item, item.draft.config);
+    expect(turns.single.follows, isFalse);
+    expect(
+      turns.single.reason,
+      'Chosen for this item. A new default does not change it.',
+    );
+  });
+
+  test('a chosen model wins over an earlier turn on a pool', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    config['implementerRouting'] = {
+      'model': 'opencode-go/deepseek-v4.1-flash',
+      'thinking': 'low',
+    };
+    final approval = factoryApproval(revision: 2).toJson();
+    (approval['config'] as Map).addAll(config);
+    raw['approvals'] = [approval];
+    final effect = factoryEffect(
+      'implement',
+      poolModel: 'openscale.so/deepseek-v4.1-flash',
+      poolReason: 'normal priority',
+    ).toJson();
+    effect['approvalRevision'] = 1;
+    raw['effects'] = [effect];
+    final item = FactoryItem.fromJson(raw);
+    final turns = workItemTurnsOf(item, item.approvals.last.config);
+    expect(
+      turns.single.value,
+      'DeepSeek V4.1 Flash on Opencode Go, low effort',
+    );
+    expect(turns.single.follows, isFalse);
+    expect(
+      turns.single.reason,
+      'Chosen for this item. A new default does not change it.',
+    );
+  });
+
+  test('a pool route a turn started on is kept after a later approval', () {
+    final raw = factoryItem().toJson();
+    final config = (raw['draft'] as Map)['config'] as Map;
+    config['implementerFollows'] = true;
+    config['implementerPool'] = 'builds';
+    final approval = factoryApproval(revision: 2).toJson();
+    (approval['config'] as Map).addAll(config);
+    approval['implementerPoolRoutes'] = [
+      {'model': 'ollama-cloud/deepseek-v4.1-flash'},
+    ];
+    raw['approvals'] = [approval];
+    final effect = factoryEffect(
+      'implement',
+      poolModel: 'openscale.so/deepseek-v4.1-flash',
+      poolReason: 'normal priority',
+    ).toJson();
+    effect['approvalRevision'] = 1;
+    raw['effects'] = [effect];
+    final item = FactoryItem.fromJson(raw);
+    final turns = workItemTurnsOf(item, item.approvals.last.config);
+    expect(turns.single.follows, isTrue);
+    expect(turns.single.provider, 'Openscale');
+    expect(turns.single.reason, 'Project default. Normal priority');
   });
 }
 

@@ -1,12 +1,19 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
+
+import '../../model/factory_store.dart' show DefaultReach;
 import '../../model/inference_model.dart';
+import '../../model/model_group_model.dart';
+import '../../model/model_words.dart';
 import '../../model/order_model.dart';
 import '../../model/usage_model.dart';
 import '../inference/inference_button.dart';
 import '../kit/kit.dart';
 import 'ask_text.dart';
-import 'order_add_sheet.dart';
+import 'default_role_sheet.dart';
+import 'model_group_sheet.dart';
+import 'order_tier_sheet.dart';
 
 /// Settings' *Inference* page (priority routing, "One Inference panel and
 /// page"): *Usage*, what the plans and the tokens came to, and *Order*, which
@@ -19,12 +26,21 @@ class InferenceSection extends StatelessWidget {
     required this.order,
     this.host = '',
     this.state,
+    this.onOpenProject,
+    this.reachFor,
   });
 
   final InferenceModel model;
   final UsageModel usage;
   final OrderModel order;
   final String host;
+
+  /// Opens a project's own settings from *Who does the work*.
+  final void Function(String root)? onOpenProject;
+
+  /// How many live items follow [side]'s default, over the projects not in
+  /// [except], when the shell can count them.
+  final DefaultReach? Function(OrderSide side, Set<String> except)? reachFor;
 
   /// The state the shell knows, when it knows more than the models do.
   final StateKind? state;
@@ -323,7 +339,6 @@ class InferenceSection extends StatelessWidget {
   // Order.
 
   List<Widget> _order(BuildContext context) {
-    final e = Ember.of(context);
     final again = StateAction(
       'Try again',
       onTap: () => unawaited(order.load()),
@@ -369,27 +384,6 @@ class InferenceSection extends StatelessWidget {
       ];
     }
     return [
-      Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: Space.s16,
-        runSpacing: Space.s8,
-        children: [
-          Text(
-            'Work goes to the first in its list that has room.',
-            style: e.body.tint(e.muted),
-          ),
-          if (order.hasSides)
-            Segmented(
-              labels: const ['Builds', 'Reviews'],
-              index: order.side == OrderSide.reviews ? 1 : 0,
-              onChanged: (i) => order.chooseSide(
-                i == 1 ? OrderSide.reviews : OrderSide.builds,
-              ),
-            ),
-        ],
-      ),
-      const SizedBox(height: Space.s16),
       if (order.stale) ...[
         const StateMessage.stale(age: 'a while'),
         const SizedBox(height: Space.s12),
@@ -402,57 +396,11 @@ class InferenceSection extends StatelessWidget {
         _Message('Not saved: $refusal', failed: true),
         const SizedBox(height: Space.s12),
       ],
-      if (pools.choices.isNotEmpty) ...[
-        Wrap(
-          spacing: Space.s12,
-          runSpacing: Space.s8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text('Pool', style: e.small.tint(e.muted)),
-            Segmented(
-              labels: pools.choices,
-              index: pools.choices.indexOf(pools.shown!.name),
-              onChanged: (i) => order.choosePool(pools.choices[i]),
-            ),
-          ],
-        ),
-        const SizedBox(height: Space.s16),
-      ],
-      LayoutBuilder(
-        builder: (context, constraints) {
-          final wide = constraints.maxWidth >= Layout.narrow;
-          final lists = [for (final tier in orderTiers) _tier(context, tier)];
-          if (!wide) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final (i, list) in lists.indexed) ...[
-                  if (i > 0) const SizedBox(height: Space.s20),
-                  list,
-                ],
-              ],
-            );
-          }
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (final (i, list) in lists.indexed) ...[
-                if (i > 0) const SizedBox(width: Space.s12),
-                Expanded(child: list),
-              ],
-            ],
-          );
-        },
-      ),
-      const SizedBox(height: Space.s8),
-      Text(
-        [
-          if (order.side == OrderSide.reviews && order.hasLocalModel)
-            'The model on this machine never reviews.',
-          order.poolWords,
-        ].join(' '),
-        style: e.small.tint(e.muted),
-      ),
+      ..._whoDoesWork(context),
+      const SizedBox(height: Space.s32),
+      ..._modelGroups(context),
+      const SizedBox(height: Space.s32),
+      ..._orderPriorities(context),
       const SizedBox(height: Space.s32),
       ..._spreadWeek(context),
       const Label('When a provider is busy'),
@@ -464,6 +412,299 @@ class InferenceSection extends StatelessWidget {
       const SizedBox(height: Space.s32),
       ..._quickDecisions(context),
     ];
+  }
+
+  String _roleWords(OrderSide side) {
+    final role = order.defaultFor(side);
+    if (role.pool.isEmpty && role.group.isEmpty && role.model.isEmpty) {
+      return 'Not set. Each project says who.';
+    }
+    final effort = role.thinking.isEmpty
+        ? 'default effort'
+        : '${role.thinking} effort';
+    if (role.group.isNotEmpty) return '${role.group}, $effort';
+    if (role.model.isNotEmpty) {
+      return '${modelDisplayName(modelName(role.model))}, $effort';
+    }
+    for (final pool in [...order.pools.implementer, ...order.pools.reviewer]) {
+      if (pool.name == role.pool) return poolWords(pool);
+    }
+    return role.pool;
+  }
+
+  List<Widget> _whoDoesWork(BuildContext context) {
+    final e = Ember.of(context);
+    final own = order.ownDefaults;
+    final except = {for (final project in own) project.root};
+    Widget roleRow(OrderSide side, String label, String semantic) => _Rule(
+      title: label,
+      detail: _roleWords(side),
+      control: Btn(
+        'Change',
+        semanticLabel: 'Change $semantic',
+        onTap: () => unawaited(
+          showDefaultRoleSheet(
+            context,
+            order: order,
+            side: side,
+            reach: reachFor?.call(side, except),
+          ),
+        ),
+      ),
+    );
+    return [
+      const Label('Who does the work'),
+      const SizedBox(height: Space.s4),
+      Text(
+        'Every project uses these unless it has its own. A change also moves '
+        'approved items, from their next turn.',
+        style: e.small.tint(e.muted),
+      ),
+      const SizedBox(height: Space.s8),
+      Box.flush(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            roleRow(OrderSide.builds, 'Builds', 'who builds by default'),
+            const Hairline(),
+            roleRow(OrderSide.reviews, 'Reviews', 'who reviews by default'),
+            for (final project in own) ...[
+              const Hairline(),
+              _Rule(
+                title: _projectName(project.root),
+                detail: 'Has its own: ${project.words}',
+                control: Btn(
+                  'Open',
+                  semanticLabel: 'Open ${_projectName(project.root)}',
+                  onTap: onOpenProject == null
+                      ? null
+                      : () => onOpenProject!(project.root),
+                  reason: onOpenProject == null
+                      ? 'Projects cannot be opened from here'
+                      : null,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ];
+  }
+
+  static String _projectName(String root) {
+    var clean = root.trim();
+    while (clean.length > 1 && clean.endsWith('/')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    final cut = clean.lastIndexOf('/');
+    final name = cut >= 0 ? clean.substring(cut + 1) : clean;
+    return name.isEmpty ? root : name;
+  }
+
+  List<Widget> _modelGroups(BuildContext context) {
+    final e = Ember.of(context);
+    final groups = order.groups;
+    return [
+      Row(
+        children: [
+          const Expanded(child: Label('Model groups')),
+          const SizedBox(width: Space.s8),
+          Btn(
+            'New group',
+            onTap: () => unawaited(showModelGroupSheet(context, order: order)),
+          ),
+        ],
+      ),
+      const SizedBox(height: Space.s4),
+      Text(
+        'One model, and every provider you can get it from.',
+        style: e.small.tint(e.muted),
+      ),
+      const SizedBox(height: Space.s8),
+      if (groups.isEmpty)
+        Text(
+          'No groups yet. Make one to use the same model from several '
+          'providers.',
+          style: e.small.tint(e.muted),
+        )
+      else
+        for (final (i, group) in groups.indexed) ...[
+          if (i > 0) const SizedBox(height: Space.s12),
+          _groupCard(context, group),
+        ],
+    ];
+  }
+
+  Widget _groupCard(BuildContext context, FactoryModelGroup group) {
+    final members = order.members(group, model);
+    String noteOf(GroupMember member) {
+      if (member.next) return '';
+      if (member.unlimited) {
+        if (member.lanes <= 0 || member.busy <= 0) return '';
+        if (member.busy >= member.lanes) {
+          return member.lanes == 2
+              ? 'Both lanes busy'
+              : 'All ${member.lanes} lanes busy';
+        }
+        return '${member.busy} of ${member.lanes} lanes busy';
+      }
+      if (member.busy <= 0) return '';
+      return member.busy == 1 ? '1 working' : '${member.busy} working';
+    }
+
+    String wordsOf(GroupMember member) {
+      if (member.left != null) {
+        return '${(member.left!.clamp(0.0, 1.0) * 100).round()}% of '
+            'today\u2019s share left';
+      }
+      if (member.unlimited) return 'No usage limit';
+      return 'Does not say what is left';
+    }
+
+    return GroupCard(
+      name: group.name,
+      shared: group.inOrder != true,
+      rows: [
+        for (final member in members)
+          GroupCardRow(
+            provider: member.provider,
+            model: member.model,
+            words: wordsOf(member),
+            fraction: member.left,
+            lanes: member.lanes,
+            busy: member.busy,
+            note: noteOf(member),
+            next: member.next,
+            warning: member.movedTo.isEmpty
+                ? ''
+                : '${member.provider} now serves build ${member.movedTo} '
+                      'here. This group was made with ${member.madeWith}.',
+          ),
+      ],
+      onEdit: () =>
+          unawaited(showModelGroupSheet(context, order: order, group: group)),
+      onShared: (value) => unawaited(
+        order.saveGroup(
+          FactoryModelGroup(
+            name: group.name,
+            models: group.models,
+            inOrder: value ? null : true,
+          ),
+          was: group.name,
+        ),
+      ),
+      onKeep: (row) =>
+          unawaited(order.acceptBuild(group.name, members[row].model)),
+      onRemove: group.models.length > 1
+          ? (row) => unawaited(
+              order.saveGroup(
+                FactoryModelGroup(
+                  name: group.name,
+                  inOrder: group.inOrder,
+                  models: [
+                    for (final (i, m) in group.models.indexed)
+                      if (i != row) m,
+                  ],
+                ),
+                was: group.name,
+              ),
+            )
+          : null,
+    );
+  }
+
+  List<Widget> _orderPriorities(BuildContext context) {
+    return [
+      const Label('Order for each priority'),
+      const SizedBox(height: Space.s8),
+      Box.flush(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (i, tier) in orderTiers.indexed) ...[
+              if (i > 0) const Hairline(),
+              _tierRow(context, tier),
+            ],
+          ],
+        ),
+      ),
+    ];
+  }
+
+  Widget _tierRow(BuildContext context, String tier) {
+    final e = Ember.of(context);
+    final name = switch (tier) {
+      'high' => 'High',
+      'normal' => 'Normal',
+      _ => 'Low',
+    };
+    final steps = order.steps(tier);
+    final chips = Wrap(
+      spacing: Space.s8,
+      runSpacing: Space.s8,
+      children: [
+        for (final (i, step) in steps.indexed)
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s8,
+              vertical: Space.s4,
+            ),
+            decoration: BoxDecoration(
+              color: step.shared ? e.selected : null,
+              border: Border.all(color: e.border, width: Sizes.border),
+              borderRadius: BorderRadius.circular(Radii.control),
+            ),
+            child: Text('${i + 1}. ${step.words}', style: e.small),
+          ),
+      ],
+    );
+    final change = Btn(
+      'Change',
+      semanticLabel: 'Change the $name order',
+      onTap: () => unawaited(
+        showOrderTierSheet(context, order: order, model: model, tier: tier),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.s16,
+        vertical: Space.s12,
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < Layout.narrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: Text(name, style: e.bodyStrong)),
+                    change,
+                  ],
+                ),
+                if (steps.isNotEmpty) ...[
+                  const SizedBox(height: Space.s8),
+                  chips,
+                ],
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s4),
+                child: Text(name, style: e.bodyStrong),
+              ),
+              const SizedBox(width: Space.s16),
+              Expanded(child: chips),
+              const SizedBox(width: Space.s12),
+              change,
+            ],
+          );
+        },
+      ),
+    );
   }
 
   /// *Spread the week out*, one switch for each provider that reports a week
@@ -625,78 +866,6 @@ class InferenceSection extends StatelessWidget {
     anchor: (context, toggle) =>
         Btn(display, semanticLabel: '$tooltip: $display', onTap: toggle),
   );
-
-  Widget _tier(BuildContext context, String tier) {
-    final e = Ember.of(context);
-    final (name, hint) = switch (tier) {
-      'high' => ('High', 'Work you want soonest'),
-      'normal' => ('Normal', 'Most work'),
-      _ => ('Low', 'No hurry'),
-    };
-    final rows = order.rows(tier, model);
-    final busy = order.saving;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(name, style: e.strong),
-        Text(hint, style: e.small.tint(e.muted)),
-        const SizedBox(height: Space.s8),
-        OrderList(
-          name: name,
-          items: [
-            for (final row in rows)
-              OrderItem(
-                id: row.model,
-                title: row.provider,
-                detail: row.detail,
-                state: row.state,
-                tight: row.tight,
-                next: row.next,
-              ),
-          ],
-          onMove: busy
-              ? null
-              : (from, to) => unawaited(order.move(tier, from, to)),
-          onRemove: busy ? null : (i) => unawaited(order.remove(tier, i)),
-          onChange: busy
-              ? null
-              : (i) => unawaited(_change(context, name, tier, rows[i].model)),
-          onAdd: busy ? null : () => unawaited(_add(context, name, tier)),
-        ),
-      ],
-    );
-  }
-
-  /// Asks what to add to [tier]'s list and puts it at the end.
-  Future<void> _add(BuildContext context, String name, String tier) async {
-    final picked = await showOrderSheet(
-      context,
-      list: name,
-      side: order.side,
-      additions: order.additions(tier, model),
-    );
-    if (picked == null) return;
-    await order.addRoute(tier, picked.model, picked.thinking);
-  }
-
-  /// Asks which model and effort [reference]'s provider runs, in every list of
-  /// the side.
-  Future<void> _change(
-    BuildContext context,
-    String name,
-    String tier,
-    String reference,
-  ) async {
-    final picked = await showOrderSheet(
-      context,
-      list: name,
-      side: order.side,
-      additions: const [],
-      editing: order.changing(reference),
-    );
-    if (picked == null) return;
-    await order.changeRoute(reference, picked.model, picked.thinking);
-  }
 
   Widget _rules(BuildContext context) {
     final saving = order.saving;

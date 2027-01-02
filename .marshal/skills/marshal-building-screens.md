@@ -54,4 +54,6 @@ Look for each of these in the pictures and in the code:
 - `cd app && flutter analyze`
 - `cd app && flutter test <the tests of the screens you touched>`
 - `cd app && flutter test --update-goldens test/gallery_test.dart` only when
-  the kit changed, and only on Linux (the goldens are pinned there).
+  the kit changed, and only on Linux (the goldens are pinned there). Commit
+  only the files of the sections you changed; if others changed too, find out
+  why first.

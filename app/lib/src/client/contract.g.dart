@@ -9417,6 +9417,7 @@ class ExternalAgent {
     this.accountOf,
     this.person,
     this.ownerOnly,
+    this.personal,
   });
 
   /// Label is the name the person gave it; Title is what it is, which the
@@ -9461,6 +9462,8 @@ class ExternalAgent {
   final String? person;
   /// OwnerOnly says only Person may send messages on this sign-in.
   final bool? ownerOnly;
+  /// Personal says only its owner should use it, by its maker's terms.
+  final bool? personal;
 
   factory ExternalAgent.fromJson(Map<String, dynamic> json) {
     return ExternalAgent(
@@ -9505,6 +9508,7 @@ class ExternalAgent {
       accountOf: json['accountOf'] as String?,
       person: json['person'] as String?,
       ownerOnly: json['ownerOnly'] as bool?,
+      personal: json['personal'] as bool?,
     );
   }
 
@@ -9574,6 +9578,9 @@ class ExternalAgent {
     }
     if (ownerOnly != null) {
       json['ownerOnly'] = ownerOnly;
+    }
+    if (personal != null) {
+      json['personal'] = personal;
     }
     return json;
   }
@@ -9727,6 +9734,7 @@ class DetectedAgent {
     this.keys,
     this.ownSignIn,
     this.docs,
+    this.personal,
     required this.installed,
     this.missing,
   });
@@ -9744,6 +9752,8 @@ class DetectedAgent {
   final List<String>? keys;
   final bool? ownSignIn;
   final String? docs;
+  /// Personal says only its owner should use it, by its maker's terms.
+  final bool? personal;
   /// Installed says the programs it needs are on this machine. Missing names
   /// the ones that are not.
   final bool installed;
@@ -9769,6 +9779,7 @@ class DetectedAgent {
       ),
       ownSignIn: json['ownSignIn'] as bool?,
       docs: json['docs'] as String?,
+      personal: json['personal'] as bool?,
       installed: json['installed'] as bool,
       missing: _listOrNull(
         json['missing'],
@@ -9808,6 +9819,9 @@ class DetectedAgent {
     }
     if (docs != null) {
       json['docs'] = docs;
+    }
+    if (personal != null) {
+      json['personal'] = personal;
     }
     json['installed'] = installed;
     if (missing != null) {
@@ -24683,6 +24697,948 @@ class FrictionExcerpt {
   }
 }
 
+/// HooksRequest is one management action. Source and ID qualify a hook; Scope
+/// names the preference layer a write targets.
+class HooksRequest {
+  const HooksRequest({
+    required this.action,
+    this.source,
+    this.id,
+    this.scope,
+    this.revision,
+    this.turnID,
+    this.eventJSON,
+    this.definition,
+    this.enabled,
+    this.visibility,
+    this.maxContinuations,
+    this.hookSelections,
+  });
+
+  final String action;
+  final String? source;
+  final String? id;
+  final String? scope;
+  final String? revision;
+  final String? turnID;
+  final String? eventJSON;
+  final HookDefinition? definition;
+  final bool? enabled;
+  final String? visibility;
+  final int? maxContinuations;
+  final List<HookSelection>? hookSelections;
+
+  factory HooksRequest.fromJson(Map<String, dynamic> json) {
+    return HooksRequest(
+      action: json['action'] as String,
+      source: json['source'] as String?,
+      id: json['id'] as String?,
+      scope: json['scope'] as String?,
+      revision: json['revision'] as String?,
+      turnID: json['turnId'] as String?,
+      eventJSON: json['eventJson'] as String?,
+      definition: _objectOrNull(
+        json['definition'],
+        HookDefinition.fromJson,
+      ),
+      enabled: json['enabled'] as bool?,
+      visibility: json['visibility'] as String?,
+      maxContinuations: (json['maxContinuations'] as num?)?.toInt(),
+      hookSelections: _listOrNull(
+        json['hookSelections'],
+        (value) => _object(value, HookSelection.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['action'] = action;
+    if (source != null) {
+      json['source'] = source;
+    }
+    if (id != null) {
+      json['id'] = id;
+    }
+    if (scope != null) {
+      json['scope'] = scope;
+    }
+    if (revision != null) {
+      json['revision'] = revision;
+    }
+    if (turnID != null) {
+      json['turnId'] = turnID;
+    }
+    if (eventJSON != null) {
+      json['eventJson'] = eventJSON;
+    }
+    if (definition != null) {
+      json['definition'] = definition!.toJson();
+    }
+    if (enabled != null) {
+      json['enabled'] = enabled;
+    }
+    if (visibility != null) {
+      json['visibility'] = visibility;
+    }
+    if (maxContinuations != null) {
+      json['maxContinuations'] = maxContinuations;
+    }
+    if (hookSelections != null) {
+      json['hookSelections'] = [
+        for (final value in hookSelections!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
+/// HookSelection is one displayed review decision: approve or decline for a
+/// hook at a fingerprint.
+class HookSelection {
+  const HookSelection({
+    required this.source,
+    required this.id,
+    this.fingerprint,
+    this.decision,
+  });
+
+  final String source;
+  final String id;
+  final String? fingerprint;
+  final String? decision;
+
+  factory HookSelection.fromJson(Map<String, dynamic> json) {
+    return HookSelection(
+      source: json['source'] as String,
+      id: json['id'] as String,
+      fingerprint: json['fingerprint'] as String?,
+      decision: json['decision'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['source'] = source;
+    json['id'] = id;
+    if (fingerprint != null) {
+      json['fingerprint'] = fingerprint;
+    }
+    if (decision != null) {
+      json['decision'] = decision;
+    }
+    return json;
+  }
+}
+
+/// HookDefinition is one hooks.entries row as authored.
+class HookDefinition {
+  const HookDefinition({
+    this.id,
+    this.name,
+    this.description,
+    this.event,
+    this.matcher,
+    this.command,
+    this.dataAccess,
+    this.onError,
+    this.paths,
+    this.exclude,
+    this.timeoutMS,
+    this.enabled,
+  });
+
+  final String? id;
+  final String? name;
+  final String? description;
+  final String? event;
+  final String? matcher;
+  final String? command;
+  final String? dataAccess;
+  final String? onError;
+  final List<String>? paths;
+  final List<String>? exclude;
+  final int? timeoutMS;
+  final bool? enabled;
+
+  factory HookDefinition.fromJson(Map<String, dynamic> json) {
+    return HookDefinition(
+      id: json['id'] as String?,
+      name: json['name'] as String?,
+      description: json['description'] as String?,
+      event: json['event'] as String?,
+      matcher: json['matcher'] as String?,
+      command: json['command'] as String?,
+      dataAccess: json['dataAccess'] as String?,
+      onError: json['onError'] as String?,
+      paths: _listOrNull(
+        json['paths'],
+        (value) => value as String,
+      ),
+      exclude: _listOrNull(
+        json['exclude'],
+        (value) => value as String,
+      ),
+      timeoutMS: (json['timeoutMs'] as num?)?.toInt(),
+      enabled: json['enabled'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (id != null) {
+      json['id'] = id;
+    }
+    if (name != null) {
+      json['name'] = name;
+    }
+    if (description != null) {
+      json['description'] = description;
+    }
+    if (event != null) {
+      json['event'] = event;
+    }
+    if (matcher != null) {
+      json['matcher'] = matcher;
+    }
+    if (command != null) {
+      json['command'] = command;
+    }
+    if (dataAccess != null) {
+      json['dataAccess'] = dataAccess;
+    }
+    if (onError != null) {
+      json['onError'] = onError;
+    }
+    if (paths != null) {
+      json['paths'] = paths!;
+    }
+    if (exclude != null) {
+      json['exclude'] = exclude!;
+    }
+    if (timeoutMS != null) {
+      json['timeoutMs'] = timeoutMS;
+    }
+    if (enabled != null) {
+      json['enabled'] = enabled;
+    }
+    return json;
+  }
+}
+
+/// HooksReply is session/hooks's result. ErrorCode is empty on success, else
+/// invalid, denied, unavailable, changed, execution or busy; failures are
+/// structured answers, not Go errors.
+class HooksReply {
+  const HooksReply({
+    this.revision,
+    this.visibility,
+    this.errorCode,
+    this.reason,
+    required this.enabled,
+    required this.maxContinuations,
+    this.items,
+    this.diagnostics,
+    this.result,
+    this.activity,
+    this.totals,
+    this.blockedCompletion,
+  });
+
+  final String? revision;
+  final String? visibility;
+  final String? errorCode;
+  final String? reason;
+  final bool enabled;
+  final int maxContinuations;
+  final List<HookInfo>? items;
+  final List<String>? diagnostics;
+  final HookResult? result;
+  final List<HookActivity>? activity;
+  final HookTotals? totals;
+  final BlockedCompletion? blockedCompletion;
+
+  factory HooksReply.fromJson(Map<String, dynamic> json) {
+    return HooksReply(
+      revision: json['revision'] as String?,
+      visibility: json['visibility'] as String?,
+      errorCode: json['errorCode'] as String?,
+      reason: json['reason'] as String?,
+      enabled: json['enabled'] as bool,
+      maxContinuations: (json['maxContinuations'] as num).toInt(),
+      items: _listOrNull(
+        json['items'],
+        (value) => _object(value, HookInfo.fromJson),
+      ),
+      diagnostics: _listOrNull(
+        json['diagnostics'],
+        (value) => value as String,
+      ),
+      result: _objectOrNull(
+        json['result'],
+        HookResult.fromJson,
+      ),
+      activity: _listOrNull(
+        json['activity'],
+        (value) => _object(value, HookActivity.fromJson),
+      ),
+      totals: _objectOrNull(
+        json['totals'],
+        HookTotals.fromJson,
+      ),
+      blockedCompletion: _objectOrNull(
+        json['blockedCompletion'],
+        BlockedCompletion.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (revision != null) {
+      json['revision'] = revision;
+    }
+    if (visibility != null) {
+      json['visibility'] = visibility;
+    }
+    if (errorCode != null) {
+      json['errorCode'] = errorCode;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    json['enabled'] = enabled;
+    json['maxContinuations'] = maxContinuations;
+    if (items != null) {
+      json['items'] = [
+        for (final value in items!) value.toJson(),
+      ];
+    }
+    if (diagnostics != null) {
+      json['diagnostics'] = diagnostics!;
+    }
+    if (result != null) {
+      json['result'] = result!.toJson();
+    }
+    if (activity != null) {
+      json['activity'] = [
+        for (final value in activity!) value.toJson(),
+      ];
+    }
+    if (totals != null) {
+      json['totals'] = totals!.toJson();
+    }
+    if (blockedCompletion != null) {
+      json['blockedCompletion'] = blockedCompletion!.toJson();
+    }
+    return json;
+  }
+}
+
+/// HookInfo is one hook's configured and effective state.
+class HookInfo {
+  const HookInfo({
+    required this.source,
+    required this.id,
+    required this.state,
+    this.reason,
+    this.preferenceSource,
+    this.approval,
+    this.fingerprint,
+    this.sourceFile,
+    this.scriptPath,
+    this.scriptDigest,
+    this.scriptDiff,
+    this.scriptText,
+    this.category,
+    this.behaviour,
+    this.trigger,
+    this.silence,
+    this.sideEffects,
+    this.workingDirectory,
+    this.compatibility,
+    required this.configured,
+    required this.effective,
+    required this.default_,
+    required this.canRun,
+    required this.canWrite,
+    this.limit,
+    this.settings,
+    required this.definition,
+    this.previous,
+    this.lastResult,
+  });
+
+  final String source;
+  final String id;
+  final String state;
+  final String? reason;
+  final String? preferenceSource;
+  final String? approval;
+  final String? fingerprint;
+  final String? sourceFile;
+  final String? scriptPath;
+  final String? scriptDigest;
+  final String? scriptDiff;
+  final String? scriptText;
+  final String? category;
+  final String? behaviour;
+  final String? trigger;
+  final String? silence;
+  final String? sideEffects;
+  final String? workingDirectory;
+  final String? compatibility;
+  final bool configured;
+  final bool effective;
+  final bool default_;
+  final bool canRun;
+  final bool canWrite;
+  final int? limit;
+  final List<String>? settings;
+  final HookDefinition definition;
+  final HookDefinition? previous;
+  final HookResult? lastResult;
+
+  factory HookInfo.fromJson(Map<String, dynamic> json) {
+    return HookInfo(
+      source: json['source'] as String,
+      id: json['id'] as String,
+      state: json['state'] as String,
+      reason: json['reason'] as String?,
+      preferenceSource: json['preferenceSource'] as String?,
+      approval: json['approval'] as String?,
+      fingerprint: json['fingerprint'] as String?,
+      sourceFile: json['sourceFile'] as String?,
+      scriptPath: json['scriptPath'] as String?,
+      scriptDigest: json['scriptDigest'] as String?,
+      scriptDiff: json['scriptDiff'] as String?,
+      scriptText: json['scriptText'] as String?,
+      category: json['category'] as String?,
+      behaviour: json['behaviour'] as String?,
+      trigger: json['trigger'] as String?,
+      silence: json['silence'] as String?,
+      sideEffects: json['sideEffects'] as String?,
+      workingDirectory: json['workingDirectory'] as String?,
+      compatibility: json['compatibility'] as String?,
+      configured: json['configured'] as bool,
+      effective: json['effective'] as bool,
+      default_: json['default'] as bool,
+      canRun: json['canRun'] as bool,
+      canWrite: json['canWrite'] as bool,
+      limit: (json['limit'] as num?)?.toInt(),
+      settings: _listOrNull(
+        json['settings'],
+        (value) => value as String,
+      ),
+      definition: _object(
+        json['definition'],
+        HookDefinition.fromJson,
+      ),
+      previous: _objectOrNull(
+        json['previous'],
+        HookDefinition.fromJson,
+      ),
+      lastResult: _objectOrNull(
+        json['lastResult'],
+        HookResult.fromJson,
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['source'] = source;
+    json['id'] = id;
+    json['state'] = state;
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    if (preferenceSource != null) {
+      json['preferenceSource'] = preferenceSource;
+    }
+    if (approval != null) {
+      json['approval'] = approval;
+    }
+    if (fingerprint != null) {
+      json['fingerprint'] = fingerprint;
+    }
+    if (sourceFile != null) {
+      json['sourceFile'] = sourceFile;
+    }
+    if (scriptPath != null) {
+      json['scriptPath'] = scriptPath;
+    }
+    if (scriptDigest != null) {
+      json['scriptDigest'] = scriptDigest;
+    }
+    if (scriptDiff != null) {
+      json['scriptDiff'] = scriptDiff;
+    }
+    if (scriptText != null) {
+      json['scriptText'] = scriptText;
+    }
+    if (category != null) {
+      json['category'] = category;
+    }
+    if (behaviour != null) {
+      json['behaviour'] = behaviour;
+    }
+    if (trigger != null) {
+      json['trigger'] = trigger;
+    }
+    if (silence != null) {
+      json['silence'] = silence;
+    }
+    if (sideEffects != null) {
+      json['sideEffects'] = sideEffects;
+    }
+    if (workingDirectory != null) {
+      json['workingDirectory'] = workingDirectory;
+    }
+    if (compatibility != null) {
+      json['compatibility'] = compatibility;
+    }
+    json['configured'] = configured;
+    json['effective'] = effective;
+    json['default'] = default_;
+    json['canRun'] = canRun;
+    json['canWrite'] = canWrite;
+    if (limit != null) {
+      json['limit'] = limit;
+    }
+    if (settings != null) {
+      json['settings'] = settings!;
+    }
+    json['definition'] = definition.toJson();
+    if (previous != null) {
+      json['previous'] = previous!.toJson();
+    }
+    if (lastResult != null) {
+      json['lastResult'] = lastResult!.toJson();
+    }
+    return json;
+  }
+}
+
+/// HookResult is one hook evaluation's result as a client shows it.
+class HookResult {
+  const HookResult({
+    required this.matched,
+    this.filters,
+    this.durationMS,
+    this.exitCode,
+    this.parsing,
+    this.decision,
+    this.feedback,
+    this.category,
+    this.reason,
+  });
+
+  final bool matched;
+  final List<String>? filters;
+  final int? durationMS;
+  final int? exitCode;
+  final String? parsing;
+  final String? decision;
+  final String? feedback;
+  final String? category;
+  final String? reason;
+
+  factory HookResult.fromJson(Map<String, dynamic> json) {
+    return HookResult(
+      matched: json['matched'] as bool,
+      filters: _listOrNull(
+        json['filters'],
+        (value) => value as String,
+      ),
+      durationMS: (json['durationMs'] as num?)?.toInt(),
+      exitCode: (json['exitCode'] as num?)?.toInt(),
+      parsing: json['parsing'] as String?,
+      decision: json['decision'] as String?,
+      feedback: json['feedback'] as String?,
+      category: json['category'] as String?,
+      reason: json['reason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['matched'] = matched;
+    if (filters != null) {
+      json['filters'] = filters!;
+    }
+    if (durationMS != null) {
+      json['durationMs'] = durationMS;
+    }
+    if (exitCode != null) {
+      json['exitCode'] = exitCode;
+    }
+    if (parsing != null) {
+      json['parsing'] = parsing;
+    }
+    if (decision != null) {
+      json['decision'] = decision;
+    }
+    if (feedback != null) {
+      json['feedback'] = feedback;
+    }
+    if (category != null) {
+      json['category'] = category;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    return json;
+  }
+}
+
+/// HookActivity is one retained per-turn hook execution record. Time is UTC
+/// RFC3339Nano.
+class HookActivity {
+  const HookActivity({
+    required this.turnID,
+    required this.id,
+    required this.source,
+    required this.event,
+    required this.time,
+    this.category,
+    this.reason,
+    required this.intervention,
+    required this.step,
+    required this.durationMS,
+    required this.used,
+    required this.limit,
+  });
+
+  final String turnID;
+  final String id;
+  final String source;
+  final String event;
+  final String time;
+  final String? category;
+  final String? reason;
+  final bool intervention;
+  final int step;
+  final int durationMS;
+  final int used;
+  final int limit;
+
+  factory HookActivity.fromJson(Map<String, dynamic> json) {
+    return HookActivity(
+      turnID: json['turnId'] as String,
+      id: json['id'] as String,
+      source: json['source'] as String,
+      event: json['event'] as String,
+      time: json['time'] as String,
+      category: json['category'] as String?,
+      reason: json['reason'] as String?,
+      intervention: json['intervention'] as bool,
+      step: (json['step'] as num).toInt(),
+      durationMS: (json['durationMs'] as num).toInt(),
+      used: (json['used'] as num).toInt(),
+      limit: (json['limit'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['turnId'] = turnID;
+    json['id'] = id;
+    json['source'] = source;
+    json['event'] = event;
+    json['time'] = time;
+    if (category != null) {
+      json['category'] = category;
+    }
+    if (reason != null) {
+      json['reason'] = reason;
+    }
+    json['intervention'] = intervention;
+    json['step'] = step;
+    json['durationMs'] = durationMS;
+    json['used'] = used;
+    json['limit'] = limit;
+    return json;
+  }
+}
+
+/// HookTotals aggregates retained activity counts.
+class HookTotals {
+  const HookTotals({
+    required this.count,
+    required this.failures,
+    required this.timeouts,
+    required this.subsequentlyVerified,
+  });
+
+  final int count;
+  final int failures;
+  final int timeouts;
+  final int subsequentlyVerified;
+
+  factory HookTotals.fromJson(Map<String, dynamic> json) {
+    return HookTotals(
+      count: (json['count'] as num).toInt(),
+      failures: (json['failures'] as num).toInt(),
+      timeouts: (json['timeouts'] as num).toInt(),
+      subsequentlyVerified: (json['subsequentlyVerified'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['count'] = count;
+    json['failures'] = failures;
+    json['timeouts'] = timeouts;
+    json['subsequentlyVerified'] = subsequentlyVerified;
+    return json;
+  }
+}
+
+/// HookEvidence is the turn's projected verification evidence.
+class HookEvidence {
+  const HookEvidence({
+    required this.summary,
+    required this.freshness,
+    this.checks,
+    this.changesSince,
+    required this.changesKnown,
+  });
+
+  final String summary;
+  final String freshness;
+  final List<HookCheck>? checks;
+  final List<String>? changesSince;
+  final bool changesKnown;
+
+  factory HookEvidence.fromJson(Map<String, dynamic> json) {
+    return HookEvidence(
+      summary: json['summary'] as String,
+      freshness: json['freshness'] as String,
+      checks: _listOrNull(
+        json['checks'],
+        (value) => _object(value, HookCheck.fromJson),
+      ),
+      changesSince: _listOrNull(
+        json['changesSince'],
+        (value) => value as String,
+      ),
+      changesKnown: json['changesKnown'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['summary'] = summary;
+    json['freshness'] = freshness;
+    if (checks != null) {
+      json['checks'] = [
+        for (final value in checks!) value.toJson(),
+      ];
+    }
+    if (changesSince != null) {
+      json['changesSince'] = changesSince!;
+    }
+    json['changesKnown'] = changesKnown;
+    return json;
+  }
+}
+
+/// HookCheck is one verification-shaped attempt. Identity is an opaque public
+/// identity; sensitive inputs stay private.
+class HookCheck {
+  const HookCheck({
+    this.tool,
+    this.identity,
+    this.displayCommand,
+    this.directory,
+    this.outcome,
+    required this.step,
+    this.durationMS,
+    this.exitCode,
+    required this.superseded,
+    this.paths,
+    required this.pathsKnown,
+  });
+
+  final String? tool;
+  final String? identity;
+  final String? displayCommand;
+  final String? directory;
+  final String? outcome;
+  final int step;
+  final int? durationMS;
+  final int? exitCode;
+  final bool superseded;
+  final List<String>? paths;
+  final bool pathsKnown;
+
+  factory HookCheck.fromJson(Map<String, dynamic> json) {
+    return HookCheck(
+      tool: json['tool'] as String?,
+      identity: json['identity'] as String?,
+      displayCommand: json['displayCommand'] as String?,
+      directory: json['directory'] as String?,
+      outcome: json['outcome'] as String?,
+      step: (json['step'] as num).toInt(),
+      durationMS: (json['durationMs'] as num?)?.toInt(),
+      exitCode: (json['exitCode'] as num?)?.toInt(),
+      superseded: json['superseded'] as bool,
+      paths: _listOrNull(
+        json['paths'],
+        (value) => value as String,
+      ),
+      pathsKnown: json['pathsKnown'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    if (tool != null) {
+      json['tool'] = tool;
+    }
+    if (identity != null) {
+      json['identity'] = identity;
+    }
+    if (displayCommand != null) {
+      json['displayCommand'] = displayCommand;
+    }
+    if (directory != null) {
+      json['directory'] = directory;
+    }
+    if (outcome != null) {
+      json['outcome'] = outcome;
+    }
+    json['step'] = step;
+    if (durationMS != null) {
+      json['durationMs'] = durationMS;
+    }
+    if (exitCode != null) {
+      json['exitCode'] = exitCode;
+    }
+    json['superseded'] = superseded;
+    if (paths != null) {
+      json['paths'] = paths!;
+    }
+    json['pathsKnown'] = pathsKnown;
+    return json;
+  }
+}
+
+/// BlockedCompletion is the retained blocked-completion checkpoint. The draft
+/// travels only here, never as a message.
+class BlockedCompletion {
+  const BlockedCompletion({
+    required this.turnID,
+    this.cause,
+    this.draft,
+    this.freshness,
+    this.failed,
+    this.preservedChanges,
+    required this.changesKnown,
+    required this.canRetry,
+  });
+
+  final String turnID;
+  final String? cause;
+  final String? draft;
+  final String? freshness;
+  final List<HookSelection>? failed;
+  final List<String>? preservedChanges;
+  final bool changesKnown;
+  final bool canRetry;
+
+  factory BlockedCompletion.fromJson(Map<String, dynamic> json) {
+    return BlockedCompletion(
+      turnID: json['turnId'] as String,
+      cause: json['cause'] as String?,
+      draft: json['draft'] as String?,
+      freshness: json['freshness'] as String?,
+      failed: _listOrNull(
+        json['failed'],
+        (value) => _object(value, HookSelection.fromJson),
+      ),
+      preservedChanges: _listOrNull(
+        json['preservedChanges'],
+        (value) => value as String,
+      ),
+      changesKnown: json['changesKnown'] as bool,
+      canRetry: json['canRetry'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['turnId'] = turnID;
+    if (cause != null) {
+      json['cause'] = cause;
+    }
+    if (draft != null) {
+      json['draft'] = draft;
+    }
+    if (freshness != null) {
+      json['freshness'] = freshness;
+    }
+    if (failed != null) {
+      json['failed'] = [
+        for (final value in failed!) value.toJson(),
+      ];
+    }
+    if (preservedChanges != null) {
+      json['preservedChanges'] = preservedChanges!;
+    }
+    json['changesKnown'] = changesKnown;
+    json['canRetry'] = canRetry;
+    return json;
+  }
+}
+
+/// HookTrustDecision is POST /api/projects/trust's body: the owner's decision
+/// for a project, bound to the daemon, the registered project and the revision
+/// reviewed, together with any per-hook selections shown on the same screen.
+class HookTrustDecision {
+  const HookTrustDecision({
+    required this.project,
+    required this.daemon,
+    required this.fingerprint,
+    required this.decision,
+    this.hookSelections,
+  });
+
+  final String project;
+  final String daemon;
+  final String fingerprint;
+  final String decision;
+  final List<HookSelection>? hookSelections;
+
+  factory HookTrustDecision.fromJson(Map<String, dynamic> json) {
+    return HookTrustDecision(
+      project: json['project'] as String,
+      daemon: json['daemon'] as String,
+      fingerprint: json['fingerprint'] as String,
+      decision: json['decision'] as String,
+      hookSelections: _listOrNull(
+        json['hookSelections'],
+        (value) => _object(value, HookSelection.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['project'] = project;
+    json['daemon'] = daemon;
+    json['fingerprint'] = fingerprint;
+    json['decision'] = decision;
+    if (hookSelections != null) {
+      json['hookSelections'] = [
+        for (final value in hookSelections!) value.toJson(),
+      ];
+    }
+    return json;
+  }
+}
+
 /// Actor is who a request is attributed to. Name is the person's name as the
 /// proxy wrote it, an MCP client's ID, or a session's; it is empty for the
 /// owner and for an unidentified caller.
@@ -32391,17 +33347,55 @@ class ProjectCreation {
   }
 }
 
+/// RemovedProject is a project taken off this host's lists that can be added
+/// back.
+class RemovedProject {
+  const RemovedProject({
+    required this.root,
+    required this.removedAt,
+    required this.items,
+    required this.threads,
+  });
+
+  final String root;
+  final String removedAt;
+  /// Items and Threads count what comes back with it.
+  final int items;
+  final int threads;
+
+  factory RemovedProject.fromJson(Map<String, dynamic> json) {
+    return RemovedProject(
+      root: json['root'] as String,
+      removedAt: json['removedAt'] as String,
+      items: (json['items'] as num).toInt(),
+      threads: (json['threads'] as num).toInt(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['root'] = root;
+    json['removedAt'] = removedAt;
+    json['items'] = items;
+    json['threads'] = threads;
+    return json;
+  }
+}
+
 /// NewProjectOptions is GET /api/projects/new: where this host puts a new
 /// project, and the creations it remembers, newest first.
 class NewProjectOptions {
   const NewProjectOptions({
     required this.projectsDir,
     required this.creations,
+    required this.removed,
   });
 
   /// ProjectsDir is the host's projects folder, absolute.
   final String projectsDir;
   final List<ProjectCreation> creations;
+  /// Removed are the projects a person removed, newest first; never null.
+  final List<RemovedProject> removed;
 
   factory NewProjectOptions.fromJson(Map<String, dynamic> json) {
     return NewProjectOptions(
@@ -32409,6 +33403,10 @@ class NewProjectOptions {
       creations: _list(
         json['creations'],
         (value) => _object(value, ProjectCreation.fromJson),
+      ),
+      removed: _list(
+        json['removed'],
+        (value) => _object(value, RemovedProject.fromJson),
       ),
     );
   }
@@ -32419,6 +33417,158 @@ class NewProjectOptions {
     json['creations'] = [
       for (final value in creations) value.toJson(),
     ];
+    json['removed'] = [
+      for (final value in removed) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// ProjectRemovalItem is one unfinished work item in the way.
+class ProjectRemovalItem {
+  const ProjectRemovalItem({
+    required this.id,
+    required this.title,
+    required this.state,
+  });
+
+  final String id;
+  final String title;
+  final String state;
+
+  factory ProjectRemovalItem.fromJson(Map<String, dynamic> json) {
+    return ProjectRemovalItem(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      state: json['state'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['title'] = title;
+    json['state'] = state;
+    return json;
+  }
+}
+
+/// ProjectRemovalRepo is a repository only this project uses.
+class ProjectRemovalRepo {
+  const ProjectRemovalRepo({
+    required this.id,
+    required this.url,
+    required this.hasToken,
+  });
+
+  final String id;
+  final String url;
+  /// HasToken says a saved token would be deleted with it.
+  final bool hasToken;
+
+  factory ProjectRemovalRepo.fromJson(Map<String, dynamic> json) {
+    return ProjectRemovalRepo(
+      id: json['id'] as String,
+      url: json['url'] as String,
+      hasToken: json['hasToken'] as bool,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['id'] = id;
+    json['url'] = url;
+    json['hasToken'] = hasToken;
+    return json;
+  }
+}
+
+/// ProjectRemoval says what removing a project would do.
+class ProjectRemoval {
+  const ProjectRemoval({
+    required this.root,
+    required this.openItems,
+    required this.agents,
+    required this.finishedItems,
+    required this.threads,
+    required this.accessEnds,
+    required this.repos,
+  });
+
+  final String root;
+  /// OpenItems block the removal. Empty means it may go ahead.
+  final List<ProjectRemovalItem> openItems;
+  /// the names of the agents it stops
+  final List<String> agents;
+  final int finishedItems;
+  final int threads;
+  /// AccessEnds says an outside app holds access that would be revoked.
+  final bool accessEnds;
+  final List<ProjectRemovalRepo> repos;
+
+  factory ProjectRemoval.fromJson(Map<String, dynamic> json) {
+    return ProjectRemoval(
+      root: json['root'] as String,
+      openItems: _list(
+        json['openItems'],
+        (value) => _object(value, ProjectRemovalItem.fromJson),
+      ),
+      agents: _list(
+        json['agents'],
+        (value) => value as String,
+      ),
+      finishedItems: (json['finishedItems'] as num).toInt(),
+      threads: (json['threads'] as num).toInt(),
+      accessEnds: json['accessEnds'] as bool,
+      repos: _list(
+        json['repos'],
+        (value) => _object(value, ProjectRemovalRepo.fromJson),
+      ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['root'] = root;
+    json['openItems'] = [
+      for (final value in openItems) value.toJson(),
+    ];
+    json['agents'] = agents;
+    json['finishedItems'] = finishedItems;
+    json['threads'] = threads;
+    json['accessEnds'] = accessEnds;
+    json['repos'] = [
+      for (final value in repos) value.toJson(),
+    ];
+    return json;
+  }
+}
+
+/// RemoveProjectRequest is the body of DELETE /api/projects.
+class RemoveProjectRequest {
+  const RemoveProjectRequest({
+    required this.root,
+    this.disconnect,
+  });
+
+  final String root;
+  /// Disconnect also removes the repositories ProjectRemoval.Repos lists,
+  /// and the tokens saved for them.
+  final bool? disconnect;
+
+  factory RemoveProjectRequest.fromJson(Map<String, dynamic> json) {
+    return RemoveProjectRequest(
+      root: json['root'] as String,
+      disconnect: json['disconnect'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['root'] = root;
+    if (disconnect != null) {
+      json['disconnect'] = disconnect;
+    }
     return json;
   }
 }
@@ -36811,6 +37961,9 @@ class WireNode {
     this.plan,
     this.receipt,
     this.band,
+    this.hookEvidence,
+    this.hookActivity,
+    this.blockedCompletion,
   });
 
   final String id;
@@ -36830,6 +37983,11 @@ class WireNode {
   final WirePlan? plan;
   final WireReceipt? receipt;
   final WireBand? band;
+  /// HookEvidence, HookActivity and BlockedCompletion travel on turn roots
+  /// only (§2, §8). Older fixtures omit them.
+  final HookEvidence? hookEvidence;
+  final List<HookActivity>? hookActivity;
+  final BlockedCompletion? blockedCompletion;
 
   factory WireNode.fromJson(Map<String, dynamic> json) {
     return WireNode(
@@ -36878,6 +38036,18 @@ class WireNode {
         json['band'],
         WireBand.fromJson,
       ),
+      hookEvidence: _objectOrNull(
+        json['hookEvidence'],
+        HookEvidence.fromJson,
+      ),
+      hookActivity: _listOrNull(
+        json['hookActivity'],
+        (value) => _object(value, HookActivity.fromJson),
+      ),
+      blockedCompletion: _objectOrNull(
+        json['blockedCompletion'],
+        BlockedCompletion.fromJson,
+      ),
     );
   }
 
@@ -36923,6 +38093,17 @@ class WireNode {
     }
     if (band != null) {
       json['band'] = band!.toJson();
+    }
+    if (hookEvidence != null) {
+      json['hookEvidence'] = hookEvidence!.toJson();
+    }
+    if (hookActivity != null) {
+      json['hookActivity'] = [
+        for (final value in hookActivity!) value.toJson(),
+      ];
+    }
+    if (blockedCompletion != null) {
+      json['blockedCompletion'] = blockedCompletion!.toJson();
     }
     return json;
   }

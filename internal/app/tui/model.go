@@ -567,6 +567,18 @@ type Model struct {
 	// a result from a closed panel can be told apart from its replacement.
 	panelSeq uint64
 
+	// Hooks surfaces: the visibility preference mirrored from the last
+	// session/hooks reply, the expansion state of each turn's hook block
+	// (keyed by turn ID so it survives re-renders and reconnects), the
+	// keyboard focus on one turn's hook actions, the last pending review set
+	// noted once, and the turns whose retry check is in flight.
+	hookVisibility   string
+	hookExpanded     map[string]bool
+	hookFocusTurn    string
+	hookFocusAction  int
+	hookPendingSet   string
+	hookRetryPending map[string]bool
+
 	// boxMemo is this frame's box layout, planned once in viewString; nil
 	// outside viewString. It lives only on that call's model copy.
 	boxMemo *livebox.Layout
@@ -1143,14 +1155,14 @@ func (m *Model) openTrustPanel() bool {
 		return false
 	}
 	if prompt.InPlace {
-		m.dock.Open(trustpanel.NewInPlace(dir))
+		m.dock.Open(trustpanel.NewWithHooks(prompt, nil))
 		return true
 	}
 	// The closure runs after Update has returned, so it captures the host,
 	// the context and the logger by value, never the model.
 	host, ctx, log := m.host, m.ctx, m.log()
-	m.dock.Open(trustpanel.New(dir, func(decision acpwire.TrustDecision) {
-		if err := host.DecideTrust(ctx, dir, decision); err != nil {
+	m.dock.Open(trustpanel.NewWithHooks(prompt, func(answer acpwire.TrustDecideParams) {
+		if err := host.DecideTrustWithHooks(ctx, answer.Dir, answer.Decision, answer.HookSelections); err != nil {
 			log.Warn("trust decision was not recorded", "error", err)
 		}
 	}))
@@ -1164,9 +1176,18 @@ func (m *Model) openTrustPanel() bool {
 // note that says why.
 func (m *Model) decideTrustInPlace(msg trustpanel.DecidedMsg) tea.Cmd {
 	host, log := m.host, m.log()
+	// one complete answer: the panel's immutable snapshot, with the legacy
+	// fields as fallback for callers that built DecidedMsg directly.
+	answer := msg.Answer
+	if answer.Dir == "" {
+		answer.Dir = msg.Dir
+	}
+	if answer.Decision == "" {
+		answer.Decision = msg.Decision
+	}
 	m.enqueueCall(func(mm *Model) callRun {
 		return func(ctx context.Context) callOutcome {
-			err := host.DecideTrust(ctx, msg.Dir, msg.Decision)
+			err := host.DecideTrustWithHooks(ctx, answer.Dir, answer.Decision, answer.HookSelections)
 			return func(mm *Model) tea.Cmd {
 				if err != nil {
 					log.Warn("trust decision was not recorded", "error", err)
@@ -1175,7 +1196,7 @@ func (m *Model) decideTrustInPlace(msg trustpanel.DecidedMsg) tea.Cmd {
 				// A trust frees the dock, so a connect panel the startup path
 				// deferred to the prompt opens now, as it does after embedded
 				// mode's restart. A decline carries on with the phase-1 config.
-				if msg.Decision != acpwire.TrustDecline && mm.openConnectOnStart && !mm.dock.IsOpen() {
+				if answer.Decision != acpwire.TrustDecline && mm.openConnectOnStart && !mm.dock.IsOpen() {
 					mm.openConnect("/")
 				}
 				return nil
@@ -2236,6 +2257,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dock.CloseNow()
 		m.refreshViewport()
 		return m, m.decideTrustInPlace(msg)
+	case hooksRequestMsg:
+		return m, m.requestHooks(msg)
+	case hooksClosedMsg:
+		if m.dock.Panel() == dock.Panel(msg.panel) {
+			m.dock.CloseNow()
+			m.refreshViewport()
+		}
+		return m, nil
 	case sessionsheet.ClosedMsg:
 		m.closeSessionSheet()
 		return m, nil

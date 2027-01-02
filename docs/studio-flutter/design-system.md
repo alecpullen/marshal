@@ -237,7 +237,8 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `IconBtn` | An icon-only button | Tooltip is required by its constructor |
 | `SplitBtn` | A button and its menu in one outline | The main part does what its label says, or what was asked last; the chevron opens a `Menu` of the other choices, with the current one marked. The two parts are one control high inside one border, split by a line; on a phone each still takes the 44 target. An empty `label` draws the icon alone, named by `semanticLabel`. It is a wide window's *New* control (see "The top bar above every page" in §10) |
 | `NewButton`, `NewScope`, `NewDirect` | A phone's *New* | One button with a plus, tooltip "New", that opens a `wide` `Menu` at its right edge: the page's own default first. It is a `TitleButton` (never primary) in a large title's row and an `IconBtn` in a compact `TopBar`, at the far end of the title's row. A `LargeTitleScaffold` under a `NewScope` ends its row with it. Where one thing is by far the likeliest, a `NewScope` carries a `NewDirect` in its place: `words` draws its label beside a plus (`Btn`), and a `TopBar` draws the plus alone when the title would have less than `Space.s32 * 4` left |
-| `TalkRow` | A thread with Marshal in the Marshal page's list | A status dot, the title, the age in `monoSm` and one line saying where it stands. The selected row is filled. Its menu (rename, close, delete) offers only what the daemon allows. A thread not started reads "New thread" and "Not started", with no age; the same row stands for an agent not started in the Agents list. `onIntent` is told once when the pointer has rested on it for `Motion.fast` or when it is pressed, whichever is first, and again only after the pointer leaves; it changes nothing on screen |
+| `TalkRow` | A thread with Marshal in the Marshal page's list | A status dot, the title, the age in `monoSm` and one line saying where it stands. The selected row is filled. Its menu (rename, close, delete) offers only what the daemon allows. A thread not started reads "New thread" and "Not started", with no age; the same row stands for an agent not started in the Agents list. `onIntent` is told once when the pointer has rested on it for `Motion.fast` or when it is pressed, whichever is first, and again only after the pointer leaves; it changes nothing on screen. A row that needs the person takes `open` and `onToggle`: an arrow after the age, a control of its own, 44 high on a phone, tooltip "Answer here" or "Close" and told to assistive technology, which opens it without opening the thread; pressing the row still opens the thread, and pressing inside `detail` does neither. `asks` draws the line in `attention`, up to two lines, for a question that waits. Open, `detail` is drawn under the line at the title's left edge. A row without `open` draws exactly as before |
+| `WatchBox` | The Factory watch box above the Marshal page's list (`kit/watch_box.dart`) | A mark, the title, up to two lines and an arrow. The border is `attention` while there is a question and `border` otherwise, and the question shows under the line while closed. The title and the arrow are two controls, each 44 high on a phone: the title's tap opens the conversation, and the arrow opens and closes `child`, its tooltip "Show updates" or "Hide updates" and told to assistive technology. It opens with the motion of `row_motion.dart` and at once under Reduce Motion |
 | `Pill` | A small outlined chip | A fact or a setting, never an action that leaves the screen |
 | `ChoiceRow` | A setting that inherits, is on or is off | Its name, what it does, the value in force and where that value comes from, then Inherit / On / Off as plain buttons. The current choice is the one the value names; choosing it again changes nothing. Never a two-state toggle for a value that can inherit |
 | `Dot` | A status dot | The five statuses only; tooltip names the status |
@@ -301,7 +302,10 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `DocumentPanel` | The documents beside a talk: the spec and the plans (§10) | A tab for each (no tab row while there is no document to name), then the current one's words block by block. What changed since the last look is filled `diffAdded` and says "Changed", so it is never colour alone. A commented block is filled `selected`, each comment under it behind an `accent` bar with who and when and a control that resolves it. A block is a control: pressing it, or Enter on it, opens a comment field under it (Escape closes it, `⌘↵`/`Ctrl+↵` adds). `docked` draws it on `surface` behind a hairline with a close control, `Layout.documents` wide and never under `Layout.documentsMin`; on its own page it has neither, and a line says a paragraph can be pressed |
 | `PlansCard` | The card that approves plans (§10) | The plans in build order, what the factory's check found, and at most one primary. A `quiet` action has no outline; it is the way out in every state that still waits on the person. Under the notes it may hold `details`, such as who builds and reviews each plan. It guards a press: buttons ignore presses for 600 ms after the card appears or changes, a held key presses once, nothing takes the keyboard by itself, and `busy` replaces the buttons while a request is out |
 | `Narration` | The agent's prose | Markdown, parsed and drawn with the text roles. No third-party widget sets a size, weight or colour. A table's columns are each at least as wide as their longest word, and share the rest of the width by what they hold. When the words alone are wider than the space, the table pans inside its own frame, by a finger, a trackpad, a horizontal wheel or the two chevrons under it, as a `DagCanvas` does (§4). A link is its words alone unless `linkFor` answers what following it does: then it is `accent` and underlined, as a `PropertyList` value that opens something is. `document` sizes headings by their level (`heading`, `title`, `strong`), for a part of a document. In a document a single line break inside a paragraph is a space; a reply keeps its breaks |
-| `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, the agent's thinking, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
+| `Notice` | Something in a conversation that is not the agent talking to the person: a harness notice, a run event or a finished job | Its first line in `small` `muted`; the rest folded behind *Details*. No icon, fill or border. Never the agent's prose, which is `Narration` |
+| `ThinkingWords` | The word of a `StatusLine` while the agent thinks (`kit/thinking.dart`) | The words in `small` `muted` with a soft light moving through them once every 2.2 seconds (`Motion.thinking`). Still under Reduce Motion |
+| `ThinkingPeek` | The latest lines of thinking going on (`kit/thinking.dart`) | Closed: a box exactly three lines of `small` tall, the text laid at the bottom and clipped, a `ShaderMask` fading the top line, and only the last 600 characters laid out. Open: the whole text at its own height, selectable. Either way a one-pixel `border` line on the left, `Space.s12` from the text, and the whole box a `Press` labelled "Show all of the thinking" or "Fold the thinking". Its text is excluded from the live region, so it is not read out as it grows |
+| `ThoughtLine` | Finished thinking, as one line that opens (`kit/thinking.dart`) | Closed: a chevron, the words ("Thought for 12s"), then the first line of the first thought in `faint`, cut to the room; several thoughts show no first line. A `Press` at least `Sizes.touch` tall on a phone. Open, through `Disclose`: each thought in `small` `muted` behind the same left line, under its own time when there is more than one |
 | `CodeDisplay` | A short code to type on another device | Mono, in `codeBg`, with a *Copy* button that copies it (§5). The code is never cut: it wraps rather than ellipsizing, and the button wraps under it on a narrow width. Assistive technology hears it letter by letter |
 | `OutputBlock` | Output the agent produced | The only filled block: `codeBg`, mono at every density. A capped block says so in words |
 | `LiveRow` | The row work is happening on | A running dot, headline, and latest line. Inline transcript calls use a quiet dot and elapsed time when the start is known. The factory run view can show a progress bar |
@@ -315,6 +319,7 @@ Cupertino**. If the kit lacks a piece, see §10.
 | `ProviderBlock` | One provider's plan | Its name, what it is doing at the right, a line for each window (bar `muted`, `warn` near the limit, `err` at it) with the value in place of the percentage ("15/30%") and an upright mark where today's share ends, or its full-speed lanes; its plan's days as a `ShareWeek` when given room (`showDays`); quiet lines for when it resets (the first in `warn` with `warnNote`); and the actions for today's share under them, the first a plain `Btn` and the rest quiet |
 | `Segmented` | One of a few views, in one outline | The chart's window, what a list is grouped by. The chosen one is filled with `selected`. Each segment is `Sizes.touch` high on a narrow window. Views of a page are `Tabs`; a setting is `ChoiceRow` |
 | `Toggle` | An on or off rule | For a rule with exactly two values. It takes a tooltip, and with no `onChanged` the row beside it says why |
+| `GroupCard` | One model at several providers (`kit/group_card.dart`) | Its name, then a row for each provider: the provider and model in mono, what is left there as a bar in `muted` with its words (or its full-speed lanes as short blocks, `active` when busy), and the note or *Next turn* in strong plain text. One switch, *Share the work*, with its tooltip. A build that moved draws a `warn` line under its row with *Keep it* and a quiet *Remove it*. Below `Layout.narrow` the bar and words go under the names. Not for a provider's plan (`ProviderBlock`) nor for an order (`OrderList`) |
 | `OrderList` | A short list a person puts in order | A row is three lines: its provider, its model and effort, and its state in `small` (muted, or the warning colour when it is tight, at most two lines). *Next* is a `Pill` in the ready colour at the title's right on the row the next turn would take. A grip drags a row; its menu first changes the model and effort, then moves it, then removes it, so no move needs a pointer. The last row cannot be removed. *Add to this list* at the foot opens the add sheet |
 | `ShareList` | Where a total went | A name, a bar against the largest and the amount in mono; the bar sits under the name on a narrow list |
 | `DayChart` | An amount a day | A bar for each day with its amount over it and the day under it; today is `accent`. Where days have no room for words only every few are named and the amounts are in the tooltips |
@@ -454,11 +459,13 @@ Below `Layout.narrow` there is no panel: the Studio is a phone app (D15–D18).
   an item's page has) and *Factory controls* (a sheet of the present choices),
   and is left
   out when there are none. Holding a queued row offers its moves.
-- **Marshal** opens on Factory watch, with the list of threads beside it where
-  there is room and at `/marshal/threads` on a phone. A thread, an earlier talk
-  and a thread's documents are pushed, usually with the tab bar; its bar has
-  *New thread* and, on Factory watch, *Threads* (with a count while threads
-  wait).
+- **Marshal** opens on the last page open on this device when it is less than 30
+  minutes old, and a new thread otherwise (marshal-page P1 to P5). The list of
+  threads stands beside it where there is room, and at `/marshal/threads` on a
+  phone; the Marshal tab pressed again and Back from a thread open the list. A
+  thread, Factory watch, an earlier talk and a thread's documents are pushed,
+  usually with the tab bar; its bar has *New thread* and, on Factory watch,
+  *Threads* (with a count while threads wait).
 - A work item, an agent, Settings, Library and Automations are pushed
   over the tabs, with a way back and no tab bar. A project's composer keeps the
   bar. Settings' sections are one menu beside the host switcher.
@@ -625,10 +632,11 @@ reading role, all of them open, breaking mid-word. A `Notice` is the harness's
 own voice instead: one quiet line in `small` `muted`, and the rest of what it
 said folded behind *Details* until a person asks for it, because a notice is a
 fact to acknowledge and not prose to read. What else is not the agent talking
-to the person is a `Notice` too: the agent's *Thinking* (hidden at outline
-density), a run event, whose kind leads its line as `Review · …`, and a
-finished job, whose line leads with its label and outcome. `Narration` stays the
-agent's prose alone.
+to the person is a `Notice` too: a run event, whose kind leads its line as
+`Review · …`, and a finished job, whose line leads with its label and outcome.
+The agent's thinking has its own line instead (`ThinkingWords`, `ThinkingPeek`
+and `ThoughtLine`), drawn in both views. `Narration` stays the agent's prose
+alone.
 
 Supporting pieces, shared by the components and exported with them by
 `kit.dart`. None is drawn on its own, and none has variants:
@@ -787,11 +795,12 @@ rebuilds never reaches it:
 - **Keyboard.** Everything reachable by mouse is reachable by keyboard, with
   one visible focus ring in `accent`. Shortcuts are listed in one place and
   shown in tooltips.
-- **Motion.** Running work animates through three subtle, functional cues: the pulsing `Dot`, flowing active `DagCanvas` conduits, and `RunningBar`'s sweeping track. Motion tokens `Motion.fast` (120 ms), `Motion.base` (200 ms), `Motion.emphasized` (300 ms) and the one standard curve (`Curves.easeOutCubic`) cover the rest:
+- **Motion.** Running work animates through four subtle, functional cues: the pulsing `Dot`, flowing active `DagCanvas` conduits, `RunningBar`'s sweeping track, and the light that passes through *Thinking*. Motion tokens `Motion.fast` (120 ms), `Motion.base` (200 ms), `Motion.emphasized` (300 ms), `Motion.thinking` (2.2 s) and the one standard curve (`Curves.easeOutCubic`) cover the rest:
 
   | Moment | Motion | Drawn by |
   |---|---|---|
   | A group or a disclosure opens or closes (Now, Work, the Agents tree, Marshal's *Earlier*) | Size and fade, `base` | `Disclose` |
+  | A thought opens or closes | Size and fade, `base` | `Disclose` |
   | A row is added or removed (a new ask, an answered one leaving, a new thread, a pull request) | Size and fade, `base` | `RowChanges` |
   | A row changes group (Running to Needs you, In progress to Ready) | It closes up where it was and opens where it went, `base` | `RowChanges` |
   | A merge lands | The row says *Merged* where it is for two seconds, then leaves and arrives under *Merged today*, `emphasized` | `RowMotion` |
@@ -808,7 +817,7 @@ rebuilds never reaches it:
   | The deck advances | The card slides out and the next rises from the lip, `emphasized` | `TriageDeck` |
   | An answer is sent | The button shows *sending*, then the row leaves | |
 
-  Under Reduce Motion (`MediaQuery.disableAnimationsOf`), `Motion.of` returns `Duration.zero`, so every one of these becomes an immediate change with the same end state; the three running-work cues stop immediately too. A `SwipeRow`'s revealed action snaps with `Motion.base` and `Motion.curve`; under Reduce Motion a drag of any length opens it with no slide.
+  Under Reduce Motion (`MediaQuery.disableAnimationsOf`), `Motion.of` returns `Duration.zero`, so every one of these becomes an immediate change with the same end state; the four running-work cues stop immediately too. A `SwipeRow`'s revealed action snaps with `Motion.base` and `Motion.curve`; under Reduce Motion a drag of any length opens it with no slide.
 - **When nothing moves.** A first load, a reconnect, stale data, a changed
   filter, search or grouping, and a list replaced at once are drawn as they
   are. Nothing loops but the running-work cues, nothing overshoots, and no
@@ -836,6 +845,9 @@ When a screen needs something the system lacks:
 2. Propose the addition as a change to this document: what it is, when to
    use it, what it must not be used for.
 3. Add it to the kit, to the gallery (`ui/gallery/`), and to the goldens.
+   Each gallery section has its own light and dark picture under
+   `app/test/goldens/gallery/`, so a change regenerates only the sections it
+   touched.
 4. Resume the screen.
 
 These land in one pull request that touches this document. A pull request
@@ -1398,6 +1410,21 @@ selection shows). It fades in only, so there are never two of anything. It is
 not for loading giving way to content, which is a first load, nor for text that
 changes while it is being read, such as streaming output.
 
+### `FactList` and `TickRow` (added for removing a project)
+
+`FactList` is a handful of short facts about what an action will do: each is a
+muted word in a fixed column (`Sizes.propertyLabel`, 120 wide) and what it
+stands for in `fg` beside it, wrapping as far as it needs. It is for a
+confirmation or a summary that says what will happen, not for the properties of
+an object, which are `PropertyList`. Neither has a variant: a fact has no
+value, tone, link or note, and a list that needs one is a `PropertyList`.
+
+`TickRow` is a single tick box with its label and, under it, what ticking it
+does. It is an on-or-off choice in a confirmation or a form that confirms, where
+`Toggle` is a setting's rule and `ChoiceRow` is a value that can inherit. Its
+mark is `ChoiceMark` and its whole row takes the press, so the label is part of
+the target; with no `onChanged` it is drawn disabled.
+
 ### `Peek` (added for a quick outline of a work item)
 
 What it is: a bubble with more than a line to say about the row beneath the
@@ -1432,6 +1459,31 @@ sometimes a button.
   same place: a wide window names the way back in the bar's path, and a phone
   draws Back.
 
+### `GroupCard` (added for model groups)
+
+One model sold by several providers (model groups G1). Each provider is a row
+with its provider name, the model reference in mono, what is left of today's
+share as a bar in `muted` with its words, and the note or *Next turn* at the
+right. The bar carries no warning colour: little left at one provider is not a
+fault while another has room. Full-speed lanes are short blocks, `active` when
+busy. A build that moved says so in `warn` under its row, with *Keep it* as a
+button and *Remove it* quiet. One switch shares the work and takes its tooltip.
+
+Below `Layout.narrow` the bar and its words go under the names; the note stays
+at the top right. It is not for a provider's plan (`ProviderBlock`) nor for an
+order (`OrderList`).
+### The Factory watch box (added for the Marshal page)
+
+- **`WatchBox`** is the one box above the Marshal page's list that opens in
+  place. The border is `attention` while there is a question and `border`
+  otherwise. The title and the arrow are two controls, each 44 high on a phone:
+  the title's tap opens the conversation, and the arrow's tooltip is "Show
+  updates" or "Hide updates" and says the same to assistive technology. It
+  opens with the motion of `row_motion.dart`, and at once under Reduce Motion.
+- While closed it shows the question under its line, in `warn`. While open its
+  `child` is drawn under the header: the question, its answers, the updates and
+  the message field. A part with nothing to show is left out.
+
 ## 11. Enforcement
 
 These tests live in `app/test/` and run in CI. Each reads the source or the
@@ -1450,7 +1502,7 @@ widget tree; none needs a daemon.
 | `tooltips_test.dart` | Any screen, pumped with fixture data at each width, contains an icon-only control, dot, chip icon or strip without a tooltip, cut text with no tooltip above it, a disabled button with no reason, or an age without its exact time |
 | `states_test.dart` | A registered screen lacks a case for loading, empty, stale, error, unavailable or unauthorized |
 | `contrast_test.dart` | A token pair in §2 falls below its ratio in either theme |
-| `gallery_test.dart` | A kit component is missing from the gallery, or a gallery golden differs in light or dark |
+| `gallery_test.dart` | A kit component is missing from the gallery, a section's picture differs in light or dark, or a picture belongs to no section |
 | `overflow_test.dart` | Any screen overflows or scrolls sideways at 390, 800 or 1440 wide, or at text scale 2 |
 
 The tests are deliberately blunt. A blunt rule a contributor cannot argue

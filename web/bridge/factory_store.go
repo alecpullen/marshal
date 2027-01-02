@@ -3040,6 +3040,45 @@ func (s *FactoryStore) UpdateWithView(id, requestID string, expectedVersion uint
 	return s.update(id, requestID, expectedVersion, command, mutate, now)
 }
 
+// UpdateCommand is Update for a command whose reconciliation runs before the
+// journal append: writeVersion is the version the append is made against, and
+// replayVersion is the version the caller named, which is the journal's replay
+// identity. A retried command is answered by the item the first one produced
+// instead of a conflict against the version its reconciliation moved on from.
+func (s *FactoryStore) UpdateCommand(id, requestID string, writeVersion, replayVersion uint64, command json.RawMessage, mutate func(*FactoryItem) error, now time.Time) (FactoryItem, error) {
+	return s.updateVersioned(id, requestID, writeVersion, replayVersion, command, func(i *FactoryItem, _ factoryItemView, _ factoryItems) error {
+		if mutate == nil {
+			return fmt.Errorf("mutation required")
+		}
+		return mutate(i)
+	}, now)
+}
+
+// ReplayCommand answers whether requestID already journalled this exact
+// command, computed over replayVersion as UpdateCommand records it, so a caller
+// that reconciles before appending can replay a retried request before it
+// checks the item's version.
+func (s *FactoryStore) ReplayCommand(id, requestID string, replayVersion uint64, command json.RawMessage) (FactoryItem, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused() {
+		return FactoryItem{}, false, ErrFactoryUnavailable
+	}
+	if strings.TrimSpace(requestID) == "" {
+		return FactoryItem{}, false, fmt.Errorf("requestId required")
+	}
+	b, e := factoryCanonicalUpTo(command, factoryCreateBodyLimit)
+	if e != nil {
+		return FactoryItem{}, false, e
+	}
+	identity, _ := json.Marshal(struct {
+		ID      string
+		Version uint64
+		Command json.RawMessage
+	}{id, replayVersion, b})
+	return s.replayRequest(requestID, id, factoryDigest(identity))
+}
+
 // factoryViews answers the journal's items as one locked mutation sees them: the
 // view answers one item by id and the items answer every one, both copies, both
 // read from the map this store already holds the lock over. It is called with
@@ -3068,6 +3107,12 @@ func (s *FactoryStore) factoryViews() (factoryItemView, factoryItems) {
 // and sees the journal as it stands under the lock, before this item's own
 // mutation is applied.
 func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, command json.RawMessage, mutate func(*FactoryItem, factoryItemView, factoryItems) error, now time.Time) (FactoryItem, error) {
+	return s.updateVersioned(id, requestID, expectedVersion, expectedVersion, command, mutate, now)
+}
+
+// updateVersioned is update with the journal's replay identity taken against
+// replayVersion separately from the version the write is made against.
+func (s *FactoryStore) updateVersioned(id, requestID string, expectedVersion, replayVersion uint64, command json.RawMessage, mutate func(*FactoryItem, factoryItemView, factoryItems) error, now time.Time) (FactoryItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refused() {
@@ -3084,7 +3129,7 @@ func (s *FactoryStore) update(id, requestID string, expectedVersion uint64, comm
 		ID      string
 		Version uint64
 		Command json.RawMessage
-	}{id, expectedVersion, b})
+	}{id, replayVersion, b})
 	hash := factoryDigest(identity)
 	if i, ok, e := s.replayRequest(requestID, id, hash); ok {
 		return i, e

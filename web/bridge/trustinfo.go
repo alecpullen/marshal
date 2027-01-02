@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"marshal/web/bridge/contract"
 )
 
 // TrustUnavailable is the trust a project reports when the bridge could not
@@ -49,6 +51,9 @@ type trustStatus struct {
 	Reviewed string `json:"reviewed,omitempty"`
 	// Files are the files Fingerprint covers.
 	Files []trustFile `json:"files,omitempty"`
+	// Hooks are the project's executable hooks awaiting review, carried
+	// beside the files so one trust screen shows both.
+	Hooks []contract.HookInfo `json:"hooks,omitempty"`
 }
 
 // trustAcceptResult is project/trust_accept's answer: the project's trust
@@ -111,7 +116,7 @@ func (f *Fleet) projectTrustStatus(ctx context.Context, root string) (trustStatu
 //
 // A revision that changed comes back with Changed and no error: the decision
 // applied to content that is gone, so the caller shows the new review instead.
-func (f *Fleet) projectTrustAccept(ctx context.Context, root, reviewed, decision string) (trustAcceptResult, error) {
+func (f *Fleet) projectTrustAccept(ctx context.Context, root, reviewed, decision string, selections []contract.HookSelection) (trustAcceptResult, error) {
 	if err := f.registeredProject(root); err != nil {
 		return trustAcceptResult{}, err
 	}
@@ -125,10 +130,14 @@ func (f *Fleet) projectTrustAccept(ctx context.Context, root, reviewed, decision
 	if child == nil {
 		return trustAcceptResult{}, fmt.Errorf("bridge: the project child for %s is not running", root)
 	}
-	raw, err := child.Request(ctx, "project/trust_accept", map[string]any{
+	params := map[string]any{
 		"fingerprint": reviewed,
 		"decision":    decision,
-	})
+	}
+	if len(selections) > 0 {
+		params["hookSelections"] = selections
+	}
+	raw, err := child.Request(ctx, "project/trust_accept", params)
 	if err != nil {
 		return trustAcceptResult{}, err
 	}

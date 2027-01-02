@@ -1,5 +1,7 @@
 package contract
 
+import "time"
+
 // TrustState is a project's trust decision.
 type TrustState string
 
@@ -97,10 +99,58 @@ type ProjectCreation struct {
 	StartedAt int64 `json:"startedAt"`
 }
 
+// RemovedProject is a project taken off this host's lists that can be added
+// back.
+type RemovedProject struct {
+	Root      string    `json:"root"`
+	RemovedAt time.Time `json:"removedAt"`
+	// Items and Threads count what comes back with it.
+	Items   int `json:"items"`
+	Threads int `json:"threads"`
+}
+
 // NewProjectOptions is GET /api/projects/new: where this host puts a new
 // project, and the creations it remembers, newest first.
 type NewProjectOptions struct {
 	// ProjectsDir is the host's projects folder, absolute.
 	ProjectsDir string            `json:"projectsDir"`
 	Creations   []ProjectCreation `json:"creations"`
+	// Removed are the projects a person removed, newest first; never null.
+	Removed []RemovedProject `json:"removed"`
+}
+
+// ProjectRemovalItem is one unfinished work item in the way.
+type ProjectRemovalItem struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	State string `json:"state"`
+}
+
+// ProjectRemovalRepo is a repository only this project uses.
+type ProjectRemovalRepo struct {
+	ID  string `json:"id"`
+	URL string `json:"url"`
+	// HasToken says a saved token would be deleted with it.
+	HasToken bool `json:"hasToken"`
+}
+
+// ProjectRemoval says what removing a project would do.
+type ProjectRemoval struct {
+	Root string `json:"root"`
+	// OpenItems block the removal. Empty means it may go ahead.
+	OpenItems     []ProjectRemovalItem `json:"openItems"`
+	Agents        []string             `json:"agents"` // the names of the agents it stops
+	FinishedItems int                  `json:"finishedItems"`
+	Threads       int                  `json:"threads"`
+	// AccessEnds says an outside app holds access that would be revoked.
+	AccessEnds bool                 `json:"accessEnds"`
+	Repos      []ProjectRemovalRepo `json:"repos"`
+}
+
+// RemoveProjectRequest is the body of DELETE /api/projects.
+type RemoveProjectRequest struct {
+	Root string `json:"root"`
+	// Disconnect also removes the repositories ProjectRemoval.Repos lists,
+	// and the tokens saved for them.
+	Disconnect bool `json:"disconnect,omitempty"`
 }

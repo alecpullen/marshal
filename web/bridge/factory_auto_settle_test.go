@@ -16,6 +16,7 @@ import (
 type autoSettleEffects struct {
 	mu          sync.Mutex
 	observation FactoryObservation
+	observeErr  error
 	observes    int
 	executes    int
 }
@@ -24,7 +25,7 @@ func (f *autoSettleEffects) Observe(context.Context, FactoryItem) (FactoryObserv
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.observes++
-	return f.observation, nil
+	return f.observation, f.observeErr
 }
 
 func (f *autoSettleEffects) Execute(context.Context, FactoryItem, FactoryEffect) (FactoryOutcome, error) {
@@ -268,6 +269,146 @@ func TestAutoSettleOffBySetting(t *testing.T) {
 	}
 	if f.fx.observed() != 0 {
 		t.Fatalf("the effects were observed with the setting off: %d calls", f.fx.observed())
+	}
+}
+
+// newOldLimitFixture journals an item an older build left in recovering on a
+// recovery decision whose reason is the forge error's own sentence, with no
+// effect at all.
+func newOldLimitFixture(t *testing.T, reason string, observeErr error) *autoSettleFixture {
+	t.Helper()
+	now := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	store, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	req := factoryReq()
+	req.Config.TargetBranch = "main"
+	created, err := store.Create(req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := store.Update(created.ID, "old-recovery", created.Version, json.RawMessage(`{"old":true}`), func(dst *FactoryItem) error {
+		factoryDecision(dst, "recovery", reason, now)
+		dst.State = "recovering"
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx := &autoSettleEffects{observeErr: observeErr}
+	f := &autoSettleFixture{t: t, store: store, fx: fx, item: item, now: now}
+	f.ctl = NewFactoryController(store, fx, func() time.Time { return f.now })
+	return f
+}
+
+// TestAnOldRateLimitRecoveryClearsItself: a recovery decision an older build
+// raised for a rate limit or outage clears itself once the forge answers.
+func TestAnOldRateLimitRecoveryClearsItself(t *testing.T) {
+	reasons := []string{
+		"forge API returned 403: API rate limit exceeded for user ID 1.",
+		"forge API returned 403: You have exceeded a secondary Rate Limit.",
+		"forge API returned 429: Too Many Requests",
+		"forge API returned 500: Internal Server Error",
+		"forge API returned 503: Service Unavailable",
+	}
+	for _, reason := range reasons {
+		t.Run(reason, func(t *testing.T) {
+			f := newOldLimitFixture(t, reason, nil)
+			if err := f.settle(f.now.Add(time.Second)); err != nil {
+				t.Fatalf("the pass failed: %v", err)
+			}
+			got := f.current()
+			if got.Decision != nil {
+				t.Fatalf("the old rate-limit decision did not clear: %+v", got.Decision)
+			}
+			if got.State != "queued" {
+				t.Fatalf("state = %q, want queued", got.State)
+			}
+			entries := recommendationHistory(got, factoryAutoReconcileKind)
+			if len(entries) != 1 || !entries[0].Auto {
+				t.Fatalf("automatic checks = %+v, want one marked auto", entries)
+			}
+		})
+	}
+}
+
+// TestItIsNotCheckedWhilePaused: an old rate-limit recovery is not checked
+// against the forge while a pause is in force.
+func TestItIsNotCheckedWhilePaused(t *testing.T) {
+	f := newOldLimitFixture(t, "forge API returned 403: API rate limit exceeded", nil)
+	pause := f.now.Add(10 * time.Minute)
+	f.ctl.obsMu.Lock()
+	f.ctl.obs.pauseUntil = pause
+	f.ctl.obsMu.Unlock()
+
+	if err := f.settle(f.now.Add(time.Minute)); err != nil {
+		t.Fatalf("the pass failed: %v", err)
+	}
+	got := f.current()
+	if got.Decision == nil {
+		t.Fatal("the decision was checked while the forge was paused")
+	}
+	if entries := recommendationHistory(got, factoryAutoReconcileKind); len(entries) != 0 {
+		t.Fatalf("automatic checks while paused: %+v", entries)
+	}
+	if f.fx.observed() != 0 {
+		t.Fatalf("the forge was observed while paused: %d calls", f.fx.observed())
+	}
+}
+
+// TestItIsCheckedAtMostOnceInFiveMinutes: an old rate-limit recovery is checked
+// again, at most once in five minutes for one item.
+func TestItIsCheckedAtMostOnceInFiveMinutes(t *testing.T) {
+	f := newOldLimitFixture(t, "forge API returned 429: Too Many Requests", &forgeAPIError{statusCode: 429, message: "rate limit"})
+	if err := f.settle(f.now.Add(time.Second)); err != nil {
+		t.Fatalf("first pass failed: %v", err)
+	}
+	if entries := recommendationHistory(f.current(), factoryAutoReconcileKind); len(entries) != 1 {
+		t.Fatalf("automatic checks after the first pass = %d, want 1", len(entries))
+	}
+	observed := f.fx.observed()
+	if err := f.settle(f.now.Add(2 * time.Minute)); err != nil {
+		t.Fatalf("second pass failed: %v", err)
+	}
+	if entries := recommendationHistory(f.current(), factoryAutoReconcileKind); len(entries) != 1 {
+		t.Fatalf("automatic checks after two minutes = %d, want 1", len(entries))
+	}
+	if got := f.fx.observed(); got != observed {
+		t.Fatalf("the item was checked again within five minutes: %d observes, want %d", got, observed)
+	}
+	if err := f.settle(f.now.Add(5*time.Minute + 2*time.Second)); err != nil {
+		t.Fatalf("third pass failed: %v", err)
+	}
+	if entries := recommendationHistory(f.current(), factoryAutoReconcileKind); len(entries) != 2 {
+		t.Fatalf("automatic checks after five minutes = %d, want 2", len(entries))
+	}
+	if got := f.fx.observed(); got != observed+1 {
+		t.Fatalf("the item was not checked again after five minutes: %d observes, want %d", got, observed+1)
+	}
+	got := f.current()
+	if got.Decision == nil || !strings.HasPrefix(got.Decision.Reason, "forge API returned 429: ") {
+		t.Fatalf("the old decision's reason changed: %+v", got.Decision)
+	}
+}
+
+// TestAnOrdinary403IsLeftForAPerson: a 403 that is not a rate limit, and any
+// other reason, is left for a person exactly as before.
+func TestAnOrdinary403IsLeftForAPerson(t *testing.T) {
+	f := newOldLimitFixture(t, "forge API returned 403: Resource not accessible by integration", nil)
+	if err := f.settle(f.now.Add(time.Minute)); err != nil {
+		t.Fatalf("the pass failed: %v", err)
+	}
+	got := f.current()
+	if got.Decision == nil || got.Decision.Kind != "recovery" {
+		t.Fatalf("an ordinary 403 was not left for a person: %+v", got.Decision)
+	}
+	if entries := recommendationHistory(got, factoryAutoReconcileKind); len(entries) != 0 {
+		t.Fatalf("automatic checks on an ordinary 403: %+v", entries)
+	}
+	if f.fx.observed() != 0 {
+		t.Fatalf("the forge was observed for an ordinary 403: %d calls", f.fx.observed())
 	}
 }
 

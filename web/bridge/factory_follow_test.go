@@ -400,6 +400,56 @@ func TestFollowDoesNotJournalATransientPoolFailure(t *testing.T) {
 	}
 }
 
+// TestAFollowedDefaultWithAnOwnerLimitedSignInIsRecorded: a followed default
+// pool whose only route names a sign-in limited to another person is a
+// refusal to record, not a transient failure to retry forever.
+func TestAFollowedDefaultWithAnOwnerLimitedSignInIsRecorded(t *testing.T) {
+	f := newFactoryPeopleFixture(t, nil, nil)
+	if err := f.fleet.ws.PutProjectSettings(f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{
+		TargetBranch:    "main",
+		HostID:          "local",
+		ImplementerPool: "pilot",
+		ReviewerRouting: json.RawMessage(`{"model":"test/model"}`),
+	}}); err != nil {
+		t.Fatalf("put project settings: %v", err)
+	}
+	api := f.api.(*factoryAPI)
+	item := followDraft(t, f, "create-owner-refusal", nil)
+	item = followApprove(t, f, item, "bob@example.com", "approve-owner-refusal")
+
+	// The pool now names a sign-in limited to sam, so bob cannot approve work
+	// on it.
+	f.agent.results["config/external_agents"] = limitedAgentAnswer()
+	if _, _, err := f.store.PutHostSettings(FactoryHostSettings{
+		Lanes: 12,
+		ProviderPools: []FactoryProviderPool{{
+			Name:   "pilot",
+			Routes: []FactoryProviderPoolRoute{{Model: "agent:claude@sam/haiku"}},
+		}},
+	}, ""); err != nil {
+		t.Fatalf("move pool to a limited sign-in: %v", err)
+	}
+
+	if _, waiting, err := api.followDefaults(context.Background()); err != nil {
+		t.Fatalf("followDefaults: %v", err)
+	} else if waiting != 0 {
+		t.Fatalf("waiting = %d, want the refusal recorded instead of waiting", waiting)
+	}
+	got, err := f.store.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusals := 0
+	for _, ev := range got.History {
+		if ev.Kind == factoryFollowRefusalKind && strings.Contains(ev.Message, "Only sam@example.com can send messages on Claude Agent (Sam).") {
+			refusals++
+		}
+	}
+	if refusals != 1 {
+		t.Fatalf("refusal events = %d, want one with the owner refusal's words (history %+v)", refusals, got.History)
+	}
+}
+
 func TestADefaultClosedToTheApproverIsRecorded(t *testing.T) {
 	f := newFactoryPeopleFixture(t, nil, nil)
 	if err := f.fleet.ws.PutProjectSettings(f.root, ProjectSettings{FactoryDefaults: &FactoryDefaults{

@@ -50,6 +50,16 @@ jobs:
       # that never ran.
       - name: Test the app shard selector
         run: sh scripts/ci/app_test_shard_test.sh
+      # The rules of docs/home-gitea/feature-spec.md on the workflow files, so
+      # a later change cannot quietly make a job fail only on the home server.
+      # The image carries python3-yaml; a runner that does not is given it.
+      - name: Test the workflow rules
+        run: |
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+          sh scripts/ci/workflows_test.sh
       - name: Fetch the pull request's base
         if: github.event_name == 'pull_request'
         # The branch name arrives through the environment, never spliced into
@@ -204,7 +214,7 @@ jobs:
     # red — this is not one of the factory's required checks. `workflow_call`
     # is the only event this skips, so a push to main, a pull request and a
     # manual run all still reach the scope step below.
-    if: github.event_name != 'workflow_call'
+    if: github.event_name != 'workflow_call' && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -499,7 +509,7 @@ jobs:
         run: go test ./test/usability/... -run TestScripted -v -count=1 -timeout 5m
       - name: Upload usability report
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.server_url == 'https://github.com'
         with:
           name: usability-report
           path: ${{ runner.temp }}/marshal-usability/
@@ -766,7 +776,7 @@ jobs:
       # workflow and also uploads `studio-web` itself, and upload-artifact@v4
       # refuses a duplicate name, which would fail whichever uploaded second.
       - uses: actions/upload-artifact@v4
-        if: needs.changes.outputs.app == 'true'
+        if: needs.changes.outputs.app == 'true' && github.server_url == 'https://github.com'
         with:
           name: studio-web-appjob
           path: share/marshal/studio/
@@ -905,10 +915,33 @@ jobs:
       # The Studio the `app` job built is what a daemon serves at /; group J
       # reads the served index (and the host marker the fixture injects).
       - uses: actions/download-artifact@v4
-        if: needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true'
+        if: (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true') && github.server_url == 'https://github.com'
         with:
           name: studio-web-appjob
           path: share/marshal/studio
+      # On a server that is not GitHub the artifact actions refuse to run, so
+      # the Studio is built from the same commit here, the way app-build does.
+      - uses: subosito/flutter-action@v2
+        if: (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true') && github.server_url != 'https://github.com'
+        with:
+          channel: stable
+          flutter-version: '3.50.0'
+          cache: true
+      - name: Build the Studio for a server without artifacts
+        if: (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true') && github.server_url != 'https://github.com'
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build web --wasm --web-content-hash --base-href / --no-web-resources-cdn --output ../share/marshal/studio
+      # Both ways of getting the Studio meet one result here before the
+      # journey reads it.
+      - name: The Studio build has an index
+        if: needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true'
+        run: |
+          if [ ! -s share/marshal/studio/index.html ]; then
+            echo "share/marshal/studio/index.html is missing or empty, so this job has no Studio for the remote operator journey to serve." >&2
+            exit 1
+          fi
       # Plan 2.1's fixture boots a disposable unprivileged sshd; the runner
       # image carries the client and no server. A missing program fails here,
       # before the suite could skip.
@@ -981,7 +1014,7 @@ jobs:
           echo "--- log (redacted) ---"
           cat "$RUNNER_TEMP/remote-operator-redacted.log"
       - uses: actions/upload-artifact@v4
-        if: always() && (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true')
+        if: always() && (needs.changes.outputs.app == 'true' || needs.changes.outputs.all == 'true') && github.server_url == 'https://github.com'
         with:
           name: remote-operator-report
           path: |

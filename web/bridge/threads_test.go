@@ -1575,6 +1575,51 @@ func TestThreadAgentStartsAfterTheCopyIsMade(t *testing.T) {
 	})
 }
 
+// TestAThreadWhoseItemsAreFinishedCanBeDeleted: a thread that submitted work
+// is refused deletion while an item is open, and allowed once every item it
+// submitted is closed or discarded (remove-project R10).
+func TestAThreadWhoseItemsAreFinishedCanBeDeleted(t *testing.T) {
+	f := discardHTTPFixture(t)
+	item := f.created(t, f.handoff("create-open", f.root))
+	thread := removalThread(t, f, "", "thread-submitted")
+	svc, err := f.srv.threadAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.Update(thread.ID, func(rec *threadRecord) bool {
+		rec.ItemIDs = []string{item.ID}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	open := doReq(t, f.srv, http.MethodDelete, "/api/threads/"+thread.ID, nil, f.headers())
+	if open.Code != http.StatusConflict {
+		t.Fatalf("DELETE a thread with an open item = %d, want 409 (body %s)", open.Code, open.Body.String())
+	}
+
+	hotSetClose(t, f.store, item, "closed", time.Now().UTC(), nil)
+	closed := doReq(t, f.srv, http.MethodDelete, "/api/threads/"+thread.ID, nil, f.headers())
+	if closed.Code != http.StatusNoContent {
+		t.Fatalf("DELETE a thread whose items are closed = %d, want 204 (body %s)", closed.Code, closed.Body.String())
+	}
+
+	// A discarded item also counts as finished.
+	discarded := f.created(t, f.handoff("create-discarded", f.root))
+	hotSetClose(t, f.store, discarded, "discarded", time.Now().UTC(), nil)
+	second := removalThread(t, f, "", "thread-discarded")
+	if _, err := svc.store.Update(second.ID, func(rec *threadRecord) bool {
+		rec.ItemIDs = []string{discarded.ID}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, f.srv, http.MethodDelete, "/api/threads/"+second.ID, nil, f.headers())
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE a thread whose item is discarded = %d, want 204 (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
 // TestIssueThreadNeverFallsBackToAnotherModel pins that a thread planning an
 // issue whose chosen model the agent refuses stays waiting with the failure
 // recorded, and its message is never sent to another model, while an ordinary

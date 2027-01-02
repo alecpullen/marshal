@@ -22,8 +22,9 @@ const (
 // revision the operator reviewed and the decision, and no path: the project is
 // the child's own root.
 type ProjectTrustAcceptParams struct {
-	Fingerprint string        `json:"fingerprint"`
-	Decision    TrustDecision `json:"decision"`
+	Fingerprint    string          `json:"fingerprint"`
+	Decision       TrustDecision   `json:"decision"`
+	HookSelections []HookSelection `json:"hookSelections,omitempty"`
 }
 
 // TrustDecision answers the folder-trust prompt (C10, plan 7c).
@@ -75,6 +76,10 @@ type TrustStatus struct {
 	Reviewed string `json:"reviewed,omitempty"`
 	// Files are the files Fingerprint covers.
 	Files []TrustFile `json:"files,omitempty"`
+	// Hooks are the project's executable hooks awaiting review, populated by
+	// the trust prompt and project-child trust paths even before folder trust
+	// so one screen answers both.
+	Hooks []HookInfo `json:"hooks,omitempty"`
 }
 
 // TrustAcceptParams is trust/accept's params. It names the session's own
@@ -87,7 +92,8 @@ type TrustAcceptParams struct {
 	Fingerprint string `json:"fingerprint"`
 	// Decision is permanent trust or a decline. A session trust stays with
 	// the terminal session that made it and is not accepted here.
-	Decision TrustDecision `json:"decision"`
+	Decision       TrustDecision   `json:"decision"`
+	HookSelections []HookSelection `json:"hookSelections,omitempty"`
 }
 
 // TrustAcceptResult is trust/accept's result: the project's trust after the

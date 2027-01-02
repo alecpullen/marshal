@@ -1490,6 +1490,10 @@ func (s *Server) factoryRoutes(api FactoryAPI) {
 				items = kept
 			}
 		}
+		// A project that is not listed is not shown: its finished work leaves
+		// every form of the list, while an unfinished item another listed one
+		// needs stays so the edge still resolves (remove-project R4).
+		items = s.filterListedItems(items)
 		switch view {
 		case "":
 			writeJSONConditional(w, r, map[string]any{"items": items})

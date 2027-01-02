@@ -382,6 +382,48 @@ void main() {
     );
   });
 
+  test('the options list the removed projects, and adding one back sends '
+      'its folder', () async {
+    bridge
+      ..reply(
+        'GET',
+        '/api/projects/new',
+        _json({
+          'projectsDir': '/home/u/projects',
+          'creations': [],
+          'removed': [
+            {
+              'root': '/home/u/projects/kardexis',
+              'removedAt': '2026-12-29T09:00:00Z',
+              'items': 4,
+              'threads': 1,
+            },
+          ],
+        }),
+      )
+      ..reply(
+        'POST',
+        '/api/projects/new',
+        _json(
+          _creation(
+            'ready',
+            kind: 'existing',
+            root: '/home/u/projects/kardexis',
+          ),
+        ),
+      );
+    final model = modelFor();
+    await model.load();
+    expect(model.removed.single.root, '/home/u/projects/kardexis');
+    expect(model.removed.single.items, 4);
+
+    await model.addBack('/home/u/projects/kardexis');
+
+    expect(posted(), {'kind': 'existing', 'root': '/home/u/projects/kardexis'});
+    expect(model.created, '/home/u/projects/kardexis');
+    expect(model.removed, isEmpty);
+  });
+
   test('a Studio with no host says so instead of throwing', () async {
     // Discovery can name no host at all — a native app with no daemon, a
     // browser whose daemon lists none — and the sheet still opens. The old

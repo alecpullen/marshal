@@ -271,10 +271,12 @@ func (a *factoryAPI) followDefaults(ctx context.Context) (changed, waiting int, 
 			var ferr error
 			implRoutes, revRoutes, ferr = a.factoryFreezeProviderPoolsWith(ctx, nextConf, factoryItemApproverActor(item), mc, &hostSettings)
 			if ferr != nil {
-				if errors.Is(ferr, errFactoryConfig) {
+				var ownerRefusal ErrAccountOwner
+				if errors.Is(ferr, errFactoryConfig) || errors.As(ferr, &ownerRefusal) {
 					// The new default itself cannot be used (a provider not
-					// open to the approver, a pool with no usable route): keep
-					// the routes and record the refusal once.
+					// open to the approver, a pool with no usable route, a
+					// sign-in limited to another person): keep the routes and
+					// record the refusal once.
 					refuse(item, ferr.Error())
 				} else {
 					// A transient failure (host settings or a control call

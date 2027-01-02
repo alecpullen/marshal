@@ -38,8 +38,8 @@ func newShareRigWith(t *testing.T, lanes int, effects FactoryEffects) *shareRig 
 // again after a fleet replaces the seam.
 func (r *shareRig) wire() {
 	seam := r.usage.seam()
-	seam.day = func(provider string) (contract.ProviderDay, bool) {
-		return r.ledger.day(provider, r.clock.now())
+	seam.day = func(provider, model string) (contract.ProviderDay, bool) {
+		return r.ledger.day(provider, "", r.clock.now())
 	}
 	r.c.SetPlanUsage(seam)
 }
@@ -238,7 +238,7 @@ func TestProviderShareReplacesTheKeptShare(t *testing.T) {
 	// 85% of the week, with room today: ordinary work may spill onto it.
 	r.observe("codex", "week", 0.85, reset)
 	r.usage.set(reading("codex", "week", 0.85, 6*24*time.Hour, r.clock.now()))
-	if !r.c.factoryMaySpill(settings, r.clock.now())("codex") {
+	if !r.c.factoryMaySpill(settings, r.clock.now())("codex", "") {
 		t.Fatal("at 85% of the week with room today the provider may not spill")
 	}
 
@@ -253,7 +253,7 @@ func TestProviderShareReplacesTheKeptShare(t *testing.T) {
 		},
 	})
 	r2.observe("codex", "week", 0.1, reset)
-	if r2.c.factoryMaySpill(settings, r2.clock.now())("codex") {
+	if r2.c.factoryMaySpill(settings, r2.clock.now())("codex", "") {
 		t.Fatal("at 85% of its five hours the provider may spill")
 	}
 }
@@ -433,7 +433,7 @@ func TestProviderShareStaleReadingDoesNotReopenTheDay(t *testing.T) {
 	f.planUsage.record("child", reading(now.Add(-10*time.Minute), 0.2))
 	f.observePlanDays()
 
-	day, ok := f.planDays.day("codex", now)
+	day, ok := f.planDays.day("codex", "", now)
 	if !ok {
 		t.Fatal("day answered no window")
 	}

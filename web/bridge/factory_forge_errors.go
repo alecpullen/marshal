@@ -7,10 +7,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // What the factory scheduler does about a failed observation of an item.
@@ -348,6 +351,27 @@ func (c *FactoryController) tokenRefusal(repoID string) (factoryTokenRefusal, bo
 	defer c.obsMu.Unlock()
 	ref, ok := c.obs.refused[repoID]
 	return ref, ok
+}
+
+// tokenRefusals answers every refusal for the health answer, sorted by
+// repository id. Nil when there is none.
+func (c *FactoryController) tokenRefusals() []contract.FactoryTokenRefusal {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	if len(c.obs.refused) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(c.obs.refused))
+	for id := range c.obs.refused {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]contract.FactoryTokenRefusal, 0, len(ids))
+	for _, id := range ids {
+		ref := c.obs.refused[id]
+		out = append(out, contract.FactoryTokenRefusal{RepoID: id, Forge: ref.forge, Since: ref.since})
+	}
+	return out
 }
 
 // tokenRefusedReason is the sentence a waiting item's status shows.

@@ -153,6 +153,7 @@ func (c *FactoryController) Health() FactoryHealth {
 		out.ForgePausedTil = pause
 	}
 	out.FailingItems = failing
+	out.TokenRefusals = c.tokenRefusals()
 	// The items the scheduler owes a step: in checking with their checks
 	// finished on the head they pushed and nothing derived (design D6). The
 	// journal is read here too — local state, never a forge call.

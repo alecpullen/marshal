@@ -384,6 +384,14 @@ type FactoryProviderHold struct {
 	Until time.Time `json:"until"`
 }
 
+// FactoryTokenRefusal is one repository whose saved token the forge refuses.
+// Its items wait where they are until a token is accepted.
+type FactoryTokenRefusal struct {
+	RepoID string    `json:"repoId"`
+	Forge  string    `json:"forge"`
+	Since  time.Time `json:"since"`
+}
+
 // FactoryProviderPoolStatus is one provider profile's factory budget and use:
 // the caps the operator set, the implementer turns it has reserved, the
 // inference requests now in flight, and when a temporary capacity wait on its
@@ -457,6 +465,10 @@ type FactoryHealth struct {
 	// is not paused. It is only ever in the future: a pause that has lifted is
 	// served as no pause at all.
 	ForgePausedTil time.Time `json:"forgePausedUntil"`
+	// TokenRefusals are the repositories whose saved token the forge refuses
+	// with a 401. Their items wait where they are until a token is accepted.
+	// None at all is omitted.
+	TokenRefusals []FactoryTokenRefusal `json:"tokenRefusals,omitempty"`
 	// ProviderPauses are the model providers the factory has paused because
 	// one refused a worker's turn with a rate, usage or quota limit, the one
 	// lifting last first. A pause holds the turns on that provider, not the

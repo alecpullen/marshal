@@ -336,4 +336,155 @@ void main() {
     model.setProjects(const [(root: '/home/u/marshal', id: _projectID)]);
     expect(told, 1, reason: 'the same list is not a change');
   });
+
+  testWidgets(
+    "Marshal's own programs are folded under one line, with their count",
+    (tester) async {
+      final model = ClientsModel.fixture(const [
+        MCPClient(
+          id: 'c-1',
+          name: 'editor',
+          ownerID: 'owner-1',
+          createdAt: '2026-11-17T03:00:00Z',
+        ),
+        MCPClient(
+          id: 'marshal:a',
+          name: 'Marshal session sess_1',
+          ownerID: 'owner-1',
+          createdAt: '2026-11-17T03:05:00Z',
+        ),
+        MCPClient(
+          id: 'marshal:b',
+          name: 'Marshal session sess_2',
+          ownerID: 'owner-1',
+          createdAt: '2026-11-17T03:10:00Z',
+        ),
+      ]);
+      addTearDown(model.dispose);
+      await model.load();
+
+      expect(model.own.map((client) => client.id), [
+        'marshal:b',
+        'marshal:a',
+      ], reason: "Marshal's own are newest first");
+      expect(model.items.map((client) => client.id), ['c-1']);
+      expect(isMarshalClient(model.own.first), isTrue);
+
+      await pump(tester, McpTab(model: model));
+      expect(
+        find.text("Marshal's own agents · 2", findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('editor'), findsOneWidget);
+      expect(find.text('Marshal agent'), findsNothing);
+    },
+  );
+
+  testWidgets('opening the line lists them without an ID', (tester) async {
+    final model = ClientsModel.fixture(const [
+      MCPClient(
+        id: 'marshal:a',
+        name: 'Marshal session sess_1798015767475935131',
+        ownerID: 'owner-1',
+        createdAt: '2026-11-17T03:05:00Z',
+      ),
+      MCPClient(
+        id: 'marshal:b',
+        name: 'Marshal session sess_1798015767475935132',
+        ownerID: 'owner-1',
+        createdAt: '2026-11-17T03:10:00Z',
+      ),
+    ]);
+    addTearDown(model.dispose);
+    await model.load();
+    await pump(tester, McpTab(model: model));
+
+    await tester.tap(find.text("Marshal's own agents · 2", findRichText: true));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Marshal agent'), findsNWidgets(2));
+    expect(find.textContaining('sess_'), findsNothing);
+  });
+
+  testWidgets('with none of its own there is no line', (tester) async {
+    final model = ClientsModel.fixture(const [
+      MCPClient(
+        id: 'c-1',
+        name: 'editor',
+        ownerID: 'owner-1',
+        createdAt: '2026-11-17T03:00:00Z',
+      ),
+    ]);
+    addTearDown(model.dispose);
+    await model.load();
+    await pump(tester, McpTab(model: model));
+
+    expect(
+      find.textContaining("Marshal's own agents", findRichText: true),
+      findsNothing,
+    );
+    expect(find.text('editor'), findsOneWidget);
+  });
+
+  testWidgets("one of Marshal's own offers no grant and no delete", (
+    tester,
+  ) async {
+    final model = ClientsModel.fixture(
+      const [
+        MCPClient(
+          id: 'marshal:a',
+          name: 'Marshal session sess_1798015767475935131',
+          ownerID: 'owner-1',
+          createdAt: '2026-11-17T03:05:00Z',
+        ),
+      ],
+      projects: const [(root: '/home/u/marshal', id: _projectID)],
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    await pump(tester, McpTab(model: model));
+
+    await tester.tap(find.text("Marshal's own agents · 1", findRichText: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Marshal agent'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Access'), findsOneWidget);
+    expect(find.text('Ends when the agent does'), findsOneWidget);
+    expect(find.text('Factory grants'), findsNothing);
+    expect(find.text('Delete this client'), findsNothing);
+    expect(find.textContaining('A token is never shown again'), findsNothing);
+  });
+
+  testWidgets('one repository is singular', (tester) async {
+    final model = ClientsModel.fixture(const [
+      MCPClient(
+        id: 'c-1',
+        name: 'editor',
+        allowedRepos: ['acme/widgets'],
+        ownerID: 'owner-1',
+        createdAt: '2026-11-17T03:00:00Z',
+      ),
+      MCPClient(
+        id: 'c-2',
+        name: 'ci',
+        ownerID: 'owner-1',
+        createdAt: '2026-11-17T03:01:00Z',
+      ),
+      MCPClient(
+        id: 'c-3',
+        name: 'reviewer',
+        allowedRepos: ['acme/widgets', 'acme/gadgets'],
+        ownerID: 'owner-1',
+        createdAt: '2026-11-17T03:02:00Z',
+      ),
+    ]);
+    addTearDown(model.dispose);
+    await model.load();
+    await pump(tester, McpTab(model: model));
+
+    expect(find.text('1 repository'), findsOneWidget);
+    expect(find.text('Every repository'), findsOneWidget);
+    expect(find.text('2 repositories'), findsOneWidget);
+  });
 }

@@ -1,3 +1,4 @@
+import '../../model/age.dart';
 import '../../model/clients_model.dart';
 import '../../model/local_time.dart';
 import '../../model/fleet_store.dart' show describeFailure;
@@ -32,19 +33,19 @@ class McpTab extends StatelessWidget {
       readOnly: true,
       createLabel: 'New client',
       blank: ClientsModel.blank,
-      detailTitle: (client) => client.id.isEmpty ? 'New client' : client.name,
+      detailTitle: (client) => client.id.isEmpty
+          ? 'New client'
+          : isMarshalClient(client)
+          ? 'Marshal agent'
+          : client.name,
       emptyMessage:
           'A client you register appears here, with the authority you give it '
           'per project.',
-      footer: [
-        Rows([plannedMcpServers()]),
-      ],
+      footer: [_McpFooter(model: model)],
       row: (client, onTap) => RowItem(
         name: client.name,
         description: _rule(client),
-        value: (client.allowedRepos ?? const []).isEmpty
-            ? 'Every repo'
-            : '${client.allowedRepos!.length} repos',
+        value: _repos(client),
         onTap: onTap,
       ),
       detail: (context, client) => client.id.isEmpty
@@ -57,6 +58,82 @@ class McpTab extends StatelessWidget {
   static String _rule(MCPClient client) => (client.autonomous ?? false)
       ? 'Acts without asking'
       : 'Asks before it acts';
+
+  /// The repositories a client may target, in the words of MC5.
+  static String _repos(MCPClient client) {
+    final repos = client.allowedRepos ?? const [];
+    if (repos.isEmpty) return 'Every repository';
+    if (repos.length == 1) return '1 repository';
+    return '${repos.length} repositories';
+  }
+}
+
+/// The planned row, with Marshal's own agents folded above it. With none of
+/// its own there is no line.
+class _McpFooter extends StatefulWidget {
+  const _McpFooter({required this.model});
+
+  final ClientsModel model;
+
+  @override
+  State<_McpFooter> createState() => _McpFooterState();
+}
+
+class _McpFooterState extends State<_McpFooter> {
+  var _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.model,
+      builder: (context, _) {
+        final own = widget.model.own;
+        if (own.isEmpty) return Rows([plannedMcpServers()]);
+        final now = DateTime.now();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            WorkLine(
+              words: "Marshal's own agents · ${own.length}",
+              open: _open,
+              onTap: () => setState(() => _open = !_open),
+            ),
+            if (_open) ...[
+              Rows([
+                for (final client in own)
+                  RowItem(
+                    name: 'Marshal agent',
+                    description: 'Connected',
+                    value: relativeAge(
+                      DateTime.tryParse(client.createdAt) ?? now,
+                      now,
+                    ),
+                    valueTip: _exactTime(client.createdAt),
+                    onTap: () => _openClient(client),
+                  ),
+              ]),
+              const SizedBox(height: Space.s16),
+            ],
+            Rows([plannedMcpServers()]),
+          ],
+        );
+      },
+    );
+  }
+
+  void _openClient(MCPClient client) => openSectionDetail<MCPClient>(
+    context,
+    model: widget.model,
+    detail: (context, item) => _ClientDetail(model: widget.model, client: item),
+    item: client,
+    title: 'Marshal agent',
+    readOnly: true,
+  );
+
+  static String _exactTime(String raw) {
+    final at = DateTime.tryParse(raw);
+    return at == null ? raw : exactTimeLabel(at);
+  }
 }
 
 /// The create form: a name, and then the token the bridge answers with, shown
@@ -251,6 +328,21 @@ class _ClientDetailState extends State<_ClientDetail> {
   Widget build(BuildContext context) {
     final e = Ember.of(context);
     final client = widget.client;
+    // Marshal manages its own agents: there is nothing for a person to grant
+    // or delete here, only when it connected and what the access is.
+    if (isMarshalClient(client)) {
+      final at = DateTime.tryParse(client.createdAt);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _Fact(
+            label: 'Connected',
+            value: at == null ? client.createdAt : exactTimeLabel(at),
+          ),
+          const _Fact(label: 'Access', value: 'Ends when the agent does'),
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

@@ -2367,6 +2367,12 @@ Widget _library({StateKind? state, int tab = 0}) {
         ownerID: 'owner-1',
         createdAt: '2026-11-17T03:00:00Z',
       ),
+      MCPClient(
+        id: 'marshal:8f3a1c',
+        name: 'Marshal session sess_1798015767475935131',
+        ownerID: 'owner-1',
+        createdAt: '2026-11-17T03:05:00Z',
+      ),
     ],
     projects: const [(root: '/home/u/marshal', id: '111986a217d85cb5')],
   );

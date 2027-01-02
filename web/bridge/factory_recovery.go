@@ -664,6 +664,21 @@ func recoveryStopConfirmed(item FactoryItem, obs FactoryObservation) bool {
 	return true
 }
 
+// factoryDraftStep reports whether kind only changes a pull request's draft
+// flag: set_ready or set_draft.
+func factoryDraftStep(kind string) bool {
+	return kind == "set_ready" || kind == "set_draft"
+}
+
+// factoryDraftStepMerged reports that the observation read the item's own
+// delivery pull request, by number, and it merged.
+func factoryDraftStepMerged(item FactoryItem, obs FactoryObservation) bool {
+	if obs.Error != "" || obs.PR == nil || len(item.PRs) == 0 {
+		return false
+	}
+	return obs.PR.Number == item.PRs[len(item.PRs)-1].Number && obs.PR.State == "merged"
+}
+
 // factoryStopUnsettled reports whether the item is stopping and its last
 // effect is a worker turn whose outcome is uncertain. The scheduler skips
 // an item with an uncertain effect, so nothing else finishes this stop
@@ -1827,6 +1842,27 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 					}
 					return c.internalUpdate(item, "reconciled", func(dst *FactoryItem) error { *dst = next; dst.Version = item.Version; return nil })
 				}
+			}
+			if factoryDraftStep(e.Kind) && !c.executing(e.ID) && factoryDraftStepMerged(item, obs) {
+				// The item's own pull request merged, so whether the draft or
+				// ready step ran no longer matters (factory merged step E1).
+				return c.internalUpdate(item, "draft_step_merged", func(dst *FactoryItem) error {
+					last := &dst.Effects[len(dst.Effects)-1]
+					if last.ID != e.ID || (last.Status != "dispatched" && last.Status != "uncertain") {
+						return ErrFactoryConflict
+					}
+					msg := "the pull request merged, so whether the " + e.Kind + " step ran no longer matters"
+					last.Status = "completed"
+					last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: msg, Confirmed: true}
+					if dst.Decision != nil && dst.Decision.Kind == "recovery" {
+						dst.Decision = nil
+					}
+					if dst.State == "recovering" {
+						dst.State = factoryStateAfterRecovery(e)
+					}
+					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "draft_step_merged", EffectID: e.ID, Message: msg})
+					return nil
+				})
 			}
 			if e.Kind == "seed" && !c.executing(e.ID) && factorySeedDidNotRun(item, obs) {
 				// A clean checkout still at the approved base proves the seed

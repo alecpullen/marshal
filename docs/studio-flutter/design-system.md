@@ -1398,6 +1398,21 @@ selection shows). It fades in only, so there are never two of anything. It is
 not for loading giving way to content, which is a first load, nor for text that
 changes while it is being read, such as streaming output.
 
+### `FactList` and `TickRow` (added for removing a project)
+
+`FactList` is a handful of short facts about what an action will do: each is a
+muted word in a fixed column (`Sizes.propertyLabel`, 120 wide) and what it
+stands for in `fg` beside it, wrapping as far as it needs. It is for a
+confirmation or a summary that says what will happen, not for the properties of
+an object, which are `PropertyList`. Neither has a variant: a fact has no
+value, tone, link or note, and a list that needs one is a `PropertyList`.
+
+`TickRow` is a single tick box with its label and, under it, what ticking it
+does. It is an on-or-off choice in a confirmation or a form that confirms, where
+`Toggle` is a setting's rule and `ChoiceRow` is a value that can inherit. Its
+mark is `ChoiceMark` and its whole row takes the press, so the label is part of
+the target; with no `onChanged` it is drawn disabled.
+
 ### `Peek` (added for a quick outline of a work item)
 
 What it is: a bubble with more than a line to say about the row beneath the

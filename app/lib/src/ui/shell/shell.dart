@@ -47,6 +47,7 @@ import '../../model/plan_handoff_model.dart';
 import '../../model/plan_snapshot.dart';
 import '../../model/inference_model.dart';
 import '../../model/project_model.dart';
+import '../../model/remove_project_model.dart';
 import '../../model/rack_model.dart' show RackSlot;
 import '../../model/queue_model.dart';
 import '../../model/route_translation.dart';
@@ -3777,6 +3778,18 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ? null
             : (draft) =>
                   unawaited(_openDraftReview(navigation, host, root, draft)),
+        // Removing a project (docs/remove-project/feature-spec.md): the
+        // confirmation, and where a person lands once it is done.
+        removeProjectFor: widget.services.compose.removeProjectFor,
+        onRemoved: (name) {
+          navigation.go(
+            _phone ? const Place(PlaceKind.chats) : const Place.floor(),
+          );
+          if (mounted) {
+            setState(() => _notice = 'Removed $name from the Studio.');
+          }
+        },
+        onOpenWork: () => navigation.go(const Place.floor()),
       );
     }
     if (place.kind == PlaceKind.review) {
@@ -4460,13 +4473,41 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       model,
       onCreated: (host, root) => made = (host: host, root: root),
     );
+    final restored = model.restoredRoot;
     model.dispose();
     final project = made;
     if (project == null) return;
     await widget.services.fleet.store.refresh(project.host);
     if (!mounted) return;
     _memory.rememberProject(project.host, project.root);
+    if (restored != null &&
+        _cleanedRoot(restored) == _cleanedRoot(project.root)) {
+      _go(Place.project(host: project.host, id: project.root));
+      if (mounted) {
+        setState(
+          () => _notice =
+              '${_projectNameOf(project.root)} is back, with its work and '
+              'settings',
+        );
+      }
+      return;
+    }
     _go(Place.conversation(host: project.host, id: project.root));
+  }
+
+  /// A folder path without its trailing separators, so a removed root stored
+  /// with one still matches the cleaned root the host registered.
+  static String _cleanedRoot(String root) =>
+      root.replaceAll(RegExp(r'/+$'), '');
+
+  /// A project folder's own name: the last segment of its path.
+  static String _projectNameOf(String root) {
+    final parts = root
+        .replaceAll(RegExp(r'/+$'), '')
+        .split('/')
+        .where((part) => part.isNotEmpty)
+        .toList();
+    return parts.isEmpty ? root : parts.last;
   }
 
   /// Whether a text field has the keyboard, so that a key the shell would
@@ -4906,11 +4947,25 @@ class _ProjectPlace extends StatefulWidget {
     this.onOpenAutomations,
     this.onNewWork,
     this.onOpenDraft,
+    this.removeProjectFor,
+    this.onRemoved,
+    this.onOpenWork,
   });
 
   final String root;
   final String host;
   final ProjectModel Function(String host, String root) build;
+
+  /// Builds one removal model for this project. Null leaves both ways to
+  /// remove it off the page.
+  final RemoveProjectModel Function(String host, String root)? removeProjectFor;
+
+  /// Told the project's name once it has been removed from this Studio.
+  final void Function(String name)? onRemoved;
+
+  /// Opens Work, offered when the project was removed elsewhere while its page
+  /// is open.
+  final VoidCallback? onOpenWork;
 
   /// Builds what Marshal's own session may do in this project's factory. Null
   /// leaves the Defaults tab's section of that name out.
@@ -5074,6 +5129,16 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
       backlog: _backlog,
       access: _access,
       onOpenDraft: widget.onOpenDraft,
+      removeProjectFor: widget.removeProjectFor == null
+          ? null
+          : () => widget.removeProjectFor!(widget.host, widget.root),
+      onRemoved: widget.onRemoved,
+      onOpenWork: widget.onOpenWork,
+      removed:
+          widget.store.projectsKnown(widget.host) &&
+          widget.store
+              .projects(host: widget.host)
+              .every((project) => project.root != widget.root),
       observedChecks:
           factory?.observedChecks(
             projectRoot: widget.root,

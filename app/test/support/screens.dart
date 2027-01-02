@@ -223,6 +223,10 @@ import 'package:marshal_app/src/ui/project/picture_review_sheet.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
 import 'package:marshal_app/src/ui/project/project_friction_view.dart';
 import 'package:marshal_app/src/ui/project/project_recall_view.dart';
+import 'package:marshal_app/src/model/remove_project_model.dart';
+import 'package:marshal_app/src/ui/project/remove_project_sheet.dart';
+import 'package:marshal_app/src/model/new_project_model.dart';
+import 'package:marshal_app/src/ui/shell/new_project_sheet.dart';
 import 'package:marshal_app/src/ui/pulls/pulls_place.dart';
 import 'package:marshal_app/src/ui/recall/recall_panel.dart';
 import 'package:marshal_app/src/ui/shell/first_run.dart';
@@ -9498,7 +9502,94 @@ final views = <ScreenCase>[
     ready: _backlogPriorityPicker,
     states: const {},
   ),
+  // Removing a project: its confirmation in each state, wide and narrow
+  // through the shape loop's widths.
+  for (final (name, model) in removeProjectSheetStates)
+    ScreenCase(
+      name: 'remove project · $name',
+      ready: () => _removeProjectSheet(model: model),
+      states: const {},
+    ),
+  ScreenCase(
+    name: 'project · removed elsewhere',
+    ready: () => _projectScreen(removed: true),
+    states: const {},
+  ),
+  ScreenCase(
+    name: 'add a project · with removed',
+    ready: _newProjectWithRemoved,
+    states: const {},
+  ),
 ];
+
+/// The add-a-project sheet when the host lists a project its people removed.
+Widget _newProjectWithRemoved() => SingleChildScrollView(
+  padding: const EdgeInsets.all(Space.s16),
+  child: NewProjectForm(
+    model: NewProjectModel.fixture(
+      removed: const [
+        RemovedProject(
+          root: '/home/u/projects/kardexis',
+          removedAt: '2026-12-29T09:00:00Z',
+          items: 4,
+          threads: 1,
+        ),
+      ],
+    ),
+  ),
+);
+
+/// One model per state of the removal confirmation, for the screen registry.
+final removeProjectSheetStates = <(String, RemoveProjectModel)>[
+  (
+    'ready',
+    RemoveProjectModel.fixture(removal: removalFixture(accessEnds: true)),
+  ),
+  (
+    'ready · no repository',
+    RemoveProjectModel.fixture(removal: removalFixture(repos: const [])),
+  ),
+  (
+    'blocked',
+    RemoveProjectModel.fixture(
+      state: RemoveProjectState.blocked,
+      removal: removalFixture(
+        openItems: const [
+          ProjectRemovalItem(
+            id: 'i-1',
+            title: 'Price-alert evaluation',
+            state: 'implementing',
+          ),
+          ProjectRemovalItem(
+            id: 'i-2',
+            title: 'Pricing docs drift cleanup',
+            state: 'draft',
+          ),
+        ],
+      ),
+    ),
+  ),
+  ('removing', RemoveProjectModel.fixture(state: RemoveProjectState.removing)),
+  (
+    'failed',
+    RemoveProjectModel.fixture(
+      state: RemoveProjectState.failed,
+      failure: '“hello claude” did not stop in time. Nothing was changed.',
+    ),
+  ),
+  ('loading', RemoveProjectModel.fixture(state: RemoveProjectState.loading)),
+  (
+    'unread',
+    RemoveProjectModel.fixture(
+      state: RemoveProjectState.unread,
+      failure: 'The Studio could not reach the daemon.',
+    ),
+  ),
+];
+
+/// The removal confirmation drawn in place, as its sheet stands.
+Widget _removeProjectSheet({required RemoveProjectModel model}) =>
+    RemoveProjectSheet(model: model, name: 'kardexis');
 
 /// One backlog entry's sheet with its priority picker open: the row menu a
 /// person opens to set the entry's tier.
@@ -14784,10 +14875,15 @@ Widget _projectScreen({
   int tab = 0,
   StateKind? state,
   MarshalAccessModel? access,
+  bool removed = false,
 }) => ProjectPage(
   model: _projectModel(),
   backlog: _backlogModel(),
   access: access ?? MarshalAccessModel.fixture(),
+  removeProjectFor: () => RemoveProjectModel.fixture(),
+  onRemoved: (_) {},
+  onOpenWork: () {},
+  removed: removed,
   items: [
     for (final item in [
       factoryItem(id: 'item-1', title: 'Draft the intake', state: 'queued'),

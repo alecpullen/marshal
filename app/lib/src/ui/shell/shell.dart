@@ -2067,8 +2067,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       now: widget.services.fleet.store.now,
       onOpen: (draft) =>
           navigation.go(Place.review(host: draft.host, id: draft.id)),
-      onDone: () => navigation.go(const Place.review()),
-      onBack: () => navigation.go(const Place.now()),
+      onClose: () => navigation.go(const Place.now()),
       approveBlocked: (host) =>
           (_queueFor(host)?.paused ?? false) ? pauseActionNote : null,
       reach: (host, {required held}) {

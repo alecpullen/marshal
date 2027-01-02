@@ -2010,7 +2010,33 @@ class _GalleryState extends State<Gallery> {
             age: '2m',
             ageTip: '2026-11-17 11:52',
             selected: true,
+            asks: true,
+            open: false,
+            onToggle: _noop,
             onTap: _noop,
+          ),
+          TalkRow(
+            title: 'Sign-in after a password change',
+            line: 'Should other devices be signed out too?',
+            status: Status.needsYou,
+            age: '6m',
+            ageTip: '2026-11-17 11:46',
+            asks: true,
+            open: true,
+            onToggle: _noop,
+            onTap: _noop,
+            detail: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Btn('Yes, all of them', expand: true, onTap: _noop),
+                const SizedBox(height: Space.s8),
+                Btn(
+                  'Only when the person asks for it',
+                  expand: true,
+                  onTap: _noop,
+                ),
+              ],
+            ),
           ),
           TalkRow(
             title: 'Sign-in redirect',

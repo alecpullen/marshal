@@ -10,6 +10,7 @@ import '../../model/age.dart';
 import '../../model/factory_job.dart';
 import '../../model/factory_store.dart';
 import '../../model/general_model.dart';
+import '../../model/hooks_model.dart';
 import '../../model/place.dart';
 import '../../model/reference_links.dart';
 import '../../model/inbox_model.dart' as model;
@@ -22,6 +23,7 @@ import '../../model/turn_progress.dart';
 import '../inbox/answerable_ask.dart';
 import '../kit/kit.dart';
 import '../scope/studio_scope.dart';
+import 'hook_turn.dart';
 import 'link_scope.dart';
 import 'selection_layer.dart';
 import 'transcript_scroll.dart';
@@ -332,6 +334,7 @@ class Transcript extends StatefulWidget {
     super.key,
     required this.store,
     required this.view,
+    this.hooks,
     this.unsentText,
     this.selection,
     this.asks = const [],
@@ -408,6 +411,10 @@ class Transcript extends StatefulWidget {
 
   /// The user's choices: density, folds, cursor, and whether it follows.
   final ThreadViewState view;
+
+  /// The agent's hook management model, when its host offers one: HookTurn
+  /// reads its visibility preference and offers management actions.
+  final HooksModel? hooks;
 
   /// The text selection across the transcript. Null gives this transcript its
   /// own, which it disposes with itself.
@@ -2202,6 +2209,8 @@ class _TranscriptState extends State<Transcript> {
                                                   )
                                                 : _itemWidget(item),
                                           ),
+                                          if (closes)
+                                            ?_hookTurnFor(context, item.turnId),
                                           if (settling case final words?)
                                             Padding(
                                               padding: const EdgeInsets.only(
@@ -2546,6 +2555,22 @@ class _TranscriptState extends State<Transcript> {
       ]);
     }
     return whole;
+  }
+
+  /// One turn's hook evidence, activity and blocked-completion card, drawn
+  /// once beside its report, or null for a turn with none.
+  Widget? _hookTurnFor(BuildContext context, String turnId) {
+    final root = widget.store.node(turnId);
+    if (root == null) return null;
+    final hasEvidence = root.hookEvidence != null;
+    final hasActivity = (root.hookActivity ?? const []).isNotEmpty;
+    final hasBlocked = root.blockedCompletion != null;
+    if (!hasEvidence && !hasActivity && !hasBlocked) return null;
+    return HookTurn(
+      key: ValueKey('hooks/${root.id}'),
+      turn: root,
+      hooks: widget.hooks,
+    );
   }
 
   /// One row's widget, wrapped in the anchor the reading place is kept by

@@ -113,15 +113,19 @@ class PullView {
       DateTime.fromMillisecondsSinceEpoch(record.updatedAt, isUtc: true);
 
   /// What a card calls where this came from: the thread's title while the
-  /// fleet still lists it, else the automation or id the record was written
-  /// with, so the line is never blank.
+  /// fleet still lists it, else a factory pull request's own title, else the
+  /// automation or id the record was written with, so the line is never blank
+  /// and never the item's id.
   String get sourceTitle {
     final current = thread;
     if (current != null) return current.title;
+    if (fromFactoryItem) {
+      final title = record.title.trim();
+      if (title.isNotEmpty) return record.title;
+    }
     for (final candidate in [
       record.automation,
       record.agentID,
-      record.factoryItem,
       record.repoID,
     ]) {
       final value = candidate ?? '';
@@ -133,6 +137,16 @@ class PullView {
   /// Whether a factory item opened this one: a card with no thread left draws
   /// it as a work item rather than as an agent's.
   bool get fromFactoryItem => record.origin == PullOrigin.pullOriginFactory;
+
+  /// The work item that opened this pull request, or null for any other origin.
+  String? get itemID {
+    if (!fromFactoryItem) return null;
+    final id = record.factoryItem ?? '';
+    return id.trim().isEmpty ? null : id;
+  }
+
+  /// Whether the forge said how large it is. Both counts zero is not known.
+  bool get sized => adds > 0 || dels > 0;
 
   /// The engineer's narrated report, when the record carries one. Only the
   /// detail route fills it, and only an origin with a report has one.

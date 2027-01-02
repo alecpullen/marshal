@@ -26,30 +26,48 @@ const workItemMergeNote =
 ///
 /// It reads `model/` and never `client/`: `PullView` already speaks the
 /// model's vocabulary, so a wire type reaches no screen (F1's boundary).
-PullRequestFacts pullFactsOf(PullView view, {required DateTime now}) =>
-    PullRequestFacts(
-      number: view.number,
-      title: view.title,
-      repo: view.repo,
-      branch: view.branch,
-      base: view.base,
-      adds: view.adds,
-      dels: view.dels,
-      checks: [
-        for (final check in view.checks)
-          Check(check.name, _checkOf(check.state)),
-      ],
-      reviews: view.reviews,
-      age: relativeAge(view.updatedAt, now),
-      state: _stateOf(view.group),
-      draft: view.draft,
-      failureTail: view.failureTail,
-      checkSummary: view.checkSummary,
-      sending: view.sending,
-      dispatchError: view.error,
-      sourceKind: _kindOf(view),
-      sourceTitle: view.sourceTitle,
-    );
+PullRequestFacts pullFactsOf(PullView view, {required DateTime now}) {
+  final repo = _projectName(view);
+  final branch = view.fromFactoryItem || view.branch.isEmpty
+      ? null
+      : view.branch;
+  final path = branch == null ? repo : '$repo · $branch → ${view.base}';
+  return PullRequestFacts(
+    number: view.number,
+    title: view.title,
+    repo: repo,
+    branch: branch,
+    base: view.base,
+    adds: view.sized ? view.adds : null,
+    dels: view.sized ? view.dels : null,
+    path: path,
+    checks: [
+      for (final check in view.checks) Check(check.name, _checkOf(check.state)),
+    ],
+    reviews: view.reviews,
+    age: relativeAge(view.updatedAt, now),
+    state: _stateOf(view.group),
+    draft: view.draft,
+    failureTail: view.failureTail,
+    checkSummary: view.checkSummary,
+    sending: view.sending,
+    dispatchError: view.error,
+    sourceKind: _kindOf(view),
+    sourceTitle: view.sourceTitle,
+  );
+}
+
+/// What a card calls the pull request's project: the last segment of its
+/// root, or the repo id when the record carries no root.
+String _projectName(PullView view) {
+  final root = view.projectRoot.trim();
+  if (root.isEmpty) return view.repo;
+  final parts = [
+    for (final part in root.split(RegExp(r'[/\\]')))
+      if (part.isNotEmpty) part,
+  ];
+  return parts.isEmpty ? view.repo : parts.last;
+}
 
 /// One check in the kit's vocabulary.
 CheckState _checkOf(PullCheckState state) => switch (state) {

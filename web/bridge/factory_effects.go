@@ -472,6 +472,43 @@ func (f *factoryEffects) releaseDispatch(res *drainReservation) {
 		fleet.settleEffect(res)
 	}
 }
+
+// factoryForgeNamer names the forge a factory item's repository uses, in the
+// words its refusal messages use. An effects adapter that offers none leaves
+// the controller with a generic name.
+type factoryForgeNamer interface {
+	ForgeName(FactoryItem) string
+}
+
+// ForgeName answers the forge's own name for the item's repository: GitHub,
+// Gitea or Forgejo.
+func (f *factoryEffects) ForgeName(item FactoryItem) string {
+	if f == nil || f.fleet == nil || f.fleet.ws == nil {
+		return ""
+	}
+	repo, ok := f.fleet.ws.Repo(item.RepoID)
+	if !ok {
+		return ""
+	}
+	return factoryForgeDisplayName(repo.Forge)
+}
+
+// factoryForgeDisplayName is the forge kind in the words the factory's
+// messages use.
+func factoryForgeDisplayName(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "github":
+		return "GitHub"
+	case "gitea":
+		return "Gitea"
+	case "forgejo":
+		return "Forgejo"
+	case "":
+		return "The forge"
+	}
+	return strings.ToUpper(kind[:1]) + kind[1:]
+}
+
 func (f *factoryEffects) forge(ctx context.Context, item FactoryItem) (Repo, Forge, FactoryForge, Credential, error) {
 	if f.openForge != nil {
 		return f.openForge(ctx, item)

@@ -28,6 +28,27 @@ func samePerson(by *Actor, login string) bool {
 	return strings.EqualFold(by.Name, login)
 }
 
+// factoryAgentOwnerRefusal refuses by work on an external agent's sign-in that
+// is limited to its owner, with ErrAccountOwner's words. It answers nil for an
+// entry that is not limited, for ActorOwner, and for its owner.
+func factoryAgentOwnerRefusal(agents map[string]contract.ExternalAgent, name string, by *Actor) error {
+	entry, ok := agents[name]
+	if !ok || !entry.OwnerOnly {
+		return nil
+	}
+	if by != nil && by.Kind == ActorOwner {
+		return nil
+	}
+	if samePerson(by, entry.Person) {
+		return nil
+	}
+	title := entry.Title
+	if title == "" {
+		title = name
+	}
+	return ErrAccountOwner{Title: title, Person: entry.Person}
+}
+
 // checkAccountOwner refuses a message from by on the external agent called
 // name. It answers nil for Marshal's own agent, for an account with no limit
 // and for ActorOwner, and reads nothing for the first and last. A list it

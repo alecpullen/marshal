@@ -6,6 +6,7 @@ import '../tokens.dart';
 import 'cut_text.dart';
 import 'dot.dart';
 import 'motion.dart';
+import 'thinking.dart';
 import 'vocabulary.dart';
 
 /// How the dot of a [StatusLine] reads.
@@ -41,6 +42,7 @@ class StatusLine extends StatefulWidget {
     this.now,
     this.tone = StatusLineTone.busy,
     this.detail,
+    this.thinking = false,
     this.child,
   });
 
@@ -52,6 +54,10 @@ class StatusLine extends StatefulWidget {
   /// The clock, for a test. Null counts by itself, once a second.
   final DateTime? now;
   final StatusLineTone tone;
+
+  /// Whether the agent is thinking: the words are drawn with [ThinkingWords],
+  /// with a soft light moving through them.
+  final bool thinking;
 
   /// The latest line of output, in mono, cut to one line.
   final String? detail;
@@ -130,7 +136,9 @@ class _StatusLineState extends State<StatusLine> {
                       liveRegion: true,
                       child: FadeOnChange(
                         on: widget.words,
-                        child: Text(widget.words, style: e.small.tint(e.muted)),
+                        child: widget.thinking
+                            ? ThinkingWords(widget.words)
+                            : Text(widget.words, style: e.small.tint(e.muted)),
                       ),
                     ),
                   ),

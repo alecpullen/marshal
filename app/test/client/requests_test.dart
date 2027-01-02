@@ -387,6 +387,11 @@ Future<void> callEveryMethod(Recorder r, BridgeClient c) async {
     ),
   );
   await r.call('projectCreation', () => c.projectCreation(id));
+  await r.call('projectRemoval', () => c.projectRemoval(root));
+  await r.call(
+    'removeProject',
+    () => c.removeProject(const RemoveProjectRequest(root: root)),
+  );
   await r.call('inbox', c.inbox);
   await r.call('pending', c.pending);
   await r.call(

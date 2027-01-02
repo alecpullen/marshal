@@ -92,6 +92,11 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 	if c.store == nil || c.effects == nil {
 		return ErrFactoryUnavailable
 	}
+	// A restart builds the waiting list again: every unfinished item is visited
+	// below.
+	c.obsMu.Lock()
+	c.obs.forgeWaiting = nil
+	c.obsMu.Unlock()
 	var errs []error
 	// Recovery visits every item at start-up, archived ones included (spec D3):
 	// an unfinished item closed more than a day ago still needs its effects
@@ -130,7 +135,22 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 				_ = host.Reattach(ctx, item, w)
 			}
 		}
+		// Once a rate limit is known, the items behind it are not read at the
+		// forge: they are recorded as waiting too, after their workers are
+		// reattached above.
+		if pause := c.forgePauseUntil(); !pause.IsZero() && c.now().Before(pause) {
+			c.recordForgeWaiting(item, &factoryForgeWait{Until: pause}, c.now())
+			continue
+		}
 		if _, err := c.reconcile(ctx, item, false, ""); err != nil {
+			var wait *factoryForgeWait
+			if errors.As(err, &wait) {
+				// A failure waiting can cure is neither an error nor a question:
+				// the item is recorded as waiting and checked again once the
+				// forge answers.
+				c.recordForgeWaiting(item, wait, c.now())
+				continue
+			}
 			if errors.Is(err, ErrFactoryConflict) {
 				// Another writer won: the journal's state is the one that reads.
 				continue
@@ -144,6 +164,194 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 	}
 	c.admitAfterRecovery()
 	return errors.Join(errs...)
+}
+
+// factoryForgeWait is a forge failure that waiting can cure, met while an item
+// was reconciled. Until is when a rate limit lifts, or zero.
+type factoryForgeWait struct {
+	Until time.Time
+	Cause error
+}
+
+func (e *factoryForgeWait) Error() string {
+	if e == nil {
+		return "forge failure"
+	}
+	if !e.Until.IsZero() {
+		return fmt.Sprintf("forge rate limited until %s: %v", e.Until.UTC().Format(time.RFC3339), e.Cause)
+	}
+	if e.Cause != nil {
+		return "forge did not answer: " + e.Cause.Error()
+	}
+	return "forge did not answer"
+}
+
+func (e *factoryForgeWait) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
+// forgePauseUntil answers the recorded forge rate limit pause, or zero.
+func (c *FactoryController) forgePauseUntil() time.Time {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	return c.obs.pauseUntil
+}
+
+// forgeDisplayName names the item's forge in the words its messages use.
+func (c *FactoryController) forgeDisplayName(item FactoryItem) string {
+	if n, ok := c.effects.(factoryForgeNamer); ok {
+		if name := n.ForgeName(item); name != "" {
+			return name
+		}
+	}
+	return "The forge"
+}
+
+// forgeWaitReason is the sentence a status and a refused check-again use for a
+// forge failure that waiting cures.
+func forgeWaitReason(name string, until time.Time) string {
+	if !until.IsZero() {
+		return name + " is limiting requests until " + until.UTC().Format(time.RFC3339) + ". Marshal checks again by itself after that."
+	}
+	return name + " did not answer. Try again in a minute."
+}
+
+// forgeWaitMessage is the refusal a person's reconcile or recover command
+// answers with when it meets a forge failure that waiting cures.
+func (c *FactoryController) forgeWaitMessage(item FactoryItem, wait *factoryForgeWait) string {
+	return forgeWaitReason(c.forgeDisplayName(item), wait.Until)
+}
+
+// recordForgeWaiting remembers that item is waiting for the forge to answer
+// again, and the words its status says while it does.
+func (c *FactoryController) recordForgeWaiting(item FactoryItem, wait *factoryForgeWait, now time.Time) {
+	rec := factoryForgeWaitRecord{
+		reason: forgeWaitReason(c.forgeDisplayName(item), wait.Until),
+		since:  now,
+		until:  wait.Until,
+	}
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	if c.obs.forgeWaiting == nil {
+		c.obs.forgeWaiting = map[string]factoryForgeWaitRecord{}
+	}
+	if old, ok := c.obs.forgeWaiting[item.ID]; ok && !old.since.IsZero() {
+		rec.since = old.since
+	}
+	c.obs.forgeWaiting[item.ID] = rec
+}
+
+// clearForgeWaiting ends an item's forge wait: the next reconcile settled it or
+// left it a question of its own.
+func (c *FactoryController) clearForgeWaiting(id string) {
+	c.obsMu.Lock()
+	delete(c.obs.forgeWaiting, id)
+	c.obsMu.Unlock()
+}
+
+// isForgeWaiting reports whether the item waits for the forge to answer again.
+func (c *FactoryController) isForgeWaiting(id string) bool {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	_, ok := c.obs.forgeWaiting[id]
+	return ok
+}
+
+// forgeWaitRecord answers what the status says while the item waits for the
+// forge.
+func (c *FactoryController) forgeWaitRecord(id string) (factoryForgeWaitRecord, bool) {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	rec, ok := c.obs.forgeWaiting[id]
+	return rec, ok
+}
+
+// forgeWaitingIDs is a snapshot of the items waiting for the forge.
+func (c *FactoryController) forgeWaitingIDs() []string {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	if len(c.obs.forgeWaiting) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(c.obs.forgeWaiting))
+	for id := range c.obs.forgeWaiting {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// reconcileForgeWaiters reconciles the items Recover recorded as waiting for
+// the forge, once a rate limit pause has lifted and each transient failure's
+// backoff has passed. An item leaves the list when reconcile returns anything
+// other than a wait.
+func (c *FactoryController) reconcileForgeWaiters(ctx context.Context) error {
+	ids := c.forgeWaitingIDs()
+	if len(ids) == 0 {
+		return nil
+	}
+	now := c.now()
+	if pause := c.forgePauseUntil(); !pause.IsZero() && now.Before(pause) {
+		return nil
+	}
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.obsMu.Lock()
+		f := c.obs.failing[id]
+		backoff := f != nil && now.Before(f.next)
+		c.obsMu.Unlock()
+		if backoff {
+			continue
+		}
+		item, err := c.store.Get(id)
+		if err != nil || !factoryOwnsState(item.State) {
+			c.clearForgeWaiting(id)
+			continue
+		}
+		_, err = c.reconcile(ctx, item, false, "")
+		var wait *factoryForgeWait
+		switch {
+		case errors.As(err, &wait):
+			c.recordForgeWaiting(item, wait, c.now())
+		case err != nil && !errors.Is(err, ErrFactoryConflict):
+			c.clearForgeWaiting(id)
+			c.logItemError(id, err)
+		default:
+			c.clearForgeWaiting(id)
+		}
+	}
+	return nil
+}
+
+// forgeFailureWait answers the wait a reconcile stops for when failure is one
+// waiting cures, or nil when the failure is permanent or a transient failure
+// has outlasted factoryTransientWindow.
+func (c *FactoryController) forgeFailureWait(item FactoryItem, failure error, class factoryObserveClass, until time.Time) *factoryForgeWait {
+	if failure == nil {
+		return nil
+	}
+	switch class {
+	case observeRateLimited:
+		return &factoryForgeWait{Until: until, Cause: failure}
+	case observeCancelled:
+		return &factoryForgeWait{Cause: failure}
+	case observeTransient:
+		now := c.now()
+		c.obsMu.Lock()
+		c.noteObserveOutcomeLocked(item.ID, failure, class, until, now)
+		f := c.obs.failing[item.ID]
+		expired := f != nil && now.Sub(f.since) >= factoryTransientWindow
+		c.obsMu.Unlock()
+		if expired {
+			return nil
+		}
+		return &factoryForgeWait{Cause: failure}
+	}
+	return nil
 }
 
 // factorySeedDidNotRun reports a clean checkout still at the approved base,
@@ -1446,6 +1654,30 @@ func factoryNoEffectInFlight(item FactoryItem) bool {
 	return true
 }
 
+// settleRunningEffect clears a recovery decision from an item whose step this
+// process is running, and puts it back in the state the step runs in. A
+// person's own decision stands: the step settling is the factory's work and
+// never clears it.
+func (c *FactoryController) settleRunningEffect(item FactoryItem, e FactoryEffect) (FactoryItem, error) {
+	if item.Decision != nil && item.Decision.Kind != "recovery" {
+		return item, nil
+	}
+	want := factoryStateAfterRecovery(e)
+	clearDecision := item.Decision != nil && item.Decision.Kind == "recovery"
+	if !clearDecision && item.State == want {
+		return item, nil
+	}
+	return c.internalUpdate(item, "running_step", func(dst *FactoryItem) error {
+		if dst.Decision != nil && dst.Decision.Kind == "recovery" {
+			dst.Decision = nil
+		}
+		if dst.Decision == nil {
+			dst.State = want
+		}
+		return nil
+	})
+}
+
 func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, attest bool, reason string) (FactoryItem, error) {
 	if factoryHeld(item) && item.State != "stopping" {
 		// A held item starts nothing and raises no recovery decision: an
@@ -1453,6 +1685,13 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 		// settled when the hold is released (H2). A stop already recorded
 		// still settles below, so a held stopping item is never wedged.
 		return item, nil
+	}
+	if e := factoryLastEffect(item); e != nil && e.Status == "dispatched" && c.executing(e.ID) && item.State != "stopping" {
+		// This process is running the step now, so nothing about it is
+		// unconfirmed: it settles by itself. A recovery decision the item
+		// already carried is cleared and the item takes the state its step
+		// runs in.
+		return c.settleRunningEffect(item, *e)
 	}
 	for _, w := range item.Workers {
 		if w.Parked {
@@ -1470,6 +1709,13 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 	obs, observeErr := c.effects.Observe(ctx, item)
 	if observeErr != nil {
 		obs.Error = observeErr.Error()
+	}
+	failure := factoryObservationFailure(obs, observeErr)
+	class, until := classifyObservationFailure(ctx, failure, c.now())
+	if class == observeRateLimited {
+		c.obsMu.Lock()
+		c.noteForgeRateLimitLocked(item.ID, until, failure)
+		c.obsMu.Unlock()
 	}
 	if len(item.Effects) > 0 {
 		e := item.Effects[len(item.Effects)-1]
@@ -1672,6 +1918,9 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 					return next, err
 				}
 			}
+			if wait := c.forgeFailureWait(item, failure, class, until); wait != nil {
+				return item, wait
+			}
 			return c.internalUpdate(item, "recovering", func(dst *FactoryItem) error {
 				stopping := dst.State == "stopping"
 				msg := fmt.Sprintf("%s outcome or worker ownership unconfirmed", e.Kind)
@@ -1713,6 +1962,9 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 		}
 	}
 	if item.State == "stopping" && !recoveryStopConfirmed(item, obs) {
+		if wait := c.forgeFailureWait(item, failure, class, until); wait != nil {
+			return item, wait
+		}
 		return c.internalUpdate(item, "stop_wait", func(dst *FactoryItem) error {
 			factoryDecision(dst, "recovery", "waiting for turn and active work to stop", c.now())
 			dst.State = "stopping"
@@ -1761,6 +2013,9 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 					return c.attestSettledWorker(item, w, reason)
 				}
 			}
+			if wait := c.forgeFailureWait(item, failure, class, until); wait != nil {
+				return item, wait
+			}
 			return c.internalUpdate(item, "worker_unknown", func(dst *FactoryItem) error {
 				msg := "previous worker or detached work remains unconfirmed: " + w.AgentID
 				if refused != "" {
@@ -1783,6 +2038,9 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 			// so the observation error does not rewrite the decision and
 			// bump the version on every pass until a clean pass clears it.
 			return item, nil
+		}
+		if wait := c.forgeFailureWait(item, failure, class, until); wait != nil {
+			return item, wait
 		}
 		return c.internalUpdate(item, "observe_unknown", func(dst *FactoryItem) error {
 			factoryDecision(dst, "recovery", obs.Error, c.now())

@@ -84,6 +84,7 @@ void main() {
       'shareFor',
       'inspectorFor',
       'newProjectFor',
+      'removeProjectFor',
       'handoffFor',
       'draftsFor',
       'planHandoffFor',

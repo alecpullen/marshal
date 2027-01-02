@@ -303,41 +303,30 @@ Plans 1 and 4 implemented this decision.
 
 ## Rollout: Marshal on the home Gitea
 
-This is a runbook for a person, not factory plans. Do it after plans 1, 2 and
-5 merge:
-
-1. **Convert the repository** in Gitea from a pull mirror to a regular
-   repository, and turn on pull requests and Actions.
-2. **Mirror to GitHub.** Add a push mirror to GitHub, synced on every push,
-   with a fine-grained GitHub token that can write only this repository's
-   contents. Protect GitHub's `main` so only that token pushes. A pull
-   request opened on GitHub is then carried over by hand.
-3. **Runners on strix.**
-   - Register `act_runner` on strix, under its own user, with jobs in
-     rootless podman containers.
-   - Size its concurrency for the factory's lanes.
-   - Keep Go's module and build caches and Flutter's cache on the host,
-     mounted into jobs.
-4. **The workflow.**
-   - Gitea Actions reads `.github/workflows`. Check the workflow for actions
-     Gitea does not support.
-   - The artifact upload and download actions at v4 are the likely ones. If
-     needed, give Gitea a workflow of its own under `.gitea/workflows`.
-   - Keep the release workflow on GitHub. A tag mirrored there still
-     triggers it, so releases, Homebrew and `install.sh` do not change.
-5. **The factory.**
-   - Register the Gitea repository with `forge: gitea`, its API base and a
-     Gitea token credential.
-   - Set expected checks to the commit status contexts Gitea Actions reports
-     for the four required jobs.
-   - Point the drafts' configuration at it.
-   - Let items already on GitHub finish there first.
-
-The ci-speed plans (draft PR #357) still apply. Plans 1 and 2 change the
-workflow wherever it runs. Plans 3 and 4 are forge-neutral.
+The runbook for the runner, the trial, the switch and going back is
+[`home-gitea.md`](home-gitea.md). It is a procedure for a person, not factory
+plans, and nothing about the real repository changes until the trial passes.
 
 ## Open questions
 
 - **NearArc's Forgejo:** its version, its customizations, and whether its
   Actions API exposes jobs and logs. Plan 4's live run against it answers
   these before the rollout.
+
+## GitHub's hourly allowance
+
+- Unchanged GitHub API answers are free: the bridge asks for them with
+  `If-None-Match` and serves the remembered answer from memory when GitHub
+  answers 304. The scheduler's poll interval is unchanged; only calls that
+  would repeat the same answer stop counting against the allowance.
+- A rate limit met by the factory, during a restart's recovery as during an
+  ordinary pass, is waited out rather than turned into a question for a person.
+  Items waiting on it show `waitingOn: forge` and when Marshal checks again; a
+  person's *Check again* during the limit answers 409 with that time and
+  changes nothing.
+- After a rate limit is live, `gh api rate_limit` does not show the factory's
+  own use when the two sign in as different accounts. Read the daemon's log for
+  `forge rate limit` instead.
+- Decisions an older build left in `recovering` for a rate limit or outage
+  clear themselves once the forge answers, at most once in five minutes per
+  item and never while a pause is in force.

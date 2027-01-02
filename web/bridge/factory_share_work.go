@@ -74,7 +74,7 @@ func factoryShareRouteGroup(route FactoryProviderPoolRoute, settings FactoryHost
 // factoryShareRoutes reorders each run of neighbouring metered routes that
 // belong to one sharing group, best first. Every other route keeps its place.
 // last is the provider of the item's newest turn in the same role, or "".
-func factoryShareRoutes(planned []factoryPlannedRoute, settings FactoryHostSettings, room func(provider string) factoryProviderRoom, last string) []factoryPlannedRoute {
+func factoryShareRoutes(planned []factoryPlannedRoute, settings FactoryHostSettings, room func(provider, model string) factoryProviderRoom, last string) []factoryPlannedRoute {
 	out, _ := factoryShareOrder(planned, settings, room, last)
 	return out
 }
@@ -82,7 +82,7 @@ func factoryShareRoutes(planned []factoryPlannedRoute, settings FactoryHostSetti
 // factoryShareOrder is factoryShareRoutes, and also names the provider that
 // stayed first because it was within factoryShareStay of the best one, or ""
 // when no provider stayed by that rule.
-func factoryShareOrder(planned []factoryPlannedRoute, settings FactoryHostSettings, room func(provider string) factoryProviderRoom, last string) ([]factoryPlannedRoute, string) {
+func factoryShareOrder(planned []factoryPlannedRoute, settings FactoryHostSettings, room func(provider, model string) factoryProviderRoom, last string) ([]factoryPlannedRoute, string) {
 	out := make([]factoryPlannedRoute, len(planned))
 	copy(out, planned)
 	groupOf := factoryShareGroupOf(settings)
@@ -114,7 +114,7 @@ func factoryShareOrder(planned []factoryPlannedRoute, settings FactoryHostSettin
 // left first (G12). Equal ones keep the order they had. When last is in the run,
 // is known and not tight, and has more than nothing left within factoryShareStay
 // of the best one, it stays first (G15).
-func reorderShareRun(run []factoryPlannedRoute, room func(provider string) factoryProviderRoom, last string) string {
+func reorderShareRun(run []factoryPlannedRoute, room func(provider, model string) factoryProviderRoom, last string) string {
 	type shareEntry struct {
 		plan     factoryPlannedRoute
 		provider string
@@ -125,7 +125,7 @@ func reorderShareRun(run []factoryPlannedRoute, room func(provider string) facto
 		provider := factoryPoolRouteProfile(p.Route)
 		var r factoryProviderRoom
 		if room != nil {
-			r = room(provider)
+			r = room(provider, factoryPoolRouteModel(p.Route))
 		}
 		entries[n] = shareEntry{plan: p, provider: provider, room: r}
 	}
@@ -202,7 +202,7 @@ func factoryShareRunGroups(planned []factoryPlannedRoute, settings FactoryHostSe
 // the items whose running turns count against it, and the clock. The returned
 // function reads each provider at most once, so a health answer that asks about
 // the same provider for several rows reads its plan once.
-func (c *FactoryController) factoryProviderRoom(settings FactoryHostSettings, items []FactoryItem, now time.Time) func(provider string) factoryProviderRoom {
+func (c *FactoryController) factoryProviderRoom(settings FactoryHostSettings, items []FactoryItem, now time.Time) func(provider, model string) factoryProviderRoom {
 	seam := c.planUsageSeam()
 	reserved := factoryPoolReservedTurns(items)
 	percent := settings.ProviderSpillPercent
@@ -212,19 +212,20 @@ func (c *FactoryController) factoryProviderRoom(settings FactoryHostSettings, it
 	threshold := float64(percent) / 100
 	var mu sync.Mutex
 	cache := map[string]factoryProviderRoom{}
-	return func(provider string) factoryProviderRoom {
+	return func(provider, model string) factoryProviderRoom {
 		if provider == "" {
 			return factoryProviderRoom{}
 		}
+		key := provider + "\x00" + model
 		mu.Lock()
-		if r, ok := cache[provider]; ok {
+		if r, ok := cache[key]; ok {
 			mu.Unlock()
 			return r
 		}
 		mu.Unlock()
-		r := factoryProviderRoomOf(seam, provider, reserved[provider], threshold, now)
+		r := factoryProviderRoomOf(seam, provider, model, reserved[factoryProviderCapacityKey(provider, model)], threshold, now)
 		mu.Lock()
-		cache[provider] = r
+		cache[key] = r
 		mu.Unlock()
 		return r
 	}
@@ -234,7 +235,7 @@ func (c *FactoryController) factoryProviderRoom(settings FactoryHostSettings, it
 // ledger has one (whether or not the host holds turns to it, G12), else what is
 // left of the fullest of its windows (G16's comparison), less the cost of its
 // running turns (G13). Tight is another window at the spill percentage (G14).
-func factoryProviderRoomOf(seam factoryPlanUsage, provider string, running int, threshold float64, now time.Time) factoryProviderRoom {
+func factoryProviderRoomOf(seam factoryPlanUsage, provider, model string, running int, threshold float64, now time.Time) factoryProviderRoom {
 	if seam.reading == nil {
 		return factoryProviderRoom{}
 	}
@@ -242,11 +243,12 @@ func factoryProviderRoomOf(seam factoryPlanUsage, provider string, running int, 
 	if !fresh {
 		return factoryProviderRoom{}
 	}
+	usage = factoryUsageForModel(usage, model)
 	dayWindow := ""
 	known := false
 	left := 0.0
 	if seam.day != nil {
-		if day, ok := seam.day(provider); ok {
+		if day, ok := seam.day(provider, model); ok {
 			known = true
 			dayWindow = day.Window
 			if day.Room > 0 {

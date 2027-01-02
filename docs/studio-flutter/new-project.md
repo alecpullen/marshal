@@ -60,11 +60,22 @@ that the daemon registers; the Studio now asks the host to make one.
    *Connect a repository* stays in Settings → Connections, where its issue
    intake belongs. The new-agent entry with no project offers *Add a
    project* too.
+9. **Removed projects come first, one press from coming back** (remove-project
+   R7). When the host lists projects its people removed, the sheet draws
+   `Removed before` above the three ways, one row per project with its name,
+   what comes back — its work items, its threads and its settings, leaving out
+   a count that is zero — and `Add back`. Two removed projects with one name
+   also show their folders. `Or a new one` then names the three ways beneath.
+   Pressing a row adds that folder as *Existing folder* does, with the same
+   refusal shown in the same place, and opens its project page with the
+   notice `<name> is back, with its work and settings`. A host with nothing
+   removed draws only the three ways, as before.
 
 ## Contract
 
 `GET /api/projects/new` → `NewProjectOptions`: the host's `projectsDir`, with
-`~` resolved, and the creations it remembers, newest first.
+`~` resolved, the creations it remembers, newest first, and `removed`, the
+projects its people removed, newest first, each with what comes back.
 
 `POST /api/projects/new` with `NewProjectRequest`:
 

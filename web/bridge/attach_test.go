@@ -1587,3 +1587,37 @@ func TestEachChangeAnnouncesItsProject(t *testing.T) {
 		}
 	})
 }
+
+// TestAttachingToARemovedProjectDoesNotListIt: attaching in a terminal still
+// works after a project was removed, and the project is not listed again
+// (remove-project R6).
+func TestAttachingToARemovedProjectDoesNotListIt(t *testing.T) {
+	root := t.TempDir()
+	h := newAttachHarness(t)
+	if err := h.fleet.ws.AddProject(root); err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+	if err := h.fleet.ws.RemoveProject(root); err != nil {
+		t.Fatalf("RemoveProject: %v", err)
+	}
+
+	res := h.attach(http.MethodPost, root, "", true)
+	if res.status != http.StatusSwitchingProtocols {
+		t.Fatalf("attach = %d, want 101: %s", res.status, res.refusal(t))
+	}
+	defer res.conn.Close()
+	if h.fake(root) == nil {
+		t.Fatal("no project child was built for the removed root")
+	}
+
+	if got := h.fleet.ws.Projects(); len(got) != 0 {
+		t.Fatalf("attaching listed the removed project: %v", got)
+	}
+	rec := doReq(t, h.server, http.MethodGet, "/api/projects", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/projects = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), root) {
+		t.Fatalf("GET /api/projects names the removed root %s: %s", root, rec.Body.String())
+	}
+}

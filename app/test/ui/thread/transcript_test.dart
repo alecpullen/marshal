@@ -161,10 +161,12 @@ void main() {
 
     expect(find.byType(TurnPrompt), findsOneWidget);
     expect(find.text('Do the thing'), findsOneWidget);
-    // The agent's reply is the only narration here: thinking, a run event and
-    // a finished job are notices, not the agent talking to the person.
+    // The agent's reply is the only narration here: a run event and a finished
+    // job are notices, and thinking has its own line, not the agent talking to
+    // the person.
     expect(find.byType(Narration), findsOneWidget);
-    expect(find.byType(Notice), findsNWidgets(3));
+    expect(find.byType(Notice), findsNWidgets(2));
+    expect(find.byType(ThoughtLine), findsOneWidget);
     expect(find.text('Doing it now'), findsOneWidget);
     expect(find.byType(StepHeader), findsOneWidget);
     expect(find.text('Mapped the fixtures'), findsOneWidget);
@@ -786,7 +788,7 @@ void main() {
     view.dispose();
   });
 
-  testWidgets('thinking is a folded notice', (tester) async {
+  testWidgets('thinking is a line that opens', (tester) async {
     final store = StackStore.seeded(
       StackSnapshot(
         sessionID: 's-1',
@@ -810,14 +812,18 @@ void main() {
     final view = ThreadViewState()..density = Density.full;
     await pumpThread(tester, store: store, view: view);
 
-    // Thinking is not the agent's reply: it names itself and starts folded,
-    // so one quiet line is read and the rest waits behind Details.
+    // Thinking is not the agent's reply: it is one quiet line, and the rest
+    // waits behind it.
     expect(find.byType(Narration), findsNothing);
-    expect(find.byType(Notice), findsOneWidget);
-    expect(find.text('Thinking'), findsOneWidget);
-    expect(find.textContaining('The parser is the first stop.'), findsNothing);
+    expect(find.byType(Notice), findsNothing);
+    expect(find.byType(ThoughtLine), findsOneWidget);
+    expect(find.text('Thought'), findsOneWidget);
+    expect(
+      find.textContaining('The fixtures it reads matter more'),
+      findsNothing,
+    );
 
-    await tester.tap(find.text('Details'));
+    await tester.tap(find.text('Thought'));
     await tester.pumpAndSettle();
     expect(
       find.textContaining('The parser is the first stop.'),

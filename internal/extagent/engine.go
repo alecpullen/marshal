@@ -778,8 +778,16 @@ func (e *Engine) saveBinding(binding db.ExternalAgentSession) error {
 	return e.deps.Store.Save(binding)
 }
 
-// loadChoices reads the person's saved agent options once, from the store.
+// loadChoices reads the person's saved agent options once, from the store. It
+// holds choicesMu across the read, the normalisation and any save, so a
+// concurrent first load cannot land its save after a SetOption's and clobber
+// the new choice. Persisting the normalisation is best-effort: a read path
+// does not fail on a store write it never asked for, and the choice is kept in
+// memory under the agent's own id for this session and written on the next
+// save.
 func (e *Engine) loadChoices() error {
+	e.choicesMu.Lock()
+	defer e.choicesMu.Unlock()
 	e.mu.Lock()
 	if e.choicesRead {
 		e.mu.Unlock()
@@ -797,12 +805,106 @@ func (e *Engine) loadChoices() error {
 			choices = stored
 		}
 	}
+	if normalized, changed := normalizeChoiceIDs(e.knownOptions(), choices); changed {
+		if err := e.saveChoices(normalized); err != nil {
+			e.log.Debug("external agent: could not save the normalised options", "agent", e.deps.Name, "error", err)
+		}
+		choices = normalized
+	}
 
 	e.mu.Lock()
 	if !e.choicesRead {
 		e.choices = choices
 		e.choicesRead = true
 	}
+	e.mu.Unlock()
+	return nil
+}
+
+// knownOptions is the options known without loading the saved choices: the
+// live ones, or the remembered ones before the agent has run.
+func (e *Engine) knownOptions() []acpwire.AgentOption {
+	e.mu.Lock()
+	options := slices.Clone(e.options)
+	e.mu.Unlock()
+	if len(options) == 0 && e.deps.Seen != nil && e.deps.Resolve != nil {
+		if cfg, err := e.deps.Resolve(); err == nil {
+			options = e.deps.Seen.Get(e.deps.Name, cfg.Command, cfg.Args)
+		}
+	}
+	return options
+}
+
+// choiceOptionID is the option a choice is stored under: "effort" goes to the
+// agent's one thought_level option when the agent offers no option called
+// "effort". Every other id is itself.
+func choiceOptionID(options []acpwire.AgentOption, id string) string {
+	if id != "effort" {
+		return id
+	}
+	for _, option := range options {
+		if option.ID == "effort" {
+			return id
+		}
+	}
+	match, count := "", 0
+	for _, option := range options {
+		if option.Category == "thought_level" {
+			match = option.ID
+			count++
+		}
+	}
+	if count == 1 && match != "" {
+		return match
+	}
+	return id
+}
+
+// normalizeChoiceIDs moves a stored "effort" choice to the agent's own
+// thinking-level option id when the agent offers no "effort" option.
+func normalizeChoiceIDs(options []acpwire.AgentOption, choices map[string]string) (map[string]string, bool) {
+	if len(options) == 0 || len(choices) == 0 {
+		return choices, false
+	}
+	id := choiceOptionID(options, "effort")
+	if id == "effort" {
+		return choices, false
+	}
+	value, ok := choices["effort"]
+	if !ok {
+		return choices, false
+	}
+	normalized := make(map[string]string, len(choices))
+	for k, v := range choices {
+		if k == "effort" {
+			continue
+		}
+		normalized[k] = v
+	}
+	if _, exists := normalized[id]; !exists {
+		normalized[id] = value
+	}
+	return normalized, true
+}
+
+// normalizeStoredChoices moves a saved "effort" choice to the agent's own
+// thinking-level option id, saving it under the agent's id.
+func (e *Engine) normalizeStoredChoices(options []acpwire.AgentOption) error {
+	e.choicesMu.Lock()
+	defer e.choicesMu.Unlock()
+	e.mu.Lock()
+	current := e.copyChoicesLocked()
+	e.mu.Unlock()
+	normalized, changed := normalizeChoiceIDs(options, current)
+	if !changed {
+		return nil
+	}
+	if err := e.saveChoices(normalized); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.choices = normalized
+	e.choicesRead = true
 	e.mu.Unlock()
 	return nil
 }
@@ -861,6 +963,8 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 	defer e.choicesMu.Unlock()
 
 	offered, choices := e.offeredNow()
+	requestedID := id
+	id = choiceOptionID(offered, id)
 	var option *acpwire.AgentOption
 	for i := range offered {
 		if offered[i].ID == id {
@@ -870,7 +974,7 @@ func (e *Engine) SetOption(id, value string) ([]acpwire.AgentOption, error) {
 	}
 	if option == nil {
 		return nil, &session.OptionRefusal{
-			Message: fmt.Sprintf("%s does not offer an option %q", e.optionTitleNow(), id),
+			Message: fmt.Sprintf("%s does not offer an option %q", e.optionTitleNow(), requestedID),
 		}
 	}
 	known := false
@@ -1163,6 +1267,9 @@ func (e *Engine) applyOptions(ctx context.Context) error {
 	// dropped. An agent that has said nothing about its options yet (an answer
 	// that carried only the mode, say) keeps the choices: silence about the
 	// agent options is not the agent withdrawing them.
+	if err := e.normalizeStoredChoices(options); err != nil {
+		return err
+	}
 	dropped, err := e.dropUnoffered(options)
 	if err != nil {
 		return err
@@ -1413,7 +1520,7 @@ func (e *Engine) prompt(ctx context.Context, text string) promptEnd {
 
 	select {
 	case got := <-answered:
-		outcome, notice, err := e.endOfTurn(got.answer.StopReason, got.err, stderr)
+		outcome, notice, err := e.endOfTurn(ctx, got.answer.StopReason, got.err, stderr)
 		return promptEnd{outcome: outcome, notice: notice, err: err, usage: got.answer.Usage}
 	case name := <-stopCh:
 		// A limited turn used a tool that is not Marshal's: the turn is
@@ -1452,9 +1559,9 @@ func (e *Engine) prompt(ctx context.Context, text string) promptEnd {
 }
 
 // endOfTurn reads the answer to a prompt that was not cancelled.
-func (e *Engine) endOfTurn(stop string, err error, stderr func() string) (turnOutcome, string, error) {
+func (e *Engine) endOfTurn(ctx context.Context, stop string, err error, stderr func() string) (turnOutcome, string, error) {
 	if err != nil {
-		return e.lostTurn(err, stderr)
+		return e.lostTurn(ctx, err, stderr)
 	}
 	switch stop {
 	case "end_turn", "":
@@ -1473,13 +1580,17 @@ func (e *Engine) endOfTurn(stop string, err error, stderr func() string) (turnOu
 // lostTurn is a turn that did not end: either the agent answered with an error
 // (it is a failed turn, in the agent's own words) or the connection ended (the
 // turn's outcome is unknown).
-func (e *Engine) lostTurn(err error, stderr func() string) (turnOutcome, string, error) {
+func (e *Engine) lostTurn(ctx context.Context, err error, stderr func() string) (turnOutcome, string, error) {
 	if errors.Is(err, ErrSignIn) {
 		// The agent's user has to sign in to it, or its key has to be set
 		// again: either is done outside Marshal, so the connection is dropped
 		// and the next turn starts a process that reads what changed.
 		e.closeConn()
 		return turnLost, "", err
+	}
+	if limit := e.antigravityLimit(ctx, err); limit != nil {
+		limit.Limit.Agent = e.deps.Name
+		return turnLost, "", limit
 	}
 	if limit := limitOf(err, e.now, e.titleNow, e.modelOptionValue); limit != nil {
 		// The agent's account or service refused the turn for now: the agent

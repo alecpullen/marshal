@@ -15,6 +15,7 @@ import '../../model/marshal_access_model.dart';
 import '../../model/marshal_activity.dart' show MarshalAuditSource;
 import '../../model/marshal_model.dart';
 import '../../model/new_project_model.dart';
+import '../../model/remove_project_model.dart';
 import '../../model/new_work_model.dart';
 import '../../model/overview_model.dart' show FleetAudit, FleetUsage;
 import '../../model/parked_transcript_store.dart';
@@ -162,6 +163,7 @@ class ComposeServices {
     this.agentOptionsFor,
     this.newWorkFor,
     this.newProjectFor,
+    this.removeProjectFor,
     this.memory,
   });
 
@@ -170,6 +172,10 @@ class ComposeServices {
   final AgentOptionsModel Function(model.ThreadRef thread)? agentOptionsFor;
   final NewWorkModel Function(String host, String project)? newWorkFor;
   final NewProjectModel Function(String host)? newProjectFor;
+
+  /// Builds one project's removal model on the host that holds it. Null leaves
+  /// the Studio with no way to remove a project.
+  final RemoveProjectModel Function(String host, String root)? removeProjectFor;
   final ProjectMemory? memory;
 }
 

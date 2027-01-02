@@ -197,6 +197,14 @@ type MCPProjectIdentity struct {
 	Root string `json:"root"` // server-only canonical registered root
 }
 
+// removedProject is what AddProject restores. It is server-only.
+type removedProject struct {
+	Root      string           `json:"root"`
+	ID        string           `json:"id"`
+	Settings  *ProjectSettings `json:"settings,omitempty"`
+	RemovedAt time.Time        `json:"removedAt"`
+}
+
 // projectIDBytes is the entropy in a project ID: 128 bits, hex encoded, so
 // one project's ID cannot be guessed from another's.
 const projectIDBytes = 16
@@ -403,6 +411,10 @@ type workspaceFile struct {
 	PullAsks []contract.PullAsk `json:"pullAsks,omitempty"`
 	// Pinned are the project roots the local daemon keeps running (P4 D9).
 	Pinned []string `json:"pinned,omitempty"`
+	// RemovedProjects are the projects a person removed, kept so adding one
+	// back restores its id and settings (remove-project R7). Optional: a file
+	// written before they existed loads with none.
+	RemovedProjects []removedProject `json:"removedProjects,omitempty"`
 }
 
 // WatchRule is what the bridge does when a Studio watch fires.
@@ -511,6 +523,8 @@ type Workspace struct {
 	// project.
 	spawnClaims map[string]SpawnRequestClaim
 	pinned      []string
+	// removedProjects maps a removed root to what adding it back restores.
+	removedProjects map[string]removedProject
 }
 
 func NewWorkspace(path string) *Workspace {
@@ -534,6 +548,7 @@ func NewWorkspace(path string) *Workspace {
 		pulls:             make(map[string]contract.PullRecord),
 		pullAsks:          make(map[string]contract.PullAsk),
 		spawnClaims:       make(map[string]SpawnRequestClaim),
+		removedProjects:   make(map[string]removedProject),
 	}
 }
 
@@ -668,6 +683,34 @@ func (w *Workspace) Load() (string, error) {
 			continue
 		}
 		w.projectIdentities[id.Root] = id
+	}
+	// A root that is both listed and removed is listed: removal no longer
+	// hides it, so the removal record is stale and dropped. Roots are
+	// compared cleaned, because a listed project may carry a spelling a
+	// person or a terminal wrote differently from its removal record.
+	listedRoots := make(map[string]bool, len(w.projects))
+	for _, root := range w.projects {
+		listedRoots[filepath.Clean(root)] = true
+	}
+	w.removedProjects = make(map[string]removedProject, len(f.RemovedProjects))
+	removedKeys := make(map[string]string, len(f.RemovedProjects))
+	for _, rp := range f.RemovedProjects {
+		if rp.Root == "" {
+			continue
+		}
+		clean := filepath.Clean(rp.Root)
+		if listedRoots[clean] {
+			continue
+		}
+		if prevKey, ok := removedKeys[clean]; ok {
+			// Two records for the same folder: keep the newest removal.
+			if prev := w.removedProjects[prevKey]; !rp.RemovedAt.After(prev.RemovedAt) {
+				continue
+			}
+			delete(w.removedProjects, prevKey)
+		}
+		w.removedProjects[rp.Root] = rp
+		removedKeys[clean] = rp.Root
 	}
 	// Every registered project has an ID, and no unregistered one does. A
 	// first run on an older file mints what is missing and writes it before
@@ -932,6 +975,17 @@ func (w *Workspace) save() error {
 		}
 		return f.SpawnClaims[i].RequestID < f.SpawnClaims[j].RequestID
 	})
+	for _, rp := range w.removedProjects {
+		f.RemovedProjects = append(f.RemovedProjects, rp)
+	}
+	// Removed projects are written newest first, with the root breaking ties
+	// so an unchanged collection writes the same bytes on every save.
+	sort.Slice(f.RemovedProjects, func(i, j int) bool {
+		if !f.RemovedProjects[i].RemovedAt.Equal(f.RemovedProjects[j].RemovedAt) {
+			return f.RemovedProjects[i].RemovedAt.After(f.RemovedProjects[j].RemovedAt)
+		}
+		return f.RemovedProjects[i].Root < f.RemovedProjects[j].Root
+	})
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode workspace: %w", err)
@@ -982,17 +1036,73 @@ func (w *Workspace) AddProject(root string) error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.addProjectLocked(root)
+}
+
+// removedProjectKeyLocked finds the removed record for root, comparing roots
+// cleaned: a removal records the workspace's spelling, while a project may be
+// added back through a spelling a client or folder chooser wrote differently.
+func (w *Workspace) removedProjectKeyLocked(root string) (string, bool) {
+	clean := filepath.Clean(root)
+	for key := range w.removedProjects {
+		if filepath.Clean(key) == clean {
+			return key, true
+		}
+	}
+	return "", false
+}
+
+func (w *Workspace) addProjectLocked(root string) error {
 	registered := false
+	cleanRoot := filepath.Clean(root)
 	for _, p := range w.projects {
 		// Registering a project again keeps the ID it already has: the
-		// grant an operator wrote against it must survive a re-add.
-		if p == root {
+		// grant an operator wrote against it must survive a re-add. Roots
+		// are compared cleaned, and an existing spelling is kept so the
+		// project's identity and settings stay attached to it.
+		if filepath.Clean(p) == cleanRoot {
 			registered = true
+			if p != root {
+				root = p
+			}
 			break
 		}
 	}
 	if !registered {
 		w.projects = append(w.projects, root)
+	}
+	// Adding a removed project back restores the id and settings it was
+	// removed with (remove-project R7). Grants are not restored:
+	// revokeProjectGrantsLocked dropped them for good.
+	if removedKey, removed := w.removedProjectKeyLocked(root); removed {
+		rec := w.removedProjects[removedKey]
+		delete(w.removedProjects, removedKey)
+		prevID, hadID := w.projectIdentities[root]
+		prevSettings, hadSettings := w.projectSettings[root]
+		if !hadID && rec.ID != "" {
+			w.projectIdentities[root] = MCPProjectIdentity{ID: rec.ID, Root: root}
+		}
+		if rec.Settings != nil && !hadSettings {
+			w.projectSettings[root] = *rec.Settings
+		}
+		if err := w.save(); err != nil {
+			w.removedProjects[removedKey] = rec
+			if hadID {
+				w.projectIdentities[root] = prevID
+			} else {
+				delete(w.projectIdentities, root)
+			}
+			if hadSettings {
+				w.projectSettings[root] = prevSettings
+			} else {
+				delete(w.projectSettings, root)
+			}
+			if !registered {
+				w.projects = w.projects[: len(w.projects)-1 : len(w.projects)-1]
+			}
+			return err
+		}
+		return nil
 	}
 	if _, ok := w.projectIdentities[root]; ok {
 		return w.save()
@@ -1019,21 +1129,110 @@ func (w *Workspace) AddProject(root string) error {
 	return nil
 }
 
-func (w *Workspace) RemoveProject(root string) error {
+// RegisterProject lists root as AddProject does, unless a person removed it.
+// A removed root stays removed: using its folder in a terminal must not list
+// it again (remove-project R6). Roots are compared cleaned, because a removal
+// records the workspace's spelling while a terminal attach or --cwd-root may
+// spell the folder differently.
+func (w *Workspace) RegisterProject(root string) error {
+	if !filepath.IsAbs(root) {
+		return w.AddProject(root)
+	}
+	root = filepath.Clean(root)
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	for removedRoot := range w.removedProjects {
+		if filepath.Clean(removedRoot) == root {
+			return nil
+		}
+	}
+	return w.addProjectLocked(root)
+}
+
+// ClearRemovedProjectRepo drops repoID from the stored settings of every
+// removed project, so adding one back does not point at a repository a
+// disconnect deleted (remove-project R7, R9).
+func (w *Workspace) ClearRemovedProjectRepo(repoID string) error {
+	if repoID == "" {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	changed := false
+	for root, rp := range w.removedProjects {
+		if rp.Settings == nil || rp.Settings.Intake.RepoID != repoID {
+			continue
+		}
+		cp := *rp.Settings
+		cp.Intake.RepoID = ""
+		rp.Settings = &cp
+		w.removedProjects[root] = rp
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return w.save()
+}
+
+// RemovedProjects are the projects a person removed, newest first.
+func (w *Workspace) RemovedProjects() []removedProject {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]removedProject, 0, len(w.removedProjects))
+	for _, rp := range w.removedProjects {
+		out = append(out, rp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].RemovedAt.Equal(out[j].RemovedAt) {
+			return out[i].RemovedAt.After(out[j].RemovedAt)
+		}
+		return out[i].Root < out[j].Root
+	})
+	return out
+}
+
+func (w *Workspace) RemoveProject(root string) error {
+	root = filepath.Clean(root)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// Use the spelling the project is listed with, so its identity, settings,
+	// agents and grants are the ones dropped.
+	for _, p := range w.projects {
+		if filepath.Clean(p) == root {
+			root = p
+			break
+		}
+	}
 	for _, a := range w.agents {
 		if a.Project == root && a.FactoryItemID != "" {
 			return fmt.Errorf("%w: factory worker %s must be removed through its work item before project deletion", ErrFactoryConflict, a.ID)
 		}
 	}
+	listed := false
 	kept := w.projects[:0:0]
 	for _, p := range w.projects {
 		if p != root {
 			kept = append(kept, p)
+		} else {
+			listed = true
 		}
 	}
 	w.projects = kept
+	if listed {
+		// Keep enough to restore the project when it is added back: the
+		// root, its id and its settings. Grants are revoked for good and
+		// are not recorded (remove-project R7, R8).
+		rec := removedProject{Root: root, RemovedAt: time.Now().UTC()}
+		if id, ok := w.projectIdentities[root]; ok {
+			rec.ID = id.ID
+		}
+		if ps, ok := w.projectSettings[root]; ok {
+			cp := ps
+			rec.Settings = &cp
+		}
+		w.removedProjects[root] = rec
+	}
 	for id, a := range w.agents {
 		if a.Project == root {
 			delete(w.agents, id)
@@ -1043,7 +1242,8 @@ func (w *Workspace) RemoveProject(root string) error {
 	delete(w.projectSettings, root)
 	// The identity goes with the registration, and every grant naming it
 	// goes in the same save: an ID that no longer resolves must not keep
-	// authority alive, and re-registering the project mints a fresh one.
+	// authority alive. The removed record keeps the ID for adding it back,
+	// but grants are revoked for good and are not restored.
 	if identity, ok := w.projectIdentities[root]; ok {
 		delete(w.projectIdentities, root)
 		w.revokeProjectGrantsLocked(identity.ID)

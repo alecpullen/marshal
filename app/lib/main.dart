@@ -60,6 +60,7 @@ import 'src/model/network_model.dart';
 import 'src/model/queue_model.dart';
 import 'src/model/notifications_model.dart';
 import 'src/model/new_project_model.dart';
+import 'src/model/remove_project_model.dart';
 import 'src/model/new_work_model.dart';
 import 'src/model/parked_transcript_store.dart';
 import 'src/model/per_host.dart';
@@ -92,6 +93,7 @@ import 'src/model/talk_desk.dart';
 import 'src/model/thread_ref.dart' as threads;
 import 'src/model/disk_model.dart';
 import 'src/model/inference_model.dart';
+import 'src/model/model_choices.dart';
 import 'src/model/order_model.dart';
 import 'src/model/usage_model.dart';
 import 'src/model/watches_model.dart';
@@ -812,6 +814,10 @@ Future<void> main([List<String> args = const []]) async {
         clients: {for (final owner in hosts.hosts) owner.name: owner.client},
         host: host,
       ),
+      // Removing a project (docs/remove-project/feature-spec.md): one model
+      // for the host that holds it, over that host's own client.
+      removeProjectFor: (host, root) =>
+          RemoveProjectModel.forClient(_clientFor(hosts, host), root: root),
     ),
     marshal: MarshalServices(
       // Marshal's destination (agent-first Studio, task 5): one model per
@@ -2028,6 +2034,21 @@ class _Sections {
           order: models.order,
           host: host,
           state: state,
+          onOpenProject: (root) => _open?.call(
+            Place(
+              PlaceKind.project,
+              host: host,
+              id: root,
+              query: const {'tab': 'defaults'},
+            ),
+          ),
+          reachFor: (side, except) => models.factoryStore.defaultReach(
+            host,
+            side == OrderSide.builds
+                ? RouteRole.implementer
+                : RouteRole.reviewer,
+            except: except,
+          ),
         ),
         SettingsSectionKind.notifications: (state) =>
             NotificationsSection(model: models.notifications, state: state),
@@ -2162,7 +2183,7 @@ class _Settings {
     BridgeClient client, {
     required this.host,
     required this.store,
-    required FactoryStore factoryStore,
+    required this.factoryStore,
     required this.preferences,
     required HostRegistry registry,
     required UrlHosts urlHosts,
@@ -2276,6 +2297,9 @@ class _Settings {
   }
 
   final FleetStore store;
+
+  /// The factory store the *Who does the work* sheet counts live items in.
+  final FactoryStore factoryStore;
   final GeneralPreferences preferences;
   final HostsModel hosts;
 

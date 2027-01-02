@@ -1,9 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
+import 'package:marshal_app/src/model/age.dart' show spanOf;
 import 'package:marshal_app/src/model/marshal_watch_model.dart'
     show marshalUpdatePrefix;
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/transcript_reading.dart';
+import 'package:marshal_app/src/ui/kit/status_line.dart' show elapsedWords;
 
 import '../support/reading_fixtures.dart';
 
@@ -582,6 +584,375 @@ void main() {
     ]) {
       final store = readingStore(_restartSnapshot(prompt: prompt));
       expect(promptToRunAgain(store, 'turn:1'), isNull);
+    }
+  });
+
+  group('finished thinking', () {
+    StackSnapshot snapshot({
+      List<WireStep> steps = const [],
+      List<WireNode> extra = const [],
+      bool liveTurn = false,
+    }) {
+      final nodes = <WireNode>[
+        const WireNode(
+          id: 'msg:1',
+          kind: 'message',
+          parent: 'turn:1',
+          message: WireMessage(role: 'user', content: 'Check it.'),
+        ),
+        for (final (index, step) in steps.indexed)
+          WireNode(
+            id: 'step:${index + 1}',
+            kind: 'step',
+            parent: 'turn:1',
+            live: liveTurn && index == steps.length - 1,
+            step: step,
+          ),
+        ...extra,
+        if (!liveTurn)
+          const WireNode(
+            id: 'final:1',
+            kind: 'final',
+            parent: 'turn:1',
+            message: WireMessage(role: 'assistant', content: 'Done.'),
+          ),
+      ];
+      return StackSnapshot(
+        sessionID: 'sess-thoughts',
+        rev: 1,
+        roots: const ['turn:1'],
+        nodes: [
+          WireNode(
+            id: 'turn:1',
+            kind: 'turn',
+            children: [
+              for (final node in nodes)
+                if (node.parent == 'turn:1') node.id,
+            ],
+          ),
+          ...nodes,
+        ],
+      );
+    }
+
+    test('one thought says how long and how it began', () {
+      final store = readingStore(
+        snapshot(
+          steps: const [
+            WireStep(
+              headline: 'Reading the plan',
+              thoughts: [
+                WireThought(
+                  text: 'The parser is the first stop.',
+                  durationMs: 12000,
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      expect(thoughtsOf(store, 'turn:1'), [
+        (text: 'The parser is the first stop.', durationMs: 12000),
+      ]);
+      final view = ThreadViewState()..setOpen(workKey('turn:1'), true);
+      final entries = readingLayout(store, view, running: false).entries;
+      final line = _only(entries, ReadingKind.thoughts);
+      expect(line.id, thoughtsKey('turn:1'));
+      expect(line.words, 'Thought for 12s');
+      expect(line.open, isFalse);
+      expect(line.ids, contains('step:1'));
+      // Its step's thoughts are held by the line, so the step still has its
+      // own row and no other does.
+      expect(_rows(entries), contains('step step:1'));
+      expect(_rows(entries), isNot(contains('node step:1')));
+    });
+
+    test('several thoughts share one line and add up', () {
+      final store = readingStore(
+        snapshot(
+          steps: const [
+            WireStep(
+              headline: 'One',
+              thoughts: [
+                WireThought(text: 'First', durationMs: 10000),
+                WireThought(text: 'Second', durationMs: 10000),
+              ],
+            ),
+            WireStep(
+              headline: 'Two',
+              thoughts: [
+                WireThought(text: 'Third', durationMs: 25000),
+                WireThought(text: 'Fourth', durationMs: 25000),
+              ],
+            ),
+          ],
+        ),
+      );
+      expect(thoughtsOf(store, 'turn:1').length, 4);
+      expect(
+        thoughtWords(thoughtsOf(store, 'turn:1')),
+        'Thought 4 times · 1m 10s',
+      );
+      final view = ThreadViewState()..setOpen(workKey('turn:1'), true);
+      final entries = readingLayout(store, view, running: false).entries;
+      expect(
+        _only(entries, ReadingKind.thoughts).words,
+        'Thought 4 times · 1m 10s',
+      );
+    });
+
+    test('a thought without a duration names no time', () {
+      final store = readingStore(
+        snapshot(
+          steps: const [
+            WireStep(
+              headline: 'Thinking',
+              thoughts: [WireThought(text: 'Just a thought.')],
+            ),
+          ],
+        ),
+      );
+      expect(thoughtsOf(store, 'turn:1'), [
+        (text: 'Just a thought.', durationMs: 0),
+      ]);
+      expect(thoughtWords(thoughtsOf(store, 'turn:1')), 'Thought');
+      expect(
+        thoughtWords(const [
+          (text: 'a', durationMs: 0),
+          (text: 'b', durationMs: 0),
+        ]),
+        'Thought 2 times',
+      );
+    });
+
+    test('a sub-second thought names no time of zero', () {
+      expect(
+        thoughtWords(const [(text: 'Quick.', durationMs: 400)]),
+        'Thought',
+      );
+      expect(
+        thoughtWords(const [
+          (text: 'a', durationMs: 400),
+          (text: 'b', durationMs: 300),
+        ]),
+        'Thought 2 times',
+      );
+      expect(
+        thoughtWords(const [(text: 'A second.', durationMs: 1100)]),
+        'Thought for 1s',
+      );
+    });
+
+    test('blank thoughts are left out', () {
+      final store = readingStore(
+        snapshot(
+          steps: const [
+            WireStep(
+              headline: 'Thinking',
+              thoughts: [
+                WireThought(text: '   '),
+                WireThought(text: '\n'),
+              ],
+            ),
+            WireStep(
+              headline: 'Also thinking',
+              thoughts: [WireThought(text: 'A real one.', durationMs: 5000)],
+            ),
+          ],
+        ),
+      );
+      expect(thoughtsOf(store, 'turn:1').map((t) => t.text), ['A real one.']);
+      final view = ThreadViewState()..setOpen(workKey('turn:1'), true);
+      final entries = readingLayout(store, view, running: false).entries;
+      expect(_only(entries, ReadingKind.thoughts).words, 'Thought for 5s');
+
+      final blank = readingStore(
+        snapshot(
+          steps: const [
+            WireStep(
+              headline: 'Thinking',
+              thoughts: [WireThought(text: '   ')],
+            ),
+          ],
+        ),
+      );
+      final blankEntries = readingLayout(
+        blank,
+        ThreadViewState()..setOpen(workKey('turn:1'), true),
+        running: false,
+      ).entries;
+      expect(blankEntries.any((e) => e.kind == ReadingKind.thoughts), isFalse);
+    });
+
+    test('the line stands directly above the current step', () {
+      final store = readingStore(
+        snapshot(
+          liveTurn: true,
+          steps: const [
+            WireStep(
+              headline: 'Reading the plan',
+              thoughts: [WireThought(text: 'It began here.', durationMs: 4000)],
+            ),
+            WireStep(headline: 'Checking the change'),
+          ],
+        ),
+      );
+      final entries = readingLayout(
+        store,
+        ThreadViewState(),
+        running: true,
+      ).entries;
+      final rows = _rows(entries);
+      final line = rows.indexOf('thoughts thoughts:turn:1');
+      expect(line, greaterThan(0));
+      expect(rows[line + 1], 'current step:2');
+      expect(_only(entries, ReadingKind.thoughts).words, 'Thought for 4s');
+    });
+
+    test('in a finished turn it is the first row of the work, and closed '
+        'with it', () {
+      final store = readingStore(
+        snapshot(
+          steps: const [
+            WireStep(
+              headline: 'Reading the plan',
+              thoughts: [WireThought(text: 'It began here.', durationMs: 4000)],
+            ),
+          ],
+        ),
+      );
+      final closed = readingLayout(
+        store,
+        ThreadViewState(),
+        running: false,
+      ).entries;
+      expect(closed.any((e) => e.kind == ReadingKind.thoughts), isFalse);
+      expect(_rows(closed), [
+        'prompt msg:1',
+        'workLine work:turn:1',
+        'answer final:1',
+      ]);
+
+      final open = readingLayout(
+        store,
+        ThreadViewState()..setOpen(workKey('turn:1'), true),
+        running: false,
+      ).entries;
+      expect(_rows(open).sublist(0, 3), [
+        'prompt msg:1',
+        'workLine work:turn:1',
+        'thoughts thoughts:turn:1',
+      ]);
+      expect(_only(open, ReadingKind.thoughts).open, isFalse);
+
+      final shown = readingLayout(
+        store,
+        ThreadViewState()
+          ..setOpen(workKey('turn:1'), true)
+          ..setOpen(thoughtsKey('turn:1'), true),
+        running: false,
+      ).entries;
+      expect(_only(shown, ReadingKind.thoughts).open, isTrue);
+    });
+
+    test('the live thought is not among the finished ones', () {
+      final store = readingStore(
+        snapshot(
+          liveTurn: true,
+          steps: const [
+            WireStep(
+              headline: 'Reading the plan',
+              thoughts: [
+                WireThought(text: 'A finished one.', durationMs: 3000),
+              ],
+            ),
+          ],
+          extra: const [
+            WireNode(
+              id: 'think:live',
+              kind: 'thinking',
+              parent: 'turn:1',
+              live: true,
+              thinking: WireThinking(text: 'Still going.', startedAt: 1000),
+            ),
+          ],
+        ),
+      );
+      expect(thoughtsOf(store, 'turn:1').map((t) => t.text), [
+        'A finished one.',
+      ]);
+      final entries = readingLayout(
+        store,
+        ThreadViewState(),
+        running: true,
+        runningBelow: true,
+      ).entries;
+      final line = _only(entries, ReadingKind.thoughts);
+      expect(line.ids, isNot(contains('think:live')));
+      expect(_rows(entries), isNot(contains('node think:live')));
+    });
+
+    test('without a status line the live thought keeps its row', () {
+      final store = readingStore(
+        snapshot(
+          liveTurn: true,
+          steps: const [
+            WireStep(
+              headline: 'Reading the plan',
+              thoughts: [
+                WireThought(text: 'A finished one.', durationMs: 3000),
+              ],
+            ),
+          ],
+          extra: const [
+            WireNode(
+              id: 'think:live',
+              kind: 'thinking',
+              parent: 'turn:1',
+              live: true,
+              thinking: WireThinking(text: 'Still going.', startedAt: 1000),
+            ),
+          ],
+        ),
+      );
+      final entries = readingLayout(
+        store,
+        ThreadViewState(),
+        running: true,
+        runningBelow: false,
+      ).entries;
+      expect(_rows(entries).last, 'node think:live');
+      expect(_only(entries, ReadingKind.thoughts).ids, contains('step:1'));
+    });
+
+    test('a step that has only thoughts has no row of its own', () {
+      final store = readingStore(
+        snapshot(
+          steps: const [
+            WireStep(
+              headline: '',
+              thoughts: [WireThought(text: 'Only this.', durationMs: 2000)],
+            ),
+          ],
+        ),
+      );
+      final entries = readingLayout(
+        store,
+        ThreadViewState()..setOpen(workKey('turn:1'), true),
+        running: false,
+      ).entries;
+      expect(
+        entries.any((e) => e.kind == ReadingKind.step && e.id == 'step:1'),
+        isFalse,
+      );
+      expect(_only(entries, ReadingKind.thoughts).words, 'Thought for 2s');
+    });
+  });
+
+  test('the model and the kit say a span the same way', () {
+    for (final seconds in [0, 59, 65, 600, 3900]) {
+      final span = Duration(seconds: seconds);
+      expect(spanOf(span), elapsedWords(span), reason: '$seconds seconds');
     }
   });
 }

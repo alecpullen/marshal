@@ -69,10 +69,15 @@ func factoryPoolHasAgent(routes []FactoryProviderPoolRoute) bool {
 // its provider, and for an agent also the agent's model.
 func factoryPoolRoutePauses(route FactoryProviderPoolRoute) []string {
 	if agent, ok := factoryPoolAgentRoute(route); ok {
-		return []string{
+		model := agent.Options["model"]
+		pauses := []string{
 			factoryAgentProvider(agent.Agent, ""),
-			factoryAgentProvider(agent.Agent, agent.Options["model"]),
+			factoryAgentProvider(agent.Agent, model),
 		}
+		if group := factoryAgentGroupPauseName(agent.Agent, model); group != "" {
+			pauses = append(pauses, group)
+		}
+		return pauses
 	}
 	if profile := factoryPoolRouteProfile(route); profile != "" {
 		return []string{profile}

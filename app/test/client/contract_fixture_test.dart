@@ -115,6 +115,14 @@ final _codecs = <String, _Codec>{
   'ProjectCreation': (json) => ProjectCreation.fromJson(_object(json)).toJson(),
   'NewProjectOptions': (json) =>
       NewProjectOptions.fromJson(_object(json)).toJson(),
+  'RemovedProject': (json) => RemovedProject.fromJson(_object(json)).toJson(),
+  'ProjectRemovalItem': (json) =>
+      ProjectRemovalItem.fromJson(_object(json)).toJson(),
+  'ProjectRemovalRepo': (json) =>
+      ProjectRemovalRepo.fromJson(_object(json)).toJson(),
+  'ProjectRemoval': (json) => ProjectRemoval.fromJson(_object(json)).toJson(),
+  'RemoveProjectRequest': (json) =>
+      RemoveProjectRequest.fromJson(_object(json)).toJson(),
   // issues.json
   'RepoIssue': (json) => RepoIssue.fromJson(_object(json)).toJson(),
   // recipes.json

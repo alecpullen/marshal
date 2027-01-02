@@ -1,0 +1,62 @@
+# packaging/ci/Containerfile — the image a home Gitea Actions job runs in.
+#
+# GitHub's ubuntu-latest image carries tools a plain container has not; the
+# jobs in .github/workflows expect the same tools here. Nothing of Marshal's
+# own source, token or cache is baked in: the runner mounts the checkout for
+# each job.
+FROM docker.io/library/ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# What the jobs use and do not install themselves, plus what their apt-get
+# steps add so those steps find it already present.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        build-essential \
+        python3 \
+        python3-yaml \
+        shellcheck \
+        sudo \
+        unzip \
+        xz-utils \
+        zip \
+        jq \
+        procps \
+        file \
+        openssh-server \
+        brotli \
+        clang \
+        cmake \
+        ninja-build \
+        pkg-config \
+        libgtk-3-dev \
+        liblzma-dev \
+        xvfb \
+        libayatana-appindicator3-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Node 20 is what GitHub's JavaScript actions (checkout, setup-go, ...) run
+# on. The release is pinned with its SHA-256 so a rebuild gets the same bytes.
+RUN set -eu; \
+    node_version=v20.19.0; \
+    node_sha256=b4e336584d62abefad31baecff7af167268be9bb7dd11f1297112e6eed3ca0d5; \
+    curl -fsSL -o /tmp/node.tar.xz \
+      "https://nodejs.org/dist/$node_version/node-$node_version-linux-x64.tar.xz"; \
+    echo "$node_sha256  /tmp/node.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/node.tar.xz --strip-components=1 -C /usr/local; \
+    rm -f /tmp/node.tar.xz; \
+    node --version
+
+# sshd needs its privilege-separation directory; jobs run as `runner`, uid
+# 1001, because some Go tests check a file that cannot be read and root always
+# reads it.
+RUN mkdir -p /run/sshd \
+    && useradd --uid 1001 --create-home --shell /bin/bash runner \
+    && printf 'runner ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/runner \
+    && chmod 0440 /etc/sudoers.d/runner
+
+USER runner
+WORKDIR /home/runner

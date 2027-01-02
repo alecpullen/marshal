@@ -3,6 +3,7 @@ package extagent_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"marshal/internal/acpclient/rpc"
 	"marshal/internal/acpwire"
+	"marshal/internal/app/config"
 	"marshal/internal/extagent"
 	"marshal/internal/extagent/extagenttest"
 )
@@ -233,5 +235,156 @@ func TestALimitKeepsTheConnection(t *testing.T) {
 	}
 	if got := len(calls(f.agent, "session/new")); got != 1 {
 		t.Fatalf("%d sessions were opened, want 1", got)
+	}
+}
+
+// antigravityModelOptions offers two models of Antigravity's two quota groups.
+func antigravityModelOptions() []extagenttest.Option {
+	return []extagenttest.Option{{
+		ID: "model", Category: "model", Name: "Model", Current: "gemini-4-carbon",
+		Values: []extagenttest.OptionValue{
+			{Value: "gemini-4-carbon", Name: "Gemini 4 Carbon"},
+			{Value: "claude-sonnet-4", Name: "Claude Sonnet 4"},
+		},
+	}}
+}
+
+// setAntigravity configures the fixture as an Antigravity agent whose usage
+// program is the test binary linked as agy and prints the mode's payload.
+func setAntigravity(t *testing.T, f *fixture, mode string) {
+	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatalf("executable: %v", err)
+	}
+	linkDir := t.TempDir()
+	agy := filepath.Join(linkDir, "agy")
+	if err := os.Symlink(bin, agy); err != nil {
+		t.Skipf("cannot link the test binary as agy: %v", err)
+	}
+	f.setCfg(func(cfg *config.ExternalAgentConfig) {
+		cfg.Label = "Antigravity"
+		cfg.Command = agy
+		cfg.Dir = filepath.Join(t.TempDir(), "account")
+		cfg.Env = map[string]string{
+			"EXTAGENT_TEST_PROGRAM": "antigravityusage",
+			"EXTAGENT_USAGE_MODE":   mode,
+		}
+	})
+}
+
+func TestAFailedTurnAtTheLimitIsALimit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    string
+		model   string
+		resetAt string
+	}{
+		{name: "claude model, claude group used up", mode: "claude-limit", model: "claude-sonnet-4", resetAt: "2026-12-30T00:00:00Z"},
+		{name: "gemini model, gemini group used up", mode: "gemini-limit", model: "gemini-4-carbon", resetAt: "2026-12-29T03:08:43Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			setAntigravity(t, f, tc.mode)
+			f.agent.Options = antigravityModelOptions()
+			f.setChoice("model", tc.model)
+			f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+				return "end_turn", rpc.DataError(-32603, "you have reached your limit", nil)
+			}
+
+			err := f.run("go")
+			var limit *extagent.LimitError
+			if !errors.As(err, &limit) {
+				t.Fatalf("Run = %v, want a LimitError", err)
+			}
+			if !limit.Limit.Exhausted {
+				t.Error("the limit is not marked exhausted")
+			}
+			if limit.Limit.Model != tc.model {
+				t.Errorf("limit model = %q, want %q", limit.Limit.Model, tc.model)
+			}
+			if limit.Limit.ResetsAt != tc.resetAt {
+				t.Errorf("resetsAt = %q, want %q", limit.Limit.ResetsAt, tc.resetAt)
+			}
+			if limit.Limit.Agent != "claude-code" {
+				t.Errorf("limit agent = %q, want the configured name", limit.Limit.Agent)
+			}
+		})
+	}
+}
+
+func TestAFailedTurnWithRoomLeftStaysAFailure(t *testing.T) {
+	f := newFixture(t)
+	setAntigravity(t, f, "normal")
+	f.agent.Options = antigravityModelOptions()
+	f.setChoice("model", "claude-sonnet-4")
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		return "end_turn", rpc.DataError(-32603, "a transient failure", nil)
+	}
+
+	err := f.run("go")
+	var limit *extagent.LimitError
+	if errors.As(err, &limit) {
+		t.Fatalf("Run = %v, want the failure to stay as it was", err)
+	}
+	var coded *rpc.Error
+	if !errors.As(err, &coded) {
+		t.Fatalf("Run = %v, want the agent's coded error", err)
+	}
+}
+
+func TestUsageThatCannotBeReadLeavesTheFailure(t *testing.T) {
+	for _, mode := range []string{"notjson", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			setAntigravity(t, f, mode)
+			f.agent.Options = antigravityModelOptions()
+			f.setChoice("model", "gemini-4-carbon")
+			f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+				return "end_turn", rpc.DataError(-32603, "a failure", nil)
+			}
+
+			err := f.run("go")
+			var limit *extagent.LimitError
+			if errors.As(err, &limit) {
+				t.Fatalf("Run = %v, want no LimitError when usage cannot be read", err)
+			}
+			var coded *rpc.Error
+			if !errors.As(err, &coded) {
+				t.Fatalf("Run = %v, want the agent's coded error", err)
+			}
+		})
+	}
+}
+
+func TestClaudeInsideAntigravityDoesNotHoldGemini(t *testing.T) {
+	f := newFixture(t)
+	setAntigravity(t, f, "claude-limit")
+	f.agent.Options = antigravityModelOptions()
+	f.setChoice("model", "gemini-4-carbon")
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		return "end_turn", rpc.DataError(-32603, "some failure", nil)
+	}
+
+	err := f.run("go")
+	var limit *extagent.LimitError
+	if errors.As(err, &limit) {
+		t.Fatalf("Run = %v, want the Gemini turn not held by Claude's used-up window", err)
+	}
+}
+
+func TestGeminiInsideAntigravityDoesNotHoldClaude(t *testing.T) {
+	f := newFixture(t)
+	setAntigravity(t, f, "gemini-limit")
+	f.agent.Options = antigravityModelOptions()
+	f.setChoice("model", "claude-sonnet-4")
+	f.agent.Turn = func(turn *extagenttest.Turn, text string) (string, error) {
+		return "end_turn", rpc.DataError(-32603, "some failure", nil)
+	}
+
+	err := f.run("go")
+	var limit *extagent.LimitError
+	if errors.As(err, &limit) {
+		t.Fatalf("Run = %v, want the Claude turn not held by Gemini's used-up window", err)
 	}
 }

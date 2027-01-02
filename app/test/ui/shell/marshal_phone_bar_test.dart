@@ -184,30 +184,34 @@ void main() {
     expect(find.text('What should we build?'), findsOneWidget);
   });
 
-  testWidgets('the threads button opens the list, and back returns to factory '
-      'watch', (tester) async {
-    await open(tester);
+  testWidgets('the threads button opens the list', (tester) async {
+    await open(tester, place: const Place.marshal(host: 'local'));
 
     await tester.tap(find.byTooltip('Threads'));
     await settle(tester);
     expect(find.byType(TalkList), findsOneWidget);
     expect(find.text('Threads'), findsWidgets);
-
-    await tester.tap(find.byTooltip('Back'));
-    await settle(tester);
-    expect(find.byType(MarshalPlace), findsOneWidget);
+    expect(find.byTooltip('Back'), findsNothing);
   });
 
   testWidgets('the threads button counts the threads that wait', (
     tester,
   ) async {
-    await open(tester, threads: [thread(state: ThreadState.threadAsking)]);
+    await open(
+      tester,
+      place: const Place.marshal(host: 'local'),
+      threads: [thread(state: ThreadState.threadAsking)],
+    );
 
     expect(find.byTooltip('Threads · 1 waits for you'), findsOneWidget);
   });
 
   testWidgets('a wide window has neither button', (tester) async {
-    await open(tester, size: const Size(1440, 900));
+    await open(
+      tester,
+      place: const Place.marshal(host: 'local'),
+      size: const Size(1440, 900),
+    );
 
     expect(find.byTooltip('Threads'), findsNothing);
     expect(find.byTooltip('New thread'), findsNothing);
@@ -215,7 +219,11 @@ void main() {
 
   testWidgets('a window with no room for the list beside the page has '
       'Threads', (tester) async {
-    await open(tester, size: const Size(800, 900));
+    await open(
+      tester,
+      place: const Place.marshal(host: 'local'),
+      size: const Size(800, 900),
+    );
 
     expect(find.byType(MarshalPlace), findsOneWidget);
     expect(find.byType(TalkList), findsNothing);
@@ -224,7 +232,11 @@ void main() {
 
   testWidgets('a window with the navigation expanded has Threads when the '
       'list loses its room', (tester) async {
-    await open(tester, size: const Size(1200, 900));
+    await open(
+      tester,
+      place: const Place.marshal(host: 'local'),
+      size: const Size(1200, 900),
+    );
     expect(find.byType(TalkList), findsOneWidget);
     expect(find.byTooltip('Threads'), findsNothing);
 
@@ -238,7 +250,11 @@ void main() {
 
   testWidgets('at the width the list fits beside the page, only the list is '
       'offered', (tester) async {
-    await open(tester, size: const Size(1079, 900));
+    await open(
+      tester,
+      place: const Place.marshal(host: 'local'),
+      size: const Size(1079, 900),
+    );
 
     expect(find.byType(MarshalPlace), findsOneWidget);
     expect(find.byType(TalkList), findsOneWidget);
@@ -295,7 +311,13 @@ void main() {
   ]) {
     testWidgets('the Marshal bar fits at ${width.round()} and text '
         '×$scale', (tester) async {
-      await open(tester, size: Size(width, 844), scale: scale, usage: true);
+      await open(
+        tester,
+        place: const Place.marshal(host: 'local'),
+        size: Size(width, 844),
+        scale: scale,
+        usage: true,
+      );
       expect(tester.takeException(), isNull);
       expect(find.byType(MarshalPlace), findsOneWidget);
       expect(find.byType(GaugeButton), findsOneWidget);

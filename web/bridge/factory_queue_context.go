@@ -1103,6 +1103,11 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 	if i.Decision != nil {
 		return contract.FactoryWaitingPerson, i.Decision.CreatedAt
 	}
+	if c != nil {
+		if rec, ok := c.forgeWaitRecord(i.ID); ok {
+			return contract.FactoryWaitingForge, rec.since
+		}
+	}
 	// A plan change waiting for its authorization is the person's move
 	// whatever the item's work is doing: the workers keep the revision they
 	// were started under until it is authorized, so no step of theirs waits on

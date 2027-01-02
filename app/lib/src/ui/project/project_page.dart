@@ -9,6 +9,7 @@ import '../../model/place.dart' show automationsSections;
 import '../../model/project_friction_model.dart';
 import '../../model/project_model.dart';
 import '../../model/project_recall_model.dart';
+import '../../model/remove_project_model.dart';
 import '../../model/section_model.dart' show SaveState;
 import '../../model/thread_ref.dart' as threads;
 import '../../model/work_item_model.dart' show WorkItemView;
@@ -20,6 +21,7 @@ import 'defaults_tab.dart';
 import 'health_tab.dart';
 import 'project_friction_view.dart';
 import 'project_recall_view.dart';
+import 'remove_project_sheet.dart';
 import 'status.dart';
 
 /// One project's page (F6 decision 12): its work, its backlog, its
@@ -66,6 +68,10 @@ class ProjectPage extends StatefulWidget {
     this.hostLabel = 'local',
     this.recallFor,
     this.frictionFor,
+    this.removeProjectFor,
+    this.onRemoved,
+    this.onOpenWork,
+    this.removed = false,
   });
 
   final ProjectModel model;
@@ -150,6 +156,20 @@ class ProjectPage extends StatefulWidget {
   /// root. Null leaves "Review harness friction" out rather than opening a view
   /// that could not read.
   final ProjectFrictionModel Function(String host, String root)? frictionFor;
+
+  /// Builds one removal model for this project. Null leaves both ways to
+  /// remove it off the page.
+  final RemoveProjectModel Function()? removeProjectFor;
+
+  /// Told the project's name once it has been removed from this Studio.
+  final void Function(String name)? onRemoved;
+
+  /// Opens Work, offered when this project was removed elsewhere while its
+  /// page is open.
+  final VoidCallback? onOpenWork;
+
+  /// Whether this project is no longer listed in this Studio.
+  final bool removed;
 
   @override
   State<ProjectPage> createState() => _ProjectPageState();
@@ -253,6 +273,21 @@ class _ProjectPageState extends State<ProjectPage> {
   Widget build(BuildContext context) {
     final model = widget.model;
     final e = Ember.of(context);
+    if (widget.removed) {
+      return PageBody(
+        title: model.name,
+        subtitle: model.root,
+        width: PageWidth.full,
+        children: [
+          StateMessage.empty(
+            message: 'This project is no longer in this Studio.',
+            action: widget.onOpenWork == null
+                ? null
+                : StateAction('Work', onTap: widget.onOpenWork!),
+          ),
+        ],
+      );
+    }
     return PageBody(
       title: model.name,
       subtitle: model.root,
@@ -298,6 +333,9 @@ class _ProjectPageState extends State<ProjectPage> {
                     now: widget.now,
                     observedChecks: widget.observedChecks,
                     access: widget.access,
+                    onRemove: widget.removeProjectFor == null
+                        ? null
+                        : () => unawaited(_openRemoveSheet()),
                   ),
                   _ => HealthTab(
                     model: model,
@@ -334,6 +372,13 @@ class _ProjectPageState extends State<ProjectPage> {
     final phone =
         TopBarScope.maybeOf(context) != null &&
         MediaQuery.sizeOf(context).width < Layout.narrow;
+    final removeChoice = widget.removeProjectFor == null
+        ? null
+        : MenuChoice(
+            'Remove from Studio…',
+            'Takes it off every page, for everyone',
+            onSelect: () => unawaited(_openRemoveSheet()),
+          );
     final lookups = [
       if (widget.recallFor != null)
         MenuChoice(
@@ -347,24 +392,26 @@ class _ProjectPageState extends State<ProjectPage> {
           'Where the agents struggled here',
           onSelect: _openFriction,
         ),
+      ?removeChoice,
     ];
+    Widget ellipsis() => Menu(
+      icon: true,
+      wide: true,
+      alignEnd: true,
+      choices: phone ? lookups : [removeChoice!],
+      anchor: (context, toggle) =>
+          IconBtn(Glyphs.ellipsis, tooltip: 'Project actions', onTap: toggle),
+    );
     return [
       // Under the shell the bar has the one New, which starts work in this
       // project too.
       if (newWork != null && TopBarScope.maybeOf(context) == null)
         Btn.primary('New', icon: Glyphs.plus, onTap: newWork),
-      if (phone && lookups.isNotEmpty)
-        Menu(
-          icon: true,
-          wide: true,
-          alignEnd: true,
-          choices: lookups,
-          anchor: (context, toggle) => IconBtn(
-            Glyphs.ellipsis,
-            tooltip: 'Project actions',
-            onTap: toggle,
-          ),
-        ),
+      if (phone && lookups.isNotEmpty) ellipsis(),
+      // On a wide window the two lookups are buttons of their own, so the
+      // project actions' ••• carries what has no button there: removing the
+      // project, on every tab (plan task 3, step 2).
+      if (!phone && removeChoice != null) ellipsis(),
       if (!phone && widget.recallFor != null)
         Btn('Search past work', icon: Glyphs.search, onTap: _openRecall),
       if (!phone && widget.frictionFor != null)
@@ -376,6 +423,32 @@ class _ProjectPageState extends State<ProjectPage> {
           reason: model.dirty ? null : 'Nothing has changed',
         ),
     ];
+  }
+
+  /// Removes this project from the Studio after one confirmation. An unsaved
+  /// edit on *Defaults* is asked about first, with the shell's guard, so the
+  /// sheet never opens over an edit that was not settled.
+  Future<void> _openRemoveSheet() async {
+    final build = widget.removeProjectFor;
+    if (build == null) return;
+    final guard = widget.guard;
+    if (guard != null && !await guard.confirm(context)) return;
+    if (!mounted) return;
+    final removal = build();
+    await showRemoveProjectSheet(
+      context,
+      removal,
+      name: widget.model.name,
+      onOpenItem: (id) {
+        for (final item in widget.items) {
+          if (item.id != id) continue;
+          widget.onOpenItem?.call(item);
+          return;
+        }
+      },
+      onRemoved: () => widget.onRemoved?.call(widget.model.name),
+    );
+    removal.dispose();
   }
 
   /// Opens the read-only project Recall view under this page's host and

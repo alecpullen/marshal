@@ -7,10 +7,12 @@ import '../marshal/talk_page.dart';
 import '../scope/studio_scope.dart';
 import '../shell/shell.dart' show PlaceNavigation;
 
-/// The Marshal page (marshal-threads T11, T14): the list, beside the thread or
-/// Factory watch that is open. The bare place opens on Factory watch at every
-/// width; a window without room for both draws the list alone at
-/// [Place.threads], as a phone opens on it.
+/// The Marshal page (marshal-threads T11, marshal-page P1 to P5): the list,
+/// beside the thread, Factory watch or new thread that is open. A window
+/// without room for both draws the list alone at [Place.threads], as a phone
+/// opens on it. While the threads that decide what the bare place opens on are
+/// still being read, the place is [Place.threads] too, and the list stands
+/// beside the loading message where it has room.
 class TalkPlaceHost extends StatelessWidget {
   const TalkPlaceHost({
     super.key,
@@ -31,13 +33,6 @@ class TalkPlaceHost extends StatelessWidget {
   /// Factory watch, or an earlier conversation, as [Place] names it.
   final Widget Function(Place place) watch;
 
-  static bool _bare(Place place) =>
-      place.host == null &&
-      place.id == null &&
-      place.talk == null &&
-      place.draft == null &&
-      !place.threadList;
-
   @override
   Widget build(BuildContext context) {
     final services = StudioScope.of(context);
@@ -45,52 +40,50 @@ class TalkPlaceHost extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, box) {
         final split = SplitFrame.fits(box.maxWidth);
-        final bare = _bare(place);
         final threadsPage = place.threadList;
-        // The bare place always opens on Factory watch, and so does the list
-        // page where the list has room beside it.
-        final onWatch = bare || (threadsPage && split);
         final watchHost =
             place.host != null && place.talk == null && !threadsPage
             ? place.host!
             : navigation.host ?? store.hosts.firstOrNull?.name ?? '';
-        final shown = onWatch
-            ? Place.marshal(host: watchHost.isEmpty ? null : watchHost)
-            : place;
-        final list = TalkList(
-          desk: desk,
-          place: onWatch ? const Place.marshal() : place,
-          now: store.now,
-          watchHost: watchHost,
-          onOpen: navigation.go,
-          onWarm: services.fleet.warm,
-          watchedItems: services.factory.factory
-              ?.items(host: watchHost)
-              .where((i) => i.state != 'closed' && i.state != 'discarded')
-              .length,
-        );
-        final Widget open = switch (shown.talk) {
-          '' => NewTalkPage(desk: desk, onOpen: navigation.go),
-          final id? => TalkPage(
-            key: ValueKey('talk/${shown.host}/$id'),
+        final inbox = services.attention.inbox;
+        final list = ListenableBuilder(
+          listenable: inbox,
+          builder: (context, _) => TalkList(
             desk: desk,
-            host: shown.host,
-            id: id,
-            documents: shown.documents,
-            work: work,
-            onOpen: navigation.go,
-            asks: services.attention.inbox.asks,
-            onAnswer: services.attention.inbox.answer,
+            place: place,
             now: store.now,
+            watchHost: watchHost,
+            onOpen: navigation.go,
+            onWarm: services.fleet.warm,
+            asks: inbox.asks,
+            onAnswer: inbox.answer,
+            watchedItems: services.factory.factory
+                ?.items(host: watchHost)
+                .where((i) => i.state != 'closed' && i.state != 'discarded')
+                .length,
           ),
-          null => watch(shown),
-        };
-        // Another thread fades in, and so does the thread a new one's box
-        // becomes.
-        final page = FadeOnChange(on: (shown.talk, shown.id), child: open);
-        if (split) return SplitFrame(list: list, page: page);
-        if (bare) return page;
+        );
         if (threadsPage) {
+          // The list is the page on a phone. Where it stands beside what opens
+          // there, it opens on what the bare place opens on (marshal-page P1
+          // to P4); while those threads are still being read, it says so.
+          if (split) {
+            final replace = navigation.replace;
+            final next = replace == null ? null : desk.returning.destination();
+            if (replace != null && next != null) {
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => replace(next),
+              );
+              return const SizedBox.shrink();
+            }
+            return SplitFrame(
+              list: list,
+              page: const Padding(
+                padding: EdgeInsets.all(Layout.pageSide),
+                child: StateMessage.loading(),
+              ),
+            );
+          }
           final compact = MediaQuery.sizeOf(context).width < Layout.narrow;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -101,6 +94,26 @@ class TalkPlaceHost extends StatelessWidget {
             ],
           );
         }
+        final Widget open = switch (place.talk) {
+          '' => NewTalkPage(desk: desk, onOpen: navigation.go),
+          final id? => TalkPage(
+            key: ValueKey('talk/${place.host}/$id'),
+            desk: desk,
+            host: place.host,
+            id: id,
+            documents: place.documents,
+            work: work,
+            onOpen: navigation.go,
+            asks: services.attention.inbox.asks,
+            onAnswer: services.attention.inbox.answer,
+            now: store.now,
+          ),
+          null => watch(place),
+        };
+        // Another thread fades in, and so does the thread a new one's box
+        // becomes.
+        final page = FadeOnChange(on: (place.talk, place.id), child: open);
+        if (split) return SplitFrame(list: list, page: page);
         return page;
       },
     );

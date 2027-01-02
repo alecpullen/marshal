@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -301,9 +302,23 @@ func (s *Server) externalAgentsPut(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A client cannot name an owner: only the person this request is
+	// attributed to is saved as the owner of a personal agent it adds. The
+	// current entries are read under the same routing lock as the write, so a
+	// concurrent PUT cannot leave a personal entry unowned, and a read that
+	// fails refuses the write rather than adding it with no limit.
 	s.fleet.routingMu.Lock()
+	defer s.fleet.routingMu.Unlock()
+	delete(params, "owners")
+	owners, err := s.personalAgentOwners(r.Context(), params)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(owners) > 0 {
+		params["owners"] = owners
+	}
 	raw, err := s.fleet.controlCall(r.Context(), "config/set_external_agents", params, false)
-	s.fleet.routingMu.Unlock()
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -312,6 +327,72 @@ func (s *Server) externalAgentsPut(w http.ResponseWriter, r *http.Request) {
 	// that could hold what one holds.
 	s.fleet.auditf(AuditEvent{Event: AuditExternalAgentsChanged, OwnerID: DefaultOwnerID})
 	writeRaw(w, raw)
+}
+
+// personalAgentOwners answers, for each entry params adds, or makes a personal
+// agent's command, that is of a personal agent (one whose maker forbids sharing
+// a sign-in), the login of the person who asked for it, so the daemon can
+// limit it to them in the same write. An entry already a personal agent keeps
+// its ownership, because its owner may have turned the limit off. It answers
+// nil when the request names no person; a read of the current entries that
+// fails is that error.
+func (s *Server) personalAgentOwners(ctx context.Context, params map[string]any) (map[string]string, error) {
+	actor := requestActor(ctx)
+	if actor == nil || actor.Kind != ActorPerson || strings.TrimSpace(actor.Name) == "" {
+		return nil, nil
+	}
+	rawAgents, ok := params["agents"].(json.RawMessage)
+	if !ok || len(rawAgents) == 0 {
+		return nil, nil
+	}
+	var writes map[string]json.RawMessage
+	if err := json.Unmarshal(rawAgents, &writes); err != nil {
+		return nil, nil
+	}
+	raw, err := s.fleet.controlCall(ctx, "config/external_agents", map[string]any{}, false)
+	if err != nil {
+		var unsupported ErrUnsupported
+		if errors.As(err, &unsupported) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %v", ErrCoordinatorUnavailable, err)
+	}
+	var answer contract.ExternalAgents
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return nil, fmt.Errorf("%w: decode the external agents answer: %v", ErrCoordinatorUnavailable, err)
+	}
+	personalCommand := map[string]bool{}
+	for _, detected := range answer.Detected {
+		if detected.Personal {
+			personalCommand[filepath.Base(strings.TrimSpace(detected.Command))] = true
+		}
+	}
+	for _, entry := range answer.Agents {
+		if entry.Personal {
+			personalCommand[filepath.Base(strings.TrimSpace(entry.Command))] = true
+		}
+	}
+	owners := map[string]string{}
+	for name, rawWrite := range writes {
+		if strings.Contains(name, "@") || string(rawWrite) == "null" {
+			continue
+		}
+		var write struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(rawWrite, &write); err != nil {
+			continue
+		}
+		command := filepath.Base(strings.TrimSpace(write.Command))
+		if command == "" || command == "." || !personalCommand[command] {
+			continue
+		}
+		if existing, exists := answer.Agents[name]; exists && existing.Personal {
+			continue
+		}
+		owners[name] = actor.Name
+	}
+	return owners, nil
 }
 
 // externalAgentProbe answers POST /api/external-agents/probe: a name, or a

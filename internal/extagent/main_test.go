@@ -84,6 +84,8 @@ func runScript(script string) int {
 		sleepForever()
 	case "usage":
 		return runUsageScript(os.Getenv("EXTAGENT_USAGE_MODE"))
+	case "antigravityusage":
+		return runAntigravityUsageScript()
 	}
 	return 0
 }
@@ -132,6 +134,59 @@ func runUsageScript(mode string) int {
 	if mode == "linger" {
 		sleepForever()
 	}
+	return 0
+}
+
+// antigravityNormalUsagePayload is the body `agy usage --output-format json`
+// answered in the trial.
+const antigravityNormalUsagePayload = `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+ {"name":"Gemini Models","buckets":[
+  {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.977,"reset_time":"2027-01-04T22:08:43Z"},
+  {"id":"gemini-5h","window":"5h","remaining_fraction":0.936,"reset_time":"2026-12-29T03:08:43Z"}]},
+ {"name":"Claude and GPT models","buckets":[
+  {"id":"3p-weekly","window":"weekly","remaining_fraction":1},
+  {"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}}`
+
+// runAntigravityUsageScript is the fake agy program's half: it logs its
+// arguments and HOME when a test asked, and prints the usage body its mode
+// names.
+func runAntigravityUsageScript() int {
+	if path := os.Getenv("EXTAGENT_USAGE_ARGS_LOG"); path != "" {
+		_ = os.WriteFile(path, []byte(strings.Join(os.Args[1:], "\n")+"\n"), 0o600)
+	}
+	if path := os.Getenv("EXTAGENT_USAGE_HOME_LOG"); path != "" {
+		_ = os.WriteFile(path, []byte(os.Getenv("HOME")), 0o600)
+	}
+	payload := antigravityNormalUsagePayload
+	switch os.Getenv("EXTAGENT_USAGE_MODE") {
+	case "notjson":
+		payload = "not json"
+	case "empty":
+		payload = `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}`
+	case "gemini-limit":
+		payload = `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+		 {"name":"Gemini Models","buckets":[
+		  {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-30T00:00:00Z"},
+		  {"id":"gemini-5h","window":"5h","remaining_fraction":0,"reset_time":"2026-12-29T03:08:43Z"}]},
+		 {"name":"Claude and GPT models","buckets":[
+		  {"id":"3p-weekly","window":"weekly","remaining_fraction":1},
+		  {"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}}`
+	case "claude-limit":
+		payload = `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+		 {"name":"Gemini Models","buckets":[
+		  {"id":"gemini-weekly","window":"weekly","remaining_fraction":1},
+		  {"id":"gemini-5h","window":"5h","remaining_fraction":1}]},
+		 {"name":"Claude and GPT models","buckets":[
+		  {"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-30T00:00:00Z"},
+		  {"id":"3p-5h","window":"5h","remaining_fraction":0,"reset_time":"2026-12-29T03:08:43Z"}]}]}}}`
+	case "both-limit":
+		payload = `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+		 {"name":"Gemini Models","buckets":[
+		  {"id":"gemini-5h","window":"5h","remaining_fraction":0,"reset_time":"2026-12-29T03:08:43Z"}]},
+		 {"name":"Claude and GPT models","buckets":[
+		  {"id":"3p-5h","window":"5h","remaining_fraction":0,"reset_time":"2026-12-30T00:00:00Z"}]}]}}}`
+	}
+	fmt.Println(payload)
 	return 0
 }
 

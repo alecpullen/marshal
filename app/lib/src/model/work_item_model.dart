@@ -16,6 +16,8 @@ import 'merge_phase.dart';
 import 'stack_merge.dart';
 import 'merge_target.dart';
 import 'model_choices.dart';
+import 'model_group_model.dart' show poolWords;
+import 'model_words.dart';
 import 'plan_progress.dart' show PlanTaskStep, planTaskStepsOf;
 import 'provider_words.dart';
 import 'revision_model.dart' show PlanChangeView;
@@ -1168,6 +1170,17 @@ String workerIDOf(FactoryItem item) {
 Future<List<ModelChoice>> retryModelChoices(BridgeClient client) async {
   try {
     return modelChoicesOf(await client.models());
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// The host's external agents by name, sorted, for a route picker. A list
+/// that cannot be read is empty rather than an error.
+Future<List<String>> retryAgentNames(BridgeClient client) async {
+  try {
+    final agents = (await client.externalAgents()).agents;
+    return agents.keys.toList()..sort();
   } catch (_) {
     return const [];
   }
@@ -2898,7 +2911,14 @@ DateTime? workerStartOf(FactoryItem item, FactoryWorker worker) {
 /// Who does one side of a work item's turns.
 @immutable
 class WorkItemTurn {
-  const WorkItemTurn(this.label, this.value, {this.reason = ''});
+  const WorkItemTurn(
+    this.label,
+    this.value, {
+    this.reason = '',
+    this.role = RouteRole.implementer,
+    this.follows = true,
+    this.provider = '',
+  });
 
   /// "Building" or "Reviewing".
   final String label;
@@ -2908,39 +2928,144 @@ class WorkItemTurn {
 
   /// Why the host chose it, when a pool did.
   final String reason;
+
+  /// The role whose route this is.
+  final RouteRole role;
+
+  /// Whether it follows the default (G6).
+  final bool follows;
+
+  /// The provider as a person reads it, empty when none is named (a route
+  /// with no provider or a pool whose provider the review will choose).
+  final String provider;
+}
+
+String _turnEffort(String thinking) =>
+    thinking.trim().isEmpty ? 'default effort' : '${thinking.trim()} effort';
+
+String _turnValue(String reference, String thinking) {
+  final provider = providerOfModel(reference);
+  final name = modelDisplayName(modelName(reference));
+  final effort = _turnEffort(thinking);
+  if (provider.isEmpty) return '$name, $effort';
+  return '$name on ${providerDisplayName(provider)}, $effort';
 }
 
 /// Who builds and who reviews [item]: the newest turn a pool admitted, with
 /// the reason recorded for it, else the approved routing. A side with neither
 /// is left out.
-List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
-  WorkItemTurn? side(String label, String kind, Object? routing) {
-    final found = newestPoolRouteOf(item, kind);
-    if (found != null) {
-      final reason = found.reason;
-      return WorkItemTurn(
-        label,
-        _modelAndProvider(found.route.model),
-        reason: reason.isEmpty
-            ? ''
-            : '${reason[0].toUpperCase()}${reason.substring(1)}',
-      );
+List<WorkItemTurn> workItemTurnsOf(
+  FactoryItem item,
+  FactoryConfig config, {
+  List<FactoryProviderPool> pools = const [],
+}) {
+  final approval = item.approvals.isEmpty ? null : item.approvals.last;
+  String poolWordsOf(String name) {
+    for (final pool in pools) {
+      if (pool.name != name) continue;
+      final groups = pool.groups ?? const <FactoryPoolGroup>[];
+      if (groups.length == 1) return groups.first.name;
+      return poolWords(pool);
     }
+    return name;
+  }
+
+  WorkItemTurn? side(
+    String label,
+    String kind,
+    Object? routing,
+    RouteRole role,
+    String poolName,
+    bool? followsField,
+    List<FactoryProviderPoolRoute>? poolRoutes,
+  ) {
     final spec = RouteSpec.of(routing);
-    if (spec.agent.isNotEmpty) return WorkItemTurn(label, spec.label);
-    if (spec.model.isEmpty) return null;
-    return WorkItemTurn(label, _modelAndProvider(spec.model));
+    final chosen = spec.agent.isNotEmpty || spec.model.isNotEmpty;
+    // An exact choice wins over a pool route an earlier approval recorded.
+    final found = chosen ? null : newestPoolRouteOf(item, kind);
+    final String value;
+    var provider = '';
+    var reason = '';
+    if (spec.agent.isNotEmpty) {
+      value = spec.label;
+    } else if (spec.model.isNotEmpty) {
+      value = _turnValue(spec.model, spec.thinking);
+      final id = providerOfModel(spec.model);
+      if (id.isNotEmpty) provider = providerDisplayName(id);
+    } else if (found != null) {
+      final said = found.reason.trim();
+      reason = said.isEmpty
+          ? ''
+          : '${said[0].toUpperCase()}${said.substring(1)}';
+      value = _turnValue(found.route.model, found.route.thinking ?? '');
+      final id = providerOfModel(found.route.model);
+      if (id.isNotEmpty) provider = providerDisplayName(id);
+    } else if (poolName.isNotEmpty) {
+      // A pool with no turn yet names its group (or its model) and no
+      // provider: the provider is chosen when the turn starts.
+      final first = poolRoutes?.firstOrNull;
+      if (first == null) {
+        value = poolWordsOf(poolName);
+      } else {
+        value =
+            '${modelDisplayName(modelName(first.model))}, '
+            '${_turnEffort(first.thinking ?? '')}';
+      }
+    } else {
+      return null;
+    }
+    // The daemon writes `true` when a role follows the default and omits the
+    // flag (Go's omitempty) when a person chose a pool or a model (G6), so an
+    // absent flag means chosen whenever the config names something; an item
+    // naming nothing at all follows the default.
+    final follows = followsField ?? (!chosen && poolName.isEmpty);
+    if (!follows) {
+      reason = 'Chosen for this item. A new default does not change it.';
+    } else if (found == null && kind == 'review' && poolName.isNotEmpty) {
+      reason =
+          'Project default. The provider is chosen when the review starts.';
+    } else if (reason.isEmpty) {
+      reason = 'Project default.';
+    } else {
+      reason = 'Project default. $reason';
+    }
+    return WorkItemTurn(
+      label,
+      value,
+      reason: reason,
+      role: role,
+      follows: follows,
+      provider: provider,
+    );
   }
 
   return [
-    ?side('Building', 'implement', config.implementerRouting),
-    ?side('Reviewing', 'review', config.reviewerRouting),
+    ?side(
+      'Building',
+      'implement',
+      config.implementerRouting,
+      RouteRole.implementer,
+      (config.implementerPool ?? '').trim(),
+      config.implementerFollows,
+      approval?.implementerPoolRoutes,
+    ),
+    ?side(
+      'Reviewing',
+      'review',
+      config.reviewerRouting,
+      RouteRole.reviewer,
+      (config.reviewerPool ?? '').trim(),
+      config.reviewerFollows,
+      approval?.reviewerPoolRoutes,
+    ),
   ];
 }
 
 /// The newest turn of [kind] that an approved pool admitted on a route, with
 /// the reason the host recorded for it, or null for a side a pool did not
-/// choose.
+/// choose. An effect keeps the revision it was prepared under even when the
+/// route was attached at dispatch, so its revision is not compared with the
+/// approval in force.
 ({FactoryProviderPoolRoute route, String reason})? newestPoolRouteOf(
   FactoryItem item,
   String kind,
@@ -2953,13 +3078,6 @@ List<WorkItemTurn> workItemTurnsOf(FactoryItem item, FactoryConfig config) {
     return (route: route, reason: effect.poolReason ?? '');
   }
   return null;
-}
-
-String _modelAndProvider(String reference) {
-  final provider = providerOfModel(reference);
-  return provider.isEmpty
-      ? reference
-      : '${modelName(reference)} \u00B7 ${providerDisplayName(provider)}';
 }
 
 /// The model [role]'s turns run on: the agent the worker's own record names
@@ -4744,6 +4862,7 @@ class WorkItemView {
     this.criteria = const [],
     required this.workerID,
     required this.revision,
+    this.routeChangeBlocked = false,
     required this.baseHash,
     this.branch = '',
     this.createdAt,
@@ -4941,6 +5060,7 @@ class WorkItemView {
     MergePhase? merge,
     FactorySecondLook? secondLook,
     FactoryItemStatus? Function(String itemID)? statusOf,
+    List<FactoryProviderPool> pools = const [],
   }) {
     final byID = {for (final each in items) each.id: each};
     final stack = item.stack;
@@ -4985,6 +5105,8 @@ class WorkItemView {
       questionChoices: questionChoicesOf(item),
       workerID: workerIDOf(item),
       revision: approval?.revision ?? 0,
+      routeChangeBlocked: (item.proposals ?? const <FactoryRevisionProposal>[])
+          .any((p) => p.status == 'authorized' && p.routing == 'amend'),
       baseHash: approval?.planHash ?? '',
       branch: item.branch,
       createdAt: DateTime.tryParse(item.createdAt) ?? lastActiveOfItem(item),
@@ -4999,7 +5121,7 @@ class WorkItemView {
       ),
       spec: approval?.spec ?? item.draft.spec,
       settings: _settings(config, approval, roundLine: roundLineOf(item)),
-      turns: workItemTurnsOf(item, config),
+      turns: workItemTurnsOf(item, config, pools: pools),
       workers: [
         for (final worker in item.workers)
           WorkItemWorker(
@@ -5359,6 +5481,10 @@ class WorkItemView {
   /// a proposal that names a base the item no longer holds is refused rather
   /// than rebased.
   final int revision;
+
+  /// Whether an authorized amendment waits for its safe boundary, so a route
+  /// change is refused until it activates or is superseded.
+  final bool routeChangeBlocked;
   final String baseHash;
 
   /// The branch the item's work is on: what the property column names.

@@ -1120,3 +1120,150 @@ func TestAgentOptionsOnMarshalStartRefused(t *testing.T) {
 		}
 	}
 }
+
+// personalAgentsAnswer is the external agents answer for a host with
+// Antigravity detected as personal and Claude Agent as open.
+func personalAgentsAnswer() map[string]any {
+	return map[string]any{
+		"agents": map[string]any{
+			"claude": map[string]any{"command": "claude-agent-acp", "title": "Claude Agent", "personal": false},
+		},
+		"detected": []map[string]any{
+			{"id": "antigravity", "title": "Antigravity", "command": "agy", "personal": true, "installed": true},
+			{"id": "codex", "title": "Codex", "command": "codex-acp", "personal": false, "installed": true},
+		},
+		"projects": []any{},
+		"keyStore": "keychain",
+	}
+}
+
+func TestAddingAPersonalAgentLimitsItToWhoAddedIt(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	s.SetWebIdentity(WebIdentity{Network: "unix", Header: "X-Auth-User"})
+	agent.results["config/external_agents"] = personalAgentsAnswer()
+
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents", map[string]any{
+		"agents": map[string]any{
+			"antigravity": map[string]any{"label": "Antigravity", "command": "agy"},
+		},
+		"owners": map[string]any{"antigravity": "mallory@example.com"},
+	}, map[string]string{"X-Auth-User": "sam@example.com"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	sent := sentParams(t, agent, "config/set_external_agents")
+	if len(sent) != 1 {
+		t.Fatalf("set_external_agents sent %d times", len(sent))
+	}
+	owners, _ := sent[0]["owners"].(map[string]any)
+	if owners["antigravity"] != "sam@example.com" {
+		t.Errorf("owners = %v, want antigravity owned by sam@example.com (not the client's value)", sent[0]["owners"])
+	}
+}
+
+func TestAddingItWithNobodyKnownHasNoLimit(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	s.SetWebIdentity(WebIdentity{Network: "unix", Header: "X-Auth-User"})
+	agent.results["config/external_agents"] = personalAgentsAnswer()
+
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents", map[string]any{
+		"agents": map[string]any{
+			"antigravity": map[string]any{"label": "Antigravity", "command": "agy"},
+		},
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	sent := sentParams(t, agent, "config/set_external_agents")
+	if len(sent) != 1 {
+		t.Fatalf("set_external_agents sent %d times", len(sent))
+	}
+	if _, ok := sent[0]["owners"]; ok {
+		t.Errorf("owners = %v, want none when nobody is known", sent[0]["owners"])
+	}
+}
+
+func TestClaudeAgentIsStillOpen(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	s.SetWebIdentity(WebIdentity{Network: "unix", Header: "X-Auth-User"})
+	agent.results["config/external_agents"] = personalAgentsAnswer()
+
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents", map[string]any{
+		"agents": map[string]any{
+			"claude": map[string]any{"label": "Claude", "command": "claude-agent-acp"},
+		},
+	}, map[string]string{"X-Auth-User": "sam@example.com"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	sent := sentParams(t, agent, "config/set_external_agents")
+	if len(sent) != 1 {
+		t.Fatalf("set_external_agents sent %d times", len(sent))
+	}
+	if _, ok := sent[0]["owners"]; ok {
+		t.Errorf("owners = %v, want Claude Agent to stay open", sent[0]["owners"])
+	}
+}
+
+// TestChangingAnEntryToAPersonalAgentLimitsIt: an existing entry whose command
+// becomes agy is limited to the person who asked, while an entry already
+// personal keeps the ownership its owner set (including a limit turned off).
+func TestChangingAnEntryToAPersonalAgentLimitsIt(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	s.SetWebIdentity(WebIdentity{Network: "unix", Header: "X-Auth-User"})
+	answer := personalAgentsAnswer()
+	answer["agents"].(map[string]any)["mine"] = map[string]any{
+		"command": "codex-acp", "title": "Mine", "personal": false,
+	}
+	answer["agents"].(map[string]any)["already"] = map[string]any{
+		"command": "agy", "title": "Antigravity", "personal": true,
+		"person": "sam@example.com", "ownerOnly": false,
+	}
+	agent.results["config/external_agents"] = answer
+
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents", map[string]any{
+		"agents": map[string]any{
+			"mine":    map[string]any{"label": "Mine", "command": "agy"},
+			"already": map[string]any{"label": "Antigravity", "command": "agy", "args": []string{"acp", "--verbose"}},
+		},
+	}, map[string]string{"X-Auth-User": "sam@example.com"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	sent := sentParams(t, agent, "config/set_external_agents")
+	if len(sent) != 1 {
+		t.Fatalf("set_external_agents sent %d times", len(sent))
+	}
+	owners, _ := sent[0]["owners"].(map[string]any)
+	if owners["mine"] != "sam@example.com" {
+		t.Errorf("owners = %v, want mine owned by sam@example.com", sent[0]["owners"])
+	}
+	if _, ok := owners["already"]; ok {
+		t.Errorf("owners = %v, want an entry already personal left as it was", sent[0]["owners"])
+	}
+}
+
+// TestAddingAPersonalAgentRefusesAnUnreadableList: when the current entries
+// cannot be read the write fails instead of adding a personal entry unowned.
+func TestAddingAPersonalAgentRefusesAnUnreadableList(t *testing.T) {
+	s, _, agent := libraryServer(t)
+	s.SetWebIdentity(WebIdentity{Network: "unix", Header: "X-Auth-User"})
+	agent.handler = func(method string, _ json.RawMessage) (any, *rpcError, bool) {
+		if method == "config/external_agents" {
+			return nil, &rpcError{Code: -32603, Message: "coordinator down"}, true
+		}
+		return nil, nil, false
+	}
+
+	rec := doReq(t, s, http.MethodPut, "/api/external-agents", map[string]any{
+		"agents": map[string]any{
+			"antigravity": map[string]any{"label": "Antigravity", "command": "agy"},
+		},
+	}, map[string]string{"X-Auth-User": "sam@example.com"})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("put = %d %s, want 503", rec.Code, rec.Body.String())
+	}
+	if n := len(agent.calls("config/set_external_agents")); n != 0 {
+		t.Fatalf("set_external_agents sent %d times, want the write refused", n)
+	}
+}

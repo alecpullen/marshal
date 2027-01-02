@@ -118,6 +118,24 @@ class _NewProjectFormState extends State<NewProjectForm> {
           ),
           const SizedBox(height: Space.s16),
         ],
+        if (model.removed.isNotEmpty) ...[
+          const Label('Removed before'),
+          const SizedBox(height: Space.s8),
+          Rows([
+            for (final entry in model.removed)
+              RowItem(
+                name: _removedName(entry),
+                description: _comesBack(entry, model.removed),
+                value: 'Add back',
+                onTap: working
+                    ? null
+                    : () => unawaited(model.addBack(entry.root)),
+              ),
+          ]),
+          const SizedBox(height: Space.s16),
+          const Label('Or a new one'),
+          const SizedBox(height: Space.s8),
+        ],
         Wrap(
           spacing: Space.s8,
           runSpacing: Space.s4,
@@ -278,6 +296,35 @@ class _NewProjectFormState extends State<NewProjectForm> {
         ),
       ],
     );
+  }
+
+  /// A removed project's own name: the last segment of its folder.
+  static String _removedName(RemovedProject entry) {
+    final parts = entry.root
+        .replaceAll(RegExp(r'/+$'), '')
+        .split('/')
+        .where((part) => part.isNotEmpty)
+        .toList();
+    return parts.isEmpty ? entry.root : parts.last;
+  }
+
+  /// What comes back with a removed project, leaving out a count that is
+  /// zero, and showing its folder when two removed projects share a name.
+  static String _comesBack(RemovedProject entry, List<RemovedProject> all) {
+    final parts = <String>[
+      if (entry.items > 0)
+        '${entry.items} work ${entry.items == 1 ? 'item' : 'items'}',
+      if (entry.threads > 0)
+        '${entry.threads} ${entry.threads == 1 ? 'thread' : 'threads'}',
+      'its settings',
+    ];
+    final sameName =
+        all
+            .where((other) => _removedName(other) == _removedName(entry))
+            .length >
+        1;
+    final what = parts.join(', ');
+    return sameName ? '$what · ${entry.root}' : what;
   }
 
   static String _verb(NewProjectWay way, bool working) => switch (way) {

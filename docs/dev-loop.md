@@ -26,6 +26,9 @@ the work already in progress finishes first. It does not watch the tree,
 because an automatic update would land mid-turn. Run it between turns, or let
 the drain wait for them.
 
+Running Marshal's own checks on the home Gitea instead of GitHub is a separate
+procedure: [`factory-forges/home-gitea.md`](factory-forges/home-gitea.md).
+
 ## What an update does
 
 `marshal daemon install` resolves the absolute paths of `marshal` and the

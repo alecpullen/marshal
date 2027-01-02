@@ -1,0 +1,25 @@
+# packaging/ci/runner-config.yaml — the act_runner settings for the home Gitea.
+#
+# The registration token is given on the command line when the runner is
+# registered and is never written here.
+
+runner:
+  # Two jobs at a time: the machine is shared with the factory.
+  capacity: 2
+  # The ubuntu-latest label Gitea asks for runs in the CI image.
+  labels:
+    - "ubuntu-latest:docker://localhost/marshal-ci:latest"
+  # A job still running after an hour is stopped.
+  timeout: 60m
+
+cache:
+  # The runner's own cache keeps Go's module and Flutter's caches between jobs.
+  enabled: true
+
+container:
+  # Jobs never run in a privileged container.
+  privileged: false
+  # No host path is mounted into a job, so no job sees the container socket.
+  valid_volumes: []
+  # At most 8 processors and 16 GB of memory for one job.
+  options: "-e HOME=/home/runner --cpus=8 --memory=16g"

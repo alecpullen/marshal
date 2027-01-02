@@ -53,11 +53,16 @@ class InferenceRouting {
     this.defaults = const {},
     this.unread = const [],
     this.error,
+    this.fixtureMatches = const {},
   });
 
   final FactoryHostSettingsState? settings;
   final ModelsConfig? models;
   final Map<String, FactoryDefaultsView> defaults;
+
+  /// Similar-model answers a screen fixture holds, so a group sheet drawn
+  /// without a bridge can still show matches.
+  final Map<String, ModelMatches> fixtureMatches;
 
   /// The projects whose factory defaults could not be read, so what they
   /// name is not known.

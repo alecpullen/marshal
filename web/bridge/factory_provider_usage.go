@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"marshal/web/bridge/contract"
@@ -48,6 +49,130 @@ const (
 	factoryProviderLimitMaxPercent = 100
 )
 
+// factoryPoolRouteModel is the model part of a pool route's canonical
+// "<provider>/<model>" reference.
+func factoryPoolRouteModel(route FactoryProviderPoolRoute) string {
+	_, model, ok := parseBridgeModelRef(strings.TrimSpace(route.Model))
+	if !ok {
+		return ""
+	}
+	return model
+}
+
+// factoryModelUsageGroup is the quota group a model belongs to: a model whose
+// id starts with claude- or gpt- uses Claude and GPT's windows, any other uses
+// Gemini's.
+func factoryModelUsageGroup(model string) string {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(lower, "claude-") || strings.HasPrefix(lower, "gpt-") {
+		return "claude"
+	}
+	return "gemini"
+}
+
+// factoryWindowIsClaudeAndGPT reports whether a usage window's label is one of
+// Antigravity's Claude and GPT windows.
+func factoryWindowIsClaudeAndGPT(label string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(label)), ", claude and gpt")
+}
+
+// factoryUsageHasGroupWindows reports whether a reading carries Antigravity's
+// separate Claude and GPT windows.
+func factoryUsageHasGroupWindows(usage contract.ProviderUsage) bool {
+	for _, w := range usage.Windows {
+		if factoryWindowIsClaudeAndGPT(w.Label) {
+			return true
+		}
+	}
+	return false
+}
+
+// factoryUsageIsGrouped reports whether a reading's windows belong to
+// Antigravity's quota groups: it carries Claude and GPT windows, or names an
+// Antigravity provider at all (whose plain windows are Gemini's).
+func factoryUsageIsGrouped(usage contract.ProviderUsage) bool {
+	if factoryUsageHasGroupWindows(usage) {
+		return true
+	}
+	base, _, _ := factoryAgentProviderParts(usage.Provider)
+	return factoryAntigravityAgent(strings.TrimPrefix(base, factoryPoolAgentPrefix))
+}
+
+// factoryUsageForModel reads a usage reading as it applies to one model: a
+// Claude and GPT window counts only for those models, and the plain windows
+// only for the others. A reading without group windows, or a check that names
+// no model, is judged as it was.
+func factoryUsageForModel(usage contract.ProviderUsage, model string) contract.ProviderUsage {
+	if model == "" || !factoryUsageIsGrouped(usage) {
+		return usage
+	}
+	wantClaude := factoryModelUsageGroup(model) == "claude"
+	out := usage
+	out.Windows = make([]contract.UsageWindow, 0, len(usage.Windows))
+	for _, w := range usage.Windows {
+		if factoryWindowIsClaudeAndGPT(w.Label) == wantClaude {
+			out.Windows = append(out.Windows, w)
+		}
+	}
+	return out
+}
+
+// factoryAntigravityAgent reports whether the agent name is Antigravity, or
+// one of its accounts.
+func factoryAntigravityAgent(agent string) bool {
+	return agent == "antigravity" || strings.HasPrefix(agent, "antigravity@")
+}
+
+// factoryAgentGroupPauseName is the pause name that holds every model of one
+// quota group of an Antigravity agent, or "" for any other agent.
+func factoryAgentGroupPauseName(agent, model string) string {
+	if !factoryAntigravityAgent(agent) || model == "" {
+		return ""
+	}
+	return factoryAgentProvider(agent, "") + "#" + factoryModelUsageGroup(model)
+}
+
+// factoryAgentProviderParts splits an agent provider name that also names a
+// model ("agent:antigravity/claude-sonnet-4") into the agent's own provider
+// name and the model.
+func factoryAgentProviderParts(provider string) (base, model string, ok bool) {
+	if !strings.HasPrefix(provider, factoryPoolAgentPrefix) {
+		return provider, "", false
+	}
+	name, model, found := strings.Cut(strings.TrimPrefix(provider, factoryPoolAgentPrefix), "/")
+	if !found || name == "" || model == "" {
+		return provider, "", false
+	}
+	return factoryPoolAgentPrefix + name, model, true
+}
+
+// factoryAntigravityGroupPauseFor is the group pause name to mirror when
+// provider names one of Antigravity's models, or "" otherwise.
+func factoryAntigravityGroupPauseFor(provider string) string {
+	base, model, ok := factoryAgentProviderParts(provider)
+	if !ok || !strings.HasPrefix(base, factoryPoolAgentPrefix) {
+		return ""
+	}
+	return factoryAgentGroupPauseName(strings.TrimPrefix(base, factoryPoolAgentPrefix), model)
+}
+
+// factoryProviderCapacityKey is the key one route's observed capacity and
+// reservations are stored under: its provider profile, and for Antigravity's
+// provider also the quota group the model belongs to.
+func factoryProviderCapacityKey(provider, model string) string {
+	if provider == "" || !factoryAntigravityAgent(strings.TrimPrefix(provider, factoryPoolAgentPrefix)) {
+		return provider
+	}
+	return provider + "\x00" + factoryModelUsageGroup(model)
+}
+
+// factoryPoolRouteCapacityKey is the key a route's observed capacity is stored
+// under: its provider profile, and for Antigravity's routes also the quota
+// group the model belongs to.
+func factoryPoolRouteCapacityKey(route FactoryProviderPoolRoute) string {
+	return factoryProviderCapacityKey(factoryPoolRouteProfile(route), factoryPoolRouteModel(route))
+}
+
 // factoryProviderTurnSteps are the steps a provider's plan can hold back: the
 // two a worker runs a model turn for, and the two that start the worker whose
 // turn it will be. A step that spends no provider — a publish, a merge, a park
@@ -81,8 +206,9 @@ type factoryPlanUsage struct {
 	// ask to one a minute per host (planusage.go, plan 2 decision 3), so a
 	// caller needs no memory of its own.
 	refresh func(ctx context.Context)
-	// day answers how a provider's plan is spread over its days.
-	day func(provider string) (contract.ProviderDay, bool)
+	// day answers how a provider's plan is spread over its days for one model
+	// ("" for the whole provider).
+	day func(provider, model string) (contract.ProviderDay, bool)
 }
 
 // SetPlanUsage installs the plan-usage seam: this host's holder, which answers
@@ -187,11 +313,12 @@ func (c *FactoryController) itemTier(i FactoryItem) func() string {
 // fresh reading at the host's limit, or today's share, used. The limit comes
 // first. tier is asked only when the share is used, because it reads every
 // item.
-func (c *FactoryController) providerStop(settings FactoryHostSettings, provider string, tier func() string, now time.Time) (factoryProviderHold, bool) {
+func (c *FactoryController) providerStop(settings FactoryHostSettings, provider, model string, tier func() string, now time.Time) (factoryProviderHold, bool) {
 	seam := c.planUsageSeam()
 	percent := factoryProviderLimitPercentFor(settings)
 	if percent < factoryProviderLimitMaxPercent && seam.reading != nil {
 		if usage, fresh := seam.reading(provider); fresh {
+			usage = factoryUsageForModel(usage, model)
 			if hold, ok := factoryProviderWindow(usage, provider, float64(percent)/100, now); ok {
 				return hold, true
 			}
@@ -201,7 +328,7 @@ func (c *FactoryController) providerStop(settings FactoryHostSettings, provider 
 	if !ok || !budget.DailyShare || seam.day == nil {
 		return factoryProviderHold{}, false
 	}
-	day, ok := seam.day(provider)
+	day, ok := seam.day(provider, model)
 	if !ok || !providerShareUsed(day) {
 		return factoryProviderHold{}, false
 	}
@@ -273,7 +400,7 @@ func (c *FactoryController) providerHeld(i FactoryItem, kind, role string) (fact
 	if provider == "" {
 		return factoryProviderHold{}, false
 	}
-	hold, ok := c.providerStop(settings, provider, c.itemTier(i), now)
+	hold, ok := c.providerStop(settings, provider, factoryRouteModel(i, stepRole), c.itemTier(i), now)
 	if !ok {
 		return factoryProviderHold{}, false
 	}
@@ -293,7 +420,7 @@ func (c *FactoryController) poolProviderHeld(i FactoryItem, routes []FactoryProv
 			continue
 		}
 		if _, held := c.poolRoutePausedLocked(route, now); held {
-			paused[profile] = true
+			paused[factoryPoolRouteCapacityKey(route)] = true
 		}
 	}
 	c.obsMu.Unlock()
@@ -305,10 +432,10 @@ func (c *FactoryController) poolProviderHeld(i FactoryItem, routes []FactoryProv
 		if profile == "" {
 			continue
 		}
-		if paused[profile] {
+		if paused[factoryPoolRouteCapacityKey(route)] {
 			continue
 		}
-		hold, stopped := c.providerStop(settings, profile, tier, now)
+		hold, stopped := c.providerStop(settings, profile, factoryPoolRouteModel(route), tier, now)
 		if !stopped {
 			return factoryProviderHold{}, false
 		}
@@ -464,9 +591,13 @@ func (c *FactoryController) providerResetWait(provider string, now time.Time) (t
 	if seam.reading == nil {
 		return time.Time{}, false
 	}
-	usage, fresh := seam.reading(provider)
+	base, model, split := factoryAgentProviderParts(provider)
+	usage, fresh := seam.reading(base)
 	if !fresh {
 		return time.Time{}, false
+	}
+	if split {
+		usage = factoryUsageForModel(usage, model)
 	}
 	hold, ok := factoryProviderWindow(usage, provider, factoryProviderFullWindow, now)
 	if !ok || hold.until.IsZero() {
@@ -493,7 +624,7 @@ func (c *FactoryController) providerHolds() []FactoryProviderHold {
 		if usage.Provider == "" {
 			continue
 		}
-		hold, ok := c.providerStop(settings, usage.Provider, tier, now)
+		hold, ok := c.providerStop(settings, usage.Provider, "", tier, now)
 		if !ok {
 			continue
 		}

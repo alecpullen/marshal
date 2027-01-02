@@ -1,13 +1,17 @@
 import 'dart:async';
 
 import '../../model/age.dart';
-import '../../model/marshal_watch_model.dart' show MarshalWatchModel;
+import '../../model/inbox_model.dart' as inbox;
 import '../../model/place.dart';
+import '../../model/talk_answer.dart';
 import '../../model/talk_desk.dart';
 import '../../model/threads_model.dart';
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../automations/confirm_action.dart';
+import '../inbox/answerable_ask.dart' show AnswerAsk;
 import '../kit/kit.dart';
+import 'talk_answer_view.dart';
+import 'watch_card.dart';
 
 /// The dot a thread is listed with (marshal-threads T12). An idle thread says
 /// where its work items stand.
@@ -197,7 +201,19 @@ class TalkList extends StatefulWidget {
     this.watchedItems,
     this.state,
     this.onWarm,
+    this.asks = const <inbox.Ask>[],
+    this.onAnswer,
+    this.initialOpen,
   });
+
+  /// The asks waiting anywhere; a thread's own are what its row can answer.
+  final List<inbox.Ask> asks;
+
+  /// Answers one ask, as the thread's page does.
+  final AnswerAsk? onAnswer;
+
+  /// The row a fixture opens on, by `host/threadId`.
+  final String? initialOpen;
 
   /// Reads a conversation's transcript ahead of its page (spec F5). Null reads
   /// none.
@@ -226,28 +242,32 @@ class TalkList extends StatefulWidget {
 class _TalkListState extends State<TalkList> {
   bool _earlier = false;
 
+  /// The key of the one row that is open, or null.
+  String? _open;
+
+  /// What was typed as an answer to each thread's question, kept while the
+  /// list lives.
+  final _answerDrafts = <String, TextEditingController>{};
+
   /// What moves as threads come and go.
   late final _changes = RowChanges(onSettled: () => setState(() {}));
 
-  String get _watchLine {
-    final watch = widget.desk.watch(widget.watchHost);
-    if (watch == null) return 'What the factory is doing';
-    final open = watch.decisions
-        .where((d) => d.status == MarshalDecisionStatus.marshalDecisionOpen)
-        .length;
-    if (open > 0) {
-      return open == 1 ? '1 decision waiting' : '$open decisions waiting';
-    }
-    if (watch.watching.paused) return 'Watching paused';
-    final items = widget.watchedItems;
-    final what = items == null
-        ? 'Watching'
-        : 'Watching $items ${items == 1 ? 'item' : 'items'}';
-    final at = DateTime.tryParse(watch.watching.lastCheckAt);
-    return at == null || at.year < 2000
-        ? '$what · not checked yet'
-        : '$what · checked ${MarshalWatchModel.ago(at, widget.now)}';
+  @override
+  void initState() {
+    super.initState();
+    _open = widget.initialOpen;
   }
+
+  @override
+  void dispose() {
+    for (final controller in _answerDrafts.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  TextEditingController _draftFor(String key) =>
+      _answerDrafts.putIfAbsent(key, TextEditingController.new);
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -277,10 +297,19 @@ class _TalkListState extends State<TalkList> {
         place.id == null &&
         !place.threadList;
 
+    final answers = <String, TalkAnswer?>{
+      for (final entry in entries)
+        '${entry.host}/${entry.thread.id}': talkAnswerOf(entry, widget.asks),
+    };
+    // A row whose need is gone closes by itself, and its arrow leaves.
+    if (_open != null && answers[_open] == null) _open = null;
+
     MotionRow row(TalkEntry entry) {
       final thread = entry.thread;
       final at = DateTime.tryParse(thread.activeAt);
       final id = '${entry.host}/${thread.id}';
+      final answer = answers[id];
+      final open = answer != null && _open == id;
       return MotionRow(
         id,
         TalkRow(
@@ -291,6 +320,23 @@ class _TalkListState extends State<TalkList> {
           age: at == null ? null : relativeAge(at, widget.now),
           ageTip: at == null ? null : exactTimeLabel(at),
           selected: place.talk == thread.id,
+          asks: thread.state == ThreadState.threadAsking,
+          open: answer == null ? null : open,
+          onToggle: answer == null
+              ? null
+              : () => setState(() => _open = _open == id ? null : id),
+          detail: !open
+              ? null
+              : TalkAnswerView(
+                  key: ValueKey('answer/$id'),
+                  answer: answer,
+                  controller: _draftFor(id),
+                  onAnswer: widget.onAnswer,
+                  onResend: () => widget.desk.resend(entry.host, thread.id),
+                  onOpen: () => widget.onOpen(
+                    Place.talk(host: entry.host, id: thread.id),
+                  ),
+                ),
           onIntent:
               widget.onWarm == null ||
                   thread.sessionID == null ||
@@ -343,13 +389,14 @@ class _TalkListState extends State<TalkList> {
     return ListView(
       padding: const EdgeInsets.all(Space.s8),
       children: [
-        TalkRow(
-          card: true,
-          draw: MarshalIcon.draw,
-          title: 'Factory watch',
-          line: _watchLine,
+        WatchCard(
+          key: ValueKey('watch/${widget.watchHost}'),
+          desk: desk,
+          host: widget.watchHost,
+          now: widget.now,
+          watchedItems: widget.watchedItems,
           selected: watching,
-          onTap: () => widget.onOpen(Place.marshal(host: widget.watchHost)),
+          onOpen: widget.onOpen,
         ),
         const SizedBox(height: Space.s16),
         const Padding(

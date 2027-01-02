@@ -142,6 +142,30 @@ class BridgeClient {
   Future<List<ProjectStatus>> projects() =>
       _listOf('/api/projects', ProjectStatus.fromJson);
 
+  /// GET /api/projects/removal?root=…: what removing a project would do now
+  /// (docs/remove-project/feature-spec.md).
+  Future<ProjectRemoval> projectRemoval(String root) => _objectOf(
+    '/api/projects/removal',
+    ProjectRemoval.fromJson,
+    query: {'root': root},
+  );
+
+  /// DELETE /api/projects: removes a project, and answers the projects that
+  /// remain. A refusal for open work answers 409 with a fresh
+  /// [ProjectRemoval] in its body.
+  Future<List<ProjectStatus>> removeProject(
+    RemoveProjectRequest request,
+  ) async {
+    final response = await _send(
+      Request(method: 'DELETE', path: '/api/projects', body: request),
+    );
+    final values = _decode(response) as List<dynamic>;
+    return [
+      for (final value in values)
+        ProjectStatus.fromJson(value as Map<String, dynamic>),
+    ];
+  }
+
   /// GET /api/projects/new: where this host puts a new project, and the
   /// creations it remembers (docs/studio-flutter/new-project.md).
   Future<NewProjectOptions> newProjectOptions() =>

@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
-    show ProjectSettingsVersion;
+    show BridgeClient, ProjectSettingsVersion;
 import 'package:marshal_app/src/client/contract.g.dart' as contract;
+import 'package:marshal_app/src/client/transport.dart'
+    show Request, Response, Transport;
+import 'package:marshal_app/src/model/backlog_model.dart';
 import 'package:marshal_app/src/model/drafts_model.dart'
     show DraftVersion, DraftsModel, WorkingDraft, WorkingDraftContent;
 import 'package:marshal_app/src/model/expected_checks.dart';
@@ -245,6 +249,51 @@ void main() {
       ),
       findsNothing,
     );
+  });
+
+  group('the backlog tab count', () {
+    Future<BacklogModel> backlogModel() async {
+      final model = BacklogModel(
+        BridgeClient(_EmptyBacklog()),
+        projectRoot: '/home/u/alpha',
+        now: () => _now,
+      );
+      addTearDown(model.dispose);
+      return model;
+    }
+
+    int? backlogCount(WidgetTester tester) => tester
+        .widget<Tabs>(find.byType(Tabs))
+        .tabs
+        .firstWhere((tab) => tab.label == 'Backlog')
+        .count;
+
+    testWidgets('the backlog tab has no number before its list is read', (
+      tester,
+    ) async {
+      final backlog = await backlogModel();
+      await _pumpTall(
+        tester,
+        ProjectPage(model: _model(), backlog: backlog, now: _now),
+      );
+      await tester.pump();
+
+      expect(backlog.loaded, isFalse);
+      expect(backlogCount(tester), isNull);
+    });
+
+    testWidgets('an empty backlog that was read says 0', (tester) async {
+      final backlog = await backlogModel();
+      await backlog.load();
+      await _pumpTall(
+        tester,
+        ProjectPage(model: _model(), backlog: backlog, now: _now),
+      );
+      await tester.pump();
+
+      expect(backlog.loaded, isTrue);
+      expect(backlogCount(tester), 0);
+    });
   });
 
   testWidgets('the header New starts work in this project', (tester) async {
@@ -2088,4 +2137,14 @@ void main() {
     expect(find.text('Removed alpha from the Studio.'), findsOneWidget);
     expect(tester.widget<Shell>(find.byType(Shell)).place, const Place.floor());
   });
+}
+
+/// A bridge with an empty backlog: the list the tab's count is read from.
+class _EmptyBacklog implements Transport {
+  @override
+  Future<Response> send(Request request) async =>
+      Response(status: 200, body: jsonEncode({'entries': <Object?>[]}));
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
 }

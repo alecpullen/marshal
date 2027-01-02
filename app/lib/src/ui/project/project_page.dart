@@ -348,9 +348,11 @@ class _ProjectPageState extends State<ProjectPage> {
   }
 
   /// The entries the Backlog tab's count names: what is not finished yet.
+  /// Until the list has been read the count is unknown, not zero.
   int? get _openBacklogCount {
     final backlog = widget.backlog;
     if (backlog == null) return null;
+    if (!backlog.loaded) return null;
     return backlog.entries
         .where((entry) => entry.state == 'open' || entry.state == 'started')
         .length;

@@ -1,0 +1,20 @@
+{
+  "title": "Marshal hooks and completion checks",
+  "dryRun": true,
+  "expectedPlans": 12,
+  "specSource": {"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/feature-spec.md"},
+  "plans": [
+    {"key":"engine","title":"Build the dormant v1 hook engine","needs":[],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-engine-plan.md"}},
+    {"key":"evidence","title":"Record verification evidence independently of hooks","needs":[],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-evidence-plan.md"}},
+    {"key":"storage","title":"Persist turn checkpoints before an answer exists","needs":[],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-storage-plan.md"}},
+    {"key":"consent","title":"Bind executable hooks to reviewed code and session policy","needs":["key:engine"],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-consent-plan.md"}},
+    {"key":"runtime","title":"Run lifecycle hooks and bounded completion checks","needs":["key:consent","key:evidence"],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-runtime-plan.md"}},
+    {"key":"recovery","title":"Restore and retry a blocked completion","needs":["key:runtime","key:storage"],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-recovery-plan.md"}},
+    {"key":"management","title":"One hook management service for sessions and headless callers","needs":["key:recovery"],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-management-plan.md"}},
+    {"key":"cli","title":"Inspect and test hooks from the terminal without a model","needs":["key:management"],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-cli-plan.md"}},
+    {"key":"tui","title":"Hooks in the terminal","needs":["key:management"],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-tui-plan.md"}},
+    {"key":"bridge","title":"Carry hook management and retained turn details to Studio","needs":["key:management"],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-bridge-plan.md"}},
+    {"key":"studio","title":"Hooks in Studio","needs":["key:bridge"],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-studio-plan.md"}},
+    {"key":"release","title":"Activate the guarded lifecycle and validate the complete release","needs":["key:cli","key:tui","key:studio"],"notAlongside":[],"planSource":{"ref":"843dc22281683b3588052f1735f8f8f6da2bb216","path":"docs/hooks/plans/2026-12-29-release-plan.md"}}
+  ]
+}

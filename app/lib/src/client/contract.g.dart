@@ -12418,6 +12418,8 @@ class FactoryPR {
     required this.state,
     required this.draft,
     this.mergeable,
+    this.additions,
+    this.deletions,
   });
 
   final int number;
@@ -12444,6 +12446,11 @@ class FactoryPR {
   /// it is omitted when absent, so a record journalled before it existed keeps
   /// its bytes.
   final String? mergeable;
+  /// Additions and Deletions are the pull request's size in lines, as a single
+  /// read of it reported them. A list answer carries neither. Both zero means
+  /// not known.
+  final int? additions;
+  final int? deletions;
 
   factory FactoryPR.fromJson(Map<String, dynamic> json) {
     return FactoryPR(
@@ -12458,6 +12465,8 @@ class FactoryPR {
       state: json['state'] as String,
       draft: json['draft'] as bool,
       mergeable: json['mergeable'] as String?,
+      additions: (json['additions'] as num?)?.toInt(),
+      deletions: (json['deletions'] as num?)?.toInt(),
     );
   }
 
@@ -12477,6 +12486,12 @@ class FactoryPR {
     json['draft'] = draft;
     if (mergeable != null) {
       json['mergeable'] = mergeable;
+    }
+    if (additions != null) {
+      json['additions'] = additions;
+    }
+    if (deletions != null) {
+      json['deletions'] = deletions;
     }
     return json;
   }

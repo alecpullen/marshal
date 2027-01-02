@@ -47,6 +47,10 @@ type giteaFakePR struct {
 	state     string
 	merged    bool
 	mergeable string // "clean", "conflicting" or "unknown"
+	// additions and deletions are the size the pull request's single read
+	// reports; a list answer carries neither.
+	additions int
+	deletions int
 }
 
 // giteaFakeStatus is one commit status the fake holds for a head.
@@ -543,6 +547,8 @@ func (f *giteaFakeServer) prJSON(pr *giteaFakePR, withMergeable bool) map[string
 		// computed it yet", which is the whole reason the factory confirms a
 		// conflict with git of its own (design F4).
 		m["mergeable"] = pr.mergeable == "clean"
+		m["additions"] = pr.additions
+		m["deletions"] = pr.deletions
 	}
 	return m
 }
@@ -1552,5 +1558,25 @@ func TestGiteaBranchPRsReadsPastAShortPage(t *testing.T) {
 	}
 	if !numbers[first] || !numbers[second] {
 		t.Fatalf("pulls from feat/two = %+v, want numbers %d and %d", prs, first, second)
+	}
+}
+
+func TestGiteaFactoryPRCarriesItsSize(t *testing.T) {
+	fake := newGiteaFake(t)
+	number, _ := fake.Open("marshal/factory/item", "main", "head-1")
+	fake.mu.Lock()
+	fake.prs[number].additions = 12
+	fake.prs[number].deletions = 3
+	fake.mu.Unlock()
+	forge, err := bridge.FactoryForgeFor(fake.forge(t))
+	if err != nil {
+		t.Fatalf("Gitea's forge has no factory lifecycle: %v", err)
+	}
+	pr, err := forge.GetFactoryPR(context.Background(), fake.repo(), number, bridge.Credential{Kind: "pat"})
+	if err != nil {
+		t.Fatalf("GetFactoryPR: %v", err)
+	}
+	if pr.Additions != 12 || pr.Deletions != 3 {
+		t.Fatalf("size = +%d -%d, want +12 -3", pr.Additions, pr.Deletions)
 	}
 }

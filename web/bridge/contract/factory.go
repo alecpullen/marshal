@@ -775,6 +775,11 @@ type FactoryPR struct {
 	// it is omitted when absent, so a record journalled before it existed keeps
 	// its bytes.
 	Mergeable string `json:"mergeable,omitempty"`
+	// Additions and Deletions are the pull request's size in lines, as a single
+	// read of it reported them. A list answer carries neither. Both zero means
+	// not known.
+	Additions int `json:"additions,omitempty"`
+	Deletions int `json:"deletions,omitempty"`
 }
 
 type FactoryCheckKey struct {

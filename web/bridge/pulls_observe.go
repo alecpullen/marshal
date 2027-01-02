@@ -181,6 +181,7 @@ func (f *Fleet) observePull(ctx context.Context, rec contract.PullRecord, pass *
 		// reads again. Right after a head move that is nothing, which is the
 		// truth for a head whose checks have not reported yet.
 	}
+	next = f.sizedPull(ctx, rp, repo, rec, next)
 	next.ObservedAt = now
 	f.applyPull(rec, next)
 	if cur, ok := f.pull(rec.ID); ok {
@@ -189,6 +190,24 @@ func (f *Fleet) observePull(ctx context.Context, rec contract.PullRecord, pass *
 		// already repairs inside its own allowance.
 		f.autoFixPull(ctx, cur)
 	}
+}
+
+// sizedPull returns next with its size filled from the forge when the head
+// moved or no size is held. A failed read leaves the size unknown and is not an
+// error: the size is a detail, and the pass's other evidence stands.
+func (f *Fleet) sizedPull(ctx context.Context, rp *pullRepoPass, repo Repo, prev, next contract.PullRecord) contract.PullRecord {
+	if prev.HeadSHA == next.HeadSHA && (prev.Additions != 0 || prev.Deletions != 0) {
+		return next
+	}
+	info, err := rp.forge.GetPR(ctx, repo, next.Number, rp.cred)
+	if err != nil {
+		// The old head's size does not describe this one, and a size that
+		// could not be read is not known.
+		next.Additions, next.Deletions = 0, 0
+		return next
+	}
+	next.Additions, next.Deletions = info.Additions, info.Deletions
+	return next
 }
 
 // openPull finds one pull request in a repo's open list.
@@ -277,6 +296,16 @@ func (f *Fleet) syncFactoryPull(rec contract.PullRecord) {
 	next.HeadRef, next.BaseRef, next.Draft = pr.HeadRef, pr.BaseRef, pr.Draft
 	if pr.HeadSHA != "" {
 		next.HeadSHA = pr.HeadSHA
+	}
+	// The size belongs to the head it was read for. The controller's newest
+	// observation carries it when it is for this head; a moved head with no
+	// observation yet has none.
+	if f.factory != nil {
+		if obs, _, ok := f.factory.LastObservation(item.ID); ok && obs.PR != nil && obs.PR.Number == rec.Number && obs.PR.HeadSHA == next.HeadSHA {
+			next.Additions, next.Deletions = obs.PR.Additions, obs.PR.Deletions
+		} else if next.HeadSHA != rec.HeadSHA {
+			next.Additions, next.Deletions = 0, 0
+		}
 	}
 	next.Unavailable = ""
 	next.Checks = []contract.PullCheck{}

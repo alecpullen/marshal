@@ -349,6 +349,10 @@ type githubPR struct {
 	HTMLURL   string    `json:"html_url"`
 	Draft     bool      `json:"draft"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Additions and Deletions are the size in lines. Only a single read carries
+	// them; a list answer does not.
+	Additions int `json:"additions"`
+	Deletions int `json:"deletions"`
 	Head      struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
@@ -369,6 +373,7 @@ func (p githubPR) info() PRInfo {
 		Number: p.Number, Title: p.Title, URL: p.HTMLURL,
 		HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, BaseRef: p.Base.Ref,
 		Author: p.User.Login, Draft: p.Draft, UpdatedAt: p.UpdatedAt,
+		Additions: p.Additions, Deletions: p.Deletions,
 	}
 	for _, l := range p.Labels {
 		i.Labels = append(i.Labels, l.Name)

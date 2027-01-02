@@ -776,3 +776,18 @@ func TestReadFactoryCheckReadsActionsWhenChecksAreRefused(t *testing.T) {
 		t.Fatalf("check = %q found=%v err=%v, want failure from Actions", got, found, err)
 	}
 }
+
+func TestGitHubFactoryPRCarriesItsSize(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"number":7,"node_id":"node","state":"open","head":{"ref":"branch","sha":"h"},"base":{"ref":"main","sha":"b"},"additions":12,"deletions":3}`)
+	}))
+	defer srv.Close()
+	g := &githubForge{client: srv.Client()}
+	pr, err := g.GetFactoryPR(context.Background(), Repo{URL: "https://github.com/o/r", APIBase: srv.URL}, 7, Credential{})
+	if err != nil {
+		t.Fatalf("GetFactoryPR: %v", err)
+	}
+	if pr.Additions != 12 || pr.Deletions != 3 {
+		t.Fatalf("size = +%d -%d, want +12 -3", pr.Additions, pr.Deletions)
+	}
+}

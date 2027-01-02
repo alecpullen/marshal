@@ -74,6 +74,9 @@ type PRInfo struct {
 	Draft     bool
 	Labels    []string
 	UpdatedAt time.Time
+	// Additions and Deletions are the size in lines. Only GetPR fills them;
+	// both zero means not known.
+	Additions, Deletions int
 }
 
 // Review is a COMMENT review: a body and inline comments.

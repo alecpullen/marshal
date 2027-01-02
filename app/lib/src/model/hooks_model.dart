@@ -311,6 +311,10 @@ class HooksModel extends ChangeNotifier {
           case 'preview':
             if (reply.result != null) {
               _result = _mergeResult(_result, reply, action, request);
+            } else if (_result?.result != null) {
+              // A refused preview or test evaluated nothing: the previous
+              // sample result must not sit under this action's error.
+              _result = _copy(_result!, clearResult: true);
             }
           case 'activity':
             if (reply.activity != null ||
@@ -452,13 +456,16 @@ class HooksModel extends ChangeNotifier {
     );
   }
 
-  /// Joins two activity lists by `(turnId, id, event, step)`, keeping a
-  /// later record for the same key in its original position.
+  /// Joins two activity lists by `(turnId, source, id, event, step)`, keeping
+  /// a later record for the same key in its original position. The source
+  /// stays in the key: a global hook and a project hook may share an ID and
+  /// fire on the same turn, event and step.
   static List<HookActivity> _mergeActivity(
     List<HookActivity> existing,
     List<HookActivity> incoming,
   ) {
-    String keyOf(HookActivity a) => '${a.turnID}|${a.id}|${a.event}|${a.step}';
+    String keyOf(HookActivity a) =>
+        '${a.turnID}|${a.source}|${a.id}|${a.event}|${a.step}';
     final map = <String, HookActivity>{
       for (final record in existing) keyOf(record): record,
     };
@@ -468,21 +475,24 @@ class HooksModel extends ChangeNotifier {
     return map.values.toList();
   }
 
-  static HooksReply _copy(HooksReply reply, {bool clearBlocked = false}) =>
-      HooksReply(
-        revision: reply.revision,
-        visibility: reply.visibility,
-        errorCode: reply.errorCode,
-        reason: reply.reason,
-        enabled: reply.enabled,
-        maxContinuations: reply.maxContinuations,
-        items: reply.items,
-        diagnostics: reply.diagnostics,
-        result: reply.result,
-        activity: reply.activity,
-        totals: reply.totals,
-        blockedCompletion: clearBlocked ? null : reply.blockedCompletion,
-      );
+  static HooksReply _copy(
+    HooksReply reply, {
+    bool clearBlocked = false,
+    bool clearResult = false,
+  }) => HooksReply(
+    revision: reply.revision,
+    visibility: reply.visibility,
+    errorCode: reply.errorCode,
+    reason: reply.reason,
+    enabled: reply.enabled,
+    maxContinuations: reply.maxContinuations,
+    items: reply.items,
+    diagnostics: reply.diagnostics,
+    result: clearResult ? null : reply.result,
+    activity: reply.activity,
+    totals: reply.totals,
+    blockedCompletion: clearBlocked ? null : reply.blockedCompletion,
+  );
 
   /// Fills the current revision on writes and the blocked turn on retry.
   HooksRequest _prepare(HooksRequest request) {

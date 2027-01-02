@@ -377,7 +377,9 @@ class _ThreadScreenState extends State<ThreadScreen> {
 
   void _hooksMoved() {
     if (!mounted) return;
-    final request = widget.hooks?.openRequest;
+    final hooks = widget.hooks;
+    if (hooks != null) _flushHookRefresh(hooks);
+    final request = hooks?.openRequest;
     final count = _hooksReviewCount;
     if (request == null && count == _hooksReviewSeen) return;
     _hooksReviewSeen = count;
@@ -432,14 +434,21 @@ class _ThreadScreenState extends State<ThreadScreen> {
   void _storeMoved() {
     if (!mounted) return;
     final hooks = widget.hooks;
-    final signature = _storeHookSignature();
-    final changed = signature != _hookStackSignature;
-    _hookStackSignature = signature;
-    if (hooks == null) return;
     _noteBlockedTurn();
-    if (changed && hooks.listing != null && !hooks.busy) {
-      unawaited(hooks.list());
-    }
+    if (hooks == null) return;
+    _flushHookRefresh(hooks);
+  }
+
+  /// Issues the list read a changed transcript asks for. The signature is
+  /// recorded only when the read is actually issued, so a change landing
+  /// while another action is in flight is retried once the model is idle
+  /// (`_hooksMoved` calls this again when busy clears).
+  void _flushHookRefresh(HooksModel hooks) {
+    final signature = _storeHookSignature();
+    if (signature == _hookStackSignature) return;
+    if (hooks.listing == null || hooks.busy) return;
+    _hookStackSignature = signature;
+    unawaited(hooks.list());
   }
 
   void _bindStore() {
@@ -459,6 +468,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
       // Opening the pane refreshes the list, so changed definitions and
       // pending approvals are current when it appears.
       if (hooks != null && hooks.listing != null && !hooks.busy) {
+        _hookStackSignature = _storeHookSignature();
         unawaited(hooks.list());
       }
     }

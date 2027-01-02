@@ -384,7 +384,11 @@ class _TrustSection extends StatelessWidget {
         // fingerprint so a refreshed review always resets the choices,
         // never approving changed bytes unseen.
         final hooksKey = model.trustHooks
-            .map((h) => '${h.source}:${h.id}:${h.fingerprint ?? ''}')
+            .map(
+              (h) =>
+                  '${h.source}:${h.id}:${h.fingerprint ?? ''}:'
+                  '${h.approval ?? ''}:${h.state}',
+            )
             .join(',');
         final key =
             '${review['project']}|${review['fingerprint']}|'

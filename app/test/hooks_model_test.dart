@@ -437,6 +437,70 @@ void main() {
     expect(model.totals?.failures, 0);
   });
 
+  test(
+    'scoped activity merge keeps hooks that differ only in source',
+    () async {
+      final (bridge, client) = await newBridge();
+      final model = HooksModel(client, 'a-1');
+      addTearDown(model.dispose);
+
+      Map<String, dynamic> record(String source) => {
+        'turnId': 'turn-1',
+        'id': 'fmt',
+        'source': source,
+        'event': 'post_tool_use',
+        'time': '2026-11-17T04:10:00Z',
+        'category': 'pass',
+        'intervention': false,
+        'step': 1,
+        'durationMs': 5,
+        'used': 0,
+        'limit': 1,
+      };
+
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r1',
+          'activity': [record('project'), record('global')],
+          'totals': {
+            'count': 2,
+            'failures': 0,
+            'timeouts': 0,
+            'subsequentlyVerified': 0,
+          },
+        }),
+      );
+      await model.loadActivity();
+      expect(model.activity, hasLength(2));
+
+      // A scoped read carries one of the two: the other source's record with
+      // the same id, turn, event and step must survive.
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r1',
+          'activity': [record('project')],
+          'totals': {
+            'count': 1,
+            'failures': 0,
+            'timeouts': 0,
+            'subsequentlyVerified': 0,
+          },
+        }),
+      );
+      await model.loadActivity(turnID: 'turn-1');
+
+      expect(model.activity.map((a) => a.source), ['project', 'global']);
+    },
+  );
+
   test('a block clears when the transcript no longer holds one', () async {
     final (bridge, client) = await newBridge();
     final model = HooksModel(client, 'a-1');

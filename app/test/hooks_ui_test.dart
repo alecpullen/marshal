@@ -2548,6 +2548,242 @@ void main() {
     expect(reads, isNot(contains('turn-1')));
   });
 
+  testWidgets('a refused test clears the earlier preview result', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    const path = '/api/agents/a-1/hooks';
+    bridge.reply('POST', path, _json(_listReply(items: [_hookJson()])));
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+    bridge.reply('POST', path, _json(_listReply(items: [_hookJson()])));
+    await tester.tap(find.text('Format Go files'));
+    await settleIo(tester);
+
+    bridge.reply(
+      'POST',
+      path,
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'result': {'matched': true, 'decision': 'allow', 'category': 'preview'},
+      }),
+    );
+    await tester.ensureVisible(find.text('Preview sample'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Preview sample'));
+    await settleIo(tester);
+    expect(find.text('Matched'), findsOneWidget);
+
+    // A refused test evaluated nothing: the preview result must not sit
+    // under the refusal.
+    bridge.reply(
+      'POST',
+      path,
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'errorCode': 'denied',
+        'reason': 'hook is not enabled or approved',
+      }),
+    );
+    await tester.ensureVisible(find.text('Test hook'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Test hook'));
+    await tester.pump();
+    await tester.ensureVisible(find.text('Run test for real'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Run test for real'));
+    await settleIo(tester);
+
+    expect(find.textContaining('Hook error'), findsOneWidget);
+    expect(find.text('Matched'), findsNothing);
+  });
+
+  testWidgets(
+    'a hook finding during a hook action re-reads the list when idle',
+    (tester) async {
+      final (bridge, client) = await newBridge(tester);
+      const path = '/api/agents/a-1/hooks';
+      bridge.replyOnce('POST', path, _json(_listReply(items: [])));
+      // The second list read waits so the action is still in flight when the
+      // transcript changes.
+      bridge.replyOnce('POST', path, _json(_listReply(items: [])));
+      final model = HooksModel(client, 'a-1');
+      addTearDown(model.dispose);
+      final store = StackStore.seeded(
+        const StackSnapshot(
+          sessionID: 's-1',
+          rev: 1,
+          roots: ['turn:1'],
+          nodes: [
+            WireNode(id: 'turn:1', kind: 'turn', children: ['msg:1']),
+            WireNode(
+              id: 'msg:1',
+              kind: 'message',
+              parent: 'turn:1',
+              message: WireMessage(role: 'assistant', content: 'first'),
+            ),
+          ],
+        ),
+      );
+      await pumpHooksThread(tester, model, store);
+      await settleIo(tester);
+
+      int lists() => bridge.requests
+          .where(
+            (r) =>
+                (jsonDecode(r.body) as Map<String, dynamic>)['action'] ==
+                'list',
+          )
+          .length;
+      final before = lists();
+
+      // Hold the model busy with an inspect whose reply lands after the store
+      // update.
+      bridge.replyOnce(
+        'POST',
+        path,
+        _json(
+          _listReply(items: [_hookJson()]),
+          200,
+          const Duration(milliseconds: 150),
+        ),
+      );
+      unawaited(model.inspect('project', 'fmt'));
+      await tester.pump();
+
+      store.onUpdate({
+        'kind': 'stack_patch',
+        'rev': 2,
+        'baseRev': 1,
+        'roots': ['turn:1', 'turn:2'],
+        'upsert': [
+          {
+            'id': 'turn:2',
+            'kind': 'turn',
+            'children': ['msg:2'],
+            'hookEvidence': {
+              'summary': 'passed',
+              'freshness': 'fresh',
+              'changesKnown': true,
+            },
+          },
+          {
+            'id': 'msg:2',
+            'kind': 'message',
+            'parent': 'turn:2',
+            'message': {'role': 'assistant', 'content': 'second'},
+          },
+        ],
+      });
+      await tester.pump();
+      // The store changed while busy: no list yet, and the change is not lost.
+      expect(lists(), before);
+      await settleIo(tester);
+      expect(lists(), greaterThan(before));
+    },
+  );
+
+  testWidgets('a refreshed review whose approval changed resets the ticks', (
+    tester,
+  ) async {
+    final sent = <HookTrustDecision>[];
+    var approval = 'approved';
+    final model = ProjectModel(
+      root: '/home/u/alpha',
+      name: 'alpha',
+      read: () async => ProjectSettingsVersion(
+        settings: const ProjectSettings(intake: ProjectIntake()),
+        etag: '',
+      ),
+      write: (settings, etag) async =>
+          ProjectSettingsVersion(settings: settings, etag: etag ?? ''),
+      now: () => DateTime.utc(2026, 11, 17, 4, 12),
+      readTrust: () async => {
+        'project': '/home/u/alpha',
+        'daemon': 'unix:/tmp/d.sock',
+        'state': 'untrusted',
+        'hasConfig': true,
+        'fingerprint': 'fp-1',
+        'files': <Object?>[],
+        'hooks': [
+          _hookJson(
+            id: 'fmt',
+            state: 'enabled',
+            approval: approval,
+            fingerprint: 'fp-fmt',
+          ),
+        ],
+      },
+      writeTrust: (answer) async {
+        sent.add(answer);
+        return {
+          'project': '/home/u/alpha',
+          'daemon': 'unix:/tmp/d.sock',
+          'state': 'trusted',
+          'hasConfig': true,
+          'fingerprint': 'fp-1',
+          'files': <Object?>[],
+          'hooks': <Object?>[],
+        };
+      },
+      readHealth: () async => ProjectHealth.fromJson({
+        'gateRunnable': 'yes',
+        'mirrorFresh': <Object?>[],
+        'orphanWorktrees': <Object?>[],
+        'trust': 'trusted',
+        'verify': {'build': '', 'test': ''},
+      }),
+    );
+    addTearDown(model.dispose);
+    await model.loadTrust();
+    await model.loadHealth();
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SingleChildScrollView(
+          padding: const EdgeInsets.all(Space.s16),
+          child: HealthTab(model: model),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // The owner declined the hook elsewhere and the review is refreshed with
+    // the same fingerprint but a new approval word: the row must not stay
+    // ticked and send approve for a hook that was declined.
+    approval = 'declined';
+    await model.loadTrust();
+    await tester.pump();
+
+    await tester.ensureVisible(
+      find.text('Enable this project\'s executable hooks'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enable this project\'s executable hooks'));
+    await tester.pump();
+    await tester.ensureVisible(find.text('Trust permanently'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Trust permanently'));
+    await settleIo(tester);
+
+    expect(sent, hasLength(1));
+    final selections = sent.single.hookSelections!;
+    expect(selections.single.id, 'fmt');
+    expect(selections.single.decision, 'decline');
+  });
+
   testWidgets('a new turn with hook findings refreshes the hook list', (
     tester,
   ) async {

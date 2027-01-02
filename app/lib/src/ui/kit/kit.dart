@@ -136,6 +136,7 @@ export 'triage_deck.dart';
 export 'tui_attach_btn.dart';
 export 'turn_prompt.dart';
 export 'vocabulary.dart';
+export 'watch_box.dart';
 export 'why_block.dart';
 export 'work_line.dart';
 export 'worker_rack.dart';

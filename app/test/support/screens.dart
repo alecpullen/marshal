@@ -4946,6 +4946,23 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · watch open',
+    ready: () => talkListScreen(watchOpen: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkListScreen(state: kind, watchOpen: true),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · watch answered',
+    ready: () => talkListScreen(watchOpen: true, answered: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () =>
+            talkListScreen(state: kind, watchOpen: true, answered: true),
+    },
+  ),
+  ScreenCase(
     name: 'backlog picker',
     ready: () => backlogPickerScreen(),
     states: {

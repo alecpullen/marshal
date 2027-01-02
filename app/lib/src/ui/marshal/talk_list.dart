@@ -1,13 +1,13 @@
 import 'dart:async';
 
 import '../../model/age.dart';
-import '../../model/marshal_watch_model.dart' show MarshalWatchModel;
 import '../../model/place.dart';
 import '../../model/talk_desk.dart';
 import '../../model/threads_model.dart';
 import '../../model/work_item_model.dart' show exactTimeLabel;
 import '../automations/confirm_action.dart';
 import '../kit/kit.dart';
+import 'watch_card.dart';
 
 /// The dot a thread is listed with (marshal-threads T12). An idle thread says
 /// where its work items stand.
@@ -229,26 +229,6 @@ class _TalkListState extends State<TalkList> {
   /// What moves as threads come and go.
   late final _changes = RowChanges(onSettled: () => setState(() {}));
 
-  String get _watchLine {
-    final watch = widget.desk.watch(widget.watchHost);
-    if (watch == null) return 'What the factory is doing';
-    final open = watch.decisions
-        .where((d) => d.status == MarshalDecisionStatus.marshalDecisionOpen)
-        .length;
-    if (open > 0) {
-      return open == 1 ? '1 decision waiting' : '$open decisions waiting';
-    }
-    if (watch.watching.paused) return 'Watching paused';
-    final items = widget.watchedItems;
-    final what = items == null
-        ? 'Watching'
-        : 'Watching $items ${items == 1 ? 'item' : 'items'}';
-    final at = DateTime.tryParse(watch.watching.lastCheckAt);
-    return at == null || at.year < 2000
-        ? '$what · not checked yet'
-        : '$what · checked ${MarshalWatchModel.ago(at, widget.now)}';
-  }
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([widget.desk, widget.desk.threads]),
@@ -343,13 +323,14 @@ class _TalkListState extends State<TalkList> {
     return ListView(
       padding: const EdgeInsets.all(Space.s8),
       children: [
-        TalkRow(
-          card: true,
-          draw: MarshalIcon.draw,
-          title: 'Factory watch',
-          line: _watchLine,
+        WatchCard(
+          key: ValueKey('watch/${widget.watchHost}'),
+          desk: desk,
+          host: widget.watchHost,
+          now: widget.now,
+          watchedItems: widget.watchedItems,
           selected: watching,
-          onTap: () => widget.onOpen(Place.marshal(host: widget.watchHost)),
+          onOpen: widget.onOpen,
         ),
         const SizedBox(height: Space.s16),
         const Padding(

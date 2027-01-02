@@ -294,4 +294,80 @@ void main() {
     expect(find.text('First draft'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('a review with one waiting draft offers no steps', (
+    tester,
+  ) async {
+    final (_, store) = await storeWith(tester, [
+      factoryItem(id: 'wo-1', title: 'Only draft', state: 'draft'),
+    ]);
+    final steps = ValueNotifier<DraftReviewSteps?>(null);
+    addTearDown(steps.dispose);
+    await pumpKit(
+      tester,
+      Column(
+        children: [
+          ValueListenableBuilder<DraftReviewSteps?>(
+            valueListenable: steps,
+            builder: (context, value, _) => value ?? const SizedBox.shrink(),
+          ),
+          Expanded(
+            child: ReviewPlace(
+              factory: store,
+              host: 'local',
+              id: 'wo-1',
+              steps: steps,
+              onOpen: (_) {},
+              onClose: () {},
+            ),
+          ),
+        ],
+      ),
+      width: 1200,
+      height: 900,
+    );
+    await settle(tester);
+    expect(find.text('Only draft'), findsOneWidget);
+    expect(steps.value, isNull);
+    expect(find.textContaining('of 1'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a draft that is not waiting offers no steps', (tester) async {
+    final (_, store) = await storeWith(tester, [
+      factoryItem(id: 'wo-1', title: 'First draft', state: 'draft'),
+      factoryItem(id: 'wo-2', title: 'Second draft', state: 'draft'),
+      factoryItem(id: 'wo-gone', title: 'Gone', state: 'implementing'),
+    ]);
+    final steps = ValueNotifier<DraftReviewSteps?>(null);
+    addTearDown(steps.dispose);
+    await pumpKit(
+      tester,
+      Column(
+        children: [
+          ValueListenableBuilder<DraftReviewSteps?>(
+            valueListenable: steps,
+            builder: (context, value, _) => value ?? const SizedBox.shrink(),
+          ),
+          Expanded(
+            child: ReviewPlace(
+              factory: store,
+              host: 'local',
+              id: 'wo-gone',
+              steps: steps,
+              onOpen: (_) {},
+              onClose: () {},
+            ),
+          ),
+        ],
+      ),
+      width: 1200,
+      height: 900,
+    );
+    await settle(tester);
+    expect(find.text('This is no longer a draft'), findsOneWidget);
+    expect(steps.value, isNull);
+    expect(find.textContaining('0 of'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 }

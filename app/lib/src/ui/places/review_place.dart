@@ -205,15 +205,19 @@ class _ReviewPlaceState extends State<ReviewPlace> {
   void _publishSteps(DraftRef? draft, List<DraftRef> waiting) {
     final notifier = widget.steps;
     if (notifier == null) return;
-    final position = draft == null ? 0 : waiting.indexOf(draft) + 1;
-    final count = draft == null ? 0 : waiting.length;
-    final key = draft == null
+    // A draft that is not waiting — approved elsewhere, or a link to an id
+    // no host lists — has no position among them: offer no steps rather than
+    // "0 of N" with dead arrows.
+    final shown = draft != null && waiting.contains(draft);
+    final position = shown ? waiting.indexOf(draft) + 1 : 0;
+    final count = shown ? waiting.length : 0;
+    final key = !shown
         ? 'none'
         : '${draft.host}/${draft.id}/$position/$count/'
               '${waiting.map((each) => '${each.host}/${each.id}').join(',')}';
     if (key == _stepsKey) return;
     _stepsKey = key;
-    final next = draft == null || count <= 1
+    final next = !shown || count <= 1
         ? null
         : DraftReviewSteps(
             position: position,

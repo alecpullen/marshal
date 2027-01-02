@@ -277,6 +277,28 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a review address delivered after start opens Work behind the review',
+    (tester) async {
+      final studio = await startStudio(tester);
+      await openStudio(tester, studio, place: const Place(PlaceKind.settings));
+      expect(find.byType(SettingsPlace), findsOneWidget);
+
+      await tester.binding.handlePushRoute('/review/local/wo-1');
+      await settle(tester);
+      expect(find.byType(FloorScreen), findsOneWidget);
+      expect(find.byType(SettingsPlace), findsNothing);
+      expect(find.byType(Sheet), findsOneWidget);
+      expect(inSheet(find.text('First draft')), findsOneWidget);
+
+      await tester.tap(sheetClose());
+      await settle(tester);
+      expect(find.byType(Sheet), findsNothing);
+      expect(find.byType(FloorScreen), findsOneWidget);
+      expect(studio.address, '/work');
+    },
+  );
+
   testWidgets('going back to the page\'s address closes the review', (
     tester,
   ) async {

@@ -84,7 +84,8 @@ import '../pulls/fix_control.dart';
 import '../pulls/pulls_place.dart';
 export '../places/work_place.dart'
     show fleetStateKind, floorStateKind, queueFailureState;
-import '../factory/draft_review_screen.dart' show DraftReviewSteps;
+import '../factory/draft_review_screen.dart'
+    show DraftReviewSteps, draftReviewTitle;
 import '../places/review_place.dart';
 import '../places/marshal_place.dart';
 import '../places/more_place.dart';
@@ -2177,7 +2178,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       host: _scope,
     );
     return Sheet(
-      title: 'Review',
+      title: draftReviewTitle,
       headerTrailing: _reviewSteps.value,
       scrollable: false,
       fullHeightNarrow: true,
@@ -2575,6 +2576,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         return;
       }
       _written = next;
+      // An address that names a review opens it over Work (RS6), the same as
+      // one that started the Studio: the page behind it is the Floor, so
+      // closing the sheet lands on Work rather than on whatever page the
+      // person was on before the address arrived.
+      _place = const Place.floor();
+      _floorSelection = null;
       // Opening or moving the sheet is done once the tree has built: a route
       // is not pushed or removed while its own screen builds.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2632,6 +2639,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   void _adoptPlace(Place next) {
     if (next.kind == PlaceKind.review) {
       _written = next;
+      _place = const Place.floor();
+      _floorSelection = null;
       _review.value = next;
       _reviewSteps.value = null;
       _scheduleReviewSheet();

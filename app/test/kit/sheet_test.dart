@@ -312,6 +312,46 @@ void main() {
       expect(rect.height, lessThan(800 - Space.s32));
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('a fullHeightWide sheet bounds an Expanded body', (
+      tester,
+    ) async {
+      await pumpKit(
+        tester,
+        Builder(
+          builder: (context) => Btn(
+            'Open',
+            onTap: () => Sheet.show<void>(
+              context,
+              const Sheet(
+                title: 'Review',
+                fullHeightWide: true,
+                scrollable: false,
+                child: Column(
+                  children: [Expanded(child: Text('The reading column'))],
+                ),
+              ),
+            ),
+          ),
+        ),
+        width: 1200,
+        height: 800,
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final rect = tester.getRect(find.byType(Sheet));
+      expect(rect.height, closeTo(800 - 2 * Space.s24, 2));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a fullHeightWide sheet fills the window at exactly narrow', (
+      tester,
+    ) async {
+      await openWide(tester, width: Layout.narrow);
+      final rect = tester.getRect(find.byType(Sheet));
+      expect(rect.height, closeTo(800 - 2 * Space.s24, 2));
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('showLive', () {

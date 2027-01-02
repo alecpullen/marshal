@@ -74,7 +74,11 @@ Widget reviewScreen({
   Future<void> Function()? onApprove,
   Future<void> Function(FactoryCrewCommand command)? onChoose,
 }) => _ReviewSheetFrame(
-  steps: DraftReviewSteps(position: 1, count: 3, onNext: () {}),
+  // The header draws steps only while the draft on screen is one of the
+  // waiting drafts; an empty or error state has no position to show.
+  steps: state == null || state == StateKind.stale
+      ? DraftReviewSteps(position: 1, count: 3, onNext: () {})
+      : null,
   child: DraftReviewScreen(
     draft: DraftOnReview(
       id: 'wo-9',
@@ -116,7 +120,7 @@ Widget reviewScreen({
 class _ReviewSheetFrame extends StatelessWidget {
   const _ReviewSheetFrame({required this.steps, required this.child});
 
-  final DraftReviewSteps steps;
+  final DraftReviewSteps? steps;
   final Widget child;
 
   @override
@@ -154,7 +158,7 @@ class _ReviewSheetFrame extends StatelessWidget {
                     child: DefaultTextStyle(
                       style: e.body,
                       child: Sheet(
-                        title: 'Review',
+                        title: draftReviewTitle,
                         headerTrailing: steps,
                         scrollable: false,
                         fullHeightNarrow: true,

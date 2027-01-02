@@ -1014,6 +1014,170 @@ void main() {
   });
 
   testWidgets(
+    'an invalid blocked-turn read is quiet and a failed one retries in place',
+    (tester) async {
+      final (bridge, client) = await newBridge(tester);
+      bridge.replyOnce(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json(_listReply(items: [_hookJson()])),
+      );
+      // The transcript names a turn this session no longer retains.
+      bridge.replyOnce(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'errorCode': 'invalid',
+          'reason': 'turn is not retained by this session',
+        }),
+      );
+      // A later blocked turn's read fails for another reason.
+      bridge.replyOnce(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'errorCode': 'execution',
+          'reason': 'connection lost while reading activity',
+        }),
+      );
+      // Its retry succeeds and restores the blocked card.
+      bridge.reply(
+        'POST',
+        '/api/agents/a-1/hooks',
+        _json({
+          'enabled': true,
+          'maxContinuations': 1,
+          'revision': 'r1',
+          'activity': <Object?>[],
+          'totals': {
+            'count': 0,
+            'failures': 0,
+            'timeouts': 0,
+            'subsequentlyVerified': 0,
+          },
+          'blockedCompletion': {
+            'turnId': 'turn-new',
+            'cause': 'required check failed',
+            'draft': 'DRAFT',
+            'changesKnown': true,
+            'canRetry': true,
+          },
+        }),
+      );
+      final model = HooksModel(client, 'a-1');
+      addTearDown(model.dispose);
+      model.noteBlockedTurn('turn-old');
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: HooksPane(model: model),
+        ),
+      );
+      await settleIo(tester);
+
+      // No page-level error over a healthy hook list for an aged-out turn.
+      expect(find.text('Format Go files'), findsOneWidget);
+      expect(find.textContaining('turn is not retained'), findsNothing);
+      expect(find.text('Blocked completion'), findsNothing);
+      expect(model.errorCode, isNull);
+
+      // A fresh blocked turn is read again because the latch keys on the turn,
+      // and its failure belongs to the blocked area.
+      model.noteBlockedTurn('turn-new');
+      await settleIo(tester);
+      expect(find.text('Blocked completion'), findsOneWidget);
+      expect(
+        find.text('connection lost while reading activity'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Couldn’t load hooks'), findsNothing);
+
+      await tester.tap(find.text('Read blocked completion again'));
+      await settleIo(tester);
+      expect(find.text('Blocked completion'), findsOneWidget);
+      expect(find.text('required check failed'), findsOneWidget);
+    },
+  );
+
+  testWidgets('the header refresh retries a failed automatic blocked read', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson()])),
+    );
+    // The automatic blocked-turn read fails for a non-invalid reason.
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'errorCode': 'execution',
+        'reason': 'connection lost while reading activity',
+      }),
+    );
+    // The list refresh lands, then the blocked read succeeds.
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson()])),
+    );
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': <Object?>[],
+        'totals': {
+          'count': 0,
+          'failures': 0,
+          'timeouts': 0,
+          'subsequentlyVerified': 0,
+        },
+        'blockedCompletion': {
+          'turnId': 'turn-4',
+          'cause': 'required check failed',
+          'draft': 'DRAFT',
+          'changesKnown': true,
+          'canRetry': true,
+        },
+      }),
+    );
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    model.noteBlockedTurn('turn-4');
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+
+    // The failed automatic read is shown in the blocked area.
+    expect(find.text('connection lost while reading activity'), findsOneWidget);
+
+    // The header refresh must release the blocked-read latch so the blocked
+    // turn is read again after the list lands.
+    await tester.tap(find.byTooltip('Refresh hooks'));
+    await settleIo(tester);
+
+    expect(find.text('Blocked completion'), findsOneWidget);
+    expect(find.text('required check failed'), findsOneWidget);
+  });
+
+  testWidgets(
     'activity first load waits for a busy action instead of dropping',
     (tester) async {
       final (bridge, client) = await newBridge(tester);
@@ -1074,6 +1238,69 @@ void main() {
       expect(find.textContaining('formatter crashed'), findsOneWidget);
     },
   );
+
+  testWidgets('a failed activity read shows its error with records held', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        ..._listReply(items: [_hookJson()]),
+        'activity': [
+          {
+            'turnId': 'turn-1',
+            'id': 'fmt',
+            'source': 'project',
+            'event': 'post_tool_use',
+            'time': '2026-11-17T04:10:00Z',
+            'category': 'error',
+            'reason': 'formatter crashed',
+            'intervention': false,
+            'step': 2,
+            'durationMs': 12,
+            'used': 0,
+            'limit': 1,
+          },
+        ],
+        'totals': {
+          'count': 1,
+          'failures': 1,
+          'timeouts': 0,
+          'subsequentlyVerified': 0,
+        },
+      }),
+    );
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'errorCode': 'execution',
+        'reason': 'connection lost while reading activity',
+      }),
+    );
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+    await tester.tap(find.text('Activity'));
+    await settleIo(tester);
+
+    // The held records are still shown, but the failed re-read must not look
+    // fresh: the error state and its retry are visible in the Activity tab.
+    expect(find.textContaining('formatter crashed'), findsOneWidget);
+    expect(find.text('connection lost while reading activity'), findsOneWidget);
+    expect(find.text('Read activity again'), findsWidgets);
+  });
 
   testWidgets('a per-hook test refusal shows in the sample card only', (
     tester,
@@ -1358,6 +1585,151 @@ void main() {
       // The unchanged approval is not revoked by an unchecked master.
       expect(selections.map((s) => s.id), ['lint']);
       expect(selections.single.decision, 'decline');
+    },
+  );
+
+  testWidgets('an approved hook left unchecked on the shown list is declined', (
+    tester,
+  ) async {
+    final sent = <HookTrustDecision>[];
+    final model = trustModel(
+      hooks: [
+        _hook(
+          id: 'fmt',
+          name: 'Format Go files',
+          state: 'enabled',
+          approval: 'approved',
+          fingerprint: 'fp-fmt',
+        ),
+        _hook(
+          id: 'lint',
+          name: 'Lint changed files',
+          state: 'enabled',
+          approval: 'approved',
+          fingerprint: 'fp-lint',
+        ),
+      ],
+      write: (answer) async {
+        sent.add(answer);
+        return {
+          'project': '/home/u/alpha',
+          'daemon': 'unix:/tmp/d.sock',
+          'state': 'trusted',
+          'hasConfig': true,
+          'fingerprint': 'fp-2',
+          'files': <Object?>[],
+          'hooks': <Object?>[],
+        };
+      },
+    );
+    addTearDown(model.dispose);
+    await model.loadTrust();
+    await model.loadHealth();
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SingleChildScrollView(
+          padding: const EdgeInsets.all(Space.s16),
+          child: HealthTab(model: model),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.ensureVisible(
+      find.text("Enable this project's executable hooks"),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("Enable this project's executable hooks"));
+    await tester.pump();
+    await tester.ensureVisible(find.text('Format Go files'));
+    await tester.pumpAndSettle();
+    // Both stored approvals start selected; unchecking one is a decline.
+    await tester.tap(find.text('Format Go files'));
+    await tester.pump();
+    await tester.ensureVisible(find.text('Trust permanently'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Trust permanently'));
+    await settleIo(tester);
+
+    expect(sent, hasLength(1));
+    final decisions = {
+      for (final s in sent.single.hookSelections!) s.id: s.decision,
+    };
+    expect(decisions['fmt'], 'decline');
+    expect(decisions['lint'], 'approve');
+  });
+
+  testWidgets(
+    'a declined hook stays declined when the hooks master is toggled off and on',
+    (tester) async {
+      final sent = <HookTrustDecision>[];
+      final model = trustModel(
+        hooks: [
+          _hook(
+            id: 'fmt',
+            name: 'Format Go files',
+            state: 'enabled',
+            approval: 'approved',
+            fingerprint: 'fp-fmt',
+          ),
+        ],
+        write: (answer) async {
+          sent.add(answer);
+          return {
+            'project': '/home/u/alpha',
+            'daemon': 'unix:/tmp/d.sock',
+            'state': 'trusted',
+            'hasConfig': true,
+            'fingerprint': 'fp-2',
+            'files': <Object?>[],
+            'hooks': <Object?>[],
+          };
+        },
+      );
+      addTearDown(model.dispose);
+      await model.loadTrust();
+      await model.loadHealth();
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: SingleChildScrollView(
+            padding: const EdgeInsets.all(Space.s16),
+            child: HealthTab(model: model),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.ensureVisible(
+        find.text("Enable this project's executable hooks"),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Enable this project's executable hooks"));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Format Go files'));
+      await tester.pumpAndSettle();
+      // Untick the pre-ticked approval: an explicit decline.
+      await tester.tap(find.text('Format Go files'));
+      await tester.pumpAndSettle();
+      // Toggling the master off and on must not re-tick the declined hook.
+      await tester.ensureVisible(
+        find.text("Enable this project's executable hooks"),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Enable this project's executable hooks"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Enable this project's executable hooks"));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Trust permanently'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Trust permanently'));
+      await settleIo(tester);
+
+      expect(sent, hasLength(1));
+      expect(sent.single.hookSelections!.single.id, 'fmt');
+      expect(sent.single.hookSelections!.single.decision, 'decline');
     },
   );
 

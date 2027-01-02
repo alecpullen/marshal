@@ -123,7 +123,7 @@ func TestTurnEndHookContinuesExactlyOnce(t *testing.T) {
 	msgs := state.Messages()
 	var injected, final bool
 	for _, msg := range msgs {
-		if msg.Role == session.RoleUser && msg.Content == "Check tests before final." {
+		if msg.Role == session.RoleSystem && strings.Contains(msg.Content, "Check tests before final.") {
 			injected = true
 		}
 		if msg.Role == session.RoleAssistant && msg.Final && msg.Content == "checked" {
@@ -150,7 +150,7 @@ func TestTurnEndHookDoesNotContinueTwice(t *testing.T) {
 	}
 	count := 0
 	for _, msg := range state.Messages() {
-		if msg.Role == session.RoleUser && msg.Content == "continue once" {
+		if msg.Role == session.RoleSystem && strings.Contains(msg.Content, "continue once") {
 			count++
 		}
 	}
@@ -226,7 +226,7 @@ func TestTurnEndHookContinuesNativePath(t *testing.T) {
 	msgs := state.Messages()
 	var injected, final bool
 	for _, msg := range msgs {
-		if msg.Role == session.RoleUser && msg.Content == "Verify native path hook fired." {
+		if msg.Role == session.RoleSystem && strings.Contains(msg.Content, "Verify native path hook fired.") {
 			injected = true
 		}
 		if msg.Role == session.RoleAssistant && msg.Final && msg.Content == "final native answer" {

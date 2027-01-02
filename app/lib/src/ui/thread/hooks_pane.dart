@@ -41,7 +41,7 @@ class _HooksPaneState extends State<HooksPane> {
   bool _activityTab = false;
   bool _activityRequested = false;
   bool _activityDeferred = false;
-  String? _blockedRequestedFor;
+  String? _blockedRequestedTurn;
   String? _sampleKey;
   String? _sampleSeededFor;
   String _sampleSeedText = '';
@@ -96,7 +96,7 @@ class _HooksPaneState extends State<HooksPane> {
       _activityTab = false;
       _activityRequested = false;
       _activityDeferred = false;
-      _blockedRequestedFor = null;
+      _blockedRequestedTurn = null;
       _editing = false;
       _confirmTest = false;
       _showDraft = false;
@@ -125,16 +125,7 @@ class _HooksPaneState extends State<HooksPane> {
       _requestActivity();
     }
     _applyPendingOpen();
-    // The blocked read has landed without a completion (refused, or the turn
-    // is no longer blocked): release it so a later refresh can read again.
-    var justFailed = false;
-    if (_blockedRequestedFor != null &&
-        !_model.busy &&
-        _model.blockedCompletion == null) {
-      _blockedRequestedFor = null;
-      justFailed = true;
-    }
-    if (!justFailed) _maybeLoadBlocked();
+    _maybeLoadBlocked();
     _seedSampleForSelection();
   }
 
@@ -142,16 +133,48 @@ class _HooksPaneState extends State<HooksPane> {
     if (_model.busy) return;
     final turn = (_model.blockedTurnID ?? '').trim();
     if (turn.isEmpty) {
-      _blockedRequestedFor = null;
+      _blockedRequestedTurn = null;
       return;
     }
     if (_model.blockedCompletion != null) {
-      _blockedRequestedFor = turn;
+      _blockedRequestedTurn = turn;
       return;
     }
-    if (_blockedRequestedFor == turn) return;
-    _blockedRequestedFor = turn;
-    unawaited(_model.loadActivity(turnID: turn));
+    if (_blockedRequestedTurn == turn) return;
+    _blockedRequestedTurn = turn;
+    unawaited(_readBlockedTurn(turn));
+  }
+
+  /// Reads the blocked turn once. A turn the session no longer retains
+  /// (`invalid`) means no blocked completion, not a page-level error.
+  Future<void> _readBlockedTurn(String turn) async {
+    await _model.loadActivity(turnID: turn);
+    if (!mounted) return;
+    _model.clearActivityInvalid();
+  }
+
+  /// Retries a failed automatic read of the blocked turn. The latch is keyed
+  /// on the turn id, so clearing it re-reads only that turn.
+  void _retryBlockedRead() {
+    _blockedRequestedTurn = null;
+    _maybeLoadBlocked();
+  }
+
+  /// Refreshes the hook list and releases the blocked-read latch, so a failed
+  /// or empty automatic read is tried again once the refresh lands.
+  void _refreshHooks() {
+    _blockedRequestedTurn = null;
+    unawaited(_model.list());
+  }
+
+  /// True when the automatic blocked-turn read failed and the pane must show
+  /// its error in the blocked area rather than over the whole list.
+  bool get _blockedReadFailed {
+    final model = _model;
+    final turn = (model.blockedTurnID ?? '').trim();
+    if (turn.isEmpty || model.blockedCompletion != null) return false;
+    if (model.errorAction != 'activity' || model.error == null) return false;
+    return model.errorCode != 'invalid';
   }
 
   /// Seeds the sample event from the selected hook's event once its copy is
@@ -200,7 +223,7 @@ class _HooksPaneState extends State<HooksPane> {
   void _readActivityAgain() {
     _activityRequested = false;
     // Let a failed or empty blocked read be retried beside the activity.
-    _blockedRequestedFor = null;
+    _blockedRequestedTurn = null;
     _requestActivity();
   }
 
@@ -549,6 +572,9 @@ class _HooksPaneState extends State<HooksPane> {
                 if (model.blockedCompletion case final blocked?) ...[
                   _blockedCard(context, blocked),
                   const SizedBox(height: Space.s16),
+                ] else if (_blockedReadFailed) ...[
+                  _blockedReadError(context),
+                  const SizedBox(height: Space.s16),
                 ],
                 if (_statusBanner(context)) ...[
                   _banner(context),
@@ -624,7 +650,7 @@ class _HooksPaneState extends State<HooksPane> {
               IconBtn(
                 Glyphs.arrow_clockwise,
                 tooltip: 'Refresh hooks',
-                onTap: model.busy ? null : () => unawaited(model.list()),
+                onTap: model.busy ? null : _refreshHooks,
               ),
               if (!_activityTab && _selectedKey == null && !_editing) ...[
                 const SizedBox(width: Space.s4),
@@ -673,6 +699,13 @@ class _HooksPaneState extends State<HooksPane> {
       if (model.errorAction == 'preview' || model.errorAction == 'test') {
         return false;
       }
+      // An activity read's error belongs to the Activity tab or the blocked
+      // area, never above a healthy hook list. An `invalid` refusal (the turn
+      // exists but is not blocked) keeps its reason above the list so it can
+      // be retried by a refresh.
+      if (model.errorAction == 'activity' && model.errorCode != 'invalid') {
+        return false;
+      }
       return true;
     }
     return false;
@@ -694,10 +727,7 @@ class _HooksPaneState extends State<HooksPane> {
             Text(model.error!, style: e.small.tint(e.muted)),
           ],
           const SizedBox(height: Space.s8),
-          Btn(
-            'Refresh',
-            onTap: model.busy ? null : () => unawaited(model.list()),
-          ),
+          Btn('Refresh', onTap: model.busy ? null : _refreshHooks),
         ],
       );
     }
@@ -709,7 +739,7 @@ class _HooksPaneState extends State<HooksPane> {
             'This agent does not allow hook management from Studio.',
         action: StateAction(
           'Try again',
-          onTap: model.busy ? () {} : () => unawaited(model.list()),
+          onTap: model.busy ? () {} : _refreshHooks,
           enabled: !model.busy,
         ),
       );
@@ -719,7 +749,7 @@ class _HooksPaneState extends State<HooksPane> {
         message: model.error!,
         retry: StateAction(
           'Try again',
-          onTap: model.busy ? () {} : () => unawaited(model.list()),
+          onTap: model.busy ? () {} : _refreshHooks,
           enabled: !model.busy,
         ),
       );
@@ -739,7 +769,7 @@ class _HooksPaneState extends State<HooksPane> {
               'This agent does not allow hook management from Studio.',
           action: StateAction(
             'Try again',
-            onTap: () => unawaited(model.list()),
+            onTap: _refreshHooks,
             enabled: !model.busy,
           ),
         );
@@ -749,7 +779,7 @@ class _HooksPaneState extends State<HooksPane> {
           message: model.error!,
           retry: StateAction(
             'Try again',
-            onTap: () => unawaited(model.list()),
+            onTap: _refreshHooks,
             enabled: !model.busy,
           ),
         );
@@ -760,10 +790,7 @@ class _HooksPaneState extends State<HooksPane> {
     if (all.isEmpty) {
       return StateMessage.empty(
         message: 'No hooks are configured for this agent.',
-        action: StateAction(
-          'Read hooks again',
-          onTap: () => unawaited(model.list()),
-        ),
+        action: StateAction('Read hooks again', onTap: _refreshHooks),
       );
     }
     final needle = _query.trim().toLowerCase();
@@ -1602,6 +1629,40 @@ class _HooksPaneState extends State<HooksPane> {
     );
   }
 
+  /// The automatic blocked-turn read failed: show the cause in the blocked
+  /// area with a retry that performs the same turn-scoped read, not a list
+  /// refresh.
+  Widget _blockedReadError(BuildContext context) {
+    final e = Ember.of(context);
+    final model = _model;
+    return Box(
+      tone: BoxTone.failing,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text('Blocked completion', style: e.bodyStrong)),
+              const SizedBox(width: Space.s8),
+              Pill('Unreadable', status: Status.failed),
+            ],
+          ),
+          const SizedBox(height: Space.s4),
+          Text(
+            model.error ?? 'The blocked completion could not be read.',
+            style: e.small.tint(e.muted),
+          ),
+          const SizedBox(height: Space.s8),
+          Btn(
+            'Read blocked completion again',
+            reason: _busyReason,
+            onTap: model.busy ? null : _retryBlockedRead,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _blockedCard(BuildContext context, BlockedCompletion blocked) {
     final e = Ember.of(context);
     final model = _model;
@@ -1757,9 +1818,23 @@ class _HooksPaneState extends State<HooksPane> {
       );
     }
     final totals = model.totals;
+    // A failed read while records are already held must still show its error
+    // state: the held records are stale and must not look freshly read. When
+    // the failure is already shown in the blocked area, it is not repeated.
+    final showError = activityError != null && !_blockedReadFailed;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (showError) ...[
+          StateMessage.error(
+            message: activityError,
+            retry: StateAction(
+              'Read activity again',
+              onTap: model.busy ? () {} : _readActivityAgain,
+            ),
+          ),
+          const SizedBox(height: Space.s16),
+        ],
         if (totals != null) ...[
           Label('Totals', count: null),
           const SizedBox(height: Space.s8),

@@ -521,22 +521,30 @@ type Runner struct {
 	// about.
 	snapshotWarnings *SnapshotWarningState
 
-	// HookRunner, when set, runs pre_tool_use and turn_end lifecycle hooks
-	// against every tool call. The interface is kept package-local so tests
-	// can substitute a fake without depending on internal/hooks internals.
-	// nil disables hook execution.
+	// HookRunner is a legacy test seam. When set without HookEngine it is
+	// adapted into the single registry engine rather than dispatched through a
+	// second path; production construction always sets HookEngine.
 	HookRunner HookRunner
 
 	// HookEngine, when set, builds a fresh authority-bound registry engine for
-	// each lifecycle evaluation. When it fails, the legacy HookRunner is never
-	// used as a fallback. Nil keeps the legacy path.
-	HookEngine HookEngine
+	// each lifecycle evaluation. A direct runner with no builder resolves the
+	// compiled native handlers through nativeHookEngine. HooksDisabled is the
+	// closed-gate test seam: it suspends all hook evaluation.
+	HookEngine    HookEngine
+	HooksDisabled bool
 	// hookState is the per-turn continuation budget state. hookMu guards it,
 	// the recorded activity and the resolved continuation limit.
 	hookMu       sync.Mutex
 	hookState    hooks.State
 	hookActivity []hooks.Activity
 	hookLimit    int
+	// legacyRouteGate holds the resolved route preset's explicit legacy
+	// verification_gate preference for this turn, kept below explicit new
+	// hook settings. The cell is shared with the hook engine closure built on
+	// this runner, and copyReloadable carries the pointer to the live runner,
+	// so a reload never leaves that closure reading a rebuilt runner's unset
+	// preference. Nil means the preset said nothing.
+	legacyRouteGate *hookRouteGateCell
 	// hookNotes carries harness feedback (diffs, warnings) produced during one
 	// tool call's hook evaluation. It is drained into that call's result.
 	hookNotesMu sync.Mutex
@@ -1131,6 +1139,19 @@ func (r *Runner) copyReloadable(other *Runner) {
 	// the old route.
 	r.HookRunner = other.HookRunner
 	r.HookEngine = other.HookEngine
+	r.HooksDisabled = other.HooksDisabled
+	// Carry the shared route-gate cell so the engine closure the rebuilt
+	// runner carries reads the preference the live runner records each turn.
+	// A rebuild captures the current turn's recorded preference; keep it
+	// rather than letting the rebuilt runner's empty cell clear it.
+	r.hookMu.Lock()
+	if other.legacyRouteGate != nil {
+		if r.legacyRouteGate != nil {
+			other.legacyRouteGate.set(r.legacyRouteGate.get())
+		}
+		r.legacyRouteGate = other.legacyRouteGate
+	}
+	r.hookMu.Unlock()
 	r.TitleManager = other.TitleManager
 	r.Classifier = other.Classifier
 
@@ -1685,6 +1706,7 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	}
 	phases.begin("route")
 	turnProvider, turnModel, route := r.resolveRoute(ctx, task)
+	r.SetLegacyRouteGate(route.Preset.VerificationGate)
 	phases.end()
 	// A turn with no provider at all cannot make a single call: report it here,
 	// explicitly, instead of dereferencing nil in the capability and name reads
@@ -2066,8 +2088,6 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 	groundingNudgeSent := false
 	intentNudgeSent := false
 	brokenMarkupNudges := 0
-	verificationNudgeSent := false
-	gateOn := r.verificationGateOn(route)
 	progress := r.startProgressNudge()
 	budget := newTurnBudget(r.effectiveMaxToolIterations(route), task.Class, len(task.Plan))
 	r.turnBudget = budget
@@ -2094,45 +2114,6 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 		r.trackerMu.Unlock()
 	}
 	effortDeferredNotice := ""
-	turnEndContinued := false
-	// runTurnEnd runs the turn-end hook once. assistantText is the model's own
-	// last message when it is NOT already on the wire (native mode appends it
-	// only now); the continuation must follow it, or the model reads a user
-	// message answering something it never said. Envelope mode passes "" because
-	// its raw assistant turn is already on the wire.
-	runTurnEnd := func(messages []schema.ChatMessage, task *Task, assistantText string, reasoning *schema.Reasoning) ([]schema.ChatMessage, bool, error) {
-		if r.HookRunner == nil || turnEndContinued {
-			return messages, false, nil
-		}
-		out, err := r.HookRunner.RunTurnEnd(ctx, hooks.TurnEndInput{
-			Event:     hooks.EventTurnEnd,
-			SessionID: r.State.SessionID(),
-			TurnIndex: r.State.TurnIndex(),
-			WorkDir:   r.State.WorkingDir,
-		})
-		if err != nil {
-			return messages, false, err
-		}
-		if out.Continue && strings.TrimSpace(out.Message) != "" {
-			turnEndContinued = true
-			msg := strings.TrimSpace(out.Message)
-			if strings.TrimSpace(assistantText) != "" {
-				messages = append(messages, schema.ChatMessage{
-					Role:      schema.RoleAssistant,
-					Content:   finalizeAssistantContent(assistantText),
-					Reasoning: reasoning,
-				})
-			}
-			r.State.AddMessage(session.RoleUser, msg, session.ContentTypePlain)
-			messages = append(messages, schema.ChatMessage{Role: schema.RoleUser, Content: msg})
-			task.Status = TaskStatusExecuting
-			// The completion was withdrawn: a summary left on the task would
-			// describe an answer this turn no longer ends with.
-			task.Summary = ""
-			return messages, true, nil
-		}
-		return messages, false, nil
-	}
 	var exhaustionReason finalizeReason
 	for {
 		// The task's real size is usually only known once the model has
@@ -2513,48 +2494,19 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 					messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: intentNudgeMessage})
 					continue
 				}
-				if r.HookEngine != nil {
-					next, outcome, cerr := r.runCompletion(ctx, messages, task, res.Text, res.Text, res.Reasoning)
-					if cerr != nil {
-						if errors.Is(cerr, ErrCompletionBlocked) {
-							return task, cerr
-						}
-						return task, r.failTurn(task, cerr)
+				next, outcome, cerr := r.runCompletion(ctx, messages, task, res.Text, res.Text, res.Reasoning)
+				if cerr != nil {
+					if errors.Is(cerr, ErrCompletionBlocked) {
+						return task, cerr
 					}
-					if outcome == completionContinue {
-						messages = next
-						continue
-					}
-					task.Summary = res.Text
-					task.Status = TaskStatusCompleted
-				} else {
-					// Verification gate: a turn that changed something should have
-					// verified those changes before finishing. One nudge per turn;
-					// a repeat final is accepted normally below. Opt-in: skipped
-					// entirely unless enabled globally or for this preset.
-					needsVerification := false
-					var lastMutation callEntry
-					if gateOn {
-						lastMutation, needsVerification = r.unverifiedMutation()
-					}
-					if needsVerification && !verificationNudgeSent {
-						verificationNudgeSent = true
-						budget.overhead++
-						countIterations()
-						msg := fmt.Sprintf(verificationNudgeMessage, lastMutation.name, SummarizeToolArgs(lastMutation.name, json.RawMessage(lastMutation.args)))
-						r.State.AddMessage(session.RoleSystem, msg, session.ContentTypePlain)
-						messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: msg})
-						continue
-					}
-					task.Summary = res.Text
-					task.Status = TaskStatusCompleted
-					if next, continued, err := runTurnEnd(messages, task, res.Text, res.Reasoning); err != nil {
-						return task, r.failTurn(task, err)
-					} else if continued {
-						messages = next
-						continue
-					}
+					return task, r.failTurn(task, cerr)
 				}
+				if outcome == completionContinue {
+					messages = next
+					continue
+				}
+				task.Summary = res.Text
+				task.Status = TaskStatusCompleted
 				if toolCallCountThisTurn == 0 && task.Class != ClassQuestion {
 					// Zero-tool-call grounding: already nudged once and still
 					// no tool call — accept the answer (retrying further only
@@ -2834,50 +2786,21 @@ func (r *Runner) RunTaskWithImages(ctx context.Context, goal string, images []sc
 				messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: groundingNudgeMessage})
 				continue
 			}
-			if r.HookEngine != nil {
-				// The raw envelope turn is already on the wire above; only the
-				// proposal decision runs here.
-				next, outcome, cerr := r.runCompletion(ctx, messages, task, action.Content, "", nil)
-				if cerr != nil {
-					if errors.Is(cerr, ErrCompletionBlocked) {
-						return task, cerr
-					}
-					return task, r.failTurn(task, cerr)
+			// The raw envelope turn is already on the wire above; only the
+			// proposal decision runs here.
+			next, outcome, cerr := r.runCompletion(ctx, messages, task, action.Content, "", nil)
+			if cerr != nil {
+				if errors.Is(cerr, ErrCompletionBlocked) {
+					return task, cerr
 				}
-				if outcome == completionContinue {
-					messages = next
-					continue
-				}
-				task.Summary = action.Content
-				task.Status = TaskStatusCompleted
-			} else {
-				// Verification gate, same rule as the native path. Opt-in: skipped
-				// entirely unless enabled globally or for this preset.
-				needsVerification := false
-				var lastMutation callEntry
-				if gateOn {
-					lastMutation, needsVerification = r.unverifiedMutation()
-				}
-				if needsVerification && !verificationNudgeSent {
-					verificationNudgeSent = true
-					budget.overhead++
-					countIterations()
-					msg := fmt.Sprintf(verificationNudgeMessage, lastMutation.name, SummarizeToolArgs(lastMutation.name, json.RawMessage(lastMutation.args)))
-					r.State.AddMessage(session.RoleSystem, msg, session.ContentTypePlain)
-					messages = append(messages, schema.ChatMessage{Role: schema.RoleSystem, Content: msg})
-					continue
-				}
-				task.Summary = action.Content
-				task.Status = TaskStatusCompleted
-				// The raw envelope turn is already on the wire above, so the
-				// continuation needs no extra assistant message.
-				if next, continued, err := runTurnEnd(messages, task, "", nil); err != nil {
-					return task, r.failTurn(task, err)
-				} else if continued {
-					messages = next
-					continue
-				}
+				return task, r.failTurn(task, cerr)
 			}
+			if outcome == completionContinue {
+				messages = next
+				continue
+			}
+			task.Summary = action.Content
+			task.Status = TaskStatusCompleted
 			if toolCallCountThisTurn == 0 && task.Class != ClassQuestion {
 				// Zero-tool-call grounding only; an unverified-after-nudge
 				// final is accepted normally, same as the native path.

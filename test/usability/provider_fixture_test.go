@@ -70,11 +70,12 @@ type fixtureProvider struct {
 
 	// mu guards every mutable field. Handlers run on their own goroutines and
 	// a test reads ToolMessages concurrently with the agent's next request.
-	mu       sync.Mutex
-	replies  []scriptedReply
-	next     int
-	toolMsgs []capturedToolMessage
-	refused  []unexpectedRequest
+	mu          sync.Mutex
+	replies     []scriptedReply
+	next        int
+	completions int
+	toolMsgs    []capturedToolMessage
+	refused     []unexpectedRequest
 }
 
 // newFixtureProvider starts a fixture server for the duration of the test.
@@ -88,6 +89,15 @@ func newFixtureProvider(t *testing.T, replies []scriptedReply) *fixtureProvider 
 
 // URL is the server's base URL. The child config appends "/v1".
 func (p *fixtureProvider) URL() string { return p.srv.URL }
+
+// CompletionCount reports how many chat completion requests the provider has
+// received, scripted or refused, so a journey can assert zero extra model
+// calls.
+func (p *fixtureProvider) CompletionCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.completions
+}
 
 // ToolMessages returns a copy of every tool-role message received so far, in
 // arrival order.
@@ -137,6 +147,9 @@ func (p *fixtureProvider) serveHTTP(w http.ResponseWriter, r *http.Request) {
 // completion records the request's tool-role messages and answers with the
 // next scripted reply.
 func (p *fixtureProvider) completion(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	p.completions++
+	p.mu.Unlock()
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		p.refuse(w, r, "unreadable request body: "+err.Error())

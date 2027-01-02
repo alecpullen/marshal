@@ -8290,6 +8290,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'thread · hooks · blocked unreadable',
+    ready: () => _hooksScreen(blockedUnreadable: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _hooksScreen(blockedUnreadable: true, state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'thread · hook evidence',
     ready: () => _hookEvidenceScreen(),
     states: {
@@ -19244,7 +19252,11 @@ HooksReply _hooksActivityFixture({
   'blockedCompletion': ?blocked,
 });
 
-Widget _hooksScreen({StateKind? state, bool blocked = false}) {
+Widget _hooksScreen({
+  StateKind? state,
+  bool blocked = false,
+  bool blockedUnreadable = false,
+}) {
   final baseItems = [
     _hookInfoFixture(
       source: 'project',
@@ -19311,6 +19323,15 @@ Widget _hooksScreen({StateKind? state, bool blocked = false}) {
           'canRetry': true,
         }
       : null;
+  if (blockedUnreadable && (state == null || state == StateKind.planned)) {
+    final model = HooksModel.fixture(
+      listing: _hooksListingFixture(items: baseItems),
+      error: 'connection lost while reading activity',
+      errorCode: 'execution',
+      errorAction: 'activity',
+    )..noteBlockedTurn('turn-4');
+    return HooksPane(model: model);
+  }
   late HooksModel model;
   switch (state) {
     case StateKind.loading:

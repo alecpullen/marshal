@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"marshal/internal/acp/service"
+	"marshal/internal/acpwire"
 	"marshal/internal/agent"
 	"marshal/internal/app/config"
 	"marshal/internal/app/session"
@@ -57,6 +58,10 @@ type Embedded struct {
 	// leaseRetry is how often a runtime retries a held refresh lease; zero
 	// means oauthLeaseRetry. Tests shorten it.
 	leaseRetry time.Duration
+
+	// hookSession holds this embedded session's session-only hook decisions
+	// across the runtime reload a trust decision triggers.
+	hookSession *trust.HookSession
 }
 
 // NewEmbedded applies opts once, after embedded mode's defaults (the
@@ -87,7 +92,7 @@ func NewEmbedded(ctx context.Context, opts ...Option) (*Embedded, error) {
 	}
 	runOpts.deferTrustPrompt = true
 
-	e := &Embedded{ctx: ctx}
+	e := &Embedded{ctx: ctx, hookSession: trust.NewHookSession()}
 
 	// Resolve the credential/OAuth dependency ONCE, at the outer construction
 	// boundary: an explicitly nil injection is rejected here, and an omitted
@@ -179,6 +184,7 @@ func (e *Embedded) Start(ctx context.Context) (*Runtime, error) {
 		return nil, err
 	}
 	e.rt = rt
+	rt.State.AdoptHookSession(e.hookSession)
 	e.workingDir = rt.WorkingDir
 	logger := rt.Logger
 
@@ -268,13 +274,90 @@ func (e *Embedded) SessionDeps(ctx context.Context) service.Deps {
 		deps.TrustPrompt = e.rt.WorkingDir
 	}
 	deps.DecideTrust = e.trustDecide
+	// The same folder-trust screen lists the project's executable hooks and
+	// records explicit selections, exactly as the daemon's project child does.
+	deps.TrustHooks = e.rt.trustHooks
+	deps.ApplyTrustWithHooks = e.applyTrustWithHooks
+	// /new replaces the conversation in place; the replacement starts a fresh
+	// session-only hook set, which the next trust reload adopts.
+	deps.NewSession = e.newSession
 	return deps
+}
+
+// newSession creates a replacement conversation through the runtime and
+// rotates the embedded session-only hook decisions: grants recorded for the
+// previous conversation must not authorise executable hooks in the new one,
+// and the set the replacement state carries is the one a trust reload adopts.
+func (e *Embedded) newSession(name string) (*session.State, error) {
+	rt := e.rt
+	if rt == nil {
+		return nil, errors.New("inproc: no active session serves a new session")
+	}
+	state, err := rt.NewSession(name)
+	if err != nil {
+		return nil, err
+	}
+	e.rotateHookSession()
+	state.AdoptHookSession(e.hookSession)
+	return state, nil
+}
+
+// rotateHookSession closes the current session-only hook decisions and starts
+// a fresh set for a new conversation.
+func (e *Embedded) rotateHookSession() {
+	if e.hookSession != nil {
+		e.hookSession.Close()
+	}
+	e.hookSession = trust.NewHookSession()
+}
+
+// applyTrustWithHooks records the hook selections shown on the trust screen
+// before applying the folder decision. A trust with no selections keeps the
+// legacy DecideTrust path.
+func (e *Embedded) applyTrustWithHooks(ctx context.Context, decision trust.Decision, selections []acpwire.HookSelection) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	rt := e.rt
+	if rt == nil {
+		return errors.New("inproc: no active session serves the trust decision")
+	}
+	if len(selections) > 0 {
+		c, err := resolveHookContext(rt)
+		if err != nil {
+			return err
+		}
+		g := c.gate()
+		permanent := decision != trust.DecisionTrustSession
+		hookWriteMu.Lock()
+		err = c.applyHookSelections(g, selections, permanent)
+		hookWriteMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	if decision == trust.DecisionDontTrust {
+		return nil
+	}
+	e.trustDecide(decision)
+	return nil
 }
 
 // Resume closes the current runtime; the next Start opens sessionID.
 func (e *Embedded) Resume(sessionID string) {
-	_ = e.rt.Close(context.Background())
-	e.rt = nil
+	// Session-only hook grants belong to one conversation: resuming a
+	// different session starts a fresh set, so approvals recorded for one
+	// conversation cannot authorise executable hooks in an unrelated one.
+	// Resuming the same session keeps them.
+	current := ""
+	if e.rt != nil {
+		current = e.rt.SessionID
+		_ = e.rt.Close(context.Background())
+		e.rt = nil
+	}
+	if current != sessionID {
+		e.rotateHookSession()
+	}
 	e.opts.sessionID = ""
 	e.opts.existingSessionID = sessionID
 }
@@ -353,6 +436,10 @@ func (e *Embedded) Close(ctx context.Context) error {
 		defer cancel()
 		err = errors.Join(err, e.created.Close(closeCtx))
 		e.created = nil
+	}
+	if e.hookSession != nil {
+		e.hookSession.Close()
+		e.hookSession = nil
 	}
 	return err
 }

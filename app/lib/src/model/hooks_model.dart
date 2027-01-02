@@ -397,6 +397,23 @@ class HooksModel extends ChangeNotifier {
     if (_detail != null) _detail = _copy(_detail!, clearBlocked: true);
   }
 
+  /// Clears an `invalid` refusal from an activity read when the session no
+  /// longer retains that turn: the automatic read means "no blocked
+  /// completion", not a page-level error. Any other refusal (including a turn
+  /// the session still has but is not blocked) stays for the pane to show and
+  /// retry.
+  void clearActivityInvalid() {
+    if (_errorAction != 'activity' || _errorCode != 'invalid') return;
+    final message = (_error ?? '').toLowerCase();
+    if (!message.contains('not retained')) return;
+    _error = null;
+    _errorCode = null;
+    _errorAction = null;
+    _errorKey = null;
+    _unavailable = false;
+    _notify();
+  }
+
   /// Keeps the disjoint fields of the Go replies apart: activity carries
   /// activity and totals, preview and test carry the sample result, and retry
   /// carries the blocked completion. A later reply of one kind must not erase

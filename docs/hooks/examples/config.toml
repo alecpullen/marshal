@@ -1,0 +1,76 @@
+# Example project hooks. Copy this file to .marshal/config.toml and the
+# scripts beside it to .marshal/hooks/. These are opt-in project commands:
+# nothing runs until the folder is trusted and each entry is approved.
+[[hooks.entries]]
+id = "format-go"
+name = "Format Go files"
+description = "Format a validated in-workspace Go target after a successful edit."
+event = "post_tool_use"
+matcher = "file.edit|file.write|file.write_patch"
+paths = ["**/*.go"]
+command = "python3 .marshal/hooks/format.py"
+timeout_ms = 3000
+enabled = true
+data_access = "summary"
+on_error = "warn"
+
+[[hooks.entries]]
+id = "deny-generated"
+name = "Protect generated files"
+description = "Deny generated-file writes before dispatch."
+event = "pre_tool_use"
+matcher = "file.edit|file.write|file.write_patch"
+command = "python3 .marshal/hooks/generated.py"
+timeout_ms = 3000
+enabled = true
+# Full access is needed to read file.write_patch payloads for their target
+# paths; summary access carries only known path keys, not the patch body.
+data_access = "full"
+on_error = "block"
+
+[[hooks.entries]]
+id = "protect-config"
+name = "Protect project config"
+description = "Deny protected-config writes before dispatch."
+event = "pre_tool_use"
+matcher = "file.edit|file.write|file.write_patch"
+command = "python3 .marshal/hooks/protected.py"
+timeout_ms = 3000
+enabled = true
+# Full access is needed to read file.write_patch payloads for their target
+# paths; summary access carries only known path keys, not the patch body.
+data_access = "full"
+on_error = "block"
+
+[[hooks.entries]]
+id = "failure-diagnostics"
+name = "Concise failure diagnostics"
+description = "Return concise diagnostic feedback on a failed tool."
+event = "post_tool_use_failure"
+command = "python3 .marshal/hooks/diagnostics.py"
+timeout_ms = 3000
+enabled = true
+data_access = "summary"
+on_error = "warn"
+
+[[hooks.entries]]
+id = "contract-check"
+name = "Contract fixture check"
+description = "Request a continuation on stale fixture bindings."
+event = "turn_end"
+command = "python3 .marshal/hooks/contract.py"
+timeout_ms = 3000
+enabled = true
+data_access = "summary"
+on_error = "warn"
+
+[[hooks.entries]]
+id = "completion-notify"
+name = "Local completion notification"
+description = "Record a local notification marker at completion without network."
+event = "turn_end"
+command = "python3 .marshal/hooks/notify.py"
+timeout_ms = 3000
+enabled = true
+data_access = "summary"
+on_error = "warn"

@@ -268,6 +268,10 @@ type State struct {
 	// session lineage. Lazily allocated on the owning state; a child resolves
 	// it through its owner and never closes it. Guarded by mu.
 	hookSession *trust.HookSession
+	// hookAdopted records that hookSession is owned by a caller outside this
+	// state (embedded mode), so revoking trust here drops the pointer without
+	// closing a set the caller still owns. Guarded by mu.
+	hookAdopted bool
 	// hookShared records that this child resolves its session-only hook
 	// decisions through its owning state's HookSession rather than its own.
 	// Guarded by mu.
@@ -1247,8 +1251,15 @@ func (s *State) SetTrusted(trusted bool) {
 	// on the owner afterwards; a child's own trust flag never tears down the
 	// parent's grants.
 	if !trusted && s.interactionOwner == nil && s.hookSession != nil {
-		revoked = s.hookSession
-		s.hookSession = nil
+		if s.hookAdopted {
+			// The set outlives this runtime (embedded mode adopts it again on
+			// the next Start), so drop the pointer without closing it.
+			s.hookSession = nil
+			s.hookAdopted = false
+		} else {
+			revoked = s.hookSession
+			s.hookSession = nil
+		}
 	}
 	s.mu.Unlock()
 	if revoked != nil {
@@ -1276,6 +1287,22 @@ func (s *State) HookSession() *trust.HookSession {
 		s.hookSession = trust.NewHookSession()
 	}
 	return s.hookSession
+}
+
+// AdoptHookSession installs a session-only hook decision set owned by a
+// caller whose session outlives one runtime (embedded mode's trust reload).
+// A shared child keeps resolving through its owner instead.
+func (s *State) AdoptHookSession(session *trust.HookSession) {
+	if s == nil || session == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hookShared {
+		return
+	}
+	s.hookSession = session
+	s.hookAdopted = true
 }
 
 // ShareHookSession makes this state use parent's session-only hook decisions

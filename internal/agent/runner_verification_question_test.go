@@ -36,7 +36,7 @@ func TestNativeQuestionTaskWithUnverifiedMutationIsAcceptedAfterNudge(t *testing
 	if task.SalvagedReason != "" {
 		t.Fatalf("SalvagedReason = %q, want empty (unverified-after-nudge is accepted, not salvaged)", task.SalvagedReason)
 	}
-	if !transcriptContains(state, "have not verified") {
+	if !transcriptContains(state, "have not completed a relevant check") {
 		t.Fatal("expected a verification-nudge system message in the transcript")
 	}
 }
@@ -66,7 +66,7 @@ func TestJSONQuestionFinalWithUnverifiedMutationIsAcceptedAfterNudge(t *testing.
 	if task.SalvagedReason != "" {
 		t.Fatalf("SalvagedReason = %q, want empty (unverified-after-nudge is accepted, not salvaged)", task.SalvagedReason)
 	}
-	if !transcriptContains(state, "have not verified") {
+	if !transcriptContains(state, "have not completed a relevant check") {
 		t.Fatal("expected a verification-nudge system message in the transcript")
 	}
 }

@@ -129,6 +129,14 @@ enabled = false
 
 [postmortem]
 on_exit = "never"
+
+# These fixtures script every model reply for the behaviour under test; the
+# default completion reminders would spend another scripted reply.
+[hooks.builtin.verification-reminder]
+enabled = false
+
+[hooks.builtin.unresolved-verification-failures]
+enabled = false
 `, baseURL+"/v1", fixtureModel)
 }
 

@@ -1,0 +1,269 @@
+{
+  "HooksRequest": {
+    "action": "save",
+    "source": "project",
+    "id": "format-go",
+    "scope": "project",
+    "revision": "rev-1",
+    "turnId": "turn-4",
+    "eventJson": "{\"version\":1,\"event\":\"post_tool_use\",\"tool_name\":\"file.edit\"}",
+    "definition": {
+      "id": "format-go",
+      "name": "Format Go files",
+      "description": "Format the edited Go source.",
+      "event": "post_tool_use",
+      "matcher": "file.edit|file.write",
+      "command": ".marshal/hooks/format.sh",
+      "dataAccess": "summary",
+      "onError": "warn",
+      "paths": ["**/*.go"],
+      "exclude": ["vendor/**"],
+      "timeoutMs": 3000,
+      "enabled": true
+    },
+    "enabled": true,
+    "visibility": "normal",
+    "maxContinuations": 2,
+    "hookSelections": [
+      {"source": "project", "id": "format-go", "fingerprint": "fp-1", "decision": "approve"}
+    ]
+  },
+  "HookSelection": {
+    "source": "project",
+    "id": "format-go",
+    "fingerprint": "fp-1",
+    "decision": "approve"
+  },
+  "HookDefinition": {
+    "id": "format-go",
+    "name": "Format Go files",
+    "description": "Format the edited Go source.",
+    "event": "post_tool_use",
+    "matcher": "file.edit|file.write",
+    "command": ".marshal/hooks/format.sh",
+    "dataAccess": "summary",
+    "onError": "warn",
+    "paths": ["**/*.go"],
+    "exclude": ["vendor/**"],
+    "timeoutMs": 3000,
+    "enabled": false
+  },
+  "HooksReply": {
+    "revision": "rev-2",
+    "visibility": "detailed",
+    "enabled": true,
+    "maxContinuations": 1,
+    "items": [
+      {
+        "source": "project",
+        "id": "format-go",
+        "state": "needs_approval",
+        "reason": "the script changed since approval",
+        "preferenceSource": "project",
+        "approval": "pending",
+        "fingerprint": "fp-2",
+        "sourceFile": ".marshal/config.toml",
+        "scriptPath": ".marshal/hooks/format.sh",
+        "scriptDigest": "sha256:abc",
+        "scriptDiff": "--- a/.marshal/hooks/format.sh\n+++ b/.marshal/hooks/format.sh\n",
+        "scriptText": "#!/bin/sh\n",
+        "category": "automation",
+        "behaviour": "automation",
+        "trigger": "after a Go file edit",
+        "silence": "no matching edit",
+        "sideEffects": "formats the edited file",
+        "workingDirectory": "/projects/app",
+        "compatibility": "new",
+        "configured": true,
+        "effective": false,
+        "default": false,
+        "canRun": true,
+        "canWrite": true,
+        "limit": 1,
+        "settings": ["enabled"],
+        "definition": {
+          "id": "format-go",
+          "event": "post_tool_use",
+          "command": ".marshal/hooks/format.sh"
+        },
+        "previous": {
+          "id": "format-go",
+          "event": "post_tool_use",
+          "command": ".marshal/hooks/format-old.sh"
+        },
+        "lastResult": {
+          "matched": true,
+          "durationMs": 12,
+          "exitCode": 0,
+          "parsing": "ok",
+          "decision": "allow",
+          "category": "success"
+        }
+      }
+    ],
+    "diagnostics": ["the project cannot set visibility"],
+    "result": {
+      "matched": true,
+      "filters": ["event", "matcher"],
+      "durationMs": 12,
+      "exitCode": 0,
+      "parsing": "ok",
+      "decision": "allow",
+      "category": "success"
+    },
+    "activity": [
+      {
+        "turnId": "turn-4",
+        "id": "format-go",
+        "source": "project",
+        "event": "post_tool_use",
+        "time": "2026-12-29T06:07:22.390Z",
+        "category": "success",
+        "intervention": false,
+        "step": 4,
+        "durationMs": 12,
+        "used": 0,
+        "limit": 1
+      }
+    ],
+    "totals": {
+      "count": 1,
+      "failures": 0,
+      "timeouts": 0,
+      "subsequentlyVerified": 1
+    },
+    "blockedCompletion": {
+      "turnId": "turn-4",
+      "cause": "a required hook could not execute",
+      "draft": "The draft answer.",
+      "freshness": "fresh",
+      "failed": [
+        {"source": "project", "id": "check-contract", "fingerprint": "fp-3", "decision": "approve"}
+      ],
+      "preservedChanges": ["internal/agent/runner.go"],
+      "changesKnown": true,
+      "canRetry": true
+    }
+  },
+  "HookInfo": {
+    "source": "builtin",
+    "id": "verification-reminder",
+    "state": "enabled",
+    "preferenceSource": "user",
+    "approval": "native",
+    "fingerprint": "fp-1",
+    "category": "corrective",
+    "behaviour": "corrective",
+    "trigger": "known changes without a subsequent completed check",
+    "silence": "no known changes",
+    "sideEffects": "none",
+    "workingDirectory": "/projects/app",
+    "compatibility": "native",
+    "configured": true,
+    "effective": true,
+    "default": true,
+    "canRun": false,
+    "canWrite": false,
+    "limit": 1,
+    "settings": ["enabled"],
+    "definition": {
+      "id": "verification-reminder",
+      "name": "Verification reminder",
+      "event": "turn_end"
+    },
+    "previous": {
+      "id": "verification-reminder",
+      "event": "turn_end"
+    },
+    "lastResult": {
+      "matched": true,
+      "decision": "allow"
+    }
+  },
+  "HookResult": {
+    "matched": true,
+    "filters": ["event", "matcher", "paths"],
+    "durationMs": 12,
+    "exitCode": 0,
+    "parsing": "ok",
+    "decision": "block",
+    "feedback": "Edit the schema instead.",
+    "category": "success",
+    "reason": "Edit the schema instead."
+  },
+  "HookActivity": {
+    "turnId": "turn-4",
+    "id": "check-contract",
+    "source": "project",
+    "event": "turn_end",
+    "time": "2026-12-29T06:07:22.390Z",
+    "category": "failure",
+    "reason": "the check could not execute",
+    "intervention": true,
+    "step": 6,
+    "durationMs": 24,
+    "used": 1,
+    "limit": 1
+  },
+  "HookTotals": {
+    "count": 2,
+    "failures": 1,
+    "timeouts": 0,
+    "subsequentlyVerified": 1
+  },
+  "HookEvidence": {
+    "summary": "failed",
+    "freshness": "fresh",
+    "checks": [
+      {
+        "tool": "shell.run",
+        "identity": "check-1",
+        "displayCommand": "go test ./internal/agent",
+        "directory": "/projects/app",
+        "outcome": "failed",
+        "step": 5,
+        "durationMs": 840,
+        "exitCode": 1,
+        "superseded": false,
+        "paths": ["internal/agent/runner.go"],
+        "pathsKnown": true
+      }
+    ],
+    "changesSince": ["internal/agent/runner.go"],
+    "changesKnown": true
+  },
+  "HookCheck": {
+    "tool": "test.run",
+    "identity": "check-2",
+    "displayCommand": "go test ./...",
+    "directory": "/projects/app",
+    "outcome": "passed",
+    "step": 7,
+    "durationMs": 1200,
+    "exitCode": 0,
+    "superseded": true,
+    "paths": ["internal/agent/runner.go"],
+    "pathsKnown": true
+  },
+  "BlockedCompletion": {
+    "turnId": "turn-4",
+    "cause": "a required hook could not execute",
+    "draft": "The draft answer.",
+    "freshness": "fresh",
+    "failed": [
+      {"source": "project", "id": "check-contract", "fingerprint": "fp-3", "decision": "approve"}
+    ],
+    "preservedChanges": ["internal/agent/runner.go"],
+    "changesKnown": true,
+    "canRetry": true
+  },
+  "HookTrustDecision": {
+    "project": "/projects/app",
+    "daemon": "local",
+    "fingerprint": "fp-1",
+    "decision": "permanent",
+    "hookSelections": [
+      {"source": "project", "id": "format-go", "fingerprint": "fp-1", "decision": "approve"}
+    ]
+  }
+}

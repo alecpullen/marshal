@@ -388,10 +388,10 @@ func buildPublicBlocked(turnID string, p *proposal, ev Evidence, uncertain bool)
 // absent definition.
 func (r *Runner) hookFingerprints(ctx context.Context) map[string]string {
 	out := map[string]string{}
-	if r.HookEngine == nil {
+	if r.HooksDisabled {
 		return out
 	}
-	eng, err := r.HookEngine(ctx)
+	eng, err := r.resolveHookEngine(ctx)
 	if err != nil || eng == nil {
 		return out
 	}
@@ -795,13 +795,14 @@ func (r *Runner) RetryCompletion(ctx context.Context, turnID string) error {
 }
 
 func (r *Runner) retryEngine(ctx context.Context) (*hooks.Engine, error) {
-	if r.HookEngine == nil {
-		return nil, errors.New("hook engine unavailable")
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	engine, err := r.HookEngine(ctx)
+	if r.HooksDisabled {
+		// A deliberate disable removes every hook requirement on reevaluation.
+		return &hooks.Engine{}, nil
+	}
+	engine, err := r.resolveHookEngine(ctx)
 	if err != nil {
 		return nil, err
 	}

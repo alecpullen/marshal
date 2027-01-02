@@ -30,7 +30,6 @@ import (
 	"marshal/internal/daemon"
 	"marshal/internal/db"
 	"marshal/internal/extagent"
-	"marshal/internal/hooks"
 	"marshal/internal/imagepayload"
 	"marshal/internal/interaction"
 	"marshal/internal/llm/provider"
@@ -2678,9 +2677,6 @@ func startRuntime(ctx context.Context, runOpts options) (*Runtime, error) {
 	// enter it.
 	if err == nil {
 		toolReg, err = composeConversation(role, planningProjects(runOpts.additionalDirs), cfg, runner, toolReg)
-	}
-	if err == nil && state.Trusted() && len(cfg.Hooks.Entries) > 0 {
-		runner.HookRunner = hooks.NewRunnerFromConfig(cfg.Hooks)
 	}
 	if err != nil {
 		state.SetNotice(session.Notice{

@@ -8,6 +8,7 @@ import (
 
 	"marshal/internal/acpclient"
 	"marshal/internal/acpwire"
+	"marshal/internal/agent"
 	"marshal/internal/app/session"
 	"marshal/internal/llm/schema"
 	"marshal/internal/watch"
@@ -547,6 +548,14 @@ func runNote(kind acpwire.RunKind, outcome acpwire.RunOutcome, userStop bool, er
 		}
 	case acpwire.RunFailed:
 		if err == nil {
+			return ""
+		}
+		// A blocked completion is a retained draft and its own projection on
+		// the turn, not a failed turn line: writing one would move the branch
+		// leaf and make the blocked turn unretryable after the failure it
+		// reported. When the blocked state could not be stored there is no
+		// projection to carry it, so keep the failure line.
+		if errors.Is(err, agent.ErrCompletionBlocked) && !errors.Is(err, agent.ErrCompletionNotRecorded) {
 			return ""
 		}
 		// A summarised failure writes only its title: the banner carries the

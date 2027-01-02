@@ -18,9 +18,9 @@ import (
 )
 
 // hooksReleased is the production rollout gate for the registry-driven hook
-// runtime. Only a release changes its default; it is false until the trust
-// and management flows work.
-const hooksReleased = false
+// runtime. The consent-aware path replaced the legacy runner when the trust
+// and management flows shipped.
+const hooksReleased = true
 
 // configureHooks binds a per-session engine builder onto r. Disabled preserves
 // supported legacy behaviour and exposes no new config or event path. Enabled
@@ -42,8 +42,10 @@ func configureRunnerHooks(r *agent.Runner, enabled bool, baseGate *HookGate, cfg
 	}
 	if !enabled {
 		r.HookEngine = nil
+		r.HooksDisabled = true
 		return
 	}
+	r.HooksDisabled = false
 
 	gate := &HookGate{}
 	if baseGate != nil {
@@ -66,6 +68,7 @@ func configureRunnerHooks(r *agent.Runner, enabled bool, baseGate *HookGate, cfg
 		gate.Store = trust.NewStore(dataDir)
 	}
 	home := homeDir
+	gate.RouteGate = r.RouteGateReader()
 	gate.Current = func(native []hooks.Native) (hooks.Catalog, error) {
 		return currentHookCatalog(gate, home, native)
 	}

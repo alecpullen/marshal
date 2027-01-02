@@ -412,9 +412,10 @@ void main() {
       // The newer address keeps the person editing: it puts the page's own
       // address back on the router. The question the first address asked is
       // still open, and answering it now adopts nothing: the first address is
-      // no longer the one the router names.
+      // no longer the one the router names, and its answer throws nothing away.
       await tester.tap(find.text('Keep editing').last);
       await settle(tester);
+      expect(edited.hasUnsavedEdits, isTrue);
       await tester.tap(find.text('Discard the edit').last);
       await settle(tester);
 
@@ -422,6 +423,7 @@ void main() {
       expect(find.byType(FloorScreen), findsNothing);
       expect(find.text('Defaults'), findsOneWidget);
       expect(studio.address, formatPlace(projectPlace));
+      expect(edited.hasUnsavedEdits, isTrue);
     },
   );
 

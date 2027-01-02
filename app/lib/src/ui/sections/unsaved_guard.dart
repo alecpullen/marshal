@@ -34,25 +34,36 @@ class UnsavedGuard extends ChangeNotifier {
   /// they are: leaving without saving is a choice, never an accident.
   Future<bool> confirm(BuildContext context) async {
     if (!hasUnsavedEdits) return true;
-    final leave = await Sheet.show<bool>(
-      context,
-      Sheet(
-        title: 'Leave without saving?',
-        actions: [
-          Btn.primary(
-            'Keep editing',
-            onTap: () => Navigator.of(context).pop(false),
-          ),
-          Btn('Discard the edit', onTap: () => Navigator.of(context).pop(true)),
-        ],
-        child: const Text(
-          'The edit you have not saved is lost. Nothing else changes.',
-        ),
-      ),
-    );
-    if (leave != true) return false;
+    if (!await ask(context)) return false;
     discardAll();
     return true;
+  }
+
+  /// Asks, in one sheet, whether to leave without discarding anything: the
+  /// caller decides whether the answer still applies, and calls [discardAll]
+  /// itself once it does.
+  Future<bool> ask(BuildContext context) async {
+    if (!hasUnsavedEdits) return true;
+    return await Sheet.show<bool>(
+          context,
+          Sheet(
+            title: 'Leave without saving?',
+            actions: [
+              Btn.primary(
+                'Keep editing',
+                onTap: () => Navigator.of(context).pop(false),
+              ),
+              Btn(
+                'Discard the edit',
+                onTap: () => Navigator.of(context).pop(true),
+              ),
+            ],
+            child: const Text(
+              'The edit you have not saved is lost. Nothing else changes.',
+            ),
+          ),
+        ) ??
+        false;
   }
 
   /// Throws away every watched edit, as leaving without saving does.

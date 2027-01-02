@@ -1735,6 +1735,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// sheet rather than the sheet closing itself.
   int _reviewGeneration = 0;
 
+  /// Incremented whenever the router delivers a different address, so an
+  /// answer that arrives after the router has moved on can tell it is stale.
+  int _routeGeneration = 0;
+
   /// What to say above the place when the link that opened this screen named
   /// nothing this build knows (F8 decision 2), or a TUI command was copied.
   String? _notice;
@@ -2569,6 +2573,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     final next = widget.initialPlace;
     if (next == oldWidget.initialPlace) return;
+    _routeGeneration++;
     // The open review already has the address the router just delivered.
     if (next.kind == PlaceKind.review) {
       if (_review.value == next) {
@@ -2632,6 +2637,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// person who keeps editing stays put, and the address is put back to the
   /// place still on screen.
   Future<void> _adoptRoutedReview(Place next) async {
+    final generation = _routeGeneration;
     // The router delivers the address while its screen builds, and the guard's
     // question and the sheet are routes of the navigator: neither is pushed
     // until the frame is over.
@@ -2639,13 +2645,18 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // The awaits here outlast a frame and can outlast a person answering the
     // guard. A newer address the router delivered in that time has already
     // adopted itself, so this one is stale and must leave the screen alone.
-    if (!mounted || widget.initialPlace != next) return;
-    final leave = await _mayLeave();
-    if (!mounted || widget.initialPlace != next) return;
-    if (!leave) {
-      _written = _place;
-      openLocation(context, locationOf(_place), replace: true);
-      return;
+    if (!mounted || generation != _routeGeneration) return;
+    if (_unsaved.hasUnsavedEdits) {
+      // The answer is asked without discarding, so a stale one throws nothing
+      // away: only an answer the router has not moved past discards the edit.
+      final leave = await _unsaved.ask(context);
+      if (!mounted || generation != _routeGeneration) return;
+      if (!leave) {
+        _written = _place;
+        openLocation(context, locationOf(_place), replace: true);
+        return;
+      }
+      _unsaved.discardAll();
     }
     _written = next;
     setState(() {

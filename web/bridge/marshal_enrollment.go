@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -511,6 +512,13 @@ func (s *Server) issueMarshalCredential(binding MarshalSessionBinding) (MarshalE
 	now := time.Now().UTC()
 	expiresAt := now.Add(marshalEnrollmentTTL)
 	clientID := marshalEnrollmentClientID(binding)
+	// One issuance at a time, through the sweep it triggers: the sweep reads
+	// the client records and the enrollments together, and a concurrent
+	// issuance whose record is written before its binding is stored — or a
+	// record re-issued under an ID a sweep already collected as dead — would
+	// otherwise be removed as dead. The sweep takes its snapshot before the
+	// workspace lock, so holding this mutex never nests the two locks.
+	s.marshalIssueMu.Lock()
 	if err := s.fleet.ws.PutClient(MCPClient{
 		ID:        clientID,
 		Name:      "Marshal session " + binding.SessionID,
@@ -518,9 +526,14 @@ func (s *Server) issueMarshalCredential(binding MarshalSessionBinding) (MarshalE
 		OwnerID:   DefaultOwnerID,
 		CreatedAt: now,
 	}); err != nil {
+		s.marshalIssueMu.Unlock()
 		return MarshalEnrollmentResponse{}, err
 	}
 	s.marshalEnroll.put(clientID, binding, expiresAt, now)
+	// Only now does the new record have its binding: a sweep before this line
+	// would see it as dead and remove it.
+	s.sweepMarshalClientsLocked(now)
+	s.marshalIssueMu.Unlock()
 
 	out := MarshalEnrollmentResponse{
 		State:      marshalStateConnected,
@@ -542,6 +555,50 @@ func (s *Server) issueMarshalCredential(binding MarshalSessionBinding) (MarshalE
 		out.Source = status.Source
 	}
 	return out, nil
+}
+
+// sweepMarshalClients removes the enrollment records that can no longer
+// authenticate. It never removes a client a person registered. A failed save is
+// logged, and the next sweep tries again.
+func (s *Server) sweepMarshalClients(now time.Time) {
+	if s == nil {
+		return
+	}
+	s.marshalIssueMu.Lock()
+	defer s.marshalIssueMu.Unlock()
+	s.sweepMarshalClientsLocked(now)
+}
+
+// sweepMarshalClientsLocked is sweepMarshalClients with marshalIssueMu held, so
+// no issuance can write a record between the snapshot of dead IDs and the
+// delete that removes them.
+func (s *Server) sweepMarshalClientsLocked(now time.Time) {
+	if s == nil || s.fleet == nil || s.marshalEnroll == nil {
+		return
+	}
+	_, generation, hasInstance := s.marshalInstance()
+	// Collect the dead IDs before taking the workspace's lock, so the
+	// enrollment lock is never held while the workspace's is.
+	dead := make(map[string]bool)
+	for _, c := range s.fleet.ws.Clients() {
+		if !strings.HasPrefix(c.ID, marshalClientPrefix) {
+			continue
+		}
+		if hasInstance {
+			if _, live := s.marshalEnroll.live(c.ID, generation, now); live {
+				continue
+			}
+		}
+		dead[c.ID] = true
+	}
+	if len(dead) == 0 {
+		return
+	}
+	if _, err := s.fleet.ws.DeleteClientsWhere(func(c MCPClient) bool {
+		return dead[c.ID]
+	}); err != nil {
+		slog.Warn("webbridge: removing Marshal's dead client records", "error", err)
+	}
 }
 
 // marshalBindingFor reports the verified binding one client holds right now.

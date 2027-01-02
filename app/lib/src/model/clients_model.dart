@@ -20,6 +20,9 @@ export '../client/contract.g.dart'
 /// grant routes know nothing of a root.
 typedef GrantProject = ({String root, String id});
 
+/// Whether Marshal registered [client] for one of its own agents.
+bool isMarshalClient(MCPClient client) => client.id.startsWith('marshal:');
+
 /// The MCP tab's clients and their factory grants (F7 decision 5).
 ///
 /// A client's token is shown once, by [create], and never stored here: the
@@ -29,21 +32,60 @@ class ClientsModel extends SectionModel<MCPClient> {
   ClientsModel(BridgeClient bridge, {List<GrantProject> projects = const []})
     : _bridge = bridge,
       _projects = List.unmodifiable(projects),
-      _fixture = null;
+      _fixture = null,
+      _own = const [];
 
   /// A section with rows and no bridge, for the gallery and the screens the
   /// enforcement tests pump.
-  ClientsModel.fixture(
+  factory ClientsModel.fixture(
     List<MCPClient> rows, {
     List<GrantProject> projects = const [],
-  }) : _bridge = null,
-       _projects = List.unmodifiable(projects),
-       _fixture = rows;
+  }) {
+    final divided = _divide(rows);
+    return ClientsModel._fixture(divided.rest, divided.own, projects);
+  }
+
+  ClientsModel._fixture(
+    List<MCPClient> rows,
+    List<MCPClient> own,
+    List<GrantProject> projects,
+  ) : _bridge = null,
+      _projects = List.unmodifiable(projects),
+      _fixture = rows,
+      _own = own;
 
   final BridgeClient? _bridge;
   final List<MCPClient>? _fixture;
 
+  List<MCPClient> _own;
+
   List<GrantProject> _projects;
+
+  /// Marshal's own, newest first. They are not among [items].
+  List<MCPClient> get own => _own;
+
+  /// Splits the bridge's rows into Marshal's own and the programs a person
+  /// registered, sorting its own newest first.
+  static ({List<MCPClient> own, List<MCPClient> rest}) _divide(
+    List<MCPClient> rows,
+  ) {
+    final own = <MCPClient>[];
+    final rest = <MCPClient>[];
+    for (final row in rows) {
+      if (isMarshalClient(row)) {
+        own.add(row);
+      } else {
+        rest.add(row);
+      }
+    }
+    own.sort((a, b) {
+      final at = DateTime.tryParse(a.createdAt);
+      final bt = DateTime.tryParse(b.createdAt);
+      if (at != null && bt != null) return bt.compareTo(at);
+      return b.createdAt.compareTo(a.createdAt);
+    });
+    return (own: List.unmodifiable(own), rest: List.unmodifiable(rest));
+  }
 
   /// The projects a grant can be written for, as the fleet reports them.
   List<GrantProject> get projects => _projects;
@@ -57,8 +99,13 @@ class ClientsModel extends SectionModel<MCPClient> {
   }
 
   @override
-  Future<List<MCPClient>> fetch() async =>
-      _fixture ?? await _requireBridge().clients();
+  Future<List<MCPClient>> fetch() async {
+    final fixture = _fixture;
+    if (fixture != null) return fixture;
+    final divided = _divide(await _requireBridge().clients());
+    _own = divided.own;
+    return divided.rest;
+  }
 
   @override
   Object keyOf(MCPClient client) => client.id;

@@ -77,12 +77,7 @@ class DraftReviewScreen extends StatefulWidget {
     this.failure,
     this.staleAge,
     this.onRetry,
-    this.onBack,
-    this.backLabel = 'Needs you',
-    this.position = 0,
-    this.count = 0,
-    this.onPrevious,
-    this.onNext,
+    this.onClose,
     this.onApprove,
     this.approveBlocked,
     this.onAskForChange,
@@ -107,14 +102,9 @@ class DraftReviewScreen extends StatefulWidget {
   final String? failure;
   final String? staleAge;
   final VoidCallback? onRetry;
-  final VoidCallback? onBack;
-  final String backLabel;
 
-  /// Which of the waiting drafts this is, from 1, and how many wait.
-  final int position;
-  final int count;
-  final VoidCallback? onPrevious;
-  final VoidCallback? onNext;
+  /// Closes the review, which decides nothing about the draft.
+  final VoidCallback? onClose;
 
   /// Approves the draft. A refusal is thrown and said above the buttons.
   final Future<void> Function()? onApprove;
@@ -221,9 +211,9 @@ class _DraftReviewScreenState extends State<DraftReviewScreen> {
       StateKind.loading => const StateMessage.loading(lines: 4),
       StateKind.empty => StateMessage.empty(
         message: widget.emptyMessage,
-        action: widget.onBack == null
+        action: widget.onClose == null
             ? null
-            : StateAction('Back', onTap: widget.onBack!),
+            : StateAction('Close', onTap: widget.onClose!),
       ),
       StateKind.error => StateMessage.error(
         message: widget.failure == null
@@ -257,7 +247,6 @@ class _DraftReviewScreenState extends State<DraftReviewScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final scope = TopBarScope.maybeOf(context);
     final state = widget.state;
     final draft = widget.draft;
     final Widget body;
@@ -271,53 +260,16 @@ class _DraftReviewScreenState extends State<DraftReviewScreen> {
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (scope != null)
-          scope.bar(
-            title: draftReviewTitle,
-            parentLabel: widget.backLabel,
-            onParent: widget.onBack,
-            subtitle: null,
-            extras: const [],
-            facts: const [],
-            actions: const [],
-          )
-        else if (widget.onBack != null)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: BackLink(widget.backLabel, onTap: widget.onBack!),
-          ),
-        Expanded(child: body),
-      ],
+      children: [Expanded(child: body)],
     );
   }
 
   Widget _head(Ember e, DraftOnReview draft) {
-    Widget step(String label, IconData icon, VoidCallback? onTap) => Tip(
-      message: label,
-      child: Btn('', icon: icon, semanticLabel: label, onTap: onTap),
-    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SizedBox(height: Space.s16),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(child: Text(draft.title, style: e.heading)),
-            if (widget.count > 1) ...[
-              const SizedBox(width: Space.s12),
-              Text(
-                '${widget.position} of ${widget.count}',
-                style: e.small.tint(e.muted),
-              ),
-              const SizedBox(width: Space.s8),
-              step('Previous draft', Glyphs.chevron_left, widget.onPrevious),
-              const SizedBox(width: Space.s4),
-              step('Next draft', Glyphs.chevron_right, widget.onNext),
-            ],
-          ],
-        ),
+        Text(draft.title, style: e.heading),
         const SizedBox(height: Space.s4),
         Text(draft.meta, style: e.small.tint(e.muted)),
         if (widget.onTogether != null && widget.togetherLabel != null) ...[
@@ -562,6 +514,44 @@ class _DraftReviewScreenState extends State<DraftReviewScreen> {
           ),
         ),
         SizedBox(height: Space.s12 + MediaQuery.paddingOf(context).bottom),
+      ],
+    );
+  }
+}
+
+/// "2 of 5" and the two steps between drafts, for the review sheet's header;
+/// draws nothing for one draft.
+class DraftReviewSteps extends StatelessWidget {
+  const DraftReviewSteps({
+    super.key,
+    required this.position,
+    required this.count,
+    this.onPrevious,
+    this.onNext,
+  });
+
+  /// Which of the waiting drafts this is, from 1, and how many wait.
+  final int position;
+  final int count;
+  final VoidCallback? onPrevious;
+  final VoidCallback? onNext;
+
+  @override
+  Widget build(BuildContext context) {
+    if (count <= 1) return const SizedBox.shrink();
+    final e = Ember.of(context);
+    Widget step(String label, IconData icon, VoidCallback? onTap) => Tip(
+      message: label,
+      child: Btn('', icon: icon, semanticLabel: label, onTap: onTap),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('$position of $count', style: e.small.tint(e.muted)),
+        const SizedBox(width: Space.s8),
+        step('Previous draft', Glyphs.chevron_left, onPrevious),
+        const SizedBox(width: Space.s4),
+        step('Next draft', Glyphs.chevron_right, onNext),
       ],
     );
   }

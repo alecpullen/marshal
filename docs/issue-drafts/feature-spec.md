@@ -14,10 +14,11 @@ decide, and approves on a page that shows everything that matters.
 - A thread already reads code without editing it, writes a spec and plans, asks questions, and cannot approve
   its own work. It only starts when a person writes to it.
 
-## 2. The review page
+## 2. The review
 
-- **I1. One page for every draft,** whoever wrote it. Lists and cards offer *Review*, which opens it. Only
-  that page and a thread's own plans card, which stands beside the documents, offer *Approve and start*.
+- **I1. One review for every draft,** whoever wrote it. Lists and cards offer *Review*, which opens it in a
+  sheet over the page you are on (`docs/studio-review-sheet/feature-spec.md`). Only that review and a
+  thread's own plans card, which stands beside the documents, offer *Approve and start*.
 - **I2. Summary** comes first: the problem, what will change, what the person will notice, what is left out
   and the main risk, in plain words. A draft without one says so and opens on its plan.
 - **I3. Decisions** lists what the person answered and what Marshal assumed. Changing one updates the plan,

@@ -610,6 +610,9 @@ abstract final class Layout {
   /// The reading column's maximum.
   static const double reading = 760;
 
+  /// The review sheet: the reading column and its two sides.
+  static const double reviewSheet = reading + 2 * pageSide;
+
   /// The widest a transcript's chat bubble grows.
   static const double bubble = 600;
 

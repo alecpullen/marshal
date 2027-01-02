@@ -23,6 +23,7 @@ class Sheet extends StatelessWidget {
     this.scrollable = true,
     this.maxWidth = Layout.reading,
     this.fullHeightNarrow = false,
+    this.fullHeightWide = false,
   });
 
   final String title;
@@ -42,6 +43,15 @@ class Sheet extends StatelessWidget {
   /// `Layout.narrow` it changes nothing: the sheet is centred and sized as
   /// before.
   final bool fullHeightNarrow;
+
+  /// At and above `Layout.narrow`: fill the height the window leaves, less its
+  /// margins, whatever the content's own height. Below it, nothing changes.
+  ///
+  /// It is for a sheet that is a screen's worth of reading — the review of a
+  /// draft — whose body holds an `Expanded` and so needs a bounded height. Its
+  /// frame stays `maxWidth` wide and centred, with the page behind it visible
+  /// and dimmed on the wide window.
+  final bool fullHeightWide;
 
   /// Shows [sheet] over the current screen: centred on a wide window, along
   /// the bottom edge on a narrow one. It fades in, rising a little from the
@@ -262,7 +272,9 @@ class _LiveSheet extends StatelessWidget {
 ///
 /// A `fullHeightNarrow` sheet below `Layout.narrow` is held to the height
 /// under the safe area, less a top gap, so it reads as a sheet pulled up over
-/// the screen rather than a card that floats in the middle of it.
+/// the screen rather than a card that floats in the middle of it. A
+/// `fullHeightWide` sheet at and above `Layout.narrow` is held to the height
+/// the window leaves, less its margins.
 class _Framed extends StatelessWidget {
   const _Framed(this.sheet);
 
@@ -279,18 +291,18 @@ class _Framed extends StatelessWidget {
       constraints: BoxConstraints(maxWidth: sheet.maxWidth),
       child: _Surface(narrow: narrow, child: sheet),
     );
-    if (!narrow || !sheet.fullHeightNarrow) return framed;
+    final full = narrow ? sheet.fullHeightNarrow : sheet.fullHeightWide;
+    if (!full) return framed;
     return LayoutBuilder(
       builder: (context, box) {
         // The frame above is the screen less its safe area; a frame that has
         // no finite height (a sheet pumped outside a screen, as a test or the
         // gallery does) falls back to what it would have been.
         if (!box.maxHeight.isFinite) return framed;
-        final height = box.maxHeight - topGap;
-        return _FramedHeight(
-          height: height,
-          child: SizedBox(height: height, child: framed),
-        );
+        final height = narrow ? box.maxHeight - topGap : box.maxHeight;
+        final sized = SizedBox(height: height, child: framed);
+        if (!narrow) return sized;
+        return _FramedHeight(height: height, child: sized);
       },
     );
   }

@@ -84,6 +84,8 @@ import '../pulls/fix_control.dart';
 import '../pulls/pulls_place.dart';
 export '../places/work_place.dart'
     show fleetStateKind, floorStateKind, queueFailureState;
+import '../factory/draft_review_screen.dart'
+    show DraftReviewSteps, draftReviewTitle;
 import '../places/review_place.dart';
 import '../places/marshal_place.dart';
 import '../places/more_place.dart';
@@ -910,7 +912,11 @@ class _ShellState extends State<Shell> {
   }
 
   PlaceNavigation get _navigation => PlaceNavigation(
-    go: (place) => _leave(() => widget.onSelect(place)),
+    // A review opens over the page, so the page behind is not left and the
+    // unsaved-edit guard is not asked.
+    go: (place) => place.kind == PlaceKind.review
+        ? widget.onSelect(place)
+        : _leave(() => widget.onSelect(place)),
     replace: widget.onReplace,
     unsaved: widget.unsaved,
     host: _host,
@@ -1710,6 +1716,29 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// writes one, so a test and the tray's window leave the address alone.
   Place? _written;
 
+  /// The review open in a sheet over the page, or null when none is. It is
+  /// never [_place]: the page behind the sheet stays what it was.
+  final _review = ValueNotifier<Place?>(null);
+
+  /// What the review sheet's header draws for the draft on screen, offered by
+  /// the [ReviewPlace] that reads the store.
+  final _reviewSteps = ValueNotifier<DraftReviewSteps?>(null);
+
+  /// The route of the review sheet, so going elsewhere closes this sheet and
+  /// any confirmation above it, and never a route that was below it.
+  Route<dynamic>? _reviewRoute;
+
+  /// Whether a review sheet is waiting for the next frame to open.
+  bool _reviewOpening = false;
+
+  /// Invalidates a sheet's completion handler when navigation closes the
+  /// sheet rather than the sheet closing itself.
+  int _reviewGeneration = 0;
+
+  /// Incremented whenever the router delivers a different address, so an
+  /// answer that arrives after the router has moved on can tell it is stale.
+  int _routeGeneration = 0;
+
   /// What to say above the place when the link that opened this screen named
   /// nothing this build knows (F8 decision 2), or a TUI command was copied.
   String? _notice;
@@ -2055,20 +2084,142 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     );
   }
 
-  /// The review page (issue drafts I1 to I7) over the shell's own stores.
-  Widget _reviewPlace(Place place, NavModel nav, PlaceNavigation navigation) {
+  /// Opens [place]'s review in the sheet over the page. [writeAddress] false
+  /// when the router already wrote the address; otherwise opening pushes an
+  /// entry and moving to another draft replaces it.
+  void _showReview(Place place, {bool writeAddress = true}) {
+    if (widget.services.factory.factory == null) return;
+    final open = _review.value != null;
+    if (open && _review.value == place) return;
+    _review.value = place;
+    _reviewSteps.value = null;
+    if (writeAddress) _writeAddress(place, replace: open);
+    if (!open) _scheduleReviewSheet();
+  }
+
+  /// Opens the review sheet after the frame that asked for it: a sheet is a
+  /// route, and one cannot be pushed while the tree builds.
+  void _scheduleReviewSheet() {
+    if (_reviewOpening || _reviewRoute != null) return;
+    _reviewOpening = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _reviewOpening = false;
+      if (!mounted || _review.value == null || _reviewRoute != null) return;
+      unawaited(_presentReviewSheet());
+    });
+  }
+
+  Future<void> _presentReviewSheet() async {
+    final generation = ++_reviewGeneration;
+    _reviewRoute = null;
+    final store = widget.services.factory.factory;
+    if (store == null) return;
+    await Sheet.showLive<void>(
+      context,
+      listenable: Listenable.merge([_review, _reviewSteps, store]),
+      build: (context) => _reviewSheet(generation, store),
+    );
+    // Navigation closed the sheet and wrote the address of the place it went
+    // to: this sheet's closing must not write over it.
+    if (!mounted || generation != _reviewGeneration) return;
+    _reviewRoute = null;
+    _reviewSteps.value = null;
+    if (_review.value == null) return;
+    // The sheet closed by itself (Close, Escape, a click outside, or its own
+    // last draft leaving): the page behind keeps its address.
+    _review.value = null;
+    _writeAddress(_place, replace: true);
+  }
+
+  /// Closes the review sheet and any confirmation above it, without writing
+  /// the page's address: whatever is leaving writes its own. [deferred] is for
+  /// a router rebuild, where opening or removing a route is not allowed while
+  /// the tree builds.
+  void _exitReview({bool deferred = false}) {
+    if (_review.value == null && _reviewRoute == null && !_reviewOpening) {
+      return;
+    }
+    if (deferred) {
+      _reviewOpening = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _exitReview();
+      });
+      return;
+    }
+    _reviewGeneration++;
+    _reviewOpening = false;
+    _review.value = null;
+    _reviewSteps.value = null;
+    final route = _reviewRoute;
+    _reviewRoute = null;
+    if (route != null && route.isActive) {
+      final navigator = Navigator.of(context, rootNavigator: true);
+      navigator.popUntil((each) => identical(each, route) || each.isFirst);
+      if (route.isActive) navigator.removeRoute(route);
+    }
+  }
+
+  /// Closes the review sheet as its own Close does: the sheet's completion
+  /// writes the page's address back.
+  void _closeReviewSheet() {
+    final route = _reviewRoute;
+    if (route != null && route.isActive) {
+      Navigator.of(context, rootNavigator: true).removeRoute(route);
+    } else {
+      Navigator.of(context, rootNavigator: true).maybePop();
+    }
+  }
+
+  /// The review of a draft in a sheet (issue drafts I1 to I7): the review's
+  /// own widgets, with the scopes the Thread tab and its links need, which
+  /// the sheet route outside the shell does not inherit.
+  Sheet _reviewSheet(int generation, FactoryStore store) {
+    final place = _review.value ?? const Place.review();
+    final navigation = PlaceNavigation(
+      go: _go,
+      replace: _replacePlace,
+      unsaved: _unsaved,
+      host: _scope,
+    );
+    return Sheet(
+      title: draftReviewTitle,
+      headerTrailing: _reviewSteps.value,
+      scrollable: false,
+      fullHeightNarrow: true,
+      fullHeightWide: true,
+      maxWidth: Layout.reviewSheet,
+      child: _ReviewRouteProbe(
+        onRoute: (route) {
+          if (mounted && generation == _reviewGeneration) {
+            _reviewRoute = route;
+          }
+        },
+        child: StudioScope(
+          services: widget.services,
+          child: LinkScope(
+            open: _go,
+            factory: store,
+            child: _reviewPlace(place, navigation),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The review (issue drafts I1 to I7) over the shell's own stores.
+  Widget _reviewPlace(Place place, PlaceNavigation navigation) {
     final factory = widget.services.factory.factory;
-    if (factory == null) return plannedPlace(place, nav);
+    if (factory == null) return const SizedBox.shrink();
     final talks = widget.services.talks;
     return ReviewPlace(
       factory: factory,
       host: place.host,
       id: place.id,
+      steps: _reviewSteps,
       now: widget.services.fleet.store.now,
       onOpen: (draft) =>
-          navigation.go(Place.review(host: draft.host, id: draft.id)),
-      onDone: () => navigation.go(const Place.review()),
-      onBack: () => navigation.go(const Place.now()),
+          _showReview(Place.review(host: draft.host, id: draft.id)),
+      onClose: _closeReviewSheet,
       approveBlocked: (host) =>
           (_queueFor(host)?.paused ?? false) ? pauseActionNote : null,
       reach: (host, {required held}) {
@@ -2138,9 +2289,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         final id = place.id;
         if (mounted &&
             id != null &&
-            _place == place &&
+            _review.value == place &&
             factory.byId(host, id)?.state != 'draft') {
-          navigation.go(const Place.review());
+          _showReview(const Place.review());
         }
       },
     );
@@ -2404,7 +2555,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // precisely when the registry adds or drops a host, so this is where the
     // cache is pruned rather than only on a screen-wide re-read.
     widget.services.fleet.store.addListener(_pruneQueues);
+    if (_current.kind == PlaceKind.review) {
+      _review.value = _current;
+      _written = _current;
+      _current = const Place.floor();
+    }
     _adoptStartPage();
+    if (_review.value != null) _scheduleReviewSheet();
     _reread();
   }
 
@@ -2416,10 +2573,29 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     final next = widget.initialPlace;
     if (next == oldWidget.initialPlace) return;
-    if (next == _place) {
-      _written = next;
+    _routeGeneration++;
+    // The open review already has the address the router just delivered.
+    if (next.kind == PlaceKind.review) {
+      if (_review.value == next) {
+        _written = next;
+        return;
+      }
+      // An address that names a review opens it over Work (RS6), the same as
+      // one that started the Studio: the page behind it is the Floor, so
+      // closing the sheet lands on Work rather than on whatever page the
+      // person was on before the address arrived. That replaces the page on
+      // screen, so the unsaved-edits guard is asked first.
+      unawaited(_adoptRoutedReview(next));
       return;
     }
+    final hadReview =
+        _review.value != null || _reviewRoute != null || _reviewOpening;
+    if (next == _place) {
+      _written = next;
+      if (hadReview) _exitReview(deferred: true);
+      return;
+    }
+    if (hadReview) _exitReview(deferred: true);
     if (!_unsaved.hasUnsavedEdits) {
       _adoptPlace(next);
       return;
@@ -2441,11 +2617,53 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // would draw the old place. A later push builds this screen again, so
     // this is also what keeps a stale start page from overriding it.
     if (widget.routed && widget.initialPlace != page.place) return;
-    _place = page.place;
     _written = page.place;
     _notice = page.notice;
+    if (page.place.kind == PlaceKind.review) {
+      // A review opens over Work: the page behind it is the Floor.
+      _place = const Place.floor();
+      _floorSelection = null;
+      _review.value = page.place;
+      return;
+    }
+    _review.value = null;
+    _place = page.place;
     _floorSelection = page.place.floorItem;
     _floorView = _workViewOf(page.place) ?? _floorView;
+  }
+
+  /// Opens a review address the router delivered, asking the unsaved guard
+  /// first because the page behind the sheet is replaced by the Floor; a
+  /// person who keeps editing stays put, and the address is put back to the
+  /// place still on screen.
+  Future<void> _adoptRoutedReview(Place next) async {
+    final generation = _routeGeneration;
+    // The router delivers the address while its screen builds, and the guard's
+    // question and the sheet are routes of the navigator: neither is pushed
+    // until the frame is over.
+    await WidgetsBinding.instance.endOfFrame;
+    // The awaits here outlast a frame and can outlast a person answering the
+    // guard. A newer address the router delivered in that time has already
+    // adopted itself, so this one is stale and must leave the screen alone.
+    if (!mounted || generation != _routeGeneration) return;
+    if (_unsaved.hasUnsavedEdits) {
+      // The answer is asked without discarding, so a stale one throws nothing
+      // away: only an answer the router has not moved past discards the edit.
+      final leave = await _unsaved.ask(context);
+      if (!mounted || generation != _routeGeneration) return;
+      if (!leave) {
+        _written = _place;
+        openLocation(context, locationOf(_place), replace: true);
+        return;
+      }
+      _unsaved.discardAll();
+    }
+    _written = next;
+    setState(() {
+      _place = const Place.floor();
+      _floorSelection = null;
+    });
+    _showReview(next, writeAddress: false);
   }
 
   /// Makes [next] the place on screen without asking the guard: the address
@@ -2499,6 +2717,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       draft.dispose();
     }
     _paletteDesk.dispose();
+    _review.dispose();
+    _reviewSteps.dispose();
     // The outline reader was built beside the factory store in main and has
     // no other owner, so it ends with the shell that reads it.
     widget.services.factory.outline?.dispose();
@@ -3006,6 +3226,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// asked for it: one path, so every entry point clears the notice and sets
   /// the place the same way (f9-parity decision 6).
   void _go(Place next) {
+    if (next.kind == PlaceKind.review) {
+      _showReview(next);
+      return;
+    }
+    _exitReview();
     // Closing a worker replaces its address, so Back does not open it again.
     final closing = _place.worker != null && next == _place.withWorker(null);
     _remember(next);
@@ -3912,9 +4137,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         },
         onOpenWork: () => navigation.go(const Place.floor()),
       );
-    }
-    if (place.kind == PlaceKind.review) {
-      return _reviewPlace(place, nav, navigation);
     }
     if (place.kind == PlaceKind.run) {
       return TypedPlaceBuilder(place: place, nav: nav, navigation: navigation);
@@ -4995,6 +5217,29 @@ bool draftsScopeMoved({
   required String project,
   required String host,
 }) => project != builtRoot || host != builtHost;
+
+/// Hands the route it is drawn in to [onRoute], so the shell can close the
+/// review's own sheet and any confirmation above it, and no route below.
+class _ReviewRouteProbe extends StatefulWidget {
+  const _ReviewRouteProbe({required this.onRoute, required this.child});
+
+  final void Function(Route<dynamic>? route) onRoute;
+  final Widget child;
+
+  @override
+  State<_ReviewRouteProbe> createState() => _ReviewRouteProbeState();
+}
+
+class _ReviewRouteProbeState extends State<_ReviewRouteProbe> {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    widget.onRoute(ModalRoute.of(context));
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
 
 /// What the shell hands the place it draws: its one way of leaving, which
 /// asks the unsaved-edit guard first, and the guard itself, so a place that

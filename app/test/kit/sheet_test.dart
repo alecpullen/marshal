@@ -250,6 +250,110 @@ void main() {
     });
   });
 
+  group('fullHeightWide', () {
+    Future<void> openWide(
+      WidgetTester tester, {
+      double width = 1200,
+      double height = 800,
+      Widget? body,
+    }) async {
+      await pumpKit(
+        tester,
+        Builder(
+          builder: (context) => Btn(
+            'Open',
+            onTap: () => Sheet.show<void>(
+              context,
+              Sheet(
+                title: 'Review',
+                fullHeightWide: true,
+                child: body ?? const Text('Short body'),
+              ),
+            ),
+          ),
+        ),
+        width: width,
+        height: height,
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a fullHeightWide sheet keeps its height for short and long '
+        'content', (tester) async {
+      await openWide(tester);
+      final short = tester.getRect(find.byType(Sheet));
+      expect(short.height, closeTo(800 - 2 * Space.s24, 2));
+      expect(short.width, Layout.reading);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byType(IconBtn));
+      await tester.pumpAndSettle();
+      await openWide(
+        tester,
+        body: Column(
+          children: [for (var i = 0; i < 60; i++) Text('Ask line $i')],
+        ),
+      );
+      final long = tester.getRect(find.byType(Sheet));
+      expect(long.height, closeTo(short.height, 2));
+      expect(long.width, closeTo(short.width, 2));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a fullHeightWide sheet changes nothing below narrow', (
+      tester,
+    ) async {
+      await openWide(tester, width: 390);
+      expect(find.byKey(sheetHandleKey), findsNothing);
+      final rect = tester.getRect(find.byType(Sheet));
+      expect(rect.width, closeTo(390, 2));
+      expect(rect.bottom, closeTo(800, 2));
+      expect(rect.height, lessThan(800 - Space.s32));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a fullHeightWide sheet bounds an Expanded body', (
+      tester,
+    ) async {
+      await pumpKit(
+        tester,
+        Builder(
+          builder: (context) => Btn(
+            'Open',
+            onTap: () => Sheet.show<void>(
+              context,
+              const Sheet(
+                title: 'Review',
+                fullHeightWide: true,
+                scrollable: false,
+                child: Column(
+                  children: [Expanded(child: Text('The reading column'))],
+                ),
+              ),
+            ),
+          ),
+        ),
+        width: 1200,
+        height: 800,
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final rect = tester.getRect(find.byType(Sheet));
+      expect(rect.height, closeTo(800 - 2 * Space.s24, 2));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a fullHeightWide sheet fills the window at exactly narrow', (
+      tester,
+    ) async {
+      await openWide(tester, width: Layout.narrow);
+      final rect = tester.getRect(find.byType(Sheet));
+      expect(rect.height, closeTo(800 - 2 * Space.s24, 2));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   group('showLive', () {
     // A sheet is a route of the navigator, outside the subtree of the screen
     // that opened it. These tests change the thing it is about while it is

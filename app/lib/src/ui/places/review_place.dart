@@ -15,8 +15,8 @@ class ReviewPlace extends StatefulWidget {
     super.key,
     required this.factory,
     required this.onOpen,
-    required this.onBack,
-    required this.onDone,
+    required this.onClose,
+    this.steps,
     this.host,
     this.id,
     this.now,
@@ -33,14 +33,16 @@ class ReviewPlace extends StatefulWidget {
   final String? id;
   final DateTime? now;
 
-  /// Shows another draft.
+  /// Shows another draft in the same review.
   final void Function(DraftRef draft) onOpen;
 
-  /// Leaves the review.
-  final VoidCallback onBack;
+  /// Closes the review.
+  final VoidCallback onClose;
 
-  /// Shows that no draft is left to review.
-  final VoidCallback onDone;
+  /// What the review sheet's header draws for the draft on screen: its count
+  /// and the two steps. It is offered here rather than read from the store
+  /// twice, so the header and the body always name the same draft.
+  final ValueNotifier<DraftReviewSteps?>? steps;
 
   /// Why nothing can be started on a host, such as a paused factory.
   final String? Function(String host)? approveBlocked;
@@ -72,6 +74,10 @@ class _ReviewPlaceState extends State<ReviewPlace> {
   String _checkedKey = '';
   PlanCheckWords? _check;
 
+  /// The signature of the steps last offered to [ReviewPlace.steps], so a
+  /// rebuild that changes nothing does not notify the sheet again.
+  String? _stepsKey;
+
   @override
   void initState() {
     super.initState();
@@ -87,6 +93,7 @@ class _ReviewPlaceState extends State<ReviewPlace> {
       _release(old.factory);
       widget.factory.addListener(_changed);
     }
+    if (!identical(old.steps, widget.steps)) _stepsKey = null;
     _show(_target());
   }
 
@@ -190,7 +197,44 @@ class _ReviewPlaceState extends State<ReviewPlace> {
   }
 
   void _leaveFor(DraftRef? next) =>
-      next == null ? widget.onDone() : widget.onOpen(next);
+      next == null ? widget.onClose() : widget.onOpen(next);
+
+  /// Offers the sheet's header the count and steps for [draft] among
+  /// [waiting], after the frame so the sheet that reads them is not notified
+  /// while it builds.
+  void _publishSteps(DraftRef? draft, List<DraftRef> waiting) {
+    final notifier = widget.steps;
+    if (notifier == null) return;
+    // A draft that is not waiting — approved elsewhere, or a link to an id
+    // no host lists — has no position among them: offer no steps rather than
+    // "0 of N" with dead arrows.
+    final at = draft == null ? -1 : waiting.indexOf(draft);
+    final shown = at >= 0;
+    final position = at + 1;
+    final count = shown ? waiting.length : 0;
+    final key = !shown
+        ? 'none'
+        : '${waiting[at].host}/${waiting[at].id}/$position/$count/'
+              '${waiting.map((each) => '${each.host}/${each.id}').join(',')}';
+    if (key == _stepsKey) return;
+    _stepsKey = key;
+    final next = !shown || count <= 1
+        ? null
+        : DraftReviewSteps(
+            position: position,
+            count: count,
+            onPrevious: position > 1
+                ? () => widget.onOpen(waiting[position - 2])
+                : null,
+            onNext: position > 0 && position < count
+                ? () => widget.onOpen(waiting[position])
+                : null,
+          );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _stepsKey != key) return;
+      notifier.value = next;
+    });
+  }
 
   Future<void> _approve(DraftRef draft) async {
     final next = _after(draft);
@@ -224,6 +268,8 @@ class _ReviewPlaceState extends State<ReviewPlace> {
     final factory = widget.factory;
     final now = widget.now ?? DateTime.now();
     final draft = _shown;
+    final waiting = _waiting();
+    _publishSteps(draft, waiting);
     final host = draft?.host ?? widget.host;
     final item = draft == null ? null : factory.byId(draft.host, draft.id);
     final full = draft != null && factory.isFull(draft.host, draft.id);
@@ -245,7 +291,7 @@ class _ReviewPlaceState extends State<ReviewPlace> {
           host: host ?? '',
           failure: failure,
           onRetry: retry,
-          onBack: widget.onBack,
+          onClose: widget.onClose,
           emptyMessage: empty ?? nothingElseWaits,
         );
 
@@ -269,8 +315,6 @@ class _ReviewPlaceState extends State<ReviewPlace> {
     _readCheck(draft, item.draft.plan);
     final overview = _overview?.view;
     final data = overview?.data;
-    final waiting = _waiting();
-    final position = waiting.indexOf(draft) + 1;
     final onHost = [
       for (final each in waiting)
         if (each.host == draft.host) each,
@@ -313,15 +357,7 @@ class _ReviewPlaceState extends State<ReviewPlace> {
       staleAge: readAt == null ? null : relativeAge(readAt, now),
       failure: failure ?? overview?.failure,
       onRetry: retry,
-      onBack: widget.onBack,
-      position: position,
-      count: waiting.length,
-      onPrevious: position > 1
-          ? () => widget.onOpen(waiting[position - 2])
-          : null,
-      onNext: position > 0 && position < waiting.length
-          ? () => widget.onOpen(waiting[position])
-          : null,
+      onClose: widget.onClose,
       onApprove: () => _approve(draft),
       approveBlocked: held
           ? 'Release the hold first'
@@ -330,7 +366,7 @@ class _ReviewPlaceState extends State<ReviewPlace> {
       askBlocked: 'Marshal cannot be asked about this project',
       onNotNow: () {
         final next = _after(draft);
-        next == null ? widget.onBack() : widget.onOpen(next);
+        next == null ? widget.onClose() : widget.onOpen(next);
       },
       onDiscard: (ids, reason) => _discard(draft, ids, reason),
       choices: () =>

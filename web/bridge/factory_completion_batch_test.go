@@ -44,6 +44,8 @@ type batchForge struct {
 	ciHeads    []string
 	ci         *FactoryCI
 	ciErr      error
+	// ciErrOnce is returned by the next ObserveFactoryCI call and then cleared.
+	ciErrOnce error
 	// drafts records every SetFactoryDraft value, and draftErr is what that
 	// call answers when set.
 	drafts   []bool
@@ -52,6 +54,11 @@ type batchForge struct {
 
 func (f *batchForge) ObserveFactoryCI(_ context.Context, _ Repo, head string, _ Credential) (FactoryCI, error) {
 	f.ciHeads = append(f.ciHeads, head)
+	if f.ciErrOnce != nil {
+		err := f.ciErrOnce
+		f.ciErrOnce = nil
+		return FactoryCI{}, err
+	}
 	if f.ciErr != nil {
 		return FactoryCI{}, f.ciErr
 	}
@@ -1016,5 +1023,75 @@ func TestCompletionBatchMergeOnly(t *testing.T) {
 	advanceBatches(t, c)
 	if len(forge.merges) != 2 {
 		t.Fatalf("a completed merge-only batch merged again: %v", forge.merges)
+	}
+}
+
+// batchJournalWithDeliveryPR is batchJournal for an item whose delivery pull
+// request is the one reviewed, so the checks read runs before the merge.
+func batchJournalWithDeliveryPR(t *testing.T, now time.Time, number int) (*FactoryStore, FactoryItem) {
+	t.Helper()
+	s, item := batchJournal(t, now, number)
+	updated, err := s.Update(item.ID, "delivery-pr", item.Version, json.RawMessage(`{"deliveryPr":true}`), func(dst *FactoryItem) error {
+		dst.PRs = []FactoryPR{reviewedPR(number)}
+		return nil
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, updated
+}
+
+func TestCompletionBatchWaitsOutAFailedCheckRead(t *testing.T) {
+	now := time.Date(2026, 5, 18, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"502", &forgeAPIError{statusCode: 502, message: "bad gateway"}},
+		{"429", &forgeAPIError{statusCode: 429, message: "Too Many Requests"}},
+		{"401", &forgeAPIError{statusCode: 401, message: "Bad credentials"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, item := batchJournalWithDeliveryPR(t, now, 12)
+			forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}, ciErrOnce: tc.err}
+			c := batchController(s, forge, forge, func() time.Time { return now })
+			seeded := authorizeBatch(t, c, item, "merge-checks-"+tc.name, "merge_pr", "squash", "", 12)
+
+			advanceBatches(t, c)
+			after := currentItem(t, s, seeded.ID)
+			step := after.Completion.Batch.Steps[0]
+			if after.Completion.Batch.State != "active" || step.State != "unattempted" {
+				t.Fatalf("a %s on the checks moved the step: %+v", tc.name, after.Completion.Batch)
+			}
+			if len(forge.merges) != 0 {
+				t.Fatalf("a %s on the checks still merged: %v", tc.name, forge.merges)
+			}
+			advanceBatches(t, c)
+			merged := currentItem(t, s, seeded.ID)
+			if len(forge.merges) != 1 || merged.Completion.Batch.Steps[0].State != "confirmed" {
+				t.Fatalf("the merge did not follow the next pass: %v %+v", forge.merges, merged.Completion.Batch)
+			}
+		})
+	}
+}
+
+func TestCompletionBatchNamesWhyChecksCouldNotBeRead(t *testing.T) {
+	now := time.Date(2026, 5, 18, 9, 0, 0, 0, time.UTC)
+	s, item := batchJournalWithDeliveryPR(t, now, 12)
+	forge := &batchForge{prs: map[int]FactoryPR{12: reviewedPR(12)}, ciErrOnce: &forgeAPIError{statusCode: 404, message: "Not Found"}}
+	c := batchController(s, forge, forge, func() time.Time { return now })
+	seeded := authorizeBatch(t, c, item, "merge-checks-404", "merge_pr", "squash", "", 12)
+
+	advanceBatches(t, c)
+	stopped := currentItem(t, s, seeded.ID)
+	step := stopped.Completion.Batch.Steps[0]
+	if stopped.Completion.Batch.State != "stopped" || step.State != "failed" {
+		t.Fatalf("a 404 on the checks did not stop the step: %+v", stopped.Completion.Batch)
+	}
+	if !strings.Contains(step.Result, "404") {
+		t.Fatalf("the stop does not say why: %q", step.Result)
+	}
+	if len(forge.merges) != 0 {
+		t.Fatalf("a 404 on the checks still merged: %v", forge.merges)
 	}
 }

@@ -24,6 +24,8 @@ class ThreadHeader extends StatelessWidget {
     this.runningCount,
     this.onShowSubagents,
     this.onShare,
+    this.onHooks,
+    this.hooksReviewCount = 0,
     this.onStop,
     this.onHold,
     this.held = false,
@@ -57,6 +59,13 @@ class ThreadHeader extends StatelessWidget {
   /// Shares a read-only status link for this thread. The icon is drawn faint
   /// when this is null, and its tooltip names the action either way.
   final VoidCallback? onShare;
+
+  /// Opens the thread's Hooks pane. Null hides the action.
+  final VoidCallback? onHooks;
+
+  /// How many hook definitions are waiting for review: one grouped count, not
+  /// a blocking prompt.
+  final int hooksReviewCount;
 
   /// Stops the thread. Null hides the action.
   final VoidCallback? onStop;
@@ -276,6 +285,13 @@ class ThreadHeader extends StatelessWidget {
       _handToFactory(),
       const SizedBox(width: Space.s6),
     ],
+    // On the narrow layout the Hooks action is an item of the menu, for the
+    // same reason as the detail level: the bar's second row would wrap and
+    // push the thread's strip and composer out of the window.
+    if (onHooks != null && !narrow) ...[
+      Btn(_hooksLabel(hooksReviewCount), onTap: onHooks),
+      const SizedBox(width: Space.s6),
+    ],
     IconBtn(
       Glyphs.share,
       tooltip: 'Share a read-only status link',
@@ -290,9 +306,16 @@ class ThreadHeader extends StatelessWidget {
         onCancelSubagent != null ||
         onDelete != null ||
         (thread.planning && narrow) ||
+        (onHooks != null && narrow) ||
         (inBar && narrow && onDensityChanged != null))
       Menu(
         choices: [
+          if (onHooks != null && narrow)
+            MenuChoice(
+              _hooksLabel(hooksReviewCount),
+              'Review, edit and manage hooks',
+              onSelect: onHooks!,
+            ),
           if (inBar && narrow && onDensityChanged != null)
             for (final level in Density.values)
               MenuChoice(
@@ -346,6 +369,11 @@ class ThreadHeader extends StatelessWidget {
             IconBtn(Glyphs.ellipsis, tooltip: 'More actions', onTap: toggle),
       ),
   ];
+
+  /// The Hooks control's words, with the waiting review count pluralised.
+  static String _hooksLabel(int count) => count > 0
+      ? 'Hooks · $count ${count == 1 ? 'review' : 'reviews'}'
+      : 'Hooks';
 
   /// The plan's handoff, wide enough for its own button: faint, with the why
   /// it cannot be pressed as its tooltip, while a reason stands (§7).

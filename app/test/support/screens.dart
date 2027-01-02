@@ -225,6 +225,10 @@ import 'package:marshal_app/src/model/merge_phase.dart';
 import 'package:marshal_app/src/ui/project/backlog_tab.dart';
 import 'package:marshal_app/src/ui/project/picture_review_sheet.dart';
 import 'package:marshal_app/src/ui/project/project_page.dart';
+import 'package:marshal_app/src/ui/project/health_tab.dart';
+import 'package:marshal_app/src/model/hooks_model.dart';
+import 'package:marshal_app/src/ui/thread/hooks_pane.dart';
+import 'package:marshal_app/src/ui/thread/hook_turn.dart';
 import 'package:marshal_app/src/ui/project/project_friction_view.dart';
 import 'package:marshal_app/src/ui/project/project_recall_view.dart';
 import 'package:marshal_app/src/model/remove_project_model.dart';
@@ -8255,6 +8259,53 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'project · health · folder trust',
+    ready: () => _folderTrustScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _folderTrustScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'project · health · folder trust no commands',
+    ready: () => _folderTrustScreen(noCommands: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _folderTrustScreen(noCommands: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · hooks',
+    ready: () => _hooksScreen(),
+    states: {
+      for (final kind in requiredStates) kind: () => _hooksScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · hooks · blocked recovery',
+    ready: () => _hooksScreen(blocked: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _hooksScreen(blocked: true, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · hook evidence',
+    ready: () => _hookEvidenceScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _hookEvidenceScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'thread · hooks header',
+    ready: () => _threadHooksHeaderScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _threadHooksHeaderScreen(state: kind),
+    },
+  ),
+  ScreenCase(
     name: 'shell',
     ready: () => _shell(),
     states: {
@@ -10541,10 +10592,12 @@ Widget _threadScreen({
   Widget? side,
   void Function(int subagentId)? onOpenSubagent,
   DateTime? now,
+  HooksModel? hooks,
 }) => ThreadScreen(
   thread: thread ?? _threadRef,
   store: store ?? StackStore.seeded(_threadSnapshot()),
   view: view ?? ThreadViewState(),
+  hooks: hooks,
   inspector: inspector,
   inspectorBody: inspectorBody,
   pull: pull,
@@ -19007,3 +19060,461 @@ Widget _signInOffline() => _signInFrame(
     now: () => _signInNow,
   ),
 );
+
+/// The owner's folder-trust review with two executable hooks, or with none.
+Widget _folderTrustScreen({StateKind? state, bool noCommands = false}) {
+  final hooks = noCommands
+      ? const <HookInfo>[]
+      : [
+          _hookInfoFixture(
+            source: 'project',
+            id: 'fmt',
+            name: 'Format Go files',
+            state: 'needs_approval',
+            fingerprint: 'hfp-1',
+            command: '.marshal/hooks/fmt.sh',
+          ),
+          _hookInfoFixture(
+            source: 'project',
+            id: 'lint',
+            name: 'Lint changed files',
+            state: 'needs_approval',
+            fingerprint: 'hfp-2',
+            command: '.marshal/hooks/lint.sh',
+            event: 'post_tool_use',
+          ),
+        ];
+  // The bridge's review shape: files carry `kind` and `sha256`, and the
+  // executable hooks ride in the same payload the model derives them from.
+  final review = {
+    'project': '/home/u/alpha',
+    'daemon': 'unix:/home/u/.local/share/marshal/daemon/daemon.sock',
+    'state': 'untrusted',
+    'hasConfig': true,
+    'needsReview': true,
+    'fingerprint': 'a1b2c3d4e5f6a7b8',
+    'files': [
+      {'path': 'AGENTS.md', 'kind': 'config', 'sha256': '1111aaaa2222bbbb'},
+      {
+        'path': '.marshal/config.toml',
+        'kind': 'config',
+        'sha256': '3333cccc4444dddd',
+      },
+    ],
+    'hooks': [for (final hook in hooks) hook.toJson()],
+  };
+  final model = ProjectModel.fixture(
+    root: '/home/u/alpha',
+    name: 'alpha',
+    now: () => shellNow,
+    health: ProjectHealthView(
+      gateRunnable: 'yes',
+      mirrors: const [
+        ProjectMirror(
+          repoID: 'repo-1',
+          present: true,
+          ageSeconds: 480,
+          head: 'abc1234',
+        ),
+      ],
+      orphans: const [],
+      trust: 'untrusted',
+      verifyBuild: 'go build ./...',
+      verifyTest: 'go test ./...',
+    ),
+    trustReview: review,
+    trustError: state == StateKind.error
+        ? 'The review could not be read.'
+        : null,
+  );
+  return SingleChildScrollView(
+    padding: const EdgeInsets.all(Layout.pageSide),
+    child: HealthTab(model: model, state: state, now: shellNow),
+  );
+}
+
+Map<String, dynamic> _hookInfoJson({
+  String source = 'project',
+  String id = 'fmt',
+  String name = 'Format Go files',
+  String state = 'enabled',
+  String event = 'post_tool_use',
+  String command = '.marshal/hooks/fmt.sh',
+  String? fingerprint,
+  Map<String, dynamic>? previous,
+  String? scriptDiff,
+  String? scriptDigest,
+  String approval = 'approved',
+}) => {
+  'source': source,
+  'id': id,
+  'state': state,
+  'reason': state == 'changed' ? 'The command changed since approval' : '',
+  'preferenceSource': source,
+  'approval': approval,
+  'fingerprint': fingerprint ?? 'fp-$id',
+  'sourceFile': source == 'project' ? '.marshal/config.toml' : 'config.toml',
+  'scriptPath': command.endsWith('.sh') ? command : '',
+  'scriptDigest': scriptDigest ?? 'digest-$id',
+  'scriptDiff': scriptDiff,
+  'category': 'automation',
+  'behaviour': 'automation',
+  'trigger': 'After a tool succeeds',
+  'silence': 'When the event does not match',
+  'sideEffects': 'Runs a repository script',
+  'workingDirectory': '/home/u/alpha',
+  'compatibility': '',
+  'configured': true,
+  'effective': state == 'enabled',
+  'default': source == 'builtin',
+  'canRun': true,
+  'canWrite': source == 'project',
+  'limit': 1,
+  'settings': source == 'builtin' ? ['enabled'] : <String>[],
+  'definition': {
+    'id': id,
+    'name': name,
+    'event': event,
+    'matcher': 'file.edit|file.write',
+    'command': command,
+    'dataAccess': 'summary',
+    'onError': 'warn',
+    'timeoutMs': 3000,
+    'enabled': true,
+  },
+  'previous': ?previous,
+};
+
+HookInfo _hookInfoFixture({
+  String source = 'project',
+  String id = 'fmt',
+  String name = 'Format Go files',
+  String state = 'enabled',
+  String event = 'post_tool_use',
+  String command = '.marshal/hooks/fmt.sh',
+  String? fingerprint,
+  Map<String, dynamic>? previous,
+  String? scriptDiff,
+  String? scriptDigest,
+  String approval = 'approved',
+}) => HookInfo.fromJson(
+  _hookInfoJson(
+    source: source,
+    id: id,
+    name: name,
+    state: state,
+    event: event,
+    command: command,
+    fingerprint: fingerprint,
+    previous: previous,
+    scriptDiff: scriptDiff,
+    scriptDigest: scriptDigest,
+    approval: approval,
+  ),
+);
+
+HooksReply _hooksListingFixture({
+  List<HookInfo>? items,
+  String visibility = 'normal',
+}) => HooksReply.fromJson({
+  'revision': 'r-fixture',
+  'visibility': visibility,
+  'enabled': true,
+  'maxContinuations': 1,
+  'items': [for (final hook in items ?? const <HookInfo>[]) hook.toJson()],
+});
+
+/// An activity reply as the host shapes it: retained activity and, only when
+/// a turn id was named, the blocked completion for that turn.
+HooksReply _hooksActivityFixture({
+  Map<String, dynamic>? blocked,
+  String visibility = 'normal',
+}) => HooksReply.fromJson({
+  'revision': 'r-fixture',
+  'visibility': visibility,
+  'enabled': true,
+  'maxContinuations': 1,
+  'activity': <Object?>[],
+  'totals': {
+    'count': 0,
+    'failures': 0,
+    'timeouts': 0,
+    'subsequentlyVerified': 0,
+  },
+  'blockedCompletion': ?blocked,
+});
+
+Widget _hooksScreen({StateKind? state, bool blocked = false}) {
+  final baseItems = [
+    _hookInfoFixture(
+      source: 'project',
+      id: 'lint',
+      name: 'Lint changed files',
+      state: 'changed',
+      fingerprint: 'fp-lint-new',
+      approval: 'needs review',
+      command: '.marshal/hooks/lint.sh',
+      previous: {
+        'id': 'lint',
+        'name': 'Lint changed files',
+        'event': 'post_tool_use',
+        'matcher': 'file.edit|file.write',
+        'command': '.marshal/hooks/lint-old.sh',
+        'dataAccess': 'summary',
+        'onError': 'warn',
+        'timeoutMs': 3000,
+      },
+      scriptDiff:
+          '--- a/.marshal/hooks/lint.sh\n'
+          '+++ b/.marshal/hooks/lint.sh\n'
+          '@@ -1,2 +1,3 @@\n'
+          ' #!/bin/sh\n'
+          '-gofmt -w .\n'
+          '+gofmt -w . && go vet ./...\n',
+    ),
+    _hookInfoFixture(
+      source: 'builtin',
+      id: 'verification-reminder',
+      name: 'Verification reminder',
+      state: 'enabled',
+      event: 'turn_end',
+      command: '',
+      approval: 'built in',
+    ),
+    _hookInfoFixture(
+      source: 'global',
+      id: 'notify',
+      name: 'Notify desktop',
+      state: 'disabled',
+      event: 'turn_end',
+      command: '/usr/local/bin/notify.sh',
+    ),
+    _hookInfoFixture(
+      source: 'project',
+      id: 'fmt',
+      name: 'Format Go files',
+      state: 'enabled',
+      command: '.marshal/hooks/fmt.sh',
+    ),
+  ];
+  final blockedJson = blocked
+      ? {
+          'turnId': 'turn-4',
+          'cause': 'project:lint timed out',
+          'draft': 'I changed the parser and updated the tests.',
+          'freshness': 'changed',
+          'failed': [
+            {'source': 'project', 'id': 'lint', 'fingerprint': 'fp-lint-new'},
+          ],
+          'preservedChanges': ['internal/parser.go', 'internal/parser_test.go'],
+          'changesKnown': true,
+          'canRetry': true,
+        }
+      : null;
+  late HooksModel model;
+  switch (state) {
+    case StateKind.loading:
+      model = HooksModel.fixture(busy: true);
+    case StateKind.empty:
+      model = HooksModel.fixture(listing: _hooksListingFixture(items: []));
+    case StateKind.stale:
+      model = HooksModel.fixture(
+        listing: _hooksListingFixture(items: baseItems),
+        result: blockedJson == null
+            ? null
+            : _hooksActivityFixture(blocked: blockedJson),
+        stale: true,
+        error: 'hook configuration changed since it was read',
+      );
+    case StateKind.error:
+      model = HooksModel.fixture(error: 'The hooks could not be read.');
+    case StateKind.unavailable:
+      model = HooksModel.fixture(
+        unavailable: true,
+        error: 'a containerized agent cannot manage hooks',
+      );
+    case StateKind.unauthorized:
+      model = HooksModel.fixture(
+        error: 'signed out',
+        errorCode: 'unauthorized',
+      );
+    case StateKind.planned:
+      model = HooksModel.fixture(
+        listing: _hooksListingFixture(items: baseItems),
+        result: blockedJson == null
+            ? null
+            : _hooksActivityFixture(blocked: blockedJson),
+      );
+    case null:
+      model = HooksModel.fixture(
+        listing: _hooksListingFixture(items: baseItems),
+        result: blockedJson == null
+            ? null
+            : _hooksActivityFixture(blocked: blockedJson),
+      );
+  }
+  return HooksPane(model: model);
+}
+
+/// A thread whose header carries the Hooks action and its review count.
+Widget _threadHooksHeaderScreen({StateKind? state}) => _threadScreen(
+  state: state,
+  hooks: HooksModel.fixture(
+    listing: _hooksListingFixture(
+      items: [
+        _hookInfoFixture(
+          source: 'project',
+          id: 'lint',
+          name: 'Lint changed files',
+          state: 'needs_approval',
+          approval: 'needs review',
+          fingerprint: 'fp-lint',
+          command: '.marshal/hooks/lint.sh',
+        ),
+      ],
+    ),
+  ),
+);
+
+Widget _hookEvidenceScreen({StateKind? state}) {
+  final turn = WireNode.fromJson({
+    'id': 'turn-3',
+    'kind': 'turn',
+    'children': ['m-1'],
+    'hookEvidence': {
+      'summary': 'failed',
+      'freshness': 'stale',
+      'changesKnown': true,
+      'changesSince': ['internal/parser.go'],
+      'checks': [
+        {
+          'tool': 'shell.run',
+          'identity': 'go-test-parser',
+          'displayCommand': 'go test ./internal/parser',
+          'directory': '/home/u/alpha',
+          'outcome': 'failed',
+          'step': 4,
+          'durationMs': 1820,
+          'exitCode': 1,
+          'superseded': false,
+          'pathsKnown': true,
+          'paths': ['internal/parser.go'],
+        },
+        {
+          'tool': 'shell.run',
+          'identity': 'go-test-other',
+          'displayCommand': 'go test ./internal/util',
+          'directory': '/home/u/alpha',
+          'outcome': 'passed',
+          'step': 5,
+          'durationMs': 640,
+          'exitCode': 0,
+          'superseded': false,
+          'pathsKnown': true,
+        },
+        {
+          'tool': 'test.run',
+          'identity': 'go-test-incomplete',
+          'displayCommand': 'go test ./internal/acp',
+          'outcome': 'cancelled',
+          'step': 6,
+          'durationMs': null,
+          'exitCode': null,
+          'superseded': false,
+          'pathsKnown': false,
+        },
+      ],
+    },
+    'hookActivity': [
+      {
+        'turnId': 'turn-3',
+        'id': 'verification-reminder',
+        'source': 'builtin',
+        'event': 'turn_end',
+        'time': '2026-11-17T04:10:00Z',
+        'category': 'warn',
+        'reason': 'No check followed the last edit.',
+        'intervention': true,
+        'step': 7,
+        'durationMs': 2,
+        'used': 1,
+        'limit': 1,
+      },
+      {
+        'turnId': 'turn-3',
+        'id': 'fmt',
+        'source': 'project',
+        'event': 'post_tool_use',
+        'time': '2026-11-17T04:10:02Z',
+        'category': 'pass',
+        'reason': 'Formatted internal/parser.go',
+        'intervention': false,
+        'step': 2,
+        'durationMs': 34,
+        'used': 0,
+        'limit': 1,
+      },
+    ],
+    'blockedCompletion': {
+      'turnId': 'turn-3',
+      'cause': 'project:lint timed out',
+      'draft': 'I changed the parser and updated the tests.',
+      'freshness': 'changed',
+      'failed': [
+        {'source': 'project', 'id': 'lint', 'fingerprint': 'fp-lint'},
+      ],
+      'preservedChanges': ['internal/parser.go'],
+      'changesKnown': true,
+      'canRetry': true,
+    },
+  });
+  if (state != null && state != StateKind.planned) {
+    final Widget message = switch (state) {
+      StateKind.loading => const StateMessage.loading(lines: 3),
+      StateKind.empty => const StateMessage.empty(
+        message: 'Nothing has been recorded for this turn yet.',
+      ),
+      StateKind.stale => StateMessage.stale(age: '4m'),
+      StateKind.error => StateMessage.error(
+        message: 'The turn could not be read.',
+        retry: StateAction('Try again', onTap: () {}),
+      ),
+      StateKind.unavailable => StateMessage.unavailable(
+        host: 'local',
+        lastSeen: '4m',
+      ),
+      StateKind.unauthorized => const StateMessage.unauthorized(),
+      StateKind.planned => const StateMessage.planned(
+        name: 'Hook evidence',
+        note: 'Not built yet',
+      ),
+    };
+    return Padding(
+      padding: const EdgeInsets.all(Space.s16),
+      child: Align(alignment: Alignment.topLeft, child: message),
+    );
+  }
+  final model = HooksModel.fixture(
+    listing: _hooksListingFixture(
+      items: [
+        _hookInfoFixture(
+          source: 'project',
+          id: 'lint',
+          name: 'Lint changed files',
+          state: 'changed',
+          approval: 'needs review',
+        ),
+      ],
+    ),
+  );
+  return SingleChildScrollView(
+    padding: const EdgeInsets.all(Space.s16),
+    child: Align(
+      alignment: Alignment.topLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Layout.reading),
+        child: HookTurn(turn: turn, hooks: model),
+      ),
+    ),
+  );
+}

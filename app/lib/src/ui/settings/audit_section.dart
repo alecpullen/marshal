@@ -77,14 +77,16 @@ class AuditSection extends StatelessWidget {
   }
 }
 
-/// A row's one line under its name: where it arrived, its route and, for a
-/// settings write, a short form of what changed (D2).
+/// A row's one line under its name: where it came from, whether it was refused
+/// and why, and — for a settings write — a short form of what changed (D2).
+/// The route stays in the row's detail.
 String _rowDescription(AuditRow row) {
-  final where = row.refused
-      ? '${row.surface} · ${row.detail} — refused: ${row.reason}'
-      : '${row.surface} · ${row.detail}';
-  final changes = auditChangesShort(row.changes);
-  return changes.isEmpty ? where : '$where · $changes';
+  final parts = <String>[
+    auditOriginWords(row.surface),
+    if (row.refused) row.reason.isEmpty ? 'Refused' : 'Refused: ${row.reason}',
+    auditChangesShort(row.changes),
+  ];
+  return parts.where((part) => part.isNotEmpty).join(' · ');
 }
 
 /// The four filters, as the kit's popover menus. Every one offers the choice
@@ -281,7 +283,7 @@ class _RecordDetail extends StatelessWidget {
               _Fact('Who', row.who),
               _Fact('What', row.what),
               _Fact('When', row.age, tip: exactTimeLabel(row.at)),
-              _Fact('Where', row.surface),
+              _Fact('Where', auditSurfaceWord(row.surface)),
               _Fact('Route', row.detail, mono: true),
               if (row.refused && row.reason.isNotEmpty)
                 _Fact('Why it was refused', row.reason),

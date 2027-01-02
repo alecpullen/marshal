@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
@@ -342,13 +344,36 @@ void main() {
       ]);
       expect(listed(tester, 'The work is paused'), isEmpty);
       expect(listed(tester, 'The work is ready to finish'), isEmpty);
-      // A phone has no keys to name.
-      expect(
-        inPalette(find.text('\u23181')),
-        width < Layout.narrow ? findsNothing : findsOneWidget,
-      );
     });
   }
+
+  testWidgets('a Mac palette names the keys at wide width', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pump(tester, width: 1440);
+    await openPalette(tester);
+
+    expect(inPalette(find.text('\u23181')), findsOneWidget);
+  });
+
+  testWidgets('a Mac palette names no keys on a phone', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pump(tester, width: 390);
+    await openPalette(tester);
+
+    // A phone has no keys to name.
+    expect(inPalette(find.text('\u23181')), findsNothing);
+  });
+
+  testWidgets('a non-Mac palette names no keys', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pump(tester, width: 1440);
+    await openPalette(tester);
+
+    expect(inPalette(find.text('\u23181')), findsNothing);
+  });
 
   testWidgets('a question picked away from Now opens its item on Work', (
     tester,

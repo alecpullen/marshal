@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
@@ -160,15 +162,65 @@ void main() {
     ]) {
       expect(places, contains(place), reason: '$place is always findable');
     }
-    // A place's subtitle is its path, and the first three carry their keys.
+    // A place's subtitle is its path.
     final work = entries.firstWhere((entry) => entry.title == 'Work');
     expect(work.subtitle, '/work');
-    expect(work.shortcut, '⌘2');
-    expect(entries.firstWhere((entry) => entry.title == 'Now').shortcut, '⌘1');
-    expect(
-      entries.firstWhere((entry) => entry.title == 'Pull requests').shortcut,
-      '⌘3',
-    );
+  });
+
+  testWidgets('on a Mac the places show their keys', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      final started = await start(tester);
+      final context = await pumpContext(tester, started.services);
+
+      final entries = paletteEntries(
+        context,
+        services: started.services,
+        current: const Place.now(),
+        newThread: () {},
+      );
+
+      expect(
+        entries.firstWhere((entry) => entry.title == 'Now').shortcut,
+        '⌘1',
+      );
+      expect(
+        entries.firstWhere((entry) => entry.title == 'Work').shortcut,
+        '⌘2',
+      );
+      expect(
+        entries.firstWhere((entry) => entry.title == 'Pull requests').shortcut,
+        '⌘3',
+      );
+      final commands = entries.where((entry) => entry.group == 'Commands');
+      expect(commands.map((entry) => entry.shortcut), contains('⌘N'));
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('on Linux and Windows they show none', (tester) async {
+    final started = await start(tester);
+    final context = await pumpContext(tester, started.services);
+
+    for (final platform in [TargetPlatform.linux, TargetPlatform.windows]) {
+      debugDefaultTargetPlatformOverride = platform;
+      try {
+        final entries = paletteEntries(
+          context,
+          services: started.services,
+          current: const Place.now(),
+          newThread: () {},
+        );
+        final shortcuts = [
+          for (final entry in entries)
+            if (entry.shortcut != null) entry.shortcut,
+        ];
+        expect(shortcuts, isEmpty, reason: platform.name);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    }
   });
 
   testWidgets('settings sections are findable by name', (tester) async {

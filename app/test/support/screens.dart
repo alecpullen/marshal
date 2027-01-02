@@ -4299,6 +4299,7 @@ Widget _settings({
   List<contract.FactoryPoolChoice>? choices,
   OrderSide? side,
   Map<String, contract.ExternalAgent> externalAgents = const {},
+  NetworkModel? networkModel,
 }) {
   final inference = inferenceFixture(shellNow, plans: plans, choices: choices);
   inference.tab.value = inferenceTab;
@@ -4621,35 +4622,37 @@ Widget _settings({
       value: 'Allowed',
     ),
   ]);
-  final network = NetworkModel.fixture(
-    hosts: const [
-      NetHostRow(
-        workspace: 'go-service',
-        agentID: 'a-1',
-        host: 'proxy.golang.org',
-        rule: 'allowlisted',
-        requests: 42,
-        blocked: 0,
-        bytesUp: 1024,
-        bytesDown: 65536,
-        lastSeen: 1763352800000,
-        decision: 'allow',
-      ),
-      NetHostRow(
-        host: 'registry.npmjs.org',
-        rule: 'blocked',
-        requests: 7,
-        blocked: 7,
-        bytesUp: 0,
-        bytesDown: 0,
-        lastSeen: 1763352400000,
-        decision: 'block',
-      ),
-    ],
-    environments: const ['go-service'],
-    agents: const ['a-1'],
-    now: () => shellNow,
-  );
+  final network =
+      networkModel ??
+      NetworkModel.fixture(
+        hosts: const [
+          NetHostRow(
+            workspace: 'go-service',
+            agentID: 'a-1',
+            host: 'proxy.golang.org',
+            rule: 'allowlisted',
+            requests: 42,
+            blocked: 0,
+            bytesUp: 1024,
+            bytesDown: 65536,
+            lastSeen: 1763352800000,
+            decision: 'allow',
+          ),
+          NetHostRow(
+            host: 'registry.npmjs.org',
+            rule: 'blocked',
+            requests: 7,
+            blocked: 7,
+            bytesUp: 0,
+            bytesDown: 0,
+            lastSeen: 1763352400000,
+            decision: 'block',
+          ),
+        ],
+        environments: const ['go-service'],
+        agents: const ['a-1'],
+        now: () => shellNow,
+      );
   return SettingsPlace(
     preferences: preferences,
     index: section,
@@ -8930,6 +8933,42 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 7, state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · network · proxy off',
+    ready: () => _settings(
+      section: 7,
+      networkModel: NetworkModel.fixture(
+        processMode: true,
+        now: () => shellNow,
+      ),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 7,
+          state: kind,
+          networkModel: NetworkModel.fixture(
+            processMode: true,
+            now: () => shellNow,
+          ),
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · network · nothing recorded',
+    ready: () => _settings(
+      section: 7,
+      networkModel: NetworkModel.fixture(now: () => shellNow),
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _settings(
+          section: 7,
+          state: kind,
+          networkModel: NetworkModel.fixture(now: () => shellNow),
+        ),
     },
   ),
   ScreenCase(

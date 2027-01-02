@@ -577,6 +577,14 @@ void main() {
     expect(row.at, shown.at);
   });
 
+  test('an origin says in words where a change came from', () {
+    expect(auditOriginWords('web'), 'From the Studio');
+    expect(auditOriginWords('socket'), 'From this computer');
+    expect(auditOriginWords('mcp'), 'From a connected program');
+    expect(auditOriginWords(''), 'From somewhere unknown');
+    expect(auditOriginWords('elsewhere'), 'From somewhere unknown');
+  });
+
   test('a redacted field value shows only its field name', () async {
     final raw = record(
       route: 'PUT /api/settings',

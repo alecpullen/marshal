@@ -260,7 +260,7 @@ class SecretsModel extends SectionModel<SecretRow> {
   String _useWords(String ref) {
     final uses = _usesOf(ref);
     return uses.isEmpty
-        ? 'No credential names it'
+        ? 'Not used by a credential'
         : 'Used by credential ${uses.join(', ')}';
   }
 
@@ -283,7 +283,7 @@ class SecretsModel extends SectionModel<SecretRow> {
           ref: ref,
           name: ref,
           description: _useWords(ref),
-          value: _written.contains(ref) ? 'Written' : 'Value not readable',
+          value: _written.contains(ref) ? 'Just saved' : 'Stored',
           usedBy: _usesOf(ref),
         ),
     ];

@@ -249,6 +249,14 @@ String auditSurfaceWord(String surface) => switch (surface) {
   _ => surface.isEmpty ? 'Unknown' : surface,
 };
 
+/// Where a change came from, as a sentence's start: "From the Studio".
+String auditOriginWords(String surface) => switch (surface) {
+  auditSurfaceWeb => 'From the Studio',
+  auditSurfaceSocket => 'From this computer',
+  auditSurfaceMcp => 'From a connected program',
+  _ => 'From somewhere unknown',
+};
+
 /// The surfaces a filter offers, in the order the design lists them.
 const auditSurfaces = <(String, String)>[
   (auditSurfaceSocket, 'Socket'),
@@ -360,7 +368,8 @@ class AuditRow {
   /// How long ago, already relative: a row draws it, it does not compute it.
   final String age;
 
-  /// Where the request arrived: socket, web or MCP, in words.
+  /// Where the request arrived: the contract's surface value, `socket`, `web`
+  /// or `mcp`.
   final String surface;
 
   /// Whether the request was refused.
@@ -734,7 +743,7 @@ AuditRow auditRowOf(
         : route,
     at: at,
     age: relativeAge(at, clock()),
-    surface: auditSurfaceWord(record.surface),
+    surface: record.surface,
     refused: refused,
     reason: reason,
     subject: subject,

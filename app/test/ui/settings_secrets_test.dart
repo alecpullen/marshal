@@ -67,8 +67,8 @@ void main() {
 
     // The reference is listed with where it is used, and no value anywhere.
     expect(find.text(ref), findsOneWidget);
-    expect(find.text('No credential names it'), findsOneWidget);
-    expect(find.text('Value not readable'), findsOneWidget);
+    expect(find.text('Not used by a credential'), findsOneWidget);
+    expect(find.text('Stored'), findsOneWidget);
 
     await tester.tap(find.text(ref));
     await tester.pumpAndSettle();
@@ -88,7 +88,7 @@ void main() {
     // Written, and never shown again: not on the row, not in a detail, not in
     // the model.
     expect(find.textContaining(value), findsNothing);
-    expect(find.text('Written'), findsOneWidget);
+    expect(find.text('Just saved'), findsOneWidget);
     for (final row in model.items) {
       expect(row.value.contains(value), isFalse);
       expect(row.description.contains(value), isFalse);
@@ -270,6 +270,29 @@ void main() {
       find.textContaining('the webhook to https://hooks.example/later'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('a stored secret does not read as a fault', (tester) async {
+    final model = SecretsModel.fixture(refs: const [ref]);
+    addTearDown(model.dispose);
+
+    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: SecretsSection(model: model),
+      ),
+    );
+
+    expect(
+      find.text('Values can be replaced, never read back'),
+      findsOneWidget,
+    );
+    expect(find.text('Stored'), findsOneWidget);
+    expect(find.text('Value not readable'), findsNothing);
+    expect(find.text('Not used by a credential'), findsOneWidget);
   });
 
   testWidgets('a read-only backend offers no delete', (tester) async {

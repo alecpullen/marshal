@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
@@ -206,6 +208,25 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Talk a feature through with Marshal'), findsOneWidget);
     expect(find.text('A coding agent working in a project'), findsOneWidget);
+  });
+
+  testWidgets('the palette names ⌘N on a Mac', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await open(tester);
+    await chord(tester, LogicalKeyboardKey.keyK);
+    await tester.enterText(find.byType(EditableText).last, 'New ');
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('⌘N'), findsOneWidget);
+  });
+
+  testWidgets('the palette names no key off a Mac', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await open(tester);
+    await chord(tester, LogicalKeyboardKey.keyK);
+    await tester.enterText(find.byType(EditableText).last, 'New ');
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('⌘N'), findsNothing);
   });
 }

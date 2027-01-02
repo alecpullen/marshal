@@ -227,6 +227,7 @@ class _ProjectPageState extends State<ProjectPage> {
     widget.guard?.watch(widget.model);
     unawaited(widget.model.load());
     unawaited(widget.model.loadHealth());
+    unawaited(widget.model.loadTrust());
     unawaited(widget.model.loadRuns());
     widget.access?.addListener(_changed);
     unawaited(widget.access?.load() ?? Future<void>.value());

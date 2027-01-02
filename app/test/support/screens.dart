@@ -4963,6 +4963,49 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'threads · answer question',
+    ready: () => talkListScreen(
+      threads: talkAnswerThreads(),
+      asks: [talkListQuestionAsk()],
+      initialOpen: 'local/t-1',
+    ),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkListScreen(
+          state: kind,
+          threads: talkAnswerThreads(),
+          asks: [talkListQuestionAsk()],
+          initialOpen: 'local/t-1',
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · answer failed',
+    ready: () =>
+        talkListScreen(threads: talkAnswerThreads(), initialOpen: 'local/t-2'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkListScreen(
+          state: kind,
+          threads: talkAnswerThreads(),
+          initialOpen: 'local/t-2',
+        ),
+    },
+  ),
+  ScreenCase(
+    name: 'threads · answer plans',
+    ready: () =>
+        talkListScreen(threads: talkAnswerThreads(), initialOpen: 'local/t-3'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => talkListScreen(
+          state: kind,
+          threads: talkAnswerThreads(),
+          initialOpen: 'local/t-3',
+        ),
+    },
+  ),
+  ScreenCase(
     name: 'backlog picker',
     ready: () => backlogPickerScreen(),
     states: {

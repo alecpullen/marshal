@@ -45,17 +45,23 @@ class TalkPlaceHost extends StatelessWidget {
             place.host != null && place.talk == null && !threadsPage
             ? place.host!
             : navigation.host ?? store.hosts.firstOrNull?.name ?? '';
-        final list = TalkList(
-          desk: desk,
-          place: place,
-          now: store.now,
-          watchHost: watchHost,
-          onOpen: navigation.go,
-          onWarm: services.fleet.warm,
-          watchedItems: services.factory.factory
-              ?.items(host: watchHost)
-              .where((i) => i.state != 'closed' && i.state != 'discarded')
-              .length,
+        final inbox = services.attention.inbox;
+        final list = ListenableBuilder(
+          listenable: inbox,
+          builder: (context, _) => TalkList(
+            desk: desk,
+            place: place,
+            now: store.now,
+            watchHost: watchHost,
+            onOpen: navigation.go,
+            onWarm: services.fleet.warm,
+            asks: inbox.asks,
+            onAnswer: inbox.answer,
+            watchedItems: services.factory.factory
+                ?.items(host: watchHost)
+                .where((i) => i.state != 'closed' && i.state != 'discarded')
+                .length,
+          ),
         );
         if (threadsPage) {
           // The list is the page on a phone. Where it stands beside what opens

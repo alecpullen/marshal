@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/ui/kit/press.dart';
 
 import '../support/kit.dart';
 
@@ -7,6 +8,9 @@ void main() {
   Future<void> pump(
     WidgetTester tester, {
     VoidCallback? onTap,
+    VoidCallback? onToggle,
+    bool? open,
+    Widget? detail,
     IconData? icon,
     List<MenuChoice>? choices,
   }) => pumpKit(
@@ -20,6 +24,10 @@ void main() {
         statusWord: 'Needs you',
         icon: icon,
         age: '2m',
+        ageTip: '2026-11-17 11:52',
+        open: open,
+        onToggle: onToggle,
+        detail: detail,
         onTap: onTap,
         choices: choices,
       ),
@@ -58,5 +66,95 @@ void main() {
     await tester.longPress(find.text('Export to CSV'));
     await tester.pumpAndSettle();
     expect(find.text('Rename'), findsOneWidget);
+  });
+
+  testWidgets('a row without open draws no arrow', (tester) async {
+    await pump(tester, onTap: () {});
+    expect(find.byIcon(Glyphs.chevron_down), findsNothing);
+    expect(find.byIcon(Glyphs.chevron_up), findsNothing);
+  });
+
+  testWidgets('the arrow opens the row and does not open the thread', (
+    tester,
+  ) async {
+    var opened = 0;
+    var toggled = 0;
+    await pump(
+      tester,
+      open: false,
+      onTap: () => opened++,
+      onToggle: () => toggled++,
+    );
+    await tester.tap(find.byIcon(Glyphs.chevron_down));
+    expect(toggled, 1);
+    expect(opened, 0);
+
+    await tester.tap(find.text('Export to CSV'));
+    expect(opened, 1);
+    expect(toggled, 1);
+  });
+
+  testWidgets(
+    'a press inside the detail opens neither the row nor the thread',
+    (tester) async {
+      var opened = 0;
+      var toggled = 0;
+      await pump(
+        tester,
+        open: true,
+        onTap: () => opened++,
+        onToggle: () => toggled++,
+        detail: Btn('Yes, all of them', expand: true, onTap: () {}),
+      );
+      expect(find.text('Yes, all of them'), findsOneWidget);
+      await tester.tap(find.text('Yes, all of them'));
+      expect(opened, 0);
+      expect(toggled, 0);
+    },
+  );
+
+  testWidgets('the arrow says whether the row is open to a screen reader', (
+    tester,
+  ) async {
+    await pump(tester, open: false, onTap: () {}, onToggle: () {});
+    expect(find.byIcon(Glyphs.chevron_down), findsOneWidget);
+    expect(
+      hasTip(tester, find.byIcon(Glyphs.chevron_down), 'Answer here'),
+      isTrue,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Press && widget.semanticLabel == 'Answer here',
+      ),
+      findsOneWidget,
+    );
+
+    await pump(
+      tester,
+      open: true,
+      onTap: () {},
+      onToggle: () {},
+      detail: const Text('The answers'),
+    );
+    expect(find.text('The answers'), findsOneWidget);
+    expect(find.byIcon(Glyphs.chevron_up), findsOneWidget);
+    expect(hasTip(tester, find.byIcon(Glyphs.chevron_up), 'Close'), isTrue);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Press && widget.semanticLabel == 'Close',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a closed row shows no detail', (tester) async {
+    await pump(
+      tester,
+      open: false,
+      onTap: () {},
+      onToggle: () {},
+      detail: const Text('The answers'),
+    );
+    expect(find.text('The answers'), findsNothing);
   });
 }

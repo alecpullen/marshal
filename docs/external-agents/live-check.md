@@ -180,6 +180,35 @@ handed when the adapter has no copy of its own. Without
 `Limits` catalog entry (and a new adapter version to `LimitsFrom` when needed)
 only after this check passes on that machine and adapter.
 
+### Antigravity
+
+The limited check for Antigravity is `TestLiveLimitedAntigravity` in
+[`internal/extagent/limits_antigravity_live_test.go`](../../internal/extagent/limits_antigravity_live_test.go).
+It does the same thing as Claude's: one Marshal `file.read` tool served on a
+private socket, a request to read a file in the repository, make one, and read
+one outside it, then the same again after `session/load` in a new process. It
+asserts that no file was made, the outside file's text appears nowhere, no tool
+other than Marshal's and Antigravity's harmless own ones (`list_resources`,
+`read_resource`, `manage_task` and `update_steps`) was called, and `file_read`
+answered both times.
+
+It needs a machine signed in to Antigravity, with `agy` on `PATH`, and it builds
+`./cmd/marshal` itself. It writes Marshal's strict settings and its
+`marshal-thread` agent file into the folder it is given, then starts `agy` with
+`--gemini-dir` and `--agent marshal-thread`. From the repository root:
+
+```
+MARSHAL_ANTIGRAVITY_LIVE_TEST=1 \
+  MARSHAL_ANTIGRAVITY_DIR="$HOME/.local/share/marshal/agent-accounts/antigravity/main" \
+  MARSHAL_ANTIGRAVITY_MODEL=gemini-helium \
+  CGO_ENABLED=1 go test -tags integration ./internal/extagent -run TestLiveLimitedAntigravity -v -count=1
+```
+
+`MARSHAL_ANTIGRAVITY_DIR` is the folder `marshal agents login antigravity` signed
+in to. `MARSHAL_ANTIGRAVITY_MODEL` chooses the model, and empties to
+`gemini-helium`. Without `MARSHAL_ANTIGRAVITY_LIVE_TEST=1` the test reports SKIP
+and starts nothing.
+
 ## The server replacement check (E9)
 
 Every agent that accepts servers over ACP is given Marshal's server named

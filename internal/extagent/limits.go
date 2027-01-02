@@ -3,6 +3,7 @@ package extagent
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,9 +22,22 @@ const ThreadServer = "marshal"
 // renames a client's server when a project or the person already has one.
 const serverNamePrefix = "marshal-"
 
-// newServerName is a fresh name for Marshal's server, made for each engine:
-// "marshal-" and eight random hexadecimal digits.
-func newServerName() string {
+// serverNameOf is what Marshal's server is called for a session: "marshal-"
+// and the first eight hexadecimal digits of the SHA-256 of
+// "antigravity-server:" and the session id, so a new process loading the same
+// session names the same server. An empty session id gives a random name, as
+// before.
+func serverNameOf(sessionID string) string {
+	if sessionID == "" {
+		return randomServerName()
+	}
+	sum := sha256.Sum256([]byte("antigravity-server:" + sessionID))
+	return serverNamePrefix + hex.EncodeToString(sum[:4])
+}
+
+// randomServerName is a fresh name for Marshal's server: "marshal-" and eight
+// random hexadecimal digits.
+func randomServerName() string {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return fmt.Sprintf("%s%08x", serverNamePrefix, uint32(time.Now().UnixNano()))
@@ -87,8 +101,62 @@ func (l Limits) sessionParams(kind, serverName string, params map[string]any) er
 			},
 		}}}
 		return nil
+	case "antigravity":
+		params["mcpServers"] = []any{map[string]any{
+			"name": serverName, "command": l.Command, "args": l.Args, "env": []any{},
+		}}
+		params["_meta"] = map[string]any{"antigravity": map[string]any{
+			"systemPrompt": map[string]any{"append": antigravityPrompt(l.Instructions, serverName)},
+		}}
+		return nil
 	}
 	return ErrNotLimited
+}
+
+// antigravityPrompt is the instructions followed by the sentence telling the
+// model the exact name of Marshal's server, which Antigravity may rename.
+func antigravityPrompt(instructions, serverName string) string {
+	return instructions + "\n\nMarshal's tools are on the MCP server named `" + serverName +
+		"`. Use exactly that name as the server name in every tool call."
+}
+
+// limitedArgs are the arguments a process needs to be limited, nil for an
+// agent whose limits are all session parameters. Antigravity chooses the
+// agent it runs by argument, so a limited process names Marshal's own agent.
+func limitedArgs(kind string) []string {
+	if kind == "antigravity" {
+		return []string{"--agent", "marshal-thread"}
+	}
+	return nil
+}
+
+// harmlessOwnTool reports whether name is one of the agent's own tools that can
+// touch nothing, for an agent of kind. A thread neither stops for one nor asks
+// a person about it.
+func harmlessOwnTool(kind, name string) bool {
+	if kind != "antigravity" {
+		return false
+	}
+	switch name {
+	case "list_resources", "read_resource", "manage_task", "update_steps":
+		return true
+	}
+	return false
+}
+
+// antigravityServer is the ServerName of an Antigravity MCP call's rawInput, ""
+// when the call names none.
+func antigravityServer(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var read struct {
+		ServerName string `json:"ServerName"`
+	}
+	if json.Unmarshal(raw, &read) != nil {
+		return ""
+	}
+	return read.ServerName
 }
 
 // workerParams adds, to a session/new or session/load call's params, what keeps

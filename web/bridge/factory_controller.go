@@ -7808,6 +7808,7 @@ func factoryWaitsOutUnclear(i FactoryItem) bool {
 // recorded here, once, however many passes use the result.
 func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) factoryObservedResult {
 	now := c.now()
+	forgeName := c.forgeDisplayName(i)
 	r := factoryObservedResult{version: i.Version}
 	// The cached result and the hold check are one look under obsMu, as they
 	// always were: whether this item is read at all is decided by the same
@@ -7825,6 +7826,11 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 				c.tickObs[i.ID] = r
 			}
 			return true, r
+		}
+		if ref, ok := c.obs.refused[i.RepoID]; ok && factoryUsesForge(i) {
+			// One item makes the recheck read; the others stay held.
+			ref.next = now.Add(factoryTokenRecheckEvery)
+			c.obs.refused[i.RepoID] = ref
 		}
 		return false, factoryObservedResult{}
 	}(); done {
@@ -7852,7 +7858,11 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 		}
 		c.obs.observed[i.ID] = now
 	}
+	if r.class == observeUnauthorized {
+		c.noteTokenRefusalLocked(i.RepoID, forgeName, now)
+	}
 	if factoryUsesForge(i) && r.class == observeOK && r.err == nil {
+		delete(c.obs.refused, i.RepoID)
 		// Only a read the forge answered is remembered: a failure leaves the
 		// last good observation in place, so a status served during an outage
 		// reports what was last true rather than nothing or an error. The forge
@@ -8040,6 +8050,9 @@ func (c *FactoryController) observationHeldLocked(i FactoryItem, now time.Time) 
 	}
 	if !factoryUsesForge(i) {
 		return false
+	}
+	if ref, ok := c.obs.refused[i.RepoID]; ok && now.Before(ref.next) {
+		return true
 	}
 	if now.Before(c.obs.pauseUntil) {
 		return true
@@ -8806,9 +8819,10 @@ func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) err
 		return updateErr
 	}
 	switch r.class {
-	case observeCancelled, observeRateLimited:
-		// The daemon is closing, or the forge asked for time: not a fact about
-		// the item, so nothing is journalled. The pause is already recorded.
+	case observeCancelled, observeRateLimited, observeUnauthorized:
+		// The daemon is closing, the forge asked for time, or the saved token
+		// was refused: not a fact about the item, so nothing is journalled.
+		// The pause or refusal is already recorded.
 		return nil
 	case observeTransient:
 		return c.transientObservation(i, r)

@@ -62,6 +62,9 @@ const (
 	// decision raised for an item that has not started because its base commit
 	// cannot be read. A later read that finds the base clears it.
 	factoryRepositoryUnreadablePrefix = "the repository can't be read: "
+	// factoryTokenRecheckEvery is how often a repository whose token was refused is
+	// tried again when nobody has saved a new one.
+	factoryTokenRecheckEvery = 5 * time.Minute
 )
 
 // factoryRepositoryUnreadable reports whether the decision is the one raised
@@ -76,6 +79,16 @@ func factoryRepositoryUnreadable(d *FactoryDecision) bool {
 func factoryNotStarted(i FactoryItem) bool {
 	return len(i.Approvals) > 0 && i.BaseSHA == "" && i.Stack == nil &&
 		len(i.Effects) == 0 && len(i.Rounds) == 0 && len(i.PRs) == 0
+}
+
+// factoryForgeUnauthorized reports whether failure is the forge's 401. False
+// for nil, a 403, a 404 and every error that is not a forgeAPIError.
+func factoryForgeUnauthorized(failure error) bool {
+	var fae *forgeAPIError
+	if !errors.As(failure, &fae) {
+		return false
+	}
+	return fae.statusCode == http.StatusUnauthorized
 }
 
 // factoryForgeRefused reports whether the failure is the forge's own refusal of
@@ -106,6 +119,9 @@ const (
 	// observeCancelled: the observation's own context ended, which is the
 	// daemon closing, not a fact about the forge.
 	observeCancelled
+	// observeUnauthorized: the forge refused the saved token (401). It is a fact
+	// about the repository's token and never about the item.
+	observeUnauthorized
 )
 
 // factoryObservationFailure is the failure an observation carries, as an
@@ -132,6 +148,9 @@ func classifyObservationFailure(ctx context.Context, failure error, now time.Tim
 	}
 	if ctx != nil && ctx.Err() != nil {
 		return observeCancelled, time.Time{}
+	}
+	if factoryForgeUnauthorized(failure) {
+		return observeUnauthorized, time.Time{}
 	}
 	if until, ok := forgeRateLimitedUntil(failure, now); ok {
 		return observeRateLimited, until
@@ -291,6 +310,46 @@ type factoryObserveState struct {
 	// the forge after Recover met a failure waiting cures. It is memory: a
 	// restart rebuilds it because Recover visits every unfinished item.
 	forgeWaiting map[string]factoryForgeWaitRecord
+	// refused is, per repository id, the refusal of its saved token. It is
+	// memory: a restart finds the refusal again with its first read.
+	refused map[string]factoryTokenRefusal
+}
+
+// factoryTokenRefusal is one repository whose saved token the forge refused.
+type factoryTokenRefusal struct {
+	forge string    // the forge's display name
+	since time.Time // the first refusal of this run
+	next  time.Time // when one observation may try again
+}
+
+// noteTokenRefusalLocked records a refusal for the item's repository, keeping
+// the first since, and sets next to now plus factoryTokenRecheckEvery. It logs
+// one warning when the repository was not already refused. c.obsMu must be
+// held. forge is read before the lock is taken.
+func (c *FactoryController) noteTokenRefusalLocked(repoID, forge string, now time.Time) {
+	if c.obs.refused == nil {
+		c.obs.refused = map[string]factoryTokenRefusal{}
+	}
+	ref, ok := c.obs.refused[repoID]
+	if !ok {
+		ref = factoryTokenRefusal{forge: forge, since: now}
+		slog.Default().Warn("webbridge: forge refused the saved token; factory items wait", "repo", repoID, "forge", forge)
+	}
+	ref.next = now.Add(factoryTokenRecheckEvery)
+	c.obs.refused[repoID] = ref
+}
+
+// tokenRefusal answers the repository's refusal, or false when there is none.
+func (c *FactoryController) tokenRefusal(repoID string) (factoryTokenRefusal, bool) {
+	c.obsMu.Lock()
+	defer c.obsMu.Unlock()
+	ref, ok := c.obs.refused[repoID]
+	return ref, ok
+}
+
+// tokenRefusedReason is the sentence a waiting item's status shows.
+func tokenRefusedReason(forge string) string {
+	return forge + " does not accept the saved token for this repository. Save a new one in Settings › Connections."
 }
 
 // factoryForgeWaitRecord is what the controller remembers about one item
@@ -311,7 +370,7 @@ type factoryObserveFailing struct {
 // for the controller's memory of forge health. c.obsMu must be held.
 func (c *FactoryController) noteObserveOutcomeLocked(itemID string, failure error, class factoryObserveClass, until, now time.Time) {
 	switch class {
-	case observeOK, observePermanent:
+	case observeOK, observePermanent, observeUnauthorized:
 		delete(c.obs.failing, itemID)
 	case observeRateLimited:
 		c.noteForgeRateLimitLocked(itemID, until, failure)

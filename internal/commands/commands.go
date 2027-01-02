@@ -449,6 +449,12 @@ func RegisterAll(cmdReg *Registry, toolReg *registry.Registry) error {
 			TUIOnly:     true,
 		},
 		{
+			Name:        "hooks",
+			Description: "Manage hooks and review activity",
+			Group:       groupSettings,
+			TUIOnly:     true,
+		},
+		{
 			Name:        "set",
 			Description: "Change a setting inline (\"/set\" alone browses)",
 			Args:        "<key> [value]",

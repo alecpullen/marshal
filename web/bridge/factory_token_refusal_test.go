@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -279,5 +280,41 @@ func TestSavingATokenChecksOldRecoveriesAtOnce(t *testing.T) {
 	got := f.current()
 	if got.Decision != nil {
 		t.Fatalf("the old recovery did not clear after saving a token: %+v", got.Decision)
+	}
+}
+
+func TestSavingASecretRetriesTheForge(t *testing.T) {
+	s, f := testSecretsServer(t)
+	x := newResilienceFixture(t, failFor(unauthorizedError()))
+	resilienceItem(t, x.s, "plan", nil)
+	x.tick(t)
+	if _, ok := x.c.tokenRefusal("repo"); !ok {
+		t.Fatal("the refusal was not recorded")
+	}
+	f.factory = x.c
+	rec := doReq(t, s, http.MethodPut, "/api/secrets/vault:git/github", map[string]string{"value": "ghp_new"}, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
+	}
+	if _, ok := x.c.tokenRefusal("repo"); ok {
+		t.Fatal("saving a secret left the refusal in place")
+	}
+}
+
+func TestRegisteringARepositoryRetriesTheForge(t *testing.T) {
+	s, f := testCredServer(t)
+	x := newResilienceFixture(t, failFor(unauthorizedError()))
+	resilienceItem(t, x.s, "plan", nil)
+	x.tick(t)
+	if _, ok := x.c.tokenRefusal("repo"); !ok {
+		t.Fatal("the refusal was not recorded")
+	}
+	f.factory = x.c
+	rec := doReq(t, s, http.MethodPost, "/api/repos", map[string]any{"id": "r1", "url": "https://github.com/a/b.git", "forge": "github"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/repos = %d %s", rec.Code, rec.Body)
+	}
+	if _, ok := x.c.tokenRefusal("repo"); ok {
+		t.Fatal("registering a repository left the refusal in place")
 	}
 }

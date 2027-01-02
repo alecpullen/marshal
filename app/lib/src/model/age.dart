@@ -27,3 +27,15 @@ String durationWords(Duration span) {
   if (span.inMinutes < 1) return '<1m';
   return relativeAge(DateTime(2000), DateTime(2000).add(span));
 }
+
+/// How long something took: "12s", "1m 5s", "1h 5m". It says the same as the
+/// kit's own [elapsedWords] in `status_line.dart`: the kit imports nothing
+/// from `model/`, and `model/` nothing from `ui/`, so each has its own and a
+/// test holds them together.
+String spanOf(Duration elapsed) {
+  final seconds = elapsed.isNegative ? 0 : elapsed.inSeconds;
+  if (seconds < 60) return '${seconds}s';
+  final minutes = seconds ~/ 60;
+  if (minutes < 60) return '${minutes}m ${seconds % 60}s';
+  return '${minutes ~/ 60}h ${minutes % 60}m';
+}

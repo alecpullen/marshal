@@ -124,6 +124,7 @@ export 'tabs.dart';
 export 'talk_row.dart';
 export 'task_card.dart';
 export 'task_graph.dart';
+export 'thinking.dart';
 export 'thread_row.dart';
 export 'tick_row.dart';
 export 'toggle.dart';

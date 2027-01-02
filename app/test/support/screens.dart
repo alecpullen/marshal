@@ -141,7 +141,8 @@ import 'package:marshal_app/src/ui/factory/stack_merge_sheet.dart';
 import 'package:marshal_app/src/ui/factory/stack_progress_card.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as model;
 import 'package:marshal_app/src/model/thread_view_state.dart';
-import 'package:marshal_app/src/model/transcript_reading.dart' show stepKey;
+import 'package:marshal_app/src/model/transcript_reading.dart'
+    show stepKey, workKey;
 import 'package:marshal_app/src/model/audit_log_model.dart';
 import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
@@ -6394,6 +6395,36 @@ final screens = <ScreenCase>[
       StateKind.unauthorized: () =>
           _parkedTranscript(ParkedTranscriptStatus.unauthorized),
     },
+  ),
+  // Thinking live under a status line, finished thinking inside an open work
+  // line, and a worker's transcript whose live thinking is its last row.
+  ScreenCase(
+    name: 'transcript · thinking',
+    ready: () => _reading(
+      thinkingLiveSnapshot(),
+      running: true,
+      kind: TranscriptKind.chat,
+      progress: const TranscriptProgress(),
+    ),
+    states: _transcriptFixtureStates,
+  ),
+  ScreenCase(
+    name: 'transcript · finished thinking',
+    ready: () => _reading(
+      thinkingFinishedSnapshot(),
+      kind: TranscriptKind.chat,
+      openWork: true,
+    ),
+    states: _transcriptFixtureStates,
+  ),
+  ScreenCase(
+    name: 'worker transcript · thinking',
+    ready: () => _reading(
+      thinkingLiveSnapshot(),
+      running: true,
+      kind: TranscriptKind.worker,
+    ),
+    states: _transcriptFixtureStates,
   ),
   // A worker's session on a host the home cannot reach: the last transcript
   // the home can read, marked stale, and each state it can be in
@@ -18129,15 +18160,19 @@ Widget _reading(
   TranscriptKind kind = TranscriptKind.coding,
   TranscriptLayout? layout,
   String? openStep,
+  bool openWork = false,
+  TranscriptProgress? progress,
 }) => SizedBox(
   height: 700,
   child: Transcript(
     store: readingStore(snapshot),
     view: (ThreadViewState()..transcriptLayout = layout)
-      ..revealOpen(openStep == null ? 'none' : stepKey(openStep)),
+      ..revealOpen(openStep == null ? 'none' : stepKey(openStep))
+      ..revealOpen(openWork ? workKey('turn:1') : 'none'),
     kind: kind,
     running: running,
     job: job,
+    progress: progress,
     onOpenChanges: (_, _) {},
     now: DateTime.utc(2026, 12, 10, 9, 30),
   ),
